@@ -93,6 +93,7 @@ const HOST_ID = mockLocalHostEntry.hostId;
 const MANIFEST = {
   "epic.getChatRunSettings": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.setChatAppearance": { major: 1, minor: 0, supportedMajors: [1] },
+  "epic.setChatDescription": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.updateChatRunSettings": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.renameChat": { major: 1, minor: 1, supportedMajors: [1] },
   "epic.deleteChat": { major: 1, minor: 2, supportedMajors: [1] },
@@ -147,6 +148,10 @@ function botFamily(overrides: {
 
 interface Scenario {
   readonly mascotWriteLands: boolean;
+  /** Whether the host applies a description write. */
+  readonly descriptionWriteLands: boolean;
+  /** Whether the host lists `epic.setChatDescription` at all. */
+  readonly descriptionSupported: boolean;
   readonly chats: ReadonlyArray<ChatProjection>;
   /** Chats the task's tree has no row for yet. */
   readonly notInTree: ReadonlyArray<string>;
@@ -162,6 +167,8 @@ interface Mounted {
   /** Every request the host received, by method, in order. */
   readonly requested: string[];
   readonly renames: string[];
+  /** The description of each `epic.setChatDescription` the host received, in order. */
+  readonly descriptions: Array<string | null>;
   /** The chat of each `epic.deleteChat` the host received, in order. */
   readonly deletes: string[];
   /** The chat of each `epic.setChatArchived` the host received, in order. */
@@ -202,14 +209,9 @@ function seedTask(
 
 /** A task with the one bot, and nothing under it. */
 function mountDialog(options: { readonly mascotWriteLands: boolean }): Mounted {
-  return mountScenario({
-    mascotWriteLands: options.mascotWriteLands,
-    chats: [botChat({})],
-    notInTree: [],
-    refusedDeletes: [],
-    failedArchives: [],
-    alongside: null,
-  });
+  return mountScenario(
+    scenarioOf([botChat({})], { mascotWriteLands: options.mascotWriteLands }),
+  );
 }
 
 /** Makes the answer for `chatId` wait in `holds`; the result lets it through. */
@@ -229,6 +231,7 @@ function mountScenario(scenario: Scenario): Mounted {
   const hostId = HOST_ID;
   const requested: string[] = [];
   const renames: string[] = [];
+  const descriptions: Array<string | null> = [];
   const deletes: string[] = [];
   const archives: string[] = [];
   const held = new Map<string, Promise<void>>();
@@ -254,6 +257,11 @@ function mountScenario(scenario: Scenario): Mounted {
       "epic.setChatAppearance": record("epic.setChatAppearance", {
         updated: mascotWriteLands,
       }),
+      "epic.setChatDescription": (request) => {
+        requested.push("epic.setChatDescription");
+        descriptions.push(request.description);
+        return { updated: scenario.descriptionWriteLands };
+      },
       "epic.updateChatRunSettings": record("epic.updateChatRunSettings", {
         updated: true,
       }),
@@ -295,7 +303,14 @@ function mountScenario(scenario: Scenario): Mounted {
     }),
   );
   spineRef.value = spine;
-  recordNegotiatedHostManifest(hostId, MANIFEST);
+  const { "epic.setChatDescription": describe, ...withoutDescription } =
+    MANIFEST;
+  recordNegotiatedHostManifest(
+    hostId,
+    scenario.descriptionSupported
+      ? { ...withoutDescription, "epic.setChatDescription": describe }
+      : withoutDescription,
+  );
   const epic = newEmptyEpicSession(TASK_ID, hostId);
   seedTask(epic.store, chats, scenario.notInTree);
   const viewTabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
@@ -319,6 +334,7 @@ function mountScenario(scenario: Scenario): Mounted {
   return {
     requested,
     renames,
+    descriptions,
     deletes,
     archives,
     store: epic.store,
@@ -357,13 +373,13 @@ describe("a bot's settings dialog, with no Memory field", () => {
     expect(screen.queryByText(/memory/i)).toBeNull();
     expect(screen.queryByLabelText(/memory/i)).toBeNull();
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).queryAllByRole("textbox")).toHaveLength(1);
-    expect(within(dialog).getByRole("textbox").getAttribute("value")).toBe(
+    expect(within(dialog).queryAllByRole("textbox")).toHaveLength(2);
+    expect(within(dialog).getByLabelText("Name").getAttribute("value")).toBe(
       "Release helper",
     );
   });
 
-  it("holds Name, Mascot and Slack, in that order, and no other field", async () => {
+  it("holds Name, Description, Mascot and Slack, in that order, and no other field", async () => {
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
     const dialog = screen.getByRole("dialog");
@@ -372,7 +388,7 @@ describe("a bot's settings dialog, with no Memory field", () => {
     const headings = Array.from(
       dialog.querySelectorAll('label[data-slot="label"], span[id].font-medium'),
     ).map((heading) => heading.textContent.trim());
-    expect(headings).toEqual(["Name", "Mascot", "Slack"]);
+    expect(headings).toEqual(["Name", "Description", "Mascot", "Slack"]);
     expect(within(dialog).queryByText("Runs on")).toBeNull();
     expect(within(dialog).getByLabelText("Name")).toBeTruthy();
   });
@@ -431,6 +447,116 @@ describe("a bot's settings dialog, with no Memory field", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).not.toBeNull();
     expect(mounted.requested).toContain("epic.setChatAppearance");
+  });
+});
+
+describe("a bot's Description field", () => {
+  const STORED = "Reviews pull requests";
+
+  function mountWith(
+    chat: Partial<ChatProjection>,
+    rest: Partial<Scenario>,
+  ): Mounted {
+    return mountScenario(scenarioOf([botChat(chat)], rest));
+  }
+
+  const field = (): HTMLTextAreaElement =>
+    screen.getByLabelText("Description") as HTMLTextAreaElement;
+
+  it("shows the stored description", async () => {
+    mountWith({ description: STORED }, {});
+    await screen.findByRole("dialog");
+
+    expect(field().value).toBe(STORED);
+    expect(field().disabled).toBe(false);
+  });
+
+  it("saves an edit trimmed, and closes once it lands", async () => {
+    const mounted = mountWith({ description: STORED }, {});
+    await screen.findByRole("dialog");
+
+    fireEvent.change(field(), { target: { value: "  Triages issues \n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(mounted.descriptions).toEqual(["Triages issues"]);
+  });
+
+  it("saves a cleared field as null", async () => {
+    const mounted = mountWith({ description: STORED }, {});
+    await screen.findByRole("dialog");
+
+    fireEvent.change(field(), { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(mounted.descriptions).toEqual([null]);
+  });
+
+  it("sends no description write when the text is unchanged, even with stray spaces", async () => {
+    const mounted = mountWith({ description: STORED }, {});
+    await screen.findByRole("dialog");
+
+    fireEvent.change(field(), { target: { value: ` ${STORED} ` } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(mounted.requested).not.toContain("epic.setChatDescription");
+  });
+
+  it.each([
+    {
+      why: "the viewer does not own the bot",
+      chat: NOT_THEIRS,
+      rest: {},
+    },
+    {
+      why: "the host does not support the method",
+      chat: {},
+      rest: { descriptionSupported: false },
+    },
+  ])("is disabled when $why", async ({ chat, rest }) => {
+    mountWith({ description: STORED, ...chat }, rest);
+    await screen.findByRole("dialog");
+
+    expect(field().disabled).toBe(true);
+  });
+
+  it("stays open and says the description was not saved when the host does not apply it", async () => {
+    const mounted = mountWith(
+      { description: STORED },
+      { descriptionWriteLands: false },
+    );
+    await screen.findByRole("dialog");
+
+    fireEvent.change(field(), { target: { value: "Triages issues" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(
+      await screen.findByText(
+        "Couldn't save Description. Save again to retry.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(mounted.descriptions).toEqual(["Triages issues"]);
+  });
+
+  it("counts characters from 400 and not below", async () => {
+    mountWith({}, {});
+    await screen.findByRole("dialog");
+
+    fireEvent.change(field(), { target: { value: "a".repeat(399) } });
+    expect(screen.queryByText("399/500")).toBeNull();
+    expect(screen.queryByText(/^\d+\/500$/)).toBeNull();
+
+    fireEvent.change(field(), { target: { value: "a".repeat(400) } });
+    expect(screen.getByText("400/500")).toBeTruthy();
   });
 });
 
@@ -495,6 +621,8 @@ function scenarioOf(
 ): Scenario {
   return {
     mascotWriteLands: true,
+    descriptionWriteLands: true,
+    descriptionSupported: true,
     chats,
     notInTree: [],
     refusedDeletes: [],
