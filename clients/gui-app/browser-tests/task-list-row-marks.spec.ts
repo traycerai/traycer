@@ -97,6 +97,9 @@ interface Reading {
   readonly markBoxCut: boolean;
   readonly nameWidth: number;
   readonly nameNatural: number;
+  /** The name's right edge and the marks' left edge, or `null` with no marks. */
+  readonly nameRight: number;
+  readonly marksLeft: number | null;
   readonly hasTime: boolean;
   readonly foldedWordsKept: boolean;
   readonly chips: number;
@@ -118,6 +121,11 @@ function read(row: Locator): Promise<Reading> {
     const base = {
       nameWidth: name?.getBoundingClientRect().width ?? 0,
       nameNatural: nameText?.scrollWidth ?? 0,
+      nameRight: name?.getBoundingClientRect().right ?? 0,
+      marksLeft:
+        marks instanceof HTMLElement
+          ? marks.getBoundingClientRect().left
+          : null,
       hasTime: /\b\d+[smhd]\b|\bnow\b/.test(rowElement.textContent),
     };
     if (!(marks instanceof HTMLElement)) {
@@ -243,18 +251,45 @@ for (const form of FORMS) {
       expect((await read(rowOf(page, "many"))).more).toBe("+2");
     });
 
-    test("a row with a label keeps its name's floor beside it", async ({
-      page,
-    }) => {
-      for (const id of ROWS.filter(hasLabel)) {
+    test(
+      form.name === "192"
+        ? "a name under its floor sits only beside folded labels, and nothing overlaps it"
+        : "a row with a label keeps its name's floor beside it",
+      async ({ page }) => {
+        for (const id of ROWS.filter(hasLabel)) {
+          const reading = await read(rowOf(page, id));
+          const floor = Math.min(96, reading.nameNatural);
+          const under = reading.nameWidth < floor - 1;
+          if (form.name === "192") {
+            // The floor gives way only after the labels have folded.
+            expect
+              .soft(
+                under && reading.fit !== "glyphs",
+                `${id}: the name is ${String(reading.nameWidth)} wide beside ${String(reading.fit)} labels`,
+              )
+              .toBe(false);
+          } else {
+            expect
+              .soft(
+                reading.nameWidth,
+                `${id}: the name is ${String(reading.nameWidth)} wide`,
+              )
+              .toBeGreaterThanOrEqual(floor - 1);
+          }
+        }
+      },
+    );
+
+    test("the marks never overlap the name", async ({ page }) => {
+      for (const id of ROWS) {
         const reading = await read(rowOf(page, id));
-        const floor = Math.min(96, reading.nameNatural);
+        if (reading.marksLeft === null) continue;
         expect
           .soft(
-            reading.nameWidth,
-            `${id}: the name is ${String(reading.nameWidth)} wide`,
+            reading.marksLeft,
+            `${id}: the marks start at ${String(reading.marksLeft)}, the name ends at ${String(reading.nameRight)}`,
           )
-          .toBeGreaterThanOrEqual(floor - 1);
+          .toBeGreaterThanOrEqual(reading.nameRight - 0.5);
       }
     });
 
