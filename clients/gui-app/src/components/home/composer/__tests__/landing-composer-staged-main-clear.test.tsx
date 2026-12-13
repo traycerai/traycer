@@ -760,16 +760,14 @@ describe("a staged create queued across another window's Clear", () => {
         let becameIdle = false;
         const activity = { duplicate: false };
         const stopRuntime = runtime.store.subscribe((state) => {
-          if (state.isSubmitting) {
-            if (!wasSubmitting && becameIdle) {
-              activity.duplicate = true;
-              duplicateActivity = true;
-            }
-            wasSubmitting = true;
-          } else if (wasSubmitting && !becameIdle) {
+          if (state.isSubmitting && !wasSubmitting && becameIdle) {
+            activity.duplicate = true;
+            duplicateActivity = true;
+          } else if (!state.isSubmitting && wasSubmitting && !becameIdle) {
             becameIdle = true;
             runtimeIdle.resolve();
           }
+          wasSubmitting = state.isSubmitting;
         });
         stopObservations.push(stopRuntime);
         // Main's custody of this send is the initial handoff it saved: the
