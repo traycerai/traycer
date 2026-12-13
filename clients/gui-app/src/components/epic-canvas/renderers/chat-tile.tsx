@@ -5786,15 +5786,11 @@ function useChatTileSessionViewModel(
       viewerUserId,
     ],
   );
-  // Offered only where a press can send: the right to write, a host that
-  // handles reactions on an open stream (a press while it reconnects would
-  // send nothing), and a profile and chat settings already loaded.
+  // Offered only where a press can send: the right to write on an open stream
+  // with a profile (`canSendNextStep`, through `chatTileCanAct`), a host that
+  // handles reactions, and the chat's settings already loaded.
   const canReact =
-    canSendNextStep &&
-    servesReactions &&
-    state.connectionStatus === "open" &&
-    viewerUserId !== null &&
-    chatSettingsSeed !== null;
+    canSendNextStep && servesReactions && chatSettingsSeed !== null;
   const reactionsValue = useMemo<CourierReactionsValue>(
     () => ({
       reactions,

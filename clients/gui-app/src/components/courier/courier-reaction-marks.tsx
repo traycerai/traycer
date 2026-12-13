@@ -180,7 +180,8 @@ function OwnReaction(props: {
       }}
       className={cn(
         className,
-        "cursor-pointer transition-colors hover:bg-primary/25 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11",
+        // On touch the pill keeps its size; a hit area around it takes the tap.
+        "relative cursor-pointer transition-colors hover:bg-primary/25 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:after:absolute pointer-coarse:after:-inset-3 pointer-coarse:after:content-['']",
       )}
     >
       <span aria-hidden>{emoji}</span>
@@ -259,7 +260,9 @@ export function CourierReactionPicker(props: {
               }}
             >
               <span aria-hidden>{emoji}</span>
-              <span>{capitalized(courierReactionName(emoji))}</span>
+              <span className="whitespace-nowrap">
+                {capitalized(courierReactionName(emoji))}
+              </span>
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
