@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   agentFailurePresentation,
   presentationForUntypedCode,
-} from "@/components/chat/segments/agent-failure-presentation";
+} from "@traycer/protocol/host/agent/gui/agent-failure-presentation";
 
 describe("presentationForUntypedCode", () => {
   it.each(["CLAUDE_RUNTIME_DISPOSED", "HOST_SHUTDOWN"])(

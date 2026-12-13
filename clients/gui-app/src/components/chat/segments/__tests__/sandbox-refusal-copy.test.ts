@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  sandboxRefusalCopyFor,
-  unknownPayerFrozenRefusalCopy,
-} from "@/components/chat/segments/sandbox-refusal-copy";
+import { sandboxRefusalCopyFor } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
+import { unknownPayerFrozenRefusalCopy } from "@/components/chat/segments/sandbox-refusal-copy";
 
 const FROZEN_HEADLINE = "Paused: account out of credits";
 
