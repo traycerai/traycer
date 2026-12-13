@@ -2162,6 +2162,19 @@ function useChatTileAttachmentScope(input: {
   );
 }
 
+/**
+ * The tile's own owner: the live tile's tab names it, a published copy's tile
+ * does, and its cloud row when it has one.
+ */
+function tileOwnerUserIdOf(props: ChatTileSessionViewProps): string | null {
+  return (
+    props.ownerUserId ??
+    props.titleOwner?.ownerUserId ??
+    props.cloudChat?.identity.ownerUserId ??
+    null
+  );
+}
+
 function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const {
     blockId: composerHighlightBlockId,
@@ -2177,13 +2190,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const courierSkin = useCourierChatSkin(view.node.id);
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
-  // The tile's own owner: the live tile's tab names it, a published copy's
-  // tile does, and its cloud row when it has one.
-  const ownerUserId =
-    props.ownerUserId ??
-    props.titleOwner?.ownerUserId ??
-    props.cloudChat?.identity.ownerUserId ??
-    null;
+  const ownerUserId = tileOwnerUserIdOf(props);
   const tileChatOwner = useMemo(
     () => ({ hostId: props.ownerHostId ?? null, userId: ownerUserId }),
     [ownerUserId, props.ownerHostId],
