@@ -92,6 +92,7 @@ describe("openSource", () => {
   it("opens the communication graph directly, with no sub-page step", () => {
     const items = readSyncItems(openSource.getItems(ctx("group-1")));
     const commGraph = items.find((item) => item.id === "open:comm-graph");
+    expect(commGraph?.label).toBe("Agent office");
     expect(commGraph?.subpage).toBeNull();
     expect(commGraph?.label).toBe("Worker office");
     for (const keyword of ["worker", "workers", "agents", "a2a"]) {
