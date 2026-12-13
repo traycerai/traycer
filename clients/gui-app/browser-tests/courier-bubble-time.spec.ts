@@ -316,7 +316,7 @@ function unsettledLengths(
           ),
         );
       const rows = document.querySelectorAll("[data-row-key]");
-      const last = rows[rows.length - 1];
+      const last = [...rows].at(-1);
       if (last === undefined) throw new Error("no row");
       const unsettled: Settling[] = [];
       for (let length = from; length <= to; length += 1) {
@@ -406,7 +406,7 @@ function lastRowHeights(
           });
         });
       const rows = document.querySelectorAll("[data-row-key]");
-      const last = rows[rows.length - 1];
+      const last = [...rows].at(-1);
       if (last === undefined) throw new Error("no row");
       const heights: number[] = [];
       const textOf = (length: number): string =>
