@@ -1,4 +1,7 @@
-import type { NotificationFeedOccurrence } from "@traycer-clients/shared/notifications/feed-delivery";
+import type {
+  NotificationFeedOccurrence,
+  NotificationSenderMark,
+} from "@traycer-clients/shared/notifications/feed-delivery";
 import { useCallback, useEffect } from "react";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import type {
@@ -17,6 +20,7 @@ export interface NotificationShowRequest {
   readonly deliveryKey: string | null;
   readonly feedSource: NotificationFeedSource | null;
   readonly foregroundAppLocal: NotificationForegroundAppLocal | null;
+  readonly senderMark: NotificationSenderMark | null;
 }
 
 export type NotificationShow = (
@@ -40,6 +44,7 @@ export function useNotificationShow(): NotificationShow {
       feedSource,
       foregroundAppLocal,
       feedOccurrences,
+      senderMark,
     }) =>
       runnerHost.notifications.show(
         title,
@@ -50,6 +55,7 @@ export function useNotificationShow(): NotificationShow {
         feedSource,
         foregroundAppLocal,
         feedOccurrences ?? null,
+        senderMark,
       ),
     [runnerHost],
   );
