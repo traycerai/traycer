@@ -1357,6 +1357,17 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     ).toBeTruthy();
   });
 
+  it("is drawn muted, in small tabular type, with no bar over the bubble", () => {
+    render(<Bubble skin hidden={false} />);
+
+    const stamp = screen.getByTestId("courier-bubble-stamp");
+    expect(stamp.className).toContain("text-ui-xs");
+    expect(stamp.className).toContain("tabular-nums");
+    expect(stamp.className).toContain("text-muted-foreground");
+    expect(stamp.className).not.toContain("text-foreground");
+    expect(screen.queryByTestId("courier-sending-bar")).toBeNull();
+  });
+
   it("is hidden by the Layout timestamps setting, and absent in the Detailed view", () => {
     const { rerender } = render(<Bubble skin hidden />);
     expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
