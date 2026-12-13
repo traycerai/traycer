@@ -4223,10 +4223,6 @@ function landingHostDocumentIsStale(
   existing: LandingDraftTab | undefined,
 ): boolean {
   if (!landingDraftMayRestore(document.draftId)) return true;
-  // A New task or New factory stays on this device, so no host copy may
-  // replace it: the copy would drop its marker, and with it the environment
-  // the person chose.
-  if (existing !== undefined && isDeviceOnlyLandingDraft(existing)) return true;
   // Revision zero is an unknown cloud frontier, not an older host revision.
   return (
     existing !== undefined &&
