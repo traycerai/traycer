@@ -1,4 +1,8 @@
 import {
+  MentionOpenButton,
+  mentionTarget,
+} from "@/components/chat/mention-open-button";
+import {
   Bot,
   CircleDot,
   Folder,
@@ -36,6 +40,8 @@ interface ComposerMentionDecoratorProps {
   readonly density: ComposerInlineChipDensity;
   /** A sent message's `ComposerChipClipboardTwin`; `null` in a prompt box. */
   readonly clipboardTwin: ReactNode;
+  /** A sent message's chip opens what it names; a prompt box's does not. */
+  readonly openable: boolean;
 }
 
 interface DecoratorIconProps {
@@ -151,6 +157,7 @@ export function ComposerMentionDecorator({
   clipboardTwin,
   density,
   mention,
+  openable,
 }: ComposerMentionDecoratorProps): ReactElement {
   if (mention.contextType === "browser-tab") {
     return (
@@ -166,6 +173,7 @@ export function ComposerMentionDecorator({
       density={density}
       mention={mention}
       clipboardTwin={clipboardTwin}
+      openable={openable}
     />
   );
 }
@@ -226,8 +234,10 @@ function StaticMentionDecorator({
   clipboardTwin,
   density,
   mention,
+  openable,
 }: ComposerMentionDecoratorProps): ReactElement {
   const classNames = composerInlineChipClassNames(density);
+  const target = openable ? mentionTarget(mention) : null;
   const isPathMention =
     mention.contextType === "file" || mention.contextType === "folder";
   const label = isPathMention
@@ -237,6 +247,17 @@ function StaticMentionDecorator({
     ? (mention.absolutePath ?? mention.path)
     : mention.description;
   const filename = basenameOfPath(mention.path) || mention.path;
+  const body = (
+    <>
+      <DecoratorIcon
+        mention={mention}
+        filename={filename}
+        className={classNames.icon}
+      />
+      <span className={classNames.text}>{label}</span>
+      {clipboardTwin}
+    </>
+  );
   return (
     <TooltipWrapper
       label={tooltip}
@@ -244,19 +265,24 @@ function StaticMentionDecorator({
       sideOffset={undefined}
       align={undefined}
     >
-      <span
-        className={classNames.root}
-        data-composer-chip="mention"
-        contentEditable={false}
-      >
-        <DecoratorIcon
-          mention={mention}
-          filename={filename}
-          className={classNames.icon}
-        />
-        <span className={classNames.text}>{label}</span>
-        {clipboardTwin}
-      </span>
+      {target !== null ? (
+        <MentionOpenButton
+          target={target}
+          title={mention.label}
+          className={classNames.root}
+          data-composer-chip="mention"
+        >
+          {body}
+        </MentionOpenButton>
+      ) : (
+        <span
+          className={classNames.root}
+          data-composer-chip="mention"
+          contentEditable={false}
+        >
+          {body}
+        </span>
+      )}
     </TooltipWrapper>
   );
 }

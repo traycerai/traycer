@@ -615,6 +615,7 @@ function SampleTranscript() {
                           <ChatUserMessageContent
                             content={turn.prompt}
                             attachments={[]}
+                            openMentions={false}
                           />
                         </UserMessageBubble>
                       </div>

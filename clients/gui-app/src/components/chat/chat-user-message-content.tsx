@@ -15,6 +15,10 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ComposerChipClipboardTwin } from "@/components/chat/composer/nodes/composer-chip-clipboard-twin";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
 import {
+  MentionOpenButton,
+  mentionTarget,
+} from "@/components/chat/mention-open-button";
+import {
   createLegacyMentionAttachment,
   inferPathKind,
 } from "@/lib/composer/mentions";
@@ -56,6 +60,8 @@ function isGithubMentionContextType(
 interface ChatUserMessageContentProps {
   readonly content: string;
   readonly attachments: ReadonlyArray<Attachment>;
+  /** A mention's chip opens what it names (a sent message, not a sample). */
+  readonly openMentions: boolean;
 }
 
 /**
@@ -69,6 +75,7 @@ export const ChatUserMessageContent = memo(ChatUserMessageContentImpl);
 function ChatUserMessageContentImpl({
   content,
   attachments,
+  openMentions,
 }: ChatUserMessageContentProps): ReactNode {
   const segments = splitPromptIntoComposerSegments(content);
   if (segments.length === 0) return content;
@@ -88,6 +95,7 @@ function ChatUserMessageContentImpl({
       return (
         <ChatUserMessageMentionChip
           key={`m-${start}-${segment.path}`}
+          openable={openMentions}
           mention={
             mentionsByPath.get(segment.path) ??
             createLegacyMentionAttachment(segment.path)
@@ -102,6 +110,7 @@ function ChatUserMessageContentImpl({
 
 interface ChatUserMessageMentionChipProps {
   readonly mention: MentionAttachment;
+  readonly openable: boolean;
 }
 
 interface MentionChipIconProps {
@@ -114,8 +123,10 @@ const ChatUserMessageMentionChip = memo(ChatUserMessageMentionChipImpl);
 
 function ChatUserMessageMentionChipImpl({
   mention,
+  openable,
 }: ChatUserMessageMentionChipProps): ReactNode {
   useComposerChipSelection();
+  const target = openable ? mentionTarget(mention) : null;
   const pathKind = mention.pathKind ?? inferPathKind(mention.path);
   // A GitHub mention's `path` is a synthetic token (`github-pr:org/repo#12`),
   // not a filesystem path: taking its basename would read `repo#12`, and
@@ -141,6 +152,17 @@ function ChatUserMessageMentionChipImpl({
     "epicId" in mention
       ? mention.description
       : (mention.absolutePath ?? mention.path);
+  const body = (
+    <>
+      <MentionChipIcon
+        mention={mention}
+        pathKind={pathKind}
+        filename={filename}
+      />
+      <span className="truncate">{label}</span>
+      <MentionClipboardTwin mention={mention} />
+    </>
+  );
   return (
     <TooltipWrapper
       label={tooltip}
@@ -148,15 +170,20 @@ function ChatUserMessageMentionChipImpl({
       sideOffset={undefined}
       align={undefined}
     >
-      <span className={SENT_CHIP_CLASS} data-composer-chip="mention">
-        <MentionChipIcon
-          mention={mention}
-          pathKind={pathKind}
-          filename={filename}
-        />
-        <span className="truncate">{label}</span>
-        <MentionClipboardTwin mention={mention} />
-      </span>
+      {target !== null ? (
+        <MentionOpenButton
+          target={target}
+          title={mention.label}
+          className={SENT_CHIP_CLASS}
+          data-composer-chip="mention"
+        >
+          {body}
+        </MentionOpenButton>
+      ) : (
+        <span className={SENT_CHIP_CLASS} data-composer-chip="mention">
+          {body}
+        </span>
+      )}
     </TooltipWrapper>
   );
 }

@@ -255,6 +255,7 @@ export function UserMessageBody({
           <ChatUserMessageContent
             content={message.content}
             attachments={message.attachments}
+            openMentions
           />
         </div>
       </>
@@ -726,6 +727,7 @@ function UserMessageDisplayBody(props: {
       <ChatUserMessageContent
         content={props.message.content}
         attachments={props.message.attachments}
+        openMentions
       />
     );
   }

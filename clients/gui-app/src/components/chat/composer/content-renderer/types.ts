@@ -38,6 +38,8 @@ export interface ComposerContentCodeBlockRenderArgs {
 export interface ComposerContentRenderProfile {
   readonly inlineChipClassNames: ComposerInlineChipClassNames;
   readonly inlineChipDensity: ComposerInlineChipDensity;
+  /** A mention's chip opens what it names: in a sent message, not a minimap row or a preview. */
+  readonly openMentions: boolean;
   readonly renderRoot: (args: ComposerContentRootRenderArgs) => ReactNode;
   readonly renderTopLevelNode: (
     args: ComposerContentTopLevelNodeRenderArgs,
