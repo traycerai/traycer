@@ -34,6 +34,11 @@ import {
   selectsDataControlCommand,
 } from "./data-migration/commands/data-control-entry";
 import { runHandedOffDataMove } from "./data-migration/commands/data-migrate";
+import {
+  forceInsideHostTreeError,
+  posixHostAncestry,
+} from "./host/host-process-tree";
+import { triggerFromEnvironment } from "./host/update-run";
 import { withWindowsEnsureUntilMutate } from "./host/windows-host-stop-handoff";
 import {
   clearWindowsHostHandoffFailure,
@@ -535,6 +540,32 @@ function withRunner(
         },
       );
       return;
+    }
+    // Check the original caller before Linux can relocate it. Windows hands
+    // in-tree commands to a worker outside the host's process tree below.
+    if (
+      process.platform !== "win32" &&
+      optsBag.force === true &&
+      (commandPath === "host restart" ||
+        (commandPath === "host update" &&
+          typeof optsBag.ackNonce !== "string" &&
+          typeof optsBag.intent !== "string"))
+    ) {
+      const ancestry = await posixHostAncestry(config.environment);
+      // The reconciler launches channel updates without a nonce or intent.
+      // A terminal can inherit the trigger, and a one-off shell can exec
+      // the CLI as a direct child of the host. Neither alone is enough.
+      const channelUpdate =
+        commandPath === "host update" &&
+        ancestry === "direct" &&
+        triggerFromEnvironment(readonlyEnv()) !== "manual";
+      if (ancestry !== null && !channelUpdate) {
+        await runCommand(
+          () => Promise.reject(forceInsideHostTreeError(commandPath)),
+          flags,
+        );
+        return;
+      }
     }
     const windowsStop = windowsHostStopCommand(commandPath);
     const windowsHostStop =

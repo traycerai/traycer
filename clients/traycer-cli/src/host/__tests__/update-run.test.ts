@@ -4529,6 +4529,9 @@ describe("ported: buildHostUpdateCommand composite", () => {
 
     await expect(runUpdate({})).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_BUSY,
+      exitCode: 1,
+      message:
+        "The update to 2.0.0 is queued until the host finishes its work. To view it or choose Force update…, open Settings → this host → Updates in the Traycer app.",
       details: { stagedVersion: "2.0.0" },
     });
     // The stage is kept, never discarded on a park.
@@ -8769,9 +8772,11 @@ describe("ported: the activation arm's under-lock re-read (#1752 round 14)", () 
     );
     expect(rejection).toMatchObject({
       code: CLI_ERROR_CODES.HOST_BUSY,
+      exitCode: 1,
       details: { stagedVersion: "4.0.0" },
+      message:
+        "The update to 2.0.0 is queued until the host finishes its work. Host 4.0.0 stays staged. To view it or choose Restart, open Settings → this host → Updates in the Traycer app.",
     });
-    expect(String(rejection)).toMatch(/Host 4\.0\.0 stays staged/);
     const record = await requireRecord();
     expect(record.phase).toBe("waiting-to-activate");
   });
