@@ -123,6 +123,13 @@ function TeammateThreadList(props: {
   return props.bots.map((bot) => (
     <div key={bot.key} className="flex flex-col">
       <PanelGroupHeading
+        lead={
+          <BotMascot
+            chatId={bot.chat.identity.chatId}
+            appearance={null}
+            size="xs"
+          />
+        }
         label={displayTitle(bot.chat.title ?? "", "bot")}
         count={bot.threads.length}
         add={null}

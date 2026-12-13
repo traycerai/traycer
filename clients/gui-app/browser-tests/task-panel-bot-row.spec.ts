@@ -282,7 +282,7 @@ test("a set-aside bot's row opens nothing wherever it is pressed, and offers Rep
   await pictureOf(row, test.info(), "task-panel-bot-row-set-aside");
 
   for (const target of [
-    page.getByTestId(`bot-mascot-${SET_ASIDE_BOT_ID}`),
+    row.getByTestId(`bot-mascot-${SET_ASIDE_BOT_ID}`),
     row.getByText("Old helper", { exact: true }),
     row.getByText("Couldn't be updated", { exact: true }),
   ]) {

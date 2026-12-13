@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from "react";
 import { Lock } from "lucide-react";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import {
   CHAT_POWERS_ROW_LINE,
@@ -126,6 +127,17 @@ export function TaskPanelThreadsTab(props: {
           groups.map(({ bot, threads }) => (
             <div key={bot.chat.id} className="flex flex-col">
               <PanelGroupHeading
+                lead={
+                  <TaskChatMark
+                    chat={{
+                      chatId: bot.chat.id,
+                      ownerUserId: null,
+                      hostId: bot.chat.hostId,
+                    }}
+                    className="size-3.5"
+                    fallback={null}
+                  />
+                }
                 label={displayTitle(bot.chat.title, "bot")}
                 count={threads.length}
                 add={null}
