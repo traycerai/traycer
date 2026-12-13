@@ -14,6 +14,7 @@ import {
   BROWSER_FIELD_READER_STOP,
   type BrowserFieldReaderSample,
 } from "@traycer/protocol/host/browser/field-reader";
+import * as inputTurn from "../browser-input-turn";
 import { BrowserFieldObserver } from "../browser-field-observer";
 import type { BrowserFieldSubscription } from "../browser-field-observer";
 import { createHarness } from "../../debug/__tests__/browser-debug-session-test-support";
@@ -2423,6 +2424,8 @@ describe("BrowserFieldObserver", () => {
     const reader = subscribe(h.observer);
     let refusal: string | null = null;
     let deferredStartPending = false;
+    const wait = inputTurn.waitForInputBudget;
+    const budget = vi.spyOn(inputTurn, "waitForInputBudget");
     try {
       await expect(reader.ready).resolves.toBe(true);
       h.webContents.debugger.deferResponseForExpression(
@@ -2446,6 +2449,17 @@ describe("BrowserFieldObserver", () => {
         h.webContents.debugger.commands,
         BROWSER_FIELD_READER_OBSERVE,
       );
+      let entered!: () => void;
+      const waitingForStart = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      budget.mockImplementationOnce((callback, signal, work) =>
+        wait(callback, signal, () => {
+          const pending = work();
+          entered();
+          return pending;
+        }),
+      );
       const pendingRead = h.observer.apply(
         {
           kind: "read",
@@ -2456,6 +2470,7 @@ describe("BrowserFieldObserver", () => {
           if (refusal !== null) throw new Error(refusal);
         },
       );
+      await waitingForStart;
       refusal = "the read expired";
       h.webContents.debugger.resolveResponseForExpression(
         "Runtime.evaluate",
@@ -2479,6 +2494,7 @@ describe("BrowserFieldObserver", () => {
         ),
       ).toBe(false);
     } finally {
+      budget.mockRestore();
       if (deferredStartPending) {
         h.webContents.debugger.resolveResponseForExpression(
           "Runtime.evaluate",
