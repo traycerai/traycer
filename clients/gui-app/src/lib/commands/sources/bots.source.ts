@@ -49,7 +49,8 @@ function taskBotItems(
   for (const chatId of state.chats.allIds) {
     if (chatId === shownChatId) continue;
     if (taskPanelChatList(state, chatId) !== "bots") continue;
-    const name = displayTitle(state.chats.byId[chatId].title, "bot");
+    const chat = state.chats.byId[chatId];
+    const name = displayTitle(chat.title, "bot");
     items.push({
       // Pins and recents are kept by id across tasks: a chat id names a chat
       // only within its task.
@@ -61,6 +62,11 @@ function taskBotItems(
       scope: "bots",
       shortcut: null,
       actionId: null,
+      botChat: {
+        taskId,
+        chatId,
+        hostId: chat.hostId ?? null,
+      },
       run: () => {
         openTaskChat(taskId, chatId, null);
       },

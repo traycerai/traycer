@@ -8,6 +8,7 @@ import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-s
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { HoverCard } from "@/components/ui/hover-card";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { OwnerWorkspaceMetadataContent } from "@/components/worktree/worktree-pr-metadata";
 import type { WorktreePrReference } from "@/components/worktree/worktree-pr-metadata-model";
 import { WorktreeOwnerSettingsHeader } from "@/components/worktree/worktree-owner-settings-header";
@@ -111,10 +112,22 @@ export function WorktreeOwnerMetadataTooltip(props: {
           data-testid={`chat-navigator-worktree-hover-${props.ownerId}`}
         >
           <span
-            className="block w-0 min-w-full break-words border-b border-border/70 px-3 py-2 text-ui-sm font-medium text-foreground"
+            className="flex w-0 min-w-full items-center gap-1.5 border-b border-border/70 px-3 py-2 text-ui-sm font-medium break-words text-foreground"
             data-testid={`chat-navigator-hover-title-${props.ownerId}`}
           >
-            {props.title}
+            {props.ownerKind === "chat" ? (
+              <OpenTaskChatMark
+                epicId={props.epicId}
+                chat={{
+                  chatId: props.ownerId,
+                  ownerUserId: null,
+                  hostId: props.hostId,
+                }}
+                className="size-3.5"
+                fallback={null}
+              />
+            ) : null}
+            <span className="min-w-0 flex-1 break-words">{props.title}</span>
           </span>
           {props.hostSection === undefined ||
           props.hostSection === null ? null : (

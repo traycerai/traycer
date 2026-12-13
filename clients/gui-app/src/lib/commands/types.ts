@@ -120,6 +120,12 @@ export interface CommandItem {
   readonly readDisabled?: () => boolean;
   /** Keep the current picker mounted for an inline action such as Retry. */
   readonly keepOpen?: boolean;
+  /** Bot chat identity for root "Bots" rows, so the palette draws the bot's mascot. */
+  readonly botChat?: {
+    readonly taskId: string;
+    readonly chatId: string;
+    readonly hostId: string | null;
+  };
   /** Agent-tree presentation metadata used by the unified Agents opener. */
   readonly agentTreeRow?: {
     readonly nodeId: string;
