@@ -73,7 +73,7 @@ function CommandInput({
         <CommandPrimitive.Input
           data-slot="command-input"
           className={cn(
-            "w-full text-ui-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 group-data-[variant=opener]/command:pr-2 group-data-[variant=opener]/command:placeholder:opacity-100",
+            "w-full text-ui-sm outline-hidden disabled:cursor-not-allowed disabled:opacity-50 group-data-[variant=opener]/command:pr-2 group-data-[variant=opener]/command:placeholder:text-muted-foreground group-data-[variant=opener]/command:placeholder:opacity-100",
             className,
           )}
           {...props}

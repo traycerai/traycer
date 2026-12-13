@@ -719,11 +719,18 @@ interface SubpageViewProps {
   readonly subpage: CommandSubpage;
   readonly ctx: CommandContext;
   readonly onSelect: (item: CommandItemShape) => void;
+  /**
+   * Shown via `CommandEmpty` when a non-empty search matches zero rows.
+   * Provided by the inline pane opener; omitted by the global command palette
+   * so global sub-pages keep their existing empty-filter behavior.
+   */
+  readonly emptySearchMessage?: string;
 }
 
 export function SubpageView(props: SubpageViewProps) {
-  const { subpage, ctx, onSelect } = props;
-  const search = useCommandState((state) => state.search);
+  const { subpage, ctx, onSelect, emptySearchMessage } = props;
+  const search =
+    useCommandState((state): string | undefined => state.search) ?? "";
   const items = subpage.useItems(ctx);
   if (subpage.id === "open:browser") {
     return <BrowserSubpageView items={items} onSelect={onSelect} />;
@@ -742,8 +749,8 @@ export function SubpageView(props: SubpageViewProps) {
     <>
       {items.length === 0 ? (
         <CommandEmpty>Nothing available.</CommandEmpty>
-      ) : search.trim().length > 0 ? (
-        <CommandEmpty>No matches</CommandEmpty>
+      ) : emptySearchMessage !== undefined && search.trim().length > 0 ? (
+        <CommandEmpty>{emptySearchMessage}</CommandEmpty>
       ) : null}
       <CommandGroup heading={subpage.title}>{rows}</CommandGroup>
     </>
