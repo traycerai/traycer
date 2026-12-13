@@ -1,4 +1,8 @@
-import type { StageConfiguration, StageShape } from "@/lib/sandboxes/sandbox-stage-model";
+import { isRecord } from "@/lib/editor/prosemirror-json";
+import type {
+  StageConfiguration,
+  StageShape,
+} from "@/lib/sandboxes/sandbox-stage-model";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 
 /** Rebuilds a persisted target field by field: storage is untrusted. */
@@ -68,8 +72,4 @@ function parseShape(value: unknown): StageShape | null {
         ? value.destroyAfterRestingMinutes
         : null,
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
