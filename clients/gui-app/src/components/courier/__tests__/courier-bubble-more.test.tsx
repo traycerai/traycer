@@ -30,6 +30,7 @@ import {
   CourierChatScopeContext,
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
+import { CourierTouchLayer } from "@/components/courier/courier-touch-actions";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   chatProjection,
@@ -196,34 +197,20 @@ describe("a bot's bubble in its conversation", () => {
 });
 
 describe("on a phone", () => {
-  it("draws Copy text at Reply's size, inside the line's touch scope", () => {
+  it("draws Copy text at Reply's size in the strip a tap on the bubble shows over the list", () => {
     mobile.phone = true;
-    renderIn(
-      <CourierBubbleLine
-        place="below"
-        align="end"
-        bubble={null}
-        column={null}
-        actions={
-          <CourierBubbleActions
-            scope={SCOPE}
-            author="You"
-            anchor={{ messageId: "m-1", at: null, text: "hello" }}
-            quoted={{ kind: "message", messageId: "m-1" }}
-            details={null}
-            more={[copyEntry(false)]}
-            react={null}
-          />
-        }
-      />,
-    );
+    renderIn(<TappableBubble />);
+    expect(screen.queryByTestId("courier-bubble-line")).toBeNull();
+
+    fireEvent.pointerDown(screen.getByText("hello"));
+    fireEvent.click(screen.getByText("hello"));
 
     const line = screen.getByTestId("courier-bubble-line");
-    expect(line.hasAttribute("data-mobile-shell-touch-scope")).toBe(true);
+    expect(screen.getByTestId("courier-touch-layer").contains(line)).toBe(true);
     const copy = within(line).getByRole("button", { name: "Copy text" });
     const reply = within(line).getByRole("button", { name: "Reply" });
-    expect(reply.getAttribute("data-size")).toBe("icon");
-    expect(copy.getAttribute("data-size")).toBe("icon");
+    expect(reply.getAttribute("data-size")).toBe("icon-sm-touch");
+    expect(copy.getAttribute("data-size")).toBe("icon-sm-touch");
     expect(copy.className).toBe(reply.className);
   });
 
@@ -241,6 +228,35 @@ describe("on a phone", () => {
   });
 });
 
+/** A bubble in a touch layer, as the conversation draws one, with its actions. */
+function TappableBubble(): ReactNode {
+  const [bubble, setBubble] = useState<HTMLElement | null>(null);
+  const [column, setColumn] = useState<HTMLElement | null>(null);
+  return (
+    <CourierTouchLayer>
+      <div ref={setColumn}>
+        <div ref={setBubble}>hello</div>
+        <CourierBubbleLine
+          align="end"
+          bubble={bubble}
+          column={column}
+          actions={
+            <CourierBubbleActions
+              scope={SCOPE}
+              author="You"
+              anchor={{ messageId: "m-1", at: null, text: "hello" }}
+              quoted={{ kind: "message", messageId: "m-1" }}
+              details={null}
+              more={[copyEntry(false)]}
+              react={null}
+            />
+          }
+        />
+      </div>
+    </CourierTouchLayer>
+  );
+}
+
 /** A line whose bubble fills its column, so there is no room beside the bubble. */
 function FloatOnEdge(): ReactNode {
   const [bubble, setBubble] = useState<HTMLElement | null>(null);
@@ -249,7 +265,6 @@ function FloatOnEdge(): ReactNode {
     <div ref={setColumn}>
       <div ref={setBubble} />
       <CourierBubbleLine
-        place="edge"
         align="start"
         bubble={bubble}
         column={column}
