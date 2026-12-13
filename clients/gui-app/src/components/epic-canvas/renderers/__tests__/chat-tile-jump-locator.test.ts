@@ -827,6 +827,7 @@ describe("a `person-reply` jump target", () => {
   /** One assistant record drawn as two rows around a steer. */
   function slicedRecord(
     firstRowSegments: ReadonlyArray<MessageSegment>,
+    secondRowSegments: ReadonlyArray<MessageSegment> = [],
   ): ReadonlyArray<ChatMessage> {
     return [
       {
@@ -834,7 +835,7 @@ describe("a `person-reply` jump target", () => {
         persistentMessageId: RECORD,
       },
       {
-        ...messageWithSegments("row-b", []),
+        ...messageWithSegments("row-b", secondRowSegments),
         persistentMessageId: RECORD,
       },
     ];
@@ -843,39 +844,75 @@ describe("a `person-reply` jump target", () => {
   const FIRST = "The release shipped to every region";
   const SECOND = "The rollback plan is ready";
 
-  it("lands on the send's block in the row holding it, not the record's trailing row", () => {
-    const messages = slicedRecord([personSend("send-1", FIRST, 1)]);
-    const blockId = landingBlockIdForJumpTarget(messages, {
+  function landOn(
+    messages: ReadonlyArray<ChatMessage>,
+    snippet: string,
+    at: number,
+  ): string | null {
+    return landingBlockIdForJumpTarget(messages, {
       kind: "person-reply",
       messageId: RECORD,
-      text: "shipped to every",
+      snippet,
+      at,
     });
+  }
 
-    expect(blockId).toBe("send-1");
+  it("lands on the send's block in the row holding it, not the record's trailing row", () => {
+    const messages = slicedRecord([personSend("send-1", FIRST, 1)]);
+
+    expect(landOn(messages, FIRST, FIRST.indexOf("shipped"))).toBe("send-1");
     expect(messageIdForBlock(messages, "send-1")).toBe("row-a");
   });
 
-  it("picks the send whose text holds the hit's text, and falls back to the first send", () => {
+  it("maps the match's offset in the joined sends to the send it falls in, and falls back to the first send when the snippet is not found", () => {
     const messages = slicedRecord([
       personSend("send-1", FIRST, 1),
       personSend("send-2", SECOND, 2),
     ]);
-    const landOn = (text: string) =>
-      landingBlockIdForJumpTarget(messages, {
-        kind: "person-reply",
-        messageId: RECORD,
-        text,
-      });
+    const joined = `${FIRST}\n${SECOND}`;
 
-    expect(landOn("rollback plan")).toBe("send-2");
-    expect(landOn("no such words")).toBe("send-1");
+    expect(landOn(messages, joined, joined.indexOf("rollback"))).toBe("send-2");
+    expect(landOn(messages, "no such words", 0)).toBe("send-1");
+  });
+
+  it("lands a match inside a later send on it, not on an earlier send that holds the word", () => {
+    const messages = slicedRecord([
+      personSend("send-1", "friendship", 1),
+      personSend("send-2", "ship", 2),
+    ]);
+
+    expect(landOn(messages, "friendship\nship", 11)).toBe("send-2");
+  });
+
+  it("lands on the completed retry, not on an errored send of the same text before a steer", () => {
+    const errored: ToolSegment = {
+      ...personSend("send-errored", "The release shipped", 1),
+      status: "errored",
+      error: null,
+    };
+    const messages = slicedRecord(
+      [errored],
+      [personSend("send-retry", "The release shipped", 2)],
+    );
+
+    expect(landOn(messages, "The release shipped", 4)).toBe("send-retry");
+    expect(messageIdForBlock(messages, "send-retry")).toBe("row-b");
+  });
+
+  it("lands on nothing when the record's only send to the person was refused", () => {
+    const messages = slicedRecord([
+      { ...personSend("send-errored", FIRST, 1), status: "errored" },
+    ]);
+
+    expect(landOn(messages, FIRST, 0)).toBeNull();
   });
 
   it("asks the host to locate the record until a row of it is rendered", () => {
     const target = {
       kind: "person-reply",
       messageId: RECORD,
-      text: "shipped",
+      snippet: "shipped",
+      at: 0,
     } as const;
     const ask = (messages: ReadonlyArray<ChatMessage>) =>
       hostLocatorForJumpTarget({

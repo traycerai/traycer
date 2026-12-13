@@ -362,25 +362,25 @@ describe("chatSearchHitJumpTarget", () => {
     ).toEqual({ kind: "message", messageId: "record-1" });
   });
 
-  it("names a reply by its snippet without the host's ellipses", () => {
+  it("names a reply by its snippet without the host's ellipses, and the match's offset in it", () => {
     const text = "…the release shipped to every region…";
     expect(
       chatSearchHitJumpTarget(replyHit(text, text.indexOf("shipped"))),
     ).toEqual({
       kind: "person-reply",
       messageId: "record-1",
-      text: "the release shipped to every region",
+      snippet: "the release shipped to every region",
+      at: "the release ".length,
     });
   });
 
-  it("names only the line of the snippet that holds the match when two sends are joined", () => {
-    const text = "Rollout started\nthe release shipped there";
-    expect(
-      chatSearchHitJumpTarget(replyHit(text, text.indexOf("shipped"))),
-    ).toEqual({
+  it("keeps the offset of a snippet the host did not clip", () => {
+    const text = "friendship\nship";
+    expect(chatSearchHitJumpTarget(replyHit(text, 11))).toEqual({
       kind: "person-reply",
       messageId: "record-1",
-      text: "the release shipped there",
+      snippet: text,
+      at: 11,
     });
   });
 });

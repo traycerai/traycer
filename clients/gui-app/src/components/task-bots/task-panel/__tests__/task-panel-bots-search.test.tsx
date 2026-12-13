@@ -453,7 +453,8 @@ describe("TaskPanelBotsTab task search", () => {
     ).toEqual({
       kind: "person-reply",
       messageId: `${BOT_ID}-message`,
-      text: "the release shipped",
+      snippet: "the release shipped",
+      at: 0,
     });
   });
 
@@ -502,7 +503,8 @@ describe("TaskPanelBotsTab task search", () => {
     ).toEqual({
       kind: "person-reply",
       messageId: `${BOT_ID}-message`,
-      text: "the release shipped",
+      snippet: "the release shipped",
+      at: 0,
     });
   });
 
@@ -678,6 +680,60 @@ describe("TaskPanelBotsTab task search", () => {
         chatTranscriptJumpKey(HOST_ID, STRAY_ID)
       ]?.target,
     ).toEqual({ kind: "message", messageId: `${STRAY_ID}-message` });
+  });
+
+  it("lands a reply hit on an archived thread under Other chats on its send, as an open one does", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 1 },
+    });
+    const LONE = "task-search-lone-reply-thread";
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const { chats } = handle.store.getState();
+    const lone = chatProjection(LONE, {
+      title: "Lone reply thread",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "thread",
+      threadOf: BOT_ID,
+      archivedAt: 9,
+    });
+    act(() => {
+      handle.store.setState({
+        chats: {
+          byId: { ...chats.byId, [LONE]: lone },
+          allIds: [...chats.allIds, LONE],
+        },
+      });
+    });
+    setMessageMatchesByTiers(
+      [
+        {
+          ...messageMatch(LONE, "reply", "the release shipped"),
+          title: lone.title,
+        },
+      ],
+      [],
+    );
+    renderPanel();
+    await user.type(searchInput(), "shipped");
+    const region = await screen.findByRole("region", {
+      name: "Other chats in this task",
+    });
+    await user.click(
+      within(region).getByRole("button", { name: /Lone reply thread/ }),
+    );
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey(HOST_ID, LONE)
+      ]?.target,
+    ).toEqual({
+      kind: "person-reply",
+      messageId: `${LONE}-message`,
+      snippet: "the release shipped",
+      at: 0,
+    });
   });
 
   it("does not open a set-aside bot's result", async () => {

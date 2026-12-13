@@ -26,7 +26,8 @@ declare global {
       readonly requestJump: (target: {
         readonly kind: string;
         readonly messageId?: string;
-        readonly text?: string;
+        readonly snippet?: string;
+        readonly at?: number;
       }) => void;
     };
   }
@@ -344,8 +345,8 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
   const SPLIT_SEND_ID = "send-split";
   const SPLIT_RECORD = "record-split";
 
-  async function openSplit(page: Page): Promise<void> {
-    await page.goto(`${fixture("courier-quote-jump")}?split=1`);
+  async function openSplit(page: Page, mode = "1"): Promise<void> {
+    await page.goto(`${fixture("courier-quote-jump")}?split=${mode}`);
     await page.waitForFunction(() => window.__quoteJumpProbe?.ready === true);
     await expect(page.locator(SCROLLER)).toBeVisible();
     await nextFrames(page, 4);
@@ -356,14 +357,15 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
   }) => {
     await openSplit(page);
     await page.evaluate(
-      ([messageId, text]) => {
+      ([messageId, snippet]) => {
         window.__quoteJumpProbe?.requestJump({
           kind: "person-reply",
           messageId,
-          text,
+          snippet,
+          at: snippet.indexOf("shipped"),
         });
       },
-      [SPLIT_RECORD, "shipped to every"],
+      [SPLIT_RECORD, "The release shipped to every region"],
     );
     await page.waitForFunction(
       () => (window.__quoteJumpProbe?.landings().length ?? 0) > 0,
@@ -380,6 +382,33 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
       ),
     ).toBeVisible();
     await expect(page.getByText("Private working notes")).toHaveCount(0);
+  });
+
+  test("a person-reply jump lands on the completed retry after a steer, and the refused send is not drawn", async ({
+    page,
+  }) => {
+    await openSplit(page, "retry");
+    await page.evaluate(
+      ([messageId, snippet]) => {
+        window.__quoteJumpProbe?.requestJump({
+          kind: "person-reply",
+          messageId,
+          snippet,
+          at: snippet.indexOf("shipped"),
+        });
+      },
+      [SPLIT_RECORD, "The release shipped to every region"],
+    );
+    await page.waitForFunction(
+      () => (window.__quoteJumpProbe?.landings().length ?? 0) > 0,
+    );
+    await nextFrames(page, SETTLE_FRAMES);
+
+    expect(
+      await page.evaluate(() => window.__quoteJumpProbe?.landings()),
+    ).toEqual([SPLIT_TRAILING_ROW]);
+    await expect(blockOf(page, "send-retry")).toBeInViewport();
+    await expect(blockOf(page, "send-errored")).toHaveCount(0);
   });
 
   test("a plain message jump to the same record lands on its trailing row", async ({

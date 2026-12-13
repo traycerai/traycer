@@ -112,9 +112,12 @@ const SEND_TEXT = (exchange: number, part: string): string =>
 /**
  * `?split=1` draws one bot record as two rows around work the bots view does
  * not draw: the first holds a send to the person, the second only private
- * prose, as a record with a steer in it is projected.
+ * prose, as a record with a steer in it is projected. `?split=retry` instead
+ * holds a refused send of the same text in the first row, and its completed
+ * retry, after the steer, in the second.
  */
-const SPLIT = new URLSearchParams(window.location.search).get("split") === "1";
+const SPLIT_MODE = new URLSearchParams(window.location.search).get("split");
+const SPLIT = SPLIT_MODE === "1" || SPLIT_MODE === "retry";
 const SPLIT_EXCHANGE = 5;
 const SPLIT_RECORD = "record-split";
 const SPLIT_SEND_ID = "send-split";
@@ -193,16 +196,29 @@ function conversation(): ChatMessage[] {
       content: QUESTION_TEXT(exchange),
     });
     if (SPLIT && exchange === SPLIT_EXCHANGE) {
+      const retry = SPLIT_MODE === "retry";
+      const first = retry
+        ? [
+            {
+              ...bubbleSend("send-errored", SPLIT_SEND_TEXT, undefined),
+              status: "errored" as const,
+            },
+          ]
+        : [bubbleSend(SPLIT_SEND_ID, SPLIT_SEND_TEXT, undefined)];
       rows.push({
-        ...botRow(exchange * 2 + 1, at + 10, [
-          bubbleSend(SPLIT_SEND_ID, SPLIT_SEND_TEXT, undefined),
-        ]),
+        ...botRow(exchange * 2 + 1, at + 10, first),
         persistentMessageId: SPLIT_RECORD,
       });
       rows.push({
-        ...makeMessageAt(900, "assistant", at + 20),
+        ...(retry
+          ? botRow(900, at + 20, [
+              bubbleSend("send-retry", SPLIT_SEND_TEXT, undefined),
+            ])
+          : {
+              ...makeMessageAt(900, "assistant", at + 20),
+              completedAt: at + 30,
+            }),
         content: SPLIT_PROSE,
-        completedAt: at + 30,
         persistentMessageId: SPLIT_RECORD,
       });
       continue;
