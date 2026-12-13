@@ -489,10 +489,10 @@ describe("NotificationsBell", () => {
     });
 
     // 150 to attend to and no task waiting on the person: the failures keep
-    // their red count, exact and uncapped; amber would claim a task is
-    // waiting.
+    // their red count, capped at 99+ like every badge; amber would claim a
+    // task is waiting.
     const failures = screen.getByTestId("notifications-attention-badge");
-    expect(failures.textContent).toBe("150");
+    expect(failures.textContent).toBe("99+");
     expect(failures.classList.contains("bg-destructive")).toBe(true);
     expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
     expect(screen.queryByTestId("notifications-quiet-dot")).toBeNull();
@@ -528,26 +528,33 @@ describe("NotificationsBell", () => {
     expect(screen.queryByTestId("notifications-attention-badge")).toBeNull();
   });
 
-  it("rolls the badge count through the shared primitive, ungrouped, and lets the badge leave", () => {
-    const runnerHost = createRunnerHost();
-    mountBell(runnerHost, undefined);
+  it("prints the number up to 99 and 99+ above it, on the Needs you badge", () => {
+    mountBell(createRunnerHost(), undefined);
     expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
 
-    act(() => {
-      useNeedsYouTaskCountStore.setState({ count: 1234 });
-    });
-
-    const badge = screen.getByTestId("notifications-needs-you-badge");
-    // Four figures stay four figures. This badge is 16px tall and has no
-    // `99+` cap of its own, so a thousands separator would both widen it and
-    // have to roll in and out on the way past 999.
+    for (const [count, text] of [
+      [99, "99"],
+      [100, "99+"],
+      [1000, "99+"],
+    ] as const) {
+      act(() => {
+        useNeedsYouTaskCountStore.setState({ count });
+      });
+      const badge = screen.getByTestId("notifications-needs-you-badge");
+      expect({
+        count,
+        count_text: screen.getByTestId("notifications-needs-you-count")
+          .textContent,
+        badge: badge.textContent,
+      }).toEqual({ count, count_text: text, badge: text });
+      // The count sits inside an already-hidden badge; the button's own
+      // sentence is the whole accessible story, and a second one would
+      // double it.
+      expect(badge.getAttribute("aria-hidden")).toBe("true");
+    }
     expect(
-      screen.getByTestId("notifications-needs-you-count").textContent,
-    ).toBe("1234");
-    expect(badge.textContent).toBe("1234");
-    // The count sits inside an already-hidden badge; the button's own sentence
-    // is the whole accessible story, and a second one would double it.
-    expect(badge.getAttribute("aria-hidden")).toBe("true");
+      screen.getByTestId("notifications-bell").getAttribute("aria-label"),
+    ).toMatch(/^Notifications, 1000 need you/);
 
     act(() => {
       useNeedsYouTaskCountStore.setState({ count: 0 });
@@ -557,6 +564,25 @@ describe("NotificationsBell", () => {
     // asserts the hold always ends, so a state change can never strand a
     // stale count on the bell.
     expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
+  });
+
+  it("prints the number up to 99 and 99+ above it, on the failures' badge", () => {
+    mountBell(createRunnerHost(), undefined);
+    for (const [attentionCount, text] of [
+      [99, "99"],
+      [100, "99+"],
+    ] as const) {
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries: [], nextCursor: null },
+          recent: { entries: [], nextCursor: null },
+          summary: { unreadCount: 0, attentionCount },
+        });
+      });
+      expect(
+        screen.getByTestId("notifications-attention-count").textContent,
+      ).toBe(text);
+    }
   });
 
   it("renders unknown DISTINGUISHABLY from clear, and the quiet-dot for quietDot", () => {

@@ -2018,12 +2018,11 @@ describe("<SideTabStrip />", () => {
     expect(titleRow.className).toContain(
       "wco:pl-[var(--window-leading-inset)]",
     );
-    // The collapse toggle lives in the title row; the list's controls sit
-    // under it.
-    expect(
-      titleRow.contains(screen.getByTestId("side-tab-strip-collapse")),
-    ).toBe(true);
-    expect(titleRow.contains(screen.getByTestId("history-button"))).toBe(false);
+    // The collapse toggle and History live in the title row; the bell does
+    // too, once signed in.
+    for (const id of ["side-tab-strip-collapse", "history-button"]) {
+      expect(titleRow.contains(screen.getByTestId(id))).toBe(true);
+    }
     cleanup();
 
     await renderStrip("/", LEFT_STRIP);
@@ -2055,7 +2054,7 @@ describe("<SideTabStrip />", () => {
 
   it("keeps the expanded strip wide enough for the title row only when it owns the title bar", async () => {
     const titleRowFloor =
-      "wco:min-w-[calc(var(--window-leading-inset)+8.5rem)]";
+      "wco:min-w-[calc(var(--window-leading-inset)_+_max(186px,_10.125rem_+_24px))]";
     const owning = await renderStrip("/", {
       ...LEFT_STRIP,
       ownsTitleBar: true,

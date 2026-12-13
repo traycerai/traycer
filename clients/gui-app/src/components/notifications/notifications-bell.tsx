@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Bell } from "lucide-react";
 import { AnimatePresence } from "motion/react";
@@ -20,6 +21,7 @@ import {
 import { useNotificationsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { bellMarkOf } from "@/lib/notifications/bell-mark";
+import { formatUnreadCount } from "@/lib/notifications/unread-count";
 
 /**
  * The badge's arrival and departure, at the `LeaderDigitBadge` values so every
@@ -136,9 +138,8 @@ export function NotificationsBell() {
                   transition={BADGE_TRANSITION}
                   className="absolute -right-0.5 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-warning px-1 text-overline font-semibold leading-none text-black tabular-nums shadow-sm ring-2 ring-background"
                 >
-                  <RollingNumber
-                    value={needsYouCount}
-                    className={undefined}
+                  <BellCount
+                    count={needsYouCount}
                     testId="notifications-needs-you-count"
                   />
                 </m.span>
@@ -154,9 +155,8 @@ export function NotificationsBell() {
                   transition={BADGE_TRANSITION}
                   className="absolute -right-0.5 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-destructive px-1 text-overline font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
                 >
-                  <RollingNumber
-                    value={bellState.count}
-                    className={undefined}
+                  <BellCount
+                    count={bellState.count}
                     testId="notifications-attention-count"
                   />
                 </m.span>
@@ -203,6 +203,28 @@ export function NotificationsBell() {
         <NotificationsPopover variant="center" {...popoverProps} />
       </PopoverContent>
     </Popover>
+  );
+}
+
+/**
+ * A badge's count: rolling while it is a number, `99+` above 99 as every
+ * unread badge prints it, so the badge never grows past three characters
+ * into the control before the bell.
+ */
+function BellCount(props: {
+  readonly count: number;
+  readonly testId: string;
+}): ReactNode {
+  const text = formatUnreadCount(props.count);
+  if (text !== String(props.count)) {
+    return <span data-testid={props.testId}>{text}</span>;
+  }
+  return (
+    <RollingNumber
+      value={props.count}
+      className={undefined}
+      testId={props.testId}
+    />
   );
 }
 
