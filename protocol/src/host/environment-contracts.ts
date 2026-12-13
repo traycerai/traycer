@@ -466,6 +466,13 @@ export const environmentSecretsConsentUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+export const environmentSecretsSetSandboxDefaultV10 = defineRpcContract({
+  method: "environment.secrets.setSandboxDefault",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: schemas.environmentSecretsSetSandboxDefaultRequestSchema,
+  responseSchema: schemas.environmentSecretsSetSandboxDefaultResponseSchema,
+});
+
 export const environmentSetupPutV10 = defineRpcContract({
   method: "environment.setup.put",
   schemaVersion: { major: 1, minor: 0 },
@@ -658,6 +665,19 @@ export const ENVIRONMENT_RPC_METHODS = {
         1: {
           contract: environmentSecretsConsentV11,
           upgradeFromPreviousVersion: environmentSecretsConsentUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.secrets.setSandboxDefault": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentSecretsSetSandboxDefaultV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},

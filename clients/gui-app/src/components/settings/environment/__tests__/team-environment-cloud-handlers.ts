@@ -23,6 +23,7 @@ import {
   environmentSecretsReplaceValueRequestSchemaV11,
   environmentSecretsUndoRequestSchemaV11,
   environmentSecretsConsentRequestSchemaV11,
+  environmentSecretsSetSandboxDefaultRequestSchema,
   type EnvironmentSecret,
   type EnvironmentSecretsListResponseV12,
 } from "@traycer/protocol/host/environment-schemas";
@@ -95,6 +96,7 @@ export function authnSecretsList(response: EnvironmentSecretsListResponseV12) {
     secrets: response.secrets.map((secret) => ({
       ...authnSecret(secret),
       variables: secret.variables.map((name) => ({ name })),
+      sandboxesByDefault: secret.sandboxesByDefault,
     })),
     removed: response.removed,
   };
@@ -764,6 +766,24 @@ export function createTeamEnvironmentCloudHandlers(
     [
       "PATCH:value",
       async ({ environmentId, secretId, body }) => {
+        if ("sandboxesByDefault" in body) {
+          const answered = await invoke(
+            "environment.secrets.setSandboxDefault",
+            environmentSecretsSetSandboxDefaultRequestSchema.parse({
+              ...body,
+              environmentId,
+              secretId,
+            }),
+          );
+          return answered === undefined
+            ? null
+            : jsonEnvironmentAnswer({
+                secret: {
+                  sandboxesByDefault: answered.sandboxesByDefault,
+                },
+                rotation: null,
+              });
+        }
         const response = await invoke(
           "environment.secrets.replaceValue",
           environmentSecretsReplaceValueRequestSchemaV11.parse({

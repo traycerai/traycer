@@ -2518,6 +2518,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "environment.secrets.setSandboxDefault": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.setup.put": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

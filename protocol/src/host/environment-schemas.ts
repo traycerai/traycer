@@ -1261,6 +1261,31 @@ export type EnvironmentSecretsConsentResponse = z.infer<
 >;
 
 /**
+ * `environment.secrets.setSandboxDefault@1.0` (`PATCH .../secrets/:secretId`
+ * with `sandboxesByDefault` alone): switches "Every sandbox gets it" for a
+ * saved secret. On grants it to every live sandbox from then on; off keeps
+ * the grants a sandbox already holds. The answer is the setting as authn
+ * holds it.
+ */
+export const environmentSecretsSetSandboxDefaultRequestSchema = lazySchema(() =>
+  z.object({
+    secretId: z.string().min(1),
+    sandboxesByDefault: z.boolean(),
+    environmentId: z.string().min(1).nullable().default(null),
+  }),
+);
+export type EnvironmentSecretsSetSandboxDefaultRequest = z.infer<
+  typeof environmentSecretsSetSandboxDefaultRequestSchema
+>;
+
+export const environmentSecretsSetSandboxDefaultResponseSchema = lazySchema(
+  () => z.object({ sandboxesByDefault: z.boolean() }),
+);
+export type EnvironmentSecretsSetSandboxDefaultResponse = z.infer<
+  typeof environmentSecretsSetSandboxDefaultResponseSchema
+>;
+
+/**
  * The `@1.1` requests of every `environment.secrets.*` method: `@1.0`'s plus
  * the environment whose secrets they address, so a team's secrets read and
  * write through the same forwarder. Null is the serving host's own
@@ -1405,6 +1430,11 @@ export type EnvironmentSecretsListResponseV11 = z.infer<
 export const environmentSecretSchemaV12 = lazySchema(() =>
   environmentSecretSchema.extend({
     variables: z.array(z.string().min(1)),
+    /**
+     * "Every sandbox gets it": whether the secret is granted to every live and
+     * future sandbox. Absent from an authn that does not say.
+     */
+    sandboxesByDefault: z.boolean().optional(),
     /**
      * Retired, and still declared because `cli-v1.5.2` and `cli-v1.5.3`
      * require it: nothing binds a secret to a name in one provider's env any

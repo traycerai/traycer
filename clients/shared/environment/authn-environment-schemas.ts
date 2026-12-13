@@ -127,7 +127,10 @@ export const authnMcpServerDeleteResponseSchema = lazySchema(() =>
   z.object({ deleted: z.boolean() }),
 );
 
-/** `variables` is absent from an authn that predates it. */
+/**
+ * `variables` and `sandboxesByDefault` are absent from an authn that
+ * predates them.
+ */
 export const authnSecretRowSchema = lazySchema(() =>
   z.object({
     id: z.string().min(1),
@@ -138,6 +141,7 @@ export const authnSecretRowSchema = lazySchema(() =>
     currentVersionId: z.string().min(1),
     updatedAt: z.number(),
     variables: z.array(z.object({ name: z.string().min(1) })).default([]),
+    sandboxesByDefault: z.boolean().optional(),
   }),
 );
 export type AuthnSecretRow = z.infer<typeof authnSecretRowSchema>;

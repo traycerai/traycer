@@ -51,6 +51,17 @@ export function useSecretRowActions(props: {
       props.onChanged();
     },
   });
+  const setSandboxDefault = useSecretsWrite({
+    method: "environment.secrets.setSandboxDefault",
+    mutationKey: settingsDetailsMutationKeys.secretSetSandboxDefault(),
+    failedText: "That didn't go through.",
+    onSuccess: async () => {
+      await invalidateEnvironmentReads(queryClient, [
+        "environment.secrets.list",
+      ]);
+      props.onChanged();
+    },
+  });
   const currentVersion = versions.data?.versions.find(
     (version) => version.current,
   );
@@ -65,6 +76,7 @@ export function useSecretRowActions(props: {
     versions,
     verify,
     remove,
+    setSandboxDefault,
     currentVersion,
     currentVersionId,
   };
