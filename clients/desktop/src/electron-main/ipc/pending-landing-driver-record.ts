@@ -66,11 +66,27 @@ function preparedContentMatches(source: unknown, prepared: unknown, byHash: bool
 }
 
 /**
- * Strictly identify one marked pending send and its handed stage. Only a
- * return may prove an unclaimed record whose stage failed; a claim never can.
+ * A claim's dispatch: exactly `input`, `status` and `delivery`, or, once its
+ * dispatch-phase wake was refused, exactly those with `status: "sending"`,
+ * `blocker: "wake"` and an optional non-empty `wakeFailureCode`.
+ */
+function claimedDispatchShape(dispatch: Readonly<Record<string, unknown>>): boolean {
+  const keys = Object.keys(dispatch);
+  if (keys.length === 3) return keys.every((key) => key === "input" || key === "status" || key === "delivery");
+  if (dispatch.blocker !== "wake" || dispatch.status !== "sending" || keys.length > 5) return false;
+  if (keys.length === 5 && (typeof dispatch.wakeFailureCode !== "string" || dispatch.wakeFailureCode.length === 0))
+    return false;
+  return keys.every((key) => key === "input" || key === "status" || key === "delivery" || key === "blocker" ||
+    (keys.length === 5 && key === "wakeFailureCode"));
+}
+
+/**
+ * Strictly identify one marked pending send and its handed stage. Only an
+ * `unissued` proof (writes that never claim) may prove an unclaimed record
+ * whose stage failed; a claim never can.
  */
 export function pendingLandingDriverRecord(
-  text: string, stageText: string, id: string, accountId: string, clearRevision: number, returning = false,
+  text: string, stageText: string, id: string, accountId: string, clearRevision: number, unissued = false,
 ): PendingLandingDriverRecord | null {
   try {
     const value: unknown = JSON.parse(text);
@@ -78,7 +94,7 @@ export function pendingLandingDriverRecord(
     if (!isFieldRecord(value) || !isFieldRecord(stage) || Object.hasOwn(stage, "retryRequest") ||
         stage.userId !== accountId || stage.sendTaken !== true || stage.ownerId !== null ||
         (stage.phase !== "staged" && stage.phase !== "creating" && stage.phase !== "handoff") ||
-        (stage.failure !== null && !(returning && isFieldRecord(stage.failure))) ||
+        (stage.failure !== null && !(unissued && isFieldRecord(stage.failure))) ||
         typeof stage.clientRequestId !== "string" || stage.clientRequestId.trim().length === 0 ||
         (stage.createdHostId !== null && typeof stage.createdHostId !== "string") ||
         (stage.createdSandboxId !== null && typeof stage.createdSandboxId !== "string")) return null;
@@ -103,7 +119,7 @@ export function pendingLandingDriverRecord(
     if (base === null || !pendingLandingIntroAdmitted(value.intro, accountId) ||
         (isFieldRecord(value.createdSandbox) && value.createdSandbox.sandboxId !== stage.createdSandboxId)) return null;
     if (dispatch === null) return { raw: value, source: base.landingSource, stage, state: "unclaimed" };
-    if (!isFieldRecord(dispatch) || Object.keys(dispatch).length !== 3 ||
+    if (!isFieldRecord(dispatch) || !claimedDispatchShape(dispatch) ||
         (dispatch.status !== "sending" && dispatch.status !== "uncertain") ||
         !isFieldRecord(dispatch.input) || !isFieldRecord(dispatch.delivery) ||
         stage.phase !== "handoff" || stage.failure !== null ||

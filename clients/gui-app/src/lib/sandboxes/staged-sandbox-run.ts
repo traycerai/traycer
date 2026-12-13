@@ -31,13 +31,14 @@ import {
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
+// A marked send's record is written through main; legacy sends reach the store as before.
 import {
   pendingSandboxStageRunAllowed,
   holdPendingSandboxStageObservation,
   pendingSandboxStageObservation,
   recordPendingSandboxStageCreated,
   markPendingSandboxStageRowSeen,
-} from "@/stores/sandboxes/pending-sandbox-send-store";
+} from "@/lib/sandboxes/pending-stage-authority";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {

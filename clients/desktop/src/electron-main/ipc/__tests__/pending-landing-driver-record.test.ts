@@ -93,7 +93,18 @@ describe("marked pending driver record", () => {
     expect(read({ ...pending, returnRequested: { saveInDrafts: true } })).toBeNull();
     expect(read({ ...pending, stopRequested: true })).toBeNull();
     expect(read(pending, { ...stage, retryRequest: { id: "retry" } })).toBeNull();
-    expect(read({ ...pending, dispatch: { ...dispatch, blocker: "wake" } })).toBeNull();
+    expect(read({ ...pending, dispatch: { ...dispatch, blocker: "host" } })).toBeNull();
+  });
+
+  it("accepts exactly the claim a refused wake leaves, and nothing wider", () => {
+    expect(read({ ...pending, dispatch: { ...dispatch, blocker: "wake" } })?.state).toBe("claimed");
+    expect(read({ ...pending, dispatch: { ...dispatch, blocker: "wake", wakeFailureCode: "credits" } })?.state)
+      .toBe("claimed");
+    expect(read({ ...pending, dispatch: { ...dispatch, status: "uncertain", blocker: "wake" } })).toBeNull();
+    expect(read({ ...pending, dispatch: { ...dispatch, blocker: "wake", wakeFailureCode: "" } })).toBeNull();
+    expect(read({ ...pending, dispatch: { ...dispatch, wakeFailureCode: "credits" } })).toBeNull();
+    expect(read({ ...pending, dispatch: { ...dispatch, blocker: "wake", wakeFailureCode: "credits", extra: 1 } }))
+      .toBeNull();
   });
 
   it("proves an unclaimed record on a failed stage only for its return, never a claim", () => {

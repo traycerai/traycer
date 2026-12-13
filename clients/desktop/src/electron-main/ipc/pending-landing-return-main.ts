@@ -81,14 +81,19 @@ interface DriverEvidence {
   readonly stageRaw: string;
   readonly storeIdentity: symbol;
   readonly source: import("@/lib/sandboxes/pending-landing-source-ref").PendingLandingSourceRef;
-  /** Proved for its return only: it may have a failed stage, and it never claims. */
-  readonly returning: boolean;
+  /** Proved for writes that never claim: it may have a failed stage. */
+  readonly unissued: boolean;
 }
 
 type Evidence = ReturnEvidence | DriverEvidence | SourceEvidence;
 
 /** A pending send's Retry mailbox register, as the undelivered store keeps it. */
 const DISPATCH_RETRY_PREFIX = "retry-request:";
+
+/** Which driver proofs a write takes: a claim never on an unissued proof. */
+const CLAIMED_ONLY = (evidence: DriverEvidence): boolean => evidence.state === "claimed" && !evidence.unissued;
+const UNISSUED_ONLY = (evidence: DriverEvidence): boolean => evidence.state === "unclaimed" && evidence.unissued;
+const CLAIMED_OR_UNISSUED = (evidence: DriverEvidence): boolean => CLAIMED_ONLY(evidence) || UNISSUED_ONLY(evidence);
 
 /** The bridge preserves the existing undelivered writer/other-window fanout. */
 export class PendingLandingReturnMain {
@@ -287,10 +292,10 @@ export class PendingLandingReturnMain {
       if (admission === null || admission.writeId !== request.writeAdmissionId) return held;
       const pendingKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], request.pendingId);
       const stageKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[1], `${PENDING_SEND_SURFACE_PREFIX}${request.pendingId}`);
-      const returning = request.returning === true;
+      const unissued = request.unissued === true;
       const parsed = pendingLandingDriverRecord(request.expectedRaw, request.expectedStageRaw,
-        request.pendingId, admission.accountId, admission.clearRevision, returning);
-      if (parsed === null || (returning && parsed.state !== "unclaimed") ||
+        request.pendingId, admission.accountId, admission.clearRevision, unissued);
+      if (parsed === null || (unissued && parsed.state !== "unclaimed") ||
           !pendingLandingIntroAdmitted(parsed.raw.intro, admission.accountId) ||
           pendingLandingRunExpectation(parsed.raw.settings) === null) return held;
       const setup = pendingLandingSetup(parsed.raw);
@@ -303,7 +308,7 @@ export class PendingLandingReturnMain {
         const storeIdentity = this.sends.dispatchProofIdentity();
         const evidence: DriverEvidence = { kind: "driver", admission, pendingId: request.pendingId,
           pendingKey, pendingRaw: request.expectedRaw, state: parsed.state, stageKey, stageRaw: request.expectedStageRaw,
-          storeIdentity, source: parsed.source, returning };
+          storeIdentity, source: parsed.source, unissued };
         const current = (): boolean => slot.isCurrent() && this.driverCurrent(document, frame, windowId, evidence);
         if (!current() || !this.sends.provePendingDispatchDurable(pendingKey, request.expectedRaw,
           stageKey, request.expectedStageRaw, admission.clearRevision) || !current()) return held;
@@ -330,7 +335,7 @@ export class PendingLandingReturnMain {
     let attempted = false;
     try {
       const evidence = this.slots.read(document, frame, request.pendingId, request.token);
-      if (evidence?.kind !== "driver" || evidence.state !== "unclaimed" || evidence.returning ||
+      if (evidence?.kind !== "driver" || evidence.state !== "unclaimed" || evidence.unissued ||
           !this.driverCurrent(document, frame, windowId, evidence)) return "held";
       const original = pendingLandingDriverRecord(evidence.pendingRaw, evidence.stageRaw,
         request.pendingId, evidence.admission.accountId, evidence.admission.clearRevision);
@@ -342,6 +347,7 @@ export class PendingLandingReturnMain {
       const priorBoundary = original?.raw.observationRequestedAt;
       if (original?.state !== "unclaimed" || candidate?.state !== "claimed" ||
           !isFieldRecord(candidate.raw.dispatch) || candidate.raw.dispatch.status !== "sending" ||
+          Object.keys(candidate.raw.dispatch).length !== 3 ||
           typeof boundary !== "number" || boundary > Date.now() ||
           (typeof priorBoundary === "number" && boundary < priorBoundary)) return "held";
       const { dispatch: _oldDispatch, observationRequestedAt: _oldObservation, ...before } = original.raw;
@@ -371,6 +377,7 @@ export class PendingLandingReturnMain {
    */
   observeDriver(document: ProofDocument, frame: object, windowId: string,
     request: Extract<PendingLandingReturnSync, { kind: "observe-driver" }>): PendingLandingDriverObservationResult {
+    if (request.strict === true) return this.observeStrict(document, frame, windowId, request.pendingId, request.token);
     let attempted = false;
     try {
       const evidence = this.slots.read(document, frame, request.pendingId, request.token);
@@ -423,7 +430,8 @@ export class PendingLandingReturnMain {
   refuseDriver(document: ProofDocument, frame: object, windowId: string,
     request: Extract<PendingLandingReturnSync, { kind: "refuse-driver" }>): "recorded" | "held" | "uncertain" {
     return this.writeClaimedDriver(document, frame, windowId, request.pendingId, request.token, (original, evidence) => {
-      if (!isFieldRecord(original.raw.dispatch) || original.raw.dispatch.status !== "sending") return null;
+      if (!isFieldRecord(original.raw.dispatch) || original.raw.dispatch.status !== "sending" ||
+          Object.keys(original.raw.dispatch).length !== 3) return null;
       const stage: unknown = JSON.parse(evidence.stageRaw);
       if (!isFieldRecord(stage) || stage.failure !== null) return null;
       return {
@@ -433,13 +441,36 @@ export class PendingLandingReturnMain {
     });
   }
 
-  /** Any other failed create, or an accepted one whose receipt was not recorded. */
+  /**
+   * Any other failed create, an accepted one whose receipt was not recorded,
+   * or an observed claim whose sandbox rests or whose client is gone. A
+   * claim whose wake was refused keeps that line, as legacy's view does.
+   */
   markDriverUncertain(document: ProofDocument, frame: object, windowId: string,
     request: Extract<PendingLandingReturnSync, { kind: "uncertain-driver" }>): "recorded" | "held" | "uncertain" {
     return this.writeClaimedDriver(document, frame, windowId, request.pendingId, request.token, (original) =>
-      isFieldRecord(original.raw.dispatch) && original.raw.dispatch.status === "sending"
+      isFieldRecord(original.raw.dispatch) && original.raw.dispatch.status === "sending" &&
+      Object.keys(original.raw.dispatch).length === 3
         ? { stageRaw: null, pendingRaw: JSON.stringify({ ...original.raw, dispatch: { ...original.raw.dispatch, status: "uncertain" } }) }
         : null);
+  }
+
+  /**
+   * The person's Retry woke a resting sandbox and the wake was refused: the
+   * claim stays sending, held by the wake, with the server's code for its
+   * line, in the order and shape the legacy lifecycle writes them.
+   */
+  markDriverWakeFailed(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "wake-failed-driver" }>): "recorded" | "held" | "uncertain" {
+    return this.writeClaimedDriver(document, frame, windowId, request.pendingId, request.token, (original) => {
+      const { dispatch } = original.raw;
+      if (!isFieldRecord(dispatch) || dispatch.status !== "sending" || Object.keys(dispatch).length !== 3) return null;
+      return {
+        stageRaw: null,
+        pendingRaw: JSON.stringify({ ...original.raw, dispatch: { ...dispatch, blocker: "wake",
+          ...(request.failureCode === null ? {} : { wakeFailureCode: request.failureCode }) } }),
+      };
+    });
   }
 
   /**
@@ -451,7 +482,11 @@ export class PendingLandingReturnMain {
     request: Extract<PendingLandingReturnSync, { kind: "retry-driver" }>): "recorded" | "held" | "uncertain" {
     return this.writeClaimedDriver(document, frame, windowId, request.pendingId, request.token, (original, evidence) => {
       const { dispatch, observationRequestedAt: prior } = original.raw;
-      if (!isFieldRecord(dispatch) || dispatch.status !== "uncertain" || typeof prior !== "number" ||
+      // An uncertain claim, or one whose wake was refused (legacy's latched blocker).
+      const retryable = isFieldRecord(dispatch) &&
+        ((dispatch.status === "uncertain" && Object.keys(dispatch).length === 3) ||
+         (dispatch.status === "sending" && dispatch.blocker === "wake"));
+      if (!retryable || !isFieldRecord(dispatch) || typeof prior !== "number" ||
           original.raw.retryHandledId === request.requestId) return null;
       const key = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], `${DISPATCH_RETRY_PREFIX}${request.pendingId}`);
       const read = this.sends.call({ kind: "get", key }, { windowId }).response;
@@ -463,7 +498,8 @@ export class PendingLandingReturnMain {
       if (at <= prior) return null;
       return {
         stageRaw: null,
-        pendingRaw: JSON.stringify({ ...original.raw, dispatch: { ...dispatch, status: "sending" },
+        pendingRaw: JSON.stringify({ ...original.raw,
+          dispatch: { input: dispatch.input, status: "sending", delivery: dispatch.delivery },
           retryHandledId: request.requestId, observationRequestedAt: at }),
       };
     });
@@ -473,7 +509,45 @@ export class PendingLandingReturnMain {
   private writeClaimedDriver(document: ProofDocument, frame: object, windowId: string, pendingId: string, token: string,
     next: (original: PendingLandingDriverRecord, evidence: DriverEvidence) =>
       { readonly stageRaw: string | null; readonly pendingRaw: string } | null): "recorded" | "held" | "uncertain" {
-    return this.writeDriver(document, frame, windowId, pendingId, token, "claimed", next);
+    return this.writeDriver(document, frame, windowId, pendingId, token, CLAIMED_ONLY, next);
+  }
+
+  /**
+   * A wake or create boundary, strictly after the last: a clock that has not
+   * moved past it holds, and the same millisecond is never reused. Taken on a
+   * claimed proof, or on an unissued proof of an unclaimed record.
+   */
+  private observeStrict(document: ProofDocument, frame: object, windowId: string, pendingId: string,
+    token: string): PendingLandingDriverObservationResult {
+    const planned: { raw: string | null } = { raw: null };
+    const result = this.writeDriver(document, frame, windowId, pendingId, token, CLAIMED_OR_UNISSUED, (original) => {
+      const prior = original.raw.observationRequestedAt;
+      const at = Date.now();
+      if (prior !== undefined && (typeof prior !== "number" || at <= prior)) return null;
+      planned.raw = JSON.stringify({ ...original.raw, observationRequestedAt: at });
+      return { stageRaw: null, pendingRaw: planned.raw };
+    });
+    if (result !== "recorded") return result;
+    return planned.raw === null ? "uncertain" : { kind: "observed", raw: planned.raw };
+  }
+
+  /**
+   * The created sandbox a stage run names, and whether a list read showed
+   * its row, as the legacy presence writes. A row seen is only for the
+   * presence already recorded, or for the sandbox the stage names.
+   */
+  presenceDriver(document: ProofDocument, frame: object, windowId: string,
+    request: Extract<PendingLandingReturnSync, { kind: "presence-driver" }>): "recorded" | "held" | "uncertain" {
+    return this.writeDriver(document, frame, windowId, request.pendingId, request.token, CLAIMED_OR_UNISSUED,
+      (original) => {
+        const prior = original.raw.createdSandbox;
+        const priorId = isFieldRecord(prior) && typeof prior.sandboxId === "string" ? prior.sandboxId : null;
+        if (request.rowSeen && priorId !== request.sandboxId &&
+            !(priorId === null && original.stage.createdSandboxId === request.sandboxId)) return null;
+        const presence = { sandboxId: request.sandboxId, rowSeen: request.rowSeen };
+        if (isFieldRecord(prior) && jsonValuesEqual(prior, presence)) return null;
+        return { stageRaw: null, pendingRaw: JSON.stringify({ ...original.raw, createdSandbox: presence }) };
+      });
   }
 
   /**
@@ -486,8 +560,8 @@ export class PendingLandingReturnMain {
    */
   returnDriver(document: ProofDocument, frame: object, windowId: string,
     request: Extract<PendingLandingReturnSync, { kind: "return-driver" }>): "recorded" | "held" | "uncertain" {
-    const state = request.reason === "cancel" ? "unclaimed" : "claimed";
-    return this.writeDriver(document, frame, windowId, request.pendingId, request.token, state, (original, evidence) => {
+    const accept = request.reason === "cancel" ? UNISSUED_ONLY : CLAIMED_ONLY;
+    return this.writeDriver(document, frame, windowId, request.pendingId, request.token, accept, (original, evidence) => {
       if (Object.hasOwn(original.raw, "returnRequested")) return null;
       const returned = pendingLandingReturnRecord(request.returnedRaw, request.pendingId, evidence.admission.accountId);
       if (returned === null || returned.raw.epicConfirmed !== true || returned.raw.dispatch !== null ||
@@ -505,17 +579,17 @@ export class PendingLandingReturnMain {
    * records; anything else that may have written is uncertain.
    */
   private writeDriver(document: ProofDocument, frame: object, windowId: string, pendingId: string, token: string,
-    state: "unclaimed" | "claimed",
+    accept: (evidence: DriverEvidence) => boolean,
     next: (original: PendingLandingDriverRecord, evidence: DriverEvidence) =>
       { readonly stageRaw: string | null; readonly pendingRaw: string } | null): "recorded" | "held" | "uncertain" {
     let attempted = false;
     try {
       const evidence = this.slots.read(document, frame, pendingId, token);
-      if (evidence?.kind !== "driver" || evidence.state !== state || evidence.returning !== (state === "unclaimed") ||
+      if (evidence?.kind !== "driver" || !accept(evidence) ||
           !this.driverCurrent(document, frame, windowId, evidence)) return "held";
       const original = pendingLandingDriverRecord(evidence.pendingRaw, evidence.stageRaw,
-        pendingId, evidence.admission.accountId, evidence.admission.clearRevision, evidence.returning);
-      if (original?.state !== state) return "held";
+        pendingId, evidence.admission.accountId, evidence.admission.clearRevision, evidence.unissued);
+      if (original?.state !== evidence.state) return "held";
       const planned = next(original, evidence);
       if (planned === null) return "held";
       const writes: { readonly kind: "put"; readonly key: string; readonly expected: string; readonly value: string }[] = [];

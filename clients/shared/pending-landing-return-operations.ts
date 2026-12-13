@@ -61,14 +61,20 @@ export const pendingLandingReturnSyncSchema = z.discriminatedUnion("kind", [
     writeAdmissionId: z.number().int().positive().safe(), expectedStageRaw: z.string().max(64 * 1024 * 1024) }),
   z.strictObject({ kind: z.literal("prepare-driver"), ...requestFields,
     writeAdmissionId: z.number().int().positive().safe(), expectedStageRaw: z.string().max(64 * 1024 * 1024),
-    // Proves an unclaimed record whose stage may have failed, for its return only.
-    returning: z.literal(true).optional() }),
+    // Proves an unclaimed record whose stage may have failed, for writes that never claim.
+    unissued: z.literal(true).optional() }),
   z.strictObject({ kind: z.literal("check-driver"), pendingId, token }),
   z.strictObject({ kind: z.literal("claim-driver"), pendingId, token, claimedRaw: z.string().max(64 * 1024 * 1024) }),
-  z.strictObject({ kind: z.literal("observe-driver"), pendingId, token }),
+  // `strict`: a wake or create boundary, strictly after the last one; it may
+  // also be taken on an unissued (unclaimed) proof.
+  z.strictObject({ kind: z.literal("observe-driver"), pendingId, token, strict: z.literal(true).optional() }),
+  z.strictObject({ kind: z.literal("presence-driver"), pendingId, token, sandboxId: z.string().min(1).max(1024),
+    rowSeen: z.boolean() }),
   z.strictObject({ kind: z.literal("record-driver-receipt"), pendingId, token }),
   z.strictObject({ kind: z.literal("refuse-driver"), pendingId, token }),
   z.strictObject({ kind: z.literal("uncertain-driver"), pendingId, token }),
+  z.strictObject({ kind: z.literal("wake-failed-driver"), pendingId, token,
+    failureCode: z.string().min(1).max(1024).nullable() }),
   z.strictObject({ kind: z.literal("retry-driver"), pendingId, token, requestId: z.string().min(1).max(1024) }),
   z.strictObject({ kind: z.literal("return-driver"), pendingId, token, reason: z.enum(["cancel", "sandbox-ended"]),
     returnedRaw: z.string().max(64 * 1024 * 1024) }),

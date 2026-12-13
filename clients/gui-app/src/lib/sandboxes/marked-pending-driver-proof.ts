@@ -32,11 +32,17 @@ interface MarkedPendingDriverProof {
   readonly uncertain: () => "recorded" | "held" | "uncertain";
   /** Only for the person's Retry `requestId` of this proof's uncertain claim. */
   readonly retry: (requestId: string) => "recorded" | "held" | "uncertain";
+  /** Only after the wake this proof's claim asked for was refused. */
+  readonly wakeFailed: (failureCode: string | null) => "recorded" | "held" | "uncertain";
   /**
    * Record this record's give-back intent: a Cancel of a record proved for its
    * return, or a claim whose sandbox the authoritative row says ended.
    */
   readonly returnIntent: (reason: "cancel" | "sandbox-ended", returnedRaw: string) => "recorded" | "held" | "uncertain";
+  /** A wake or create boundary strictly after the last; main stamps it. */
+  readonly boundary: () => { readonly kind: "observed"; readonly raw: string } | "held" | "uncertain";
+  /** The created sandbox a stage run names, and whether a list read showed it. */
+  readonly presence: (sandboxId: string, rowSeen: boolean) => "recorded" | "held" | "uncertain";
   readonly release: () => void;
 }
 
@@ -66,6 +72,7 @@ export interface MarkedRecordProof {
   readonly refuse: MarkedPendingDriverProof["refuse"];
   readonly uncertain: MarkedPendingDriverProof["uncertain"];
   readonly retry: MarkedPendingDriverProof["retry"];
+  readonly wakeFailed: MarkedPendingDriverProof["wakeFailed"];
   readonly returnIntent: MarkedPendingDriverProof["returnIntent"];
   readonly release: () => void;
 }
@@ -82,29 +89,54 @@ export function captureMarkedIssueProof(
 }
 
 /**
- * Capture a proof that only records, under `recordCurrent`. `returning`
- * proves an unclaimed record for its return only: its stage may have failed.
+ * Capture a proof that only records, under `recordCurrent`. `unissued`
+ * proves an unclaimed record for writes that never claim: its stage may have failed.
  */
 export function captureMarkedRecordProof(
   send: PendingSandboxSend,
   recordCurrent: () => boolean,
-  returning = false,
+  unissued = false,
 ): MarkedRecordProof | null {
-  const proof = captureMarkedPendingDriverProof(send, recordCurrent, returning);
+  const proof = captureMarkedPendingDriverProof(send, recordCurrent, unissued);
   if (proof === null) return null;
-  const { state, raw, current, receipt, refuse, uncertain, retry, returnIntent, release } = proof;
-  return { state, raw, proved: current, receipt, refuse, uncertain, retry, returnIntent, release };
+  const { state, raw, current, receipt, refuse, uncertain, retry, wakeFailed, returnIntent, release } = proof;
+  return { state, raw, proved: current, receipt, refuse, uncertain, retry, wakeFailed, returnIntent, release };
+}
+
+/**
+ * The proof a stage run or wake writes its boundary and presence under, with
+ * the reservation alone: an unclaimed record is proved unissued (its stage
+ * may have failed), a claimed one as claimed. It neither claims nor issues.
+ */
+export interface MarkedStageProof {
+  readonly state: "unclaimed" | "claimed";
+  readonly raw: string;
+  /** For kernel facts only; never an issue fence. */
+  readonly proved: () => boolean;
+  readonly boundary: MarkedPendingDriverProof["boundary"];
+  readonly presence: MarkedPendingDriverProof["presence"];
+  readonly release: () => void;
+}
+
+export function captureMarkedStageProof(
+  send: PendingSandboxSend,
+  reservation: () => boolean,
+): MarkedStageProof | null {
+  const proof = captureMarkedPendingDriverProof(send, reservation, (send.dispatch ?? null) === null);
+  if (proof === null) return null;
+  const { state, raw, current, boundary, presence, release } = proof;
+  return { state, raw, proved: current, boundary, presence, release };
 }
 
 /**
  * Capture only after the original exclusive reservation has hydrated both
- * records. `returning` proves an unclaimed record for its return only: its
- * stage may have failed, and it can never claim.
+ * records. `unissued` proves an unclaimed record for writes that never
+ * claim: its stage may have failed.
  */
 function captureMarkedPendingDriverProof(
   send: PendingSandboxSend,
   operationCurrent: () => boolean,
-  returning: boolean,
+  unissued: boolean,
 ): MarkedPendingDriverProof | null {
   let cancel: (() => void) | null = null;
   try {
@@ -145,8 +177,8 @@ function captureMarkedPendingDriverProof(
     if (!authority() || !selected()) return null;
     const prepared = port.prepareDriver({ kind: "prepare-driver", pendingId: send.id, accountId,
       clearRevision: revision, expectedRaw: raw, expectedStageRaw: stageRaw, writeAdmissionId: writeId,
-      ...(returning ? { returning: true as const } : {}) });
-    if (prepared.kind !== "driver-ready" || (returning && prepared.state !== "unclaimed")) {
+      ...(unissued ? { unissued: true as const } : {}) });
+    if (prepared.kind !== "driver-ready" || (unissued && prepared.state !== "unclaimed")) {
       if (prepared.kind === "driver-ready") port.finish({ kind: "cancel", pendingId: send.id, token: prepared.token });
       return null;
     }
@@ -166,7 +198,7 @@ function captureMarkedPendingDriverProof(
     };
     if (!current()) return null;
     const claim = (claimedRaw: string): "claimed" | "held" | "uncertain" => {
-      if (prepared.state !== "unclaimed" || returning || !current() || token === null) return "held";
+      if (prepared.state !== "unclaimed" || unissued || !current() || token === null) return "held";
       const owned = token;
       token = null;
       try {
@@ -186,7 +218,7 @@ function captureMarkedPendingDriverProof(
     // Each write consumes the token, as the receipt does.
     const record = (write: (owned: string) => "recorded" | "held" | "uncertain",
       state: "unclaimed" | "claimed" = "claimed"): "recorded" | "held" | "uncertain" => {
-      if (prepared.state !== state || returning !== (state === "unclaimed") || !current() || token === null) return "held";
+      if (prepared.state !== state || unissued !== (state === "unclaimed") || !current() || token === null) return "held";
       const owned = token;
       token = null;
       try {
@@ -199,10 +231,29 @@ function captureMarkedPendingDriverProof(
     const uncertain = (): "recorded" | "held" | "uncertain" => record((owned) => port.markDriverUncertain(send.id, owned));
     const retry = (requestId: string): "recorded" | "held" | "uncertain" =>
       record((owned) => port.retryDriver(send.id, owned, requestId));
+    const wakeFailed = (failureCode: string | null): "recorded" | "held" | "uncertain" =>
+      record((owned) => port.markDriverWakeFailed(send.id, owned, failureCode));
     const returnIntent = (reason: "cancel" | "sandbox-ended", returnedRaw: string): "recorded" | "held" | "uncertain" =>
       record((owned) => port.returnDriver(send.id, owned, reason, returnedRaw), reason === "cancel" ? "unclaimed" : "claimed");
+    // Stage writes take a claimed proof or an unissued proof of an unclaimed record.
+    const stageWrite = <T>(write: (owned: string) => T): T | "held" => {
+      if (unissued !== (prepared.state === "unclaimed") || !current() || token === null) return "held";
+      const owned = token;
+      token = null;
+      try { return write(owned); }
+      finally { port.finish({ kind: "cancel", pendingId: send.id, token: owned }); }
+    };
+    const boundary = (): { readonly kind: "observed"; readonly raw: string } | "held" | "uncertain" => {
+      const result = stageWrite((owned) => port.observeDriver(send.id, owned, true));
+      return typeof result !== "string" && !authority() ? "uncertain" : result;
+    };
+    const presence = (sandboxId: string, rowSeen: boolean): "recorded" | "held" | "uncertain" => {
+      const result = stageWrite((owned) => port.presenceDriver(send.id, owned, sandboxId, rowSeen));
+      return result === "recorded" && !authority() ? "uncertain" : result;
+    };
     cancel = null;
-    return { state: prepared.state, raw, current, claim, observe, receipt, refuse, uncertain, retry, returnIntent, release };
+    return { state: prepared.state, raw, current, claim, observe, receipt, refuse, uncertain, retry, wakeFailed,
+      returnIntent, boundary, presence, release };
   } catch { return null; }
   finally { cancel?.(); }
 }

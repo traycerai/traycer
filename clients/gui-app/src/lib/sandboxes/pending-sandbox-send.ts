@@ -802,10 +802,17 @@ export function returnPendingSandboxSend(
   return returnPendingMessage(id, false, null);
 }
 
+/** How a confirmed marked send goes back to its Start-page draft. */
+export interface MarkedPendingReturn {
+  /** The authoritative row facts that its sandbox ended; `null` for a Cancel or a rest. */
+  readonly ended: PendingSendFacts | null;
+  /** The sandbox its draft keeps; by default the stage's own, or for an ended one its ask without a key. */
+  readonly destination?: ReturnedSandbox;
+}
+
 /**
  * Return a create proven unissued without replacing a newer composer choice.
- * A confirmed marked send takes the same route, recorded by main: `ended`
- * carries the authoritative row facts that its claimed sandbox ended.
+ * A confirmed marked send takes the same route, recorded by main (`marked`).
  */
 export function returnUnissuedLandingSandboxSend(
   id: string,
@@ -814,7 +821,7 @@ export function returnUnissuedLandingSandboxSend(
   originalText: string,
   originalRevision: number,
   current: () => boolean,
-  ended: PendingSendFacts | null = null,
+  marked: MarkedPendingReturn | null = null,
 ): Promise<boolean> {
   if (messageReturnsInFlight.has(id)) return Promise.resolve(false);
   // Install the same claim the reload driver uses before publishing its
@@ -822,7 +829,7 @@ export function returnUnissuedLandingSandboxSend(
   const settlement = { reload: false };
   const returning: Promise<PendingReturnOutcome> = Promise.resolve()
     .then(() => finishUnissuedLandingSandboxSend(
-      id, epicId, accountId, originalText, originalRevision, current, settlement, ended,
+      id, epicId, accountId, originalText, originalRevision, current, settlement, marked,
     ))
     .then((outcome): PendingReturnOutcome => ({
       result: outcome === "committed"
@@ -847,7 +854,7 @@ async function finishUnissuedLandingSandboxSend(
   originalRevision: number,
   current: () => boolean,
   settlement: { reload: boolean },
-  ended: PendingSendFacts | null,
+  marked: MarkedPendingReturn | null,
 ): Promise<"committed" | "held" | PendingReturnHandoff> {
   if (!desktopUndeliveredSends() || accountId === null || !current()) return "held";
   let intentWritten = false;
@@ -863,13 +870,13 @@ async function finishUnissuedLandingSandboxSend(
     if (send === undefined || stage === null || send.id !== id || send.epicId !== epicId ||
         send.userId !== accountId || send.request.kind !== "chat" ||
         (confirmed && !Object.hasOwn(send, "landingSource")) ||
-        send.delivery !== null || (send.dispatch !== null && !(confirmed && ended !== null)) ||
+        send.delivery !== null || (send.dispatch !== null && !(confirmed && (marked?.ended ?? null) !== null)) ||
         send.returnRequested !== undefined)
       return "held";
     if (!pendingLandingIntroAdmitted(send.intro, accountId)) return "held";
     if (confirmed)
       return await finishConfirmedMarkedReturn(send, stage, accountId, originalText, originalRevision,
-        current, reservationCurrent, settlement, ended);
+        current, reservationCurrent, settlement, marked);
     const destination = stagedSandboxDestination(stage);
     const requested = { saveInDrafts: true, destination };
     const next: PendingSandboxSend = { ...send, returnRequested: requested };
@@ -934,9 +941,10 @@ async function finishConfirmedMarkedReturn(
   current: () => boolean,
   reservationCurrent: () => boolean,
   settlement: { reload: boolean },
-  ended: PendingSendFacts | null,
+  marked: MarkedPendingReturn | null,
 ): Promise<"committed" | "held" | PendingReturnHandoff> {
   const id = send.id;
+  const ended = marked?.ended ?? null;
   const claimed = (send.dispatch ?? null) !== null;
   // A create this window may still have in flight keeps its claim.
   if ((claimed && ended === null) || pendingDispatchInFlight(id)) return "held";
@@ -952,7 +960,8 @@ async function finishConfirmedMarkedReturn(
     dispatch: null,
     returnRequested: {
       saveInDrafts: true,
-      destination: claimed ? endedSandboxDestination(stage) : stagedSandboxDestination(stage),
+      destination: marked?.destination ??
+        (ended !== null ? endedSandboxDestination(stage) : stagedSandboxDestination(stage)),
     },
   };
   const nextRaw = pendingSandboxSendRecordText(next);
@@ -964,7 +973,9 @@ async function finishConfirmedMarkedReturn(
     const decision = transitionPendingSend(
       pendingSendState(send, "none"),
       claimed ? "terminal-row" : "return",
-      markedPendingSendFacts(id, ended === null ? UNKNOWN_PENDING_SEND_FACTS : { ...ended, host: "ended" },
+      // The row facts decode their own host; an observation that cannot
+      // prove the end proves nothing here.
+      markedPendingSendFacts(id, ended ?? UNKNOWN_PENDING_SEND_FACTS,
         { state: proof.state, current: proof.proved }),
     );
     if (!decision.effects.includes(claimed ? "end-host" : "remove") || !current() || !reservationCurrent() ||
@@ -1011,12 +1022,12 @@ function endedSandboxDestination(stage: StagedSandbox): ReturnedSandbox {
 
 /**
  * Give a confirmed marked send back to its Start-page draft: the person's
- * Cancel of an unclaimed one, or a claimed one whose sandbox `ended` (the
- * authoritative row facts). Resolves whether the draft holds it now.
+ * Cancel or an automatic return of an unclaimed one, or a claimed one whose
+ * sandbox ended. Resolves whether the draft holds it now.
  */
 export function returnMarkedPendingSandboxSend(
   id: string,
-  ended: PendingSendFacts | null,
+  marked: MarkedPendingReturn,
   current: () => boolean,
 ): Promise<boolean> {
   try {
@@ -1025,7 +1036,7 @@ export function returnMarkedPendingSandboxSend(
       return Promise.resolve(false);
     const before = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id));
     if (before.value === null) return Promise.resolve(false);
-    return returnUnissuedLandingSandboxSend(id, send.epicId, send.userId, before.value, before.revision, current, ended);
+    return returnUnissuedLandingSandboxSend(id, send.epicId, send.userId, before.value, before.revision, current, marked);
   } catch {
     return Promise.resolve(false);
   }

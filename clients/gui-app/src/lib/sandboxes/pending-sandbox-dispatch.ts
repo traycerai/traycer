@@ -218,67 +218,92 @@ function recordMarkedDispatchOutcome(
   return { result, reportNotSent: result === "recorded" && reportNotSent };
 }
 
-/** What main serves now for a claim this window may have sent. */
+/**
+ * What main serves now for the claim this window may have sent: that exact
+ * claim, bound by the boundary its run observed, so a later claim of the
+ * same send is never mistaken for it.
+ */
 function servedMarkedDispatch(
   id: string,
   dispatch: PendingSandboxSendDispatch,
-): "sending" | "uncertain" | "refused" | "settled" {
+  boundary: number,
+): { readonly state: "sending" | "uncertain" | "refused" | "delivered" | "settled"; readonly raw: string | null } {
   const read = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id));
-  if (read.value === null || read.value === UNDELIVERED_SEND_TOMBSTONE) return "settled";
+  if (read.value === null || read.value === UNDELIVERED_SEND_TOMBSTONE) return { state: "settled", raw: null };
   const served: unknown = JSON.parse(read.value);
-  if (!isFieldRecord(served)) return "settled";
-  if (served.dispatch === null || served.dispatch === undefined)
-    return served.delivery === null && served.returnRequested === undefined ? "refused" : "settled";
+  if (!isFieldRecord(served) || served.observationRequestedAt !== boundary) return { state: "settled", raw: read.value };
+  if (served.dispatch === null || served.dispatch === undefined) {
+    if (served.returnRequested !== undefined) return { state: "settled", raw: read.value };
+    return { state: served.delivery === null ? "refused" : "delivered", raw: read.value };
+  }
   if (!isFieldRecord(served.dispatch) ||
       JSON.stringify(served.dispatch.input) !== JSON.stringify(dispatch.input) ||
-      JSON.stringify(served.dispatch.delivery) !== JSON.stringify(dispatch.delivery)) return "settled";
-  return served.dispatch.status === "uncertain" ? "uncertain" : "sending";
+      JSON.stringify(served.dispatch.delivery) !== JSON.stringify(dispatch.delivery)) return { state: "settled", raw: read.value };
+  return { state: served.dispatch.status === "uncertain" ? "uncertain" : "sending", raw: read.value };
 }
 
 const SETTLE_FIRST_MS = 1_000;
 const SETTLE_MAX_MS = 30_000;
 
+interface MarkedLatchSettle {
+  readonly id: string;
+  readonly dispatch: PendingSandboxSendDispatch;
+  /** The boundary the run observed; it names this claim. */
+  readonly boundary: number;
+  readonly event: MarkedDispatchEvent;
+  /** A refusal main recorded: legacy's report and what it says. */
+  readonly onRefused: ((reportNotSent: boolean) => void) | null;
+  /** A receipt that landed though its answer was uncertain: legacy finishes on readback. */
+  readonly onDelivered: (() => void) | null;
+}
+
 /**
  * A kept latch settles once main serves what became of this claim: whatever
  * it serves other than this exact claim still sending schedules no run, so
- * the latch goes. While it still serves it sending, the outcome is recorded
+ * the latch goes, with legacy's refusal report or receipt finish where main
+ * recorded those. While it still serves it sending, the outcome is recorded
  * again, with backoff, under a fresh record proof whenever this window owns
- * the send. Nothing here issues.
+ * the send. Only that attempt reloads the store, and only when this window's
+ * copy differs from main's. Nothing here issues.
  */
-function settleMarkedLatch(
-  id: string,
-  dispatch: PendingSandboxSendDispatch,
-  event: MarkedDispatchEvent,
-  onRefused: ((reportNotSent: boolean) => void) | null,
-  delayMs: number,
-): void {
+function settleMarkedLatch(settle: MarkedLatchSettle, delayMs: number): void {
+  const { id, dispatch, boundary, event } = settle;
   setTimeout(() => {
     void (async () => {
       if (!dispatchesInFlight.has(id)) return;
-      await usePendingSandboxSendStore.persist.rehydrate();
-      const served = servedMarkedDispatch(id, dispatch);
-      if (served !== "sending") {
+      const served = servedMarkedDispatch(id, dispatch, boundary);
+      if (served.state !== "sending") {
         dispatchesInFlight.delete(id);
-        if (served === "refused") {
-          await useStagedSandboxStore.persist.rehydrate();
-          onRefused?.(event === "known-refusal");
-        }
+        if (served.state !== "uncertain" && served.state !== "refused" && served.state !== "delivered") return;
+        await reloadMarkedRecords(served.state === "refused");
+        if (served.state === "refused") settle.onRefused?.(event === "known-refusal");
+        if (served.state === "delivered") settle.onDelivered?.();
         return;
       }
       const reservation = capturePendingSandboxSendReservation(id);
-      const outcome = reservation === null
-        ? null
-        : recordMarkedDispatchOutcome(id, dispatch, event, reservation);
-      if (outcome?.result === "recorded") {
+      let result: MarkedDispatchOutcome["result"] = "held";
+      let reportNotSent = false;
+      if (reservation !== null) {
+        const memory = usePendingSandboxSendStore.getState().sends[id];
+        if (memory === undefined || pendingSandboxSendRecordText(memory) !== served.raw)
+          await usePendingSandboxSendStore.persist.rehydrate();
+        const latest = usePendingSandboxSendStore.getState().sends[id];
+        if (latest?.observationRequestedAt === boundary) {
+          const outcome = recordMarkedDispatchOutcome(id, dispatch, event, reservation);
+          result = outcome.result;
+          reportNotSent = outcome.reportNotSent;
+        }
+      }
+      if (result === "recorded") {
         dispatchesInFlight.delete(id);
         await reloadMarkedRecords(event === "known-refusal");
-        if (event === "known-refusal") onRefused?.(outcome.reportNotSent);
+        if (event === "known-refusal") settle.onRefused?.(reportNotSent);
         return;
       }
-      if (outcome !== null && outcome.result === "uncertain") await reloadMarkedRecords(event === "known-refusal");
-      settleMarkedLatch(id, dispatch, event, onRefused, Math.min(SETTLE_MAX_MS, delayMs * 2));
+      if (result === "uncertain") await reloadMarkedRecords(event === "known-refusal");
+      settleMarkedLatch(settle, Math.min(SETTLE_MAX_MS, delayMs * 2));
     })().catch(() => {
-      settleMarkedLatch(id, dispatch, event, onRefused, Math.min(SETTLE_MAX_MS, delayMs * 2));
+      settleMarkedLatch(settle, Math.min(SETTLE_MAX_MS, delayMs * 2));
     });
   }, delayMs);
 }
@@ -346,7 +371,8 @@ export async function runMarkedPendingDispatch(
   dispatchesInFlight.add(send.id);
   let mayHaveLeft = false;
   // A kept latch settles from what main serves; see settleMarkedLatch.
-  let settle: { readonly event: MarkedDispatchEvent; readonly onRefused: ((reportNotSent: boolean) => void) | null } | null = null;
+  let settle: Omit<MarkedLatchSettle, "id" | "dispatch" | "boundary"> | null = null;
+  let boundary: number | null = null;
   try {
     const proof = captureMarkedIssueProof(send, operationCurrent);
     if (proof === null) return;
@@ -372,6 +398,7 @@ export async function runMarkedPendingDispatch(
     if (typeof observed === "string") return;
     const observedSend = usePendingSandboxSendStore.getState().sends[send.id];
     if (!sameDispatch(observedSend, dispatch)) return;
+    boundary = observedSend.observationRequestedAt ?? null;
     const issue = captureMarkedIssueProof(observedSend, operationCurrent);
     if (issue === null) return;
     let answer:
@@ -412,7 +439,7 @@ export async function runMarkedPendingDispatch(
         mayHaveLeft = false;
         dispatchesInFlight.delete(send.id);
       } else if (mayHaveLeft) {
-        settle = { event, onRefused };
+        settle = { event, onRefused, onDelivered: null };
       }
       if (outcome.result !== "held") await reloadMarkedRecords(refused);
       if (outcome.result === "recorded") onRefused?.(outcome.reportNotSent);
@@ -442,7 +469,16 @@ export async function runMarkedPendingDispatch(
           mayHaveLeft = false;
           dispatchesInFlight.delete(send.id);
         } else {
-          settle = { event: "receipt-write-failed", onRefused: null };
+          settle = {
+            event: "receipt-write-failed",
+            onRefused: null,
+            // A receipt main kept though it answered uncertain finishes as legacy's readback does.
+            onDelivered: () => {
+              if (!ownsPendingSandboxSend(send.id)) return;
+              useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
+              execution.finish(response);
+            },
+          };
         }
         if (outcome.result !== "held") await reloadMarkedRecords(false);
         return;
@@ -478,8 +514,14 @@ export async function runMarkedPendingDispatch(
     }
   } finally {
     if (!mayHaveLeft) dispatchesInFlight.delete(send.id);
-    else if (settle !== null && dispatchesInFlight.has(send.id))
-      settleMarkedLatch(send.id, dispatch, settle.event, settle.onRefused, SETTLE_FIRST_MS);
+    else if (dispatchesInFlight.has(send.id) && boundary !== null)
+      // A throw before the outcome was chosen still settles: as uncertain.
+      settleMarkedLatch({
+        id: send.id,
+        dispatch,
+        boundary,
+        ...(settle ?? { event: "transport-fail", onRefused: null, onDelivered: null }),
+      }, SETTLE_FIRST_MS);
   }
 }
 
@@ -496,15 +538,16 @@ export async function retryMarkedPendingDispatch(
   dispatch: PendingSandboxSendDispatch,
   environment: PendingSendFacts,
   recordCurrent: () => boolean,
-): Promise<"recorded" | "held" | "uncertain"> {
+): Promise<{ readonly result: "recorded" | "held" | "uncertain"; readonly wake: boolean }> {
   const requestId = send.retryRequest?.id;
-  if (requestId === undefined || requestId === send.retryHandledId || dispatch.status !== "uncertain" ||
-      (send.dispatch ?? null) !== dispatch || dispatchesInFlight.has(send.id)) return "held";
+  if (requestId === undefined || requestId === send.retryHandledId || !markedDispatchRetryable(dispatch) ||
+      (send.dispatch ?? null) !== dispatch || dispatchesInFlight.has(send.id)) return { result: "held", wake: false };
   dispatchesInFlight.add(send.id);
   let result: "recorded" | "held" | "uncertain" = "held";
+  let wake = false;
   try {
     const proof = captureMarkedRecordProof(send, recordCurrent);
-    if (proof === null) return "held";
+    if (proof === null) return { result: "held", wake: false };
     try {
       const decision = transitionPendingSend(
         pendingSendState(send, "none"),
@@ -515,8 +558,57 @@ export async function retryMarkedPendingDispatch(
           { state: proof.state, current: proof.proved },
         ),
       );
-      if (proof.state === "claimed" && decision.effects.includes("acknowledge-retry") && decision.effects.includes("retry"))
+      if (proof.state === "claimed" && decision.effects.includes("acknowledge-retry") && decision.effects.includes("retry")) {
         result = proof.retry(requestId);
+        wake = decision.effects.includes("wake");
+      }
+    } finally {
+      proof.release();
+    }
+  } finally {
+    dispatchesInFlight.delete(send.id);
+  }
+  if (result !== "held") await usePendingSandboxSendStore.persist.rehydrate();
+  return { result, wake: result === "recorded" && wake };
+}
+
+/** A claim the person may Retry: uncertain, or held by its refused wake (a latched blocker). */
+export function markedDispatchRetryable(dispatch: PendingSandboxSendDispatch): boolean {
+  return dispatch.status === "uncertain" || (dispatch.status === "sending" && dispatch.blocker === "wake");
+}
+
+/**
+ * The wake a marked Retry asked for was refused: main records the claim held
+ * by the wake, with the server's code for its line, as the legacy lifecycle
+ * does on `wake-failed`, under a fresh record proof.
+ */
+export async function recordMarkedWakeFailure(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  environment: PendingSendFacts,
+  requestedAt: number,
+  failureCode: string | undefined,
+  recordCurrent: () => boolean,
+): Promise<"recorded" | "held" | "uncertain"> {
+  if (!sameDispatch(send, dispatch) || dispatch.blocker !== undefined || dispatchesInFlight.has(send.id)) return "held";
+  dispatchesInFlight.add(send.id);
+  let result: "recorded" | "held" | "uncertain" = "held";
+  try {
+    const proof = captureMarkedRecordProof(send, recordCurrent);
+    if (proof === null) return "held";
+    try {
+      const decision = transitionPendingSend(
+        pendingSendState(send, "none"),
+        "wake-failed",
+        markedPendingSendFacts(
+          send.id,
+          { ...environment, inFlight: false, wakeInFlight: true,
+            observation: { kind: "wake-result", requestedAt, failureCode } },
+          { state: proof.state, current: proof.proved },
+        ),
+      );
+      if (proof.state === "claimed" && decision.state.blocker === "wake" && decision.effects.includes("report-not-sent"))
+        result = proof.wakeFailed(failureCode ?? null);
     } finally {
       proof.release();
     }

@@ -60,10 +60,14 @@ export interface PendingLandingReturnPort {
   readonly prepareDriver: (request: Extract<PendingLandingReturnSync, { kind: "prepare-driver" }>) => PendingLandingDriverProofResult;
   readonly checkDriver: (pendingId: string, token: string) => boolean;
   readonly claimDriver: (pendingId: string, token: string, claimedRaw: string) => PendingLandingDriverClaimResult;
-  readonly observeDriver: (pendingId: string, token: string) => PendingLandingDriverObservationResult;
+  readonly observeDriver: (pendingId: string, token: string, strict?: boolean) => PendingLandingDriverObservationResult;
+  readonly presenceDriver: (pendingId: string, token: string, sandboxId: string,
+    rowSeen: boolean) => PendingLandingDriverOutcomeResult;
   readonly recordDriverReceipt: (pendingId: string, token: string) => PendingLandingDriverReceiptResult;
   readonly refuseDriver: (pendingId: string, token: string) => PendingLandingDriverOutcomeResult;
   readonly markDriverUncertain: (pendingId: string, token: string) => PendingLandingDriverOutcomeResult;
+  readonly markDriverWakeFailed: (pendingId: string, token: string,
+    failureCode: string | null) => PendingLandingDriverOutcomeResult;
   readonly retryDriver: (pendingId: string, token: string, requestId: string) => PendingLandingDriverOutcomeResult;
   readonly returnDriver: (pendingId: string, token: string, reason: "cancel" | "sandbox-ended",
     returnedRaw: string) => PendingLandingDriverOutcomeResult;
@@ -153,6 +157,14 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
         return bridge === current && result.success ? result.data : "uncertain";
       } catch { return "uncertain"; }
     },
+    markDriverWakeFailed(pendingId, token, failureCode) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverOutcomeResultSchema.safeParse(
+          finish({ kind: "wake-failed-driver", pendingId, token, failureCode }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
     retryDriver(pendingId, token, requestId) {
       try {
         if (bridge !== current) return "held";
@@ -168,10 +180,19 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
         return bridge === current && result.success ? result.data : "uncertain";
       } catch { return "uncertain"; }
     },
-    observeDriver(pendingId, token) {
+    observeDriver(pendingId, token, strict = false) {
       try {
         if (bridge !== current) return "held";
-        const result = pendingLandingDriverObservationResultSchema.safeParse(finish({ kind: "observe-driver", pendingId, token }));
+        const result = pendingLandingDriverObservationResultSchema.safeParse(
+          finish({ kind: "observe-driver", pendingId, token, ...(strict ? { strict: true as const } : {}) }));
+        return bridge === current && result.success ? result.data : "uncertain";
+      } catch { return "uncertain"; }
+    },
+    presenceDriver(pendingId, token, sandboxId, rowSeen) {
+      try {
+        if (bridge !== current) return "held";
+        const result = pendingLandingDriverOutcomeResultSchema.safeParse(
+          finish({ kind: "presence-driver", pendingId, token, sandboxId, rowSeen }));
         return bridge === current && result.success ? result.data : "uncertain";
       } catch { return "uncertain"; }
     },
