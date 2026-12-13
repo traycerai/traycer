@@ -54,7 +54,8 @@ const INSTANCE_ID = "deleted-start-instance";
 const VIEWER_ID = "deleted-start-viewer";
 const BOT_NAME = "Release helper";
 const ANCHOR_MESSAGE_ID = "deleted-start-anchor";
-const ANCHOR_AT = 1_700_000_000_000;
+/** 13 Dec 2026, 10:40 UTC. */
+const MESSAGE_AT = 1_797_158_400_000;
 
 function contentOf(text: string): JsonContent {
   return {
@@ -63,17 +64,33 @@ function contentOf(text: string): JsonContent {
   };
 }
 
+const PERSON_TEXT = "Which services does this rollout touch?";
+const REPLY_TEXT =
+  "Billing, the invoice worker and the customer portal. I would check the portal first.";
+
+/** The viewer's own message, then the bot's reply, on 13 Dec 2026 at 10:40 UTC. */
 function conversation(): ChatMessage[] {
-  return [
-    "Which services does this rollout touch?",
-    "And what could go wrong on the first day?",
-  ].map((text, index) => ({
-    ...makeMessageAt(index, "user", 1_000 + index * 100),
-    content: text,
-    structuredContent: contentOf(text),
-    persistentMessageId: `record-${String(index)}`,
-    senderUserId: VIEWER_ID,
-  }));
+  const person: ChatMessage = {
+    ...makeMessageAt(0, "user", MESSAGE_AT),
+    content: PERSON_TEXT,
+    structuredContent: contentOf(PERSON_TEXT),
+    persistentMessageId: "record-0",
+  };
+  const reply: ChatMessage = {
+    ...makeMessageAt(1, "assistant", MESSAGE_AT + 60_000),
+    content: REPLY_TEXT,
+    segments: [
+      {
+        id: "message-1:text",
+        kind: "text",
+        markdown: REPLY_TEXT,
+        isStreaming: false,
+      },
+    ],
+    completedAt: MESSAGE_AT + 60_000,
+    persistentMessageId: "record-1",
+  };
+  return [person, reply];
 }
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -133,9 +150,9 @@ SESSION.store.setState({
         chatKind: "thread",
         threadOf: BOT_CHAT_ID,
         anchorMessageId: ANCHOR_MESSAGE_ID,
-        anchorAt: ANCHOR_AT,
-        createdAt: ANCHOR_AT,
-        updatedAt: ANCHOR_AT,
+        anchorAt: MESSAGE_AT,
+        createdAt: MESSAGE_AT,
+        updatedAt: MESSAGE_AT,
       }),
     },
   },

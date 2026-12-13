@@ -33,6 +33,9 @@ for (const { width, height, phone } of [
       await expect(
         page.locator(`${SCROLLER} [data-message-id]`).first(),
       ).toBeVisible();
+      await expect(
+        page.getByText("Which services does this rollout touch?"),
+      ).toBeVisible();
       await expect(line).toBeInViewport();
       await nextFrames(page, 3);
       await page.screenshot({
