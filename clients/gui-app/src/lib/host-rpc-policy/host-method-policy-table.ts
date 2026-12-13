@@ -2619,6 +2619,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "environment.local.switch": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.configuration.items.put": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

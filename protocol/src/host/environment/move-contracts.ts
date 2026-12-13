@@ -8,6 +8,8 @@
  * acceptance, with `plan@2.0` naming its target.
  * `environment.move.stopPreview` / `environment.move.stop` - what stopping
  * sharing from this computer touches, and stopping it.
+ * `environment.local.switch` - a sandbox's Switch to Local, previewed with
+ * `environment.move.stopPreview`.
  *
  * A row names an item; only a differing row's `detail` names values, both of
  * them, a value that reads like a key as `•••`, and so does a moving
@@ -1021,4 +1023,56 @@ export const environmentMoveStopUpgradeV12ToV13 = defineUpgradePath<
   to: { major: 1, minor: 3 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({ ...response, staleSignIns: null }),
+});
+
+/**
+ * A sandbox's Switch to Local: `environment.move.stop@1.2`'s choices, plus
+ * the operation authn recorded for the owner's intent (`localOperationId`)
+ * and the sharing arrangement it ends. The same id again resumes the same
+ * operation, including after a restart.
+ */
+export const environmentLocalSwitchRequestSchema = lazySchema(() =>
+  environmentMoveStopRequestSchemaV12.extend({
+    localOperationId: z.uuid(),
+    sharingGeneration: z.number().int().nonnegative(),
+  }),
+);
+export type EnvironmentLocalSwitchRequest = z.infer<
+  typeof environmentLocalSwitchRequestSchema
+>;
+
+/**
+ * `local` once authn committed the null binding, with its new
+ * `sharingGeneration`; `pending_cleanup` while authn has not confirmed that
+ * no shared material remains (the host retries; read `environment.status`);
+ * `choices_missing` and `sign-ins-stale` as for `environment.move.stop`;
+ * `not_shared` for a sandbox already Local; `operation_stale` when the
+ * operation no longer matches the sandbox's arrangement. `sharingGeneration`
+ * is null except on `local`; `profileResults` only on `local`;
+ * `staleSignIns` only on `sign-ins-stale`.
+ */
+export const environmentLocalSwitchResponseSchema = lazySchema(() =>
+  z.object({
+    outcome: z.enum([
+      "local",
+      "pending_cleanup",
+      "choices_missing",
+      "sign-ins-stale",
+      "not_shared",
+      "operation_stale",
+    ]),
+    sharingGeneration: z.number().int().nonnegative().nullable(),
+    profileResults: z.array(environmentMoveProfileResultSchema).nullable(),
+    staleSignIns: z.array(environmentMoveStaleSignInSchema).nullable(),
+  }),
+);
+export type EnvironmentLocalSwitchResponse = z.infer<
+  typeof environmentLocalSwitchResponseSchema
+>;
+
+export const environmentLocalSwitchV10 = defineRpcContract({
+  method: "environment.local.switch",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: environmentLocalSwitchRequestSchema,
+  responseSchema: environmentLocalSwitchResponseSchema,
 });

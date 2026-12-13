@@ -35,6 +35,7 @@ import {
   defineUpgradePath,
 } from "@traycer/protocol/framework/index";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { environmentLocalSwitchSchema } from "@traycer/protocol/host/environment-schemas";
 
 /**
  * Who owns an environment: an authn organization (team), or a single user.
@@ -246,6 +247,45 @@ export const environmentHostReadUpgradeV10ToV11 = defineUpgradePath<
   to: environmentHostReadV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({ ...response, sharingGeneration: null }),
+});
+
+/**
+ * `@1.2` adds a sandbox's Switch to Local. `canSwitchToLocal` is true only
+ * for a sandbox its caller owns, bound to that owner's Personal environment,
+ * with no other switch open; `canUnbind` keeps its computer-only meaning, so
+ * a client before `@1.2` never offers either on a sandbox. `localSwitch` is
+ * the open or last switch, null when there is none. Absent reads as `false`
+ * and null; a `@1.1` answer upgrades to them.
+ */
+export const environmentHostReadResponseSchemaV12 = lazySchema(() =>
+  environmentHostReadResponseSchemaV11.extend({
+    canSwitchToLocal: z.boolean().optional(),
+    localSwitch: environmentLocalSwitchSchema.nullable().optional(),
+  }),
+);
+export type EnvironmentHostReadResponseV12 = z.infer<
+  typeof environmentHostReadResponseSchemaV12
+>;
+
+export const environmentHostReadV12 = defineRpcContract({
+  method: "environment.host.read",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: environmentHostReadRequestSchema,
+  responseSchema: environmentHostReadResponseSchemaV12,
+});
+
+export const environmentHostReadUpgradeV11ToV12 = defineUpgradePath<
+  typeof environmentHostReadV11,
+  typeof environmentHostReadV12
+>({
+  from: environmentHostReadV11.schemaVersion,
+  to: environmentHostReadV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    ...response,
+    canSwitchToLocal: false,
+    localSwitch: null,
+  }),
 });
 
 /**
