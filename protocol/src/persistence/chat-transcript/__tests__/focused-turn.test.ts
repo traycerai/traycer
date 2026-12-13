@@ -18,6 +18,7 @@ import type {
 import {
   approval,
   ARTIFACT_STAMP,
+  artifactOperation,
   errorBlock,
   FAILURE_DETAIL,
   fileChange,
@@ -458,6 +459,93 @@ describe("focusedTurnSlices", () => {
       expect(nested.focusedClass).toBe("none");
       expect(nested.drawnIds).toEqual([]);
       expect(nested.decorationIds).toEqual([]);
+    });
+
+    it("keeps a reaction decoration on a drawn artifact-stamped tool call", () => {
+      const model = singleSlice(
+        [
+          toolCall({
+            blockId: "art-react",
+            toolName: "WriteArtifact",
+            artifact: ARTIFACT_STAMP,
+            personReaction: REACTION_STAMP,
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(model.focusedClass).toBe("drawn");
+      expect(model.drawnIds).toEqual(["art-react"]);
+      expect(model.decorationIds).toEqual(["art-react"]);
+    });
+
+    it("keeps a reaction decoration on a drawn input-request tool call", () => {
+      const model = singleSlice(
+        [
+          toolCall({
+            blockId: "req-react",
+            toolName: "Ask",
+            request: INPUT_REQUEST_STAMP,
+            personReaction: REACTION_STAMP,
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(model.focusedClass).toBe("drawn");
+      expect(model.drawnIds).toEqual(["req-react"]);
+      expect(model.decorationIds).toEqual(["req-react"]);
+    });
+
+    it("keeps a non-drawn reaction tool in decorationIds only", () => {
+      const model = singleSlice(
+        [
+          toolCall({
+            blockId: "react-only",
+            toolName: "traycer_react",
+            personReaction: REACTION_STAMP,
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(model.focusedClass).toBe("decoration");
+      expect(model.drawnIds).toEqual([]);
+      expect(model.decorationIds).toEqual(["react-only"]);
+    });
+
+    it("records drawnIds as a membership set without promising display order", () => {
+      const model = singleSlice(
+        [
+          sendToPerson({ blockId: "A", timestamp: 1 }),
+          toolCall({
+            blockId: "Q",
+            toolName: "Ask",
+            timestamp: 10,
+            request: {
+              ...INPUT_REQUEST_STAMP,
+              settlement: {
+                outcome: "answered",
+                at: 11,
+                by: "owner",
+                answers: [],
+                note: null,
+              },
+            },
+          }),
+          artifactOperation({
+            blockId: "artifact",
+            kind: "html",
+            operation: "create",
+            timestamp: 4,
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(model.focusedClass).toBe("drawn");
+      expect(model.drawnIds.length).toBe(3);
+      expect(new Set(model.drawnIds)).toEqual(new Set(["A", "Q", "artifact"]));
     });
   });
 

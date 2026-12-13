@@ -145,6 +145,17 @@ export const fileChange = (extra: Block): Block =>
     ...extra,
   });
 
+export const artifactOperation = (extra: Block): Block =>
+  blockBase("artifact_operation", {
+    operation: "create",
+    kind: "html",
+    artifactId: "art-1",
+    title: "Page",
+    beforeHash: null,
+    afterHash: null,
+    ...extra,
+  });
+
 export const planBlock = (extra: Block): Block =>
   blockBase("plan", {
     planStatus: "ready",
