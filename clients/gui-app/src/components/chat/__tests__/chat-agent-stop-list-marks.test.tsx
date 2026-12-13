@@ -103,11 +103,16 @@ describe("an active agent's row", () => {
     },
   );
 
-  it("keeps the working dots of a running agent beside its mark", () => {
+  it("keeps the spinner of a running agent before its mark", () => {
     renderList(row("bot-a", "turn"), []);
     const button = rowButton("bot-a");
-    expect(button.querySelector(".working-dots")).not.toBeNull();
-    expect(within(button).getByTestId("bot-mascot-bot-a")).not.toBeNull();
+    const spinner = button.querySelector('span[aria-hidden="true"].font-mono');
+    expect(spinner).not.toBeNull();
+    const mark = within(button).getByTestId("bot-mascot-bot-a");
+    expect(
+      spinner?.compareDocumentPosition(mark) ===
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(true);
   });
 
   it("draws no mark for an agent the task does not place, keeping its dot and title", () => {

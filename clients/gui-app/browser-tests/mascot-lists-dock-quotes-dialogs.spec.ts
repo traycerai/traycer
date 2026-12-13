@@ -4,9 +4,12 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // The marks on lists, the dock, reply quotes and dialogs, laid out by real
 // Chrome in the dark theme (fixture:
-// `src/__tests__/browser/mascot-lists-dock-quotes-dialogs.tsx`): a bot's
-// mascot is 16px, a thread's and a worker's mark 14px (16px on Home, whose row
-// glyph is that size), each centred on the line of its label and kept inside
+// `src/__tests__/browser/mascot-lists-dock-quotes-dialogs.tsx`): every
+// mark keeps the slot its row already had: 14px in the hover card, strip rows,
+// search results, active dock, reply bar and quote strip, and in the usage
+// table for a thread or worker (a bot's is 16px there); 16px on Home and in the
+// Chat usage dialog title; 12px in the queued chip; 14px in the Archive bot
+// confirm. Each is centred on the line of its label and kept inside
 // the row or chip that holds it, on a desktop and a phone viewport. The Chat
 // usage dialog and the Archive bot confirm are checked open, on their own
 // pages, so a dialog never covers the gallery.
@@ -55,15 +58,11 @@ interface MarkCase {
 }
 
 function surface(page: Page, name: string): Locator {
-  return page.locator(`[data-surface="${name}"]`);
+  return page.locator(`section[data-surface="${name}"]`);
 }
 
 function itemOf(page: Page, name: string, item: string): Locator {
   return surface(page, name).locator(`[data-item="${item}"]`);
-}
-
-function sizeOf(kind: Kind, thread: number): number {
-  return kind === "bot" ? 16 : thread;
 }
 
 const selfContainer = (row: Locator): Locator => row;
@@ -72,7 +71,7 @@ const CASES: ReadonlyArray<MarkCase> = [
   ...KINDS.map((kind): MarkCase => ({
     where: `n20-hover-card ${kind}`,
     mark: MARKS[kind],
-    size: sizeOf(kind, 14),
+    size: 14,
     row: (page) =>
       surface(page, "n20-hover-card")
         .getByTestId("side-tab-hover-card-agents")
@@ -84,7 +83,7 @@ const CASES: ReadonlyArray<MarkCase> = [
   ...KINDS.map((kind): MarkCase => ({
     where: `n21-strip-rows ${kind}`,
     mark: MARKS[kind],
-    size: sizeOf(kind, 14),
+    size: 14,
     row: (page) =>
       itemOf(page, "n21-strip-rows", kind).getByTestId(
         `strip-agent-${IDS[kind]}`,
@@ -107,7 +106,7 @@ const CASES: ReadonlyArray<MarkCase> = [
     KINDS.map((kind): MarkCase => ({
       where: `n22-search-results ${prefix} ${kind}`,
       mark: MARKS[kind],
-      size: sizeOf(kind, 14),
+      size: 14,
       row: (page) =>
         surface(page, "n22-search-results")
           .locator("li")
@@ -133,7 +132,7 @@ const CASES: ReadonlyArray<MarkCase> = [
   ...KINDS.map((kind): MarkCase => ({
     where: `d3-queued-chip ${kind}`,
     mark: MARKS[kind],
-    size: sizeOf(kind, 14),
+    size: 12,
     row: (page) =>
       itemOf(page, "d3-queued-chip", kind).getByTestId(
         "queued-message-sender-badge",
@@ -144,7 +143,7 @@ const CASES: ReadonlyArray<MarkCase> = [
   ...KINDS.map((kind): MarkCase => ({
     where: `n32-active-dock ${kind}`,
     mark: MARKS[kind],
-    size: sizeOf(kind, 14),
+    size: 14,
     row: (page) =>
       surface(page, "n32-active-dock").getByRole("button", {
         name: `Open ${TITLES[kind]}`,
@@ -155,7 +154,7 @@ const CASES: ReadonlyArray<MarkCase> = [
   {
     where: "b8-reply-bar bot",
     mark: BOT,
-    size: 16,
+    size: 14,
     row: (page) => itemOf(page, "b8-reply-bar", "bot"),
     label: (row) => row.locator("b"),
     container: (row) => row.getByTestId("courier-reply-bar"),
@@ -163,7 +162,7 @@ const CASES: ReadonlyArray<MarkCase> = [
   ...(["block", "sent-text"] as const).map((item): MarkCase => ({
     where: `b9-quote-strip ${item}`,
     mark: BOT,
-    size: 16,
+    size: 14,
     row: (page) => itemOf(page, "b9-quote-strip", item),
     label: (row) => row.locator("b"),
     container: selfContainer,
@@ -171,7 +170,7 @@ const CASES: ReadonlyArray<MarkCase> = [
   ...KINDS.map((kind): MarkCase => ({
     where: `e1-usage-table ${kind}`,
     mark: MARKS[kind],
-    size: sizeOf(kind, 14),
+    size: kind === "bot" ? 16 : 14,
     row: (page) =>
       surface(page, "e1-usage-table")
         .locator("tr")
@@ -254,7 +253,7 @@ async function openFixture(page: Page, mode: string | null): Promise<void> {
 
 async function openGallery(page: Page): Promise<void> {
   await openFixture(page, null);
-  await expect(page.locator("[data-surface]")).toHaveCount(9);
+  await expect(page.locator("section[data-surface]")).toHaveCount(9);
   await nextFrames(page, 3);
 }
 
@@ -369,7 +368,9 @@ for (const viewport of VIEWPORTS) {
       surface(page, "n20-hover-card").locator("[data-status-glyph]"),
     ).not.toHaveCount(0);
     await expect(
-      surface(page, "n32-active-dock").locator(".working-dots"),
+      surface(page, "n32-active-dock").locator(
+        'span[aria-hidden="true"].font-mono',
+      ),
     ).not.toHaveCount(0);
 
     await expectNoPageOverflow(page);
@@ -430,7 +431,7 @@ test("the Archive bot confirm draws a mark beside each working chat at desktop 1
       `archive-bot ${kind}`,
       row,
       MARKS[kind],
-      sizeOf(kind, 14),
+      14,
       row.getByText(TITLES[kind], { exact: true }),
       row,
     );

@@ -114,6 +114,18 @@ describe("an open task's nested agent row", () => {
     expectAfterGlyphBeforeName(row, within(row).getByTestId(testId));
   });
 
+  it("keeps a bot's mascot in the 14px slot", () => {
+    warmKinds();
+    renderGroup(groupOf(EPIC_ID, [plainRow(agent("bot-a", "bot-a"))]));
+
+    const row = screen.getByTestId("strip-agent-bot-a");
+    const mascot = within(row).getByTestId("bot-mascot-bot-a");
+    expect(mascot.classList.contains("data-[size=xs]:size-3.5")).toBe(true);
+    expect(mascot.querySelector("svg")?.getAttribute("viewBox")).toBe(
+      "0 0 14 14",
+    );
+  });
+
   it("draws no extra mark for a chat the task does not place", () => {
     warmKinds();
     renderGroup(
@@ -150,9 +162,9 @@ function promptNotification(chatId: string): MergedNotificationRow {
       kind: "approval",
       epicId: EPIC_ID,
       chatId,
-      chatTitle: "Agent",
-      taskTitle: "Task",
       approvalId: `approval-${chatId}`,
+      sessionId: undefined,
+      artifactId: undefined,
     },
     secrets: null,
     hostKind: "approval.requested",
@@ -200,7 +212,7 @@ describe("a nested prompt row with no agent to open", () => {
       chatSender: {
         chatKind: "bot",
         hostId: null,
-        bot: { chatId: "cold-bot", appearance: null },
+        bot: { chatId: "cold-bot", title: "Cold bot", appearance: null },
       },
     };
     renderGroup(groupOf(EPIC_ID, [promptRow(notification)]));
@@ -209,7 +221,11 @@ describe("a nested prompt row with no agent to open", () => {
     expect(
       within(row).getByTestId("notification-chat-mark").dataset.chatMark,
     ).toBe("bot");
-    expect(within(row).getByTestId("bot-mascot-cold-bot")).not.toBeNull();
+    const mascot = within(row).getByTestId("bot-mascot-cold-bot");
+    expect(mascot.classList.contains("data-[size=xs]:size-3.5")).toBe(true);
+    expect(mascot.querySelector("svg")?.getAttribute("viewBox")).toBe(
+      "0 0 14 14",
+    );
   });
 
   it("draws no mark where neither the task nor a sender says what the chat is", () => {

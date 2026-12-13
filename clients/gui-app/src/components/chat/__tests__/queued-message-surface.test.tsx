@@ -2691,6 +2691,7 @@ describe("<QueuedMessagePanel /> received-from badge marks", () => {
   const EPIC_ID = "epic-queued-sender";
 
   afterEach(() => {
+    cleanup();
     coolAllEpics();
   });
 
@@ -2739,16 +2740,17 @@ describe("<QueuedMessagePanel /> received-from badge marks", () => {
   }
 
   it.each([
-    ["bot-a", "bot-mascot-bot-a"],
-    ["thread-a", "thread-mark"],
-    ["worker-a", "worker-mark"],
+    ["bot-a", "bot-mascot-bot-a", "data-[size=xs]:size-3"],
+    ["thread-a", "thread-mark", "size-3"],
+    ["worker-a", "worker-mark", "size-3"],
   ])(
-    "keeps the inbox glyph and draws %s's mark before its name",
-    (id, testId) => {
+    "keeps the inbox glyph and draws %s's mark before its name at the 12px slot",
+    (id, testId, slotClass) => {
       const badge = renderFromSender(id);
 
       const inbox = badge.querySelector("svg.lucide-inbox");
       const mark = within(badge).getByTestId(testId);
+      expect(mark.classList.contains(slotClass)).toBe(true);
       const name = within(badge).getByText("Sender");
       expect(inbox).not.toBeNull();
       expect(

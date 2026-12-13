@@ -138,12 +138,13 @@ describe("SideTabHoverCardBody", () => {
 
     const list = screen.getByTestId("side-tab-hover-card-agents");
     const items = Array.from(list.querySelectorAll("li[data-tier]"));
-    // The name is the li's second direct child, after the tier glyph - read
-    // that element specifically so this does not depend on whatever fallback
-    // text the (possibly nested) running spinner paints.
-    expect(items.map((item) => item.children[1]?.textContent)).toEqual([
-      "Fix login",
-    ]);
+    // Read the title element specifically so this does not depend on whatever
+    // fallback text the (possibly nested) running spinner paints.
+    expect(
+      items.map(
+        (item) => item.querySelector(".header-tab-title-text")?.textContent,
+      ),
+    ).toEqual(["Fix login"]);
     expect(items.map((item) => (item as HTMLElement).dataset.tier)).toEqual([
       "turn",
     ]);
