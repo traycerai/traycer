@@ -10,6 +10,7 @@ import {
   fileChange,
   interview,
   parseBlock,
+  PERMISSION_REQUEST_STAMP,
   resetBlockSeq,
 } from "./support/focused-records";
 
@@ -44,7 +45,7 @@ beforeEach(() => {
 });
 
 describe("focused-copies cards", () => {
-  it("keeps a decided approval's input and drops an open approval's input", () => {
+  it("keeps a decided approval's subject and input and drops an open approval's input", () => {
     const decided = decidedApprovalCopy(
       parseApproval({
         blockId: "ap-decided",
@@ -55,6 +56,7 @@ describe("focused-copies cards", () => {
         decision: { approved: true, reason: null },
       }),
     );
+    expect(decided.toolName).toBe("Bash");
     expect(decided.inputSummary).toBe("KEPT-SUMMARY");
     expect(decided.inputDetail).toEqual({
       kind: "command",
@@ -77,6 +79,94 @@ describe("focused-copies cards", () => {
     expect(openJson).not.toContain("PRIVATE-MARKER-2");
     expect(openJson).not.toContain("PRIVATE-MARKER-3");
     expect(openJson).not.toContain("PRIVATE-MARKER-4");
+  });
+
+  it("rebuilds decided approval inputDetail by value for fields and command kinds", () => {
+    const fieldsApproval = parseApproval({
+      blockId: "ap-fields",
+      toolName: "Write",
+      inputDetail: {
+        kind: "fields",
+        entries: [{ key: "path", label: "Path", value: "src/index.ts" }],
+      },
+      decision: { approved: true, reason: null },
+    });
+    const originalFields = fieldsApproval.inputDetail;
+    if (originalFields === null || originalFields.kind !== "fields") {
+      throw new Error("expected fields inputDetail");
+    }
+
+    const fieldsCopy = decidedApprovalCopy(fieldsApproval);
+    const copiedFields = fieldsCopy.inputDetail;
+    if (copiedFields === null || copiedFields.kind !== "fields") {
+      throw new Error("expected copied fields inputDetail");
+    }
+
+    expect(copiedFields).not.toBe(originalFields);
+    expect(copiedFields.entries).not.toBe(originalFields.entries);
+    expect(copiedFields.entries[0]).not.toBe(originalFields.entries[0]);
+    expect(sortedJsonKeys(copiedFields.entries[0])).toEqual([
+      "key",
+      "label",
+      "value",
+    ]);
+
+    originalFields.entries.push({
+      key: "extra",
+      label: "Extra",
+      value: "mutated",
+    });
+    expect(copiedFields.entries).toEqual([
+      { key: "path", label: "Path", value: "src/index.ts" },
+    ]);
+
+    const commandApproval = parseApproval({
+      blockId: "ap-cmd",
+      toolName: "Bash",
+      inputDetail: { kind: "command", command: "bun test" },
+      decision: { approved: true, reason: null },
+    });
+    const originalCommand = commandApproval.inputDetail;
+    if (originalCommand === null || originalCommand.kind !== "command") {
+      throw new Error("expected command inputDetail");
+    }
+
+    const commandCopy = decidedApprovalCopy(commandApproval);
+    expect(commandCopy.inputDetail).not.toBe(originalCommand);
+    expect(commandCopy.inputDetail).toEqual({
+      kind: "command",
+      command: "bun test",
+    });
+    expect(sortedJsonKeys(commandCopy.inputDetail)).toEqual([
+      "command",
+      "kind",
+    ]);
+  });
+
+  it("keeps a decided approval's decision reason only when no request stamp is present", () => {
+    const withRequest = decidedApprovalCopy(
+      parseApproval({
+        blockId: "ap-req-reason",
+        toolName: "Bash",
+        request: PERMISSION_REQUEST_STAMP,
+        decision: { approved: false, reason: "MARKER-HIDDEN-REASON" },
+      }),
+    );
+    expect(withRequest.decision).toEqual({ approved: false, reason: null });
+    expect(JSON.stringify(withRequest)).not.toContain("MARKER-HIDDEN-REASON");
+
+    const withoutRequest = decidedApprovalCopy(
+      parseApproval({
+        blockId: "ap-plain-reason",
+        toolName: "Bash",
+        request: null,
+        decision: { approved: false, reason: "KEPT-REASON" },
+      }),
+    );
+    expect(withoutRequest.decision).toEqual({
+      approved: false,
+      reason: "KEPT-REASON",
+    });
   });
 
   it("drops file-edit hashes while keeping path and operation", () => {
@@ -145,6 +235,17 @@ describe("focused-copies cards", () => {
     for (let i = 7; i <= 11; i += 1) {
       expect(json).not.toContain(`PRIVATE-MARKER-${i}`);
     }
+  });
+
+  it("neutralizes an interview's toolName to tool", () => {
+    const copy = interviewCopy(
+      parseInterview({
+        blockId: "iv-name",
+        toolName: "read: secret/path.ts",
+      }),
+    );
+    expect(copy.toolName).toBe("tool");
+    expect(JSON.stringify(copy)).not.toContain("secret/path.ts");
   });
 
   it("emits only the exact allowed top-level keys for approval, file_change, and interview copies", () => {
