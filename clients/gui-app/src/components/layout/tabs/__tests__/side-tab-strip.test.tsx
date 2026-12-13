@@ -2054,7 +2054,7 @@ describe("<SideTabStrip />", () => {
 
   it("keeps the expanded strip wide enough for the title row only when it owns the title bar", async () => {
     const titleRowFloor =
-      "wco:min-w-[calc(var(--window-leading-inset)+11.625rem)]";
+      "wco:min-w-[calc(var(--window-leading-inset)_+_max(186px,_10.125rem_+_24px))]";
     const owning = await renderStrip("/", {
       ...LEFT_STRIP,
       ownsTitleBar: true,

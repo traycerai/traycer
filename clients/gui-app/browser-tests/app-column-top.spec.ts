@@ -694,26 +694,34 @@ for (const topCase of TOP_CASES) {
       }
     });
 
-    for (const count of [45, 100]) {
-      test(`a bell badge of ${String(count)}${count >= 100 ? " (three digits; the desktop bell prints the number, only the phone button caps at 99+)" : ""} stays inside the window and touches no other control`, async ({
+    for (const count of [45, 100, 1000]) {
+      test(`a bell badge of ${String(count)}${count >= 100 ? ` (prints 99+: the desktop bell caps above 99)` : ""} stays inside the window and touches no other control`, async ({
         page,
       }) => {
         await openTop(page, topCase);
         const controls = topControls(page);
         const badge = controls.block.locator(NEEDS_YOU_BADGE);
-        // The digits roll inside a shadow root, so the number shows as the
-        // badge's width: one digit first, then each added digit widens it.
-        await page.evaluate(() =>
-          window.__appColumnTopProbe?.setNeedsYouCount(5),
-        );
-        const oneDigit = (await settledBox(badge)).width;
-        await page.evaluate(
-          (value) => window.__appColumnTopProbe?.setNeedsYouCount(value),
-          count,
-        );
-        await expect
-          .poll(async () => (await boxOf(badge)).width)
-          .toBeGreaterThan(oneDigit + (String(count).length - 1) * 3);
+        if (count > 99) {
+          await page.evaluate(
+            (value) => window.__appColumnTopProbe?.setNeedsYouCount(value),
+            count,
+          );
+          await expect(badge).toHaveText("99+");
+        } else {
+          // The digits roll inside a shadow root, so the number shows as the
+          // badge's width: one digit first, then each added digit widens it.
+          await page.evaluate(() =>
+            window.__appColumnTopProbe?.setNeedsYouCount(5),
+          );
+          const oneDigit = (await settledBox(badge)).width;
+          await page.evaluate(
+            (value) => window.__appColumnTopProbe?.setNeedsYouCount(value),
+            count,
+          );
+          await expect
+            .poll(async () => (await boxOf(badge)).width)
+            .toBeGreaterThan(oneDigit + (String(count).length - 1) * 3);
+        }
         const box = await settledBox(badge);
         const viewport = page.viewportSize();
         if (viewport === null) throw new Error("no viewport");
@@ -1065,6 +1073,139 @@ test("crossing the title band's width leaves the environment filter's menu open"
   );
   await expect(page.getByRole("menu")).toBeVisible();
   expect(await isTagged(start, "__kept_start")).toBe(true);
+});
+
+/** Sets the root font size, as the interface size setting does, and waits two frames. */
+async function setRootFontSize(page: Page, sizePx: number): Promise<void> {
+  await page.evaluate((size) => {
+    document.documentElement.style.fontSize = `${String(size)}px`;
+  }, sizePx);
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      }),
+  );
+}
+
+// The title band's floor follows the interface size: the leading inset plus
+// the controls' rem-derived width, and never under 186px.
+for (const fontPx of [15, 16, 20]) {
+  for (const stored of [192, null]) {
+    test(`under the title band at a ${String(fontPx)}px root font the strip keeps its floor (stored ${stored === null ? "default" : String(stored)}), 24px or more to drag, and the bell, History and toggle in the band`, async ({
+      page,
+    }) => {
+      await open(page, "placement=left&wco=mac&account=1&history=1");
+      await setRootFontSize(page, fontPx);
+      if (stored !== null) await setStripWidth(page, stored);
+      const bandLocator = page.getByTestId("side-strip-title-row");
+      const inset = await bandLocator.evaluate(
+        (node) => Number.parseFloat(getComputedStyle(node).paddingLeft) || 0,
+      );
+      const strip = page.getByTestId("side-tab-strip");
+      // The fixture's inset is 82px: 268 at 15 and 16px, 82 + 202.5 + 24
+      // at 20px, where the controls' rem-derived width outgrows 186.
+      const expected =
+        fontPx === 20 ? inset + 10.125 * fontPx + 24 : inset + 186;
+      await expect
+        .poll(async () => (await boxOf(strip)).width)
+        .toBeGreaterThanOrEqual(Math.floor(expected));
+      expect((await boxOf(strip)).width).toBeGreaterThanOrEqual(inset + 186);
+      if (stored === 192) {
+        expect(Math.abs((await boxOf(strip)).width - expected)).toBeLessThan(
+          1.5,
+        );
+      }
+      const band = await boxOf(bandLocator);
+      expect(
+        (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
+      ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX - 0.5);
+      const { bell, history, toggle } = await listControlBoxes(page);
+      for (const box of [bell, history, toggle]) {
+        expect(box.x).toBeGreaterThanOrEqual(band.x + inset);
+        expect(box.x + box.width).toBeLessThanOrEqual(band.x + band.width);
+        expect(box.y).toBeGreaterThanOrEqual(band.y);
+        expect(box.y + box.height).toBeLessThanOrEqual(band.y + band.height);
+      }
+    });
+  }
+}
+
+// With no band, at the largest interface size and the narrowest strip, the
+// five end controls may not fit one line: the arrows take one line and the
+// bell, History and toggle the line below, at the end, inside the strip.
+for (const placement of ["left", "right"]) {
+  test(`with no title band, a 20px root font and a stored 192, the controls stay inside the ${placement} strip, the toggle last at the end of its line, with the bell and History on its row`, async ({
+    page,
+  }) => {
+    await open(page, `placement=${placement}&account=1&history=1`);
+    await setRootFontSize(page, 20);
+    await setStripWidth(page, 192);
+    const strip = await boxOf(page.getByTestId("side-tab-strip"));
+    const { switcher, back, forward, bell, history, toggle } =
+      await listControlBoxes(page);
+    for (const box of [switcher, back, forward, bell, history, toggle]) {
+      expect(box.x).toBeGreaterThanOrEqual(strip.x - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(
+        strip.x + strip.width + 0.5,
+      );
+    }
+    for (const box of [bell, history]) {
+      expect(overlapVertically(box, toggle)).toBe(true);
+    }
+    expect(bell.x + bell.width).toBeLessThanOrEqual(history.x);
+    expect(history.x + history.width).toBeLessThanOrEqual(toggle.x);
+    // Last: nothing of the end group is after the toggle, in order or on screen.
+    for (const box of [back, forward, bell, history]) {
+      expect(box.y < toggle.y - 0.5 || box.x + box.width <= toggle.x).toBe(
+        true,
+      );
+    }
+    // At the end of its line: the end group's right edge meets the row's.
+    const end = await boxOf(page.getByTestId("side-strip-list-controls-end"));
+    expect(
+      Math.abs(end.x + end.width - (toggle.x + toggle.width)),
+    ).toBeLessThan(1.5);
+  });
+}
+
+// A count past 999 prints 99+, so the badge cannot reach Forward or History,
+// with no band and with the band holding the switcher.
+for (const [name, query, width] of [
+  ["no band", "placement=left&account=1&history=1", 240],
+  [
+    "the band holding the switcher",
+    "placement=left&wco=mac&account=1&history=1",
+    400,
+  ],
+] as const) {
+  test(`a bell count of 1000 reads 99+ and meets neither Forward nor History, ${name}`, async ({
+    page,
+  }) => {
+    await open(page, query);
+    await setStripWidth(page, width);
+    const controls = topControls(page);
+    await page.evaluate(() =>
+      window.__appColumnTopProbe?.setNeedsYouCount(1000),
+    );
+    const badge = controls.block.locator(NEEDS_YOU_BADGE);
+    await expect(badge).toHaveText("99+");
+    const box = await settledBox(badge);
+    for (const other of [controls.forward, controls.history]) {
+      expect(intersects(box, await boxOf(other))).toBe(false);
+    }
+  });
+}
+
+test("under the title band the resize handle reads the strip's drawn width, not the stored 192", async ({
+  page,
+}) => {
+  await open(page, "placement=left&wco=mac&account=1&history=1");
+  await setStripWidth(page, 192);
+  const strip = await boxOf(page.getByTestId("side-tab-strip"));
+  await expect(
+    page.getByTestId("side-tab-strip-resize-handle"),
+  ).toHaveAttribute("aria-valuenow", String(Math.round(strip.width)));
 });
 
 // Pictures of the task list's top in the dark theme, for each strip width
