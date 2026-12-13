@@ -1,12 +1,14 @@
 import { StrictMode, type ReactNode } from "react";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
-import {
-  createNotificationIndicatorsStore,
-  NotificationIndicatorsContext,
-} from "@/components/notifications/notification-indicator-context";
+import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
+import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
+import { useHeaderTabIndicators } from "../../header-tab-presentation";
+import { TabStripIndicatorScope } from "../../tab-strip-indicator-scope";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
@@ -37,13 +39,102 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 const queryClient = new QueryClient();
 const headerItems = vi.hoisted(() => ({ items: [] as HeaderStripItem[] }));
 
+/** The cloud listing the list reads: empty unless a case lists a task's time. */
+const listing = vi.hoisted(() => ({ tasks: [] as unknown[] }));
+
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({
-    tasks: [],
+    tasks: listing.tasks,
     currentUserId: null,
     hostId: null,
   }),
 }));
+
+/**
+ * The tab strip's own answer about its task tabs, as the strip's indicator
+ * batch builds it: read by `useHeaderTabIndicators`.
+ */
+const tabIndicators = vi.hoisted(() => ({
+  failedEpics: [] as string[],
+  /** Read the tab's answer off the cloud rows, as the cloud mode builds it. */
+  fromCloudRows: false,
+  read: null as null | (() => unknown),
+}));
+
+vi.mock(
+  "@/hooks/notifications/use-notification-indicators-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/notifications/use-notification-indicators-query")
+    >()),
+    useNotificationIndicators: () => tabIndicators.read?.(),
+  }),
+);
+
+/**
+ * The hosts' indicator answers, in place of the RPC: what each host says
+ * about its chats, whether it has answered, and every (host, chats) batch the
+ * list asked for, which is what would have been fetched.
+ */
+const fleet = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const state = {
+    answers: new Map<string, unknown>(),
+    pending: new Set<string>(),
+    asked: new Set<string>(),
+    version: 0,
+  };
+  return {
+    state,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    changed: () => {
+      state.version += 1;
+      for (const listener of listeners) listener();
+    },
+  };
+});
+
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", async () => {
+  const { useSyncExternalStore } = await import("react");
+  const empty = { epics: {}, chats: {}, complete: true };
+  return {
+    useFleetNotificationIndicators: (input: {
+      readonly scopes: ReadonlyArray<{
+        readonly hostId: string;
+        readonly chatIds: ReadonlyArray<string>;
+      }>;
+    }) => {
+      useSyncExternalStore(
+        fleet.subscribe,
+        () => fleet.state.version,
+        () => fleet.state.version,
+      );
+      return input.scopes.map((scope) => {
+        if (scope.chatIds.length > 0) {
+          fleet.state.asked.add(
+            `${scope.hostId}|${[...scope.chatIds].sort().join(",")}`,
+          );
+        }
+        const pending = fleet.state.pending.has(scope.hostId);
+        return {
+          hostId: scope.hostId,
+          chatIds: scope.chatIds,
+          dead: false,
+          reachable: true,
+          data: fleet.state.answers.get(scope.hostId) ?? empty,
+          hasAnswer: !pending,
+          isPending: pending,
+          error: null,
+        };
+      });
+    },
+  };
+});
 
 vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
   const actual =
@@ -81,12 +172,63 @@ function epicTab(epicId: string): Extract<HeaderTab, { kind: "epic" }> {
   };
 }
 
-const TABS = [epicTab(SELECTED), epicTab(OTHER)];
-const ITEMS = TABS.map((tab) => ({
-  kind: "tab" as const,
-  id: tabItemId({ kind: "epic", id: tab.epicId }),
-  ref: { kind: "epic" as const, id: tab.epicId },
-}));
+function draftTab(id: string): HeaderTab {
+  return {
+    kind: "draft",
+    id,
+    route: `/drafts/${id}`,
+    name: "Draft",
+    icon: null,
+    canClose: true,
+    canDuplicate: false,
+    canOpenInNewWindow: false,
+  };
+}
+
+/** The strip's tabs, in order; `seedTabs` replaces them. */
+let TABS: ReadonlyArray<HeaderTab> = [];
+let ITEMS: ReadonlyArray<{
+  readonly kind: "tab";
+  readonly id: string;
+  readonly ref: { readonly kind: "epic" | "draft"; readonly id: string };
+}> = [];
+
+function seedTabs(tabs: ReadonlyArray<HeaderTab>): void {
+  TABS = tabs;
+  ITEMS = tabs.flatMap((tab) => {
+    const ref =
+      tab.kind === "epic"
+        ? { kind: "epic" as const, id: tab.epicId }
+        : tab.kind === "draft"
+          ? { kind: "draft" as const, id: tab.id }
+          : null;
+    return ref === null
+      ? []
+      : [{ kind: "tab" as const, id: tabItemId(ref), ref }];
+  });
+  for (const tab of tabs) {
+    if (tab.kind !== "epic") continue;
+    useEpicCanvasStore
+      .getState()
+      .seedEpic(tab.epicId, { tabId: tab.id, name: tab.epicId }, []);
+  }
+  useEpicCanvasStore.setState({ activeTabId: `tab-${SELECTED}` });
+  headerItems.items = tabs.map((tab) => ({
+    kind: "tab",
+    id:
+      ITEMS.find(
+        (item) => item.ref.id === (tab.kind === "epic" ? tab.epicId : tab.id),
+      )?.id ?? tab.id,
+    tab,
+  }));
+  useTabsStore.setState({
+    version: 2,
+    items: ITEMS,
+    activeItemId: ITEMS[0]?.id ?? null,
+    stripOrder: ITEMS.map((item) => item.ref),
+    systemTabs: { history: null, settings: null },
+  });
+}
 
 function controller(): TabStripController {
   const itemIds = ITEMS.map((item) => item.id);
@@ -118,55 +260,79 @@ function controller(): TabStripController {
   };
 }
 
-/** The task tabs' own reading, as the strip's provider answers it. */
-const tabIndicators = vi.hoisted(() => ({
-  failedEpics: [] as string[],
-  /** Read the tab's answer off the cloud rows, as the cloud mode builds it. */
-  fromCloudRows: false,
-}));
 /** Whether the list mounts as the phone's drawer does. */
 const mountedIn = { drawer: false };
+/** The notification feed mode the list reads in. */
+const feed: { mode: "cloud" | "local" } = { mode: "cloud" };
+
+const FLAGS = {
+  unreadFailure: false,
+  pendingApproval: false,
+  pendingInterview: false,
+  pendingFork: false,
+  unreadDone: false,
+  unreadCount: null,
+};
+
+/** The tab strip's answer, kept stable while its inputs are the same. */
+let tabAnswer: { key: string; value: SurfaceNotificationIndicators } = {
+  key: "",
+  value: { epics: {}, chats: {} },
+};
+tabIndicators.read = () => {
+  const { rows } = useCloudNotificationsStore.getState();
+  const key = JSON.stringify([
+    tabIndicators.fromCloudRows,
+    tabIndicators.failedEpics,
+    Object.keys(rows),
+  ]);
+  if (key !== tabAnswer.key) {
+    tabAnswer = {
+      key,
+      value: tabIndicators.fromCloudRows
+        ? selectCloudNotificationIndicators(
+            rows,
+            TABS.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
+            Object.values(rows).flatMap((row) =>
+              row?.entry.chatId ? [row.entry.chatId] : [],
+            ),
+          )
+        : {
+            epics: Object.fromEntries(
+              tabIndicators.failedEpics.map((id) => [
+                id,
+                { ...FLAGS, unreadFailure: true },
+              ]),
+            ),
+            chats: {},
+          },
+    };
+  }
+  return tabAnswer.value;
+};
+
+/** The strip's own indicator scope, built from the live sessions as the strip builds it. */
+function StripScope(props: { readonly children: ReactNode }): ReactNode {
+  const indicators = useHeaderTabIndicators(TABS);
+  return (
+    <TabStripIndicatorScope indicators={indicators}>
+      {props.children}
+    </TabStripIndicatorScope>
+  );
+}
 
 function Mount(): ReactNode {
-  const flags = {
-    unreadFailure: false,
-    pendingApproval: false,
-    pendingInterview: false,
-    pendingFork: false,
-    unreadDone: false,
-    unreadCount: null,
-  };
-  const { rows } = useCloudNotificationsStore.getState();
-  const store = createNotificationIndicatorsStore(
-    tabIndicators.fromCloudRows
-      ? selectCloudNotificationIndicators(
-          rows,
-          TABS.map((tab) => tab.epicId),
-          Object.values(rows).flatMap((row) =>
-            row?.entry.chatId ? [row.entry.chatId] : [],
-          ),
-        )
-      : {
-          epics: Object.fromEntries(
-            tabIndicators.failedEpics.map((id) => [
-              id,
-              { ...flags, unreadFailure: true },
-            ]),
-          ),
-          chats: {},
-        },
-  );
   return (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
-        <NotificationFeedModeContext.Provider value="cloud">
-          <NotificationIndicatorsContext.Provider value={store}>
+        <NotificationFeedModeContext.Provider value={feed.mode}>
+          <StripScope>
             <StrictMode>
               <TaskListInDrawerContext value={mountedIn.drawer}>
                 <TaskList controller={controller()} edge="left" />
               </TaskListInDrawerContext>
             </StrictMode>
-          </NotificationIndicatorsContext.Provider>
+          </StripScope>
         </NotificationFeedModeContext.Provider>
       </QueryClientProvider>
     </TestRouterProvider>
@@ -177,24 +343,7 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   __resetAgentActivityStoreForTests();
-  for (const tab of TABS) {
-    useEpicCanvasStore
-      .getState()
-      .seedEpic(tab.epicId, { tabId: tab.id, name: tab.epicId }, []);
-  }
-  useEpicCanvasStore.setState({ activeTabId: `tab-${SELECTED}` });
-  headerItems.items = TABS.map((tab) => ({
-    kind: "tab",
-    id: tabItemId({ kind: "epic", id: tab.epicId }),
-    tab,
-  }));
-  useTabsStore.setState({
-    version: 2,
-    items: ITEMS,
-    activeItemId: ITEMS[0]?.id ?? null,
-    stripOrder: TABS.map((tab) => ({ kind: "epic", id: tab.epicId })),
-    systemTabs: { history: null, settings: null },
-  });
+  seedTabs([epicTab(SELECTED), epicTab(OTHER)]);
 });
 
 afterEach(() => {
@@ -204,6 +353,11 @@ afterEach(() => {
   tabIndicators.failedEpics = [];
   tabIndicators.fromCloudRows = false;
   mountedIn.drawer = false;
+  feed.mode = "cloud";
+  listing.tasks = [];
+  fleet.state.answers.clear();
+  fleet.state.pending.clear();
+  fleet.state.asked.clear();
   coolAllEpics();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -228,6 +382,8 @@ interface Scene {
   readonly failedChat: string | null;
   /** Further chats of the task, as its projection holds them. */
   readonly extraChats: ReadonlyArray<ChatProjection>;
+  /** Whether the session's chat list is complete, as the host's list says. */
+  readonly listed: boolean;
 }
 
 const NOTHING: Scene = {
@@ -241,7 +397,17 @@ const NOTHING: Scene = {
   threads: [],
   failedChat: null,
   extraChats: [],
+  listed: true,
 };
+
+/** Says whether a registered session's chat list is complete. */
+function setListed(task: string, listed: boolean): void {
+  const handle = __getOpenEpicRegistryForTests().peek(task);
+  if (handle === null) throw new Error(`${task} has no session`);
+  act(() => {
+    handle.store.setState({ chatRecordListAuthoritative: listed });
+  });
+}
 
 const ASK_CHAT = "chat-ask";
 const FAIL_CHAT = "chat-fail";
@@ -293,6 +459,7 @@ function stage(scenes: ReadonlyArray<Scene>): void {
           }),
         ),
       ]);
+      setListed(scene.task, scene.listed);
     }
   }
   __setAgentActivityStateForTests(working, "local", "connected");
@@ -329,6 +496,10 @@ function stage(scenes: ReadonlyArray<Scene>): void {
       attentionCount: rows.length,
     },
     version: 1,
+  });
+  // The cloud feed is live, so the hosts' answers count as fresh.
+  act(() => {
+    useCloudNotificationsStore.setState({ connectionState: "connected" });
   });
 }
 
