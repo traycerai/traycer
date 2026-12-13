@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { rm } from "node:fs/promises";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   ListTasksResponse,
@@ -179,11 +179,11 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
   >();
   return {
     ...actual,
-    useHostMutation: (args: CapturedMutationConfig) => {
-      if (testState.useRealHostMutation)
-        return actual.useHostMutation(
-          args as Parameters<typeof actual.useHostMutation>[0],
-        );
+    useHostMutation: (
+      args: Parameters<typeof actual.useHostMutation>[0] &
+        CapturedMutationConfig,
+    ) => {
+      if (testState.useRealHostMutation) return actual.useHostMutation(args);
       testState.capturedOptions = args.options;
       testState.capturedMapDispatchError = args.mapDispatchError;
       testState.capturedMapVariables = args.mapVariables;
@@ -2208,7 +2208,7 @@ describe("useEpicCreateForClient seed hold", () => {
           method: "epic.create",
           fatalDetails: null,
         }),
-        chatMutationVariables,
+        chatVariables,
         { hostId: "host-1", userId: "user-1" },
       );
       expect(toast.error).toHaveBeenCalled();
@@ -2230,7 +2230,7 @@ describe("useEpicCreateForClient seed hold", () => {
           method: "epic.create",
           hostId: "host-1",
         }),
-        chatVariables,
+        chatMutationVariables,
       );
       if (!(refused instanceof HostRpcError))
         throw new Error("expected the mapper to return a HostRpcError");

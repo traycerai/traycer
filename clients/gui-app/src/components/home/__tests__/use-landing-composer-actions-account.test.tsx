@@ -140,7 +140,7 @@ function mountLandingInContext(
     isPinned: false,
     namedHostDead: false,
   };
-  const HostWrapper = hostRuntimeWrapper(landingMocks.writePressBinding);
+  const HostWrapper = hostRuntimeWrapper(signIn?.binding ?? null);
   const QueryWrapper = queryClientWrapper(host.queryClient);
   const view = renderHook(() => useLandingComposerActions(target), {
     wrapper: ({ children }: { readonly children: ReactNode }) => (

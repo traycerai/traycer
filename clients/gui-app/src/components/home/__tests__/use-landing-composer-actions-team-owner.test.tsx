@@ -11,7 +11,10 @@
  * owner refusal's `readNegotiatedMethodVersion` read, so the two agree.
  */
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
-import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
+import {
+  type LandingStagedSandboxResult,
+  useLandingComposerActions,
+} from "@/components/home/hooks/use-landing-composer-actions";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
@@ -856,7 +859,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     );
     expect(stagedOwner).toEqual(ACME_OWNER);
     let confirmed = false;
-    let refusal: { readonly message: string } | null = null;
+    let refusal: LandingStagedSandboxResult = null;
     act(() => {
       refusal = result.current.actions.startTaskOnStagedSandbox({
         draftId: null,
@@ -1180,7 +1183,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     const pressedIdentityGeneration = fixture.auth.getIdentityGeneration();
     let confirmed = false;
     let givenBack = false;
-    let refusal: { readonly message: string } | null = null;
+    let refusal: LandingStagedSandboxResult = null;
 
     act(() => {
       refusal = result.current.startTaskOnStagedSandbox({
@@ -1250,7 +1253,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     const identityGeneration = fixture.auth.getIdentityGeneration();
     const session = fixture.auth.getCurrentSessionSnapshot();
     let confirmed = false;
-    let refusal: { readonly message: string } | null = null;
+    let refusal: LandingStagedSandboxResult = null;
 
     act(() => {
       refusal = result.current.startTaskOnStagedSandbox({
@@ -1342,7 +1345,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     expect(resolvedOwner).toEqual(ACME_OWNER);
 
     let handed = false;
-    let refusal: { readonly message: string } | null = null;
+    let refusal: LandingStagedSandboxResult = null;
     act(() => {
       refusal = actionsWhileOwnershipFetches.startTaskOnStagedSandbox({
         draftId: null,

@@ -57,12 +57,22 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import type { LandingSendDeadline } from "@/lib/epics/held-landing-sends";
 import type { WritePress } from "@/hooks/use-write-press";
-import type { LandingPlacementRefusal } from "@/lib/composer/landing-placement";
-import type { LandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
+import type {
+  LandingComposerActions,
+  LandingPlacementRefusal,
+} from "@/components/home/hooks/use-landing-composer-actions";
 import type { HostDirectoryFixture } from "./landing-composer-real-actions-harness";
 
 const { host, createEpic } = sharedComposerMocks();
 const LOCAL_HOST_ID = mockLocalHostEntry.hostId;
+const LOCAL_HOST_ENTRY = {
+  hostId: LOCAL_HOST_ID,
+  label: mockLocalHostEntry.label,
+  kind: "local",
+  websocketUrl: "ws://127.0.0.1:4917/rpc",
+  version: "0.0.0-mock",
+  transportDialability: "dialable",
+} as const;
 const LOCAL_ENVIRONMENT: IntroDraftEnvironment = {
   id: "local-marked-task",
   bucket: "local",
@@ -371,7 +381,7 @@ async function makeAdmissionFixture(
     const directory: HostDirectoryFixture = {
       findById: (hostId) =>
         hostId === LOCAL_HOST_ID
-          ? mockLocalHostEntry
+          ? LOCAL_HOST_ENTRY
           : null,
       refresh: () => Promise.resolve([]),
       getLocalHostId: () => LOCAL_HOST_ID,
