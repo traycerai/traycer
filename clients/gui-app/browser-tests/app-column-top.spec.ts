@@ -611,14 +611,14 @@ for (const topCase of TOP_CASES) {
           document.querySelector(`[data-testid="${id}"]`),
         );
         return nodes.every((node, index) => {
+          if (node === null) return false;
+          if (index === 0) return true;
           const previous = nodes[index - 1];
           return (
-            node !== null &&
-            (previous === undefined ||
-              previous === null ||
-              (previous.compareDocumentPosition(node) &
-                Node.DOCUMENT_POSITION_FOLLOWING) !==
-                0)
+            previous !== null &&
+            (previous.compareDocumentPosition(node) &
+              Node.DOCUMENT_POSITION_FOLLOWING) !==
+              0
           );
         });
       });
