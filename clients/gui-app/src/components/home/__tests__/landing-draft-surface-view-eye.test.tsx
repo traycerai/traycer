@@ -5,11 +5,7 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
-import {
-  isOpenLandingDraft,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { DraftSurfaceContext } from "@/providers/draft-surface-context";
 

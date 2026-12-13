@@ -3,10 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import {
-  CourierRowEye,
-  CourierViewEyeScope,
-} from "@/components/courier/courier-detailed-view-toggle";
+import { CourierViewEyeScope } from "@/components/courier/courier-detailed-view-toggle";
 import { ChatDockWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
