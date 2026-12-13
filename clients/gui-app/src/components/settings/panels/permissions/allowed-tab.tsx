@@ -56,12 +56,12 @@ export function AllowedTab(): ReactNode {
 }
 
 /**
- * One grid per row, so the last two columns are fixed widths: that is what
- * lines them up from row to row. On a phone the first two cells span the row
- * and the time shares the last line with Remove.
+ * One grid per row from `sm`, so the last two columns are fixed widths: that
+ * is what lines them up from row to row. On a phone the first two cells take
+ * the whole row, and the time and Remove share the last line while they fit:
+ * Remove wraps below the time, never over it.
  */
-const ROW_GRID =
-  "grid-cols-[minmax(0,1fr)_auto] gap-x-4 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_5.5rem_4.125rem]";
+const ROW_GRID = "sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_5.5rem_4.125rem]";
 
 function AllowedList(): ReactNode {
   const query = usePermissionAllowsQuery();
@@ -231,13 +231,13 @@ function AllowedRow(props: {
     <div
       role="row"
       className={cn(
-        "grid gap-y-2 border-b border-border/40 px-4 py-3 last:border-b-0 sm:gap-y-0",
+        "flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border/40 px-4 py-3 last:border-b-0 sm:grid sm:items-stretch sm:gap-y-0",
         ROW_GRID,
       )}
     >
       <div
         role="cell"
-        className="col-span-2 flex min-w-0 flex-col gap-0.5 sm:col-span-1"
+        className="flex w-full min-w-0 flex-col gap-0.5 sm:w-auto"
       >
         <div className="flex min-h-5 items-center gap-1.5 text-ui-xs text-muted-foreground">
           <span>{label}</span>
@@ -260,7 +260,7 @@ function AllowedRow(props: {
       </div>
       <div
         role="cell"
-        className="col-span-2 flex min-w-0 flex-col text-foreground sm:col-span-1"
+        className="flex w-full min-w-0 flex-col text-foreground sm:w-auto"
       >
         {onOpen === null || bot ? (
           <span className="truncate text-ui-sm text-foreground">{title}</span>
@@ -290,7 +290,7 @@ function AllowedRow(props: {
       >
         {Number.isNaN(allowedAt) ? null : <AllowedTime at={allowedAt} />}
       </div>
-      <div role="cell" className="flex justify-end sm:-mt-0.5">
+      <div role="cell" className="ml-auto flex justify-end sm:-mt-0.5 sm:ml-0">
         <Button
           type="button"
           variant="muted-outline"
