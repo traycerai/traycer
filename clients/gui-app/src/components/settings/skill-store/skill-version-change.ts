@@ -1,0 +1,110 @@
+import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import type {
+  SkillPlace,
+  SkillVersion,
+} from "@/lib/skill-store/skill-store-answers";
+import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
+
+/**
+ * What a version changes against the one before it, worked out once for the
+ * comparison and for what a review says beside it.
+ */
+export interface VersionChange {
+  /** The files that differ, by fingerprint. */
+  readonly files: readonly ChangedSkillFile[];
+  /** Against a live version before it: it removes the skill. */
+  readonly removes: boolean;
+  /** Against a live version before it: the name it gives the skill, or null for the same name. */
+  readonly renamedTo: string | null;
+  /** Against a live version before it: where the skill applied and applies, or null for the same places. */
+  readonly moved: {
+    readonly from: readonly SkillPlace[];
+    readonly to: readonly SkillPlace[];
+  } | null;
+  /** It brings back a skill the version before it removed. */
+  readonly restores: boolean;
+}
+
+/** Two versions being read for a comparison, or what the later one changes once both are read. */
+export type ComparedChange =
+  | { readonly kind: "reading" }
+  | { readonly kind: "failed"; readonly retry: () => void }
+  | { readonly kind: "read"; readonly change: VersionChange };
+
+/**
+ * The comparison of two versions of one skill, each read by itself so the
+ * review knows when the change is on screen. `beforeVersion` is null where
+ * there is nothing before (the first version, or a new skill's empty Now).
+ */
+export function useComparedChange(
+  environmentId: string,
+  skillId: string,
+  beforeVersion: string | null,
+  afterVersion: string,
+): ComparedChange {
+  const before = useSkillVersionQuery(environmentId, skillId, beforeVersion);
+  const after = useSkillVersionQuery(environmentId, skillId, afterVersion);
+  if (before.isError || after.isError)
+    return {
+      kind: "failed",
+      retry: () => {
+        if (before.isError) void before.refetch();
+        if (after.isError) void after.refetch();
+      },
+    };
+  if (
+    after.data === undefined ||
+    (beforeVersion !== null && before.data === undefined)
+  )
+    return { kind: "reading" };
+  return {
+    kind: "read",
+    change: changeBetween(before.data ?? null, after.data),
+  };
+}
+
+function changeBetween(
+  before: SkillVersion | null,
+  after: SkillVersion,
+): VersionChange {
+  const live = before === null || before.gone ? null : before;
+  const kept = live !== null && !after.gone ? live : null;
+  return {
+    files: changedSkillFiles(before, after),
+    removes: live !== null && after.gone,
+    renamedTo: kept !== null && kept.name !== after.name ? after.name : null,
+    moved:
+      kept !== null && !samePlaces(kept.places, after.places)
+        ? { from: kept.places, to: after.places }
+        : null,
+    restores: before !== null && before.gone && !after.gone,
+  };
+}
+
+/** The version changes where the skill applies and no file, as a widening does. */
+export function movesOnly(change: VersionChange): boolean {
+  return change.moved !== null && change.files.length === 0;
+}
+
+function samePlaces(
+  left: readonly SkillPlace[],
+  right: readonly SkillPlace[],
+): boolean {
+  const leftKeys = new Set(left.map(placeKey));
+  const rightKeys = new Set(right.map(placeKey));
+  return (
+    leftKeys.size === rightKeys.size &&
+    [...leftKeys].every((key) => rightKeys.has(key))
+  );
+}
+
+function placeKey(place: SkillPlace): string {
+  switch (place.kind) {
+    case "factory":
+      return `factory:${place.taskId}`;
+    case "bot":
+      return `bot:${place.chatId}`;
+    default:
+      return place.kind;
+  }
+}

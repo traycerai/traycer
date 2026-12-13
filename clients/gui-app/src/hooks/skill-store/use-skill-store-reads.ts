@@ -213,45 +213,6 @@ export function useSkillVersionQuery(
   );
 }
 
-/** Two versions of one skill as read for a comparison. */
-export type ComparedVersions =
-  | { readonly kind: "reading" }
-  | { readonly kind: "failed"; readonly retry: () => void }
-  | {
-      readonly kind: "read";
-      readonly before: SkillVersion | null;
-      readonly after: SkillVersion;
-    };
-
-/**
- * The two versions a comparison shows. `beforeVersion` is null where there is
- * nothing before (the first version, or a new skill's empty Now). The review
- * reads them itself, so it knows when the change is on screen.
- */
-export function useComparedVersions(
-  environmentId: string,
-  skillId: string,
-  beforeVersion: string | null,
-  afterVersion: string,
-): ComparedVersions {
-  const before = useSkillVersionQuery(environmentId, skillId, beforeVersion);
-  const after = useSkillVersionQuery(environmentId, skillId, afterVersion);
-  if (before.isError || after.isError)
-    return {
-      kind: "failed",
-      retry: () => {
-        if (before.isError) void before.refetch();
-        if (after.isError) void after.refetch();
-      },
-    };
-  if (
-    after.data === undefined ||
-    (beforeVersion !== null && before.data === undefined)
-  )
-    return { kind: "reading" };
-  return { kind: "read", before: before.data ?? null, after: after.data };
-}
-
 /** A file as a version lists it: the store reads its bytes for that version. */
 export interface SkillFileRef {
   readonly version: string;

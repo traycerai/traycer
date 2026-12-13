@@ -243,7 +243,7 @@ describe("the notes before a decision", () => {
 
       const review = await openReview(user);
 
-      expect(within(review).getByText(line)).toBeTruthy();
+      expect(await within(review).findByText(line)).toBeTruthy();
     },
   );
 

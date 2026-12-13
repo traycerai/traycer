@@ -33,9 +33,10 @@ import {
   otherChangesLine,
 } from "./skill-dialog-words";
 import {
-  useComparedVersions,
-  type ComparedVersions,
-} from "@/hooks/skill-store/use-skill-store-reads";
+  movesOnly,
+  useComparedChange,
+  type VersionChange,
+} from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
 
 /**
@@ -50,7 +51,7 @@ export function SkillChangeReviewDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
-  const versions = useComparedVersions(
+  const compared = useComparedChange(
     props.environmentId,
     props.skill.skillId,
     props.skill.shared,
@@ -59,7 +60,7 @@ export function SkillChangeReviewDialog(props: {
   // Readiness belongs to the shared and proposed versions that were drawn.
   const pair = `${props.skill.shared ?? ""}:${props.change.version}`;
   const [drawnPair, setDrawnPair] = useState<string | null>(null);
-  const failedRead = versions.kind === "failed";
+  const failedRead = compared.kind === "failed";
   const [failedReadSeen, setFailedReadSeen] = useState(false);
   if (failedRead !== failedReadSeen) {
     setFailedReadSeen(failedRead);
@@ -70,7 +71,7 @@ export function SkillChangeReviewDialog(props: {
     if (failedReadSeen) setDrawnPair(null);
   }
   // A re-read that fails replaces the comparison drawn before it.
-  const shown = drawnPair === pair && versions.kind === "read";
+  const shown = drawnPair === pair && compared.kind === "read";
   return (
     <Dialog
       open
@@ -118,7 +119,7 @@ export function SkillChangeReviewDialog(props: {
             <DecisionNotes
               skill={props.skill}
               change={props.change}
-              restores={restoresSkill(versions, props.change)}
+              compared={compared.kind === "read" ? compared.change : null}
             />
           ) : null}
         </div>
@@ -127,7 +128,7 @@ export function SkillChangeReviewDialog(props: {
             key={pair}
             environmentId={props.environmentId}
             skill={props.skill}
-            versions={versions}
+            compared={compared}
             headings={REVIEW_DIFF_HEADINGS}
             readFailed={READ_CHANGE_FAILED}
             action={null}
@@ -157,18 +158,22 @@ export function SkillChangeReviewDialog(props: {
 /**
  * A change made where the skill is not frozen is already in use there, and a
  * decision settles every change waiting on the skill, not only this one.
- * Accepting a live proposal of a skill that was removed brings it back.
+ * Accepting a live proposal of a skill that was removed brings it back. What
+ * depends on the change itself waits until both versions are read, and a
+ * change that only moves the skill, as a widening does, gets no line about
+ * use: declining it moves the skill back rather than removing it.
  */
 function DecisionNotes(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
-  /** The versions have been read, and accepting this change restores the skill. */
-  readonly restores: boolean;
+  /** What the change does against the shared copy; null until both are read. */
+  readonly compared: VersionChange | null;
 }): ReactNode {
   const otherCount = props.skill.waiting.length - 1;
+  const { compared } = props;
   return (
     <>
-      {props.skill.frozen ? null : (
+      {props.skill.frozen || compared === null || movesOnly(compared) ? null : (
         <p className="text-muted-foreground">
           {alreadyInUseLine(props.change.environment)}
         </p>
@@ -176,27 +181,10 @@ function DecisionNotes(props: {
       {otherCount === 0 ? null : (
         <p className="text-muted-foreground">{otherChangesLine(otherCount)}</p>
       )}
-      {props.restores ? (
+      {compared !== null && compared.restores ? (
         <p className="text-muted-foreground">{ACCEPTING_RESTORES}</p>
       ) : null}
     </>
-  );
-}
-
-/**
- * The shared copy was removed, and this proposal puts a skill back. A waiting
- * removal does not, and a skill that was never shared has nothing to restore.
- */
-function restoresSkill(
-  versions: ComparedVersions,
-  change: WaitingChange,
-): boolean {
-  return (
-    versions.kind === "read" &&
-    versions.before !== null &&
-    versions.before.gone &&
-    !versions.after.gone &&
-    !change.gone
   );
 }
 

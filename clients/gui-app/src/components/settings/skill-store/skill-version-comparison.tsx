@@ -3,26 +3,28 @@ import { useConfigurationIsPersonal } from "@/components/settings/environment/co
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import {
-  useSkillFileTextQuery,
-  type ComparedVersions,
-} from "@/hooks/skill-store/use-skill-store-reads";
+import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import type {
   ListedSkill,
   SkillPlace,
-  SkillVersion,
 } from "@/lib/skill-store/skill-store-answers";
 import { placeWords } from "@/lib/skill-store/skill-store-words";
 import {
   NO_CHANGES,
+  NO_FILE_CHANGES,
   NO_PREVIEW,
   REMOVES_SKILL,
   movesBetween,
   renamesTo,
   type DiffHeadings,
 } from "./skill-dialog-words";
-import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
+import type { ChangedSkillFile } from "./skill-files";
 import { SkillTextDiff } from "./skill-text-diff";
+import {
+  movesOnly,
+  type ComparedChange,
+  type VersionChange,
+} from "./skill-version-change";
 
 /**
  * Two versions of one skill side by side, as History and the review of a
@@ -32,7 +34,7 @@ import { SkillTextDiff } from "./skill-text-diff";
 export function SkillVersionComparison(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
-  readonly versions: ComparedVersions;
+  readonly compared: ComparedChange;
   readonly headings: DiffHeadings;
   readonly readFailed: string;
   /** Beside the file switcher: History's "Restore this version", or null. */
@@ -43,18 +45,17 @@ export function SkillVersionComparison(props: {
    */
   readonly onDrawn: (() => void) | undefined;
 }): ReactNode {
-  const { versions } = props;
-  if (versions.kind === "failed")
+  const { compared } = props;
+  if (compared.kind === "failed")
     return (
-      <TeamReadFailed message={props.readFailed} onRetry={versions.retry} />
+      <TeamReadFailed message={props.readFailed} onRetry={compared.retry} />
     );
-  if (versions.kind === "reading") return <MutedAgentSpinner />;
+  if (compared.kind === "reading") return <MutedAgentSpinner />;
   return (
     <ReadComparison
       environmentId={props.environmentId}
       skill={props.skill}
-      before={versions.before}
-      after={versions.after}
+      change={compared.change}
       headings={props.headings}
       readFailed={props.readFailed}
       action={props.action}
@@ -77,8 +78,7 @@ function useReportDrawn(
 function ReadComparison(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
-  readonly before: SkillVersion | null;
-  readonly after: SkillVersion;
+  readonly change: VersionChange;
   readonly headings: DiffHeadings;
   readonly readFailed: string;
   readonly action: ReactNode;
@@ -86,13 +86,12 @@ function ReadComparison(props: {
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
   const [chosenPath, setChosenPath] = useState<string | null>(null);
-  const changed = changedSkillFiles(props.before, props.after);
+  const changed = props.change.files;
   const chosen =
     changed.find((file) => file.path === chosenPath) ?? changed.at(0);
   useReportDrawn(props.onDrawn, chosen === undefined);
-  const shift = versionShiftLine(
-    props.before,
-    props.after,
+  const shift = shiftLine(
+    props.change,
     (place) => placeWords(place, props.skill.owner, personal).text,
   );
   return (
@@ -116,6 +115,11 @@ function ReadComparison(props: {
       )}
       {chosen === undefined && shift === null ? (
         <p className="text-muted-foreground">{NO_CHANGES}</p>
+      ) : null}
+      {movesOnly(props.change) ? (
+        <p className="rounded-md border border-border/60 py-6 text-center text-ui-xs text-muted-foreground">
+          {NO_FILE_CHANGES}
+        </p>
       ) : null}
       {chosen === undefined ? null : (
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -225,45 +229,23 @@ function NoPreview(props: {
 }
 
 /**
- * What a version does besides its files, against the one before it: a
- * removal, or a new name or new places. Null when it does neither, or when
- * there is no live version before it to compare with.
+ * What a version does besides its files: a removal, or a new name or new
+ * places. Null when it does neither, or when there is no live version before
+ * it to compare with.
  */
-function versionShiftLine(
-  before: SkillVersion | null,
-  after: SkillVersion,
+function shiftLine(
+  change: VersionChange,
   placeText: (place: SkillPlace) => string,
 ): string | null {
-  if (before === null || before.gone) return null;
-  if (after.gone) return REMOVES_SKILL;
+  if (change.removes) return REMOVES_SKILL;
   const sentences = [
-    after.name === before.name ? null : renamesTo(after.name),
-    samePlaces(before.places, after.places)
+    change.renamedTo === null ? null : renamesTo(change.renamedTo),
+    change.moved === null
       ? null
-      : movesBetween(before.places.map(placeText), after.places.map(placeText)),
+      : movesBetween(
+          change.moved.from.map(placeText),
+          change.moved.to.map(placeText),
+        ),
   ].filter((sentence) => sentence !== null);
   return sentences.length === 0 ? null : sentences.join(" ");
-}
-
-function samePlaces(
-  left: readonly SkillPlace[],
-  right: readonly SkillPlace[],
-): boolean {
-  const leftKeys = new Set(left.map(placeKey));
-  const rightKeys = new Set(right.map(placeKey));
-  return (
-    leftKeys.size === rightKeys.size &&
-    [...leftKeys].every((key) => rightKeys.has(key))
-  );
-}
-
-function placeKey(place: SkillPlace): string {
-  switch (place.kind) {
-    case "factory":
-      return `factory:${place.taskId}`;
-    case "bot":
-      return `bot:${place.chatId}`;
-    default:
-      return place.kind;
-  }
 }

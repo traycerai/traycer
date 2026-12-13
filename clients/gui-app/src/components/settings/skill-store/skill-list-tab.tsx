@@ -511,7 +511,7 @@ function SkillListEntry(props: {
           <SkillPlaceChip
             places={skill.inUse.places}
             owner={skill.owner}
-            keyboard={false}
+            control="row"
           />
         </span>
         <SkillAge changedAt={skill.inUse.changedAt} />
