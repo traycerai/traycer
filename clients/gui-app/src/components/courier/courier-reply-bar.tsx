@@ -66,13 +66,13 @@ export function CourierReplyBar(props: {
     >
       <span
         style={{ "--qc": quoteColor } as CSSProperties}
-        className="flex min-w-0 flex-1 flex-col gap-px rounded-md border-l-3 border-(--qc) bg-foreground/6 px-2.5 py-1.5 text-ui-sm"
+        className="flex min-w-0 flex-1 flex-col gap-px rounded-md bg-foreground/6 px-2.5 py-1.5 text-ui-sm"
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {reply.quoted.kind === "block" ? (
             <CourierReplyAuthorMark chatId={chatId} />
           ) : null}
-          <b className="min-w-0 truncate font-semibold text-foreground">
+          <b className="min-w-0 truncate font-semibold text-[var(--qc)]">
             {reply.author}
           </b>
         </span>

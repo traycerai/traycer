@@ -36,7 +36,6 @@ import {
   useRef,
   useState,
   type ChangeEvent,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import type { KeyboardEvent } from "react";
@@ -104,7 +103,6 @@ import {
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
-import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { externalSenderName } from "@/components/chat/external-sender-label";
@@ -824,7 +822,6 @@ function UserMessageDisplayView({
   const courierSkin = useCourierSkin();
   const besideActions = useCourierBesideActions();
   const otherPerson = useCourierOtherPerson();
-  const quoteColor = useCourierBubbleQuoteColor();
 
   // The room a bot's conversation keeps for the corner is part of the text's
   // height, and its coming or going changes no box the observer sees once the
@@ -911,14 +908,12 @@ function UserMessageDisplayView({
       <div
         // In a bot's conversation a click or tap focuses the bubble, which is
         // what shows its actions in the line under it where there is no hover.
-        // A reply's quote there is an inset card on the chat's ground, with a
-        // bar in the bot's colour: its author, then one line of the message
-        // it answers. The ground, not a tint over the fill, keeps its text
+        // A markdown quote there is an inset card on the chat's ground, without
+        // a side bar; the ground, not a tint over the fill, keeps its text
         // 4.5:1 in every preset.
         ref={setBubble}
         data-courier-bubble-box=""
         tabIndex={courierSkin ? -1 : undefined}
-        style={{ "--qc": quoteColor } as CSSProperties}
         className={userBubbleFrameClass(courierSkin, besideActions)}
       >
         <UserMessageBubble onItsWay={status !== null}>
@@ -1029,7 +1024,7 @@ function userMessageColumnClass(
 
 /** A reply's quote in the person's bubble in a bot's conversation. */
 const USER_BUBBLE_QUOTE =
-  "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
+  "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
 
 /**
  * The frame around the person's bubble. In a bot's conversation it narrows the
