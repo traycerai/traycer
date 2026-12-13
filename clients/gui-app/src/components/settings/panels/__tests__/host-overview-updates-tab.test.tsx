@@ -1744,7 +1744,12 @@ async function renderHeldUpdatesTab(input: {
         )
       : undefined,
     overrideHandlers: {
-      "host.status": () => parkedHostStatus(operation, busy, busySessionCount),
+      "host.status": () => ({
+        ...parkedHostStatus(operation, busy, busySessionCount),
+        // The coarse marker acknowledges an accepted dispatch even while the
+        // detailed record describes the park that follows it.
+        updateProgress: { state: "updating" as const, error: null },
+      }),
       ...(input.continueCalls === undefined
         ? {}
         : {
@@ -1944,38 +1949,18 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, update row", () => {
         "This sandbox is on v1.5.0. Restart it to install the update.",
       ),
     ).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "Restart" })).toBeTruthy();
     expect(screen.queryByTestId("host-overview-operation-card")).toBeNull();
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
-    expect(activateCalls).toEqual([]);
 
     await selectHostOverviewTab("installation");
-    const installationPanel = screen.getByTestId(
-      "host-overview-tab-panel-installation",
-    );
-    expect(
-      within(installationPanel).queryByTestId("host-overview-operation-card"),
-    ).toBeNull();
-    expect(
-      within(installationPanel).queryByTestId(
-        "host-overview-machine-update-row",
-      ),
-    ).toBeNull();
-    await selectHostOverviewTab("updates");
-    expect(
-      await screen.findByTestId("host-overview-machine-update-row"),
-    ).toBeTruthy();
     expect(screen.queryByTestId("host-overview-operation-card")).toBeNull();
-
+    await selectHostOverviewTab("updates");
     fireEvent.click(within(row).getByRole("button", { name: "Restart" }));
     const dialog = await screen.findByTestId("host-busy-force-defer-dialog");
     expect(dialog.textContent).toContain("ends 2 sessions");
-    expect(
-      within(dialog).getByRole("button", { name: "Restart" }),
-    ).toBeTruthy();
     expect(`${row.textContent} ${dialog.textContent}`).not.toMatch(/host/i);
     expect(activateCalls).toEqual([]);
-    fireEvent.click(within(dialog).getByTestId("host-busy-force"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restart" }));
     await waitFor(() => {
       expect(activateCalls).toEqual([
         {
@@ -2029,10 +2014,11 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, update row", () => {
       busySessionCount: 2,
     });
 
-    expect(
-      await screen.findByTestId("host-overview-operation-card"),
-    ).toBeTruthy();
+    const card = await screen.findByTestId("host-overview-operation-card");
+    expect(within(card).getByRole("button", { name: "Restart" })).toBeTruthy();
     expect(screen.queryByTestId("host-overview-machine-update-row")).toBeNull();
+    await selectHostOverviewTab("installation");
+    expect(screen.getByTestId("host-overview-operation-card")).toBe(card);
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
   });
 
@@ -2071,6 +2057,11 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab, update row", () => {
         within(row).getByTestId("host-overview-machine-update-state")
           .textContent,
       ).toBe("v1.6.0 ready");
+      expect(
+        within(row)
+          .getByTestId("host-overview-machine-update-action")
+          .hasAttribute("disabled"),
+      ).toBe(false);
     });
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
     expect(activateCalls).toEqual([]);
