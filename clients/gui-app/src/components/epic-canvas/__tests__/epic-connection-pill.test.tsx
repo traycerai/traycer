@@ -96,7 +96,6 @@ function StatusHarness() {
   return (
     <EpicConnectionStatusReader epicId="epic-a" durability={mocks.durability}>
       {(status) => {
-        latestStatus = status;
         return (
           <>
             <EpicConnectionStatusLine status={status} />
@@ -105,7 +104,13 @@ function StatusHarness() {
               className=""
               testId="status-dot"
             />
-            <span role="status" aria-live="polite">
+            <span
+              role="status"
+              aria-live="polite"
+              ref={(node) => {
+                latestStatus = node === null ? null : status;
+              }}
+            >
               {status.announcement ?? ""}
             </span>
           </>
