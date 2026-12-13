@@ -43,7 +43,13 @@ import {
   EpicSessionHostClientContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
+  disposeAllChatSessions,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
+import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import {
   chatTranscriptJumpKey,
@@ -672,6 +678,126 @@ describe("TaskPanelBotsTab task search", () => {
     await user.type(searchInput(), "Zeta");
     await user.click(resultNamed(/^Thread of Needle helper:\s*Zeta review$/));
     expect(sidePaneChatIds()).toEqual([THREAD_ID]);
+  });
+
+  describe("a thread untitled yet, branched from a message", () => {
+    const ANCHOR_BLOCK_ID = "anchor-block";
+    const ANCHORED_ID = "task-search-anchored";
+
+    /** The task with the bot's chat open here, holding the message under `ANCHOR_BLOCK_ID`. */
+    function warmAnchoredThread(anchorRemovedAt: number | undefined): void {
+      coolAllEpics();
+      warmEpic(EPIC_ID, [
+        chatProjection(BOT_ID, {
+          title: "Needle helper",
+          userId: OWNER_ID,
+          hostId: HOST_ID,
+          chatKind: "bot",
+        }),
+        chatProjection(ANCHORED_ID, {
+          title: "",
+          userId: OWNER_ID,
+          hostId: HOST_ID,
+          chatKind: "thread",
+          threadOf: BOT_ID,
+          anchorMessageId: ANCHOR_BLOCK_ID,
+          anchorRemovedAt,
+        }),
+      ]);
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      handleHostIds.set(handle, HOST_ID);
+      handle.store.setState({ snapshotLoaded: true });
+      const botSession = getChatSessionRegistry().acquire(
+        {
+          epicId: EPIC_ID,
+          chatId: BOT_ID,
+          hostId: HOST_ID,
+          scopeKey: "task-search-anchored-scope",
+        },
+        (epicId, chatId) =>
+          createChatSessionStore({
+            environment: CHAT_STORE_TEST_ENVIRONMENT,
+            hostId: HOST_ID,
+            epicId,
+            chatId,
+            userId: null,
+            streamClientFactory: () => ({
+              sendAction: () => undefined,
+              close: () => undefined,
+              sameTurnSteeringProtocolSupported: () => true,
+              draftBlobBridgeSupported: () => true,
+              requestTranscriptRange: () => undefined,
+              requestResnapshot: () => undefined,
+            }),
+            streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+            onAuthError: null,
+            onProviderAuthError: null,
+            wakeTransport: null,
+          }),
+      );
+      botSession.store.setState({
+        messages: [
+          {
+            role: "assistant",
+            messageId: "bot-reply",
+            sender: {
+              type: "agent",
+              harnessId: "claude",
+              agentId: "claude",
+              displayName: "Bot",
+              reply: { expectsReply: false },
+              inReplyTo: null,
+            },
+            blocks: [
+              {
+                type: "text",
+                blockId: ANCHOR_BLOCK_ID,
+                status: "completed",
+                timestamp: 1,
+                text: "Zebra migration finished",
+                providerNotice: null,
+              },
+            ],
+            startedAt: 1,
+            timestamp: 1,
+            turnId: null,
+            usage: null,
+            reasoningEffort: null,
+            serviceTier: null,
+            envCredentialVar: null,
+            imageResolutions: [],
+          },
+        ],
+      });
+    }
+
+    it("is found by the message it branched from, while the bot's chat holds it", async () => {
+      warmAnchoredThread(undefined);
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.type(searchInput(), "Zebra");
+
+      expect(
+        resultNamed(/^Thread of Needle helper:\s*Zebra migration finished$/),
+      ).toBeTruthy();
+    });
+
+    it("is found as a new thread and never by the text now under its removed start's id", async () => {
+      warmAnchoredThread(1_700_000_000_000);
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.type(searchInput(), "Zebra");
+      expect(screen.queryByRole("button", { name: /Zebra/ })).toBeNull();
+
+      await user.clear(searchInput());
+      await user.type(searchInput(), "New thread");
+      expect(
+        resultNamed(/^Thread of Needle helper:\s*New thread$/),
+      ).toBeTruthy();
+    });
   });
 
   it("finds no worker by its title, though a bot and a thread by theirs", async () => {
