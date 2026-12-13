@@ -57,8 +57,6 @@ const NOT_ADMITTED_CODES: ReadonlySet<string> = new Set([
 const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["skill_reviewer_only", "Only an admin can do this."],
   ["skill_personal_reviewer_only", "Only an admin can do this."],
-  // An old version that applied only to a bot or a task, on a skill since moved.
-  ["skill_no_places", "That version would apply nowhere."],
 ]);
 
 interface SkillStoreAnswer {

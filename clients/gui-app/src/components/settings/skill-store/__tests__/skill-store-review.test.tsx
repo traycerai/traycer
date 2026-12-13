@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { holdDrawing } from "./diff-drawing-gate";
@@ -243,7 +243,7 @@ describe("the notes before a decision", () => {
 
       const review = await openReview(user);
 
-      expect(within(review).getByText(line)).toBeTruthy();
+      expect(await within(review).findByText(line)).toBeTruthy();
     },
   );
 
@@ -254,6 +254,57 @@ describe("the notes before a decision", () => {
 
     const review = await openReview(user);
 
+    expect(within(review).queryByText(/Already in use/)).toBeNull();
+  });
+
+  it.each([
+    {
+      made: { kind: "team", name: "Acme" } as const,
+      line: "Removed on Acme's computers. Declining restores it there.",
+    },
+    {
+      made: { kind: "user", name: "Dana" } as const,
+      line: "Removed on Dana's own computers. Declining restores it there.",
+    },
+    {
+      made: { kind: "team", name: null } as const,
+      line: "Removed on other computers. Declining restores it there.",
+    },
+  ])(
+    "says where a removal not held back already took the skill away: $line",
+    async ({ made, line }) => {
+      const shell = shellWaiting(
+        [
+          waitingChange({
+            version: "w1",
+            name: "notes",
+            gone: true,
+            environment: made,
+          }),
+        ],
+        { frozen: false },
+      );
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const review = await openReview(user);
+
+      expect(within(review).getByText(line)).toBeTruthy();
+      expect(within(review).queryByText(/Already in use/)).toBeNull();
+    },
+  );
+
+  it("says nothing of a removal or of use where a frozen skill's removal waits", async () => {
+    const shell = shellWaiting(
+      [waitingChange({ version: "w1", name: "notes", gone: true })],
+      { frozen: true },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const review = await openReview(user);
+
+    expect(within(review).queryByText(/Removed on/)).toBeNull();
     expect(within(review).queryByText(/Already in use/)).toBeNull();
   });
 
@@ -503,6 +554,64 @@ describe("deciding", () => {
         .getByRole("button", { name: "Decline" })
         .hasAttribute("disabled"),
     ).toBe(false);
+  });
+
+  it("keeps the proposal open but cannot be decided while the changed shared copy's files are read and not yet drawn, and can once they are", async () => {
+    const shell = shellWaiting([CHANGE], { frozen: true });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user);
+    const decision = (name: "Accept" | "Decline") =>
+      within(review).getByRole("button", { name });
+    await waitFor(() => {
+      expect(decision("Accept").hasAttribute("disabled")).toBe(false);
+    });
+    expect(decision("Decline").hasAttribute("disabled")).toBe(false);
+
+    // The shared copy changes in the observed list; its new bytes are not
+    // answered until the test lets them.
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": "changed line\n", "same.txt": "unchanged\n" },
+      {},
+    );
+    shell.skills = [
+      skillWith([CHANGE], {
+        frozen: true,
+        shared: "v2",
+        inUse: {
+          version: "v2",
+          name: "notes",
+          description: null,
+          places: [{ kind: "environment" }],
+          changedAt: Date.now(),
+          usedInstead: null,
+        },
+      }),
+    ];
+    const filesCallsBefore = shell.callsTo("files").length;
+    const release = shell.hold("files");
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => {
+      expect(shell.callsTo("files").length).toBeGreaterThan(filesCallsBefore);
+    });
+
+    expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
+    expect(decision("Accept").hasAttribute("disabled")).toBe(true);
+    expect(decision("Decline").hasAttribute("disabled")).toBe(true);
+
+    release();
+
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["changed line"],
+        added: ["new line"],
+      });
+    });
+    await waitFor(() => {
+      expect(decision("Accept").hasAttribute("disabled")).toBe(false);
+    });
+    expect(decision("Decline").hasAttribute("disabled")).toBe(false);
   });
 
   describe("when what there is to see is not a drawn diff", () => {

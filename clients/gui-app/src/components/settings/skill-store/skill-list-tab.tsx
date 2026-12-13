@@ -62,6 +62,7 @@ import { ReviewHistoryEntry } from "./review-history-entry";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { SkillDialog } from "./skill-dialog";
 import { SkillPlaceChip } from "./skill-place-chip";
+import { SkillWaitingDot } from "./skill-waiting-dot";
 
 /**
  * What is open over the list. Only which: the entry is looked up in the list
@@ -409,9 +410,6 @@ function NeedsApproval(props: {
   );
 }
 
-/** The waiting dot's sentence: its tooltip, and read with the row after the skill's name. */
-const CHANGE_WAITING = "A change is waiting.";
-
 /** The strip's mark, in a team's environment only: in a person's own each line already says who decides. */
 function whoDecides(
   lines: readonly WaitingLine[],
@@ -563,19 +561,6 @@ function SkillListEntry(props: {
         className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none first:border-t-0 hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,35%)_minmax(0,1fr)_minmax(4.5rem,30%)_auto] @min-[28rem]/skills:py-0"
       >
         <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
-          {skill.waiting.length === 0 ? null : (
-            <TooltipWrapper
-              label={CHANGE_WAITING}
-              side="top"
-              sideOffset={undefined}
-              align="center"
-            >
-              <span
-                aria-hidden
-                className="size-1.5 shrink-0 rounded-full bg-info"
-              />
-            </TooltipWrapper>
-          )}
           <span
             className={cn(
               "truncate",
@@ -584,10 +569,7 @@ function SkillListEntry(props: {
           >
             {skill.inUse.name}
           </span>
-          {/* Read after the name, so a row is announced by its skill first. */}
-          {skill.waiting.length === 0 ? null : (
-            <span className="sr-only">{CHANGE_WAITING}</span>
-          )}
+          {skill.waiting.length > 0 ? <SkillWaitingDot /> : null}
           {skill.frozen ? (
             <TooltipWrapper
               label={FROZEN_LOCK_TOOLTIP}
@@ -623,7 +605,7 @@ function SkillListEntry(props: {
           <SkillPlaceChip
             places={skill.inUse.places}
             owner={skill.owner}
-            keyboard={false}
+            control="row"
           />
         </span>
         <SkillAge changedAt={skill.inUse.changedAt} />

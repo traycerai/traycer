@@ -323,7 +323,6 @@ describe("Restore this version", () => {
         base: "v2",
         version: "v1",
         reason: "Restored",
-        requireReviewer: true,
       },
     ]);
     await waitFor(() => {
@@ -333,5 +332,45 @@ describe("Restore this version", () => {
       expect(rest.join("")).not.toContain("Current");
     });
     expect(entriesOf(dialog)).toHaveLength(3);
+  });
+});
+
+describe("a removal in History", () => {
+  it("shows that the version removes the skill, and offers no Restore this version", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [skillInUse("v3", { shared: "v3" })];
+    shell.histories.set("notes", [
+      historyVersion({ version: "v1", reason: "First draft" }),
+      historyVersion({ version: "v2", reason: "Removed" }),
+      historyVersion({ version: "v3", reason: "Second draft" }),
+    ]);
+    shell.addVersion("v1", { "SKILL.md": "first line\n" }, { name: "notes" });
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": "first line\n" },
+      { name: "notes", gone: true },
+    );
+    shell.addVersion("v3", { "SKILL.md": "second line\n" }, { name: "notes" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openHistory(user);
+
+    await user.click(
+      await within(dialog).findByRole("button", { name: /Removed/ }),
+    );
+
+    expect(await within(dialog).findByText("Removes this skill.")).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("button", { name: "Restore this version" }),
+    ).toBeNull();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: /First draft/ }),
+    );
+    expect(
+      await within(dialog).findByRole("button", {
+        name: "Restore this version",
+      }),
+    ).toBeTruthy();
   });
 });

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { MoreHorizontal, XIcon } from "lucide-react";
-import { SkillPlaceChip } from "@/components/settings/skill-store/skill-place-chip";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   changeableSkill,
   useSkillFreeze,
@@ -28,6 +29,7 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import type {
   ListedSkill,
+  SkillVersion,
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -39,12 +41,13 @@ import {
 import { InfoTip } from "./info-tip";
 import {
   FROZEN_SWITCH_TOOLTIP,
-  REMOVE_DESCRIPTION,
+  removeDescription,
   removeTitle,
   waitingLine,
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import { SkillHistoryTab } from "./skill-history-tab";
+import { SkillHeaderPlaceChip } from "./skill-widen-menu";
 
 /**
  * The place chip is the first tab stop, so the dialog can be opened from the
@@ -62,9 +65,8 @@ function focusPanelRatherThanPlaceChip(event: Event): void {
 }
 
 /**
- * One skill over the list: its files and its History, and for its reviewer
- * the Frozen switch and Remove. Every control follows the skill's `reviewer`
- * flag alone.
+ * The open skill's files and History. The reviewer can freeze it. A person
+ * can remove it or use its offered widening when no visible change waits.
  */
 export function SkillDialog(props: {
   readonly environmentId: string;
@@ -74,6 +76,14 @@ export function SkillDialog(props: {
 }): ReactNode {
   // The oldest waiting change: its review also names the others it settles.
   const waiting = props.skill.waiting.at(0);
+  // The copy in use, read once while the skill is open: the Skill tab shows
+  // its files and the place chip its wider places, and switching tabs does
+  // not read it again.
+  const version = useSkillVersionQuery(
+    props.environmentId,
+    props.skill.skillId,
+    props.skill.inUse.version,
+  );
   return (
     <Dialog
       open
@@ -91,6 +101,7 @@ export function SkillDialog(props: {
         <SkillHeader
           environmentId={props.environmentId}
           skill={props.skill}
+          version={version}
           onClose={props.onClose}
         />
         {waiting === undefined ? null : (
@@ -139,6 +150,7 @@ export function SkillDialog(props: {
             <SkillFilesTab
               environmentId={props.environmentId}
               skill={props.skill}
+              version={version}
             />
           </TabsContent>
           <TabsContent value="history" className="flex min-h-0 flex-col">
@@ -156,10 +168,10 @@ export function SkillDialog(props: {
 function SkillHeader(props: {
   readonly environmentId: string;
   readonly skill: SkillWithCopy;
+  readonly version: UseQueryResult<SkillVersion>;
   readonly onClose: () => void;
 }): ReactNode {
-  // Remove moves only the shared copy, so it waits until nothing is waiting;
-  // the menu holds nothing else, so it is not drawn meanwhile.
+  // The menu holds only Remove, so it is not drawn while Remove is not offered.
   const changeable = changeableSkill(props.skill);
   return (
     <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
@@ -171,10 +183,10 @@ function SkillHeader(props: {
           <InfoTip label={FROZEN_LOCK_TOOLTIP} mark="lock" side="top" />
         ) : null}
         <div className="max-w-full min-w-0">
-          <SkillPlaceChip
-            places={props.skill.inUse.places}
-            owner={props.skill.owner}
-            keyboard
+          <SkillHeaderPlaceChip
+            environmentId={props.environmentId}
+            skill={props.skill}
+            version={props.version}
           />
         </div>
       </div>
@@ -189,6 +201,7 @@ function SkillHeader(props: {
           <RemoveMenu
             environmentId={props.environmentId}
             skill={changeable}
+            description={removeDescription(props.skill)}
             onRemoved={props.onClose}
           />
         )}
@@ -236,9 +249,13 @@ function FrozenSwitch(props: {
 function RemoveMenu(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
+  readonly description: string;
   readonly onRemoved: () => void;
 }): ReactNode {
-  const [confirming, setConfirming] = useState(false);
+  // The base the question was asked on, held while it is open: a reread can
+  // move the list's base, and the confirmation must not remove a version it
+  // did not show. The store answers that base as stale instead.
+  const [askedBase, setAskedBase] = useState<string | null>(null);
   const remove = useSkillRemove(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
@@ -261,31 +278,35 @@ function RemoveMenu(props: {
           <DropdownMenuItem
             variant="destructive"
             disabled={writing}
-            onSelect={() => setConfirming(true)}
+            onSelect={() => setAskedBase(props.skill.base)}
           >
             Remove
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <ConfirmDestructiveDialog
-        open={confirming}
-        onOpenChange={setConfirming}
+        open={askedBase !== null}
+        onOpenChange={(open) => {
+          if (!open) setAskedBase(null);
+        }}
         title={removeTitle(props.skill.name)}
-        description={REMOVE_DESCRIPTION}
+        description={props.description}
         cascadeSummary={null}
         actionLabel="Remove"
         isPending={remove.isPending}
         blockedReason={null}
-        onConfirm={() =>
-          remove.mutate(undefined, {
-            // Removed, the skill leaves the list and the page lets it go; too
-            // late, only the question closes.
+        onConfirm={() => {
+          if (askedBase === null) return;
+          remove.mutate(askedBase, {
+            // Written, the skill closes: removed here, it leaves the list and
+            // the page lets it go; sent for approval, its line is in the
+            // strip. Too late, only the question closes.
             onSuccess: (result) => {
               if (result.kind === "written") props.onRemoved();
-              else setConfirming(false);
+              else setAskedBase(null);
             },
-          })
-        }
+          });
+        }}
       />
     </>
   );
