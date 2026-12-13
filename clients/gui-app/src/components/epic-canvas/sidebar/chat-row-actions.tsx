@@ -842,7 +842,9 @@ export function useChatRowManage(args: {
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   // The confirmation is this row's own state. A list that virtualizes its
-  // rows pins the row while it is open (`deletion.open`).
+  // rows pins the row while it is open (`deletion.open`). One that loses the
+  // right to delete while it is open (a demotion, a lost connection) closes.
+  if (confirmDeleteOpen && !canMutate) setConfirmDeleteOpen(false);
   const deletePending = deleteChat.isPending;
 
   const ownerHostId = useEpicNodeHostId(nodeId);
@@ -1039,7 +1041,9 @@ export function useChatRowManage(args: {
   };
 
   const confirmDelete = () => {
-    if (artifactType !== "chat") return;
+    // Read again at the press: the person may have lost the right since the
+    // confirmation opened.
+    if (!canMutate || artifactType !== "chat") return;
     const now = epicHandle.store.getState();
     if (isProvisionalRecordRow(now, nodeId)) return;
     // A bot this deletes is leaving from here on, so no other bot's archive
