@@ -88,8 +88,17 @@ export interface TaskBotState {
    * thread and its workers. `null` when nothing does.
    */
   readonly needsYou: NeedsYouReason | null;
-  /** Its own chat or a thread shows the classic per-chat failure. */
+  /**
+   * Its own chat, a thread, or a worker under them shows the classic per-chat
+   * failure, each read under its own host. The workers are those its chat
+   * lists above the box ({@link chatWorkerRows}), not archived.
+   */
   readonly failed: boolean;
+  /**
+   * Its own chat or a thread shows the failure, workers aside: what the
+   * selected Tasks-list row reads ({@link botSlotState}).
+   */
+  readonly ownFailed: boolean;
   /**
    * How many distinct workers under it work, in a turn or in the background.
    * Read by the selected Tasks-list row alone ({@link botSlotState}); a bot's
@@ -110,7 +119,7 @@ export function botSlotState(state: TaskBotState): TaskChatState {
   if (state.activity !== "idle") {
     return { kind: "working", agents: state.activeWorkers };
   }
-  if (state.failed) return { kind: "failed" };
+  if (state.ownFailed) return { kind: "failed" };
   return { kind: "idle" };
 }
 
@@ -129,10 +138,11 @@ export interface TaskBotSummary {
   /** The bot's archived threads that were used, which Restore brings back. */
   readonly archivedThreadIds: ReadonlyArray<string>;
   /**
-   * The hosts of the bot's own chat and its threads that show the failure
-   * behind `state.failed`, read over every thread it counts, before the
-   * threads nobody has written in are left out of `threads`. A surface
-   * bound to one host shows Failed only for a failure under that host.
+   * The hosts of the bot's own chat, its threads and its workers that show
+   * the failure behind `state.failed`, read over every thread it counts,
+   * before the threads nobody has written in are left out of `threads`. A
+   * surface bound to one host shows Failed only for a failure under that
+   * host.
    */
   readonly failedHostIds: ReadonlyArray<string>;
 }
@@ -274,20 +284,34 @@ export function summarizeTaskBots(input: {
         };
         return { summary, run };
       });
+    const runChats = [chat, ...threads.map((thread) => thread.summary.chat)];
+    // The workers its chat lists: under it or a thread, any depth, each
+    // once, an archived one left out with everything under it.
+    const workers = agentsUnder(
+      runChats.map((run) => run.id),
+      children,
+      byId,
+    ).map((worker) => worker.chat);
+    const failedChats = [...runChats, ...workers].filter((entry) =>
+      failedIds.has(entry.id),
+    );
     summaries.push({
       chat,
       state: botState(
         { id: chat.id, agentIds: subtreeOf(chat.id) },
         threads.map((thread) => thread.run),
-        { ...input, failedIds },
+        {
+          ...input,
+          failedIds,
+          workersFailed: workers.some((worker) => failedIds.has(worker.id)),
+        },
       ),
       threads: threads.map((thread) => thread.summary),
       archivedThreadIds: archivedThreadIds.get(chat.id) ?? [],
       failedHostIds: [
         ...new Set(
-          [chat, ...threads.map((thread) => thread.summary.chat)].flatMap(
-            (run) =>
-              run.hostId !== null && failedIds.has(run.id) ? [run.hostId] : [],
+          failedChats.flatMap((entry) =>
+            entry.hostId === null ? [] : [entry.hostId],
           ),
         ),
       ],
@@ -636,8 +660,9 @@ interface BotRun {
  * A bot's state across its own chat, its threads and every worker under
  * them, each mark read on its own: it works while any of them is in a turn,
  * waits while any works only in the background, needs the person when any
- * of them does (its own chat first), and has failed while its own chat or a
- * thread shows the classic failure, whatever it is doing.
+ * of them does (its own chat first), and has failed while its own chat, a
+ * thread or a worker it lists shows the classic failure, whatever it is
+ * doing. Its own chat and threads alone are kept apart as `ownFailed`.
  */
 function botState(
   bot: BotRun,
@@ -646,6 +671,8 @@ function botState(
     readonly activity: EpicAgentActivity;
     readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
     readonly failedIds: ReadonlySet<string>;
+    /** Whether a worker its chat lists shows the failure. */
+    readonly workersFailed: boolean;
   },
 ): TaskBotState {
   const runs = [bot, ...threads];
@@ -665,10 +692,12 @@ function botState(
       .flatMap((run) => run.agentIds)
       .filter((id) => input.activity.working.has(id)),
   ).size;
+  const ownFailed = runs.some((run) => input.failedIds.has(run.id));
   return {
     activity,
     needsYou,
-    failed: runs.some((run) => input.failedIds.has(run.id)),
+    failed: ownFailed || input.workersFailed,
+    ownFailed,
     activeWorkers,
   };
 }
