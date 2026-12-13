@@ -6,9 +6,13 @@ import {
   chatRecordSummaryStreamV16Schema,
   chatRecordSummaryStreamV17Schema,
   chatRecordSummaryStreamV19Schema,
+  chatRecordSummaryStreamV110Schema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeV16,
+  hostChatRecordsSubscribeServerFrameSchemaV110,
+  hostChatRecordsSubscribeServerFrameSchemaV19,
   hostChatRecordsSubscribeV19,
+  hostChatRecordsSubscribeV110,
 } from "@traycer/protocol/host/epic/chat-records";
 
 const METHOD = "host.chatRecords.subscribe";
@@ -41,13 +45,13 @@ describe("host.chatRecords.subscribe@1.6", () => {
       major: 1,
       minor: 6,
     });
-    // The manifest names the newest installed minor: @1.9, whose chat row
-    // adds the bot facts to @1.8's; @1.6 to @1.8 remain installed.
+    // The manifest names the newest installed minor: @1.10, whose chat row
+    // adds the description to @1.9's; @1.6 to @1.9 remain installed.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
         METHOD
       ],
-    ).toEqual({ major: 1, minor: 9 });
+    ).toEqual({ major: 1, minor: 10 });
   });
 
   it("carries pending chat rows on upsert with the list revision", () => {
@@ -132,5 +136,59 @@ describe("host.chatRecords.subscribe@1.9", () => {
     const row = { ...publicIdRow, ...botFacts };
     expect(chatRecordSummaryStreamV19Schema.parse(row)).toEqual(row);
     expect(chatRecordSummaryStreamV17Schema.parse(row)).toEqual(publicIdRow);
+  });
+});
+
+describe("host.chatRecords.subscribe@1.10", () => {
+  const row = {
+    ...streamRow,
+    publicId: null,
+    threadOf: "chat-bot",
+    anchorMessageId: "message-1",
+    anchorAt: 5,
+    chatKind: "thread",
+  } as const;
+  const described = { ...row, description: "Triages new issues" };
+  const upsert = (record: object) => ({
+    kind: "upsert",
+    hasBinaryPayload: false,
+    epicId: "epic-1",
+    chatId: streamRow.chatId,
+    revision: streamRow.revision,
+    listRevision: stamp,
+    record,
+  });
+
+  it("installs the description minor above @1.9", () => {
+    expect(hostChatRecordsSubscribeV110.schemaVersion).toEqual({
+      major: 1,
+      minor: 10,
+    });
+  });
+
+  it("keeps the description on the chat row, which a @1.9 subscriber's schema strips", () => {
+    expect(chatRecordSummaryStreamV110Schema.parse(described)).toEqual(
+      described,
+    );
+    expect(chatRecordSummaryStreamV19Schema.parse(described)).toEqual(row);
+  });
+
+  it("keeps the description through the @1.10 upsert frame and strips it from the @1.9 frame", () => {
+    const frame = upsert(described);
+    const kept = hostChatRecordsSubscribeServerFrameSchemaV110.parse(frame);
+    expect(kept.kind === "upsert" && kept.record.description).toBe(
+      "Triages new issues",
+    );
+    const stripped = hostChatRecordsSubscribeServerFrameSchemaV19.parse(frame);
+    expect(stripped.kind === "upsert" && stripped.record).not.toHaveProperty(
+      "description",
+    );
+  });
+
+  it("refuses an empty description", () => {
+    expect(
+      chatRecordSummaryStreamV110Schema.safeParse({ ...row, description: "" })
+        .success,
+    ).toBe(false);
   });
 });
