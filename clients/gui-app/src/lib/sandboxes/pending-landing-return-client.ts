@@ -8,6 +8,7 @@ import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import {
   desktopPendingLandingReturn,
+  type PendingLandingReturnPort,
   readUndeliveredSendAt,
   requestUndeliveredSendsReload,
 } from "@/lib/persist/undelivered-sends-port";
@@ -15,27 +16,49 @@ import { pendingLandingReturnRecord } from "@/lib/sandboxes/pending-landing-retu
 import {
   pendingSendSurfaceKey,
   pendingSandboxSendStorageRecord,
+  readPendingSandboxSend,
   usePendingSandboxSendStore,
   type PendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
-import { readStagedSandbox, useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+  type StagedSandbox,
+} from "@/stores/composer/staged-sandbox-store";
 import { forgetPendingSandboxSendHanded } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 
 /** Capture a fresh account and credential lifetime for this recorded return. */
-export function captureRecordedReturnAuthority(accountId: string, clearRevision: number): (() => boolean) | null {
+export function captureRecordedReturnAuthority(
+  accountId: string,
+  clearRevision: number,
+): (() => boolean) | null {
   const binding = getHostBindingSnapshot();
   if (binding === null) return null;
   const auth = binding.auth;
   const fact = auth.captureLocalCredentialRemoval();
   const lifetime = captureAccountWriteLifetime();
-  if (fact === null || lifetime.accountId !== accountId || lifetime.clearRevision !== clearRevision ||
-      !auth.isCommittedLocalIdentityAdmitted(accountId) || installedAccountPreferences() !== accountId) return null;
+  if (
+    fact === null ||
+    lifetime.accountId !== accountId ||
+    lifetime.clearRevision !== clearRevision ||
+    !auth.isCommittedLocalIdentityAdmitted(accountId) ||
+    installedAccountPreferences() !== accountId
+  )
+    return null;
   return () => {
     const activeFact = auth.captureLocalCredentialRemoval();
-    return getHostBindingSnapshot()?.auth === auth && auth.isCommittedLocalIdentityAdmitted(accountId) &&
-      installedAccountPreferences() === accountId && accountWriteLifetimeCurrent(lifetime) &&
-      activeFact !== null && auth.localCredentialIssueCurrent(fact) && fact.pending === null &&
-      activeFact.pending === null && fact.outcome !== "unknown" && activeFact.outcome !== "unknown";
+    return (
+      getHostBindingSnapshot()?.auth === auth &&
+      auth.isCommittedLocalIdentityAdmitted(accountId) &&
+      installedAccountPreferences() === accountId &&
+      accountWriteLifetimeCurrent(lifetime) &&
+      activeFact !== null &&
+      auth.localCredentialIssueCurrent(fact) &&
+      fact.pending === null &&
+      activeFact.pending === null &&
+      fact.outcome !== "unknown" &&
+      activeFact.outcome !== "unknown"
+    );
   };
 }
 
@@ -49,71 +72,166 @@ export async function finishRecordedPendingLandingReturn(
   expectedSend: PendingSandboxSend,
 ): Promise<"committed" | "held" | "initiator-ended"> {
   const port = desktopPendingLandingReturn();
-  const send = usePendingSandboxSendStore.getState().sends[id];
-  if (port === null || send === undefined || send !== expectedSend || send.userId === null ||
-      !reservationCurrent()) return "held";
+  const send = readPendingSandboxSend(id);
+  if (
+    port === null ||
+    send !== expectedSend ||
+    send.userId === null ||
+    !reservationCurrent()
+  )
+    return "held";
   const accountId = send.userId;
   const name = persistKey(STORE_KEYS.pendingSandboxSend);
   const key = recordMapStorageKey(name, id);
   const originalStage = readStagedSandbox(pendingSendSurfaceKey(id));
   let token: string | null = null;
   try {
-    const original = readUndeliveredSendAt(key);
-    if (original.value === null || original.value !== expectedRaw || original.revision !== expectedRevision ||
-        original.value !== JSON.stringify(pendingSandboxSendStorageRecord(send)) ||
-        pendingLandingReturnRecord(original.value, id, accountId) === null) return "held";
-    const authority = captureRecordedReturnAuthority(accountId, original.revision);
+    if (
+      !originalRecordHolds({
+        id,
+        accountId,
+        key,
+        send,
+        expectedRaw,
+        expectedRevision,
+      })
+    )
+      return "held";
+    const authority = captureRecordedReturnAuthority(
+      accountId,
+      expectedRevision,
+    );
     if (authority === null) return "held";
     const stable = (): boolean => authority() && reservationCurrent();
     let selected = send;
     const sourceCurrent = (): boolean => {
       try {
         if (!stable()) return false;
-        const live = usePendingSandboxSendStore.getState().sends[id];
-        if (live === undefined || live.userId !== accountId) return false;
-        const serialized = JSON.stringify(pendingSandboxSendStorageRecord(live));
+        const live = readPendingSandboxSend(id);
+        if (live === null || live.userId !== accountId) return false;
+        const serialized = JSON.stringify(
+          pendingSandboxSendStorageRecord(live),
+        );
         const stored = readUndeliveredSendAt(key);
-        if (serialized !== expectedRaw || stored.value !== expectedRaw || stored.revision !== expectedRevision ||
-            usePendingSandboxSendStore.getState().sends[id] !== live || !stable()) return false;
+        if (
+          serialized !== expectedRaw ||
+          stored.value !== expectedRaw ||
+          stored.revision !== expectedRevision ||
+          usePendingSandboxSendStore.getState().sends[id] !== live ||
+          !stable()
+        )
+          return false;
         selected = live;
         return true;
-      } catch { return false; }
+      } catch {
+        return false;
+      }
     };
     if (!sourceCurrent()) return "held";
     if (!priorCurrent()) return "initiator-ended";
-    const prepared = await port.prepare({ pendingId: id, accountId,
-      clearRevision: expectedRevision, expectedRaw });
+    const prepared = await port.prepare({
+      pendingId: id,
+      accountId,
+      clearRevision: expectedRevision,
+      expectedRaw,
+    });
     if (prepared.kind !== "prepared") return "held";
     token = prepared.token;
     if (!sourceCurrent() || !priorCurrent()) return "held";
     const outcome = port.finish({ kind: "finish", pendingId: id, token });
-    if (outcome !== "committed" && outcome !== "committed-notify-failed") return "held";
+    if (outcome !== "committed" && outcome !== "committed-notify-failed")
+      return "held";
     token = null;
     // The write is committed even if this renderer cannot finish its local cleanup.
-    try {
-      if (stable() && priorCurrent() && usePendingSandboxSendStore.getState().sends[id] === selected &&
-          originalStage !== null && readStagedSandbox(pendingSendSurfaceKey(id)) === originalStage) {
-        useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(id));
-        if (stable() && priorCurrent() && usePendingSandboxSendStore.getState().sends[id] === selected && readStagedSandbox(pendingSendSurfaceKey(id)) === null)
-          forgetPendingSandboxSendHanded(id);
-      }
-      if (stable() && priorCurrent()) {
-        usePendingSandboxSendStore.setState((state) => {
-          if (state.sends[id] !== selected) return state;
-          const sends = { ...state.sends };
-          delete sends[id];
-          return { sends };
-        });
-      }
-    } catch {
-      // The committed row still needs a reload if local cleanup was refused.
-    } finally { requestUndeliveredSendsReload(name); }
+    clearCommittedReturn(
+      id,
+      selected,
+      originalStage,
+      () => stable() && priorCurrent(),
+    );
+    requestUndeliveredSendsReload(name);
     return "committed";
   } catch {
     return "held";
   } finally {
-    if (token !== null) {
-      try { port.finish({ kind: "cancel", pendingId: id, token }); } catch { /* main retains the pending record */ }
-    }
+    if (token !== null) cancelPreparedReturn(port, id, token);
+  }
+}
+
+/** The stored row is still the exact recorded return this reservation read. */
+function originalRecordHolds(input: {
+  readonly id: string;
+  readonly accountId: string;
+  readonly key: string;
+  readonly send: PendingSandboxSend;
+  readonly expectedRaw: string;
+  readonly expectedRevision: number;
+}): boolean {
+  const original = readUndeliveredSendAt(input.key);
+  return (
+    original.value !== null &&
+    original.value === input.expectedRaw &&
+    original.revision === input.expectedRevision &&
+    original.value ===
+      JSON.stringify(pendingSandboxSendStorageRecord(input.send)) &&
+    pendingLandingReturnRecord(original.value, input.id, input.accountId) !==
+      null
+  );
+}
+
+/**
+ * Drop the committed send's local stage and row while they are still the ones
+ * it returned. The committed row still needs a reload if this is refused.
+ */
+function clearCommittedReturn(
+  id: string,
+  selected: PendingSandboxSend,
+  originalStage: StagedSandbox | null,
+  current: () => boolean,
+): void {
+  try {
+    clearCurrentCommittedReturn(id, selected, originalStage, current);
+  } catch {
+    // Local cleanup was refused; the caller's reload still runs.
+  }
+}
+
+function clearCurrentCommittedReturn(
+  id: string,
+  selected: PendingSandboxSend,
+  originalStage: StagedSandbox | null,
+  current: () => boolean,
+): void {
+  const surface = pendingSendSurfaceKey(id);
+  const stillSelected = (): boolean =>
+    current() && usePendingSandboxSendStore.getState().sends[id] === selected;
+  if (
+    stillSelected() &&
+    originalStage !== null &&
+    readStagedSandbox(surface) === originalStage
+  ) {
+    useStagedSandboxStore.getState().clear(surface);
+    if (stillSelected() && readStagedSandbox(surface) === null)
+      forgetPendingSandboxSendHanded(id);
+  }
+  if (current()) {
+    usePendingSandboxSendStore.setState((state) => {
+      if (state.sends[id] !== selected) return state;
+      const sends = { ...state.sends };
+      delete sends[id];
+      return { sends };
+    });
+  }
+}
+
+function cancelPreparedReturn(
+  port: PendingLandingReturnPort,
+  id: string,
+  token: string,
+): void {
+  try {
+    port.finish({ kind: "cancel", pendingId: id, token });
+  } catch {
+    // Main retains the pending record.
   }
 }
