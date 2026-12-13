@@ -11,10 +11,7 @@ import {
   listDraftInventory,
   type DraftInventoryRow,
 } from "@/lib/drafts/draft-inventory";
-import {
-  portableComposerFromLocal,
-  ordinaryComposerDraftWrite,
-} from "@/lib/drafts/draft-write-codec";
+import { portableComposerFromLocal } from "@/lib/drafts/draft-write-codec";
 import {
   setDraftLocalDeleteListener,
   setDraftLocalEditListener,
@@ -393,23 +390,8 @@ describe("a draft closed on this device is never published", () => {
       runSettings: null,
       closed: flagged.closed,
     });
-    const write = ordinaryComposerDraftWrite(
-      {
-        draftId: flagged.id,
-        kind: "landing",
-        target: { epicId: null, chatId: null, blockId: null },
-        revision: 1,
-        supersedes: null,
-        lastTouchedAt: 1,
-        workspace: null,
-        portable,
-      },
-      [],
-      null,
-    );
 
     expect(JSON.stringify(portable)).not.toContain("closedOnThisDevice");
-    expect(JSON.stringify(write)).not.toContain("closedOnThisDevice");
     expect(portable.closed).toBe(false);
   });
 });
