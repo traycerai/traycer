@@ -1,3 +1,4 @@
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import type {
   OpenChatQueuedItem,
   ChatQueuedManagedCommandItem,
@@ -82,7 +83,10 @@ export function isWaitingPersonSend(
  * non-paused typed messages stay in `waiting` (even while `queue.status` is
  * `"paused"`, such as an optimistic send before the host parks it) so the
  * transcript keeps drawing them as sent bubbles. Any other chat, and the
- * Detailed view, keeps its whole queue in the panel.
+ * Detailed view, keeps the rest of its queue in the panel.
+ *
+ * A person's reaction is never a queue row, in any view: it waits with the
+ * transcript's rows, where it is a mark under the message it names.
  */
 export function splitWaitingPersonSends(
   queue: OpenChatQueueState,
@@ -91,13 +95,20 @@ export function splitWaitingPersonSends(
   readonly waiting: ReadonlyArray<OpenChatQueuedPromptItem>;
   readonly panel: OpenChatQueueState;
 } {
-  if (!steerByDefault) return { waiting: NO_WAITING_SENDS, panel: queue };
   const queueIsPaused = queue.status === "paused";
-  const waiting = queue.items.filter(isWaitingPersonSend);
-  const panelItems = queue.items.filter((item) =>
-    queueIsPaused
-      ? !isWaitingPersonSend(item) && !isDrainingQueueItem(item)
-      : isPausedQueueItem(item),
+  const drawnInTranscript = (
+    item: OpenChatQueuedItem,
+  ): item is OpenChatQueuedPromptItem =>
+    isQueuedPersonReaction(item) ||
+    (steerByDefault && isWaitingPersonSend(item));
+  const waiting = queue.items.filter(drawnInTranscript);
+  const panelItems = queue.items.filter(
+    (item) =>
+      !isQueuedPersonReaction(item) &&
+      (!steerByDefault ||
+        (queueIsPaused
+          ? !isWaitingPersonSend(item) && !isDrainingQueueItem(item)
+          : isPausedQueueItem(item))),
   );
   return {
     waiting: waiting.length === 0 ? NO_WAITING_SENDS : waiting,
@@ -109,6 +120,22 @@ export function splitWaitingPersonSends(
 }
 
 const NO_WAITING_SENDS: ReadonlyArray<OpenChatQueuedPromptItem> = [];
+
+/**
+ * A person's reaction to a bot's message waiting in the queue, paused or not:
+ * never a queue row. The transcript holds it as a mark under the bubble it
+ * names, from the moment it is sent.
+ */
+function isQueuedPersonReaction(
+  item: OpenChatQueuedItem,
+): item is OpenChatQueuedPromptItem {
+  return (
+    item.kind === "prompt" &&
+    item.sender.type === "user" &&
+    item.message.kind === "user" &&
+    personReactionOfContent(item.message.content) !== null
+  );
+}
 
 /**
  * Prompt ids the host still holds in the queue.

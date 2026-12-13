@@ -2,6 +2,7 @@ import {
   COURIER_PERSON_RECIPIENT,
   isBotGreetingMessageId,
 } from "@traycer/protocol/host/courier/constants";
+import { personReactionOfRow } from "@/components/courier/courier-reaction-pairing";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -197,6 +198,9 @@ function projectRow(
   decision: RowDecision,
 ): ChatMessage | null {
   if (row.role === "user") {
+    // A person's reaction is a mark under the bot's bubble it names, never a
+    // message: no bubble, no reply count, no thread preview.
+    if (personReactionOfRow(row) !== null) return null;
     return row.agentSenderInfo === null ||
       requestIdOfAnswerMessage(row.id) !== null
       ? row

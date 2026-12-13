@@ -1,3 +1,4 @@
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   codexRetryVisibility,
   codexRetryTitle,
@@ -107,6 +108,13 @@ export function buildCloudChatTranscript(
   }
   return {
     messages: presented.messages.flatMap((message, index) => {
+      // A person's reaction to a bot's message is a mark, not a message: the
+      // archive shows the conversation's messages only.
+      if (
+        message.known?.role === "user" &&
+        personReactionOfContent(message.known.message.content) !== null
+      )
+        return [];
       const display = buildMessage(message, index, completedTurnIds);
       // An all-hidden retry record contributes no archival content. Its key
       // still comes from the original index, so later records keep their IDs.
