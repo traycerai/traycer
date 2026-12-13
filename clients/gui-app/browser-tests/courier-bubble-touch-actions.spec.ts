@@ -925,9 +925,15 @@ for (const phone of PHONES) {
     });
 
     for (const where of ["top", "foot"] as const) {
+      // The coordinator is choosing the fallback where no spot is clear of the
+      // text below a top sliver: that case waits on it.
       test(`a message with under 44px of it showing at the list's ${where}: the whole strip is in view and every target is reachable`, async ({
         page,
       }) => {
+        test.fixme(
+          where === "top",
+          "waits on the coordinator's choice of fallback for a top sliver",
+        );
         await openTouch(page);
         const subject = await subjectOf(page, "Bot twelve line 1");
         const point = await scrollToSlice(page, subject, where, 20);

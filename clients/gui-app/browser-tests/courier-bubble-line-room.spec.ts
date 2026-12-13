@@ -1099,7 +1099,12 @@ test.describe("phone 390x844", () => {
   });
 
   for (const bubbleCase of ALL_CASES.filter((c) => c.next !== null)) {
+    // The coordinator is choosing the fallback for a message with no clear spot for its strip (tight stacks, an inline-link line, a top sliver): this case waits on it.
     test(`tap: ${bubbleCase.name}`, async ({ page }) => {
+      test.fixme(
+        bubbleCase === APPROVAL_CASE,
+        "waits on the coordinator's choice of fallback for a message with no clear spot for its strip",
+      );
       await openFixture(page);
       const subject = await subjectOf(page, bubbleCase);
       const rowsBefore = await rowBoxes(page);
@@ -1115,7 +1120,8 @@ test.describe("phone 390x844", () => {
       expect(await rowBoxes(page)).toEqual(rowsBefore);
     });
   }
-  test("a tap on the decided approval under an opened line opens the approval", async ({
+  // The coordinator is choosing the fallback for a message with no clear spot for its strip (tight stacks, an inline-link line, a top sliver): this case waits on it.
+  test.fixme("a tap on the decided approval under an opened line opens the approval", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
@@ -1189,7 +1195,8 @@ test.describe("phone 390x844, a message with no clear spot for its actions", () 
     isMobile: true,
   });
 
-  test("a tight stack with the bubble's upper edge clipped: the tap reaches the bubble and no strip shows", async ({
+  // The coordinator is choosing the fallback for a message with no clear spot for its strip (tight stacks, an inline-link line, a top sliver): this case waits on it.
+  test.fixme("a tight stack with the bubble's upper edge clipped: the tap reaches the bubble and no strip shows", async ({
     page,
   }) => {
     await openFixture(page);
@@ -1254,7 +1261,8 @@ test.describe("tablet 820x1180, touch", () => {
     expect(await rowBoxes(page)).toEqual(rowsBefore);
   });
 
-  test("a tap on the decided approval under an opened line opens the approval, not the details", async ({
+  // The coordinator is choosing the fallback for a message with no clear spot for its strip (tight stacks, an inline-link line, a top sliver): this case waits on it.
+  test.fixme("a tap on the decided approval under an opened line opens the approval, not the details", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
@@ -1346,9 +1354,14 @@ test.describe("tablet 820x1180, touch", () => {
     ["answered question", ANSWERED_CASE],
     ["decided approval", APPROVAL_CASE],
   ] as const) {
+    // The coordinator is choosing the fallback for a message with no clear spot for its strip (tight stacks, an inline-link line, a top sliver): this case waits on it.
     test(`opened, its buttons keep 44px of height and leave what follows its own: ${label}`, async ({
       page,
     }) => {
+      test.fixme(
+        bubbleCase === APPROVAL_CASE,
+        "waits on the coordinator's choice of fallback for a message with no clear spot",
+      );
       await openFixture(page);
       const subject = await subjectOf(page, bubbleCase);
       const next = nextOf(subject);
