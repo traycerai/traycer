@@ -58,7 +58,11 @@ describe("withRunner - commands from the host process tree", () => {
       kind: "not-needed",
     });
     vi.spyOn(runner, "runCommand").mockImplementation(async (fn) => {
-      await fn(makeCtx());
+      const ctx = makeCtx();
+      await fn({
+        ...ctx,
+        runtime: { ...ctx.runtime, environment: config.environment },
+      });
     });
     // Stop admitted commands at the service preflight or lock boundary,
     // before the update can plan a transfer or a service can be stopped.
@@ -132,6 +136,15 @@ describe("withRunner - commands from the host process tree", () => {
   it("allows a forced stop to enter teardown", async () => {
     await run("stop", "--force");
     expect(contender.withCliLifecycleTeardownSegment).toHaveBeenCalledOnce();
+  });
+
+  it("preserves ordinary busy restart advice outside the host tree", async () => {
+    vi.mocked(processes.runCommand).mockResolvedValue({
+      stdout: "1",
+      stderr: "",
+      exitCode: 0,
+    });
+    await expect(run("restart")).rejects.toBe(busy);
   });
 
   it("keeps the busy restart code and directs the caller to the app instead of --force", async () => {
