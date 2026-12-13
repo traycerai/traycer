@@ -409,11 +409,49 @@ function OpenerSelectionGuard(props: {
   const prevSelectedValueRef = useRef<string>("");
   const prevRootGridActiveRef = useRef<boolean>(rootGridActive);
   const prevSubpageIdRef = useRef<string | null>(activeSubpageId);
+  const cmdkSearchRef = useRef<string>(cmdkSearch);
   const pendingSelectFirstRef = useRef<boolean>(false);
   const pendingFallbackRef = useRef<string | null>(null);
   const fallbackFrameRef = useRef<number | null>(null);
 
   useKeepSelectedOptionInViewOnResize(listRef);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (list === null || typeof MutationObserver === "undefined") return;
+    // When entering filter mode replaces a sub-page's grouped CommandGroups
+    // with a flat CommandGroup (or async items mount / groups un-hide), cmdk
+    // can finish its filter pass and commit visible options without re-running
+    // selectFirstItem or refreshing selectedItemId. Reconcile selection and
+    // aria-activedescendant directly on DOM settlement.
+    const observer = new MutationObserver(() => {
+      if (pendingSelectFirstRef.current) {
+        if (cmdkSearchRef.current.trim() === "") {
+          const first = visibleEnabledOptions(list)[0];
+          if (first !== undefined) {
+            selectCmdkOption(first);
+            pendingSelectFirstRef.current = false;
+          }
+        }
+      } else if (pendingFallbackRef.current === null) {
+        const options = visibleEnabledOptions(list);
+        if (
+          options.length > 0 &&
+          !options.some((el) => el.getAttribute("aria-selected") === "true")
+        ) {
+          selectCmdkOption(options[0]);
+        }
+      }
+      syncActiveDescendant(inputRef.current, list);
+    });
+    observer.observe(list, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden", "aria-selected", "aria-disabled", "id"],
+    });
+    return () => observer.disconnect();
+  }, [inputRef, listRef]);
 
   useEffect(() => {
     const root = listRef.current?.closest('[cmdk-root=""]');
@@ -437,6 +475,7 @@ function OpenerSelectionGuard(props: {
   );
 
   useEffect(() => {
+    cmdkSearchRef.current = cmdkSearch;
     const list = listRef.current;
     const subpageChanged = prevSubpageIdRef.current !== activeSubpageId;
     const returnedToGrid =
@@ -471,7 +510,11 @@ function OpenerSelectionGuard(props: {
       clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
     }
 
-    if (list !== null && !pendingSelectFirstRef.current && filteredCount > 0) {
+    if (
+      list !== null &&
+      !pendingSelectFirstRef.current &&
+      pendingFallbackRef.current === null
+    ) {
       const options = visibleEnabledOptions(list);
       if (
         options.length > 0 &&

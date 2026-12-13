@@ -6,15 +6,21 @@
  * `useCloudChatList`), classifies local rows with `settledTaskChatRole` and
  * cloud rows with `cloudChatRoles` (before unfolding folded viewer copies),
  * resolves thread parents within the same task and owner (mapping published
- * aliases back to local bot identities), and derives the archived/active
- * partitions once per render frame so deep search shares one pass across all
- * three chat pickers.
+ * aliases back to local bot identities), and exposes
+ * `OpenerChatPartitionProvider` so root deep search computes one partition and
+ * shares its slices across all three chat pickers.
  *
  * The `open:chats:*` leaf ids are load-bearing beyond routing: the palette maps
  * that prefix to the `open_chat` analytics command
  * (`palette-cmdk-controller.ts`), so every chat row keeps its existing id.
  */
-import { use, useMemo } from "react";
+import {
+  createContext,
+  createElement,
+  use,
+  useMemo,
+  type ReactNode,
+} from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -104,11 +110,20 @@ const EMPTY_RECORD_LIST_STATE = {
   chatRecordListFailed: false,
 };
 
-interface OpenerChatPartition {
+export interface OpenerChatPartition {
   readonly bots: ReadonlyArray<CommandItem>;
   readonly threads: ReadonlyArray<CommandItem>;
   readonly workers: ReadonlyArray<CommandItem>;
 }
+
+const EMPTY_PARTITION: OpenerChatPartition = {
+  bots: [],
+  threads: [],
+  workers: [],
+};
+
+const OpenerChatPartitionContext =
+  createContext<OpenerChatPartition>(EMPTY_PARTITION);
 
 type OpenerChatKind = OpenerChatRowMeta["kind"];
 
@@ -150,49 +165,6 @@ interface PartitionInputs {
   readonly activity: ReadonlyMap<string, "turn" | "background">;
   readonly readLoading: boolean;
   readonly readFailed: boolean;
-}
-
-let lastPartitionInputs: PartitionInputs | null = null;
-let lastPartitionResult: OpenerChatPartition | null = null;
-
-function inputsEqual(a: PartitionInputs, b: PartitionInputs): boolean {
-  return (
-    Object.is(a.ctx, b.ctx) &&
-    Object.is(a.projection, b.projection) &&
-    Object.is(a.allCloudRows, b.allCloudRows) &&
-    a.statesKinds === b.statesKinds &&
-    Object.is(a.publicationChatIdByChatId, b.publicationChatIdByChatId) &&
-    Object.is(a.collaboratorRows, b.collaboratorRows) &&
-    a.activeHostId === b.activeHostId &&
-    a.defaultHostId === b.defaultHostId &&
-    Object.is(a.hostLabelById, b.hostLabelById) &&
-    a.servingWitnessPresent === b.servingWitnessPresent &&
-    Object.is(a.directory, b.directory) &&
-    Object.is(a.activity, b.activity) &&
-    a.readLoading === b.readLoading &&
-    a.readFailed === b.readFailed
-  );
-}
-
-/**
- * Shared memoized partition across the three chat sub-pages. When root deep
- * search mounts Bots, Threads, and Workers in the same render frame, all three
- * share the same store/query references and execute one partition pass.
- */
-function memoizedPartitionOpenerChats(
-  inputs: PartitionInputs,
-): OpenerChatPartition {
-  if (
-    lastPartitionInputs !== null &&
-    lastPartitionResult !== null &&
-    inputsEqual(lastPartitionInputs, inputs)
-  ) {
-    return lastPartitionResult;
-  }
-  const result = partitionOpenerChats(inputs);
-  lastPartitionInputs = inputs;
-  lastPartitionResult = result;
-  return result;
 }
 
 function compareStrings(left: string, right: string): number {
@@ -613,6 +585,17 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
   const resolveParentBot = (thread: ClassifiedChat): ClassifiedChat | null => {
     if (thread.threadOf === null) return null;
     if (thread.ownedByViewer) {
+      if (thread.source === "cloud") {
+        // Cloud threads reference bots in the published/cloud namespace.
+        // Never fall back to bare `localBotById`: after a fork, a local clone
+        // whose id collides with an unfolded cloud incumbent publishes under a
+        // distinct target id and is indexed by that published id instead.
+        return (
+          localBotByPublishedId.get(thread.threadOf) ??
+          viewerCloudBotByChatId.get(thread.threadOf) ??
+          null
+        );
+      }
       return (
         localBotById.get(thread.threadOf) ??
         localBotByPublishedId.get(thread.threadOf) ??
@@ -919,7 +902,7 @@ export function useChatsOpenerItems(ctx: CommandContext): OpenerChatPartition {
 
   return useMemo(
     () =>
-      memoizedPartitionOpenerChats({
+      partitionOpenerChats({
         ctx,
         projection,
         allCloudRows,
@@ -952,6 +935,27 @@ export function useChatsOpenerItems(ctx: CommandContext): OpenerChatPartition {
       readFailed,
     ],
   );
+}
+
+/**
+ * Computes the shared chat partition once for a subtree (root deep search) so
+ * Bots, Threads, and Workers read slices of one pass instead of running three
+ * separate subscriptions and partitions.
+ */
+export function OpenerChatPartitionProvider(props: {
+  readonly ctx: CommandContext;
+  readonly children: ReactNode;
+}): ReactNode {
+  const partition = useChatsOpenerItems(props.ctx);
+  return createElement(
+    OpenerChatPartitionContext.Provider,
+    { value: partition },
+    props.children,
+  );
+}
+
+export function useSharedOpenerChatPartition(): OpenerChatPartition {
+  return use(OpenerChatPartitionContext);
 }
 
 export function poolChatOpenerRef(args: {

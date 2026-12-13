@@ -60,6 +60,16 @@ import { CommandEmpty, CommandGroup } from "@/components/ui/command";
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
 import { buildCmdkValue } from "@/components/command-palette/palette-cmdk-controller";
 import { OPENER_ROOT_GROUPS } from "@/lib/commands/sources/open.source";
+import {
+  useAgentsOpenerItems,
+  useBotsOpenerItems,
+  useThreadsOpenerItems,
+} from "@/lib/commands/sources/open/agents-subpage";
+import {
+  OpenerChatPartitionProvider,
+  useSharedOpenerChatPartition,
+  type OpenerChatPartition,
+} from "@/lib/commands/sources/open/chats-subpage";
 import type {
   CommandContext,
   CommandItem as CommandItemShape,
@@ -259,6 +269,26 @@ function chatRowSecondaryLine(
   return parts.join(" · ");
 }
 
+function OpenerHostBadge({ children }: { readonly children: string }) {
+  return (
+    <TooltipWrapper
+      label={children}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span className="ml-auto flex max-w-[42%] min-w-0 shrink items-center">
+        <Badge
+          variant="muted"
+          className="max-w-full min-w-0 shrink border-border/70 bg-background/60"
+        >
+          <span className="min-w-0 truncate">{children}</span>
+        </Badge>
+      </span>
+    </TooltipWrapper>
+  );
+}
+
 function OpenerChatRowTrailing(props: {
   readonly item: CommandItemShape;
   readonly meta: OpenerChatRowMeta;
@@ -272,7 +302,7 @@ function OpenerChatRowTrailing(props: {
         sideOffset={undefined}
         align={undefined}
       >
-        <span className="ml-auto flex max-w-[42%] shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
+        <span className="ml-auto flex max-w-[42%] min-w-0 shrink items-center gap-1.5 text-ui-xs text-muted-foreground">
           {meta.parentBot.botChatId !== null ? (
             <BotMascot
               chatId={meta.parentBot.botChatId}
@@ -293,7 +323,7 @@ function OpenerChatRowTrailing(props: {
     );
   }
   if (item.hostBadge !== undefined) {
-    return <RowStatusBadge>{item.hostBadge}</RowStatusBadge>;
+    return <OpenerHostBadge>{item.hostBadge}</OpenerHostBadge>;
   }
   return null;
 }
@@ -447,7 +477,7 @@ function OpenerChatSubpageView(props: {
           <SubpageItemLabel label={item.label} />
         )}
         {item.hostBadge !== undefined ? (
-          <RowStatusBadge>{item.hostBadge}</RowStatusBadge>
+          <OpenerHostBadge>{item.hostBadge}</OpenerHostBadge>
         ) : null}
         {item.statusBadge !== undefined ? (
           <RowStatusBadge>{item.statusBadge}</RowStatusBadge>
@@ -547,7 +577,7 @@ function AgentTreeItemLabel(props: {
         <WorkerMark className="size-4 group-data-[selected=true]/command-item:text-foreground" />
         <SubpageItemLabel label={props.item.label} />
         {props.item.hostBadge !== undefined ? (
-          <RowStatusBadge>{props.item.hostBadge}</RowStatusBadge>
+          <OpenerHostBadge>{props.item.hostBadge}</OpenerHostBadge>
         ) : null}
       </span>
     </AgentTreeIndent>
@@ -1253,16 +1283,35 @@ interface OpenerDeepRowsProps {
   readonly onSelect: (item: CommandItemShape) => void;
 }
 
+type SharedChatSlice = keyof OpenerChatPartition;
+
+function sharedChatSliceForSubpage(
+  subpage: CommandSubpage,
+): SharedChatSlice | null {
+  if (subpage.useItems === useBotsOpenerItems) return "bots";
+  if (subpage.useItems === useThreadsOpenerItems) return "threads";
+  if (subpage.useItems === useAgentsOpenerItems) return "workers";
+  return null;
+}
+
+interface OpenerDeepItemListProps {
+  readonly subpage: CommandSubpage;
+  readonly items: ReadonlyArray<CommandItemShape>;
+  readonly ctx: CommandContext;
+  readonly path: ReadonlyArray<string>;
+  readonly onSelect: (item: CommandItemShape) => void;
+}
+
 /**
- * One sub-page's rows for the deep view, recursing into nested sub-pages.
- * Recursion is per-component (one `useItems` hook call each), so a dynamic
- * number of nested sub-pages stays rules-of-hooks safe. The path segments are
- * appended to the row's keywords so combined queries like "bots maple" or the
- * legacy alias "agents maple" match.
+ * Renders one sub-page's deep-search rows and recurses into nested sub-pages.
+ * Path segments and legacy "agents"/"agent" aliases precede the item's title
+ * in cmdk's searchable value (and stay in `keywords` for reverse-order
+ * queries) because cmdk's fuzzy matcher is order-sensitive and would otherwise
+ * drop combined queries like "agents maple" or "agent apricot".
  */
-function OpenerDeepRows(props: OpenerDeepRowsProps) {
-  const { subpage, ctx, path, onSelect } = props;
-  const items = subpage.useItems(ctx);
+function OpenerDeepItemList(props: OpenerDeepItemListProps) {
+  const { subpage, items, ctx, path, onSelect } = props;
+  const pathSegments = path.map((segment) => segment.toLowerCase());
   const legacyAliases = MOVED_CHAT_SUBPAGE_IDS.has(subpage.id)
     ? ["agents", "agent"]
     : [];
@@ -1280,12 +1329,13 @@ function OpenerDeepRows(props: OpenerDeepRowsProps) {
           return (
             <Fragment key={rowIdentity}>
               <PaletteItemRow
-                value={`${rowIdentity} ${buildCmdkValue(item)}`}
-                keywords={[
-                  ...item.keywords,
-                  ...path.map((segment) => segment.toLowerCase()),
+                value={[
+                  rowIdentity,
+                  ...pathSegments,
                   ...legacyAliases,
-                ]}
+                  buildCmdkValue(item),
+                ].join(" ")}
+                keywords={[...item.keywords, ...pathSegments, ...legacyAliases]}
                 aria-label={
                   meta !== undefined
                     ? chatRowAccessibleName(item, meta, path, true)
@@ -1333,6 +1383,45 @@ function OpenerDeepRows(props: OpenerDeepRowsProps) {
   );
 }
 
+/**
+ * One sub-page's rows for the deep view, recursing into nested sub-pages.
+ * Recursion is per-component (one `useItems` hook call each), so a dynamic
+ * number of nested sub-pages stays rules-of-hooks safe.
+ */
+function OpenerDeepRows(props: OpenerDeepRowsProps) {
+  const { subpage, ctx, path, onSelect } = props;
+  const items = subpage.useItems(ctx);
+  return (
+    <OpenerDeepItemList
+      subpage={subpage}
+      items={items}
+      ctx={ctx}
+      path={path}
+      onSelect={onSelect}
+    />
+  );
+}
+
+function OpenerSharedChatDeepRows(props: {
+  readonly subpage: CommandSubpage;
+  readonly slice: SharedChatSlice;
+  readonly ctx: CommandContext;
+  readonly path: ReadonlyArray<string>;
+  readonly onSelect: (item: CommandItemShape) => void;
+}) {
+  const { subpage, slice, ctx, path, onSelect } = props;
+  const partition = useSharedOpenerChatPartition();
+  return (
+    <OpenerDeepItemList
+      subpage={subpage}
+      items={partition[slice]}
+      ctx={ctx}
+      path={path}
+      onSelect={onSelect}
+    />
+  );
+}
+
 interface OpenerDeepViewProps {
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly ctx: CommandContext;
@@ -1344,7 +1433,8 @@ interface OpenerDeepViewProps {
  * of levels down, rendered with its full category path so a root query like
  * "create" surfaces "Bots → New bot" without drilling in. Mounted only while a
  * query is typed; cmdk's filter owns ranking inside the caller's flat results
- * group.
+ * group. Shares one `OpenerChatPartitionProvider` pass across the real Bots,
+ * Threads, and Workers pickers.
  */
 function OpenerDeepView(props: OpenerDeepViewProps) {
   const { items, ctx, onSelect } = props;
@@ -1352,19 +1442,41 @@ function OpenerDeepView(props: OpenerDeepViewProps) {
     (item): item is CommandItemShape & { readonly subpage: CommandSubpage } =>
       item.subpage !== null,
   );
-  return (
-    <>
-      {categories.map((item) => (
-        <OpenerDeepRows
+  const hasSharedChatCategory = categories.some(
+    (item) => sharedChatSliceForSubpage(item.subpage) !== null,
+  );
+  const rows = categories.map((item) => {
+    const sharedSlice = sharedChatSliceForSubpage(item.subpage);
+    if (sharedSlice !== null) {
+      return (
+        <OpenerSharedChatDeepRows
           key={item.id}
           subpage={item.subpage}
+          slice={sharedSlice}
           ctx={ctx}
           path={[item.label]}
           onSelect={onSelect}
         />
-      ))}
-    </>
-  );
+      );
+    }
+    return (
+      <OpenerDeepRows
+        key={item.id}
+        subpage={item.subpage}
+        ctx={ctx}
+        path={[item.label]}
+        onSelect={onSelect}
+      />
+    );
+  });
+  if (hasSharedChatCategory) {
+    return (
+      <OpenerChatPartitionProvider ctx={ctx}>
+        {rows}
+      </OpenerChatPartitionProvider>
+    );
+  }
+  return <>{rows}</>;
 }
 
 function OpenerRootOption(props: {
