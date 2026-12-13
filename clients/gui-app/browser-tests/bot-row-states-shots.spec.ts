@@ -438,10 +438,10 @@ interface NameReading {
 /** The first truncating name inside `item`, with the one rem its floor is measured in. */
 function readName(item: Locator): Promise<NameReading> {
   return item.evaluate((element) => {
-    const name = Array.from(
-      element.querySelectorAll<HTMLElement>(".truncate"),
-    ).find((part) => part.closest("[data-testid=bot-state-marks]") === null);
-    if (name === undefined) throw new Error("the row has no name");
+    const name = element.querySelector<HTMLElement>(
+      '[data-testid="bot-name-beside-marks"]',
+    );
+    if (name === null) throw new Error("the row has no name beside its marks");
     const rem = Number.parseFloat(
       getComputedStyle(document.documentElement).fontSize,
     );
@@ -534,6 +534,136 @@ for (const form of SURFACE_FORMS) {
             path: testInfo.outputPath(`card-${form.name}.png`),
           });
         }
+      });
+    });
+  }
+}
+
+/** A short name's line: what it takes, what the marks have, and what they need. */
+interface LineGeometry {
+  readonly text: string;
+  readonly painted: number;
+  readonly natural: number;
+  readonly floor: number;
+  /** The room the marks have once the name takes only its own width. */
+  readonly available: number;
+  /** The width of the marks drawn whole, read from their hidden copy. */
+  readonly full: number;
+  readonly fit: string | null;
+}
+
+/**
+ * The line `item` draws, measured: its width less the parts in its flow that
+ * are neither the name nor the marks, less the name's own full width and the
+ * gaps, is what the marks have; their hidden copy says what they need whole.
+ */
+function readLine(item: Locator): Promise<LineGeometry> {
+  return item.evaluate((element) => {
+    const name = element.querySelector<HTMLElement>(
+      '[data-testid="bot-name-beside-marks"]',
+    );
+    const marks = element.querySelector<HTMLElement>(
+      '[data-testid="bot-state-marks"]',
+    );
+    const line = marks?.parentElement;
+    if (
+      name === null ||
+      marks === null ||
+      line === null ||
+      line === undefined
+    ) {
+      throw new Error("the row has no name and marks on one line");
+    }
+    const style = getComputedStyle(line);
+    const gap = Number.parseFloat(style.columnGap) || 0;
+    const inFlow = Array.from(line.children).filter(
+      (part) => getComputedStyle(part).position !== "absolute",
+    );
+    const inner =
+      line.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight);
+    const others = inFlow
+      .filter((part) => part !== name && part !== marks)
+      .reduce((sum, part) => sum + part.getBoundingClientRect().width, 0);
+    const copy = marks.querySelector<HTMLElement>("[inert]")?.children.item(0);
+    const rem = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
+    );
+    return {
+      text: name.textContent,
+      painted: name.getBoundingClientRect().width,
+      natural: name.scrollWidth,
+      floor: 6 * rem,
+      available: inner - others - name.scrollWidth - gap * (inFlow.length - 1),
+      full: copy instanceof HTMLElement ? copy.offsetWidth : 0,
+      fit: marks.getAttribute("data-marks-fit"),
+    };
+  });
+}
+
+for (const form of SURFACE_FORMS) {
+  for (const activity of ["working", "rest"] as const) {
+    test.describe(`a bot titled "A" with an approval and a failure, ${activity}, at ${form.name}`, () => {
+      test.use({
+        viewport: { width: form.width, height: form.height },
+        colorScheme: "dark",
+      });
+
+      async function expectShortNameLine(item: Locator): Promise<void> {
+        await expect(item.getByTestId("bot-state-marks")).toBeVisible();
+        await nextFrames(item.page(), 6);
+        const line = await readLine(item);
+        expect(line.text).toBe("A");
+        // It takes its own width, nowhere near the 6rem a long name keeps.
+        expect(line.painted).toBeLessThanOrEqual(line.natural + 2);
+        expect(line.painted).toBeLessThan(line.floor / 2);
+        expect(line.full, "the marks' whole line was measured").toBeGreaterThan(
+          0,
+        );
+        // Where the whole line fits the room the name leaves, nothing folds.
+        if (form.name === "390") {
+          expect(
+            line.available,
+            "the whole marks fit beside a one-letter name at 390",
+          ).toBeGreaterThanOrEqual(line.full);
+        }
+        if (line.available >= line.full + 1) {
+          expect(line.fit, "the marks keep every word").toBe("full");
+        }
+      }
+
+      test("on the task's hover card the name takes its own width and the marks stay whole where they fit", async ({
+        page,
+      }, testInfo) => {
+        await page.goto(
+          `${fixture("task-panel-bot-row")}?surface=card&theme=dark&drawer=1&title=A&col=${String(drawerWidth(form.width))}&activity=${activity}`,
+        );
+        await page.waitForFunction("window.__botRowProbe?.ready === true");
+        await expectShortNameLine(page.getByTestId("task-hover-card-bot"));
+        await page.screenshot({
+          path: testInfo.outputPath(
+            `card-short-name-${activity}-${form.name}.png`,
+          ),
+        });
+      });
+
+      test("on the phone's open-tabs menu the name takes its own width and the marks stay whole where they fit", async ({
+        page,
+      }, testInfo) => {
+        await page.goto(
+          `${fixture("task-panel-bot-row")}?surface=menu&theme=dark&title=A&activity=${activity}`,
+        );
+        await page.waitForFunction("window.__botRowProbe?.ready === true");
+        await page.getByRole("button", { name: "Open tabs" }).click();
+        const menu = page.getByTestId("mobile-open-tabs");
+        await expect(menu).toBeVisible();
+        await expectShortNameLine(menu.getByRole("menuitemradio").first());
+        await page.screenshot({
+          path: testInfo.outputPath(
+            `menu-short-name-${activity}-${form.name}.png`,
+          ),
+        });
       });
     });
   }

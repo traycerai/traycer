@@ -218,6 +218,8 @@ const STATES = PARAMS.has("states");
 const SURFACE = PARAMS.get("surface");
 const COLUMN_WIDTH = Number(PARAMS.get("col") ?? "320");
 const SURFACE_BOT_ID = "bot-surface-changelog";
+/** `&title=<name>` retitles the surface's bot; a short one leaves its marks the room. */
+const SURFACE_TITLE = PARAMS.get("title") ?? "Changelog writer";
 if (PARAMS.get("theme") === "dark")
   useSettingsStore.getState().setTheme("dark");
 
@@ -383,7 +385,7 @@ function seedSurfaceBot(): void {
       allIds: [SURFACE_BOT_ID],
       byId: {
         [SURFACE_BOT_ID]: chatProjection(SURFACE_BOT_ID, {
-          title: "Changelog writer",
+          title: SURFACE_TITLE,
           hostId: HOST_ID,
           userId: OWNER_ID,
           chatKind: "bot",
@@ -417,7 +419,7 @@ function seedSurfaceBot(): void {
             kind: "approval",
             epicId: EPIC_ID,
             chatId: SURFACE_BOT_ID,
-            chatTitle: "Changelog writer",
+            chatTitle: SURFACE_TITLE,
             taskTitle: "Task",
             approvalId: "surface-approval",
           },
@@ -620,7 +622,7 @@ if (SURFACE === "menu") {
     id: SURFACE_BOT_ID,
     instanceId: `inst-${SURFACE_BOT_ID}`,
     type: "chat",
-    name: "Changelog writer",
+    name: SURFACE_TITLE,
     hostId: HOST_ID,
   });
 }
