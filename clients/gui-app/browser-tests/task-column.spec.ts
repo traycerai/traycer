@@ -12,7 +12,11 @@ declare global {
   interface Window {
     __taskColumnProbe?: {
       readonly setCollapsed: (collapsed: boolean) => void;
+      readonly toggleSidebar: () => boolean;
       readonly showSimulators: () => void;
+      readonly showAllPanelsIndividually: () => void;
+      readonly showOverflowWithTrailingStack: () => void;
+      readonly setActivePanel: (panelId: string) => void;
       readonly setWarningStatus: (warning: boolean) => void;
     };
   }
@@ -265,6 +269,151 @@ test.describe("collapsed warning status (dark)", () => {
     await page.getByTestId("task-panel-more").click();
     await expect(page.getByTestId("epic-connection-status")).toBeVisible();
     await nextFrames(page, 2);
+  });
+});
+
+async function expectLitRailIconInView(
+  page: Page,
+  expectedTestId: string,
+): Promise<void> {
+  const rail = page.getByTestId("epic-sidebar-rail");
+  await expect(rail).toHaveAttribute("data-orientation", "horizontal");
+  const lit = rail.locator('[aria-current="true"]');
+  await expect(lit).toHaveCount(1);
+  await expect(lit).toHaveAttribute("data-testid", expectedTestId);
+  await nextFrames(page, 2);
+  const metrics = await rail.evaluate((el) => {
+    const btn = el.querySelector<HTMLElement>('[aria-current="true"]');
+    if (btn === null) throw new Error("no lit rail button");
+    const railBox = el.getBoundingClientRect();
+    const btnBox = btn.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const start = railBox.left + (Number.parseFloat(style.paddingLeft) || 0);
+    const end = railBox.right - (Number.parseFloat(style.paddingRight) || 0);
+    return {
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      btnLeft: btnBox.left,
+      btnRight: btnBox.right,
+      start,
+      end,
+    };
+  });
+  expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
+  expect(metrics.btnLeft).toBeGreaterThanOrEqual(metrics.start - 1);
+  expect(metrics.btnRight).toBeLessThanOrEqual(metrics.end + 1);
+}
+
+test.describe("overflowing horizontal rail reveal at 768 (dark)", () => {
+  test.use({ viewport: { width: 768, height: 800 }, colorScheme: "dark" });
+
+  test("clicking the last icon in the collapsed vertical strip brings the lit icon wholly into the horizontal rail", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+    });
+    await nextFrames(page, 2);
+    await setCollapsed(page, true);
+
+    await page.getByTestId("epic-rail-comments").click();
+
+    await expect(page.getByTestId("epic-sidebar-column")).toBeVisible();
+    await expectLitRailIconInView(page, "epic-rail-comments");
+  });
+
+  test("collapsing and reopening via app.sidebar.toggle keeps the last lit icon in view", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await nextFrames(page, 2);
+
+    const collapsed = await page.evaluate(
+      () => window.__taskColumnProbe?.toggleSidebar() ?? false,
+    );
+    expect(collapsed).toBe(true);
+    await expect(page.getByTestId("epic-sidebar-column")).toBeHidden();
+
+    const reopened = await page.evaluate(
+      () => window.__taskColumnProbe?.toggleSidebar() ?? false,
+    );
+    expect(reopened).toBe(true);
+    await expect(page.getByTestId("epic-sidebar-column")).toBeVisible();
+    await expectLitRailIconInView(page, "epic-rail-comments");
+  });
+
+  test("resizing from 1280 to 768 keeps the last lit icon in view", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await nextFrames(page, 2);
+
+    await page.setViewportSize({ width: 768, height: 800 });
+    await nextFrames(page, 4);
+
+    await expectLitRailIconInView(page, "epic-rail-comments");
+  });
+
+  test("reveals a trailing stack icon when a stacked member is lit on reopen and on resize to 768", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showOverflowWithTrailingStack();
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await nextFrames(page, 2);
+
+    await page.setViewportSize({ width: 768, height: 800 });
+    await nextFrames(page, 4);
+    await expectLitRailIconInView(page, "epic-rail-sharing");
+
+    await page.evaluate(() => window.__taskColumnProbe?.toggleSidebar());
+    await expect(page.getByTestId("epic-sidebar-column")).toBeHidden();
+    await page.evaluate(() => window.__taskColumnProbe?.toggleSidebar());
+    await expect(page.getByTestId("epic-sidebar-column")).toBeVisible();
+    await expectLitRailIconInView(page, "epic-rail-sharing");
+  });
+
+  test("revealing the lit icon on panel change and on resize leaves document.activeElement unchanged", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+    });
+    await nextFrames(page, 2);
+
+    const more = page.getByTestId("task-panel-more");
+    await more.focus();
+    await expect(more).toBeFocused();
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await expectLitRailIconInView(page, "epic-rail-comments");
+    await expect(more).toBeFocused();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await nextFrames(page, 2);
+    await more.focus();
+    await expect(more).toBeFocused();
+
+    await page.setViewportSize({ width: 768, height: 800 });
+    await nextFrames(page, 4);
+    await expectLitRailIconInView(page, "epic-rail-comments");
+    await expect(more).toBeFocused();
   });
 });
 
