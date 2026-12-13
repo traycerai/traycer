@@ -945,7 +945,7 @@ for (const phone of PHONES) {
       page,
     }) => {
       await openTouch(page);
-      const subject = await subjectOf(page, "Wide:");
+      const subject = await subjectOf(page, "Cap bot:");
       const view = await visibleTranscript(page);
       const bubble = await boxOf(subject.bubble);
       await page.locator(SCROLLER).evaluate(
@@ -974,7 +974,7 @@ for (const phone of PHONES) {
       page,
     }) => {
       await openTouch(page);
-      const subject = await subjectOf(page, "Wide:");
+      const subject = await subjectOf(page, "Cap bot:");
       const view = await visibleTranscript(page);
       const bubble = await boxOf(subject.bubble);
       await page.locator(SCROLLER).evaluate(
