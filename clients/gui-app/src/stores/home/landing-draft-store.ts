@@ -632,6 +632,21 @@ export function landingDraftMayTakeMarker(draft: {
   return draft.adoption.state === "unadopted" && draft.origin !== "replica";
 }
 
+/**
+ * A draft the installed mobile app's New task or New factory does not take
+ * over: nothing of the person's in it or on its way into it (an unwritten
+ * edit, an upload, a send), and held by the mirror. The press opens a fresh
+ * draft instead (`landingDraftMayTakeMarker`). One with the person's work in
+ * it is resumed as it is and not marked.
+ */
+export function landingDraftLeftToMirror(draft: LandingDraftTab): boolean {
+  return (
+    !landingDraftMayTakeMarker(draft) &&
+    isLandingDraftEmpty(draft) &&
+    !draftRuntimeRegistry.workInFlight(draft.id)
+  );
+}
+
 function parseIntroField(value: unknown): Pick<LandingDraftTab, "intro"> {
   return introFieldOf(parseLandingDraftIntro(value) ?? undefined);
 }

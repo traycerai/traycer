@@ -29,9 +29,8 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import {
-  isLandingDraftEmpty,
   isOpenLandingDraft,
-  landingDraftMayTakeMarker,
+  landingDraftLeftToMirror,
   resumableLandingDraftId,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -2384,9 +2383,10 @@ export function subscribeToTabCommandLedger(
 /**
  * The installed mobile app's own draft (`resumableLandingDraftId`) that an
  * id-less create lands on, `null` to mint. A draft about to carry a marker
- * (`forMarker`) is minted rather than written over an empty draft the mirror
- * holds: the host's next copy of that row would replace it, marker and all.
- * A draft with text is still resumed: nothing marks it.
+ * (`forMarker`) is minted rather than written over a draft the mirror holds
+ * with nothing of the person's in it (`landingDraftLeftToMirror`): the host's
+ * next copy of that row would replace it, marker and all. A draft with text
+ * or work on its way is still resumed: nothing marks it.
  */
 function reusableMobileDraftId(forMarker: boolean): string | null {
   const id = resumableLandingDraftId();
@@ -2394,8 +2394,5 @@ function reusableMobileDraftId(forMarker: boolean): string | null {
   const draft = useLandingDraftStore
     .getState()
     .drafts.find((candidate) => candidate.id === id);
-  if (draft === undefined) return id;
-  return isLandingDraftEmpty(draft) && !landingDraftMayTakeMarker(draft)
-    ? null
-    : id;
+  return draft !== undefined && landingDraftLeftToMirror(draft) ? null : id;
 }
