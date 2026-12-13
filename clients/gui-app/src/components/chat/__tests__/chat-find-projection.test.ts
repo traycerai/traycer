@@ -26,7 +26,7 @@ import {
 } from "@/components/chat/chat-collapsible-key";
 import { sandboxSetupProposalStamp } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import { formatAbsoluteDateTime } from "@/lib/relative-time";
-import { deriveInterviewReviewModel } from "@/components/chat/segments/interview-review-model";
+import { deriveInterviewReviewModel } from "@traycer/protocol/host/agent/gui/interview-review-model";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import type { JsonContent } from "@traycer/protocol/common/registry";

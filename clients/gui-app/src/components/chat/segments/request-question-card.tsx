@@ -61,7 +61,7 @@ import {
 } from "@/components/ui/dialog";
 import { useMessageTime } from "@/lib/relative-time";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
-import { shownPath } from "@/lib/path-display";
+import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import {
   deniedCommandAttemptIds,
   type CommandAttemptEntry,

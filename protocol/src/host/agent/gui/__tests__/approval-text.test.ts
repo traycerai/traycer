@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
-import { deriveToolInputSummary } from "@/lib/segment-summary";
-import { approvalCardText } from "@/components/chat/segments/approval-text";
+import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
+import { approvalCardText } from "@traycer/protocol/host/agent/gui/approval-text";
 
 const LONG_COMMAND = `echo ${"a".repeat(100)}; rm -rf /tmp/victim`;
 

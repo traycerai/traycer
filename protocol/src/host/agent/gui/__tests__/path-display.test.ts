@@ -9,7 +9,7 @@ import {
   separatorOf,
   shownPath,
   tildeCollapse,
-} from "../path-display";
+} from "@traycer/protocol/host/agent/gui/path-display";
 
 describe("separatorOf", () => {
   it("picks / for a POSIX absolute path even if it contains a backslash", () => {

@@ -14,7 +14,7 @@ import {
 import {
   fileEditApprovalHeading,
   fileEditBadgeLabel,
-} from "@/components/chat/segments/approval-text";
+} from "@traycer/protocol/host/agent/gui/approval-text";
 import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import { ApprovalDisplayFacts } from "@/components/chat/segments/composer-slot-approval-queue";
 import {

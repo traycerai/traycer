@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import {
   deriveInterviewReviewModel,
   type InterviewReviewPage,
-} from "@/components/chat/segments/interview-review-model";
+} from "@traycer/protocol/host/agent/gui/interview-review-model";
 import { AnswerChoice } from "@/components/chat/segments/request-question-card";
 import { RequestShell } from "@/components/chat/segments/request-shell";
 import { outcomeLook } from "@/components/chat/segments/request-look";
