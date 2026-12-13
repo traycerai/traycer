@@ -12,7 +12,6 @@ import type {
   InterviewQuestion,
   InterviewQuestionOption,
   InterviewSelectionEvidence,
-  ProviderNoticeDetail,
   ProviderNoticeReceipt,
   ProviderNoticeReceiptStep,
   ToolCallArtifactStamp,
@@ -35,9 +34,14 @@ import {
 } from "@traycer/protocol/host/agent/gui/path-display";
 import { deriveInterviewReviewModel } from "@traycer/protocol/host/agent/gui/interview-review-model";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import { isUncheckedCommandNoticeId } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { pullRequestCallOf } from "@traycer/protocol/persistence/chat-transcript/pull-request-calls";
 import { notificationAnchorRowSource } from "@traycer/protocol/persistence/chat-transcript/row-order";
+import { markdownArtifactKindSchema } from "@traycer/protocol/common/registry";
+import { presentationForUntypedCode } from "@traycer/protocol/host/agent/gui/agent-failure-presentation";
+import { ENV_CREDENTIAL_AUTH_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
+import { artifactDiffRenderable } from "@traycer/protocol/host/agent/gui/artifact-diff-renderable";
+import { sandboxRefusalCopyFor } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
+import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 
 /**
@@ -939,24 +943,70 @@ function selectionOf(
 // ---------------------------------------------------------------------------
 
 /**
- * The error a failed turn ended on: what the error card shows and acts on.
- * Not the provider's own detail or the window it names.
+ * The error a failed turn ended on, as the bots view draws it (the field
+ * list is the spec in the notices' tests):
+ *
+ * - on its own, the failed-turn card: its failure's reason (the headline),
+ *   and its code and message as the card shows them ({@link errorCardText});
+ * - absorbed into a settled routing card (`absorbed`: the turn's settled
+ *   notice is on the same row), the card draws the notice and nothing of the
+ *   error, so only the error's place rides.
  */
-export function anchorErrorCopy(block: ErrorBlock): ErrorBlock {
+export function anchorErrorCopy(
+  block: ErrorBlock,
+  absorbed: boolean,
+): ErrorBlock {
   const failure = block.failure;
+  const text = absorbed
+    ? { code: null, message: "" }
+    : errorCardText(block.code, block.message);
   const copy: Every<ErrorBlock> = {
     blockId: block.blockId,
     status: block.status,
     timestamp: block.timestamp,
     parentBlockId: block.parentBlockId,
     type: "error",
-    message: block.message,
+    message: text.message,
     // Read only by the issue report, never drawn.
     recoverable: false,
-    code: block.code,
-    failure: failure === null ? null : failureCopy(failure),
+    code: text.code,
+    failure: absorbed || failure === null ? null : failureCopy(failure),
   };
   return copy;
+}
+
+/** A code no card rule reads: it stands for "a code", and names nothing. */
+const NEUTRAL_ERROR_CODE = "-";
+
+/**
+ * An error's code and message as the failed-turn card shows them, by the
+ * card's own rules. A sandbox refusal (`sandboxRefusalCopyFor`) is shown as
+ * its own copy, with the host's message only where the card shows it, so
+ * the copy carries the refusal's code and that detail alone. Otherwise the
+ * message is shown (behind the card's details), and the code only steers
+ * the card: one it vouches for (`presentationForUntypedCode`, the credential
+ * settings action) is kept, and any other becomes a neutral code, so the
+ * card still reads the row by its code and never by a message prefix.
+ */
+function errorCardText(
+  code: string | null,
+  message: string,
+): { readonly code: string | null; readonly message: string } {
+  const refusal = sandboxRefusalCopyFor(code, message);
+  if (refusal !== null) {
+    return {
+      code: refusal.code,
+      message:
+        refusal.hostDetail === null
+          ? ""
+          : `${refusal.code}: ${refusal.hostDetail}`,
+    };
+  }
+  if (code === null || code.length === 0) return { code: null, message };
+  const vouched =
+    presentationForUntypedCode(code) !== null ||
+    code === ENV_CREDENTIAL_AUTH_ERROR_CODE;
+  return { code: vouched ? code : NEUTRAL_ERROR_CODE, message };
 }
 
 /**
@@ -975,32 +1025,51 @@ function failureCopy(failure: AgentFailure): AgentFailure {
   return copy;
 }
 
+/** The two notices the bots view draws, by the card that draws them. */
+export type FocusedNoticeRole = "settled" | "unchecked";
+
+/** A harness the notice copy names: the card reads no notice's harness. */
+const NEUTRAL_NOTICE_HARNESS = "traycer";
+
+/** What an unchecked-command copy's message leads with before its command. */
+const UNCHECKED_NOTICE_LEAD = "Ran unchecked";
+
 /**
- * A notice the focused view draws: the settled routing card's notice (its
- * receipt, its steps as the card lists them) or the warning that a command
- * ran unchecked (its message). Not the notice's details, metadata or the
- * receipt's cause, which only an issue report reads. `null` for a text block
- * that is no notice.
+ * A notice, as the card its role draws it (the turn's selection decides the
+ * role; the settled routing card wins over the unchecked line):
+ *
+ * - `settled`: the settled routing card's title, message and receipt, each
+ *   step as the card lists it ({@link receiptCopy});
+ * - `unchecked`: the unchecked-command line, which draws only the command its
+ *   message names (`uncheckedCommandOf`), so the message carries a fixed lead
+ *   and that command.
+ *
+ * Never the notice's details, metadata, harness or the receipt's cause,
+ * which only an issue report reads. `null` for a text block that is no
+ * notice.
  */
-export function noticeCopy(block: TextBlock): TextBlock | null {
+export function noticeCopy(
+  block: TextBlock,
+  role: FocusedNoticeRole,
+): TextBlock | null {
   const notice = block.providerNotice;
   if (notice === null) return null;
+  const settled = role === "settled";
   const receipt =
-    notice.receipt === null || notice.receipt === undefined
+    !settled || notice.receipt === null || notice.receipt === undefined
       ? null
       : receiptCopy(notice.receipt);
-  // The unchecked-command line draws only the notice's message; the settled
-  // routing card its title, message and receipt.
-  const unchecked = isUncheckedCommandNoticeId(block.blockId);
   const noticeFields: Every<TextNotice> = {
-    harnessId: notice.harnessId,
+    harnessId: NEUTRAL_NOTICE_HARNESS,
     noticeKind: notice.noticeKind,
     tone: notice.tone,
-    title: unchecked ? "" : notice.title,
-    message: notice.message,
+    title: settled ? notice.title : "",
+    message: settled
+      ? notice.message
+      : `${UNCHECKED_NOTICE_LEAD}: ${uncheckedCommandOf(notice.message)}`,
     details: [],
     metadata: null,
-    receipt: unchecked ? null : receipt,
+    receipt,
   };
   const copy: Every<TextBlock> = {
     blockId: block.blockId,
@@ -1015,18 +1084,24 @@ export function noticeCopy(block: TextBlock): TextBlock | null {
   return copy;
 }
 
-/** A settled routing receipt: its cause and each step, as the card lists them. */
+/**
+ * A settled routing receipt: each step as the card lists it. A wait names
+ * only the profile it waited on and when it resumed; any other step its
+ * provider, model and profile, and no resume time. Every step keeps how it
+ * ended.
+ */
 function receiptCopy(receipt: ProviderNoticeReceipt): ProviderNoticeReceipt {
   const copy: Every<ProviderNoticeReceipt> = {
     // The cause is read only by the issue report.
     causeLabel: "",
     steps: receipt.steps.map((step) => {
+      const wait = step.kind === "wait";
       const stepCopy: Every<ProviderNoticeReceiptStep> = {
         kind: step.kind,
         providerLabel: step.providerLabel,
-        modelLabel: step.modelLabel,
+        modelLabel: wait ? "" : step.modelLabel,
         profileLabel: step.profileLabel,
-        resumedAt: step.resumedAt,
+        resumedAt: wait ? step.resumedAt : null,
         endedLabel: step.endedLabel,
       };
       return stepCopy;
@@ -1035,10 +1110,22 @@ function receiptCopy(receipt: ProviderNoticeReceipt): ProviderNoticeReceipt {
   return copy;
 }
 
-/** An artifact card: what it names; its title and status are read live. */
+/**
+ * An artifact card: what it names (its operation, kind, id and the title it
+ * falls back to); the card reads the artifact itself live. The change's
+ * hashes ride only where the card offers a diff: a Markdown artifact's
+ * renderable change (`artifactDiffRenderable`).
+ */
 export function artifactOperationCopy(
   block: ArtifactOperationBlock,
 ): ArtifactOperationBlock {
+  const diff =
+    markdownArtifactKindSchema.options.some((kind) => kind === block.kind) &&
+    artifactDiffRenderable({
+      operation: block.operation,
+      beforeHash: block.beforeHash,
+      afterHash: block.afterHash,
+    });
   const copy: Every<ArtifactOperationBlock> = {
     blockId: block.blockId,
     status: block.status,
@@ -1049,8 +1136,8 @@ export function artifactOperationCopy(
     kind: block.kind,
     artifactId: block.artifactId,
     title: block.title,
-    beforeHash: block.beforeHash,
-    afterHash: block.afterHash,
+    beforeHash: diff ? block.beforeHash : null,
+    afterHash: diff ? block.afterHash : null,
   };
   return copy;
 }
@@ -1065,11 +1152,14 @@ export function artifactOperationCopy(
  *
  * - a turn's lifecycle (`turn.started`, `turn.completed`, `turn.interrupted`):
  *   its turn and time, for whether the turn ended and when it ran;
- * - `turn.stopped`: also the stop's reason and the message it stopped.
+ * - `turn.stopped` of a turn: also the stop's reason and the message it
+ *   stopped;
+ * - `send.failed` drawn as its own row (`notificationAnchorRowSource`): its
+ *   message and code as the row's error card shows them
+ *   ({@link errorCardText}).
  *
  * Not a wait's open and close (`approval.*`, `interview.*`): the waits only
  * shorten an elapsed time the bots view does not draw.
- * - `send.failed` drawn as its own row: the message and code it shows.
  */
 export function focusedEventCopy(event: OpenChatEvent): OpenChatEvent | null {
   const base: Every<OpenChatEvent> = {
@@ -1095,19 +1185,21 @@ export function focusedEventCopy(event: OpenChatEvent): OpenChatEvent | null {
     case "turn.interrupted":
       return base;
     case "turn.stopped":
+      // A stop no turn owns decorates nothing.
+      if (event.turnId === null) return null;
       return { ...base, message: event.message, messageId: event.messageId };
     case "send.failed": {
-      // Only a failed send drawn as its own row, as the row reads it.
       const row = notificationAnchorRowSource(event);
       if (row === null) return null;
+      const text = errorCardText(row.code, row.message);
       return {
         ...base,
         // The row is the chat's own, not a turn's.
         turnId: null,
-        message: row.message,
+        message: text.message,
         metadata: {
           notificationAnchor: true,
-          ...(row.code === null ? {} : { code: row.code }),
+          ...(text.code === null ? {} : { code: text.code }),
         },
       };
     }
