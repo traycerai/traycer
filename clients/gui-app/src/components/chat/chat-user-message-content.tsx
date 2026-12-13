@@ -257,6 +257,7 @@ function ChatMentionChipIcon(props: {
     <TaskChatMark
       chat={{ chatId: props.chatId, ownerUserId: null, hostId: null }}
       className={NODE_MENTION_ICON_CLASS}
+      mascotSize={14}
       fallback={glyph}
     />
   );

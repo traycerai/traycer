@@ -1056,7 +1056,7 @@ export function mascotFills(
 }
 
 /** The avatar sizes a mascot is drawn at, in CSS pixels. */
-export type MascotMarkSize = 16 | 24 | 32 | 40 | 64;
+export type MascotMarkSize = 14 | 16 | 24 | 32 | 40 | 64;
 
 /**
  * Each size's drawing: its cells, and a cell's side in whole CSS pixels. The
@@ -1069,6 +1069,7 @@ function cellsAt(
   pose: MascotPose,
 ): { readonly cells: MascotCells; readonly cell: number } {
   switch (size) {
+    case 14:
     case 16:
       return { cells: smallMascotCells(look, pose), cell: 2 };
     case 24:

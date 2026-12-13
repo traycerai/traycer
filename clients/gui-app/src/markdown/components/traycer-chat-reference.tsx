@@ -44,6 +44,7 @@ export function TraycerChatReference(props: TraycerChatReferenceProps) {
         epicId={epicId}
         chat={{ chatId, ownerUserId: null, hostId: null }}
         className="size-3.5"
+        mascotSize={14}
         fallback={defaultIcon}
       />
     );

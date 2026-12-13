@@ -46,9 +46,7 @@ export function PanelGroupHeading(props: {
   const count = props.count === 0 && !loaded ? null : props.count;
   return (
     <div className="flex min-h-7 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs tracking-wider text-muted-foreground uppercase">
-      {props.lead === undefined || props.lead === null ? null : (
-        <span className="flex shrink-0 normal-case">{props.lead}</span>
-      )}
+      {props.lead ?? null}
       <span className="truncate">{props.label}</span>
       {count === null ? null : (
         <span className="tracking-normal normal-case tabular-nums">

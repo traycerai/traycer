@@ -94,6 +94,7 @@ function HostAnsweredAgentChip(props: {
             hostId: agent.ownerHostId,
           }}
           className="size-3.5"
+          mascotSize={14}
           fallback={defaultIcon}
         />
       }

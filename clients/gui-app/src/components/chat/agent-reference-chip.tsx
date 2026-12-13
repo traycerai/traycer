@@ -607,7 +607,8 @@ function AgentReferenceButton(props: {
             ownerUserId: props.ownerUserId,
             hostId: props.agent.hostId,
           }}
-          className="size-3.5"
+          className="size-3"
+          mascotSize={12}
           fallback={fallbackIcon}
         />
         <span className="truncate">{props.label}</span>
