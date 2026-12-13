@@ -408,6 +408,9 @@ const TREE_CHATS = {
 // Bots search; without it the Threads tab is empty, as its copy specs need.
 const WITH_THREAD =
   new URLSearchParams(window.location.search).get("thread") === "1";
+// `?many=0` leaves out the archived search-overflow threads.
+const WITH_MANY =
+  new URLSearchParams(window.location.search).get("many") !== "0";
 const MANY_THREAD_CHATS = Object.fromEntries(
   Array.from({ length: MANY_HITS }, (_, index) => {
     const id = `task-panel-tabs-many-${index}`;
@@ -427,7 +430,7 @@ const MANY_THREAD_CHATS = Object.fromEntries(
   }),
 );
 const THREAD_CHATS = {
-  ...MANY_THREAD_CHATS,
+  ...(WITH_MANY ? MANY_THREAD_CHATS : {}),
   "task-panel-tabs-thread": chatProjection("task-panel-tabs-thread", {
     title: "Review thread",
     hostId: HOST_ID,

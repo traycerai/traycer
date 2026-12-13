@@ -40,7 +40,7 @@ async function openPanel(
 ): Promise<void> {
   await page.clock.setFixedTime(new Date("2026-01-15T12:00:00Z"));
   await page.goto(
-    `${fixture("task-panel-tabs")}?drawer=${drawer ? "1" : "0"}&theme=dark&thread=1${query}`,
+    `${fixture("task-panel-tabs")}?drawer=${drawer ? "1" : "0"}&theme=dark&thread=1&many=0${query}`,
   );
   await page.waitForFunction(() => window.__taskPanelProbe !== undefined);
   await expect(page.locator("html")).toHaveClass(/\bdark\b/);
@@ -139,12 +139,12 @@ test.describe("desktop, 1280 wide", () => {
   }, testInfo) => {
     await openPanel(page, "&view=bots&archived=1", false);
 
-    const archived = page
-      .getByTestId("task-panel-archived-thread-row")
-      .filter({ hasText: "Old review thread" });
+    const archivedRows = page.getByTestId("task-panel-archived-thread-row");
+    const archived = archivedRows.filter({ hasText: "Old review thread" });
     await expect(archived).toHaveCount(1);
+    await expect(archivedRows.filter({ hasText: "Many hit" })).toHaveCount(0);
     const restoreLine = page.getByTestId("task-panel-archived-threads-row");
-    await expect(restoreLine).toHaveText(/\d+ archived threads?/u);
+    await expect(restoreLine).toHaveText(/^1 archived thread(?!s)/u);
     await expect(
       restoreLine.getByRole("button", { name: "Restore" }),
     ).toBeVisible();
