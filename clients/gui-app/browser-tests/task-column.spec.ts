@@ -49,7 +49,7 @@ function panel(page: Page) {
   return page.getByTestId("epic-sidebar");
 }
 
-test("expanded: the rail row, the task's header, and a Close that collapses", async ({
+test("expanded: the task's name row heads the column over the rail, with its menu at the right end and no Close button", async ({
   page,
 }) => {
   await openColumn(page);
@@ -81,10 +81,55 @@ test("expanded: the rail row, the task's header, and a Close that collapses", as
   await page.keyboard.press("Escape");
   await shot(page, "expanded");
 
-  await page.getByTestId("epic-sidebar-close").click();
+  await expect(page.getByTestId("epic-sidebar-close")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Close panel" })).toHaveCount(
+    0,
+  );
+  const [columnBox, headerBox, menuBox, railBox] = await Promise.all([
+    page.getByTestId("epic-sidebar-column").boundingBox(),
+    page.getByTestId("epic-sidebar-task-header").boundingBox(),
+    page.getByTestId("task-panel-more").boundingBox(),
+    rail.boundingBox(),
+  ]);
+  if (
+    columnBox === null ||
+    headerBox === null ||
+    menuBox === null ||
+    railBox === null
+  ) {
+    throw new Error("no layout");
+  }
+  // The name row is the column's first row, over the rail's icons.
+  expect(headerBox.y + headerBox.height).toBeLessThanOrEqual(railBox.y + 1);
+  expect(headerBox.y - columnBox.y).toBeLessThan(railBox.y - headerBox.y);
+  // The menu is level with the name and past its text, at the row's right end.
+  expect(menuBox.y).toBeGreaterThanOrEqual(headerBox.y - 1);
+  expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(railBox.y + 1);
+  expect(menuBox.x).toBeGreaterThanOrEqual(headerBox.x);
+  expect(
+    columnBox.x + columnBox.width - (menuBox.x + menuBox.width),
+  ).toBeLessThan(16);
+});
 
-  await expect(page.getByTestId("epic-sidebar-column")).toBeHidden();
+test("the lit rail icon collapses the column, and any strip icon reopens it with its name row", async ({
+  page,
+}) => {
+  await openColumn(page);
+  const column = page.getByTestId("epic-sidebar-column");
+  // Workers is the panel a task opens on, so its icon is the lit one.
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "chats");
+
+  await page.getByTestId("epic-rail-chats").click();
+  await expect(column).toBeHidden();
   await expect(page.getByTestId("epic-sidebar-task-header")).toHaveCount(0);
+  await expect(page.getByTestId("epic-sidebar-rail")).toHaveAttribute(
+    "data-orientation",
+    "vertical",
+  );
+
+  await page.getByTestId("epic-rail-bots").click();
+  await expect(column).toBeVisible();
+  await expect(page.getByTestId("epic-sidebar-task-header")).toBeVisible();
 });
 
 test.describe("collapsed", () => {
