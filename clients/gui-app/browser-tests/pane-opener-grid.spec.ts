@@ -24,10 +24,21 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
  * - A selected cell stays scrolled into view when a resize changes the column
  *   count.
  * - The global palette is untouched.
+ * - The first filter on Bots, Threads and Workers (a paste into an empty
+ *   search, including an archived match) selects the first visible enabled
+ *   match, names it as the active descendant, and Enter opens it.
+ * - Legacy combined queries ("agents release", "agent changelog") reach the
+ *   moved Bots and Threads rows.
+ * - A chat row on another computer keeps its title readable in a 280px pane,
+ *   whatever the computer's name, and its full name stays in the accessible
+ *   name.
  *
- * Set PANE_OPENER_SHOTS_DIR to also write review screenshots of the root in
- * both themes.
+ * Set PANE_OPENER_SHOTS_DIR to also write review screenshots of the root,
+ * Bots, Threads and Workers in both themes at 900, 320 and 390 wide, and of
+ * the root at 280.
  */
+
+const LONG_HOST_LABEL = "Very Long Engineering Workstation Name Production";
 
 interface ProbeTile {
   readonly type: string;
@@ -73,7 +84,7 @@ function searchField(page: Page): Locator {
 
 async function openPage(page: Page, url: string): Promise<void> {
   await page.goto(url);
-  await expect(option(page, "Workers")).toBeVisible();
+  await expect(option(page, "Bots")).toBeVisible();
 }
 
 async function rect(locator: Locator) {
@@ -136,13 +147,16 @@ test.describe("wide pane", () => {
   }) => {
     await openPage(page, openerUrl("lone", "dark"));
 
+    const bots = await rect(option(page, "Bots"));
+    const threads = await rect(option(page, "Threads"));
     const workers = await rect(option(page, "Workers"));
-    const office = await rect(option(page, "Worker office"));
     const files = await rect(option(page, "Files"));
-    expect(Math.abs(workers.y - office.y)).toBeLessThan(2);
-    expect(office.x).toBeGreaterThan(workers.x + 2);
+    expect(Math.abs(bots.y - threads.y)).toBeLessThan(2);
+    expect(threads.x).toBeGreaterThan(bots.x + 2);
+    expect(workers.y).toBeGreaterThan(bots.y + 2);
+    expect(Math.abs(workers.x - bots.x)).toBeLessThan(2);
     expect(files.y).toBeGreaterThan(workers.y + 2);
-    expect(Math.abs(files.x - workers.x)).toBeLessThan(2);
+    expect(Math.abs(files.x - bots.x)).toBeLessThan(2);
 
     const column = await rect(page.locator("[data-pane-opener-column]"));
     expect(column.width).toBeLessThanOrEqual(570);
@@ -151,7 +165,7 @@ test.describe("wide pane", () => {
       page.locator('[data-opener-layout="grid"] [cmdk-group-heading]'),
     ).toHaveText(["Conversations", "Workspace", "Tools"]);
     await expect(option(page, "Deleted artifacts")).toBeVisible();
-    await expectSelected(page, "Workers");
+    await expectSelected(page, "Bots");
   });
 
   test("moves with the 2D arrow keys and keeps the selection across a resize", async ({
@@ -161,6 +175,8 @@ test.describe("wide pane", () => {
     await expect(searchField(page)).toBeFocused();
 
     await page.keyboard.press("ArrowRight");
+    await expectSelected(page, "Threads");
+    await page.keyboard.press("ArrowDown");
     await expectSelected(page, "Worker office");
     await page.keyboard.press("ArrowDown");
     await expectSelected(page, "Diff");
@@ -171,9 +187,9 @@ test.describe("wide pane", () => {
 
     const before = await selectedValue(page);
     await page.setViewportSize({ width: 280, height: 620 });
-    const office = await rect(option(page, "Worker office"));
-    const workers = await rect(option(page, "Workers"));
-    expect(office.y).toBeGreaterThan(workers.y + 2);
+    const threads = await rect(option(page, "Threads"));
+    const bots = await rect(option(page, "Bots"));
+    expect(threads.y).toBeGreaterThan(bots.y + 2);
     expect(await selectedValue(page)).toBe(before);
     await page.setViewportSize({ width: 900, height: 620 });
     await nextFrames(page, 2);
@@ -184,10 +200,11 @@ test.describe("wide pane", () => {
     page,
   }) => {
     await page.goto(`${fixture("pane-opener-grid")}?recovery=0`);
-    await expect(option(page, "Workers")).toBeVisible();
+    await expect(option(page, "Bots")).toBeVisible();
     await expect(option(page, "Deleted artifacts")).toHaveCount(0);
 
     await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
     await expectSelected(page, "Diff");
     await page.keyboard.press("ArrowDown");
@@ -212,7 +229,7 @@ test.describe("wide pane", () => {
     expect(cell.y + cell.height).toBeLessThanOrEqual(list.y + list.height + 1);
   });
 
-  test("Enter on the focused Back button returns to the root and does not start a new agent", async ({
+  test("Enter on the focused Back button returns to the root and does not start a new bot", async ({
     page,
   }) => {
     await openPage(page, openerUrl("lone", "dark"));
@@ -221,9 +238,7 @@ test.describe("wide pane", () => {
     const back = page.getByRole("button", { name: "Back" });
     await expect(back).toBeVisible();
     await expect(
-      option(page, "New agent (messages)").and(
-        page.locator('[data-selected="true"]'),
-      ),
+      option(page, "New bot").and(page.locator('[data-selected="true"]')),
     ).toBeVisible();
     await back.focus();
     await page.keyboard.press("Enter");
@@ -243,7 +258,7 @@ test.describe("wide pane", () => {
     page,
   }) => {
     await openPage(page, openerUrl("lone", "dark"));
-    await option(page, "Workers").click();
+    await option(page, "Bots").click();
     const back = page.getByRole("button", { name: "Back" });
     await back.focus();
 
@@ -258,13 +273,13 @@ test.describe("wide pane", () => {
   }) => {
     await openPage(page, openerUrl("lone", "dark"));
 
-    await option(page, "Workers").click();
-    await expect(searchField(page)).toHaveAttribute("placeholder", "Workers");
+    await option(page, "Bots").click();
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Bots");
     await expect(searchField(page)).toBeFocused();
-    await page.keyboard.type("idle");
+    await page.keyboard.type("docs");
 
-    await expect(option(page, /Idle worker/)).toBeVisible();
-    await expect(option(page, /Running worker/)).toHaveCount(0);
+    await expect(option(page, /^Docs writer/)).toBeVisible();
+    await expect(option(page, /^Release helper/)).toHaveCount(0);
   });
 
   test("keeps aria-activedescendant on the selected option on the root, in results and after clearing", async ({
@@ -304,22 +319,55 @@ test.describe("wide pane", () => {
     await expect(searchField(page)).toHaveValue("file");
   });
 
-  test("choosing a worker row, and Worker office, open into the pane", async ({
+  test("New bot raises the new-conversation request for this pane", async ({
     page,
   }) => {
     await openPage(page, openerUrl("lone", "dark"));
-    await option(page, "Workers").click();
-    await option(page, /Idle worker/).click();
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () => window.__paneOpenerGridProbe?.tiles().map((t) => t.id) ?? [],
-        ),
-      )
-      .toEqual(["worker-idle"]);
 
-    await page.evaluate(() => window.__paneOpenerGridProbe?.reset());
+    await option(page, "Bots").click();
+    await expect(option(page, "New bot")).toBeVisible();
+    await option(page, "New bot").click();
+
+    expect(
+      await page.evaluate(() => window.__paneOpenerGridProbe?.modalRequest()),
+    ).toEqual({
+      epicId: "pane-opener-grid-epic",
+      paneId: "pane-opener-grid-group",
+      parentId: null,
+      hostId: null,
+    });
+  });
+
+  for (const [pageName, row, tile] of [
+    ["Bots", "Release helper", "bot-release"],
+    ["Threads", /^Changelog notes/, "thread-notes"],
+    ["Workers", "Idle worker", "worker-idle"],
+  ] as const) {
+    test(`choosing a row on ${pageName} opens that chat into the pane`, async ({
+      page,
+    }) => {
+      await openPage(page, openerUrl("lone", "dark"));
+
+      await option(page, pageName).click();
+      await option(page, row).click();
+
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => window.__paneOpenerGridProbe?.tiles().map((t) => t.id) ?? [],
+          ),
+        )
+        .toEqual([tile]);
+    });
+  }
+
+  test("choosing Worker office opens the Worker office tile", async ({
+    page,
+  }) => {
+    await openPage(page, openerUrl("lone", "dark"));
+
     await option(page, "Worker office").click();
+
     await expect
       .poll(() =>
         page.evaluate(
@@ -328,6 +376,66 @@ test.describe("wide pane", () => {
       )
       .toEqual(["Worker office"]);
   });
+
+  // An archived match is the sole row, so nothing but the first-filter
+  // selection can make Enter open it.
+  for (const [pageName, query, row, tile] of [
+    ["Bots", "retired", /^Retired helper/, "bot-retired"],
+    ["Threads", "closed", /^Closed thread/, "thread-closed"],
+    ["Workers", "finished", /^Finished worker/, "worker-done"],
+  ] as const) {
+    test(`the first filter on ${pageName} selects the pasted match and Enter opens it`, async ({
+      page,
+    }) => {
+      await openPage(page, openerUrl("lone", "dark"));
+      if (pageName === "Bots") await page.keyboard.press("Enter");
+      else await option(page, pageName).click();
+      await expect(searchField(page)).toHaveAttribute("placeholder", pageName);
+
+      await searchField(page).fill(query);
+
+      await expect(option(page, row)).toBeVisible();
+      await expect(
+        option(page, row).and(page.locator('[aria-selected="true"]')),
+      ).toBeVisible();
+      await expectDescendantIsSelectedOption(page);
+      await page.keyboard.press("Enter");
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => window.__paneOpenerGridProbe?.tiles().map((t) => t.id) ?? [],
+          ),
+        )
+        .toEqual([tile]);
+    });
+  }
+
+  for (const [query, row, tile] of [
+    ["agents release", /^Bots → Release helper/, "bot-release"],
+    ["agent changelog", /^Threads → Changelog notes/, "thread-notes"],
+  ] as const) {
+    test(`the old combined search "${query}" still reaches the moved row`, async ({
+      page,
+    }) => {
+      await openPage(page, openerUrl("lone", "dark"));
+
+      await searchField(page).fill(query);
+
+      await expect(option(page, row)).toBeVisible();
+      await expect(page.getByText("No matches")).toHaveCount(0);
+      await expect(
+        page.getByTestId("pane-opener").getByText("Agents", { exact: true }),
+      ).toHaveCount(0);
+      await option(page, row).click();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => window.__paneOpenerGridProbe?.tiles().map((t) => t.id) ?? [],
+          ),
+        )
+        .toEqual([tile]);
+    });
+  }
 });
 
 test.describe("split pane", () => {
@@ -336,10 +444,10 @@ test.describe("split pane", () => {
   test("keeps two columns at 320px beside the tab strip", async ({ page }) => {
     await openPage(page, openerUrl("split", "dark"));
 
-    const workers = await rect(option(page, "Workers"));
-    const office = await rect(option(page, "Worker office"));
-    expect(Math.abs(workers.y - office.y)).toBeLessThan(2);
-    expect(office.x).toBeGreaterThan(workers.x + 2);
+    const bots = await rect(option(page, "Bots"));
+    const threads = await rect(option(page, "Threads"));
+    expect(Math.abs(bots.y - threads.y)).toBeLessThan(2);
+    expect(threads.x).toBeGreaterThan(bots.x + 2);
     await expectNoHorizontalOverflow(page);
   });
 });
@@ -350,16 +458,41 @@ test.describe("narrow split pane", () => {
   test("falls to one column at 280px without overflow", async ({ page }) => {
     await openPage(page, openerUrl("split", "dark"));
 
-    const workers = await rect(option(page, "Workers"));
-    const office = await rect(option(page, "Worker office"));
-    expect(office.y).toBeGreaterThan(workers.y + 2);
-    expect(Math.abs(office.x - workers.x)).toBeLessThan(2);
+    const bots = await rect(option(page, "Bots"));
+    const threads = await rect(option(page, "Threads"));
+    expect(threads.y).toBeGreaterThan(bots.y + 2);
+    expect(Math.abs(threads.x - bots.x)).toBeLessThan(2);
     await expectNoHorizontalOverflow(page);
 
     await page.keyboard.press("ArrowDown");
-    await expectSelected(page, "Worker office");
+    await expectSelected(page, "Threads");
     await page.keyboard.press("ArrowDown");
-    await expectSelected(page, "Files");
+    await expectSelected(page, "Workers");
+  });
+
+  test("keeps a chat's title readable beside a long computer name", async ({
+    page,
+  }) => {
+    await page.goto(`${openerUrl("split", "dark")}&longhost=1`);
+    await expect(option(page, "Bots")).toBeVisible();
+    await option(page, "Bots").click();
+
+    const row = option(page, /^Laptop bot/);
+    await expect(row).toBeVisible();
+    await expect(row).toHaveAttribute(
+      "aria-label",
+      new RegExp(LONG_HOST_LABEL),
+    );
+    const title = row.getByText("Laptop bot", { exact: true });
+    await expect(title).toBeVisible();
+    expect((await rect(title)).width).toBeGreaterThanOrEqual(40);
+    await expect(row.getByText(LONG_HOST_LABEL)).toBeVisible();
+    const fit = await row.evaluate((element) => ({
+      scroll: element.scrollWidth,
+      client: element.clientWidth,
+    }));
+    expect(fit.scroll).toBeLessThanOrEqual(fit.client + 1);
+    await expectNoHorizontalOverflow(page);
   });
 });
 
@@ -379,10 +512,10 @@ test.describe("phone", () => {
     expect(
       await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
     ).toBe(true);
-    const workers = await rect(option(page, "Workers"));
-    const office = await rect(option(page, "Worker office"));
-    expect(Math.abs(workers.y - office.y)).toBeLessThan(2);
-    expect(office.x).toBeGreaterThan(workers.x + 2);
+    const bots = await rect(option(page, "Bots"));
+    const threads = await rect(option(page, "Threads"));
+    expect(Math.abs(bots.y - threads.y)).toBeLessThan(2);
+    expect(threads.x).toBeGreaterThan(bots.x + 2);
     await expectNoHorizontalOverflow(page);
 
     const field = page.locator(
@@ -394,7 +527,7 @@ test.describe("phone", () => {
       expect((await rect(box)).height).toBeGreaterThanOrEqual(43.5);
     }
 
-    await option(page, "Workers").tap();
+    await option(page, "Bots").tap();
     const back = page.getByRole("button", { name: "Back" });
     const backBox = await rect(back);
     expect(backBox.height).toBe(40);
@@ -412,16 +545,27 @@ const shotsDir = process.env.PANE_OPENER_SHOTS_DIR;
 
 if (shotsDir !== undefined && shotsDir.length > 0) {
   const directory: string = shotsDir;
+  // A row only the cloud list supplies, so a shot waits for that list.
+  const SHOT_PAGES = [
+    ["bots", /^Roadmap helper/],
+    ["threads", /^Which quarter first\?/],
+    ["workers", /^Teammate worker/],
+  ] as const;
   const SHOT_SIZES = [
     { width: 900, height: 620, chrome: "lone" as const, touch: false },
     { width: 320, height: 620, chrome: "split" as const, touch: false },
-    { width: 280, height: 620, chrome: "split" as const, touch: false },
     { width: 390, height: 844, chrome: "phone" as const, touch: true },
   ];
 
+  async function shoot(page: Page, name: string): Promise<void> {
+    await nextFrames(page, 2);
+    mkdirSync(directory, { recursive: true });
+    await page.screenshot({ path: join(directory, `${name}.png`) });
+  }
+
   for (const theme of ["dark", "light"] as const) {
     for (const size of SHOT_SIZES) {
-      test.describe(`screenshot ${String(size.width)} ${theme}`, () => {
+      test.describe(`screenshots ${String(size.width)} ${theme}`, () => {
         test.use({
           viewport: { width: size.width, height: size.height },
           isMobile: size.touch,
@@ -429,18 +573,32 @@ if (shotsDir !== undefined && shotsDir.length > 0) {
           deviceScaleFactor: 1,
         });
 
-        test("root", async ({ page }) => {
+        test("root, bots, threads and workers", async ({ page }) => {
           await openPage(page, openerUrl(size.chrome, theme));
-          await nextFrames(page, 2);
-          mkdirSync(directory, { recursive: true });
-          await page.screenshot({
-            path: join(
-              directory,
-              `pane-opener-${String(size.width)}-${theme}-root.png`,
-            ),
-          });
+          const prefix = `pane-opener-${String(size.width)}-${theme}`;
+          await shoot(page, `${prefix}-root`);
+          for (const [target, cloudRow] of SHOT_PAGES) {
+            const title = target[0].toUpperCase() + target.slice(1);
+            await option(page, title).click();
+            await expect(
+              page.getByRole("button", { name: "Back" }),
+            ).toBeVisible();
+            await expect(option(page, cloudRow)).toBeVisible();
+            await shoot(page, `${prefix}-${target}`);
+            await page.getByRole("button", { name: "Back" }).click();
+            await expect(option(page, "Bots")).toBeVisible();
+          }
         });
       });
     }
+
+    test.describe(`screenshots 280 ${theme}`, () => {
+      test.use({ viewport: { width: 280, height: 620 } });
+
+      test("root", async ({ page }) => {
+        await openPage(page, openerUrl("split", theme));
+        await shoot(page, `pane-opener-280-${theme}-root`);
+      });
+    });
   }
 }

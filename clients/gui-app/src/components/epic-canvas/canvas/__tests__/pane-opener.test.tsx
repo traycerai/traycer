@@ -19,6 +19,12 @@
  *   browser spec holds this: jsdom has no layout).
  * - The global palette is untouched: its search placeholder and its sub-page
  *   views carry none of the opener's styling or "No matches" notice.
+ * - The first filter on Bots, Threads and Workers (a paste or one typed
+ *   letter, including a match that is only archived, and a match count that
+ *   stays the same) always selects the first visible enabled match, and
+ *   `aria-activedescendant` names that option's DOM id, so Enter opens it.
+ * - Legacy combined queries ("agents <name>", "agent <name>") reach the moved
+ *   Bots and Threads leaves, and no visible label says "Agents".
  */
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,7 +52,12 @@ const spies = vi.hoisted(() => ({
   // Off: the opener's root is the small fixture below. On: the real root
   // groups and ids, with each category's page standing in for its host hooks.
   realRoot: false,
-  newAgent: vi.fn<() => void>(),
+  newBot: vi.fn<() => void>(),
+  // Which rows the category pages list. "stub": plain leaves. "rich": rows
+  // carrying the chat metadata the real Bots, Threads and Workers views read,
+  // active and archived. "sparse": Bots with one active and one archived row.
+  chatRows: "stub" as "stub" | "rich" | "sparse",
+  openedChat: vi.fn<(label: string) => void>(),
   openTileIntoTargetGroup:
     vi.fn<
       (args: {
@@ -177,6 +188,112 @@ function stubLeaf(ctx: CommandContext, id: string, label: string): CommandItem {
   };
 }
 
+function isChatSubpageId(id: string): boolean {
+  return id === "open:bots" || id === "open:threads" || id === "open:agents";
+}
+
+function chatRow(
+  ctx: CommandContext,
+  label: string,
+  meta: {
+    readonly kind: "bot" | "thread" | "worker";
+    readonly archived: boolean;
+    readonly parentBot: string | null;
+  },
+): CommandItem {
+  const id = `open:chats:${label.toLowerCase().replaceAll(" ", "-")}`;
+  return {
+    ...stubLeaf(ctx, id, label),
+    run: () => {
+      spies.openedChat(label);
+      spies.openTileIntoTargetGroup({
+        tabId: ctx.activeTabId,
+        groupId: ctx.targetGroupId,
+      });
+    },
+    openerChatRow: {
+      kind: meta.kind,
+      chatId: id,
+      appearance: null,
+      ownerLabel: null,
+      archived: meta.archived,
+      activity: "idle",
+      parentBot:
+        meta.parentBot === null
+          ? null
+          : {
+              botChatId: "bot-parent",
+              appearance: null,
+              label: meta.parentBot,
+            },
+    },
+    ...(meta.kind === "worker"
+      ? {
+          agentTreeRow: {
+            nodeId: id,
+            depth: 0,
+            ancestorIds: [],
+            hasChildren: false,
+            activity: "idle" as const,
+          },
+        }
+      : {}),
+  };
+}
+
+function chatRowsFor(
+  ctx: CommandContext,
+  subpageId: string,
+): ReadonlyArray<CommandItem> {
+  if (subpageId === "open:bots") {
+    const newBot = {
+      ...stubLeaf(ctx, "open:chats:new", "New bot"),
+      run: () => spies.newBot(),
+    };
+    const maple = chatRow(ctx, "Maple", {
+      kind: "bot",
+      archived: true,
+      parentBot: null,
+    });
+    if (spies.chatRows === "sparse") return [newBot, maple];
+    return [
+      newBot,
+      chatRow(ctx, "Alpha bot", {
+        kind: "bot",
+        archived: false,
+        parentBot: null,
+      }),
+      maple,
+    ];
+  }
+  if (subpageId === "open:threads") {
+    return [
+      chatRow(ctx, "Apricot", {
+        kind: "thread",
+        archived: false,
+        parentBot: "Alpha bot",
+      }),
+      chatRow(ctx, "Birch thread", {
+        kind: "thread",
+        archived: true,
+        parentBot: "Alpha bot",
+      }),
+    ];
+  }
+  return [
+    chatRow(ctx, "Delta worker", {
+      kind: "worker",
+      archived: false,
+      parentBot: null,
+    }),
+    chatRow(ctx, "Quill worker", {
+      kind: "worker",
+      archived: true,
+      parentBot: null,
+    }),
+  ];
+}
+
 function stubSubpage(subpage: CommandSubpage): CommandSubpage {
   return {
     ...subpage,
@@ -185,15 +302,28 @@ function stubSubpage(subpage: CommandSubpage): CommandSubpage {
       const known = stubRowsBySubpage.get(key);
       if (known !== undefined) return known;
       const rows =
-        subpage.id === "open:agents"
-          ? [
-              {
-                ...stubLeaf(ctx, "open:chats:new", "New agent (messages)"),
-                run: () => spies.newAgent(),
-              },
-              stubLeaf(ctx, "open:chats:delta", "Delta worker"),
-            ]
-          : [stubLeaf(ctx, `${subpage.id}:leaf`, `${subpage.title} leaf`)];
+        spies.chatRows !== "stub" && isChatSubpageId(subpage.id)
+          ? chatRowsFor(ctx, subpage.id)
+          : subpage.id === "open:bots"
+            ? [
+                {
+                  ...stubLeaf(ctx, "open:chats:new", "New bot"),
+                  run: () => spies.newBot(),
+                },
+                stubLeaf(ctx, "open:chats:alpha", "Alpha bot"),
+                stubLeaf(ctx, "open:chats:beta", "Beta bot"),
+              ]
+            : subpage.id === "open:threads"
+              ? [stubLeaf(ctx, "open:chats:gamma", "Gamma thread")]
+              : subpage.id === "open:agents"
+                ? [stubLeaf(ctx, "open:chats:delta", "Delta worker")]
+                : [
+                    stubLeaf(
+                      ctx,
+                      `${subpage.id}:leaf`,
+                      `${subpage.title} leaf`,
+                    ),
+                  ];
       stubRowsBySubpage.set(key, rows);
       return rows;
     },
@@ -281,6 +411,7 @@ afterEach(() => {
   vi.clearAllMocks();
   spies.deletedArtifactsAvailable = false;
   spies.realRoot = false;
+  spies.chatRows = "stub";
   stubRowsBySubpage.clear();
 });
 
@@ -939,6 +1070,8 @@ describe("PaneOpener categorized root", () => {
   });
 
   const ROOT_ORDER = [
+    "Bots",
+    "Threads",
     "Workers",
     "Worker office",
     "Files",
@@ -1036,10 +1169,10 @@ describe("PaneOpener categorized root", () => {
     ).toEqual(["Files", "Diff", "Artifacts"]);
   });
 
-  it("selects Workers first; Enter opens it and selects its first row; the next row opens into the pane", async () => {
-    renderRoot("tab-workers", "group-workers");
+  it("selects Bots first; Enter opens it and selects New bot; the next row opens into the pane without creating", async () => {
+    renderRoot("tab-bots", "group-bots");
     await waitFor(() => {
-      expect(selectedName()).toBe("Workers");
+      expect(selectedName()).toBe("Bots");
     });
 
     fireEvent.keyDown(searchInput(), { key: "Enter" });
@@ -1047,40 +1180,42 @@ describe("PaneOpener categorized root", () => {
     await waitFor(() => {
       expect(backButton()).not.toBeNull();
     });
-    expect(searchInput().getAttribute("placeholder")).toBe("Workers");
+    expect(searchInput().getAttribute("placeholder")).toBe("Bots");
     await waitFor(() => {
-      expect(selectedName()).toBe("New agent (messages)");
+      expect(selectedName()).toBe("New bot");
     });
-    await press("ArrowDown", "Delta worker");
+    await press("ArrowDown", "Alpha bot");
 
     fireEvent.keyDown(searchInput(), { key: "Enter" });
 
     expect(spies.openTileIntoTargetGroup).toHaveBeenCalledWith({
-      tabId: "tab-workers",
-      groupId: "group-workers",
+      tabId: "tab-bots",
+      groupId: "group-bots",
     });
-    expect(spies.newAgent).not.toHaveBeenCalled();
+    expect(spies.newBot).not.toHaveBeenCalled();
   });
 
   it("moves across and down the two columns, wrapping, in real two-column layout", async () => {
     const { container } = renderRoot("tab-arrows", "group-arrows");
     setColumnWidth(container, 900);
     await waitFor(() => {
-      expect(selectedName()).toBe("Workers");
+      expect(selectedName()).toBe("Bots");
     });
 
-    await press("ArrowRight", "Worker office");
+    await press("ArrowRight", "Threads");
+    await press("ArrowDown", "Worker office");
     await press("ArrowDown", "Diff");
     await press("ArrowDown", "Deleted artifacts");
     await press("ArrowLeft", "Artifacts");
     await press("ArrowUp", "Files");
     await press("ArrowUp", "Workers");
+    await press("ArrowUp", "Bots");
     // Up from the first row of a column wraps to the last row of that column.
     await press("ArrowUp", "Text search");
-    await press("ArrowDown", "Workers");
+    await press("ArrowDown", "Bots");
     // Left and right walk table order and wrap between the two ends.
     await press("ArrowLeft", "Mobile simulators");
-    await press("ArrowRight", "Workers");
+    await press("ArrowRight", "Bots");
   });
 
   it("skips the missing recovery cell when moving down the right column", async () => {
@@ -1088,27 +1223,28 @@ describe("PaneOpener categorized root", () => {
     const { container } = renderRoot("tab-gap", "group-gap");
     setColumnWidth(container, 900);
     await waitFor(() => {
-      expect(selectedName()).toBe("Workers");
+      expect(selectedName()).toBe("Bots");
     });
 
-    await press("ArrowRight", "Worker office");
+    await press("ArrowRight", "Threads");
+    await press("ArrowDown", "Worker office");
     await press("ArrowDown", "Diff");
     await press("ArrowDown", "Browser");
     await press("ArrowDown", "Mobile simulators");
-    await press("ArrowDown", "Worker office");
+    await press("ArrowDown", "Threads");
   });
 
   it("moves one cell at a time in table order when the column is too narrow for two", async () => {
     const { container } = renderRoot("tab-narrow", "group-narrow");
     setColumnWidth(container, 280);
     await waitFor(() => {
-      expect(selectedName()).toBe("Workers");
+      expect(selectedName()).toBe("Bots");
     });
 
-    await press("ArrowDown", "Worker office");
-    await press("ArrowDown", "Files");
-    await press("ArrowUp", "Worker office");
-    await press("ArrowUp", "Workers");
+    await press("ArrowDown", "Threads");
+    await press("ArrowDown", "Workers");
+    await press("ArrowUp", "Threads");
+    await press("ArrowUp", "Bots");
     await press("ArrowUp", "Mobile simulators");
   });
 
@@ -1116,9 +1252,10 @@ describe("PaneOpener categorized root", () => {
     const { container, rerender } = renderRoot("tab-gone", "group-gone");
     setColumnWidth(container, 900);
     await waitFor(() => {
-      expect(selectedName()).toBe("Workers");
+      expect(selectedName()).toBe("Bots");
     });
-    await press("ArrowRight", "Worker office");
+    await press("ArrowRight", "Threads");
+    await press("ArrowDown", "Worker office");
     await press("ArrowDown", "Diff");
     await press("ArrowDown", "Deleted artifacts");
 
@@ -1138,12 +1275,18 @@ describe("PaneOpener categorized root", () => {
     expect(optionNames()).not.toContain("Deleted artifacts");
   });
 
-  it("switches to one ranked list while typing, reaches deep rows, and restores the grid", async () => {
+  it("switches to one ranked list while typing, reaches moved chat pages by their old name, and restores the grid", async () => {
     const { container } = renderRoot("tab-search", "group-search");
 
-    fireEvent.change(searchInput(), { target: { value: "workers" } });
+    fireEvent.change(searchInput(), { target: { value: "agents" } });
 
     expect(layoutOf(container)).toBe("list");
+    expect(
+      screen.getByRole("option", { name: "Bots → Alpha bot" }),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("option", { name: "Threads → Gamma thread" }),
+    ).not.toBeNull();
     expect(
       screen.getByRole("option", { name: "Workers → Delta worker" }),
     ).not.toBeNull();
@@ -1156,7 +1299,7 @@ describe("PaneOpener categorized root", () => {
     expect(layoutOf(container)).toBe("grid");
     expect(optionNames()).toEqual(ROOT_ORDER);
     await waitFor(() => {
-      expect(selectedName()).toBe("Workers");
+      expect(selectedName()).toBe("Bots");
     });
   });
 
@@ -1175,26 +1318,26 @@ describe("PaneOpener categorized root", () => {
 
   it("pops one sub-page and clears the query on Back and on Escape, even while filtering", async () => {
     const { container } = renderRoot("tab-pop", "group-pop");
-    fireEvent.click(screen.getByRole("option", { name: "Workers" }));
-    fireEvent.change(searchInput(), { target: { value: "del" } });
-    expect(screen.getByRole("option", { name: "Delta worker" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "Bots" }));
+    fireEvent.change(searchInput(), { target: { value: "alp" } });
+    expect(screen.getByRole("option", { name: "Alpha bot" })).not.toBeNull();
 
     fireEvent.click(backButton());
 
     await waitFor(() => {
       expect(layoutOf(container)).toBe("grid");
-      expect(selectedName()).toBe("Workers");
+      expect(selectedName()).toBe("Bots");
     });
     expect((searchInput() as HTMLInputElement).value).toBe("");
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("option", { name: "Files" }));
-    fireEvent.change(searchInput(), { target: { value: "fil" } });
+    fireEvent.click(screen.getByRole("option", { name: "Threads" }));
+    fireEvent.change(searchInput(), { target: { value: "gam" } });
     fireEvent.keyDown(searchInput(), { key: "Escape" });
 
     await waitFor(() => {
       expect(layoutOf(container)).toBe("grid");
-      expect(selectedName()).toBe("Workers");
+      expect(selectedName()).toBe("Bots");
     });
     expect((searchInput() as HTMLInputElement).value).toBe("");
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
@@ -1206,10 +1349,10 @@ describe("PaneOpener categorized root", () => {
     fireEvent.keyDown(searchInput(), { key: "Escape" });
     expect(layoutOf(container)).toBe("grid");
 
-    fireEvent.change(searchInput(), { target: { value: "work" } });
+    fireEvent.change(searchInput(), { target: { value: "bots" } });
     fireEvent.keyDown(searchInput(), { key: "Escape" });
 
-    expect((searchInput() as HTMLInputElement).value).toBe("work");
+    expect((searchInput() as HTMLInputElement).value).toBe("bots");
     expect(layoutOf(container)).toBe("list");
   });
 
@@ -1232,14 +1375,14 @@ describe("PaneOpener categorized root", () => {
     );
     const [paneX, paneY] = screen.getAllByTestId("pane-opener");
 
-    fireEvent.click(within(paneX).getByRole("option", { name: "Workers" }));
+    fireEvent.click(within(paneX).getByRole("option", { name: "Bots" }));
     fireEvent.change(within(paneY).getByRole("combobox"), {
       target: { value: "diff" },
     });
 
     expect(within(paneX).getByRole("button", { name: "Back" })).not.toBeNull();
     expect(
-      within(paneX).getByRole("option", { name: "Delta worker" }),
+      within(paneX).getByRole("option", { name: "Alpha bot" }),
     ).not.toBeNull();
     expect(
       (within(paneX).getByRole("combobox") as HTMLInputElement).value,
@@ -1252,6 +1395,8 @@ describe("PaneOpener categorized root", () => {
 
   describe("reachability", () => {
     it.each([
+      ["Bots", "Alpha bot"],
+      ["Threads", "Gamma thread"],
       ["Workers", "Delta worker"],
       ["Files", "Files leaf"],
       ["Diff", "Diff leaf"],
@@ -1322,15 +1467,15 @@ describe("PaneOpener categorized root", () => {
   describe("keyboard and focus repros", () => {
     it("Enter on the focused Back button returns to the root without running the selected row, and refocuses the search", async () => {
       renderRoot("tab-back-enter", "group-back-enter");
-      fireEvent.click(screen.getByRole("option", { name: "Workers" }));
+      fireEvent.click(screen.getByRole("option", { name: "Bots" }));
       await waitFor(() => {
-        expect(selectedName()).toBe("New agent (messages)");
+        expect(selectedName()).toBe("New bot");
       });
       backButton().focus();
 
       pressEnterOn(backButton());
 
-      expect(spies.newAgent).not.toHaveBeenCalled();
+      expect(spies.newBot).not.toHaveBeenCalled();
       expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
       expect(searchInput().getAttribute("placeholder")).toBe("Open into pane…");
       expect(document.activeElement).toBe(searchInput());
@@ -1338,7 +1483,7 @@ describe("PaneOpener categorized root", () => {
 
     it("Escape on the focused Back button returns to the root with the search focused, not the body", () => {
       renderRoot("tab-back-esc", "group-back-esc");
-      fireEvent.click(screen.getByRole("option", { name: "Workers" }));
+      fireEvent.click(screen.getByRole("option", { name: "Bots" }));
       backButton().focus();
 
       fireEvent.keyDown(backButton(), { key: "Escape" });
@@ -1352,17 +1497,13 @@ describe("PaneOpener categorized root", () => {
       const user = userEvent.setup();
       renderRoot("tab-click-fine", "group-click-fine");
 
-      await user.click(screen.getByRole("option", { name: "Workers" }));
+      await user.click(screen.getByRole("option", { name: "Bots" }));
 
-      expect(searchInput().getAttribute("placeholder")).toBe("Workers");
+      expect(searchInput().getAttribute("placeholder")).toBe("Bots");
       expect(document.activeElement).toBe(searchInput());
-      await user.keyboard("del");
-      expect(
-        screen.queryByRole("option", { name: "New agent (messages)" }),
-      ).toBeNull();
-      expect(
-        screen.getByRole("option", { name: "Delta worker" }),
-      ).not.toBeNull();
+      await user.keyboard("alp");
+      expect(screen.queryByRole("option", { name: "New bot" })).toBeNull();
+      expect(screen.getByRole("option", { name: "Alpha bot" })).not.toBeNull();
     });
 
     it("does not focus the search after clicking a category on a coarse pointer", async () => {
@@ -1370,9 +1511,9 @@ describe("PaneOpener categorized root", () => {
       const user = userEvent.setup();
       renderRoot("tab-click-coarse", "group-click-coarse");
 
-      await user.click(screen.getByRole("option", { name: "Workers" }));
+      await user.click(screen.getByRole("option", { name: "Bots" }));
 
-      expect(searchInput().getAttribute("placeholder")).toBe("Workers");
+      expect(searchInput().getAttribute("placeholder")).toBe("Bots");
       expect(document.activeElement).not.toBe(searchInput());
     });
 
@@ -1429,12 +1570,173 @@ describe("PaneOpener categorized root", () => {
 
     it('shows "No matches" for an opener sub-page with no hits', () => {
       renderRoot("tab-nomatch", "group-nomatch");
-      fireEvent.click(screen.getByRole("option", { name: "Workers" }));
+      fireEvent.click(screen.getByRole("option", { name: "Bots" }));
 
       fireEvent.change(searchInput(), { target: { value: "zzzzqx" } });
 
       expect(screen.getByText("No matches")).not.toBeNull();
     });
+  });
+});
+
+describe("PaneOpener first filter on the moved chat pages", () => {
+  beforeEach(() => {
+    spies.realRoot = true;
+    spies.chatRows = "rich";
+  });
+
+  function renderOpener(tabId: string) {
+    return render(
+      <PaneOpener
+        epicId="epic-1"
+        tabId={tabId}
+        groupId={`group-${tabId}`}
+        active
+      />,
+    );
+  }
+
+  function options(): ReadonlyArray<HTMLElement> {
+    return screen.getAllByRole("option");
+  }
+
+  function selectedOptions(): ReadonlyArray<HTMLElement> {
+    return options().filter(
+      (option) => option.getAttribute("aria-selected") === "true",
+    );
+  }
+
+  function openPage(page: string): void {
+    fireEvent.click(screen.getByRole("option", { name: page }));
+    expect(searchInput().getAttribute("placeholder")).toBe(page);
+  }
+
+  /** The one option that is selected, with the input's active descendant on its id. */
+  function expectSelected(label: string): void {
+    const selected = selectedOptions();
+    expect(selected).toHaveLength(1);
+    expect(selected[0]?.textContent).toContain(label);
+    expect(selected[0]?.id ?? "").not.toBe("");
+    expect(searchInput().getAttribute("aria-activedescendant")).toBe(
+      selected[0]?.id,
+    );
+  }
+
+  it("selects an archived match after pasting into an empty Bots search, and Enter opens it", async () => {
+    renderOpener("tab-bots-paste");
+    openPage("Bots");
+
+    fireEvent.change(searchInput(), { target: { value: "maple" } });
+
+    expectSelected("Maple");
+    fireEvent.keyDown(searchInput(), { key: "Enter" });
+    expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith("Maple");
+  });
+
+  it("selects the first visible match after one typed letter on Bots, and Enter opens it", async () => {
+    renderOpener("tab-bots-letter");
+    openPage("Bots");
+
+    fireEvent.change(searchInput(), { target: { value: "m" } });
+
+    const first = options()[0];
+    expect(first).toBeDefined();
+    expectSelected(first?.textContent ?? "");
+    fireEvent.keyDown(searchInput(), { key: "Enter" });
+    expect(spies.openedChat).toHaveBeenCalledTimes(1);
+    expect(first?.textContent).toContain(
+      spies.openedChat.mock.calls[0]?.[0] ?? "",
+    );
+  });
+
+  it("selects the archived match when the filter keeps one active row and one archived row in play", async () => {
+    spies.chatRows = "sparse";
+    renderOpener("tab-bots-sparse");
+    openPage("Bots");
+    expect(options().map((option) => option.textContent)).toEqual([
+      "New bot",
+      expect.stringContaining("Maple"),
+    ]);
+
+    fireEvent.change(searchInput(), { target: { value: "maple" } });
+
+    expect(options()).toHaveLength(1);
+    expectSelected("Maple");
+    fireEvent.keyDown(searchInput(), { key: "Enter" });
+    expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith("Maple");
+  });
+
+  it.each([
+    ["Threads", "birch", "Birch thread"],
+    ["Workers", "quill", "Quill worker"],
+  ])(
+    "selects an archived match after pasting into an empty %s search, and Enter opens it",
+    async (page, query, label) => {
+      renderOpener(`tab-${page}-paste`);
+      openPage(page);
+
+      fireEvent.change(searchInput(), { target: { value: query } });
+
+      expectSelected(label);
+      fireEvent.keyDown(searchInput(), { key: "Enter" });
+      expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith(label);
+    },
+  );
+});
+
+describe("PaneOpener legacy combined queries", () => {
+  beforeEach(() => {
+    spies.realRoot = true;
+    spies.chatRows = "rich";
+  });
+
+  function renderOpener(tabId: string) {
+    return render(
+      <PaneOpener
+        epicId="epic-1"
+        tabId={tabId}
+        groupId={`group-${tabId}`}
+        active
+      />,
+    );
+  }
+
+  it.each([
+    ["agents maple", /^Bots → Maple/, "Maple"],
+    ["agent apricot", /^Threads → Apricot/, "Apricot"],
+    ["bots maple", /^Bots → Maple/, "Maple"],
+    ["threads apricot", /^Threads → Apricot/, "Apricot"],
+  ])(
+    "reaches the moved row for %s and opens it with Enter",
+    async (query, name, label) => {
+      renderOpener(`tab-legacy-${query.replace(" ", "-")}`);
+
+      fireEvent.change(searchInput(), { target: { value: query } });
+
+      const row = await screen.findByRole("option", { name });
+      expect(screen.queryByText("No matches")).toBeNull();
+      expect(screen.queryByText("Agents", { exact: true })).toBeNull();
+      await waitFor(() => {
+        expect(
+          screen
+            .getAllByRole("option")
+            .filter(
+              (option) => option.getAttribute("aria-selected") === "true",
+            ),
+        ).toEqual([row]);
+      });
+      fireEvent.keyDown(searchInput(), { key: "Enter" });
+      expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith(label);
+    },
+  );
+
+  it("opens the moved row by click for an old combined query", () => {
+    renderOpener("tab-legacy-click");
+
+    fireEvent.change(searchInput(), { target: { value: "agents maple" } });
+    fireEvent.click(screen.getByRole("option", { name: /^Bots → Maple/ }));
+
+    expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith("Maple");
   });
 });
 

@@ -145,6 +145,7 @@ type ActiveEpicProjectionFixture = EpicProjectedSlices &
       | "chatRecordListFailed"
       | "chatPublicationRedirectRevision"
       | "chatPublicationRedirectRevisionSupported"
+      | "snapshotLoaded"
     >
   >;
 const activeEpicProjectionMock = vi.hoisted<{
@@ -378,6 +379,7 @@ function teamComputerOption(hostId: string, name: string): HostScopeOption {
 const EMPTY_PROJECTION: ActiveEpicProjectionFixture = {
   ...EMPTY_PROJECTED_SLICES,
   chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+  snapshotLoaded: true,
 };
 const FAKE_PROJECTION: ActiveEpicProjectionFixture = {
   ...EMPTY_PROJECTION,
@@ -440,9 +442,68 @@ vi.mock("@/lib/commands/actions", () => ({
 const cloudChatsMock = vi.hoisted<{ current: CloudChatSummary[] }>(() => ({
   current: [],
 }));
-vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
-  useCloudChatList: () => ({ data: { chats: cloudChatsMock.current } }),
+const cloudListMock = vi.hoisted<{
+  current: {
+    isEnabled: boolean;
+    isPending: boolean;
+    isError: boolean;
+    error: { code: string } | null;
+  };
+}>(() => ({
+  current: { isEnabled: true, isPending: false, isError: false, error: null },
 }));
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatList: () => ({
+    data: { chats: cloudChatsMock.current },
+    dataUpdatedAt: 1,
+    isFetching: false,
+    refetch: () => Promise.resolve(),
+    ...cloudListMock.current,
+  }),
+}));
+// The viewer's collaborators, as the task's collaborator query lists them.
+const collaboratorsMock = vi.hoisted<{
+  current: ReadonlyArray<{ userId: string; displayName: string }>;
+}>(() => ({ current: [] }));
+vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
+  useEpicCollaboratorsQuery: () => ({
+    data: { flatRows: collaboratorsMock.current },
+  }),
+}));
+// Whether the cloud list states each row's kind; off, an unlabelled row has
+// no role and stays an unclassified chat.
+vi.mock(
+  "@/lib/bots-in-tasks/unlabelled-cloud-chat",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/lib/bots-in-tasks/unlabelled-cloud-chat")
+    >()),
+    useCloudChatRowsStateKinds: () => false,
+  }),
+);
+const activityMock = vi.hoisted<{
+  current: {
+    working: ReadonlySet<string>;
+    turn: ReadonlySet<string>;
+    doing: ReadonlyMap<string, string>;
+  };
+}>(() => ({
+  current: { working: new Set(), turn: new Set(), doing: new Map() },
+}));
+vi.mock("@/stores/agent-activity-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/agent-activity-store")>()),
+  useEpicAgentActivity: () => activityMock.current,
+}));
+const publicationTargetsMock = vi.hoisted<{
+  current:
+    | {
+        redirected: ReadonlyArray<{
+          chatId: string;
+          publicationChatId: string;
+        }>;
+      }
+    | undefined;
+}>(() => ({ current: undefined }));
 // The directory rows a cloud-only leaf reads when it RUNS, to choose between
 // the owner's live chat and its published copy. A host absent here is one
 // the directory does not list: unreachable.
@@ -491,7 +552,7 @@ vi.mock(
         readonly recordListStore: unknown;
       }) => {
         spies.publicationTargetArgs(args);
-        return { data: undefined };
+        return { data: publicationTargetsMock.current };
       },
     };
   },
@@ -504,6 +565,8 @@ function cloudChat(args: {
   readonly publishedAt: number | null;
   readonly creatorUserId?: string | null;
   readonly chatKind?: ChatKind;
+  readonly threadOf?: string;
+  readonly createdAt?: number;
 }): CloudChatSummaryV13 {
   return {
     identity: {
@@ -512,7 +575,7 @@ function cloudChat(args: {
       ownerUserId: args.ownerUserId,
     },
     ownerHostId: args.ownerHostId,
-    createdAt: 1,
+    createdAt: args.createdAt ?? 1,
     visibility: "task",
     title: args.title,
     isTitleEditedByUser: false,
@@ -526,6 +589,7 @@ function cloudChat(args: {
     isOwnedByViewer: args.ownerUserId === "user-test",
     creatorUserId: args.creatorUserId ?? null,
     ...(args.chatKind === undefined ? {} : { chatKind: args.chatKind }),
+    ...(args.threadOf === undefined ? {} : { threadOf: args.threadOf }),
   };
 }
 vi.mock("@/lib/commands/sources/open/use-active-epic-projection", () => ({
@@ -781,7 +845,11 @@ vi.mock("@/hooks/terminal/use-terminal-list-query", () => ({
     },
   }),
 }));
-import { useAgentsOpenerItems } from "@/lib/commands/sources/open/agents-subpage";
+import {
+  useAgentsOpenerItems,
+  useBotsOpenerItems,
+  useThreadsOpenerItems,
+} from "@/lib/commands/sources/open/agents-subpage";
 import { useTerminalsOpenerItems } from "@/lib/commands/sources/open/terminals-subpage";
 import { useBrowserOpenerItems } from "@/lib/commands/sources/open/browser-subpage";
 import { PaletteQueryProvider } from "@/lib/commands/palette-query-context";
@@ -1030,6 +1098,19 @@ afterEach(() => {
   vi.clearAllMocks();
   spies.openBrowserTab.mockReset();
   cloudChatsMock.current = [];
+  cloudListMock.current = {
+    isEnabled: true,
+    isPending: false,
+    isError: false,
+    error: null,
+  };
+  collaboratorsMock.current = [];
+  publicationTargetsMock.current = undefined;
+  activityMock.current = {
+    working: new Set(),
+    turn: new Set(),
+    doing: new Map(),
+  };
   directoryRowsMock.current = {};
   activeHostIdMock.current = "default-host";
   browserHostIdMock.current = "default-host";
@@ -1064,7 +1145,50 @@ afterEach(() => {
   );
 });
 
-describe("Agents opener sub-page", () => {
+function localChat(id: string, patch: Partial<ChatProjection>): ChatProjection {
+  return { ...chat(id, id, "default-host", null), ...patch };
+}
+
+function projectionOf(
+  chats: ReadonlyArray<ChatProjection>,
+  artifacts: ActiveEpicProjectionFixture["artifacts"],
+): ActiveEpicProjectionFixture {
+  return {
+    ...EMPTY_PROJECTION,
+    snapshotLoaded: true,
+    artifacts,
+    chats: {
+      allIds: chats.map((entry) => entry.id),
+      byId: Object.fromEntries(chats.map((entry) => [entry.id, entry])),
+    },
+  };
+}
+
+function itemOf(items: ReadonlyArray<CommandItem>, id: string): CommandItem {
+  const item = items.find((entry) => entry.id === id);
+  if (item === undefined) throw new Error(`no opener item ${id}`);
+  return item;
+}
+
+function idsOf(items: ReadonlyArray<CommandItem>): ReadonlyArray<string> {
+  return items.map((item) => item.id);
+}
+
+function chatMeta(
+  items: ReadonlyArray<CommandItem>,
+  id: string,
+): NonNullable<CommandItem["openerChatRow"]> {
+  const meta = itemOf(items, id).openerChatRow;
+  if (meta === undefined) throw new Error(`no chat metadata on ${id}`);
+  return meta;
+}
+
+const SAMPLE_APPEARANCE = {
+  mark: { kind: "mascot" as const, shape: "owl" },
+  color: "teal",
+};
+
+describe("Bots opener sub-page", () => {
   it("forwards projection revision and readiness to publication targets", () => {
     activeEpicProjectionMock.current = {
       ...FAKE_PROJECTION,
@@ -1073,17 +1197,8 @@ describe("Agents opener sub-page", () => {
       chatPublicationRedirectRevision: "redirect-r8",
       chatPublicationRedirectRevisionSupported: true,
     };
-    cloudChatsMock.current = [
-      cloudChat({
-        chatId: "cloud-row",
-        ownerUserId: "user-test",
-        ownerHostId: "chat-host",
-        title: "Cloud row",
-        publishedAt: 10,
-      }),
-    ];
 
-    renderItems(useAgentsOpenerItems);
+    renderItems(useBotsOpenerItems);
 
     expect(spies.publicationTargetArgs).toHaveBeenLastCalledWith({
       client: { mockHostId: "default-host" },
@@ -1098,9 +1213,876 @@ describe("Agents opener sub-page", () => {
     });
   });
 
-  it("names an untitled chat of the task by its kind", () => {
+  it("leads with New bot, which opens the new-conversation modal into the target pane", () => {
+    const items = renderItems(useBotsOpenerItems);
+    expect(items[0]?.id).toBe("open:chats:new");
+    expect(items[0]?.label).toBe("New bot");
+    expect(items[0]?.subpage).toBeNull();
+    expect(idsOf(items)).toEqual([
+      "open:chats:new",
+      "open:chats:c1",
+      "open:chats:c:colon",
+    ]);
+
+    runById(items, "open:chats:new");
+    expect(useNewConversationModalOpenStore.getState().request).toEqual({
+      epicId: "epic-1",
+      tabId: "tab-1",
+      placement: { kind: "tab", paneId: "group-1", index: null },
+      parentId: null,
+      hostId: null,
+    });
+  });
+
+  it("opens an existing bot into the target pane through the router seam", () => {
+    const items = renderItems(useBotsOpenerItems);
+    runById(items, "open:chats:c1");
+    const opened = lastTileOpen();
+    expect(opened.groupId).toBe("group-1");
+    expect(opened.tabId).toBe("tab-1");
+    expect(opened.ref.id).toBe("c1");
+    expect(opened.ref.type).toBe("chat");
+    expect(opened.navigateNestedFocus).toBe(navigateNestedFocusSpy);
+  });
+
+  it("keeps the leaf id prefix the palette keys analytics off", () => {
+    const items = renderItems(useBotsOpenerItems);
+    expect(items.every((item) => /^open:chats:/.test(item.id))).toBe(true);
+  });
+
+  it("lists active bots by creation time, then chat id, then owner, with archived bots last", () => {
+    activeEpicProjectionMock.current = projectionOf(
+      [
+        localChat("late", { createdAt: 30 }),
+        localChat("tie-b", { createdAt: 20 }),
+        localChat("archived", { createdAt: 1, archivedAt: 5 }),
+        localChat("early", { createdAt: 10 }),
+        localChat("tie-a", { createdAt: 20 }),
+      ],
+      EMPTY_PROJECTION.artifacts,
+    );
+    const items = renderItems(useBotsOpenerItems);
+    expect(idsOf(items)).toEqual([
+      "open:chats:new",
+      "open:chats:early",
+      "open:chats:tie-a",
+      "open:chats:tie-b",
+      "open:chats:late",
+      "open:chats:archived",
+    ]);
+    expect(chatMeta(items, "open:chats:late").archived).toBe(false);
+    expect(chatMeta(items, "open:chats:archived").archived).toBe(true);
+    expect(itemOf(items, "open:chats:archived").keywords).toContain("archived");
+  });
+
+  it("breaks a start-time and chat id tie by owner key", () => {
+    activeEpicProjectionMock.current = projectionOf(
+      [localChat("dup", { createdAt: 1 })],
+      EMPTY_PROJECTION.artifacts,
+    );
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "dup",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: "Teammate dup",
+        publishedAt: 1,
+        chatKind: "bot",
+        createdAt: 1,
+      }),
+    ];
+    const items = renderItems(useBotsOpenerItems);
+    expect(idsOf(items)).toEqual([
+      "open:chats:new",
+      "open:chats:cloud:collaborator-1:dup",
+      "open:chats:dup",
+    ]);
+  });
+
+  it("names an untitled bot New bot without rewriting its row identity", () => {
+    activeEpicProjectionMock.current = projectionOf(
+      [localChat("fresh", { title: "" })],
+      EMPTY_PROJECTION.artifacts,
+    );
+    const items = renderItems(useBotsOpenerItems);
+    const fresh = itemOf(items, "open:chats:fresh");
+    expect(fresh.label).toBe("New bot");
+    expect(fresh.openerChatRow).toMatchObject({
+      kind: "bot",
+      chatId: "fresh",
+      archived: false,
+      activity: "idle",
+      parentBot: null,
+    });
+    runById(items, "open:chats:fresh");
+    expect(lastTileOpen().ref).toMatchObject({ id: "fresh", type: "chat" });
+  });
+
+  it("carries a local bot's saved appearance and gives a cloud-only bot none", () => {
+    activeEpicProjectionMock.current = projectionOf(
+      [localChat("styled", { appearance: SAMPLE_APPEARANCE })],
+      EMPTY_PROJECTION.artifacts,
+    );
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "remote-bot",
+        ownerUserId: "user-test",
+        ownerHostId: "default-host",
+        title: "Remote bot",
+        publishedAt: 1,
+        chatKind: "bot",
+      }),
+    ];
+    const items = renderItems(useBotsOpenerItems);
+    expect(chatMeta(items, "open:chats:styled").appearance).toEqual(
+      SAMPLE_APPEARANCE,
+    );
+    expect(
+      chatMeta(items, "open:chats:cloud:user-test:remote-bot").appearance,
+    ).toBeNull();
+  });
+
+  it("marks a working bot with its activity tier", () => {
+    activityMock.current = {
+      working: new Set(["c1", "c:colon"]),
+      turn: new Set(["c1"]),
+      doing: new Map(),
+    };
+    const items = renderItems(useBotsOpenerItems);
+    expect(chatMeta(items, "open:chats:c1").activity).toBe("turn");
+    expect(chatMeta(items, "open:chats:c:colon").activity).toBe("background");
+  });
+
+  it("labels a teammate's bot by collaborator name, never a raw id", () => {
+    collaboratorsMock.current = [
+      { userId: "collab-named", displayName: "Casey Rivers" },
+      { userId: "collab-unnamed", displayName: "collab-unnamed" },
+    ];
+    activeEpicProjectionMock.current = projectionOf(
+      [
+        localChat("mine", { createdAt: 1 }),
+        localChat("named", {
+          createdAt: 2,
+          userId: "collab-named",
+          ownedByViewer: false,
+        }),
+        localChat("unnamed", {
+          createdAt: 3,
+          userId: "collab-unnamed",
+          ownedByViewer: false,
+        }),
+        localChat("stranger", {
+          createdAt: 4,
+          userId: "collab-stranger",
+          ownedByViewer: false,
+        }),
+        localChat("machine", {
+          createdAt: 5,
+          userId: "env_team",
+          ownedByViewer: false,
+        }),
+      ],
+      EMPTY_PROJECTION.artifacts,
+    );
+    const items = renderItems(useBotsOpenerItems);
+    expect(chatMeta(items, "open:chats:mine").ownerLabel).toBeNull();
+    expect(chatMeta(items, "open:chats:named").ownerLabel).toBe("Casey Rivers");
+    expect(chatMeta(items, "open:chats:unnamed").ownerLabel).toBe("Teammate");
+    expect(chatMeta(items, "open:chats:stranger").ownerLabel).toBe("Teammate");
+    expect(chatMeta(items, "open:chats:machine").ownerLabel).toBe(
+      "Team computer",
+    );
+    for (const item of items) {
+      expect(item.keywords.join(" ")).not.toMatch(/collab-|env_team/);
+    }
+  });
+
+  it("keeps same-id chats of different owners distinct", () => {
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "c1",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: "Teammate c1",
+        publishedAt: 1,
+        chatKind: "bot",
+      }),
+    ];
+    const items = renderItems(useBotsOpenerItems);
+    expect(idsOf(items)).toEqual(
+      expect.arrayContaining([
+        "open:chats:c1",
+        "open:chats:cloud:collaborator-1:c1",
+      ]),
+    );
+    expect(
+      chatMeta(items, "open:chats:cloud:collaborator-1:c1").ownerLabel,
+    ).toBe("Teammate");
+  });
+
+  it("folds the viewer's published copy into its local bot but not another owner's row", () => {
+    publicationTargetsMock.current = {
+      redirected: [{ chatId: "pub-bot", publicationChatId: "pub-copy" }],
+    };
+    activeEpicProjectionMock.current = projectionOf(
+      [localChat("pub-bot", {})],
+      EMPTY_PROJECTION.artifacts,
+    );
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "pub-copy",
+        ownerUserId: "user-test",
+        ownerHostId: "default-host",
+        title: "Published copy",
+        publishedAt: 1,
+        chatKind: "bot",
+      }),
+      cloudChat({
+        chatId: "pub-copy",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: "Teammate copy",
+        publishedAt: 1,
+        chatKind: "bot",
+      }),
+    ];
+    const items = renderItems(useBotsOpenerItems);
+    expect(idsOf(items)).toEqual([
+      "open:chats:new",
+      "open:chats:pub-bot",
+      "open:chats:cloud:collaborator-1:pub-copy",
+    ]);
+  });
+
+  it("badges a bot on another host with the directory label", () => {
+    const items = renderItems(useBotsOpenerItems);
+    expect(itemOf(items, "open:chats:c1").hostBadge).toBe("Other Mac");
+    expect(itemOf(items, "open:chats:c:colon").hostBadge).toBeUndefined();
+  });
+
+  it("does not badge any bot while the active host id is still unresolved", () => {
+    activeHostIdMock.current = null;
+    const items = renderItems(useBotsOpenerItems);
+    expect(itemOf(items, "open:chats:c1").hostBadge).toBeUndefined();
+  });
+
+  describe("with no bots", () => {
+    beforeEach(() => {
+      activeEpicProjectionMock.current = projectionOf(
+        [],
+        EMPTY_PROJECTION.artifacts,
+      );
+    });
+
+    function notice(items: ReadonlyArray<CommandItem>): CommandItem {
+      expect(items[0]?.id).toBe("open:chats:new");
+      expect(items).toHaveLength(2);
+      return items[1];
+    }
+
+    it("says there are none once the lists have answered", () => {
+      const item = notice(renderItems(useBotsOpenerItems));
+      expect(item).toMatchObject({
+        label: "No bots yet.",
+        statusNotice: "empty",
+        disabled: true,
+      });
+    });
+
+    it("says it is loading until the task snapshot arrives", () => {
+      activeEpicProjectionMock.current = {
+        ...EMPTY_PROJECTION,
+        snapshotLoaded: false,
+      };
+      expect(notice(renderItems(useBotsOpenerItems))).toMatchObject({
+        label: "Loading bots…",
+        statusNotice: "loading",
+      });
+    });
+
+    it("says it is loading while the enabled cloud list is pending", () => {
+      cloudListMock.current = { ...cloudListMock.current, isPending: true };
+      expect(notice(renderItems(useBotsOpenerItems)).statusNotice).toBe(
+        "loading",
+      );
+    });
+
+    it("does not wait on a disabled cloud list", () => {
+      cloudListMock.current = {
+        ...cloudListMock.current,
+        isEnabled: false,
+        isPending: true,
+      };
+      expect(notice(renderItems(useBotsOpenerItems)).statusNotice).toBe(
+        "empty",
+      );
+    });
+
+    it("says it could not load when the record list failed", () => {
+      activeEpicProjectionMock.current = {
+        ...EMPTY_PROJECTION,
+        snapshotLoaded: true,
+        chatRecordListFailed: true,
+      };
+      expect(notice(renderItems(useBotsOpenerItems))).toMatchObject({
+        label: "Couldn’t load bots.",
+        statusNotice: "error",
+      });
+    });
+
+    it("says it could not load when the cloud list failed, except on a host that does not serve it", () => {
+      cloudListMock.current = {
+        ...cloudListMock.current,
+        isError: true,
+        error: { code: "E_INTERNAL" },
+      };
+      expect(notice(renderItems(useBotsOpenerItems)).statusNotice).toBe(
+        "error",
+      );
+      cloudListMock.current = {
+        ...cloudListMock.current,
+        isError: true,
+        error: { code: "E_HOST_UNSUPPORTED" },
+      };
+      expect(notice(renderItems(useBotsOpenerItems)).statusNotice).toBe(
+        "empty",
+      );
+    });
+  });
+
+  it("keeps local bots listed, with no notice, while the cloud list is disabled", () => {
+    cloudListMock.current = {
+      ...cloudListMock.current,
+      isEnabled: false,
+      isPending: true,
+    };
+    const items = renderItems(useBotsOpenerItems);
+    expect(idsOf(items)).toEqual([
+      "open:chats:new",
+      "open:chats:c1",
+      "open:chats:c:colon",
+    ]);
+    expect(items.some((item) => item.statusNotice !== undefined)).toBe(false);
+  });
+});
+
+describe("Threads opener sub-page", () => {
+  function threadFixture(): ActiveEpicProjectionFixture {
+    return projectionOf(
+      [
+        localChat("b-old", { title: "First bot", createdAt: 1 }),
+        localChat("b-new", { title: "Second bot", createdAt: 2 }),
+        localChat("b-arch", {
+          title: "Retired bot",
+          createdAt: 0,
+          archivedAt: 9,
+          appearance: SAMPLE_APPEARANCE,
+        }),
+        localChat("t-b", {
+          chatKind: "thread",
+          threadOf: "b-new",
+          createdAt: 4,
+        }),
+        localChat("t-a2", {
+          chatKind: "thread",
+          threadOf: "b-old",
+          createdAt: 3,
+        }),
+        localChat("t-a1", {
+          chatKind: "thread",
+          threadOf: "b-old",
+          createdAt: 5,
+        }),
+        localChat("t-a1-twin", {
+          chatKind: "thread",
+          threadOf: "b-old",
+          createdAt: 5,
+        }),
+        localChat("t-retired", {
+          chatKind: "thread",
+          threadOf: "b-arch",
+          createdAt: 6,
+        }),
+        localChat("t-orphan", {
+          chatKind: "thread",
+          threadOf: "gone",
+          createdAt: 7,
+        }),
+        localChat("t-parentless", { chatKind: "thread", createdAt: 8 }),
+        localChat("t-done", {
+          chatKind: "thread",
+          threadOf: "b-old",
+          createdAt: 9,
+          archivedAt: 10,
+        }),
+      ],
+      EMPTY_PROJECTION.artifacts,
+    );
+  }
+
+  it("lists threads by parent bot order, newest started first within a parent, orphans last, then archived", () => {
+    activeEpicProjectionMock.current = threadFixture();
+    const items = renderItems(useThreadsOpenerItems);
+    expect(idsOf(items)).toEqual([
+      "open:chats:t-a1",
+      "open:chats:t-a1-twin",
+      "open:chats:t-a2",
+      "open:chats:t-b",
+      "open:chats:t-retired",
+      "open:chats:t-parentless",
+      "open:chats:t-orphan",
+      "open:chats:t-done",
+    ]);
+    expect(chatMeta(items, "open:chats:t-done").archived).toBe(true);
+    expect(chatMeta(items, "open:chats:t-a1").archived).toBe(false);
+  });
+
+  it("carries each thread's parent bot, keeping an archived bot's label and marking orphans unavailable", () => {
+    activeEpicProjectionMock.current = threadFixture();
+    const items = renderItems(useThreadsOpenerItems);
+    expect(chatMeta(items, "open:chats:t-a1")).toMatchObject({
+      kind: "thread",
+      parentBot: { botChatId: "b-old", label: "First bot", appearance: null },
+    });
+    expect(chatMeta(items, "open:chats:t-retired").parentBot).toEqual({
+      botChatId: "b-arch",
+      label: "Retired bot",
+      appearance: SAMPLE_APPEARANCE,
+    });
+    for (const id of ["t-orphan", "t-parentless"]) {
+      expect(chatMeta(items, `open:chats:${id}`).parentBot).toEqual({
+        botChatId: null,
+        label: "Bot unavailable",
+        appearance: null,
+      });
+    }
+    expect(itemOf(items, "open:chats:t-a1").keywords).toContain("First bot");
+  });
+
+  it("names an untitled thread New thread and opens the thread itself into the target pane", () => {
+    activeEpicProjectionMock.current = projectionOf(
+      [
+        localChat("host-bot", { title: "Host bot" }),
+        localChat("fresh-thread", {
+          title: "",
+          chatKind: "thread",
+          threadOf: "host-bot",
+        }),
+      ],
+      EMPTY_PROJECTION.artifacts,
+    );
+    const items = renderItems(useThreadsOpenerItems);
+    expect(itemOf(items, "open:chats:fresh-thread").label).toBe("New thread");
+    expect(items.some((item) => item.id === "open:chats:new")).toBe(false);
+
+    runById(items, "open:chats:fresh-thread");
+    const opened = lastTileOpen();
+    expect(opened.groupId).toBe("group-1");
+    expect(opened.tabId).toBe("tab-1");
+    expect(opened.ref).toMatchObject({ id: "fresh-thread", type: "chat" });
+  });
+
+  it("includes a teammate's threads, resolved against that teammate's own bots", () => {
+    collaboratorsMock.current = [
+      { userId: "collab-1", displayName: "Casey Rivers" },
+    ];
+    activeEpicProjectionMock.current = projectionOf(
+      [
+        localChat("shared-id", { title: "My bot", createdAt: 1 }),
+        localChat("their-bot", {
+          title: "Their bot",
+          createdAt: 2,
+          userId: "collab-1",
+          ownedByViewer: false,
+        }),
+        localChat("their-thread", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          createdAt: 3,
+          userId: "collab-1",
+          ownedByViewer: false,
+        }),
+        localChat("their-lookalike", {
+          chatKind: "thread",
+          threadOf: "shared-id",
+          createdAt: 4,
+          userId: "collab-1",
+          ownedByViewer: false,
+        }),
+        localChat("my-lookalike", {
+          chatKind: "thread",
+          threadOf: "their-bot",
+          createdAt: 5,
+        }),
+      ],
+      EMPTY_PROJECTION.artifacts,
+    );
+    const items = renderItems(useThreadsOpenerItems);
+    expect(chatMeta(items, "open:chats:their-thread")).toMatchObject({
+      ownerLabel: "Casey Rivers",
+      parentBot: { botChatId: "their-bot", label: "Their bot" },
+    });
+    expect(
+      chatMeta(items, "open:chats:their-lookalike").parentBot,
+    ).toMatchObject({ botChatId: null, label: "Bot unavailable" });
+    expect(chatMeta(items, "open:chats:my-lookalike").parentBot).toMatchObject({
+      botChatId: null,
+      label: "Bot unavailable",
+    });
+  });
+
+  it("resolves cloud threads within the same owner, and a published alias back to the local bot", () => {
+    publicationTargetsMock.current = {
+      redirected: [{ chatId: "pub-bot", publicationChatId: "pub-copy" }],
+    };
+    activeEpicProjectionMock.current = projectionOf(
+      [localChat("pub-bot", { title: "Published bot" })],
+      EMPTY_PROJECTION.artifacts,
+    );
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "mine-by-alias",
+        ownerUserId: "user-test",
+        ownerHostId: "default-host",
+        title: "By alias",
+        publishedAt: 1,
+        chatKind: "thread",
+        threadOf: "pub-copy",
+      }),
+      cloudChat({
+        chatId: "their-bot",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: "Their bot",
+        publishedAt: 1,
+        chatKind: "bot",
+      }),
+      cloudChat({
+        chatId: "theirs",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: "Theirs",
+        publishedAt: 1,
+        chatKind: "thread",
+        threadOf: "their-bot",
+      }),
+      cloudChat({
+        chatId: "theirs-lookalike",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: "Lookalike",
+        publishedAt: 1,
+        chatKind: "thread",
+        threadOf: "pub-bot",
+      }),
+    ];
+    const items = renderItems(useThreadsOpenerItems);
+    expect(
+      chatMeta(items, "open:chats:cloud:user-test:mine-by-alias").parentBot,
+    ).toMatchObject({ botChatId: "pub-bot", label: "Published bot" });
+    expect(
+      chatMeta(items, "open:chats:cloud:collaborator-1:theirs").parentBot,
+    ).toMatchObject({ botChatId: "their-bot", label: "Their bot" });
+    expect(
+      chatMeta(items, "open:chats:cloud:collaborator-1:theirs-lookalike")
+        .parentBot,
+    ).toMatchObject({ botChatId: null, label: "Bot unavailable" });
+  });
+
+  it("resolves a cloud thread's bot in the published namespace after a fork, keeping the other computer's bot separate", () => {
+    publicationTargetsMock.current = {
+      redirected: [{ chatId: "bot-a", publicationChatId: "bot-b" }],
+    };
+    activeEpicProjectionMock.current = projectionOf(
+      [
+        localChat("bot-a", {
+          title: "Local Forked Bot",
+          appearance: SAMPLE_APPEARANCE,
+          createdAt: 1,
+        }),
+        localChat("local-thread-of-fork", {
+          chatKind: "thread",
+          threadOf: "bot-a",
+          createdAt: 2,
+        }),
+      ],
+      EMPTY_PROJECTION.artifacts,
+    );
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "bot-b",
+        ownerUserId: "user-test",
+        ownerHostId: "default-host",
+        title: "Local Forked Bot",
+        publishedAt: 1,
+        chatKind: "bot",
+      }),
+      cloudChat({
+        chatId: "bot-a",
+        ownerUserId: "user-test",
+        ownerHostId: "other-host",
+        title: "Other Machine Bot",
+        publishedAt: 1,
+        chatKind: "bot",
+        createdAt: 3,
+      }),
+      cloudChat({
+        chatId: "thread-of-incumbent",
+        ownerUserId: "user-test",
+        ownerHostId: "other-host",
+        title: "Incumbent thread",
+        publishedAt: 1,
+        chatKind: "thread",
+        threadOf: "bot-a",
+        createdAt: 4,
+      }),
+      cloudChat({
+        chatId: "thread-of-fork",
+        ownerUserId: "user-test",
+        ownerHostId: "default-host",
+        title: "Fork thread",
+        publishedAt: 1,
+        chatKind: "thread",
+        threadOf: "bot-b",
+        createdAt: 5,
+      }),
+    ];
+
+    const bots = renderItems(useBotsOpenerItems);
+    const botLabels = bots.flatMap((item) =>
+      item.openerChatRow === undefined ? [] : [item.label],
+    );
+    expect(botLabels).toEqual(["Local Forked Bot", "Other Machine Bot"]);
+
+    const items = renderItems(useThreadsOpenerItems);
+    expect(
+      chatMeta(items, "open:chats:cloud:user-test:thread-of-incumbent")
+        .parentBot,
+    ).toMatchObject({ label: "Other Machine Bot", appearance: null });
+    expect(
+      chatMeta(items, "open:chats:cloud:user-test:thread-of-fork").parentBot,
+    ).toMatchObject({
+      label: "Local Forked Bot",
+      appearance: SAMPLE_APPEARANCE,
+    });
+    expect(
+      chatMeta(items, "open:chats:local-thread-of-fork").parentBot,
+    ).toMatchObject({
+      label: "Local Forked Bot",
+      appearance: SAMPLE_APPEARANCE,
+    });
+    // Threads sit under their bot in the Bots page's order, so the incumbent's
+    // thread follows both of the fork's threads.
+    expect(idsOf(items)).toEqual([
+      "open:chats:cloud:user-test:thread-of-fork",
+      "open:chats:local-thread-of-fork",
+      "open:chats:cloud:user-test:thread-of-incumbent",
+    ]);
+  });
+
+  it("badges a thread started on another host", () => {
+    activeEpicProjectionMock.current = projectionOf(
+      [
+        localChat("host-bot", {}),
+        localChat("far-thread", {
+          chatKind: "thread",
+          threadOf: "host-bot",
+          hostId: "chat-host",
+        }),
+      ],
+      EMPTY_PROJECTION.artifacts,
+    );
+    const items = renderItems(useThreadsOpenerItems);
+    expect(itemOf(items, "open:chats:far-thread").hostBadge).toBe("Other Mac");
+  });
+
+  describe("with no threads", () => {
+    it("says there are none, is loading, or could not load", () => {
+      activeEpicProjectionMock.current = projectionOf(
+        [],
+        EMPTY_PROJECTION.artifacts,
+      );
+      expect(renderItems(useThreadsOpenerItems)).toMatchObject([
+        { label: "No threads yet.", statusNotice: "empty", disabled: true },
+      ]);
+      activeEpicProjectionMock.current = {
+        ...EMPTY_PROJECTION,
+        snapshotLoaded: false,
+      };
+      expect(renderItems(useThreadsOpenerItems)).toMatchObject([
+        { label: "Loading threads…", statusNotice: "loading" },
+      ]);
+      activeEpicProjectionMock.current = {
+        ...EMPTY_PROJECTION,
+        snapshotLoaded: true,
+        chatRecordListFailed: true,
+      };
+      expect(renderItems(useThreadsOpenerItems)).toMatchObject([
+        { label: "Couldn’t load threads.", statusNotice: "error" },
+      ]);
+    });
+
+    it("lists no notice when a thread exists", () => {
+      activeEpicProjectionMock.current = projectionOf(
+        [localChat("only", { chatKind: "thread" })],
+        EMPTY_PROJECTION.artifacts,
+      );
+      expect(idsOf(renderItems(useThreadsOpenerItems))).toEqual([
+        "open:chats:only",
+      ]);
+    });
+  });
+});
+
+describe("Workers opener sub-page", () => {
+  function workerFixture(): ActiveEpicProjectionFixture {
+    return projectionOf(
+      [
+        localChat("bot", { title: "Host bot", createdAt: 1 }),
+        localChat("thread", {
+          title: "Side thread",
+          chatKind: "thread",
+          threadOf: "bot",
+          createdAt: 2,
+        }),
+        localChat("w1", { title: "Worker one", parentId: "bot", createdAt: 3 }),
+        localChat("w2", { title: "Worker two", parentId: "w1", createdAt: 4 }),
+        localChat("w3", {
+          title: "Worker three",
+          parentId: "w2",
+          createdAt: 5,
+          archivedAt: 6,
+        }),
+        localChat("w4", {
+          title: "Worker four",
+          parentId: "thread",
+          createdAt: 7,
+        }),
+        localChat("w5", { title: "Worker five", parentId: "s1", createdAt: 8 }),
+        localChat("w6", { title: "Worker six", parentId: "w3", createdAt: 9 }),
+      ],
+      FAKE_PROJECTION.artifacts,
+    );
+  }
+
+  it("offers no creation row, and lists workers beneath hidden parents at the root", () => {
+    const items = renderItems(useAgentsOpenerItems);
+    expect(idsOf(items)).toEqual(["open:chats:c2", "open:chats:c3"]);
+    expect(items.every((item) => /^open:chats:/.test(item.id))).toBe(true);
+    expect(itemOf(items, "open:chats:c2").agentTreeRow).toMatchObject({
+      depth: 0,
+      ancestorIds: [],
+      hasChildren: false,
+      activity: "idle",
+    });
+  });
+
+  it("promotes workers past hidden bots, threads, artifacts and other-section parents", () => {
+    activeEpicProjectionMock.current = workerFixture();
+    const items = renderItems(useAgentsOpenerItems);
+    // Active section first, then the archived one; a worker whose parent sits
+    // in the other section climbs to its nearest retained ancestor.
+    expect(idsOf(items)).toEqual([
+      "open:chats:w1",
+      "open:chats:w2",
+      "open:chats:w6",
+      "open:chats:w4",
+      "open:chats:w5",
+      "open:chats:w3",
+    ]);
+    const treeOf = (id: string) =>
+      itemOf(items, `open:chats:${id}`).agentTreeRow;
+    expect(treeOf("w1")).toMatchObject({
+      depth: 0,
+      ancestorIds: [],
+      hasChildren: true,
+    });
+    expect(treeOf("w2")).toMatchObject({
+      depth: 1,
+      ancestorIds: ["w1"],
+      hasChildren: true,
+    });
+    expect(treeOf("w6")).toMatchObject({
+      depth: 2,
+      ancestorIds: ["w1", "w2"],
+      hasChildren: false,
+    });
+    expect(treeOf("w4")).toMatchObject({ depth: 0, ancestorIds: [] });
+    expect(treeOf("w5")).toMatchObject({ depth: 0, ancestorIds: [] });
+    expect(treeOf("w3")).toMatchObject({
+      depth: 0,
+      ancestorIds: [],
+      hasChildren: false,
+    });
+    expect(chatMeta(items, "open:chats:w3").archived).toBe(true);
+    expect(chatMeta(items, "open:chats:w1").archived).toBe(false);
+  });
+
+  it("names a settled worker, and an untitled one Untitled worker", () => {
+    activeEpicProjectionMock.current = projectionOf(
+      [
+        localChat("host-bot", { title: "Host bot" }),
+        localChat("w-blank", { title: "", parentId: "host-bot" }),
+        localChat("w-named", { title: "Named", parentId: "host-bot" }),
+      ],
+      EMPTY_PROJECTION.artifacts,
+    );
+    const items = renderItems(useAgentsOpenerItems);
+    expect(itemOf(items, "open:chats:w-blank").label).toBe("Untitled worker");
+    expect(chatMeta(items, "open:chats:w-blank").kind).toBe("worker");
+    expect(itemOf(items, "open:chats:w-named").label).toBe("Named");
+  });
+
+  it("keeps an artifact's chat in Workers as an untitled legacy chat, without renaming its tile", () => {
+    activeEpicProjectionMock.current = projectionOf(
+      [localChat("artifact-chat", { title: "", parentId: "s1" })],
+      FAKE_PROJECTION.artifacts,
+    );
+    const items = renderItems(useAgentsOpenerItems);
+    const row = itemOf(items, "open:chats:artifact-chat");
+    expect(row.label).toBe("Untitled chat");
+    expect(row.openerChatRow?.kind).toBe("legacy-chat");
+    expect(row.keywords).toContain("chat");
+    runById(items, "open:chats:artifact-chat");
+    expect(lastTileOpen().ref.name).not.toBe("Untitled chat");
+    expect(lastTileOpen().ref.name.length).toBeGreaterThan(0);
+  });
+
+  it("keeps cloud rows with no stated kind in Workers as legacy chats, and a stated worker as a worker", () => {
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "unlabelled",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: null,
+        publishedAt: 1,
+      }),
+      cloudChat({
+        chatId: "stated",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: null,
+        publishedAt: 2,
+        chatKind: "agent",
+      }),
+    ];
+    const items = renderItems(useAgentsOpenerItems);
+    const legacy = itemOf(items, "open:chats:cloud:collaborator-1:unlabelled");
+    expect(legacy.label).toBe("Untitled chat");
+    expect(legacy.openerChatRow).toMatchObject({
+      kind: "legacy-chat",
+      appearance: null,
+      ownerLabel: "Teammate",
+    });
+    const stated = itemOf(items, "open:chats:cloud:collaborator-1:stated");
+    expect(stated.label).toBe("Untitled worker");
+    expect(stated.openerChatRow?.kind).toBe("worker");
+  });
+
+  it("names untitled chats of the task by their kind on each page", () => {
     activeEpicProjectionMock.current = {
       ...EMPTY_PROJECTION,
+      snapshotLoaded: true,
       chats: {
         allIds: ["u-bot", "u-thread", "u-agent", "titled"],
         byId: {
@@ -1114,13 +2096,15 @@ describe("Agents opener sub-page", () => {
         },
       },
     };
-    const items = renderItems(useAgentsOpenerItems);
-    const labelOf = (id: string) =>
-      items.find((item) => item.id === `open:chats:${id}`)?.label;
-    expect(labelOf("u-bot")).toBe("New bot");
-    expect(labelOf("u-thread")).toBe("New thread");
-    expect(labelOf("u-agent")).toBe("Untitled worker");
-    expect(labelOf("titled")).toBe("Kickoff");
+    const labelIn = (
+      hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
+      id: string,
+    ) =>
+      renderItems(hook).find((item) => item.id === `open:chats:${id}`)?.label;
+    expect(labelIn(useBotsOpenerItems, "u-bot")).toBe("New bot");
+    expect(labelIn(useBotsOpenerItems, "titled")).toBe("Kickoff");
+    expect(labelIn(useThreadsOpenerItems, "u-thread")).toBe("New thread");
+    expect(labelIn(useAgentsOpenerItems, "u-agent")).toBe("Untitled worker");
   });
 
   it("names an untitled cloud-only chat by the kind its owner states", () => {
@@ -1149,52 +2133,35 @@ describe("Agents opener sub-page", () => {
         publishedAt: 8,
       }),
     ];
-    const items = renderItems(useAgentsOpenerItems);
-    const labelOf = (id: string) =>
-      items.find((item) => item.id === `open:chats:cloud:user-test:${id}`)
-        ?.label;
-    expect(labelOf("remote-bot")).toBe("New bot");
-    expect(labelOf("remote-thread")).toBe("New thread");
-    expect(labelOf("remote-unstated")).toBe("Untitled agent");
+    const id = (chatId: string) => `open:chats:cloud:user-test:${chatId}`;
+    expect(
+      itemOf(renderItems(useBotsOpenerItems), id("remote-bot")).label,
+    ).toBe("New bot");
+    expect(
+      itemOf(renderItems(useThreadsOpenerItems), id("remote-thread")).label,
+    ).toBe("New thread");
+    expect(
+      itemOf(renderItems(useAgentsOpenerItems), id("remote-unstated")).label,
+    ).toBe("Untitled chat");
   });
 
-  it("leads with creation leaves, then follows the canonical nested Agent tree", () => {
+  it("marks a working worker with its activity tier on the row and its tree", () => {
+    activityMock.current = {
+      working: new Set(["c2", "c3"]),
+      turn: new Set(["c2"]),
+      doing: new Map(),
+    };
     const items = renderItems(useAgentsOpenerItems);
-    expect(items[0]?.id).toBe("open:chats:new");
-    expect(items[0]?.label).toBe("New agent (messages)");
-    expect(items[0]?.subpage).toBeNull();
-    const ids = items.map((i) => i.id);
-    expect(ids).toContain("open:chats:c1");
-    expect(ids).toContain("open:chats:c:colon");
-    expect(ids.indexOf("open:chats:c2")).toBeGreaterThan(
-      ids.indexOf("open:chats:c1"),
-    );
-    expect(ids.indexOf("open:chats:c3")).toBeGreaterThan(
-      ids.indexOf("open:chats:c1"),
-    );
-    expect(
-      items.find((item) => item.id === "open:chats:c1")?.agentTreeRow,
-    ).toMatchObject({
-      depth: 0,
-      ancestorIds: [],
-      hasChildren: true,
-      activity: "idle",
-    });
-    expect(
-      items.find((item) => item.id === "open:chats:c2")?.agentTreeRow,
-    ).toMatchObject({
-      depth: 1,
-      ancestorIds: ["c1"],
-      hasChildren: false,
-      activity: "idle",
-    });
+    expect(chatMeta(items, "open:chats:c2").activity).toBe("turn");
+    expect(itemOf(items, "open:chats:c2").agentTreeRow?.activity).toBe("turn");
+    expect(chatMeta(items, "open:chats:c3").activity).toBe("background");
   });
 
   // The sidebar shows a chat the cloud lists before this device's record
   // table holds it; the opener lists the same rows, after the tree, so a chat
   // started on another machine is not in one surface and missing from the
   // other for a record poll.
-  it("lists the cloud's chats that fold into no local chat, newest first, and opens a reachable owner's chat live", () => {
+  it("lists the cloud's chats that fold into no local chat after the tree, newest first, and opens a reachable owner's chat live", () => {
     directoryRowsMock.current = {
       "chat-host": {
         hostId: "chat-host",
@@ -1222,6 +2189,13 @@ describe("Agents opener sub-page", () => {
         publishedAt: 50,
       }),
       cloudChat({
+        chatId: "tied-b",
+        ownerUserId: "collaborator-2",
+        ownerHostId: "default-host",
+        title: "Tied b",
+        publishedAt: 20,
+      }),
+      cloudChat({
         chatId: "newer-remote",
         ownerUserId: "collaborator-1",
         ownerHostId: "default-host",
@@ -1230,20 +2204,27 @@ describe("Agents opener sub-page", () => {
       }),
     ];
     const items = renderItems(useAgentsOpenerItems);
-    const ids = items.map((i) => i.id);
-    const newer = "open:chats:cloud:collaborator-1:newer-remote";
     const older = "open:chats:cloud:user-test:older-remote";
-    expect(ids.filter((id) => id.endsWith(":c1"))).toEqual(["open:chats:c1"]);
-    expect(ids.indexOf(newer)).toBeGreaterThan(ids.indexOf("open:chats:c3"));
-    expect(ids.indexOf(older)).toBeGreaterThan(ids.indexOf(newer));
-    const olderItem = items.find((i) => i.id === older);
-    expect(olderItem?.label).toBe("Untitled agent");
-    expect(olderItem?.hostBadge).toBe("Other Mac");
-    expect(olderItem?.agentTreeRow).toMatchObject({
+    expect(idsOf(items)).toEqual([
+      "open:chats:c2",
+      "open:chats:c3",
+      "open:chats:cloud:collaborator-1:newer-remote",
+      "open:chats:cloud:collaborator-2:tied-b",
+      older,
+    ]);
+    expect(
+      idsOf(renderItems(useBotsOpenerItems)).filter((id) => id.endsWith(":c1")),
+    ).toEqual(["open:chats:c1"]);
+    const olderItem = itemOf(items, older);
+    expect(olderItem.label).toBe("Untitled chat");
+    expect(olderItem.hostBadge).toBe("Other Mac");
+    expect(olderItem.agentTreeRow).toMatchObject({
       nodeId: "cloud:user-test:older-remote",
       depth: 0,
+      hasChildren: false,
+      activity: "idle",
     });
-    expect(items.find((i) => i.id === newer)?.hostBadge).toBeUndefined();
+    expect(chatMeta(items, older).activity).toBe("idle");
 
     runById(items, older);
     const opened = lastTileOpen();
@@ -1304,6 +2285,10 @@ describe("Agents opener sub-page", () => {
       hostId: owner.hostId,
       ownerUserId: "env_team",
     });
+    expect(
+      chatMeta(items, "open:chats:cloud:env_team:creator-sandbox-chat")
+        .ownerLabel,
+    ).toBe("Team computer");
   });
 
   // The live tile's own published-copy fallback recovers the owner from a
@@ -1333,65 +2318,44 @@ describe("Agents opener sub-page", () => {
     });
   });
 
-  it("preserves the leaf id prefixes the palette keys analytics off", () => {
+  it("does not badge a worker on the active host, and badges one on a blank-label host as the host", () => {
     const items = renderItems(useAgentsOpenerItems);
-    // `palette-cmdk-controller` maps `open:chats:*` -> open_chat. Merging
-    // the visible category must not renumber the leaves out from under
-    // that routing.
-    expect(items.every((i) => /^open:chats:/.test(i.id))).toBe(true);
+    expect(itemOf(items, "open:chats:c2").hostBadge).toBeUndefined();
+    expect(itemOf(items, "open:chats:c3").hostBadge).toBe("the host");
   });
 
-  it("starts a Chat-interface agent and opens an existing one into the target", () => {
-    const items = renderItems(useAgentsOpenerItems);
-    runById(items, "open:chats:new");
-    expect(useNewConversationModalOpenStore.getState().request).toEqual({
-      epicId: "epic-1",
-      tabId: "tab-1",
-      placement: { kind: "tab", paneId: "group-1", index: null },
-      parentId: null,
-      hostId: null,
-    });
-    runById(items, "open:chats:c1");
-    const opened = lastTileOpen();
-    expect(opened.groupId).toBe("group-1");
-    expect(opened.tabId).toBe("tab-1");
-    expect(opened.ref.id).toBe("c1");
-    expect(opened.ref.type).toBe("chat");
-    // Proves the "existing" opener leaf threads the ctx.router navigation
-    // seam through instead of bypassing it.
-    expect(opened.navigateNestedFocus).toBe(navigateNestedFocusSpy);
-  });
-
-  // Chat leaves reach these assertions through the merged Agents sub-page:
-  // `useChatsOpenerItems` now returns `{ create, existing }`, while
-  // `useAgentsOpenerItems` is the flat list the palette actually renders.
-  it("badges a chat whose hostId differs from the active host, using the directory label", () => {
-    const items = renderItems(useAgentsOpenerItems);
-    const mismatched = items.find((i) => i.id === "open:chats:c1");
-    expect(mismatched?.hostBadge).toBe("Other Mac");
-  });
-
-  it("does not badge a chat whose hostId matches the active host", () => {
-    const items = renderItems(useAgentsOpenerItems);
-    const matched = items.find((i) => i.id === "open:chats:c2");
-    expect(matched?.hostBadge).toBeUndefined();
-  });
-
-  it('badges "the host", never the raw hostId, when the directory-listed label is blank', () => {
-    const items = renderItems(useAgentsOpenerItems);
-    const blankLabel = items.find((i) => i.id === "open:chats:c3");
-    expect(blankLabel?.hostBadge).toBe("the host");
-  });
-
-  it("does not badge any chat while the active host id is still unresolved", () => {
+  it("does not badge any worker while the active host id is still unresolved", () => {
     activeHostIdMock.current = null;
     const items = renderItems(useAgentsOpenerItems);
-    const c1 = items.find((i) => i.id === "open:chats:c1");
-    const c2 = items.find((i) => i.id === "open:chats:c2");
-    const c3 = items.find((i) => i.id === "open:chats:c3");
-    expect(c1?.hostBadge).toBeUndefined();
-    expect(c2?.hostBadge).toBeUndefined();
-    expect(c3?.hostBadge).toBeUndefined();
+    expect(itemOf(items, "open:chats:c2").hostBadge).toBeUndefined();
+    expect(itemOf(items, "open:chats:c3").hostBadge).toBeUndefined();
+  });
+
+  describe("with no workers", () => {
+    it("says there are none, is loading, or could not load", () => {
+      activeEpicProjectionMock.current = projectionOf(
+        [],
+        EMPTY_PROJECTION.artifacts,
+      );
+      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
+        { label: "No workers yet.", statusNotice: "empty", disabled: true },
+      ]);
+      activeEpicProjectionMock.current = {
+        ...EMPTY_PROJECTION,
+        snapshotLoaded: false,
+      };
+      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
+        { label: "Loading workers…", statusNotice: "loading" },
+      ]);
+      activeEpicProjectionMock.current = {
+        ...EMPTY_PROJECTION,
+        snapshotLoaded: true,
+        chatRecordListFailed: true,
+      };
+      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
+        { label: "Couldn’t load workers.", statusNotice: "error" },
+      ]);
+    });
   });
 });
 

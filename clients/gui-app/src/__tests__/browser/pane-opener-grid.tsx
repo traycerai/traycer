@@ -1,21 +1,29 @@
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 import * as Y from "yjs";
 import { QueryClient } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  BRANCH_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
+import { useHostBinding } from "@/lib/host";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
@@ -35,14 +43,18 @@ import "@/index.css";
  *
  * The production `PaneOpener` (under the production `TabStrip` when
  * `chrome=split`) inside the task canvas's own ground scope, so the theme
- * tokens resolve as they do in a task. The task holds three workers: one idle,
- * one mid-turn with a nested worker working in the background, and one
- * archived.
+ * tokens resolve as they do in a task. The task holds bots, threads and
+ * workers, local and from the cloud list, each in the states the opener draws:
+ * a working bot, a teammate's bot, threads of an archived bot and of no bot,
+ * a nested worker, a worker no kind was stated for.
  *
  * Query: `theme=dark|light`, `chrome=split|phone|lone` (`phone` marks the
  * wrapper as the phone shell's touch scope, with no tab strip), and
  * `recovery=1|0` (whether the host negotiated deleted-artifact recovery, which
  * adds the Deleted artifacts cell).
+ *
+ * `longhost=1` lists the other computer under a 49-character name, for the
+ * narrow-pane badge check; the screenshots leave it out.
  *
  * `window.__paneOpenerGridProbe` reports the tiles the opener opened and the
  * new-conversation request it raised, puts the pane back to a blank tab, and
@@ -85,6 +97,7 @@ const CHROME_PARAM = params.get("chrome");
 const CHROME: Chrome =
   CHROME_PARAM === "split" || CHROME_PARAM === "phone" ? CHROME_PARAM : "lone";
 const RECOVERY = params.get("recovery") !== "0";
+const LONG_HOST = params.get("longhost") === "1";
 
 useSettingsStore.getState().setTheme(THEME);
 // The app's own root font size (`ThemeProvider`), which every rem in the
@@ -97,16 +110,33 @@ const GROUP_ID = "pane-opener-grid-group";
 const SECOND_TAB_ID = "pane-opener-grid-second-tab";
 const SECOND_GROUP_ID = "pane-opener-grid-second-group";
 const HOST_ID = "fixture-host";
+const OTHER_HOST_ID = "other-host";
+const VIEWER_ID = "viewer-1";
+const TEAMMATE_ID = "teammate-1";
+const ARTIFACT_ID = "artifact-spec";
 const NOW = Date.now();
+const LONG_HOST_LABEL = "Very Long Engineering Workstation Name Production";
 
-// Recovery needs all three methods at major 2.
-if (RECOVERY) {
-  recordNegotiatedHostManifest(HOST_ID, {
-    "epic.deletedArtifacts.list": { major: 2, minor: 0 },
-    "epic.deletedArtifacts.read": { major: 2, minor: 0 },
-    "epic.deletedArtifacts.revive": { major: 2, minor: 0 },
-  });
-}
+// The cloud chat list is asked only for a signed-in viewer.
+useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
+});
+
+// The cloud list answers at the minor that states each chat's kind, so a row
+// with no kind is read by its position; recovery needs all three methods at 2.
+recordNegotiatedHostManifest(HOST_ID, {
+  ...manifestOf(BRANCH_COMPUTER_METHODS, {
+    "epic.listCloudChats": { major: 1, minor: 3 },
+  }),
+  ...(RECOVERY
+    ? {
+        "epic.deletedArtifacts.list": { major: 2, minor: 0 },
+        "epic.deletedArtifacts.read": { major: 2, minor: 0 },
+        "epic.deletedArtifacts.revive": { major: 2, minor: 0 },
+      }
+    : {}),
+});
 
 const LOCAL_HOST: LocalHostSnapshot = {
   hostId: HOST_ID,
@@ -118,7 +148,7 @@ const LOCAL_HOST: LocalHostSnapshot = {
   availability: "available",
 };
 
-function worker(
+function chat(
   id: string,
   title: string,
   age: number,
@@ -138,19 +168,116 @@ function worker(
     docResident: false,
     archivedAt: null,
     settings: null,
-    chatKind: "agent",
     ...patch,
   };
 }
 
 const CHATS: ReadonlyArray<ChatProjection> = [
-  worker("worker-idle", "Idle worker", 30_000, {}),
-  worker("worker-running", "Running worker", 29_000, {}),
-  worker("worker-background", "Background worker", 28_000, {
+  // Bots: two with chosen looks, one working, one archived.
+  chat("bot-release", "Release helper", 90_000, {
+    chatKind: "bot",
+    appearance: { mark: { kind: "mascot", shape: "owl" }, color: "teal" },
+  }),
+  chat("bot-docs", "Docs writer", 80_000, { chatKind: "bot" }),
+  chat("bot-triage", "Issue triage", 70_000, {
+    chatKind: "bot",
+    appearance: { mark: { kind: "mascot", shape: "fox" }, color: "amber" },
+  }),
+  chat("bot-retired", "Retired helper", 95_000, {
+    chatKind: "bot",
+    archivedAt: NOW - 1_000,
+  }),
+  // Threads: under bots, on another computer, of an archived bot, of no bot,
+  // and archived.
+  chat("thread-notes", "Changelog notes", 60_000, {
+    chatKind: "thread",
+    threadOf: "bot-release",
+  }),
+  chat("thread-rollout", "Staging rollout", 50_000, {
+    chatKind: "thread",
+    threadOf: "bot-docs",
+    hostId: OTHER_HOST_ID,
+  }),
+  chat("thread-retro", "Quarter retro", 45_000, {
+    chatKind: "thread",
+    threadOf: "bot-retired",
+  }),
+  chat("thread-loose", "Loose thread", 40_000, {
+    chatKind: "thread",
+    threadOf: "bot-missing",
+  }),
+  chat("thread-closed", "Closed thread", 55_000, {
+    chatKind: "thread",
+    threadOf: "bot-release",
+    archivedAt: NOW - 2_000,
+  }),
+  // A chat opened on an artifact: neither bot, thread nor worker.
+  chat("chat-on-spec", "Spec discussion", 26_000, { parentId: ARTIFACT_ID }),
+  // Workers: idle, mid-turn with a nested one in the background, archived.
+  chat("worker-idle", "Idle worker", 30_000, {
+    chatKind: "agent",
+    parentId: "bot-release",
+  }),
+  chat("worker-running", "Running worker", 29_000, {
+    chatKind: "agent",
+    parentId: "bot-release",
+  }),
+  chat("worker-background", "Background worker", 28_000, {
+    chatKind: "agent",
     parentId: "worker-running",
   }),
-  worker("worker-done", "Finished worker", 27_000, {
+  chat("worker-done", "Finished worker", 27_000, {
+    chatKind: "agent",
+    parentId: "bot-release",
     archivedAt: NOW - 3_000,
+  }),
+];
+
+function cloudRow(
+  chatId: string,
+  title: string,
+  extra: Partial<CloudChatSummaryV13>,
+): CloudChatSummaryV13 {
+  return {
+    identity: { taskId: EPIC_ID, chatId, ownerUserId: TEAMMATE_ID },
+    ownerHostId: "teammate-host",
+    createdAt: NOW - 120_000,
+    visibility: "task",
+    title,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: NOW - 90_000,
+    headSha256: null,
+    publishedAt: NOW - 90_000,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+    ...extra,
+  };
+}
+
+/** What the task's cloud list adds: a teammate's chats and the viewer's own from elsewhere. */
+const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
+  cloudRow("cloud-roadmap", "Roadmap helper", { chatKind: "bot" }),
+  cloudRow("cloud-question", "Which quarter first?", {
+    chatKind: "thread",
+    threadOf: "cloud-roadmap",
+  }),
+  cloudRow("cloud-teammate-worker", "Teammate worker", {
+    chatKind: "agent",
+    parentChatId: "cloud-roadmap",
+  }),
+  cloudRow("cloud-old-notes", "Old notes", { parentChatId: ARTIFACT_ID }),
+  cloudRow("cloud-laptop-bot", "Laptop bot", {
+    chatKind: "bot",
+    isOwnedByViewer: true,
+    ownerHostId: OTHER_HOST_ID,
+    identity: {
+      taskId: EPIC_ID,
+      chatId: "cloud-laptop-bot",
+      ownerUserId: VIEWER_ID,
+    },
   }),
 ];
 
@@ -201,11 +328,31 @@ SESSION.store.setState({
     byId: Object.fromEntries(CHATS.map((entry) => [entry.id, entry])),
   },
 });
+SESSION.store.setState({
+  artifacts: {
+    allIds: [ARTIFACT_ID],
+    byId: {
+      [ARTIFACT_ID]: {
+        id: ARTIFACT_ID,
+        kind: "spec",
+        title: "Release plan",
+        layout: "file",
+        folderName: ARTIFACT_ID,
+        parentId: null,
+        artifactRoomId: `${ARTIFACT_ID}-room`,
+        createdAt: NOW - 200_000,
+        updatedAt: NOW - 200_000,
+        status: null,
+        createdManually: false,
+      },
+    },
+  },
+});
 __setAgentActivityStateForTests(
   {
     [EPIC_ID]: {
-      working: ["worker-running", "worker-background"],
-      turn: ["worker-running"],
+      working: ["bot-docs", "worker-running", "worker-background"],
+      turn: ["bot-docs", "worker-running"],
     },
   },
   "local",
@@ -272,14 +419,27 @@ const runnerHost = new MockRunnerHost({
   signInUrl: "https://auth.traycer.invalid/sign-in",
   authnBaseUrl: "http://127.0.0.1:1",
   localHost: LOCAL_HOST,
-  hosts: [],
+  hosts: LONG_HOST
+    ? [
+        {
+          hostId: OTHER_HOST_ID,
+          label: LONG_HOST_LABEL,
+          kind: "remote",
+          websocketUrl: "ws://127.0.0.1:9/other",
+          version: "2.0.0",
+          transportDialability: "dialable",
+        },
+      ]
+    : [],
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "pane-opener-grid",
-  extra: {},
+  extra: {
+    "epic.listCloudChats": () => Promise.resolve({ chats: [...CLOUD_ROWS] }),
+  },
 });
 
 window.__paneOpenerGridProbe = {
@@ -317,6 +477,20 @@ window.__paneOpenerGridProbe = {
     for (const listener of secondPane.listeners) listener();
   },
 };
+
+/**
+ * The session's bearer, which the app's auth provider hands the host runtime;
+ * without it the cloud chat list is never dispatched.
+ */
+function RequestContext() {
+  const binding = useHostBinding();
+  useLayoutEffect(() => {
+    binding?.hostClient.setRequestContext(
+      createRendererContextFixture({ bearerToken: "pane-opener-grid-token" }),
+    );
+  }, [binding]);
+  return null;
+}
 
 function Pane() {
   const secondMounted = useSyncExternalStore(
@@ -405,6 +579,7 @@ mountFixturePage(() => (
       <EpicSessionContext.Provider value={SESSION}>
         <CommandPaletteRouterContext.Provider value={router}>
           <DndContext>
+            <RequestContext />
             <Pane />
           </DndContext>
         </CommandPaletteRouterContext.Provider>
