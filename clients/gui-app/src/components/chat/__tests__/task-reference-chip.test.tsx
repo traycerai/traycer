@@ -166,6 +166,7 @@ const mocks = vi.hoisted(() => {
       readonly id: string;
       readonly type: string;
       readonly name: string;
+      readonly hostId: string;
     }>,
     // Each host query operation the chip's lookups run, from the request
     // through `mapResponse`, captured when it starts.
@@ -429,7 +430,9 @@ describe("a task id in a message", () => {
 
   it("is the task's chip inside an open epic whose agents do not claim it", async () => {
     answerLookups({ [TASK_ID]: "Ship the release" });
-    mocks.records = [{ id: AGENT_ID, type: "chat", name: "Planner" }];
+    mocks.records = [
+      { id: AGENT_ID, type: "chat", name: "Planner", hostId: HOST_ID },
+    ];
     renderInOpenEpic(`See ${TASK_ID}.`);
 
     expect(
@@ -439,7 +442,9 @@ describe("a task id in a message", () => {
 
   it("stays the agent's chip when an agent of the open epic has that id", () => {
     answerLookups({ [AGENT_ID]: "A task by the same id" });
-    mocks.records = [{ id: AGENT_ID, type: "chat", name: "Planner" }];
+    mocks.records = [
+      { id: AGENT_ID, type: "chat", name: "Planner", hostId: HOST_ID },
+    ];
     renderInOpenEpic(`Ask ${AGENT_ID}.`);
 
     const chip = screen.getByRole("button", { name: "Planner" });
@@ -942,7 +947,9 @@ describe("a task id prefix in a message", () => {
   it("stays the agent's chip when an agent of the open epic and a held task share the prefix", async () => {
     answerLookups({ [TWIN_TASK_ID]: "A task by the same prefix" });
     holdTasksInList([listTaskLight(TWIN_TASK_ID, "A task by the same prefix")]);
-    mocks.records = [{ id: AGENT_ID, type: "chat", name: "Planner" }];
+    mocks.records = [
+      { id: AGENT_ID, type: "chat", name: "Planner", hostId: HOST_ID },
+    ];
     renderInOpenEpic(`Ask ${AGENT_ID.slice(0, 8)}.`);
 
     const chip = screen.getByRole("button", { name: "Planner" });
