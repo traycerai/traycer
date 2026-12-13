@@ -1283,7 +1283,8 @@ export const toolCallBlockSchemaPrePersonReaction = lazySchema(() =>
 /**
  * One field's value in a request for input: the options picked by id, and the
  * typed text (a `text` field's answer, or a custom answer to a choice field
- * that allows one). Shared by the agent's pick and the person's answer.
+ * that allows one). Shared by the agent's recommendation and the person's
+ * answer.
  */
 export const chatRequestFieldValueSchema = lazySchema(() =>
   z.object({
@@ -1347,9 +1348,9 @@ export type ChatRequestSettlement = z.infer<typeof chatRequestSettlementSchema>;
  * One field of a request for input. `details` is markdown shown under the
  * label. `options` is empty for a `text` field; an option's `description` is
  * one short line under its label and its `preview` markdown the person can
- * open inline. `pick` is what the agent carries on with while the question
- * is open, and revises if the answer differs; `null` means the agent has no
- * pick for it.
+ * open inline. `pick` is the value the agent recommends, marked on the card;
+ * the agent does not act on it before the person answers. `null` means it
+ * recommends nothing.
  */
 const chatRequestInputFieldSchema = lazySchema(() =>
   z.object({
