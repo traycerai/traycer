@@ -153,11 +153,18 @@ describe("Undo of a deleted new task or factory keeps its environment", () => {
     expect(introDraftOwnerNow(restored.id, null)).toEqual(TEAM_OWNER);
   });
 
-  it("a restored computer-only draft leaves the owner to the composer", () => {
+  it("a restored computer-only draft sends with no owner and refuses another computer", () => {
     useAuthStore.setState({ shareableTeams: [TEAM] });
     const { restored } = deleteAndUndo(intro("task", LOCAL, false));
 
-    expect(introDraftOwnerNow(restored.id, TEAM_OWNER)).toEqual(TEAM_OWNER);
+    expect(introDraftOwnerNow(restored.id, TEAM_OWNER)).toBeNull();
     expect(introDraftOwnerNow(restored.id, null)).toBeNull();
+    expect(
+      introDraftAdmission({
+        draftId: restored.id,
+        host: teamHost,
+        sandbox: null,
+      }),
+    ).toMatch(/^This task is kept on /);
   });
 });
