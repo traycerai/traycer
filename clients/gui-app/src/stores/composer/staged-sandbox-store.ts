@@ -75,6 +75,15 @@ export type StagedSandboxStep =
   | "applying"
   | "delivering";
 
+/** Failed after the create was accepted, or the wake failed. */
+interface StagedSandboxFailedDetail {
+  readonly kind: "failed";
+  readonly code: string;
+  readonly step: StagedSandboxStep;
+  /** The server's failure code for a wake it refused; absent otherwise. */
+  readonly failureCode?: string;
+}
+
 type StagedSandboxFailureDetail =
   | {
       readonly kind: "credits";
@@ -86,14 +95,7 @@ type StagedSandboxFailureDetail =
   | { readonly kind: "unavailable" }
   /** Refused for any other reason; the sentence is the refusal copy. */
   | { readonly kind: "refused"; readonly message: string }
-  /** Failed after the create was accepted, or the wake failed. */
-  | {
-      readonly kind: "failed";
-      readonly code: string;
-      readonly step: StagedSandboxStep;
-      /** The server's failure code for a wake it refused; absent otherwise. */
-      readonly failureCode?: string;
-    }
+  | StagedSandboxFailedDetail
   /** Awake, but the configuration's settings did not apply. */
   | {
       readonly kind: "settings";
@@ -126,7 +128,24 @@ export type StagedSandboxFailure =
        * Older persisted failures lack this field and keep their original key rule.
        */
       readonly freshCreateKey: boolean;
+    })
+  | (StagedSandboxFailedDetail & {
+      /**
+       * `true` when a list read the action could not predate proved the
+       * sandbox gone: it holds no row for it, or a destroyed one. A retry
+       * aimed at it could only repeat the not-found. A destroying row is not
+       * proof, since its deletion can end unconfirmed. Older persisted
+       * failures lack this field and read as not gone.
+       */
+      readonly gone: boolean;
     });
+
+/** Whether the failure proved the sandbox it waited for gone. */
+export function stagedSandboxProvedGone(
+  failure: StagedSandboxFailure | null,
+): boolean {
+  return failure?.kind === "failed" && "gone" in failure && failure.gone;
+}
 
 export interface StagedChatLaunch {
   readonly settings: ChatRunSettings;

@@ -5322,3 +5322,115 @@ describe("a task with no chat whose message came back to its own composer on a s
     );
   });
 });
+
+describe("the queued-send strip once its sandbox is proved gone", () => {
+  let restoreLocks: () => void;
+
+  beforeEach(async () => {
+    // A run an earlier case started on the shared surface must end first.
+    await waitFor(
+      () => {
+        expect(stagedRunActive(SURFACE)).toBe(false);
+      },
+      { timeout: 8000 },
+    );
+    restoreLocks = installImmediateExclusiveLocks();
+    answerHost(SANDBOX_HOST, CODEX_READY);
+  });
+
+  afterEach(() => {
+    restoreLocks();
+  });
+
+  const KINDS = [
+    {
+      kind: "an existing sandbox",
+      target: RESUME_TARGET,
+      action: "retry-stage",
+      testId: "sandbox-setup-retry",
+      wakes: 1,
+      creates: 0,
+    },
+    {
+      kind: "a new sandbox",
+      target: NEW_TARGET,
+      action: "retry-creation",
+      testId: "sandbox-setup-retry-creation",
+      wakes: 0,
+      creates: 1,
+    },
+  ] as const;
+  const CASES = KINDS.flatMap((kind) => [
+    { ...kind, gone: false },
+    { ...kind, gone: true },
+  ]);
+
+  /** The wait, ended by a list read that proved its sandbox gone or not. */
+  function seedFailed(target: StagedSandboxTarget, gone: boolean): void {
+    seed({
+      ...SEEDED,
+      send: { epicConfirmed: true },
+      target,
+      phase: "creating",
+      created: true,
+    });
+    useStagedSandboxStore.getState().report(SURFACE, {
+      failure: { kind: "failed", code: "gone", step: "booting", gone },
+    });
+  }
+
+  it.each(CASES)(
+    "offers its retry for $kind only while it is not proved gone (gone: $gone), and keeps Cancel",
+    async ({ target, testId, gone }) => {
+      seedFailed(target, gone);
+      mount();
+
+      await screen.findByTestId("sandbox-setup-cancel");
+      expect(screen.queryByTestId(testId) === null).toBe(gone);
+    },
+  );
+
+  it.each(CASES)(
+    "takes up another window's retry of $kind only while it is not proved gone (gone: $gone)",
+    async ({ target, action, gone, wakes, creates }) => {
+      seedFailed(target, gone);
+      mocks.createSandbox.mockResolvedValue(CREDITS_REFUSED);
+      mocks.listSandboxes.mockResolvedValue(
+        listAnswers([
+          sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: SANDBOX_HOST,
+            state: "awake",
+            guestConfigured: true,
+          }),
+        ]),
+      );
+      const handled: string[] = [];
+      onTestFinished(
+        useStagedSandboxStore.subscribe((state) => {
+          const handledId = state.bySurface[SURFACE]?.retryHandledId;
+          if (handledId !== undefined && handled.at(-1) !== handledId)
+            handled.push(handledId);
+        }),
+      );
+      const id = await useStagedSandboxStore
+        .getState()
+        .requestRetry(SURFACE, "user-1", action);
+      if (id === null) throw new Error("the request was not recorded");
+      mount();
+      await settleAsyncWork();
+
+      expect(handled).toEqual(gone ? [] : [id]);
+      expect(mocks.wake).toHaveBeenCalledTimes(gone ? 0 : wakes);
+      expect(mocks.createSandbox).toHaveBeenCalledTimes(gone ? 0 : creates);
+      if (gone)
+        expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+          kind: "failed",
+          gone: true,
+        });
+      await waitFor(() => {
+        expect(stagedRunActive(SURFACE)).toBe(false);
+      });
+    },
+  );
+});
