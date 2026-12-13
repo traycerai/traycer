@@ -516,7 +516,7 @@ function liveRegionOf(page: Page, text: string): Locator {
   return page
     .locator("[data-message-id]")
     .filter({ hasText: text })
-    .locator('[role="status"].sr-only');
+    .locator('.group\\/message > [role="status"].sr-only');
 }
 
 /** The corner of the person's bubble: its time. */

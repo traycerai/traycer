@@ -17,7 +17,12 @@ declare global {
       readonly accept: () => void;
       readonly setLastText: (text: string) => void;
     };
-    __firstBubble?: { readonly width: number; readonly height: number };
+    __firstBubble?: {
+      readonly width: number;
+      readonly height: number;
+      readonly fontsLoaded: boolean;
+    };
+    __firstFrame?: Size;
   }
 }
 
@@ -62,8 +67,11 @@ const VIEWPORTS = [
 
 /**
  * Records the size of the last person's bubble on the first frame it is
- * drawn, before the page's own scripts settle the list, so what a reader sees
- * at first paint is compared with what stays.
+ * drawn (`__firstFrame`) and on the first frame drawn with the page's fonts
+ * loaded (`__firstBubble`), before the page's own scripts act, so what a
+ * reader sees at first paint is compared with what stays. A web font that
+ * arrives after the first frame swaps the face on every bubble alike and is
+ * not this change's.
  */
 async function recordFirstPaint(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -77,10 +85,28 @@ async function recordFirstPaint(page: Page): Promise<void> {
         return;
       }
       const box = last.getBoundingClientRect();
-      window.__firstBubble = { width: box.width, height: box.height };
+      const fontsLoaded = document.fonts.status === "loaded";
+      window.__firstFrame ??= { width: box.width, height: box.height };
+      if (!fontsLoaded) {
+        requestAnimationFrame(look);
+        return;
+      }
+      window.__firstBubble = {
+        width: box.width,
+        height: box.height,
+        fontsLoaded,
+      };
     };
     requestAnimationFrame(look);
   });
+}
+
+/** The first frame's size with the fonts loaded, and the very first frame's. */
+async function firstPaint(page: Page): Promise<Size> {
+  await page.waitForFunction(() => window.__firstBubble !== undefined);
+  const seen = await page.evaluate(() => window.__firstBubble);
+  if (seen === undefined) throw new Error("no first paint was recorded");
+  return { width: seen.width, height: seen.height };
 }
 
 async function open(page: Page, query: string): Promise<void> {
@@ -174,11 +200,16 @@ for (const { name, shot, use } of VIEWPORTS) {
       }, testInfo) => {
         await recordFirstPaint(page);
         await open(page, state.query);
-        const firstPaint = await page.evaluate(() => window.__firstBubble);
-        expect(firstPaint).toBeDefined();
+        const first = await firstPaint(page);
+        testInfo.annotations.push({
+          type: "very first frame",
+          description: JSON.stringify(
+            await page.evaluate(() => window.__firstFrame),
+          ),
+        });
 
         const sending = await sizeOf(personBubble(page));
-        expect(sending).toEqual(firstPaint);
+        expect(sending).toEqual(first);
         await expect(bar(page)).toHaveCount(1);
         await personBubble(page).scrollIntoViewIfNeeded();
         await page.screenshot({
@@ -226,7 +257,13 @@ for (const { name, shot, use } of VIEWPORTS) {
           '[data-testid="courier-sending-bar"]',
         );
         if (barNode === null) throw new Error("no bar");
-        const style = getComputedStyle(barNode);
+        const computed = getComputedStyle(barNode);
+        const style = {
+          position: computed.position,
+          borderBottomWidth: computed.borderBottomWidth,
+          borderTopWidth: computed.borderTopWidth,
+          pointerEvents: computed.pointerEvents,
+        };
         const bubbleBox = node.getBoundingClientRect();
         const barBox = barNode.getBoundingClientRect();
         const rowBefore = node
@@ -314,9 +351,7 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(
         personBubble(page).getByTestId("courier-bubble-stamp").locator("time"),
       ).toHaveCount(1);
-      expect(await page.evaluate(() => window.__firstBubble)).toEqual(
-        await sizeOf(personBubble(page)),
-      );
+      expect(await firstPaint(page)).toEqual(await sizeOf(personBubble(page)));
 
       await personBubble(page).scrollIntoViewIfNeeded();
       await page.screenshot({

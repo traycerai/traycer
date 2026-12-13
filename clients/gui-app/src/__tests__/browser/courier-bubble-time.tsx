@@ -20,9 +20,10 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { deliveringUserMessageActionsFor } from "@/components/epic-canvas/renderers/use-chat-message-actions";
+import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import type {
+  ApprovalSegment,
   ChatMessage,
-  CommandSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
@@ -175,22 +176,17 @@ const SETTLED_ROWS: ReadonlyArray<ChatMessage> = [
 
 const CARD_RUN = PARAMS.has("cardRun");
 
-const COMMAND_CARD: CommandSegment = {
-  id: "card-run-command",
-  kind: "command",
-  command: "bun run test",
-  cwd: null,
-  exitCode: 0,
-  isStreaming: false,
-  endState: null,
-  progress: null,
-  startedAt: START + 10 * MINUTE + 20_000,
-  backgroundTask: null,
-  stopped: false,
-  parentId: null,
+const COMMAND_CARD: ApprovalSegment = {
+  id: "card-run-approval",
+  kind: "approval",
+  toolName: "bash",
+  description: "bun run test",
+  inputSummary: "bun run test",
+  inputDetail: deriveToolInputDetail("bash", { command: "bun run test" }),
+  decision: { approved: true, reason: null },
 };
 
-/** A bot turn that says one thing, then ends on a command card. */
+/** A bot turn that says one thing, then ends on a decided approval card. */
 const CARD_RUN_ROWS: ReadonlyArray<ChatMessage> = CARD_RUN
   ? [
       {
