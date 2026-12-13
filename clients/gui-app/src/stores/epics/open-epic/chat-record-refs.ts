@@ -1,3 +1,4 @@
+import { landedAnchorRemovedAt } from "./anchor-removed";
 import { chatRecordKey } from "./chat-record-head";
 
 /**
@@ -25,6 +26,13 @@ export interface ChatRecordRef {
   readonly publicId: string | null | undefined;
   /** The host is still converting this chat from a terminal agent: nothing opens it yet. */
   readonly pendingMove: boolean;
+  /**
+   * On a thread whose starting message was removed from its bot's chat: what
+   * draws another owner's thread as started from a deleted message, read by
+   * owner and chat since the chat table holds the viewer's chats only.
+   * Fill-only while the entry lives; it goes with the entry.
+   */
+  readonly anchorRemovedAt: number | undefined;
   /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
   readonly deltaSeq: number | null;
 }
@@ -49,6 +57,7 @@ export interface ChatRecordRefRow {
   readonly title: string;
   readonly publicId?: string | null | undefined;
   readonly pendingMove: boolean;
+  readonly anchorRemovedAt?: number | undefined;
 }
 
 export const EMPTY_CHAT_RECORD_REFS: ChatRecordRefs = Object.freeze({
@@ -58,9 +67,11 @@ export const EMPTY_CHAT_RECORD_REFS: ChatRecordRefs = Object.freeze({
   viewerGeneration: 0,
 });
 
+/** `held` is the entry this row replaces, whose removed start it keeps. */
 function refOf(
   row: ChatRecordRefRow,
   publicIdStated: boolean,
+  held: ChatRecordRef | undefined,
   deltaSeq: number | null,
 ): ChatRecordRef {
   return {
@@ -70,6 +81,10 @@ function refOf(
     title: row.title,
     publicId: publicIdStated ? row.publicId : undefined,
     pendingMove: row.pendingMove,
+    anchorRemovedAt: landedAnchorRemovedAt(
+      row.anchorRemovedAt,
+      held?.anchorRemovedAt,
+    ),
     deltaSeq,
   };
 }
@@ -82,6 +97,7 @@ function sameRef(a: ChatRecordRef, b: ChatRecordRef): boolean {
     a.title === b.title &&
     a.publicId === b.publicId &&
     a.pendingMove === b.pendingMove &&
+    a.anchorRemovedAt === b.anchorRemovedAt &&
     a.deltaSeq === b.deltaSeq
   );
 }
@@ -115,7 +131,12 @@ export function chatRecordRefsFromSnapshot(
     if (Object.hasOwn(byKey, key) || Object.hasOwn(removedAt, row.chatId)) {
       continue;
     }
-    byKey[key] = refOf(row, publicIdStated, null);
+    byKey[key] = refOf(
+      row,
+      publicIdStated,
+      Object.hasOwn(held.byKey, key) ? held.byKey[key] : undefined,
+      null,
+    );
   }
   const next: ChatRecordRefs = {
     byKey,
@@ -134,11 +155,15 @@ export function applyChatRecordRefUpsert(
 ): ChatRecordRefs {
   const seq = held.seq + 1;
   const key = chatRecordKey(row.ownerUserId, row.chatId);
+  const heldRef = Object.hasOwn(held.byKey, key) ? held.byKey[key] : undefined;
   // A removal's fence stays until a snapshot asked after it consumes it: the
   // recreated row survives that older snapshot by its own stamp, and every
   // other row the snapshot holds under the id stays withdrawn.
   return {
-    byKey: { ...held.byKey, [key]: refOf(row, publicIdStated, seq) },
+    byKey: {
+      ...held.byKey,
+      [key]: refOf(row, publicIdStated, heldRef, seq),
+    },
     removedAt: held.removedAt,
     seq,
     viewerGeneration: held.viewerGeneration,

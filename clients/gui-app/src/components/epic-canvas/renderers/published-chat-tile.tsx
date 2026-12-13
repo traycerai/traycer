@@ -55,6 +55,11 @@ import {
   useChatReplicaRead,
 } from "@/hooks/chats/use-chat-replica-read";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
+import { useEpicChatAnchorRemoved } from "@/hooks/chats/use-epic-chat-anchor-removed";
+import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
+import { CourierPublishedThreadStart } from "@/components/courier/courier-published-thread-start";
+import { hasThreadHeader } from "@/components/courier/use-courier-chat";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { QualifiedPublishedCopyContext } from "@/lib/chats/chat-open-expectations";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
 import { isCloudChatsUnsupported } from "@/lib/chats/cloud-chat-read-port";
@@ -690,6 +695,27 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     cloudUnpublished,
   } = useQualifiedCloudCopy(props, client, qualified);
   const owner = usePublishedChatOwner(node, props.epicId, matchingCloudChat);
+  // The task's own thread under this identity draws its start in the
+  // conversation. Any other copy (a teammate's, or the person's own held only
+  // as a copy) says a removed start above it, read by owner and chat.
+  const anchorRemoved = useEpicChatAnchorRemoved(
+    props.epicId,
+    node.ownerUserId,
+    node.chatId,
+  );
+  const heldHere = useMaybeEpicStore(
+    (s) =>
+      hasThreadHeader(s, node.chatId, {
+        hostId: node.ownerHostId,
+        userId: node.ownerUserId,
+      }),
+    false,
+  );
+  const showsPublishedStart = anchorRemoved && !heldHere;
+  const timelineHeader = useMemo(
+    () => (showsPublishedStart ? <CourierPublishedThreadStart /> : null),
+    [showsPublishedStart],
+  );
   const publishedSource = useMemo(
     () => ({ identity, client }),
     [identity, client],
@@ -804,32 +830,34 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
           owner={owner}
         >
           <PublishedFeedbackDraftContext value={publishedFeedbackDraft(owner)}>
-            <ChatTileSessionView
-              cloudChat={matchingCloudChat ?? undefined}
-              ownerHostId={node.ownerHostId}
-              ownerUserId={node.ownerUserId}
-              isLiveSession={false}
-              preContent={null}
-              handle={replicaHandle}
-              node={{
-                id: node.chatId,
-                instanceId: node.instanceId,
-                name: node.name,
-              }}
-              viewTabId={props.viewTabId}
-              tileId={props.tileId}
-              isActive={props.isActive}
-              currentEpicId={props.epicId}
-              restingSandbox={wakeOf(owner.sandbox)}
-              readOnlyNotice={copyReadOnlyNotice(
-                owner,
-                replicaChatLockReason({
-                  ...owner.lockFacts,
-                  unreadableCount: replicaConversion.unreadableCount,
-                  chatKind,
-                }),
-              )}
-            />
+            <ChatTimelineHeaderContext value={timelineHeader}>
+              <ChatTileSessionView
+                cloudChat={matchingCloudChat ?? undefined}
+                ownerHostId={node.ownerHostId}
+                ownerUserId={node.ownerUserId}
+                isLiveSession={false}
+                preContent={null}
+                handle={replicaHandle}
+                node={{
+                  id: node.chatId,
+                  instanceId: node.instanceId,
+                  name: node.name,
+                }}
+                viewTabId={props.viewTabId}
+                tileId={props.tileId}
+                isActive={props.isActive}
+                currentEpicId={props.epicId}
+                restingSandbox={wakeOf(owner.sandbox)}
+                readOnlyNotice={copyReadOnlyNotice(
+                  owner,
+                  replicaChatLockReason({
+                    ...owner.lockFacts,
+                    unreadableCount: replicaConversion.unreadableCount,
+                    chatKind,
+                  }),
+                )}
+              />
+            </ChatTimelineHeaderContext>
           </PublishedFeedbackDraftContext>
         </PublishedSandboxStateLine>
         <ChatSandboxFooter line={owner.sandbox.line} />
@@ -880,36 +908,38 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
           owner={owner}
         >
           <PublishedFeedbackDraftContext value={publishedFeedbackDraft(owner)}>
-            <ChatTileSessionView
-              cloudChat={matchingCloudChat ?? undefined}
-              ownerHostId={node.ownerHostId}
-              ownerUserId={node.ownerUserId}
-              isLiveSession={false}
-              preContent={null}
-              handle={applied.handle}
-              node={{
-                id: node.chatId,
-                instanceId: node.instanceId,
-                name: node.name,
-              }}
-              viewTabId={props.viewTabId}
-              tileId={props.tileId}
-              isActive={props.isActive}
-              currentEpicId={props.epicId}
-              restingSandbox={wakeOf(owner.sandbox)}
-              readOnlyNotice={copyReadOnlyNotice(
-                owner,
-                publishedChatLockReason({
-                  ...owner.lockFacts,
-                  unreadableCount: applied.unreadableCount,
-                  fidelityNotice: applied.fidelityNotice,
-                  // A refresh has not changed the copy currently on screen.
-                  publishedAt: applied.publishedAt,
-                  refresh: publishedCopyRefresh(state, chatKind),
-                  chatKind,
-                }),
-              )}
-            />
+            <ChatTimelineHeaderContext value={timelineHeader}>
+              <ChatTileSessionView
+                cloudChat={matchingCloudChat ?? undefined}
+                ownerHostId={node.ownerHostId}
+                ownerUserId={node.ownerUserId}
+                isLiveSession={false}
+                preContent={null}
+                handle={applied.handle}
+                node={{
+                  id: node.chatId,
+                  instanceId: node.instanceId,
+                  name: node.name,
+                }}
+                viewTabId={props.viewTabId}
+                tileId={props.tileId}
+                isActive={props.isActive}
+                currentEpicId={props.epicId}
+                restingSandbox={wakeOf(owner.sandbox)}
+                readOnlyNotice={copyReadOnlyNotice(
+                  owner,
+                  publishedChatLockReason({
+                    ...owner.lockFacts,
+                    unreadableCount: applied.unreadableCount,
+                    fidelityNotice: applied.fidelityNotice,
+                    // A refresh has not changed the copy currently on screen.
+                    publishedAt: applied.publishedAt,
+                    refresh: publishedCopyRefresh(state, chatKind),
+                    chatKind,
+                  }),
+                )}
+              />
+            </ChatTimelineHeaderContext>
           </PublishedFeedbackDraftContext>
         </PublishedSandboxStateLine>
       </PublishedChatSourceProvider>
