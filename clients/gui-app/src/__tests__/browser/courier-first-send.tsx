@@ -67,7 +67,7 @@ import "@/index.css";
  *   `appendExchange()` adds another exchange.
  */
 
-export interface FirstSendFrameSample {
+interface FirstSendFrameSample {
   readonly present: boolean;
   readonly rowTop: number | null;
   readonly bubbleTop: number | null;
@@ -222,15 +222,21 @@ function fullExchanges(count: number): Chat["messages"] {
 
 const INITIAL_FULL_EXCHANGES = 18;
 let fullExchangeCount = INITIAL_FULL_EXCHANGES;
-let transcript: Chat["messages"] =
-  START === "reopen"
-    ? [
-        userMessage(PROMPT_ID, PROMPT_TEXT, BASE_AT),
-        bubbleReply(REPLY_ID, "Release branch is clean.", BASE_AT + 10),
-      ]
-    : START === "full"
-      ? fullExchanges(INITIAL_FULL_EXCHANGES)
-      : [];
+
+function initialTranscript(): Chat["messages"] {
+  if (START === "reopen") {
+    return [
+      userMessage(PROMPT_ID, PROMPT_TEXT, BASE_AT),
+      bubbleReply(REPLY_ID, "Release branch is clean.", BASE_AT + 10),
+    ];
+  }
+  if (START === "full") {
+    return fullExchanges(INITIAL_FULL_EXCHANGES);
+  }
+  return [];
+}
+
+let transcript: Chat["messages"] = initialTranscript();
 
 let liveCallbacks: ChatStreamCallbacks | null = null;
 
@@ -458,7 +464,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {},
   });
 
-function RequestContext(props: { readonly children: ReactNode }): ReactNode {
+export function RequestContext(props: {
+  readonly children: ReactNode;
+}): ReactNode {
   const binding = useHostBinding();
   const [ready, setReady] = useState(false);
   useEffect(() => {

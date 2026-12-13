@@ -176,7 +176,7 @@ for (const vp of VIEWPORTS) {
         );
         expect(presentFrames.length).toBeGreaterThan(0);
 
-        const firstFrame = presentFrames[0];
+        const firstFrame = presentFrames.at(0);
         if (firstFrame === undefined) {
           throw new Error("no present frames recorded");
         }
@@ -201,7 +201,7 @@ for (const vp of VIEWPORTS) {
           // bubbleTop stays constant through every reply line.
           const courierFrames = presentFrames.filter((frame) => frame.courier);
           expect(courierFrames.length).toBeGreaterThan(0);
-          const firstCourierFrame = courierFrames[0];
+          const firstCourierFrame = courierFrames.at(0);
           if (firstCourierFrame === undefined) {
             throw new Error("no courier frames recorded");
           }
@@ -215,7 +215,7 @@ for (const vp of VIEWPORTS) {
           }
         }
 
-        const lastFrame = frames[frames.length - 1];
+        const lastFrame = frames.at(-1);
         expect(lastFrame?.courier).toBe(true);
       });
     }
@@ -374,7 +374,7 @@ for (const vp of VIEWPORTS) {
       );
       expect(presentFrames.length).toBeGreaterThan(0);
 
-      const firstFrame = presentFrames[0];
+      const firstFrame = presentFrames.at(0);
       if (firstFrame === undefined) {
         throw new Error("no present frames recorded");
       }
@@ -384,7 +384,7 @@ for (const vp of VIEWPORTS) {
           Math.abs(frame.bubbleTop - firstFrame.bubbleTop),
         ).toBeLessThanOrEqual(POSITION_EPSILON_PX);
       }
-      expect(frames[frames.length - 1]?.courier).toBe(true);
+      expect(frames.at(-1)?.courier).toBe(true);
     });
   });
 }
