@@ -12,7 +12,7 @@ import { isMobileApp } from "@/lib/mobile-app";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import {
   draftTabIntent,
-  newDraftTabIntent,
+  newMarkedDraftTabIntent,
 } from "@/lib/tab-navigation/intents";
 import {
   authorizesCloudCapability,
@@ -26,6 +26,8 @@ import {
 import {
   isLandingDraftEmpty,
   isOpenLandingDraft,
+  landingDraftLeftToMirror,
+  landingDraftMayTakeMarker,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -169,7 +171,7 @@ export function openIntroDraft(
   const before = new Set(
     useLandingDraftStore.getState().drafts.map((draft) => draft.id),
   );
-  navigateToTabIntent(navigate, newDraftTabIntent(null), options);
+  navigateToTabIntent(navigate, newMarkedDraftTabIntent(), options);
   claimOpenedDraft(before, spec, provisional);
 }
 
@@ -524,23 +526,36 @@ function landedBadgeColor(intro: LandingDraftIntro): TaskListBadgeColor | null {
   return listedFactoryBadgeColor(intro.environment.id) ?? intro.badgeColor;
 }
 
+/**
+ * The open draft of `kind` a press of that kind opens again, `null` for none.
+ * Not one the mirror holds with nothing in it (`landingDraftLeftToMirror`, a
+ * marked draft an older version saved after syncing it): it cannot take the
+ * press's environment, so the press opens a fresh draft instead, as a press
+ * of the other kind does, and the mirror keeps that one.
+ */
 function openIntroDraftId(kind: IntroDraftKind): string | null {
   const userId = signedInUserId();
   for (const draft of useLandingDraftStore.getState().drafts) {
     if (!isOpenLandingDraft(draft) || draft.intro?.kind !== kind) continue;
+    if (landingDraftLeftToMirror(draft)) continue;
     if (landingDraftIntroShown(draft.intro, userId)) return draft.id;
   }
   return null;
 }
 
 /**
- * Whether a draft has nothing of the person's in it or on its way: its
- * stored row is empty and its editor has nothing waiting to be written there
- * (`workInFlight`, which also holds an upload, a dictation and a send).
+ * Whether a draft has nothing of the person's in it or on its way, and may
+ * carry a marker at all: its stored row is empty, its editor has nothing
+ * waiting to be written there (`workInFlight`, which also holds an upload, a
+ * dictation and a send), and the mirror never took it
+ * (`landingDraftMayTakeMarker`), whose next copy from the host would replace
+ * the row, marker and all.
  */
 function untouched(draft: LandingDraftTab): boolean {
   return (
-    isLandingDraftEmpty(draft) && !draftRuntimeRegistry.workInFlight(draft.id)
+    isLandingDraftEmpty(draft) &&
+    !draftRuntimeRegistry.workInFlight(draft.id) &&
+    landingDraftMayTakeMarker(draft)
   );
 }
 
@@ -654,7 +669,8 @@ function claimOpenedDraft(
 /**
  * The draft a new-draft navigation made active. The installed mobile app
  * resumes its one draft instead of minting, so there the draft already open
- * counts.
+ * counts, unless it is one the navigation mints over instead
+ * (`landingDraftLeftToMirror`): the claim waits for the fresh draft then.
  */
 function openedDraftId(before: ReadonlySet<string>): string | null {
   const state = useLandingDraftStore.getState();
@@ -662,5 +678,6 @@ function openedDraftId(before: ReadonlySet<string>): string | null {
   if (active === null) return null;
   const draft = state.drafts.find((candidate) => candidate.id === active);
   if (draft === undefined || !isOpenLandingDraft(draft)) return null;
-  return !before.has(active) || isMobileApp() ? active : null;
+  if (!before.has(active)) return active;
+  return isMobileApp() && !landingDraftLeftToMirror(draft) ? active : null;
 }

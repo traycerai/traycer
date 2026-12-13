@@ -1020,6 +1020,7 @@ export class TabNavigationController {
         draftId: null,
         settings: intent.settings,
         create: true,
+        ...(intent.forMarker === true ? { forMarker: true } : {}),
       };
     }
     if (intent.kind === "open-epic") {
@@ -1892,6 +1893,8 @@ export class TabNavigationController {
       // the app-wide host.
       settings: null,
       create: true,
+      // Reported below as a new task, which marks it.
+      forMarker: true,
     });
     if (activation === null || activation.ref.kind !== "draft") {
       this.issueLandingCorrection(location, navigate);
