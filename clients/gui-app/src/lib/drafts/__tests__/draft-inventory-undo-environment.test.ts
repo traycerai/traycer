@@ -85,7 +85,7 @@ function deleteAndUndo(marker: LandingDraftIntro): {
     throw new Error("expected an undoable delete");
   }
   expect(outcome.undo(press())).toBe(true);
-  const restored = useLandingDraftStore.getState().drafts[0];
+  const restored = useLandingDraftStore.getState().drafts.at(0);
   if (restored === undefined) throw new Error("expected a restored draft");
   return { oldId, restored };
 }

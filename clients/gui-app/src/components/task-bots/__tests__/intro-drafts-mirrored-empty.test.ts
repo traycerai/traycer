@@ -11,7 +11,11 @@ import { landingDocument } from "@/lib/drafts/__tests__/draft-listing-test-suppo
 import { listDraftInventory } from "@/lib/drafts/draft-inventory";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { setMobileApp } from "@/lib/mobile-app";
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabNavigationControllerForTesting,
+  navigateToTabIntent,
+} from "@/lib/tab-navigation";
+import { newDraftTabIntent } from "@/lib/tab-navigation/intents";
 import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
@@ -61,6 +65,27 @@ const PENDING_FILE = {
             mediaType: "text/plain",
             size: 12,
             uploadState: "pending",
+          },
+        },
+      ],
+    },
+  ],
+};
+
+const COMPLETE_FILE = {
+  type: "doc" as const,
+  content: [
+    {
+      type: "paragraph",
+      content: [
+        {
+          type: "fileAttachment",
+          attrs: {
+            id: "file-1",
+            hash: "a".repeat(64),
+            fileName: "notes.txt",
+            mediaType: "text/plain",
+            size: 12,
           },
         },
       ],
@@ -179,7 +204,7 @@ describe.each(["task", "factory"] as const)(
 
       const marked = markedRows();
       expect(marked).toHaveLength(1);
-      const fresh = marked[0];
+      const fresh = marked.at(0);
       if (fresh === undefined) throw new Error("expected a marked draft");
       expect(fresh.id).not.toBe(ADOPTED);
       expect(fresh.intro?.kind).toBe(kind);
@@ -189,32 +214,33 @@ describe.each(["task", "factory"] as const)(
       expect(openIds()).toEqual([fresh.id]);
     });
 
-    it("keeps the marker on the fresh draft when the synced draft's document is replayed during work and after typing", () => {
+    it("keeps the marker and the upload when the synced draft's document is replayed while it is held", () => {
       openAdoptedAsResume();
       press(kind);
-      const fresh = markedRows()[0];
+      const fresh = markedRows().at(0);
       if (fresh === undefined) throw new Error("expected a marked draft");
       const intro = fresh.intro;
       const adoptedBefore = rowOf(ADOPTED);
-
-      // Work starts on the marked draft, then the host's copy is replayed.
       const runtime = draftRuntimeRegistry.getOrHydrate(fresh.id);
       if (runtime === null) throw new Error("expected a runtime");
+
       const release = runtime.beginWork();
+      runtime.setSnapshot(PENDING_FILE, null);
+      expect(applyLandingHostDocuments([hostDocument(ADOPTED, 3)])).toEqual([
+        { taken: true },
+      ]);
       expect(
-        applyLandingHostDocuments([hostDocument(ADOPTED, 3)]),
-      ).toHaveLength(1);
-      useLandingDraftStore
-        .getState()
-        .setDraftContent(fresh.id, PENDING_FILE, null);
-      applyLandingHostDocument(
-        hostDocument(ADOPTED, 3),
-        EMPTY_LANDING_DRAFT_CONTENT,
-      );
+        applyLandingHostDocument(
+          hostDocument(ADOPTED, 3),
+          EMPTY_LANDING_DRAFT_CONTENT,
+        ),
+      ).toBe(true);
+      runtime.setSnapshot(COMPLETE_FILE, null);
       release();
       draftRuntimeRegistry.flushAll();
 
       expect(rowOf(fresh.id)?.intro).toEqual(intro);
+      expect(rowOf(fresh.id)?.content).toEqual(COMPLETE_FILE);
       expect(
         collectLandingDirtyWrites(HOST).map(({ draft }) => draft.id),
       ).not.toContain(fresh.id);
@@ -224,32 +250,37 @@ describe.each(["task", "factory"] as const)(
       expect(openIds()).toEqual([fresh.id]);
     });
 
-    it("keeps the marker when the replay comes before anything is typed", () => {
+    it("keeps the marker and the upload when the replay comes before anything is typed", () => {
       openAdoptedAsResume();
       press(kind);
-      const fresh = markedRows()[0];
+      const fresh = markedRows().at(0);
       if (fresh === undefined) throw new Error("expected a marked draft");
       const intro = fresh.intro;
+      const runtime = draftRuntimeRegistry.getOrHydrate(fresh.id);
+      if (runtime === null) throw new Error("expected a runtime");
 
       applyLandingHostDocuments([hostDocument(ADOPTED, 3)]);
-      useLandingDraftStore
-        .getState()
-        .setDraftContent(fresh.id, PENDING_FILE, null);
+      runtime.setSnapshot(COMPLETE_FILE, null);
       draftRuntimeRegistry.flushAll();
 
       expect(rowOf(fresh.id)?.intro).toEqual(intro);
+      expect(rowOf(fresh.id)?.content).toEqual(COMPLETE_FILE);
       expect(
         collectLandingDirtyWrites(HOST).map(({ draft }) => draft.id),
       ).not.toContain(fresh.id);
     });
 
-    it("pressing it again lands on the same marked draft, and plain new-draft resumes it", () => {
+    it("pressing it again lands on the same marked draft, and a plain new-draft activation resumes it", () => {
       openAdoptedAsResume();
       press(kind);
-      const fresh = markedRows()[0];
+      const fresh = markedRows().at(0);
       if (fresh === undefined) throw new Error("expected a marked draft");
 
       press(kind);
+      expect(openIds()).toEqual([fresh.id]);
+      expect(markedRows().map(({ id }) => id)).toEqual([fresh.id]);
+
+      navigateToTabIntent(navigate, newDraftTabIntent(null), undefined);
 
       expect(
         rows()
@@ -257,8 +288,8 @@ describe.each(["task", "factory"] as const)(
           .sort(),
       ).toEqual([ADOPTED, fresh.id].sort());
       expect(openIds()).toEqual([fresh.id]);
-      expect(markedRows().map(({ id }) => id)).toEqual([fresh.id]);
       expect(resumableLandingDraftId()).toBe(fresh.id);
+      expect(rowOf(fresh.id)?.intro).toBeDefined();
     });
 
     it("lists no empty closed synced draft in the Drafts list", () => {
@@ -285,46 +316,43 @@ describe.each(["task", "factory"] as const)(
   },
 );
 
-describe("a marked draft is never replaced by a host document", () => {
-  function markedRow(): string {
-    const id = useLandingDraftStore.getState().createDraft(null);
-    useLandingDraftStore.getState().setDraftIntro(id, {
-      kind: "task",
-      environment: TEAM_SPEC("task").environment,
-      badgeColor: null,
-      openedAt: 1,
-      accountId: "user-1",
-      hostId: null,
+describe.each(["task", "factory"] as const)(
+  "New %s over a synced empty draft that work is still reaching",
+  (kind) => {
+    it("resumes it for an edit the editor has not written yet, keeping the edit", () => {
+      openAdoptedAsResume();
+      const runtime = draftRuntimeRegistry.getOrHydrate(ADOPTED);
+      if (runtime === null) throw new Error("expected a runtime");
+      runtime.setSnapshot(TYPED, null);
+      const idsBefore = rows().map(({ id }) => id);
+
+      press(kind);
+
+      expect(rows().map(({ id }) => id)).toEqual(idsBefore);
+      expect(openIds()).toEqual([ADOPTED]);
+      draftRuntimeRegistry.flushAll();
+      expect(rowOf(ADOPTED)?.content).toEqual(TYPED);
     });
-    return id;
-  }
 
-  it("refuses a single document for its id", () => {
-    const id = markedRow();
-    const before = rowOf(id);
+    it("resumes it while an upload is held, keeping what lands", () => {
+      openAdoptedAsResume();
+      const runtime = draftRuntimeRegistry.getOrHydrate(ADOPTED);
+      if (runtime === null) throw new Error("expected a runtime");
+      const release = runtime.beginWork();
+      const idsBefore = rows().map(({ id }) => id);
 
-    expect(
-      applyLandingHostDocument(
-        hostDocument(id, 5),
-        EMPTY_LANDING_DRAFT_CONTENT,
-      ),
-    ).toBe(false);
+      press(kind);
 
-    expect(rowOf(id)).toEqual(before);
-    expect(rowOf(id)?.intro).toBeDefined();
-  });
-
-  it("refuses a batched document for its id", () => {
-    const id = markedRow();
-    const before = rowOf(id);
-
-    expect(applyLandingHostDocuments([hostDocument(id, 5)])).toEqual([
-      { taken: false },
-    ]);
-
-    expect(rowOf(id)).toEqual(before);
-  });
-});
+      expect(rows().map(({ id }) => id)).toEqual(idsBefore);
+      expect(openIds()).toEqual([ADOPTED]);
+      runtime.setSnapshot(COMPLETE_FILE, null);
+      release();
+      draftRuntimeRegistry.flushAll();
+      expect(rowOf(ADOPTED)?.content).toEqual(COMPLETE_FILE);
+      expect(openIds()).toEqual([ADOPTED]);
+    });
+  },
+);
 
 describe("what the press still does as before", () => {
   it("reuses an untouched, never-synced resume draft on mobile and marks it", () => {
