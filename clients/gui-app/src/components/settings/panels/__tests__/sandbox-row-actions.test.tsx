@@ -823,7 +823,7 @@ describe("<SandboxRowActions />", () => {
     } as const;
 
     function automationsRow(
-      state: "awake" | "stopped" | "suspended" | "failed",
+      state: "creating" | "awake" | "stopped" | "suspended" | "failed",
       environmentId: string | null,
     ): SandboxSummary {
       return sandboxSummaryFixture({
@@ -991,22 +991,38 @@ describe("<SandboxRowActions />", () => {
       expect(automation.close).toHaveBeenCalledTimes(1);
     });
 
-    it("offers Open terminal, inline Details and Rename, with no Destroy or Stop", () => {
-      renderAutomations(new QueryClient(), automationsRow("awake", null), {
-        kind: "personal",
-      });
+    it.each([
+      {
+        state: "awake",
+        configuration: { kind: "personal" },
+        environmentId: null,
+      },
+      {
+        state: "creating",
+        configuration: TEAM,
+        environmentId: TEAM.environmentId,
+      },
+    ] as const)(
+      "keeps Open terminal and Rename inline without a lifecycle menu while $state",
+      ({ state, configuration, environmentId }) => {
+        renderAutomations(
+          new QueryClient(),
+          automationsRow(state, environmentId),
+          configuration,
+        );
 
-      expect(screen.getByTestId("sandbox-row-open-terminal").textContent).toBe(
-        "Open terminal",
-      );
-      const rename = screen.getByRole("button", {
-        name: "Rename Automations",
-      });
-      expect(rename.textContent).toBe("Rename");
-      expect(
-        screen.queryByRole("button", { name: /^More actions for/ }),
-      ).toBeNull();
-    });
+        expect(
+          screen.getByTestId("sandbox-row-open-terminal").textContent,
+        ).toBe("Open terminal");
+        const rename = screen.getByRole("button", {
+          name: "Rename Automations",
+        });
+        expect(rename.textContent).toBe("Rename");
+        expect(
+          screen.queryByRole("button", { name: /^More actions for/ }),
+        ).toBeNull();
+      },
+    );
 
     it("starts Personal's released Automations naming no target, then asks for a terminal on it", async () => {
       automation.openSandboxAutomation.mockResolvedValue({

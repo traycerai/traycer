@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
 import {
   cleanup,
   fireEvent,
@@ -8,11 +7,6 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import type {
   SandboxPod,
   SandboxSummary,
@@ -193,7 +187,7 @@ function renderCardWithTeamName(
         hostName="Host name"
         sandbox={{ ...sandbox, teamOwned }}
         onDestroyed={null}
-        renderActions={renderSandboxHeaderActions}
+        renderActions={null}
       />
       <SandboxHeaderCost sandbox={{ ...sandbox, teamOwned }} />
       <SandboxHeaderNotices
@@ -208,25 +202,6 @@ function renderCardWithTeamName(
         />
       )}
     </QueryClientProvider>,
-  );
-}
-
-function renderSandboxHeaderActions(
-  primary: ReactNode,
-  menuItems: ReactNode,
-): ReactNode {
-  return (
-    <>
-      {primary}
-      <DropdownMenu modal={false} open>
-        <DropdownMenuTrigger asChild>
-          <button type="button" aria-label="More actions for Host name">
-            More
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent>{menuItems}</DropdownMenuContent>
-      </DropdownMenu>
-    </>
   );
 }
 
@@ -630,7 +605,11 @@ describe("team pod room", () => {
 
 describe("team destroy", () => {
   function openDestroy(): void {
-    fireEvent.click(screen.getByTestId("sandbox-card-destroy"));
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for Host name" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
   }
 
   it("asks for the typed name on a team card, naming no other members it has no list for", async () => {
@@ -649,32 +628,35 @@ describe("team destroy", () => {
     expect(mocks.binding?.auth.destroySandbox).not.toHaveBeenCalled();
   });
 
-  it("destroys only once the exact name is typed", async () => {
-    renderCard(sandboxOf("suspended", false, { environmentId: ENV }), true);
-    openDestroy();
-    await screen.findByTestId("confirm-destructive-dialog");
+  it.each(["suspended", "creating"] as const)(
+    "destroys a %s sandbox only once the exact name is typed",
+    async (state) => {
+      renderCard(sandboxOf(state, false, { environmentId: ENV }), true);
+      openDestroy();
+      await screen.findByTestId("confirm-destructive-dialog");
 
-    const input = screen.getByTestId("sandbox-confirm-destroy-typed");
-    fireEvent.change(input, { target: { value: "build" } });
-    expect(text("confirm-blocked-reason")).toBe(
-      `Type ${NAME} below to destroy it.`,
-    );
-    expect(screen.getByTestId("confirm-action").hasAttribute("disabled")).toBe(
-      true,
-    );
-
-    fireEvent.change(input, { target: { value: NAME } });
-    expect(screen.getByTestId("confirm-action").hasAttribute("disabled")).toBe(
-      false,
-    );
-    fireEvent.click(screen.getByTestId("confirm-action"));
-    await waitFor(() => {
-      expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledWith(
-        "sbx_1",
-        false,
+      const input = screen.getByTestId("sandbox-confirm-destroy-typed");
+      fireEvent.change(input, { target: { value: "build" } });
+      expect(text("confirm-blocked-reason")).toBe(
+        `Type ${NAME} below to destroy it.`,
       );
-    });
-  });
+      expect(
+        screen.getByTestId("confirm-action").hasAttribute("disabled"),
+      ).toBe(true);
+
+      fireEvent.change(input, { target: { value: NAME } });
+      expect(
+        screen.getByTestId("confirm-action").hasAttribute("disabled"),
+      ).toBe(false);
+      fireEvent.click(screen.getByTestId("confirm-action"));
+      await waitFor(() => {
+        expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledWith(
+          "sbx_1",
+          false,
+        );
+      });
+    },
+  );
 
   it("asks for the name on a team pod too", async () => {
     renderCard(
@@ -744,13 +726,5 @@ describe("waking a team sandbox", () => {
         SANDBOX_VERB_FETCH_TIMEOUT_MS,
       );
     });
-  });
-});
-
-describe("footer", () => {
-  it("offers no New sandbox like this on a card with no lifecycle actions", () => {
-    renderCard(sandboxOf("creating", false, {}), true);
-
-    expect(screen.queryByTestId("sandbox-card-new-like-this")).toBeNull();
   });
 });
