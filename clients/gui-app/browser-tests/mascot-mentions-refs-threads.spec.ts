@@ -90,7 +90,7 @@ const CASES: ReadonlyArray<MarkCase> = [
 async function openFixture(page: Page): Promise<void> {
   await page.goto(fixture("mascot-mentions-refs-threads"));
   await expect(page.locator("html")).toHaveClass(/dark/);
-  await expect(page.locator("[data-surface]")).toHaveCount(8);
+  await expect(page.locator("[data-surface]")).toHaveCount(7);
   await nextFrames(page, 3);
 }
 
