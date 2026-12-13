@@ -570,3 +570,149 @@ describe("the open-epic store's chat references", () => {
     },
   );
 });
+
+describe("a thread's removed start on the references", () => {
+  const FIRST = 100;
+  const SECOND = 200;
+  const key = chatRecordKey("owner-1", "chat-a");
+
+  function stating(anchorRemovedAt: number | undefined): ChatRecordRefRow {
+    return { ...row("chat-a", "owner-1", null), anchorRemovedAt };
+  }
+
+  function removedAtOf(refs: ChatRecordRefs): number | undefined {
+    return refs.byKey[key]?.anchorRemovedAt;
+  }
+
+  it.each([
+    {
+      path: "a snapshot",
+      land: (held: ChatRecordRefs, entry: ChatRecordRefRow) =>
+        chatRecordRefsFromSnapshot(held, [entry], null, true),
+    },
+    {
+      path: "an upsert",
+      land: (held: ChatRecordRefs, entry: ChatRecordRefRow) =>
+        applyChatRecordRefUpsert(held, entry, true),
+    },
+  ])("is fill-only from $path", ({ land }) => {
+    const filled = land(EMPTY_CHAT_RECORD_REFS, stating(FIRST));
+    expect(removedAtOf(filled)).toBe(FIRST);
+
+    // A row that omits it says nothing; a second value never replaces it.
+    expect(removedAtOf(land(filled, stating(undefined)))).toBe(FIRST);
+    expect(removedAtOf(land(filled, stating(SECOND)))).toBe(FIRST);
+
+    const empty = land(EMPTY_CHAT_RECORD_REFS, stating(undefined));
+    expect(removedAtOf(empty)).toBeUndefined();
+    expect(removedAtOf(land(empty, stating(FIRST)))).toBe(FIRST);
+  });
+
+  it("drops the entry, and its value, from a snapshot that omits the chat", () => {
+    const filled = chatRecordRefsFromSnapshot(
+      EMPTY_CHAT_RECORD_REFS,
+      [stating(FIRST)],
+      null,
+      true,
+    );
+
+    const omitted = chatRecordRefsFromSnapshot(filled, [], null, true);
+
+    expect(omitted.byKey[key]).toBeUndefined();
+    const returned = chatRecordRefsFromSnapshot(
+      omitted,
+      [stating(undefined)],
+      null,
+      true,
+    );
+    expect(removedAtOf(returned)).toBeUndefined();
+  });
+
+  it("drops the entry when the chat is removed", () => {
+    const filled = chatRecordRefsFromSnapshot(
+      EMPTY_CHAT_RECORD_REFS,
+      [stating(FIRST)],
+      null,
+      true,
+    );
+
+    expect(
+      applyChatRecordRefRemoval(filled, "chat-a").byKey[key],
+    ).toBeUndefined();
+  });
+
+  describe("through the store", () => {
+    const EPIC = "epic-removed-start";
+
+    function openStore() {
+      return openStoreForTest({
+        epicId: EPIC,
+        userId: null,
+        factories: {
+          streamClientFactory: noopStreamClientFactory,
+          laneSelection: null,
+        },
+        writeCommand: null,
+      });
+    }
+
+    function signInAs(userId: string): void {
+      useAuthStore.setState({
+        contextMetadata: { userId, username: userId },
+        profile: { userId, userName: userId, email: `${userId}@example.com` },
+      });
+    }
+
+    beforeEach(() => {
+      signInAs("viewer-a");
+    });
+
+    afterEach(() => {
+      useAuthStore.getState().setSignedOut();
+    });
+
+    function frame(anchorRemovedAt: number | undefined): ChatRecordDelta {
+      return {
+        kind: "upsert",
+        epicId: EPIC,
+        record: {
+          ...streamedChatRecord("chat-a", "owner-1", "title chat-a"),
+          anchorRemovedAt,
+        },
+      };
+    }
+
+    it("fills from a stream frame, keeps it against a later frame without it, and drops it with the chat", () => {
+      const { store } = openStore();
+      const apply = (delta: ChatRecordDelta): void => {
+        store.getState().applyChatRecordRefDelta(delta, signedInViewerId());
+      };
+
+      apply(frame(FIRST));
+      expect(removedAtOf(store.getState().chatRecordRefs)).toBe(FIRST);
+
+      apply(frame(undefined));
+      expect(removedAtOf(store.getState().chatRecordRefs)).toBe(FIRST);
+
+      apply({
+        kind: "remove",
+        epicId: EPIC,
+        chatId: "chat-a",
+        reason: "deleted",
+      });
+      expect(store.getState().chatRecordRefs.byKey[key]).toBeUndefined();
+    });
+
+    it("empties for a new viewer", () => {
+      const { store } = openStore();
+      store
+        .getState()
+        .applyChatRecordRefs([stating(FIRST)], null, true, signedInViewerId());
+      expect(removedAtOf(store.getState().chatRecordRefs)).toBe(FIRST);
+
+      signInAs("viewer-b");
+
+      expect(store.getState().chatRecordRefs.byKey).toEqual({});
+    });
+  });
+});
