@@ -6,7 +6,11 @@ import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { hasStatedOrKeptRole } from "@/lib/bots-in-tasks/chat-powers";
-import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import {
+  useChatCreatedHere,
+  useTaskBotCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
+import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   isTailHydrated,
@@ -21,29 +25,34 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
  * thread of one. A child agent's chat keeps the full transcript, and so does
  * any chat drawn with no task open, and a chat with no stated kind, which
  * opens in the classic view until its host labels it.
+ *
+ * A new task's first chat, made by this window, is its bot before its record
+ * arrives: its host makes it the task's bot, so its first paint is already
+ * the conversation. A host on an older Traycer labels no chat, so there it
+ * waits for the record like any other. Once the record is here it decides.
  */
 export function useIsCourierChat(chatId: string): boolean {
   const createdHere = useChatCreatedHere(chatId);
+  const taskBotCreatedHere = useTaskBotCreatedHere(chatId);
   const laneHostId = useEpicSessionHostId();
+  const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
   return useMaybeEpicStore((s) => {
+    if (!Object.hasOwn(s.chats.byId, chatId)) {
+      return taskBotCreatedHere && !laneHostRunsOlder;
+    }
     const role = taskChatRole(s, chatId);
     if (role !== "bot" && role !== "thread") return false;
-    const chat = Object.hasOwn(s.chats.byId, chatId)
-      ? s.chats.byId[chatId]
-      : null;
+    const chat = s.chats.byId[chatId];
     return hasStatedOrKeptRole(
-      chat === null
-        ? null
-        : {
-            chatId,
-            ownerUserId: chat.userId,
-            chatKind: chat.chatKind ?? null,
-            threadOf: chat.threadOf ?? null,
-          },
+      {
+        chatId,
+        ownerUserId: chat.userId,
+        chatKind: chat.chatKind ?? null,
+        threadOf: chat.threadOf ?? null,
+      },
       createdHere,
       {
-        onLane:
-          chat !== null && laneHostId !== null && chat.hostId === laneHostId,
+        onLane: laneHostId !== null && chat.hostId === laneHostId,
         result: s.chatMigration.result,
       },
     );
