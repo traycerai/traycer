@@ -304,7 +304,12 @@ describe("providers.list downgrade from major 10", () => {
       })),
     });
 
-    const result = downgradeResponseAcrossMajors(listRegistry, 10, 1, canonical);
+    const result = downgradeResponseAcrossMajors(
+      listRegistry,
+      10,
+      1,
+      canonical,
+    );
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(stringValuesAtKey(result.value, "providerId")).toContain(
