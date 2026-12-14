@@ -12,6 +12,7 @@ import {
   type SandboxSource,
 } from "@/components/sandbox/sandbox-frame";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import { SANDBOX_SCROLL_GESTURE_EVENT } from "@/lib/sandbox/bridge-host";
 import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
 import {
   type ArtifactManifest,
@@ -180,6 +181,36 @@ function pageError(message: string, nonce: string): unknown {
 }
 
 describe("<SandboxFrame /> canvas notifications", () => {
+  it("distinguishes a forwarded wheel from a chained touch direction", async () => {
+    const { frameWindow, nonce } = await mountServed(true);
+    const frame = screen.getByTitle("Canvas page");
+    const details: unknown[] = [];
+    frame.addEventListener(SANDBOX_SCROLL_GESTURE_EVENT, (event) => {
+      if (event instanceof CustomEvent) details.push(event.detail);
+    });
+    post(documentReady(nonce), frameWindow);
+    post(
+      {
+        jsonrpc: "2.0",
+        method: "traycer/notifications/wheel",
+        params: { deltaX: 0, deltaY: 20 },
+      },
+      frameWindow,
+    );
+    post(
+      {
+        jsonrpc: "2.0",
+        method: "traycer/notifications/scroll-gesture",
+        params: { direction: "toward-end" },
+      },
+      frameWindow,
+    );
+    expect(details).toEqual([
+      { direction: "toward-end", source: "wheel" },
+      "toward-end",
+    ]);
+  });
+
   it("delivers a canvas notification from the frame's own window once the nonce is proven", async () => {
     const { listeners, frameWindow, nonce } = await mountServed(true);
     post(documentReady(nonce), frameWindow);

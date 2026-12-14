@@ -3,6 +3,14 @@ import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { withholdPersonReactionRows } from "@/components/chat/chat-special-segment";
 import {
+  currentFollowIndexGapCanBeOmitted,
+  currentFollowOmittedOrdinals,
+  currentWindowCanProveRow,
+  currentWindowCanProveUnavailable,
+  hasCurrentUnavailableDeclaration,
+} from "@/components/chat/chat-follow-window-proof";
+import { isTranscriptListRowUnchanged } from "@/components/chat/chat-stable-rows";
+import {
   savedReaderAnchorFields,
   readingViewOffset,
   resolveReaderAnchorNode,
@@ -527,19 +535,17 @@ function courierRowView({
         true
     );
   };
+  const canHide = (entry: RowSkeletonEntry | null): boolean =>
+    entry === null ||
+    (entry.rowId !== greetingEndRowId &&
+      (cut?.kind !== "fold" || entry.createdAt >= cut.before));
+  const hidesIndexedRow = (entry: RowSkeletonEntry): boolean =>
+    canHide(entry) && courierHidesUnloadedRow(entry);
   return {
     withheldRowIds,
+    hidesIndexedRow,
     hidesUnloadedRow: (entry, ordinal) => {
-      if (
-        cut?.kind === "fold" &&
-        entry !== null &&
-        entry.createdAt < cut.before
-      ) {
-        return false;
-      }
-      if (entry !== null && entry.rowId === greetingEndRowId) return false;
-      // Answers arrive as user rows. The card can absorb the answer, so
-      // reserving a bubble before delivery can move the whole conversation.
+      if (!canHide(entry)) return false;
       if (
         ordinal >= tailStart &&
         (entry === null ||
@@ -548,7 +554,7 @@ function courierRowView({
       ) {
         return !holdsSavedPlace(entry);
       }
-      return courierHidesUnloadedRow(entry);
+      return entry !== null && hidesIndexedRow(entry);
     },
   };
 }
@@ -879,6 +885,21 @@ interface FreeRestoreGeometry {
  * recovery reshapes the list under the reader, so a strict-bottom landing
  * during it is the list's, not the reader's.
  */
+function parkedRestoreHasCurrentAbsence(
+  window: TranscriptWindow,
+  row: { readonly key: string; readonly ordinal: number },
+  parked: { readonly key: string; readonly ordinal: number } | null,
+): boolean {
+  return (
+    parked?.ordinal === row.ordinal &&
+    parked.key === row.key &&
+    window.skeletonComplete &&
+    !window.invalidated &&
+    window.skeleton[row.ordinal]?.rowId === row.key &&
+    hasCurrentUnavailableDeclaration(window, row.ordinal, row.key)
+  );
+}
+
 function isTranscriptWindowRecovering(
   window: TranscriptWindow | null,
 ): boolean {
@@ -898,6 +919,95 @@ function isRowServedWhole(
   rowId: string,
 ): boolean {
   return window?.spans.some((span) => span.rowIds.includes(rowId)) === true;
+}
+
+function hasCurrentFollowBaseline(
+  state: ChatSessionState | undefined,
+  baselineEpoch: number,
+): boolean {
+  return (
+    state !== undefined &&
+    state.connectionStatus === "open" &&
+    state.snapshotLoaded &&
+    baselineEpoch !== NO_TRANSCRIPT_BASELINE &&
+    state.connectionEpoch === state.transcriptBaselineEpoch &&
+    baselineEpoch === state.transcriptBaselineEpoch
+  );
+}
+
+function isFollowWindowRowCurrent(input: {
+  readonly state: ChatSessionState;
+  readonly window: TranscriptWindow | null;
+  readonly row: TranscriptListRow;
+  readonly view: TranscriptRowView | null;
+  readonly readerId: string;
+}): boolean {
+  const { state, window, row, view, readerId } = input;
+  if (window === null) return row.kind === "hydrated";
+  if (window !== state.transcriptWindow) return false;
+  let proven: boolean;
+  switch (row.kind) {
+    case "placeholder":
+      if (row.provenance !== "index") return false;
+      if (row.unavailable !== true) {
+        if (row.key.startsWith("setup-card:"))
+          state.requestPassiveFollowBodyProof(row.ordinal, readerId);
+        return false;
+      }
+      proven = currentWindowCanProveUnavailable(
+        window,
+        state.transcriptWindow,
+        { ...row, hidesIndexedRow: view?.hidesIndexedRow },
+      );
+      break;
+    case "hydrated":
+      proven = currentWindowCanProveRow(window, state.transcriptWindow, {
+        ...row,
+        hidesIndexedRow: view?.hidesIndexedRow,
+      });
+      break;
+    default:
+      return false;
+  }
+  if (
+    !proven &&
+    (window.passiveFollowBodyFences.size > 0 ||
+      row.key.startsWith("setup-card:"))
+  ) {
+    // The settled passive latch is asking about this rendered suffix.
+    state.requestPassiveFollowBodyProof(
+      row.ordinal ?? window.rowCount - 1,
+      readerId,
+    );
+  }
+  return proven;
+}
+
+function followWindowEvidenceChanged(
+  previous: TranscriptWindow | null,
+  current: TranscriptWindow | null,
+): boolean {
+  return (
+    previous !== current &&
+    (previous?.spans !== current?.spans ||
+      previous?.passiveFollowBodyFences !== current?.passiveFollowBodyFences ||
+      followWindowIndexEvidenceChanged(previous, current))
+  );
+}
+
+function followWindowIndexEvidenceChanged(
+  previous: TranscriptWindow | null,
+  current: TranscriptWindow | null,
+): boolean {
+  return (
+    previous?.skeletonComplete !== current?.skeletonComplete ||
+    previous?.skeletonStreamCoveredThrough !==
+      current?.skeletonStreamCoveredThrough ||
+    previous?.unavailableRowOrdinals !== current?.unavailableRowOrdinals ||
+    previous?.unavailableRowIds !== current?.unavailableRowIds ||
+    previous?.unavailableRowProofWithheld !==
+      current?.unavailableRowProofWithheld
+  );
 }
 
 /** LegendList's web implementation can return null before its scroll element
@@ -2835,6 +2945,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       transcriptWindow,
     ],
   );
+  const followOmittedOrdinals = useMemo(
+    () =>
+      currentFollowOmittedOrdinals(transcriptWindow, rowView?.withheldRowIds),
+    [rowView, transcriptWindow],
+  );
   // Every row of the chat this view draws. The list is given a slice of these
   // (`listRows` below); anything that reasons about the whole chat reads this.
   const chatRows = useMemo(
@@ -3154,6 +3269,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const readerCapture =
     visible && readerSnapshot?.detached ? readerSnapshot.capture : null;
   const readerSession = useExistingChatSessionHandle(epicId, taskId, hostId);
+  const completeFollowProof = useCallback((): void => {
+    readerSession?.store.getState().completePassiveFollowBodyProof(instanceId);
+  }, [readerSession, instanceId]);
+  useLayoutEffect(() => completeFollowProof, [completeFollowProof]);
   useLayoutEffect(
     () =>
       readerSession?.store.subscribe((next, previous) => {
@@ -3481,6 +3600,58 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const isTailOutsideList = useCallback(
     (): boolean => !resolvedRowSliceRef.current.touchesTail,
     [],
+  );
+  const isFollowTailRowCurrent = useCallback(
+    (row: TranscriptListRow): boolean => {
+      const state = readerSession?.store.getState();
+      if (
+        state === undefined ||
+        !hasCurrentFollowBaseline(state, baselineEpoch) ||
+        pendingScrollRequestLandingRef.current !== null ||
+        !resolvedRowSliceRef.current.touchesTail
+      )
+        return false;
+      const rowIndex = rowIndexByKeyRef.current.get(row.key);
+      const committedRow =
+        rowIndex === undefined ? undefined : listRowsRef.current[rowIndex];
+      if (
+        committedRow === undefined ||
+        committedRow.key !== row.key ||
+        !isTranscriptListRowUnchanged(committedRow, row)
+      )
+        return false;
+      return isFollowWindowRowCurrent({
+        state,
+        window: transcriptWindowRef.current,
+        row,
+        view: rowView,
+        readerId: instanceId,
+      });
+    },
+    [baselineEpoch, instanceId, readerSession, rowView],
+  );
+  const isFollowIndexedGapOmitted = useCallback(
+    (ordinal: number): boolean => {
+      const state = readerSession?.store.getState();
+      const window = transcriptWindowRef.current;
+      if (
+        state === undefined ||
+        window === null ||
+        window !== state.transcriptWindow ||
+        !hasCurrentFollowBaseline(state, baselineEpoch) ||
+        pendingScrollRequestLandingRef.current !== null ||
+        !resolvedRowSliceRef.current.touchesTail
+      )
+        return false;
+      return currentFollowIndexGapCanBeOmitted(
+        window,
+        ordinal,
+        rowView?.hidesIndexedRow,
+        (fromOrdinal) =>
+          state.requestPassiveFollowBodyProof(fromOrdinal, instanceId),
+      );
+    },
+    [baselineEpoch, instanceId, readerSession, rowView],
   );
 
   // --- The list's slice of the chat (`transcript-row-slice.ts`) -------------
@@ -4310,6 +4481,25 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (isAtEndRef.current === isFollowing && modeAlreadyMatches) return;
       if (isFollowing) {
         setFollowingEndFromTimelinePosition();
+        const list = chatTimelineRef.current;
+        const node = list === null ? null : getScrollableNodeOrNull(list);
+        if (
+          timelineScrollModeRef.current === "following-end" &&
+          wasSurfaceVisibleRef.current &&
+          node !== null &&
+          node.clientHeight > 0
+        ) {
+          // A grant at the current end may emit no scroll event. Keep the
+          // visible snapshot's mode current before a same-tick hide.
+          lastVisibleScrollSnapshotRef.current = {
+            mode: "following-end",
+            anchorMessageId: null,
+            anchorRowKey: null,
+            anchorIndex: null,
+            offset: 0,
+          };
+          lastVisibleScrollTopRef.current = node.scrollTop;
+        }
       } else {
         // A following-to-free transition is NOT necessarily reader intent -
         // it is also the expected geometry of the hydration catch-up's OWN
@@ -4396,7 +4586,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // wheel down there, it is the reader asking for the end; at an edge
         // of the slice it is the reader asking for the rows beyond it.
         if (movedNothing) {
-          if (towardEnd) followLatchRef.current?.followEndIfPermitted();
+          if (towardEnd && resolvedRowSliceRef.current.touchesTail)
+            followLatchRef.current?.noteReaderKeyAtEnd();
           checkRowSlice(true);
         }
       };
@@ -4444,15 +4635,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   useLayoutEffect(() => {
     messagesRef.current = messages;
-    const wasRecovering = isTranscriptWindowRecovering(
-      transcriptWindowRef.current,
-    );
+    const previousWindow = transcriptWindowRef.current;
+    const wasRecovering = isTranscriptWindowRecovering(previousWindow);
     transcriptWindowRef.current = transcriptWindow;
     // The timeline's maintenance for this commit ran in its own layout
     // effect, before this one, against the window still recovering. Reconcile
     // once now so a reader the finished recovery left at the strict bottom is
     // granted follow under the ordinary clamp contract.
-    if (wasRecovering && !isTranscriptWindowRecovering(transcriptWindow)) {
+    if (
+      (wasRecovering && !isTranscriptWindowRecovering(transcriptWindow)) ||
+      followWindowEvidenceChanged(previousWindow, transcriptWindow)
+    ) {
       followLatchRef.current?.followEndIfPermitted();
     }
   }, [messages, transcriptWindow]);
@@ -6250,6 +6443,31 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     void list.scrollToEnd({ animated: false });
   });
 
+  const replayEndIfNeeded = useEffectEvent((mode: string): boolean => {
+    if (parkedRowRef.current !== null) {
+      showLatestOnReplay();
+      return true;
+    }
+    if (mode !== "following-end") return false;
+    const readerGeneration = readerPositionGenerationRef.current;
+    const navigationGeneration = anchorUserScrollGenerationRef.current;
+    followLatchRef.current?.requestPassiveReplay(
+      "visibility-replay",
+      () =>
+        wasSurfaceVisibleRef.current &&
+        readerPositionGenerationRef.current === readerGeneration &&
+        anchorUserScrollGenerationRef.current === navigationGeneration &&
+        pendingScrollRequestLandingRef.current === null,
+      () => {
+        const list = chatTimelineRef.current;
+        if (list === null) return;
+        logEndNavigation("visibility-replay");
+        void list.scrollToEnd({ animated: false });
+      },
+    );
+    return true;
+  });
+
   useLayoutEffect(() => {
     const wasVisible = wasSurfaceVisibleRef.current;
     wasSurfaceVisibleRef.current = visible;
@@ -6347,11 +6565,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       identity,
       chatRowsRef.current.map((row) => row.key),
     );
-    // Reopen the temporary view without accepting it as the saved position.
-    if (parkedRowRef.current !== null || replay.mode === "following-end") {
-      showLatestOnReplay();
-      return;
-    }
+    if (replayEndIfNeeded(replay.mode)) return;
     if (replay.anchorMessageId === null) return;
     rememberVisibilityReplaySource();
     // Re-arm the same persistence/correction gate used by mount-time restore.
@@ -6684,36 +6898,77 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
   }, [chatRows, listRows, releaseParkedRow]);
 
-  // A saved coordinate found to be gone retires and the reader follows the
-  // latest, through `scrollToEnd`, which sets state: a microtask, as an effect
-  // body may not set state itself. An effect event rather than a dependency:
-  // the effect re-runs on `listRows`, and must not also re-run because the
-  // callback's identity moved.
-  const followLatestOverGoneAnchor = useEffectEvent((): void => {
-    queueMicrotask(() => {
-      scrollToEnd(false, "saved-anchor-gone");
-    });
-  });
+  // Once a saved coordinate is proved gone, retire that restore and ask the
+  // latch to follow only if the current reader and rendered tail permit it.
+  const followLatestOverGoneAnchor = useEffectEvent(
+    (parkedRestoreOwnsEnd: boolean): void => {
+      const readerGeneration = readerPositionGenerationRef.current;
+      const navigationGeneration = anchorUserScrollGenerationRef.current;
+      const pendingAnchor = pendingHydrationRestoreAnchorIdRef.current;
+      const restorePending = restorePersistencePendingRef.current;
+      const isCurrent = (): boolean =>
+        wasSurfaceVisibleRef.current &&
+        readerPositionGenerationRef.current === readerGeneration &&
+        anchorUserScrollGenerationRef.current === navigationGeneration &&
+        pendingHydrationRestoreAnchorIdRef.current === pendingAnchor &&
+        restorePersistencePendingRef.current === restorePending &&
+        pendingScrollRequestLandingRef.current === null;
+      queueMicrotask(() => {
+        if (!isCurrent()) return;
+        // A parked mount has never installed the saved reading position.
+        // A current unavailable declaration ends that restore at its fallback
+        // destination. The generation checks still let a reader or jump win.
+        if (parkedRestoreOwnsEnd) {
+          scrollToEnd(false, "saved-anchor-gone");
+          return;
+        }
+        pendingHydrationRestoreAnchorIdRef.current = null;
+        forgetPendingHydrationRestore(identity);
+        acceptExhaustedPersistedRestoreFallback(
+          restorePersistencePendingRef,
+          pendingMeasuredFreeRestoreRef,
+        );
+        const latch = followLatchRef.current;
+        latch?.noteRestoreLanded();
+        const fallbackIsCurrent = (): boolean =>
+          wasSurfaceVisibleRef.current &&
+          readerPositionGenerationRef.current === readerGeneration &&
+          anchorUserScrollGenerationRef.current === navigationGeneration &&
+          pendingHydrationRestoreAnchorIdRef.current === null &&
+          !restorePersistencePendingRef.current &&
+          pendingScrollRequestLandingRef.current === null;
+        latch?.requestPassiveReplay(
+          "saved-anchor-gone",
+          fallbackIsCurrent,
+          () => {
+            scrollToEnd(false, "saved-anchor-gone");
+          },
+        );
+      });
+    },
+  );
   // A whole-row anchor clamped to a nearby row keeps that landing. So does a
   // saved row drawn cold, at the landing its placeholder gave: the coordinate
   // held for its hydration is released, and that landing is the reader's to
   // save. A mount parked at the tail has landed nowhere, and a part of a turn
   // has no neighbour to settle for, so those follow the latest once the saved
   // row is proved gone.
-  const retireGoneAnchor = useEffectEvent((): void => {
-    if (initialParkAtEnd || isSavedTurnPart) {
-      followLatestOverGoneAnchor();
-      return;
-    }
-    if (!holdsSavedCoordinate) return;
-    pendingHydrationRestoreAnchorIdRef.current = null;
-    forgetPendingHydrationRestore(identity);
-    acceptExhaustedPersistedRestoreFallback(
-      restorePersistencePendingRef,
-      pendingMeasuredFreeRestoreRef,
-    );
-    followLatchRef.current?.noteRestoreLanded();
-  });
+  const retireGoneAnchor = useEffectEvent(
+    (parkedRestoreOwnsEnd: boolean): void => {
+      if (initialParkAtEnd || isSavedTurnPart) {
+        followLatestOverGoneAnchor(parkedRestoreOwnsEnd);
+        return;
+      }
+      if (!holdsSavedCoordinate) return;
+      pendingHydrationRestoreAnchorIdRef.current = null;
+      forgetPendingHydrationRestore(identity);
+      acceptExhaustedPersistedRestoreFallback(
+        restorePersistencePendingRef,
+        pendingMeasuredFreeRestoreRef,
+      );
+      followLatchRef.current?.noteRestoreLanded();
+    },
+  );
   // A steer renamed the saved turn's rows, so the saved id itself never
   // arrives. Replay the part a drawn slice now names; once every slice is
   // drawn and none does, the segment is gone and the reader follows the
@@ -6738,7 +6993,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         return;
       }
       if (split.state.anchorMessageId === null) {
-        followLatestOverGoneAnchor();
+        followLatestOverGoneAnchor(false);
         return;
       }
       restorePersistedTimelineLocation(
@@ -6764,7 +7019,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         rowKeys,
       );
       if (!neighbor?.anchorMessageId) {
-        retireGoneAnchor();
+        retireGoneAnchor(false);
         return;
       }
       const key = neighbor.anchorMessageId;
@@ -6855,8 +7110,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         window?.unavailableRowIds.includes(row.key) ||
         window?.unavailableRowOrdinals.includes(row.ordinal)
       ) {
+        const parkedRestoreOwnsEnd = parkedRestoreHasCurrentAbsence(
+          window,
+          row,
+          parkedRowRef.current,
+        );
         releaseParkedRow();
-        retireGoneAnchor();
+        retireGoneAnchor(parkedRestoreOwnsEnd);
         return true;
       }
       if (
@@ -6927,7 +7187,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (ownerRow.kind !== "placeholder") {
         // Served whole, its body proves no part carries the saved segment.
         if (isRowServedWhole(transcriptWindowRef.current, ownerRow.key)) {
-          retireGoneAnchor();
+          retireGoneAnchor(false);
         }
         return;
       }
@@ -7323,6 +7583,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       resolveSuppressedEndLanding={resolveSuppressedEndLanding}
       isReattachSuppressed={isReattachSuppressed}
       isTailOutsideList={isTailOutsideList}
+      isFollowTailRowCurrent={isFollowTailRowCurrent}
+      onFollowProofComplete={completeFollowProof}
+      followIndexedRowCount={transcriptWindow?.rowCount}
+      followOmittedOrdinals={followOmittedOrdinals}
+      isFollowIndexedGapOmitted={isFollowIndexedGapOmitted}
       isTranscriptWindowInvalidated={transcriptWindow?.invalidated === true}
       navigationHighlightedMessageId={navigationHighlight?.messageId ?? null}
       navigationHighlightedBlockId={navigationHighlight?.blockId ?? null}

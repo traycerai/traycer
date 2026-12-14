@@ -27,6 +27,7 @@ import type { ChatTranscriptRowHeightMemory } from "@/components/chat/chat-trans
 interface ChatTranscriptPlaceholderRowProps {
   readonly entry: RowSkeletonEntry | null;
   readonly ordinal: number;
+  readonly unavailableStamp?: string;
   /**
    * What this transcript has measured so far. `null` on a surface with no
    * memory of its own, which falls back to the raw byte estimate.
@@ -53,6 +54,7 @@ function ChatTranscriptPlaceholderRowImpl({
   entry,
   ordinal,
   heightMemory,
+  unavailableStamp,
 }: ChatTranscriptPlaceholderRowProps): React.JSX.Element {
   const readingWidth = useReadingWidthStyle();
   const height =
@@ -115,6 +117,7 @@ function ChatTranscriptPlaceholderRowImpl({
   return (
     <div
       data-testid="chat-transcript-placeholder-row"
+      data-follow-unavailable={unavailableStamp}
       data-ordinal={ordinal}
       aria-hidden="true"
       className={cn(

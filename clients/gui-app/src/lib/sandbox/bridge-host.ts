@@ -123,7 +123,8 @@ export type SandboxScrollDirection = "toward-end" | "away-from-end";
 
 /**
  * Dispatched (bubbling) on the frame element for each wheel or swipe inside
- * the frame, with a {@link SandboxScrollDirection} as `detail`. Input in the
+ * the frame. Chained touch reports a {@link SandboxScrollDirection}; a
+ * handed-off wheel reports `{ direction, source: "wheel" }`. Input in the
  * frame's own document never reaches the listeners around the frame, so a
  * scroll container that tells reader scrolling from layout listens for this.
  */

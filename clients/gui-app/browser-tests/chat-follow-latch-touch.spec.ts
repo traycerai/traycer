@@ -38,6 +38,10 @@ declare global {
     /** Written by the fixture: grows the rendered row nearest above the
      *  view, which the list compensates by moving `scrollTop`. */
     __growRowAboveView?: () => string | null;
+    __setRecovery?: (recovering: boolean) => void;
+    __keepFirstRows?: (count: number) => void;
+    __renderedTailProof?: (key: string) => boolean;
+    __setRowStamp?: (key: string, stamp: string) => void;
   }
 }
 
@@ -139,7 +143,12 @@ async function expectReadingPositionKept(
 
   await streamContent(page);
   const afterStream = await waitForScrollSettle(page);
-  expect(await following(page)).toBe("false");
+  expect(
+    await following(page),
+    await page.evaluate(
+      () => document.body.dataset.followGrant ?? "no follow grant",
+    ),
+  ).toBe("false");
   expect(afterStream.scrollHeight).toBeGreaterThan(afterSwipe.scrollHeight);
   const after = await readingRow(page);
   const kept = `the reader's position is kept: ${JSON.stringify({ before, after })}`;
@@ -190,6 +199,26 @@ test.describe("touch", () => {
         afterStream.scrollTop -
         afterStream.clientHeight,
     ).toBeLessThanOrEqual(1);
+  });
+
+  test("a detached reader's own touch travel to the tail follows", async ({
+    page,
+  }) => {
+    await loadFollowingAtEnd(page);
+    await swipe(page, SWIPE_FROM, SWIPE_TO, 12);
+    await waitForScrollSettle(page);
+    expect(await following(page)).toBe("false");
+    await swipe(page, { x: 195, y: 550 }, { x: 195, y: 100 }, 12);
+    const afterFirst = await waitForScrollSettle(page);
+    if (
+      afterFirst.scrollHeight - afterFirst.scrollTop - afterFirst.clientHeight >
+      1
+    ) {
+      expect(await following(page)).toBe("false");
+      await swipe(page, { x: 195, y: 550 }, { x: 195, y: 100 }, 12);
+    }
+    await expectAtTail(page);
+    expect(await following(page)).toBe("true");
   });
 });
 
@@ -353,6 +382,54 @@ test.describe("touch toward the end while the stream grows", () => {
 });
 
 test.describe("wheel (desktop control)", () => {
+  test("rendered tail proof rejects a same-key stale body at the real measured size", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 700 });
+    await loadFollowingAtEnd(page);
+    const reading = await readingRow(page);
+    await expect
+      .poll(() =>
+        page.evaluate((key) => window.__renderedTailProof?.(key), reading.id),
+      )
+      .toBe(true);
+    await page.evaluate(() => window.__setRowStamp?.("row-39", "stale"));
+    expect(
+      await page.evaluate(
+        (key) => window.__renderedTailProof?.(key),
+        reading.id,
+      ),
+    ).toBe(false);
+  });
+  test("a recovery clamp after a short wheel stays detached until a new wheel at the bottom", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 700 });
+    await loadFollowingAtEnd(page);
+    await page.mouse.move(195, 350);
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: -1000 }], 0);
+    await waitForScrollSettle(page);
+    expect(await following(page)).toBe("false");
+    await page.evaluate(() => window.__setRecovery?.(true));
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: 50 }], 0);
+    const short = await waitForScrollSettle(page);
+    expect(
+      short.scrollHeight - short.scrollTop - short.clientHeight,
+    ).toBeGreaterThan(100);
+    const reading = await readingRow(page);
+    const index = Number(reading.id.replace("row-", ""));
+    expect(Number.isInteger(index)).toBe(true);
+    await page.evaluate((count) => window.__keepFirstRows?.(count), index + 1);
+    const clamped = await waitForScrollSettle(page);
+    expect(
+      clamped.scrollHeight - clamped.scrollTop - clamped.clientHeight,
+    ).toBeLessThanOrEqual(1);
+    await page.evaluate(() => window.__setRecovery?.(false));
+    await nextFrames(page, 8);
+    expect(await following(page)).toBe("false");
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: 40 }], 0);
+    expect(await following(page)).toBe("true");
+  });
   test("a wheel scroll away from the end keeps the reading position when new content arrives", async ({
     page,
   }) => {

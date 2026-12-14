@@ -16,12 +16,16 @@ import {
 } from "@/components/chat/chat-timeline-row-share";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
+  renderedRowStamp,
+  renderedTailIsCurrent,
+} from "@/components/chat/chat-rendered-tail-proof";
+import { useCommittedReaderAnchor } from "@/components/chat/chat-reader-anchor-projection";
+import {
   createContext,
   memo,
   use,
   useCallback,
   useLayoutEffect,
-  useInsertionEffect,
   useMemo,
   useRef,
   useState,
@@ -274,6 +278,13 @@ export interface ChatTimelineProps {
    * then: the list's bottom is not the chat's.
    */
   readonly isTailOutsideList?: () => boolean;
+  readonly isFollowTailRowCurrent?: (row: TranscriptListRow) => boolean;
+  readonly onFollowProofComplete?: (() => void) | undefined;
+  readonly followIndexedRowCount?: number | undefined;
+  readonly followOmittedOrdinals?: ReadonlySet<number> | undefined;
+  readonly isFollowIndexedGapOmitted?:
+    | ((ordinal: number) => boolean)
+    | undefined;
   readonly readerAnchor?: LegendListReaderAnchor | undefined;
   readonly readerAnchorSourceForProp?:
     | ChatTimelineFollowLatch["readerAnchor"]
@@ -351,6 +362,11 @@ export const ChatTimeline = memo(function ChatTimeline({
   resolveSuppressedEndLanding,
   isReattachSuppressed,
   isTailOutsideList,
+  isFollowTailRowCurrent,
+  onFollowProofComplete,
+  followIndexedRowCount,
+  followOmittedOrdinals,
+  isFollowIndexedGapOmitted,
   readerAnchor,
   readerAnchorSourceForProp,
   onReaderAnchorSource,
@@ -379,6 +395,58 @@ export const ChatTimeline = memo(function ChatTimeline({
       structuralCommitUnsettledRef.current || isReattachSuppressed?.() === true,
     [isReattachSuppressed],
   );
+  const isPassiveReattachProven = useCallback(
+    (key: string): boolean => {
+      const list = listRef.current;
+      return (
+        list !== null &&
+        isFollowTailRowCurrent !== undefined &&
+        renderedTailIsCurrent(list, rows, key, {
+          indexedRowCount: followIndexedRowCount,
+          omittedOrdinals: followOmittedOrdinals,
+          isIndexedGapOmitted: isFollowIndexedGapOmitted,
+          onProven: onFollowProofComplete,
+          isCurrent: (row, element) => {
+            if (!isFollowTailRowCurrent(row)) return false;
+            if (row.kind === "placeholder" && row.unavailable === true) {
+              const rendered = element.querySelector(
+                "[data-follow-unavailable]",
+              );
+              if (!(rendered instanceof HTMLElement)) return false;
+              const style = getComputedStyle(rendered);
+              return (
+                style.visibility !== "hidden" &&
+                style.contentVisibility !== "hidden" &&
+                style.display !== "none" &&
+                rendered.getAttribute("data-follow-unavailable") ===
+                  renderedRowStamp(row)
+              );
+            }
+            if (row.kind !== "hydrated") return false;
+            const rendered = element.querySelector("[data-row-key]");
+            if (!(rendered instanceof HTMLElement)) return false;
+            const style = getComputedStyle(rendered);
+            return (
+              style.visibility !== "hidden" &&
+              style.contentVisibility !== "hidden" &&
+              rendered.getAttribute("data-row-key") === row.key &&
+              rendered.getAttribute("data-follow-stamp") ===
+                renderedRowStamp(row.model)
+            );
+          },
+        })
+      );
+    },
+    [
+      followIndexedRowCount,
+      followOmittedOrdinals,
+      isFollowIndexedGapOmitted,
+      isFollowTailRowCurrent,
+      listRef,
+      onFollowProofComplete,
+      rows,
+    ],
+  );
 
   // See the hook's own doc comment. Bottom-follow is owned entirely here
   // now - LegendList's own `maintainScrollAtEnd` is never passed at all
@@ -394,6 +462,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       resolveSuppressedEndLanding,
       isReattachSuppressed: isLatchReattachSuppressed,
       isTailOutsideList,
+      isPassiveReattachProven,
       onReaderContact,
     },
   );
@@ -415,28 +484,12 @@ export const ChatTimeline = memo(function ChatTimeline({
   }, [onReaderAnchorSource, readerAnchorSource]);
 
   const canHoldReaderAnchor = followLatch.canHoldReaderAnchor;
-  const committedReaderAnchor = useMemo(() => {
-    if (
-      readerAnchor === undefined ||
-      readerAnchorSourceForProp !== readerAnchorSource
-    ) {
-      return undefined;
-    }
-    return {
-      ...readerAnchor,
-      canHold: () => canHoldReaderAnchor(readerAnchor.generation),
-    };
-  }, [
-    canHoldReaderAnchor,
-    readerAnchor,
-    readerAnchorSource,
-    readerAnchorSourceForProp,
-  ]);
-  useInsertionEffect(() => {
-    if (committedReaderAnchor !== undefined) {
-      noteReaderAnchorSupplied(committedReaderAnchor.generation);
-    }
-  }, [noteReaderAnchorSupplied, committedReaderAnchor]);
+  const committedReaderAnchor = useCommittedReaderAnchor({
+    anchor: readerAnchor,
+    sourceIsCurrent: readerAnchorSourceForProp === readerAnchorSource,
+    canHold: canHoldReaderAnchor,
+    noteSupplied: noteReaderAnchorSupplied,
+  });
 
   // A row whose MCP App is fullscreen stays mounted wherever the list scrolls:
   // unmounting it would destroy the app's document (`overlay-owner.ts`).
@@ -547,6 +600,9 @@ export const ChatTimeline = memo(function ChatTimeline({
             entry={item.entry}
             ordinal={item.ordinal}
             heightMemory={rowHeightMemory}
+            unavailableStamp={
+              item.unavailable === true ? renderedRowStamp(item) : undefined
+            }
           />
         );
       }
@@ -1169,6 +1225,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     <div
       data-message-id={message.id}
       data-row-key={rowKey}
+      data-follow-stamp={renderedRowStamp(message)}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         // The message box's column, as a bot's row has it: the reading width
@@ -1358,6 +1415,7 @@ function CourierTimelineRow({
     <div
       data-message-id={message.id}
       data-row-key={rowKey}
+      data-follow-stamp={renderedRowStamp(message)}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         "mx-auto box-content flex w-[calc(100%-2rem)] flex-col rounded-lg px-4 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",

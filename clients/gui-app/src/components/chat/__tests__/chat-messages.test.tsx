@@ -5404,14 +5404,14 @@ describe("ChatMessages scroll policy", () => {
         return { view, scrollNode, end, messages };
       }
 
-      it("follows again once the turn ends under a reader the end pad's reset clamped onto the end", async () => {
+      it("keeps a reader detached when an end-pad clamp settles without proof", async () => {
         const { view, scrollNode, messages } =
           await heldAtNewEndWhileTurnRuns();
 
         view.rerenderMessages(messages);
         await advanceLegendListFrames(2);
 
-        expect(scrollNode.dataset.scrollMode).toBe("following-end");
+        expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
         view.unmount();
       });
 
@@ -8332,7 +8332,7 @@ describe("ChatMessages scroll policy", () => {
     ])(
       "a complete skeleton that is $label",
       ({ recovering }: { recovering: Partial<TranscriptWindow> }) => {
-        it("keeps a saved part waiting at the tail until recovery ends, then follows the latest", async () => {
+        it("keeps a saved part waiting through recovery and does not follow an unproven tail", async () => {
           // Recovery renames rows under the reader: a row missing from the
           // list proves nothing until the window settles.
           const rowCount = 60;
@@ -8392,7 +8392,8 @@ describe("ChatMessages scroll policy", () => {
           view.rerenderWith({ transcriptWindow: settledWindow });
           await waitForNavigationSettle();
           await waitFor(() => {
-            expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+            expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+            expect(pendingHydrationRestore(identity)).toBeNull();
             expect(legendListRefHolder.current?.getState().isAtEnd).toBe(true);
           });
           view.unmount();
@@ -8400,7 +8401,7 @@ describe("ChatMessages scroll policy", () => {
       },
     );
 
-    it("keeps a saved part waiting while its owner is drawn but not served whole, then follows the latest once a fresh span serves it without the segment", async () => {
+    it("retires a missing saved part without following an unproven tail", async () => {
       // A stale body can draw part of a row. Without the saved segment it
       // proves nothing until the host serves the row whole.
       const rowCount = 80;
@@ -8486,9 +8487,10 @@ describe("ChatMessages scroll policy", () => {
       view.rerenderWith({ transcriptWindow: servedWindow });
       await waitForNavigationSettle();
       await waitFor(() => {
-        expect(getScrollNode().dataset.scrollMode).toBe("following-end");
-        expect(legendListRefHolder.current?.getState().isAtEnd).toBe(true);
+        expect(pendingHydrationRestore(identity)).toBeNull();
       });
+      expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+      expect(legendListRefHolder.current?.getState().isAtEnd).toBe(false);
       view.unmount();
     });
 
@@ -8634,10 +8636,10 @@ describe("ChatMessages scroll policy", () => {
       view.unmount();
     });
 
-    it("follows the latest once a split turn's cold slices hydrate without the saved segment", async () => {
+    it("retires a missing split segment without following cold tail rows", async () => {
       // The cold-to-gone transition: the mount waits on the slices, and when
       // every one is drawn and none names the segment, the pending coordinate
-      // is retired and the reader follows the latest.
+      // is retired without following an unproven tail.
       const rowCount = 60;
       const firstSliceOrdinal = 20;
       const turnRowId = "assistant:turn-cold-then-gone";
@@ -8744,22 +8746,15 @@ describe("ChatMessages scroll policy", () => {
         transcriptWindow: hydratedWindow,
       });
       await waitFor(() => {
-        expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).toBeNull();
       });
       await waitForNavigationSettle();
-      // The cold rows keep the list's estimated heights, so the DOM
-      // `scrollHeight` the harness overrides does not describe the end the
-      // list itself knows; the list's own end state does.
-      await waitFor(() => {
-        const list = legendListRefHolder.current;
-        if (list === null) throw new Error("LegendList ref is not mounted");
-        expect(list.getState().isAtEnd).toBe(true);
-      });
+      expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
 
       view.unmount();
       expect(peekSavedChatTabState(identity)).toMatchObject({
-        mode: "following-end",
-        anchorMessageId: null,
+        mode: "free-scrolling",
       });
     });
 
@@ -10049,7 +10044,7 @@ describe("ChatMessages scroll policy", () => {
       expect(persisted.anchorIndex).toBeGreaterThan(anchorIndex);
     });
 
-    it("a bottom-following reader returns to the newest true bottom after hidden growth", async () => {
+    it("a reader who departed before hiding stays detached through hidden growth", async () => {
       // The follow latch's permission is updated by publishing wheel intent
       // plus the resulting native `scroll` event. The manual `scrollTop =
       // 0` write below needs the shim's synthetic-event dispatch enabled,
@@ -10088,10 +10083,36 @@ describe("ChatMessages scroll policy", () => {
       rerenderWith({ visible: true });
       await settleLegendList();
 
-      await waitFor(() => {
-        assertTrueBottomGeometry();
+      expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+      expect(getScrollNode().scrollTop).toBe(0);
+    });
+
+    it("keeps an already-following reader at the new end after hidden growth", async () => {
+      const messages = makeCompletedTranscript(24);
+      const key = `t-visibility-following-${Math.random().toString(36).slice(2)}`;
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + messages.length * 90 + 40,
+      );
+      const { rerenderWith, rerenderMessages } = renderChatMessages({
+        messages,
+        scrollStateKey: key,
       });
-      expect(isJumpPillVisible()).toBe(false);
+      await settleLegendList();
+      expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+      rerenderWith({ visible: false });
+      const grown = appendAssistant(
+        messages,
+        "hidden-following-growth",
+        900_000,
+      );
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + grown.length * 90 + 40,
+      );
+      rerenderMessages(grown);
+      rerenderWith({ visible: true });
+      await settleLegendList();
+      await waitFor(() => assertTrueBottomGeometry());
+      expect(getScrollNode().dataset.scrollMode).toBe("following-end");
     });
 
     it("hidden growth while free-reading preserves the reading coordinate and stays detached", async () => {
@@ -11626,6 +11647,11 @@ describe("ChatMessages scroll policy", () => {
       });
 
       const scrollNode = getScrollNode();
+      act(() => {
+        scrollNode.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: 120, bubbles: true }),
+        );
+      });
       for (let frame = 0; frame < 8; frame += 1) {
         act(() => {
           scrollNode.scrollTop = maxScrollTopFor(scrollNode);
@@ -11790,6 +11816,11 @@ describe("ChatMessages scroll policy", () => {
       // The saved part is pending in the registry before the reader moves.
       expect(pendingHydrationRestore(identity)).not.toBeNull();
       const scrollNode = getScrollNode();
+      act(() => {
+        scrollNode.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: 120, bubbles: true }),
+        );
+      });
       for (let frame = 0; frame < 8; frame += 1) {
         act(() => {
           scrollNode.scrollTop = maxScrollTopFor(scrollNode);
@@ -11878,6 +11909,11 @@ describe("ChatMessages scroll policy", () => {
       });
 
       const scrollNode = getScrollNode();
+      act(() => {
+        scrollNode.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: 120, bubbles: true }),
+        );
+      });
       for (let frame = 0; frame < 8; frame += 1) {
         act(() => {
           scrollNode.scrollTop = maxScrollTopFor(scrollNode);
@@ -11953,6 +11989,11 @@ describe("ChatMessages scroll policy", () => {
       });
 
       const scrollNode = getScrollNode();
+      act(() => {
+        scrollNode.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: 120, bubbles: true }),
+        );
+      });
       for (let frame = 0; frame < 8; frame += 1) {
         act(() => {
           scrollNode.scrollTop = maxScrollTopFor(scrollNode);
@@ -12145,6 +12186,11 @@ describe("ChatMessages scroll policy", () => {
         ).not.toBeNull();
       });
       const scrollNode = getScrollNode();
+      act(() => {
+        scrollNode.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: 120, bubbles: true }),
+        );
+      });
       for (let frame = 0; frame < 8; frame += 1) {
         act(() => {
           scrollNode.scrollTop = maxScrollTopFor(scrollNode);
@@ -14131,7 +14177,7 @@ describe("ChatMessages scroll policy", () => {
           heightCap: 4000,
         });
         const scroller = legendListRefHolder.current?.getScrollableNode();
-        if (scroller === undefined) {
+        if (!scroller) {
           throw new Error("Expected the mounted list's scroller");
         }
         await settleLegendList();

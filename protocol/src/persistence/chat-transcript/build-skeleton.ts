@@ -4,13 +4,15 @@ import {
   finishContentFingerprint,
   pushContentFingerprint,
   startContentFingerprint,
+  type ContentFingerprint,
 } from "@traycer/protocol/utils/text/digest";
 import { extractPlainTextFromComposerJSONContent } from "@traycer/protocol/common/composer-plain-text";
 import {
+  encodeRecord,
   fingerprintRecord,
   type FingerprintedRecord,
   type RecordFingerprint,
-  type RecordFingerprintMemo,
+  RecordFingerprintMemo,
 } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import {
   buildTranscriptRecordLookup,
@@ -449,28 +451,19 @@ function assistantFieldsFingerprint(message: OpenMessage): string | null {
   return finishContentFingerprint(digest);
 }
 
-function rowBodyFingerprint(
-  source: TranscriptRowSource,
+function pushRowBodyContribution(
+  digest: ContentFingerprint,
+  contribution: string,
+): void {
+  pushContentFingerprint(digest, CONTRIBUTION_SEPARATOR);
+  pushContentFingerprint(digest, contribution);
+}
+
+function startRowBodyFingerprint(
   context: TranscriptRowContext,
-  lookup: TranscriptRecordLookup<OpenMessage, OpenChatEvent>,
-  blocksById: ReadonlyMap<string, OpenContentBlock>,
   memo: RecordFingerprintMemo | null,
-): RowBodyFingerprint {
+): ContentFingerprint {
   const digest = startContentFingerprint();
-  let byteLength = 0;
-
-  /**
-   * One contribution, delimited from its neighbours.
-   *
-   * Every push into the row's lane goes through here - the context, each
-   * record's digest, each absent marker - so the boundary rule is stated once
-   * rather than remembered at six call sites.
-   */
-  const absorbContribution = (value: string): void => {
-    pushContentFingerprint(digest, CONTRIBUTION_SEPARATOR);
-    pushContentFingerprint(digest, value);
-  };
-
   // The row's CONTEXT, first and unconditionally.
   //
   // `row-projection.ts` sets a row's context from the whole event list, so a
@@ -486,7 +479,56 @@ function rowBodyFingerprint(
   // change no row's height, and the length is a scroll-height hint. That breaks
   // the "same material" symmetry above in the only safe direction - the digest
   // covers strictly more than the length, never less.
-  absorbContribution(contextDigestOf(memo, context));
+  pushRowBodyContribution(digest, contextDigestOf(memo, context));
+  return digest;
+}
+
+/** Compare a complete ordered group of served setup records with its row. */
+export function setupCardEventsBodyDigest(
+  events: readonly OpenChatEvent[],
+  context: TranscriptRowContext,
+  memo: RecordFingerprintMemo,
+): string {
+  const digest = startRowBodyFingerprint(context, memo);
+  for (const event of events) {
+    pushRowBodyContribution(digest, memo.lookup(event).digest);
+  }
+  return finishContentFingerprint(digest);
+}
+
+/** Windowed hosts preceding the per-record memo hashed the fixed context and raw records. */
+export function legacySetupCardEventsBodyDigest(
+  events: readonly OpenChatEvent[],
+  context: TranscriptRowContext,
+): string {
+  const digest = startContentFingerprint();
+  pushContentFingerprint(
+    digest,
+    JSON.stringify([
+      context.legacyRowAnchorAt ?? null,
+      context.sessionAnchor ?? null,
+      context.hasLaterOverlappingChanges ?? null,
+      context.setupWindowIndex ?? null,
+      context.setupWindowIsActive ?? null,
+      context.completedSteer ?? null,
+    ]),
+  );
+  for (const event of events)
+    pushContentFingerprint(digest, encodeRecord(event));
+  return finishContentFingerprint(digest);
+}
+
+function rowBodyFingerprint(
+  source: TranscriptRowSource,
+  context: TranscriptRowContext,
+  lookup: TranscriptRecordLookup<OpenMessage, OpenChatEvent>,
+  blocksById: ReadonlyMap<string, OpenContentBlock>,
+  memo: RecordFingerprintMemo | null,
+): RowBodyFingerprint {
+  const digest = startRowBodyFingerprint(context, memo);
+  let byteLength = 0;
+  const absorbContribution = (value: string): void =>
+    pushRowBodyContribution(digest, value);
 
   const absorbRecord = (
     record: OpenMessage | OpenChatEvent | undefined,
@@ -639,6 +681,26 @@ function rowBodyFingerprint(
   }
 
   return { byteLength, bodyDigest: finishContentFingerprint(digest) };
+}
+
+/** Fingerprint already-projected rows with the context their serve supplied. */
+export function transcriptRowBodyDigests(
+  rows: readonly TranscriptRowDescriptor[],
+  records: {
+    readonly messages: readonly OpenMessage[];
+    readonly events: readonly OpenChatEvent[];
+  },
+): ReadonlyMap<string, string> {
+  const lookup = buildTranscriptRecordLookup(records.messages, records.events);
+  const blocks = blocksByIdFrom(records.messages);
+  const memo = new RecordFingerprintMemo();
+  return new Map(
+    rows.map((row) => [
+      row.rowId,
+      rowBodyFingerprint(row.source, row.context, lookup, blocks, memo)
+        .bodyDigest,
+    ]),
+  );
 }
 
 function blocksByIdFrom(

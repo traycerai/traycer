@@ -15,7 +15,9 @@ import {
   type SetupCardWindow,
 } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import type { SetupCardWindowIdentity } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { setupCardRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type {
   SetupCardViewModel,
   SetupCardWorkspace,
@@ -91,6 +93,105 @@ export interface SetupCardRow {
   readonly triggeringMessageId: string | null;
 }
 
+interface SetupCardWindowWithEvents extends SetupCardWindowIdentity {
+  /** The winning owner's wire order. */
+  readonly eventIds?: readonly string[];
+}
+
+interface SetupCardOwnership {
+  readonly windows: readonly SetupCardWindowWithEvents[];
+  /** Events requiring a recognized owner before they can draw. */
+  readonly suppressedEventIds: ReadonlySet<string>;
+}
+
+export type SetupCardWindows =
+  | readonly SetupCardWindowIdentity[]
+  | SetupCardOwnership;
+
+/** Reuse the established range ownership when a partial log cannot identify a card. */
+export function setupCardWindowsWithOwnedEvents(
+  identities: readonly SetupCardWindowIdentity[],
+  chatId: string,
+  window: Pick<
+    TranscriptWindow,
+    "spans" | "staleSpans" | "snapshotProvisionalEventIds"
+  >,
+): SetupCardWindows {
+  const { spans, staleSpans, snapshotProvisionalEventIds } = window;
+  const suppressedEventIds = new Set(snapshotProvisionalEventIds);
+  if (identities.length === 0) {
+    return suppressedEventIds.size === 0
+      ? identities
+      : { windows: identities, suppressedEventIds };
+  }
+  const publishedRows = new Set(
+    identities.map(({ windowIndex, createdAt }) =>
+      setupCardRowId(chatId, windowIndex, createdAt),
+    ),
+  );
+  const eventIdsByRow = new Map<string, readonly string[]>();
+  const suppressedGroups = new Set<readonly string[]>();
+  const membership = {
+    eventIdsByRow,
+    suppressedGroups,
+    placed: new Set<string>(),
+  };
+  for (const tier of [spans, staleSpans]) {
+    for (const span of tier) {
+      collectSetupMembership(
+        span.setupEventIdsByRow,
+        publishedRows,
+        membership,
+      );
+    }
+    for (const span of tier) {
+      collectSetupMembership(
+        span.setupEventMembersByRow,
+        publishedRows,
+        membership,
+      );
+      for (const pending of span.pendingSetupServesByOrdinal?.values() ?? []) {
+        suppressedGroups.add(pending.eventIds);
+      }
+    }
+  }
+  for (const group of suppressedGroups) {
+    for (const id of group) suppressedEventIds.add(id);
+  }
+  if (eventIdsByRow.size === 0 && suppressedEventIds.size === 0)
+    return identities;
+  const windows = identities.map((identity) => {
+    const rowId = setupCardRowId(
+      chatId,
+      identity.windowIndex,
+      identity.createdAt,
+    );
+    return { ...identity, eventIds: eventIdsByRow.get(rowId) };
+  });
+  return { windows, suppressedEventIds };
+}
+
+function collectSetupMembership(
+  members: ReadonlyMap<string, readonly string[]> | undefined,
+  publishedRows: ReadonlySet<string>,
+  membership: {
+    readonly eventIdsByRow: Map<string, readonly string[]>;
+    readonly placed: Set<string>;
+    readonly suppressedGroups: Set<readonly string[]>;
+  },
+): void {
+  const { eventIdsByRow, placed, suppressedGroups } = membership;
+  for (const [rowId, ids] of members ?? []) {
+    if (!publishedRows.has(rowId) || eventIdsByRow.has(rowId)) {
+      suppressedGroups.add(ids);
+      continue;
+    }
+    const unclaimed = ids.filter((id) => !placed.has(id));
+    eventIdsByRow.set(rowId, unclaimed);
+    for (const id of unclaimed) placed.add(id);
+  }
+}
+
 /**
  * Project the persisted `setup.*` chat events into the setup-card view-model.
  * Pure - no store, no React, no rendering. One row per setup *lifecycle*, in
@@ -112,13 +213,28 @@ export function buildSetupCardRows(
    * Empty on the legacy line, where `events` IS the whole log and the local
    * partition is already authoritative. See {@link alignToWholeLog}.
    */
-  wholeLogWindows: ReadonlyArray<SetupCardWindowIdentity>,
+  source: SetupCardWindows,
 ): ReadonlyArray<SetupCardRow> {
-  const local = partitionSetupCardWindows(events);
+  const wholeLogWindows: readonly SetupCardWindowWithEvents[] =
+    "windows" in source ? source.windows : source;
+  const suppressed =
+    "windows" in source ? source.suppressedEventIds : undefined;
+  const eventOwners = new Map<string, number>();
+  for (const [index, identity] of wholeLogWindows.entries()) {
+    for (const id of identity.eventIds ?? []) eventOwners.set(id, index);
+  }
+  const setupEvents = !suppressed?.size
+    ? events
+    : events.filter(
+        (event) =>
+          eventOwners.has(event.eventId) || !suppressed.has(event.eventId),
+      );
+  const local = partitionSetupWindowsByOwner(setupEvents, eventOwners);
   return alignToWholeLog(
     local,
     wholeLogWindows,
-    observedBoundaries(events),
+    observedBoundaries(setupEvents),
+    eventOwners,
   ).map((aligned) => ({
     createdAt: aligned.identity.createdAt,
     windowIndex: aligned.identity.windowIndex,
@@ -300,16 +416,26 @@ function bucketWindowEvents(input: {
   readonly wholeLog: ReadonlyArray<SetupCardWindowIdentity>;
   readonly anchor: number;
   readonly held: OpenChatEvent[][];
+  readonly eventOwners: ReadonlyMap<string, number>;
 }): number {
-  const { window, wholeLog, anchor, held } = input;
-  const anchoredAt = wholeLog[anchor].createdAt;
-  let furthest = anchor;
+  const { window, wholeLog, held, eventOwners } = input;
+  let anchor = input.anchor;
+  let furthest = input.anchor;
   for (const event of window.events) {
+    const owned = eventOwners.get(event.eventId);
+    if (owned !== undefined) {
+      held[owned].push(event);
+      furthest = Math.max(furthest, owned);
+      anchor = owned;
+      continue;
+    }
+    const anchoredAt = wholeLog[anchor].createdAt;
     let target = anchor;
     while (
       target + 1 < wholeLog.length &&
       wholeLog[target + 1].createdAt <= event.timestamp &&
-      wholeLog[target + 1].createdAt > anchoredAt
+      (wholeLog[target + 1].createdAt > anchoredAt ||
+        event.timestamp > (wholeLog[target].closedAt ?? Infinity))
     ) {
       target += 1;
     }
@@ -377,6 +503,7 @@ function alignToWholeLog(
   local: ReadonlyArray<SetupCardWindow<OpenChatEvent>>,
   wholeLog: ReadonlyArray<SetupCardWindowIdentity>,
   observed: ReadonlyArray<number>,
+  eventOwners: ReadonlyMap<string, number>,
 ): ReadonlyArray<AlignedSetupCardWindow> {
   if (wholeLog.length === 0) {
     // The legacy line: the host sent no list because `events` IS the whole log,
@@ -441,15 +568,25 @@ function alignToWholeLog(
       })
         ? cursor - 1
         : null;
-    if (!exactMatch && orphanAnchor === null) {
-      live.push(window);
-      continue;
+    let anchor = exactMatch ? cursor : orphanAnchor;
+    if (anchor === null) {
+      const ownedEvent = window.events.find((event) =>
+        eventOwners.has(event.eventId),
+      );
+      anchor =
+        ownedEvent === undefined
+          ? null
+          : (eventOwners.get(ownedEvent.eventId) ?? null);
+      if (anchor === null) {
+        live.push(window);
+        continue;
+      }
     }
     // This local window anchors here and may cover the host windows AFTER it
     // too, when the boundaries separating them are outside the slice - see
     // {@link bucketWindowEvents}.
-    const anchor = exactMatch ? cursor : (orphanAnchor ?? cursor);
-    cursor = bucketWindowEvents({ window, wholeLog, anchor, held }) + 1;
+    cursor =
+      bucketWindowEvents({ window, wholeLog, anchor, held, eventOwners }) + 1;
   }
 
   const fromHost = wholeLog.flatMap<AlignedSetupCardWindow>(
@@ -479,6 +616,71 @@ function alignToWholeLog(
       triggeringMessageId: window.triggeringMessageId,
     })),
   ];
+}
+
+/**
+ * An ownership change closes the previous lifecycle even if the boundary
+ * event was outside the serve. The newest owner's run keeps its live suffix
+ * so the shared fold can distinguish a joining workspace from a rebind.
+ */
+function partitionSetupWindowsByOwner(
+  events: readonly OpenChatEvent[],
+  eventOwners: ReadonlyMap<string, number>,
+): readonly SetupCardWindow<OpenChatEvent>[] {
+  if (eventOwners.size < 2) return partitionSetupCardWindows(events);
+  const ordered = setupEventsInOwnerOrder(events, eventOwners);
+  const windows: SetupCardWindow<OpenChatEvent>[] = [];
+  let runStart = 0;
+  let previousOwner: number | undefined;
+  for (const [index, event] of ordered.entries()) {
+    const owner = eventOwners.get(event.eventId);
+    if (owner === undefined || owner === previousOwner) continue;
+    if (previousOwner !== undefined) {
+      for (const window of partitionSetupCardWindows(
+        ordered.slice(runStart, index),
+      )) {
+        windows.push(
+          window.isActive
+            ? { ...window, isActive: false, closedAt: event.timestamp }
+            : window,
+        );
+      }
+      runStart = index;
+    }
+    previousOwner = owner;
+  }
+  if (runStart === 0) return partitionSetupCardWindows(ordered);
+  return [...windows, ...partitionSetupCardWindows(ordered.slice(runStart))];
+}
+
+/**
+ * Put known setup records in their owners' published order before placement.
+ * A stale span can position an earlier owner's records after the active
+ * card's opening. The live suffix must see the active owner as its predecessor.
+ */
+function setupEventsInOwnerOrder(
+  events: readonly OpenChatEvent[],
+  eventOwners: ReadonlyMap<string, number>,
+): readonly OpenChatEvent[] {
+  const held = new Map<string, OpenChatEvent>();
+  for (const event of events) {
+    if (eventOwners.has(event.eventId)) held.set(event.eventId, event);
+  }
+  const ordered: OpenChatEvent[] = [];
+  for (const id of eventOwners.keys()) {
+    const event = held.get(id);
+    if (event !== undefined) ordered.push(event);
+  }
+  const previous = [...held.values()];
+  if (ordered.every((event, index) => event === previous[index])) return events;
+
+  // Keep unowned records, including worktree boundaries, in their wire slots.
+  const canonical = ordered.values();
+  return events.map((event) => {
+    if (!held.has(event.eventId)) return event;
+    const next = canonical.next();
+    return next.done ? event : next.value;
+  });
 }
 
 /**

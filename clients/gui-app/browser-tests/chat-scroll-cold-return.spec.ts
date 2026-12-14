@@ -775,32 +775,59 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
     });
   }
 
-  test("a newer jump gets its own read before the saved reply arrives", async ({
+  for (const incomplete of [false, true]) {
+    test(`a newer jump gets its own read before the saved ${incomplete ? "unavailable" : "complete"} reply arrives`, async ({
+      page,
+    }) => {
+      await openPhone(page, LONG_ROW_ANCHOR, incomplete, null);
+      const jump = 500;
+      await page.evaluate(
+        (ordinal) => window.__chatScrollProbe.holdOrdinal(ordinal),
+        jump,
+      );
+      await page.waitForFunction(
+        (ordinal) =>
+          window.__chatScrollProbe
+            .frameLog()
+            .some(
+              (line) =>
+                line.includes("loadRange ") &&
+                line.endsWith(`[${String(ordinal)},${String(ordinal)}]`),
+            ),
+        jump,
+      );
+      expect(
+        await page.evaluate(() => window.__chatScrollProbe.pendingRestore()),
+      ).toBeNull();
+      await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+      const view = await settle(page, 20);
+      expect(view.mode).toBe("free-scrolling");
+      expect(await itemTop(page, LONG_ROW)).toBeNull();
+    });
+  }
+
+  test("a reader's wheel cancels the parked fallback before the unavailable reply", async ({
     page,
   }) => {
-    await openPhone(page, LONG_ROW_ANCHOR, false, null);
-    const jump = 500;
-    await page.evaluate(
-      (ordinal) => window.__chatScrollProbe.holdOrdinal(ordinal),
-      jump,
-    );
+    await openPhone(page, LONG_ROW_ANCHOR, true, null);
+    await expectHeldAndCold(page, LONG_ROW);
+    await page.locator(SCROLL).hover();
+    await page.mouse.wheel(0, -500);
     await page.waitForFunction(
-      (ordinal) =>
-        window.__chatScrollProbe
-          .frameLog()
-          .some(
-            (line) =>
-              line.includes("loadRange ") &&
-              line.endsWith(`[${String(ordinal)},${String(ordinal)}]`),
-          ),
-      jump,
+      () => window.__chatScrollProbe.pendingRestore() === null,
     );
-    expect(
-      await page.evaluate(() => window.__chatScrollProbe.pendingRestore()),
-    ).toBeNull();
+    const reading = await settle(page, 20);
+    expect(reading.mode).toBe("free-scrolling");
+    expect(reading.fromEnd).toBeGreaterThan(100);
+    expect(reading.reading).not.toBeNull();
+
     await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
-    await settle(page, 20);
-    expect(await itemTop(page, LONG_ROW)).toBeNull();
+    const after = await settle(page, 20);
+    expect(after.mode).toBe("free-scrolling");
+    expect(after.reading?.messageId).toBe(reading.reading?.messageId);
+    expect(
+      Math.abs((after.reading?.offset ?? 0) - (reading.reading?.offset ?? 0)),
+    ).toBeLessThanOrEqual(2);
   });
 
   test("an incomplete saved row ends the restore and follows latest", async ({

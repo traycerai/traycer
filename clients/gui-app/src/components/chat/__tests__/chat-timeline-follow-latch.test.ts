@@ -8,7 +8,10 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { LegendListRef } from "@legendapp/list/react";
+import type {
+  LegendListReaderAnchor,
+  LegendListRef,
+} from "@legendapp/list/react";
 import { SANDBOX_SCROLL_GESTURE_EVENT } from "@/lib/sandbox/bridge-host";
 import {
   CHAT_TIMELINE_FOLLOW_CORRECTION_MAX_ATTEMPTS,
@@ -376,6 +379,25 @@ describe("useChatTimelineFollowLatch", () => {
       shim.setGeometry(node, geometry);
     });
   }
+
+  function fireAnnouncedListAdjust(
+    node: HTMLDivElement,
+    geometry: { readonly scrollTop: number; readonly scrollHeight: number },
+  ): void {
+    const from = node.scrollTop;
+    const fromEnd = node.scrollHeight - node.clientHeight;
+    shim.setGeometry(node, geometry);
+    node.dispatchEvent(
+      new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
+        detail: {
+          from,
+          fromEnd,
+          to: geometry.scrollTop,
+          intended: geometry.scrollTop,
+        },
+      }),
+    );
+  }
   let animationFrameCallbacks: Map<number, FrameRequestCallback>;
   let nextAnimationFrameId: number;
 
@@ -669,6 +691,119 @@ describe("useChatTimelineFollowLatch", () => {
       flingTowardEndSuppressible();
     return { node, listRef, result, onFollowIntentChange };
   }
+
+  it.each([false, true])(
+    "requires reader travel rather than an announced list move to reach the wheel target: listOnly=%s",
+    (listOnly) => {
+      const node = shim.makeNode({
+        scrollTop: 200,
+        scrollHeight: 1500,
+        clientHeight: 500,
+      });
+      const onFollowIntentChange = vi.fn();
+      renderHook(() =>
+        useChatTimelineFollowLatch(makeFakeListRef(node), false, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          onFollowIntentChange,
+        }),
+      );
+      fireNativeScroll(node);
+      node.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: listOnly ? 10 : 900 }),
+      );
+      shim.setGeometry(node, { scrollTop: 1000 });
+      if (listOnly) {
+        node.dispatchEvent(
+          new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
+            detail: { from: 200, fromEnd: 1000, to: 1000, intended: 1000 },
+          }),
+        );
+      }
+      fireNativeScroll(node);
+      expect(
+        onFollowIntentChange.mock.calls.some(
+          ([following]) => following === true,
+        ),
+      ).toBe(!listOnly);
+    },
+  );
+
+  it("follows when touch momentum reaches the live strict bottom after lift", () => {
+    const { node, onFollowIntentChange } = flingTowardEnd();
+    shim.setGeometry(node, { scrollTop: 1000 });
+    fireNativeScroll(node);
+    expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it("does not reuse settled touch momentum for a later layout jump", () => {
+    const { node, onFollowIntentChange } = flingTowardEnd();
+    node.dispatchEvent(
+      new CustomEvent("legend-list-scroller-settled", { detail: "touch" }),
+    );
+    shim.setGeometry(node, { scrollHeight: 1700, scrollTop: 1200 });
+    fireNativeScroll(node);
+    expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("retires settled momentum even after an announced list adjustment", () => {
+    const { node, listRef, onFollowIntentChange } = flingTowardEnd();
+    listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 40);
+    fireListAdjust(node, { scrollTop: 800, scrollHeight: 1540 });
+    node.dispatchEvent(
+      new CustomEvent("legend-list-scroller-settled", { detail: "touch" }),
+    );
+    shim.setGeometry(node, { scrollHeight: 1700, scrollTop: 1200 });
+    fireNativeScroll(node);
+    expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each([false, true])(
+    "judges an unreported final touch at lift without crediting a clamp: clamp=%s",
+    (clamp) => {
+      const node = shim.makeNode({
+        scrollTop: 700,
+        scrollHeight: 1500,
+        clientHeight: 500,
+      });
+      const listRef = makeFakeListRef(node);
+      const content = document.createElement("div");
+      content.className = "legend-list-content-container";
+      const row = document.createElement("div");
+      content.appendChild(row);
+      node.appendChild(content);
+      vi.spyOn(node, "getBoundingClientRect").mockReturnValue(
+        DOMRect.fromRect({ x: 0, y: 0, width: 300, height: 500 }),
+      );
+      vi.spyOn(row, "getBoundingClientRect").mockImplementation(() =>
+        DOMRect.fromRect({
+          x: 0,
+          y: 700 - node.scrollTop,
+          width: 300,
+          height: 1000,
+        }),
+      );
+      const onFollowIntentChange = vi.fn();
+      renderHook(() =>
+        useChatTimelineFollowLatch(listRef, false, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          onFollowIntentChange,
+        }),
+      );
+      fireTouch(node, "touchstart", 300);
+      if (clamp) {
+        shim.setGeometry(node, { scrollTop: 300, scrollHeight: 800 });
+      } else {
+        fireTouch(node, "touchmove", 200);
+        shim.setGeometry(node, { scrollTop: 1000 });
+      }
+      fireTouch(node, "touchend", clamp ? 300 : 200);
+      expect(
+        onFollowIntentChange.mock.calls.some(
+          ([following]) => following === true,
+        ),
+      ).toBe(!clamp);
+    },
+  );
 
   it("a fling that reaches the end follows again although a chunk grew the tail before its report", () => {
     const { node, listRef, onFollowIntentChange } = flingTowardEnd();
@@ -1972,6 +2107,51 @@ describe("useChatTimelineFollowLatch", () => {
   });
 
   describe("a scroll over a sandbox frame", () => {
+    it("follows a relayed down-wheel at the tail", () => {
+      const node = shim.makeNode({
+        scrollTop: 1000,
+        scrollHeight: 1500,
+        clientHeight: 500,
+      });
+      const frame = document.createElement("iframe");
+      node.appendChild(frame);
+      const listRef = makeFakeListRef(node);
+      const onFollowIntentChange = vi.fn();
+      renderHook(() =>
+        useChatTimelineFollowLatch(listRef, false, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          onFollowIntentChange,
+        }),
+      );
+      frame.dispatchEvent(
+        new CustomEvent(SANDBOX_SCROLL_GESTURE_EVENT, {
+          bubbles: true,
+          detail: { direction: "toward-end", source: "wheel" },
+        }),
+      );
+      expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+    });
+    it("does not grant for a direction-only chained touch at the tail", () => {
+      const node = shim.makeNode({
+        scrollTop: 1000,
+        scrollHeight: 1500,
+        clientHeight: 500,
+      });
+      const onFollowIntentChange = vi.fn();
+      renderHook(() =>
+        useChatTimelineFollowLatch(makeFakeListRef(node), false, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          onFollowIntentChange,
+        }),
+      );
+      node.dispatchEvent(
+        new CustomEvent(SANDBOX_SCROLL_GESTURE_EVENT, {
+          bubbles: true,
+          detail: "toward-end",
+        }),
+      );
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    });
     // A wheel inside an agent page or MCP App happens in the frame's own
     // document, so the node sees no wheel event, only the scroll it chains to.
     function scrollAwayFromTail(frameGesture: string | null): {
@@ -2291,9 +2471,8 @@ describe("useChatTimelineFollowLatch", () => {
       expect(node.scrollTop).toBe(950);
     });
 
-    // No report of theirs is owed, so the turn's rest finds them on the end
-    // and they follow.
-    it("a reader the tail departed after their absorbed wheel's report follows at the turn's rest at the strict bottom", () => {
+    // Turn rest alone supplies no rendered-tail proof.
+    it("keeps an absorbed wheel's reader detached at rest without proof", () => {
       const { node, onFollowIntentChange, result } = followingAtStrictBottom();
 
       node.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
@@ -2305,7 +2484,7 @@ describe("useChatTimelineFollowLatch", () => {
       result.current.followEndIfPermitted();
       result.current.reconcileTurnAtRest();
 
-      expect(onFollowIntentChange.mock.calls).toEqual([[false], [true]]);
+      expect(onFollowIntentChange.mock.calls).toEqual([[false]]);
     });
 
     // A pan between a correction's frames, which its validating read saw
@@ -2778,17 +2957,17 @@ describe("useChatTimelineFollowLatch", () => {
       expect(node.scrollTop).toBe(END);
     });
 
-    it("order B: held through the clamp while the turn runs, follows once the turn ends", () => {
+    it("order B: remains held through the clamp and turn end without proof", () => {
       const { node, listRef, onFollowIntentChange, result } =
         clampedOntoNewEnd();
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
 
       result.current.reconcileTurnAtRest();
 
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
       shim.setGeometry(node, { scrollHeight: 1528 });
       result.current.followEndIfPermitted();
-      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+      expect(listRef.scrollToEnd).not.toHaveBeenCalled();
     });
 
     // Following them would retire the wheel's arm, and its scroll, landing
@@ -2952,27 +3131,17 @@ describe("useChatTimelineFollowLatch", () => {
         listRef.scrollToEnd.mockClear();
 
         reattachSuppressed = settling;
-        node.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
-
-        if (!settling) {
-          expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
-          return;
-        }
-        expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
-        reattachSuppressed = false;
-        shim.setGeometry(node, { scrollHeight: 1500 });
-        result.current.followEndIfPermitted();
+        node.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: 40, bubbles: true }),
+        );
         expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
-        expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
       },
     );
   });
 
   describe("a held reader's scroll that an announced write or a maintenance read overtakes", () => {
-    /** The first W1 shape up to the turn's rest: two wheels up, the first
-     *  report published the departure, the end came up and was held, and the
-     *  turn's rest followed the reader at 960 with no arm. */
-    function followingAfterTurnRest() {
+    /** A reader stays detached when the end comes up without proof. */
+    function detachedAfterTurnRest() {
       const node = shim.makeNode({
         scrollTop: 1000,
         scrollHeight: 1500,
@@ -2996,13 +3165,13 @@ describe("useChatTimelineFollowLatch", () => {
       result.current.followEndIfPermitted();
       fireNativeScroll(node);
       result.current.reconcileTurnAtRest();
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
       return { node, listRef, onFollowIntentChange, onReaderGesture, result };
     }
 
-    it("a late wheel scroll that a maintenance read sees before its report is the reader's departure", () => {
+    it("a late wheel scroll is not corrected after an unproven turn rest", () => {
       const { node, listRef, onFollowIntentChange, result } =
-        followingAfterTurnRest();
+        detachedAfterTurnRest();
 
       // The second wheel's scroll lands; its report has not been delivered.
       shim.setGeometry(node, { scrollTop: 920 });
@@ -3021,9 +3190,9 @@ describe("useChatTimelineFollowLatch", () => {
     });
 
     // Control: with no wheel scroll the adjust brings the reader to the end.
-    it("control: an announced adjust to the end with no wheel scroll is no departure", () => {
+    it("control: an announced adjust does not itself grant follow", () => {
       const { node, listRef, onFollowIntentChange, onReaderGesture, result } =
-        followingAfterTurnRest();
+        detachedAfterTurnRest();
       onFollowIntentChange.mockClear();
       onReaderGesture.mockClear();
 
@@ -3128,7 +3297,7 @@ describe("useChatTimelineFollowLatch", () => {
       expect(node.scrollTop).toBe(landedAt);
     });
 
-    it("a wheel's scroll that lands after the pad reset held them and the turn-rest followed is the reader's, though a row's measure reads it first", () => {
+    it("keeps a late wheel scroll after a pad reset and unproven turn rest", () => {
       const node = shim.makeNode({
         scrollTop: 1056,
         scrollHeight: 1556,
@@ -3159,7 +3328,7 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
 
       result.current.reconcileTurnAtRest();
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
       onReaderGesture.mockClear();
 
       // The second wheel's scroll lands, unreported. A row in view then
@@ -3171,12 +3340,6 @@ describe("useChatTimelineFollowLatch", () => {
       fireNativeScroll(node);
 
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
-      expect(onReaderGesture).toHaveBeenCalledWith({
-        direction: "away-from-end",
-        freezeInFlightScroll: true,
-        publishesReaderPosition: true,
-        viewportCanAnswer: true,
-      });
       expect(listRef.scrollToEnd).not.toHaveBeenCalled();
       expect(node.scrollTop).toBe(960);
     });
@@ -3253,19 +3416,27 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
     });
 
-    it("follows a reader whose wheel down meets the end coming up to them", () => {
+    it("does not follow a short wheel when shrinking content brings the end up", () => {
       const { node, onFollowIntentChange, result } =
         freeShortOfEndWithWheelDown();
 
       shim.setGeometry(node, { scrollHeight: 1400 });
       result.current.followEndIfPermitted();
 
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    });
+
+    it("follows when viewport growth meets the end the reader aimed for", () => {
+      const { node, onFollowIntentChange, result } =
+        freeShortOfEndWithWheelDown();
+      shim.setGeometry(node, { clientHeight: 600 });
+      result.current.followEndIfPermitted();
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
     });
   });
 
   describe("a held reader the pad's clamp holds, whose wheel's report landed", () => {
-    it("follows at the turn's rest, and the tail's growth is then corrected", () => {
+    it("stays detached at turn rest and through later growth without proof", () => {
       const node = shim.makeNode({
         scrollTop: 1056,
         scrollHeight: 1556,
@@ -3294,12 +3465,12 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
 
       result.current.reconcileTurnAtRest();
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
 
       listRef.scrollToEnd.mockClear();
       shim.setGeometry(node, { scrollHeight: 1528 });
       result.current.followEndIfPermitted();
-      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+      expect(listRef.scrollToEnd).not.toHaveBeenCalled();
     });
   });
 
@@ -4516,10 +4687,9 @@ describe("useChatTimelineFollowLatch", () => {
       };
     }
 
-    // A read sees the clamp ahead of its report, and an announced write then
-    // carries the view on: the departure moves from the clamped offset, so
-    // their arrival past it is still theirs.
-    it("a clamp a read saw moves the departure, so an announced write carries it from there and their arrival past it follows", () => {
+    // A later range and offset change after the announced write does not prove
+    // a fresh reader arrival at the end.
+    it("keeps a reader detached when an unproven move follows an announced write", () => {
       const { node, onFollowIntentChange, result } = followingWithTurn();
 
       node.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
@@ -4537,12 +4707,12 @@ describe("useChatTimelineFollowLatch", () => {
       shim.setGeometry(node, { scrollHeight: 1540, scrollTop: 1040 });
       fireNativeScroll(node);
 
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
 
     /** The end comes to the departed reader mid-turn, the tail then grows
      *  past them, and the turn rests with the end back on them. */
-    function expectHeldThenFollowedAtRest(mounted: {
+    function expectHeldAtRest(mounted: {
       readonly node: HTMLDivElement;
       readonly listRef: FakeListRef;
       readonly onFollowIntentChange: Mock<(follow: boolean) => void>;
@@ -4564,7 +4734,7 @@ describe("useChatTimelineFollowLatch", () => {
 
       shim.setGeometry(node, { scrollHeight: 1420 });
       result.current.reconcileTurnAtRest();
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     }
 
     it("a smooth wheel's second frame, farther up, leaves the departure held when the end comes to them mid-turn", () => {
@@ -4578,7 +4748,7 @@ describe("useChatTimelineFollowLatch", () => {
       shim.setGeometry(node, { scrollTop: 920 });
       fireNativeScroll(node);
 
-      expectHeldThenFollowedAtRest(mounted);
+      expectHeldAtRest(mounted);
     });
 
     // A scrollbar drag arrives as silent reports with no input event, which
@@ -4594,7 +4764,7 @@ describe("useChatTimelineFollowLatch", () => {
       shim.setGeometry(node, { scrollTop: 920 });
       fireNativeScroll(node);
 
-      expectHeldThenFollowedAtRest(mounted);
+      expectHeldAtRest(mounted);
     });
 
     // The turn's finish changes nothing for the end coming to them: they stay
@@ -4673,6 +4843,7 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
 
       restoreHolds = true;
+      node.dispatchEvent(new WheelEvent("wheel", { deltaY: 80 }));
       shim.setGeometry(node, { scrollTop: 1000 });
       fireNativeScroll(node);
       shim.setGeometry(node, { scrollHeight: 1440, scrollTop: 940 });
@@ -4687,7 +4858,7 @@ describe("useChatTimelineFollowLatch", () => {
     // A drag back toward the end, short of it, still leaves them departed,
     // from there: a pad reset that brings the end exactly to them mid-turn
     // is the list's, and the tail's growth after it does not pull them.
-    it("a held reader's drag back toward the end, short of it, stays held when the end pad resets onto them mid-turn", () => {
+    it("a held reader's short drag stays held when the end pad resets onto them", () => {
       const { node, listRef, onFollowIntentChange, result } =
         followingWithTurn();
 
@@ -4709,7 +4880,7 @@ describe("useChatTimelineFollowLatch", () => {
 
       shim.setGeometry(node, { scrollHeight: 1460 });
       result.current.reconcileTurnAtRest();
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
 
     // At fractional offsets (125% display scaling here), the list's write
@@ -4857,7 +5028,7 @@ describe("useChatTimelineFollowLatch", () => {
     // momentum): its `scrollend` ends the wait for a report and the arm its
     // later wheels left, so the turn's rest follows them, and the tail's next
     // growth with them.
-    it("the turn's rest follows them at the strict bottom once the nested scroller's scroll has ended", () => {
+    it("the turn's rest does not follow without proof after nested scrolling ends", () => {
       const { node, nested, listRef, onFollowIntentChange, result } =
         followingWithNestedScroller();
 
@@ -4877,11 +5048,11 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange.mock.calls).toEqual([[false]]);
 
       result.current.reconcileTurnAtRest();
-      expect(onFollowIntentChange.mock.calls).toEqual([[false], [true]]);
+      expect(onFollowIntentChange.mock.calls).toEqual([[false]]);
 
       shim.setGeometry(node, { scrollHeight: 1600 });
       result.current.followEndIfPermitted();
-      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+      expect(listRef.scrollToEnd).not.toHaveBeenCalled();
     });
 
     it("with no turn running, the end meeting them after the nested scroller's scroll has ended leaves them detached", () => {
@@ -5036,7 +5207,7 @@ describe("useChatTimelineFollowLatch", () => {
       expect(node.scrollTop).toBe(1000);
     });
 
-    it("R3's departure and the end pad's clamp agree: held through the turn, following after it", () => {
+    it("R3's departure and the end pad's clamp stay held after the turn", () => {
       const { node, listRef, onFollowIntentChange, result } =
         followingAtStrictBottom();
 
@@ -5057,7 +5228,7 @@ describe("useChatTimelineFollowLatch", () => {
 
       result.current.reconcileTurnAtRest();
 
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
   });
 
@@ -6932,6 +7103,7 @@ describe("useChatTimelineFollowLatch", () => {
       readonly onFollowIntentChange: Mock<(intent: boolean) => void>;
       readonly maintain: () => void;
       readonly liftSuppression: () => void;
+      readonly restoreAt: (scrollTop: number) => void;
     }
 
     function mountDetachedReader(): DetachedReader {
@@ -6960,6 +7132,12 @@ describe("useChatTimelineFollowLatch", () => {
         liftSuppression: () => {
           suppressed = false;
         },
+        restoreAt: (scrollTop) => {
+          result.current.noteRestoreIssued();
+          fireAnnouncedListAdjust(node, { scrollTop, scrollHeight: 1700 });
+          fireNativeScroll(node);
+          result.current.noteRestoreLanded();
+        },
       };
     }
 
@@ -6970,6 +7148,24 @@ describe("useChatTimelineFollowLatch", () => {
       shim.setGeometry(reader.node, { scrollHeight: 1700 });
       reader.maintain();
     }
+
+    it.each(["native report", "maintenance"] as const)(
+      "waits for recovery when an old wheel target is reached via %s after the tail grows",
+      (observation) => {
+        const reader = mountDetachedReader();
+        fireNativeScroll(reader.node);
+        reader.node.dispatchEvent(new WheelEvent("wheel", { deltaY: 800 }));
+        shim.setGeometry(reader.node, { scrollTop: 1000, scrollHeight: 1700 });
+        if (observation === "native report") fireNativeScroll(reader.node);
+        else reader.maintain();
+        expect(reader.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+        expect(reader.listRef.scrollToEnd).not.toHaveBeenCalled();
+        reader.liftSuppression();
+        reader.maintain();
+        expect(reader.onFollowIntentChange).toHaveBeenCalledWith(true);
+        expect(reader.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it("follows the end the reader asked for once the settle lifts, though the tail grew", () => {
       const reader = mountDetachedReader();
@@ -6985,6 +7181,61 @@ describe("useChatTimelineFollowLatch", () => {
       expect(reader.onFollowIntentChange).toHaveBeenLastCalledWith(true);
       expect(reader.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
     });
+
+    it("holds an arrival whose first native report arrives after the tail grows", () => {
+      const reader = mountDetachedReader();
+      reader.node.dispatchEvent(new WheelEvent("wheel", { deltaY: 300 }));
+      shim.setGeometry(reader.node, { scrollTop: 1000, scrollHeight: 1700 });
+      fireNativeScroll(reader.node);
+
+      expect(reader.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      expect(reader.listRef.scrollToEnd).not.toHaveBeenCalled();
+
+      reader.liftSuppression();
+      reader.maintain();
+      expect(reader.onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(reader.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      "native away report",
+      "unreported away movement read by maintenance",
+      "announced list adjustment",
+      "free restore",
+    ] as const)(
+      "settles a remembered arrival only while it still owns the view after %s",
+      (movement) => {
+        const reader = mountDetachedReader();
+        const { node } = reader;
+        fireNativeScroll(node);
+        node.dispatchEvent(new WheelEvent("wheel", { deltaY: 300 }));
+        shim.setGeometry(node, { scrollTop: 1000, scrollHeight: 1700 });
+        fireNativeScroll(node);
+        expect(reader.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+        expect(reader.listRef.scrollToEnd).not.toHaveBeenCalled();
+
+        if (movement === "free restore") {
+          reader.restoreAt(820);
+        } else if (movement === "announced list adjustment") {
+          fireAnnouncedListAdjust(node, { scrollTop: 820, scrollHeight: 1700 });
+          fireNativeScroll(node);
+        } else {
+          shim.setGeometry(node, { scrollTop: 820 });
+          if (movement === "native away report") fireNativeScroll(node);
+          else reader.maintain();
+        }
+        reader.liftSuppression();
+        reader.maintain();
+
+        const follows = movement === "announced list adjustment";
+        expect(reader.onFollowIntentChange.mock.calls).toEqual(
+          follows ? [[true]] : [],
+        );
+        expect(reader.listRef.scrollToEnd).toHaveBeenCalledTimes(
+          follows ? 1 : 0,
+        );
+      },
+    );
 
     it("stays detached when the reader wheels away before the settle", () => {
       const reader = mountDetachedReader();
@@ -7024,6 +7275,32 @@ describe("useChatTimelineFollowLatch", () => {
       expect(reader.onFollowIntentChange).toHaveBeenLastCalledWith(true);
       expect(reader.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
     });
+
+    it.each([1500, 1700])(
+      "keeps a proved arrival when its former target remeasures before recovery ends: %s",
+      (scrollHeightAtArrival) => {
+        const reader = mountDetachedReader();
+        const { listRef, node } = reader;
+        listRef.setRowSize(FAKE_LAST_ROW_KEY, 300);
+        fireNativeScroll(node);
+        node.dispatchEvent(new WheelEvent("wheel", { deltaY: 300 }));
+        shim.setGeometry(node, {
+          scrollTop: 1000,
+          scrollHeight: scrollHeightAtArrival,
+        });
+        fireNativeScroll(node);
+        expect(reader.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+        expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+
+        listRef.setRowSize(FAKE_LAST_ROW_KEY, 350);
+        shim.setGeometry(node, { scrollHeight: scrollHeightAtArrival + 50 });
+        reader.liftSuppression();
+        reader.maintain();
+
+        expect(reader.onFollowIntentChange).toHaveBeenCalledWith(true);
+        expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+      },
+    );
   });
 
   describe("a toward-end reader and rows that move the end", () => {
@@ -7061,7 +7338,10 @@ describe("useChatTimelineFollowLatch", () => {
       // The list moves the reader and the last row down together, and says
       // so; the reader then carries on under their own steam, short of the
       // end those rows moved.
-      fireListAdjust(node, { scrollTop: 700 + SHIFT_PX, scrollHeight: 2100 });
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 700 + SHIFT_PX,
+        scrollHeight: 2100,
+      });
       shim.setGeometry(node, { scrollTop: 1000 + SHIFT_PX - 100 });
       fireNativeScroll(node);
 
@@ -7069,13 +7349,17 @@ describe("useChatTimelineFollowLatch", () => {
       expect(listRef.scrollToEnd).not.toHaveBeenCalled();
     });
 
-    it("reattaches a reader who reaches the end the rows moved", () => {
+    it("reattaches a fresh wheel that reaches the end the rows moved", () => {
       const { node, listRef, onFollowIntentChange } = mountDetachedReader();
 
       listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + SHIFT_PX);
-      fireListAdjust(node, { scrollTop: 700 + SHIFT_PX, scrollHeight: 2100 });
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 700 + SHIFT_PX,
+        scrollHeight: 1800,
+      });
       shim.setGeometry(node, { scrollTop: 1000 + SHIFT_PX - 100 });
       fireNativeScroll(node);
+      node.dispatchEvent(new WheelEvent("wheel", { deltaY: 100 }));
       shim.setGeometry(node, { scrollTop: 1000 + SHIFT_PX });
       fireNativeScroll(node);
 
@@ -7355,7 +7639,7 @@ describe("useChatTimelineFollowLatch", () => {
     expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
   });
 
-  it("maintenance heals stale false permission at strict bottom without navigation", () => {
+  it("maintenance does not grant at a strict bottom without proof", () => {
     const node = shim.makeNode({
       scrollTop: 1000,
       scrollHeight: 1500,
@@ -7375,16 +7659,16 @@ describe("useChatTimelineFollowLatch", () => {
       }),
     );
 
-    expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+    expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
     expect(listRef.scrollToEnd).not.toHaveBeenCalled();
 
-    // Reacquired permission is live: subsequent growth follows normally.
+    // Subsequent growth cannot pull the detached reader.
     shim.setGeometry(node, { scrollHeight: 1700 });
     fireResizeObservers();
-    expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+    expect(listRef.scrollToEnd).not.toHaveBeenCalled();
   });
 
-  it("maintenance heals stale false permission when content no longer overflows", () => {
+  it("does not grant merely because unproven content no longer overflows", () => {
     const node = shim.makeNode({
       scrollTop: 0,
       scrollHeight: 320,
@@ -7404,7 +7688,7 @@ describe("useChatTimelineFollowLatch", () => {
       }),
     );
 
-    expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+    expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
     expect(listRef.scrollToEnd).not.toHaveBeenCalled();
   });
 
@@ -7947,7 +8231,7 @@ describe("useChatTimelineFollowLatch", () => {
 
     // Geometry returns to the strict bottom with no scroll event delivered.
     shim.setGeometry(node, { scrollTop: 1000 });
-    node.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }));
+    node.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true }));
 
     expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
   });
@@ -8205,11 +8489,7 @@ describe("useChatTimelineFollowLatch", () => {
       expectHeldThroughShrinkAndRegrowth(mounted, DETACHED_TOP_PX);
     });
 
-    /** A reader following with a stale `owed` has nothing to take: the first
-     *  view off the end that a read or report sees outside a suppressed
-     *  restore would take it, so their wheel departs them at 900 inside one.
-     *  The view then moves on to 950 unreported, and the end shrinks onto it.
-     *  A departure at 900 makes 950 their arrival, which follows. */
+    /** A reader moves short of the end, which then shrinks onto them. */
     function followingReaderDepartedAndArrived(options: {
       readonly initialScrollAtEnd: boolean;
       readonly followBeforeDeparture: (result: {
@@ -8237,19 +8517,17 @@ describe("useChatTimelineFollowLatch", () => {
       shim.setGeometry(node, { scrollHeight: 950 + VIEW_HEIGHT_PX });
       result.current.followEndIfPermitted();
 
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     }
 
-    it("owes nothing once follow is granted, so a later reader's published departure is not re-taken", () => {
+    it("keeps a short move detached after an explicit follow", () => {
       followingReaderDepartedAndArrived({
         initialScrollAtEnd: false,
-        // Maintenance heals the strict-bottom mount into following.
-        followBeforeDeparture: (result) =>
-          result.current.followEndIfPermitted(),
+        followBeforeDeparture: (result) => result.current.setFollowIntent(true),
       });
     });
 
-    it("owes nothing from an owned end navigation that lands them following", () => {
+    it("keeps a short move detached after an owned end navigation", () => {
       followingReaderDepartedAndArrived({
         initialScrollAtEnd: true,
         followBeforeDeparture: (result) => {
@@ -8259,7 +8537,7 @@ describe("useChatTimelineFollowLatch", () => {
       });
     });
 
-    it("owes nothing from an explicit follow intent while following", () => {
+    it("keeps a short move detached after an explicit following intent", () => {
       followingReaderDepartedAndArrived({
         initialScrollAtEnd: true,
         followBeforeDeparture: (result) => result.current.setFollowIntent(true),
@@ -8306,7 +8584,7 @@ describe("useChatTimelineFollowLatch", () => {
       expectHeldThroughShrinkAndRegrowth(mounted, 950);
     });
 
-    it("takes a departure once, so a view they later reach unreported reads as their arrival", () => {
+    it("does not treat a later content shrink as an unreported arrival", () => {
       const mounted = mountDetached({
         initialScrollAtEnd: true,
         scrollTop: 1000,
@@ -8323,10 +8601,10 @@ describe("useChatTimelineFollowLatch", () => {
       shim.setGeometry(node, { scrollHeight: 950 + VIEW_HEIGHT_PX });
       result.current.followEndIfPermitted();
 
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
 
-    it("heals a stale detach on the strict bottom at the next maintenance read", () => {
+    it("keeps a detach at the strict bottom until there is proof", () => {
       const mounted = mountDetached({
         initialScrollAtEnd: true,
         scrollTop: 1000,
@@ -8338,7 +8616,7 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
       result.current.followEndIfPermitted();
 
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
 
     it("takes no departure from a view that cannot be measured, so the first measurable view is theirs", () => {
@@ -8378,7 +8656,7 @@ describe("useChatTimelineFollowLatch", () => {
         expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
       });
 
-      it("follows a navigated reader the end met at the turn's rest", () => {
+      it("keeps a navigated reader detached when the end meets them without proof", () => {
         const mounted = mountDetached({
           initialScrollAtEnd: true,
           scrollTop: 1000,
@@ -8396,10 +8674,10 @@ describe("useChatTimelineFollowLatch", () => {
 
         result.current.reconcileTurnAtRest();
 
-        expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+        expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
       });
 
-      it("takes no departure at a wheel down's own read, so the end coming to them follows", () => {
+      it("does not follow when a short wheel is met by a shrinking end", () => {
         let restoreHolds = true;
         const mounted = mountDetached({
           initialScrollAtEnd: false,
@@ -8416,7 +8694,7 @@ describe("useChatTimelineFollowLatch", () => {
         });
         result.current.followEndIfPermitted();
 
-        expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+        expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
       });
     });
   });
@@ -8602,7 +8880,7 @@ describe("useChatTimelineFollowLatch", () => {
     });
   });
 
-  it("cancelOwnedFreeNavigation decides no landing and lets the next strict-bottom report follow", () => {
+  it("cancelOwnedFreeNavigation does not grant from an unproven bottom report", () => {
     const node = shim.makeNode({
       scrollTop: 1000,
       scrollHeight: 1500,
@@ -8634,7 +8912,7 @@ describe("useChatTimelineFollowLatch", () => {
     expect(onFollowIntentChange).not.toHaveBeenCalled();
 
     fireNativeScroll(node);
-    expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+    expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
   });
 
   it("beginOwnedFreeNavigation does not itself change follow intent", () => {
@@ -8721,6 +8999,181 @@ describe("useChatTimelineFollowLatch", () => {
       shim.setGeometry(node, { scrollTop: 300, scrollHeight: 800 });
     }
 
+    it.each(["reported", "maintenance", "coalesced"] as const)(
+      "does not credit a list adjustment after short wheel travel (%s)",
+      (ordering) => {
+        const mounted = mountSuppressibleLatch();
+        detachThenSuppress(mounted);
+        mounted.node.dispatchEvent(new WheelEvent("wheel", { deltaY: 50 }));
+        shim.setGeometry(mounted.node, { scrollTop: 250 });
+        if (ordering === "reported") fireNativeScroll(mounted.node);
+        if (ordering === "maintenance") mounted.latch().followEndIfPermitted();
+        fireAnnouncedListAdjust(mounted.node, {
+          scrollTop: 1000,
+          scrollHeight: 1500,
+        });
+        fireNativeScroll(mounted.node);
+        shim.setGeometry(mounted.node, { scrollHeight: 1700 });
+        mounted.setSuppressed(false);
+        mounted.latch().followEndIfPermitted();
+        expect(mounted.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+        expect(mounted.listRef.scrollToEnd).not.toHaveBeenCalled();
+      },
+    );
+
+    it("does not credit a list move after viewport growth that stopped short", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      mounted.node.dispatchEvent(new WheelEvent("wheel", { deltaY: 50 }));
+      shim.setGeometry(mounted.node, { clientHeight: 550 });
+      fireAnnouncedListAdjust(mounted.node, {
+        scrollTop: 950,
+        scrollHeight: 1500,
+      });
+      fireNativeScroll(mounted.node);
+      shim.setGeometry(mounted.node, { scrollHeight: 1700 });
+      mounted.setSuppressed(false);
+      mounted.latch().followEndIfPermitted();
+      expect(mounted.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      expect(mounted.listRef.scrollToEnd).not.toHaveBeenCalled();
+    });
+
+    it("does not treat a recovery clamp after a short wheel as the reader reaching the end", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+
+      // The wheel travels toward the old end but stops well short of it.
+      mounted.node.dispatchEvent(new WheelEvent("wheel", { deltaY: 50 }));
+      shim.setGeometry(mounted.node, { scrollTop: 250 });
+      fireNativeScroll(mounted.node);
+      expect(mounted.onFollowIntentChange).not.toHaveBeenCalled();
+
+      // A recovery shrink brings the bottom to the reader, not vice versa.
+      clampToStrictBottom(mounted.node);
+      fireNativeScroll(mounted.node);
+      mounted.setSuppressed(false);
+      mounted.latch().followEndIfPermitted();
+
+      expect(mounted.onFollowIntentChange).not.toHaveBeenCalled();
+      expect(mounted.listRef.scrollToEnd).not.toHaveBeenCalled();
+    });
+
+    it("does not revive a wheel whose first report was a recovery clamp", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      mounted.node.dispatchEvent(new WheelEvent("wheel", { deltaY: 50 }));
+      clampToStrictBottom(mounted.node);
+      fireNativeScroll(mounted.node);
+      mounted.setSuppressed(false);
+      shim.setGeometry(mounted.node, { scrollTop: 1000, scrollHeight: 1700 });
+      fireNativeScroll(mounted.node);
+      expect(mounted.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    });
+
+    it("does not credit a later layout jump as the short wheel's arrival", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      mounted.setSuppressed(false);
+      mounted.node.dispatchEvent(new WheelEvent("wheel", { deltaY: 50 }));
+      shim.setGeometry(mounted.node, { scrollTop: 250 });
+      fireNativeScroll(mounted.node);
+      // The list's range and physical offset both change after the wheel stopped.
+      shim.setGeometry(mounted.node, { scrollTop: 2000, scrollHeight: 2500 });
+      fireNativeScroll(mounted.node);
+      expect(mounted.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    });
+
+    it("requires fresh evidence after a reported short wheel while the tail grows", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      mounted.setSuppressed(false);
+      mounted.node.dispatchEvent(new WheelEvent("wheel", { deltaY: 800 }));
+      shim.setGeometry(mounted.node, { scrollTop: 250 });
+      fireNativeScroll(mounted.node);
+      shim.setGeometry(mounted.node, { scrollTop: 1000, scrollHeight: 1700 });
+      fireNativeScroll(mounted.node);
+      expect(mounted.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      shim.setGeometry(mounted.node, { scrollTop: 1200 });
+      fireNativeScroll(mounted.node);
+      expect(mounted.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      mounted.node.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 30, bubbles: true }),
+      );
+      expect(mounted.onFollowIntentChange).toHaveBeenLastCalledWith(true);
+    });
+
+    it.each([false, true])(
+      "does not revive a reported short wheel after separate range and offset changes: settled=%s",
+      (settled) => {
+        const mounted = mountSuppressibleLatch();
+        detachThenSuppress(mounted);
+        mounted.setSuppressed(false);
+        mounted.node.dispatchEvent(new WheelEvent("wheel", { deltaY: 800 }));
+        shim.setGeometry(mounted.node, { scrollTop: 250 });
+        fireNativeScroll(mounted.node);
+        if (settled) {
+          mounted.node.dispatchEvent(
+            new CustomEvent("legend-list-scroller-settled", {
+              detail: "scroll",
+            }),
+          );
+        }
+        shim.setGeometry(mounted.node, { scrollHeight: 1700 });
+        mounted.latch().followEndIfPermitted();
+        shim.setGeometry(mounted.node, { scrollTop: 1000 });
+        fireNativeScroll(mounted.node);
+        expect(mounted.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      },
+    );
+
+    it("keeps a passive bottom detached when recovery ends without rendered-tail proof", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      clampToStrictBottom(mounted.node);
+      fireNativeScroll(mounted.node);
+
+      mounted.setSuppressed(false);
+      mounted.latch().followEndIfPermitted();
+      for (let i = 0; i < 12; i++) flushAnimationFrame();
+
+      expect(mounted.onFollowIntentChange).not.toHaveBeenCalled();
+      expect(mounted.listRef.scrollToEnd).not.toHaveBeenCalled();
+    });
+
+    it("follows immediately when the reader wheels down at an unproven bottom", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      clampToStrictBottom(mounted.node);
+      fireNativeScroll(mounted.node);
+
+      mounted.node.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 100, bubbles: true }),
+      );
+
+      expect(mounted.onFollowIntentChange).toHaveBeenLastCalledWith(true);
+    });
+
+    it("does not follow when an ancestor cancels the bottom wheel", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      clampToStrictBottom(mounted.node);
+      fireNativeScroll(mounted.node);
+      const cancel = (event: WheelEvent): void => event.preventDefault();
+      document.body.addEventListener("wheel", cancel, { passive: false });
+      try {
+        mounted.node.dispatchEvent(
+          new WheelEvent("wheel", {
+            deltaY: 100,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      } finally {
+        document.body.removeEventListener("wheel", cancel);
+      }
+      expect(mounted.onFollowIntentChange).not.toHaveBeenCalled();
+    });
+
     it("leaves a detached reader detached at a clamped native strict-bottom report, through the growth after it", () => {
       const mounted = mountSuppressibleLatch();
       detachThenSuppress(mounted);
@@ -8763,6 +9216,15 @@ describe("useChatTimelineFollowLatch", () => {
       expect(mounted.onFollowIntentChange).toHaveBeenLastCalledWith(true);
     });
 
+    it("does not treat a clamp under a stationary finger as an arrival", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      fireTouch(mounted.node, "touchstart", 300);
+      clampToStrictBottom(mounted.node);
+      fireNativeScroll(mounted.node);
+      expect(mounted.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    });
+
     it("follows an explicit go-live", () => {
       const mounted = mountSuppressibleLatch();
       detachThenSuppress(mounted);
@@ -8776,20 +9238,6 @@ describe("useChatTimelineFollowLatch", () => {
 
       expect(mounted.onFollowIntentChange).toHaveBeenCalledTimes(1);
       expect(mounted.onFollowIntentChange).toHaveBeenLastCalledWith(true);
-    });
-
-    it("re-grants once when it lifts with the reader settled at the strict bottom", () => {
-      const mounted = mountSuppressibleLatch();
-      detachThenSuppress(mounted);
-      clampToStrictBottom(mounted.node);
-      fireNativeScroll(mounted.node);
-
-      mounted.setSuppressed(false);
-      mounted.latch().followEndIfPermitted();
-
-      expect(mounted.onFollowIntentChange).toHaveBeenCalledTimes(1);
-      expect(mounted.onFollowIntentChange).toHaveBeenLastCalledWith(true);
-      expect(mounted.listRef.scrollToEnd).not.toHaveBeenCalled();
     });
 
     it("stays detached when it lifts with the reader settled away from the end", () => {
@@ -9135,7 +9583,7 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
     });
 
-    it("records a free landing's departure, so a mid-turn pad clamp holds them instead of following early", () => {
+    it("keeps a free landing detached through a pad clamp and turn rest", () => {
       const { node, onFollowIntentChange, result } = freeReader({
         scrollTop: 900,
         scrollHeight: 1500,
@@ -9161,12 +9609,12 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
 
       result.current.reconcileTurnAtRest();
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
     });
 
     // Their wheel's next frame lands farther up: the departure moves there,
     // so the end coming to them mid-turn still holds them.
-    it("a free reader's wheel whose next frame lands farther up stays held when the end comes to them mid-turn, and follows at rest", () => {
+    it("a free reader's wheel stays held when a shrinking end meets them", () => {
       const { node, listRef, onFollowIntentChange, result } = freeReader({
         scrollTop: 900,
         scrollHeight: 1500,
@@ -9191,7 +9639,7 @@ describe("useChatTimelineFollowLatch", () => {
 
       shim.setGeometry(node, { scrollHeight: 1320 });
       result.current.reconcileTurnAtRest();
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
     });
 
     // The landing's report is their departure, so the end meeting them where
@@ -9217,7 +9665,7 @@ describe("useChatTimelineFollowLatch", () => {
       expect(node.scrollTop).toBe(860);
     });
 
-    it("spends an awaiting arm at the turn's rest once a report has followed it", () => {
+    it("does not follow at turn rest after an unproven bottom report", () => {
       const { node, onFollowIntentChange, result } = freeReader({
         scrollTop: 1000,
         scrollHeight: 1500,
@@ -9233,7 +9681,7 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
 
       result.current.reconcileTurnAtRest();
-      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
     });
 
     it("leaves an arm with no report to follow held at the turn's rest, and nothing then corrects its departure", () => {
@@ -10274,6 +10722,7 @@ describe("useChatTimelineFollowLatch", () => {
       readonly onFollowIntentChange:
         | ((isFollowing: boolean) => void)
         | undefined;
+      readonly isPassiveReattachProven: ((key: string) => boolean) | undefined;
     }
 
     const NO_OVERRIDES: MountOverrides = {
@@ -10284,6 +10733,7 @@ describe("useChatTimelineFollowLatch", () => {
       isReattachSuppressed: undefined,
       onReaderContact: undefined,
       onFollowIntentChange: undefined,
+      isPassiveReattachProven: undefined,
     };
 
     function mountDetached(
@@ -10304,6 +10754,7 @@ describe("useChatTimelineFollowLatch", () => {
           isReattachSuppressed: options.isReattachSuppressed,
           onReaderContact: options.onReaderContact,
           onFollowIntentChange: options.onFollowIntentChange,
+          isPassiveReattachProven: options.isPassiveReattachProven,
         }),
       );
       return { node, listRef, result: hook.result };
@@ -10313,8 +10764,37 @@ describe("useChatTimelineFollowLatch", () => {
     function mountCaptured(overrides: Partial<MountOverrides>) {
       const mounted = mountDetached([ROW_A, ROW_B], overrides);
       settleView(mounted.node);
-      mounted.result.current.noteReaderAnchorSupplied(1);
+      mounted.result.current.noteReaderAnchorSupplied(
+        1,
+        [
+          { key: "a", captureKey: "a" },
+          { key: "b", captureKey: "b" },
+        ],
+        undefined,
+      );
       return mounted;
+    }
+
+    function supplyProjection(mounted: {
+      readonly result: { readonly current: ChatTimelineFollowLatch };
+    }) {
+      const projection = {
+        generation: 1,
+        candidates: [
+          { key: "a", node: null, offsetInRow: 0, screenOffset: 0 },
+          { key: "b", node: null, offsetInRow: 0, screenOffset: 0 },
+        ],
+        canHold: () => mounted.result.current.canHoldReaderAnchor(1),
+      };
+      mounted.result.current.noteReaderAnchorSupplied(
+        1,
+        [
+          { key: "a", captureKey: "a" },
+          { key: "b", captureKey: "b" },
+        ],
+        projection,
+      );
+      return projection;
     }
 
     const READER_AWAY = {
@@ -10347,6 +10827,637 @@ describe("useChatTimelineFollowLatch", () => {
     }): ChatTimelineReaderAnchorCapture | null {
       return result.current.readerAnchor.getSnapshot().capture;
     }
+
+    it.each([
+      {
+        generation: 1,
+        key: "a",
+        pending: false,
+        refused: false,
+        follows: true,
+      },
+      {
+        generation: 2,
+        key: "a",
+        pending: false,
+        refused: false,
+        follows: false,
+      },
+      {
+        generation: 1,
+        key: "other",
+        pending: false,
+        refused: false,
+        follows: false,
+      },
+      {
+        generation: 1,
+        key: "a",
+        pending: true,
+        refused: false,
+        follows: false,
+      },
+      {
+        generation: 1,
+        key: "a",
+        pending: false,
+        refused: true,
+        follows: false,
+      },
+    ])(
+      "accepts passive follow only with a current settled held reader: $generation $key $pending $refused",
+      (held) => {
+        const onFollowIntentChange = vi.fn();
+        const mounted = mountCaptured({
+          scrollTop: 500,
+          scrollHeight: 1000,
+          onFollowIntentChange,
+          isPassiveReattachProven: (key) => key === "a",
+        });
+        mounted.node.dispatchEvent(
+          new CustomEvent("legend-list-reader-anchor-held", {
+            detail: { ...held, candidate: 0, remainder: 0 },
+          }),
+        );
+        flushAnimationFrame();
+        expect(
+          onFollowIntentChange.mock.calls.some(([follows]) => follows === true),
+        ).toBe(held.follows);
+      },
+    );
+
+    it("does not reuse a held report after the geometry changes before its frame", () => {
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 500,
+        scrollHeight: 1000,
+        onFollowIntentChange,
+        isPassiveReattachProven: () => true,
+      });
+      vi.spyOn(mounted.listRef.current, "recheckReaderAnchor").mockReturnValue(
+        false,
+      );
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 0,
+            remainder: 0,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      shim.setGeometry(mounted.node, { scrollHeight: 1100, scrollTop: 600 });
+      flushAnimationFrame();
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    });
+
+    it.each([420, 1000])(
+      "does not recheck a held anchor over unreported reader movement to %i",
+      (offset) => {
+        const mounted = mountCaptured({
+          scrollTop: 500,
+          scrollHeight: 1500,
+          isPassiveReattachProven: () => true,
+        });
+        shim.setGeometry(mounted.node, { clientHeight: 500 });
+        supplyProjection(mounted);
+        const recheck = vi
+          .spyOn(mounted.listRef.current, "recheckReaderAnchor")
+          .mockImplementation(() => {
+            mounted.node.scrollTop = 500;
+            return true;
+          });
+        mounted.node.dispatchEvent(
+          new CustomEvent("legend-list-reader-anchor-held", {
+            detail: {
+              generation: 1,
+              key: "a",
+              candidate: 0,
+              remainder: 0,
+              pending: false,
+              refused: false,
+            },
+          }),
+        );
+        shim.setGeometry(mounted.node, { scrollTop: offset });
+        flushAnimationFrame();
+        expect(mounted.node.scrollTop).toBe(offset);
+        expect(recheck).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps a held receipt across a matching late scroll report", () => {
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 400,
+        scrollHeight: 1000,
+        onFollowIntentChange,
+        isPassiveReattachProven: () => true,
+      });
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 0,
+            remainder: 0,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      fireNativeScroll(mounted.node);
+      flushAnimationFrame();
+      expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+    });
+
+    function retainedAnchorAwaitingProof() {
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 500,
+        scrollHeight: 1100,
+        onFollowIntentChange,
+        isPassiveReattachProven: () => true,
+      });
+      const projection: LegendListReaderAnchor = {
+        generation: 1,
+        candidates: [
+          {
+            key: "a",
+            captureKey: "a",
+            node: null,
+            offsetInRow: 49,
+            screenOffset: 49,
+          },
+        ],
+        canHold: () => mounted.result.current.canHoldReaderAnchor(1),
+      };
+      mounted.result.current.noteReaderAnchorSupplied(
+        1,
+        [{ key: "a", captureKey: "a" }],
+        projection,
+      );
+      mounted.result.current.setConcealed(true);
+      mounted.result.current.setConcealed(false);
+      const report = (): void => {
+        mounted.node.dispatchEvent(
+          new CustomEvent("legend-list-reader-anchor-held", {
+            detail: {
+              generation: 1,
+              key: "a",
+              candidate: 0,
+              remainder: 0,
+              pending: false,
+              refused: false,
+            },
+          }),
+        );
+      };
+      return { ...mounted, onFollowIntentChange, projection, report };
+    }
+
+    it.each([
+      { scrollTop: 420, deliverScrollFirst: false },
+      { scrollTop: 600, deliverScrollFirst: false },
+      { scrollTop: 420, deliverScrollFirst: true },
+    ])(
+      "keeps a revealed reader at $scrollTop with native report already delivered=$deliverScrollFirst",
+      ({ scrollTop, deliverScrollFirst }) => {
+        const { node, listRef, onFollowIntentChange, projection, report } =
+          retainedAnchorAwaitingProof();
+        vi.spyOn(listRef.current, "recheckReaderAnchor").mockImplementation(
+          (generation, reportFor) => {
+            if (
+              generation !== projection.generation ||
+              reportFor !== projection ||
+              projection.canHold?.() !== true
+            ) {
+              return false;
+            }
+            shim.setGeometry(node, { scrollTop: 500 });
+            return true;
+          },
+        );
+        report();
+        // Live native geometry can move before its scroll report is delivered.
+        shim.setGeometry(node, { scrollTop });
+        if (deliverScrollFirst) fireNativeScroll(node);
+        flushAnimationFrame();
+
+        expect(node.scrollTop).toBe(scrollTop);
+        expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      },
+    );
+
+    it("rechecks the exact projection when a stationary revealed reader gains a larger viewport", () => {
+      const { node, listRef, onFollowIntentChange, projection, report } =
+        retainedAnchorAwaitingProof();
+      const recheck = vi
+        .spyOn(listRef.current, "recheckReaderAnchor")
+        .mockImplementation((generation, reportFor) => {
+          if (
+            generation !== projection.generation ||
+            reportFor !== projection ||
+            projection.canHold?.() !== true
+          ) {
+            return false;
+          }
+          report();
+          return true;
+        });
+      report();
+      shim.setGeometry(node, { clientHeight: 600 });
+      fireResizeObservers();
+      flushAnimationFrame();
+
+      expect(recheck).toHaveBeenCalledWith(1, projection);
+      expect(node.scrollTop).toBe(500);
+      expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+    });
+
+    it("requires a fresh held report after a silent owned recheck", () => {
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 400,
+        scrollHeight: 1000,
+        onFollowIntentChange,
+        isPassiveReattachProven: () => true,
+      });
+      const projection = supplyProjection(mounted);
+      expect(projection.canHold()).toBe(true);
+      const recheck = vi
+        .spyOn(mounted.listRef.current, "recheckReaderAnchor")
+        .mockReturnValue(true);
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 0,
+            remainder: 0,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      shim.setGeometry(mounted.node, { clientHeight: 700, scrollHeight: 1100 });
+      expect(projection.canHold()).toBe(true);
+      fireResizeObservers();
+      flushAnimationFrame();
+      expect(recheck).toHaveBeenCalledWith(1, projection);
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 0,
+            remainder: 0,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      flushAnimationFrame();
+      expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+    });
+
+    it("does not revive a failed recheck when geometry returns to its old value", () => {
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 400,
+        scrollHeight: 1000,
+        onFollowIntentChange,
+        isPassiveReattachProven: () => true,
+      });
+      supplyProjection(mounted);
+      vi.spyOn(mounted.listRef.current, "recheckReaderAnchor").mockReturnValue(
+        false,
+      );
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 0,
+            remainder: 0,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      shim.setGeometry(mounted.node, { clientHeight: 700, scrollHeight: 1100 });
+      fireResizeObservers();
+      flushAnimationFrame();
+      shim.setGeometry(mounted.node, { clientHeight: 600, scrollHeight: 1000 });
+      fireResizeObservers();
+      flushAnimationFrame();
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    });
+
+    it.each(["pending", "refused"] as const)(
+      "does not reuse the old receipt when a recheck reports %s",
+      (flag) => {
+        const onFollowIntentChange = vi.fn();
+        const mounted = mountCaptured({
+          scrollTop: 400,
+          scrollHeight: 1000,
+          onFollowIntentChange,
+          isPassiveReattachProven: () => true,
+        });
+        supplyProjection(mounted);
+        const report = (pending: boolean, refused: boolean): void => {
+          mounted.node.dispatchEvent(
+            new CustomEvent("legend-list-reader-anchor-held", {
+              detail: {
+                generation: 1,
+                key: "a",
+                candidate: 0,
+                remainder: 0,
+                pending,
+                refused,
+              },
+            }),
+          );
+        };
+        report(false, false);
+        vi.spyOn(
+          mounted.listRef.current,
+          "recheckReaderAnchor",
+        ).mockImplementation(() => {
+          report(flag === "pending", flag === "refused");
+          return true;
+        });
+        shim.setGeometry(mounted.node, {
+          clientHeight: 700,
+          scrollHeight: 1100,
+        });
+        fireResizeObservers();
+        flushAnimationFrame();
+        expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      },
+    );
+
+    it("rejects a held report whose candidate index no longer names its key", () => {
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 500,
+        scrollHeight: 1000,
+        onFollowIntentChange,
+        isPassiveReattachProven: () => true,
+      });
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 1,
+            remainder: 0,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      flushAnimationFrame();
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    });
+
+    it("does not follow from a held report clamped before the start", () => {
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 500,
+        scrollHeight: 1000,
+        onFollowIntentChange,
+        isPassiveReattachProven: () => true,
+      });
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 0,
+            remainder: -15,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      flushAnimationFrame();
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    });
+
+    it("accepts a settled positive remainder when shrinking the end clamps the held reader to the current tail", () => {
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 400,
+        scrollHeight: 1100,
+        onFollowIntentChange,
+        isPassiveReattachProven: () => true,
+      });
+      shim.setGeometry(mounted.node, { scrollHeight: 1000, scrollTop: 400 });
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 0,
+            remainder: 60,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      flushAnimationFrame();
+      expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+    });
+
+    it("reconsiders a current held receipt after reattachment suppression lifts", () => {
+      let suppressed = true;
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 400,
+        scrollHeight: 1000,
+        onFollowIntentChange,
+        isReattachSuppressed: () => suppressed,
+        isPassiveReattachProven: () => true,
+      });
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 0,
+            remainder: 0,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      flushAnimationFrame();
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      suppressed = false;
+      mounted.result.current.followEndIfPermitted();
+      flushAnimationFrame();
+      expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+    });
+
+    it("accepts a current list key remapped from the captured row", () => {
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 500,
+        scrollHeight: 1000,
+        onFollowIntentChange,
+        isPassiveReattachProven: (key) => key === "live-a",
+      });
+      mounted.result.current.noteReaderAnchorSupplied(
+        1,
+        [{ key: "live-a", captureKey: "a" }],
+        undefined,
+      );
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "live-a",
+            candidate: 0,
+            remainder: 0,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      flushAnimationFrame();
+      expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+    });
+
+    it.each([null, ["b", "a"], ["a", "b"]])(
+      "discards a held report when the supplied candidates change: %s",
+      (nextCandidates) => {
+        const onFollowIntentChange = vi.fn();
+        const mounted = mountCaptured({
+          scrollTop: 500,
+          scrollHeight: 1000,
+          onFollowIntentChange,
+          isPassiveReattachProven: () => true,
+        });
+        mounted.node.dispatchEvent(
+          new CustomEvent("legend-list-reader-anchor-held", {
+            detail: {
+              generation: 1,
+              key: "a",
+              candidate: 0,
+              remainder: 0,
+              pending: false,
+              refused: false,
+            },
+          }),
+        );
+        mounted.result.current.noteReaderAnchorSupplied(
+          nextCandidates === null ? null : 1,
+          nextCandidates?.map((key) => ({ key, captureKey: key })),
+          undefined,
+        );
+        flushAnimationFrame();
+        expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      },
+    );
+
+    it("rechecks the same held reader when an unresolved image finishes", () => {
+      const onFollowIntentChange = vi.fn();
+      let ready = false;
+      const mounted = mountCaptured({
+        scrollTop: 500,
+        scrollHeight: 1000,
+        isPassiveReattachProven: () => ready,
+        onFollowIntentChange,
+      });
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 0,
+            remainder: 0,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      flushAnimationFrame();
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      ready = true;
+      mounted.listRef.blockElements[0].dispatchEvent(new Event("load"));
+      flushAnimationFrame();
+      expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+    });
+
+    it.each([false, true])(
+      "replays only while the original reader gesture still owns the held view: superseded=%s",
+      (superseded) => {
+        const mounted = mountCaptured({
+          scrollTop: 500,
+          scrollHeight: 1000,
+          isPassiveReattachProven: () => true,
+        });
+        const onGranted = vi.fn();
+        mounted.result.current.requestPassiveReplay(
+          "saved-anchor-gone",
+          () => true,
+          onGranted,
+        );
+        mounted.node.dispatchEvent(
+          new CustomEvent("legend-list-reader-anchor-held", {
+            detail: {
+              generation: 1,
+              key: "a",
+              candidate: 0,
+              remainder: 0,
+              pending: false,
+              refused: false,
+            },
+          }),
+        );
+        if (superseded) mounted.result.current.noteReaderGesture(READER_AWAY);
+        flushAnimationFrame();
+        expect(onGranted).toHaveBeenCalledTimes(superseded ? 0 : 1);
+      },
+    );
+
+    it("does not grant a queued replay after its restore owner changes", () => {
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 500,
+        scrollHeight: 1000,
+        isPassiveReattachProven: () => true,
+        onFollowIntentChange,
+      });
+      const onGranted = vi.fn();
+      let current = true;
+      mounted.result.current.requestPassiveReplay(
+        "saved-anchor-gone",
+        () => current,
+        onGranted,
+      );
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 0,
+            remainder: 0,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      current = false;
+      flushAnimationFrame();
+      expect(onGranted).not.toHaveBeenCalled();
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    });
 
     it("captures the row and the block at the top edge, and every row on screen top down", () => {
       const { node, result, listRef } = mountDetached([ROW_A, ROW_B], {});
@@ -10407,6 +11518,8 @@ describe("useChatTimelineFollowLatch", () => {
         expect(captureOf(result)?.reading?.screenOffset).toBe(40);
         result.current.noteReaderAnchorSupplied(
           captureOf(result)?.generation ?? 0,
+          undefined,
+          undefined,
         );
         result.current.noteReaderGesture(READER_AWAY);
         node.scrollTop -= 40;
@@ -10422,7 +11535,11 @@ describe("useChatTimelineFollowLatch", () => {
       result.current.completeOwnedFreeNavigation();
       const capture = captureOf(result);
       expect(capture?.reading?.screenOffset).toBe(40);
-      result.current.noteReaderAnchorSupplied(capture?.generation ?? 0);
+      result.current.noteReaderAnchorSupplied(
+        capture?.generation ?? 0,
+        undefined,
+        undefined,
+      );
 
       fireTouch(node, "touchstart", 300);
       node.scrollTop += 20;
@@ -10860,7 +11977,11 @@ describe("useChatTimelineFollowLatch", () => {
 
         const staleGiven = mountDetached([ROW_A], {});
         settleView(staleGiven.node);
-        staleGiven.result.current.noteReaderAnchorSupplied(5);
+        staleGiven.result.current.noteReaderAnchorSupplied(
+          5,
+          undefined,
+          undefined,
+        );
         staleGiven.result.current.noteReaderGesture(READER_AWAY);
         expect(staleGiven.listRef.retireReaderAnchor).not.toHaveBeenCalled();
       });
@@ -11003,7 +12124,7 @@ describe("useChatTimelineFollowLatch", () => {
             onReaderContact,
           });
           settleView(node);
-          result.current.noteReaderAnchorSupplied(1);
+          result.current.noteReaderAnchorSupplied(1, undefined, undefined);
 
           shim.setGeometry(node, { scrollHeight: 2900, scrollTop: 2300 });
           fireNativeScroll(node);
@@ -11047,7 +12168,7 @@ describe("useChatTimelineFollowLatch", () => {
             onFollowIntentChange,
           });
           settleView(node);
-          result.current.noteReaderAnchorSupplied(1);
+          result.current.noteReaderAnchorSupplied(1, undefined, undefined);
           result.current.setConcealed(concealed);
 
           shim.setGeometry(node, { scrollTop: 420 });

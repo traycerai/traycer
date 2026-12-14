@@ -1,0 +1,540 @@
+import { describe, expect, it } from "vitest";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import {
+  applyIndexChange,
+  applyRangeResponse,
+  applySkeletonChunk,
+  applyWindowedSnapshot,
+  emptyTranscriptWindow,
+  hydratedRecords,
+  hydratedRowContext,
+  planTranscriptHydration,
+  withholdOvertakenUnavailableProof,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+import {
+  currentWindowCanProveRow,
+  currentWindowCanProveUnavailable,
+} from "../chat-follow-window-proof";
+import { isTranscriptListRowUnchanged } from "../chat-stable-rows";
+
+const readerEntry: RowSkeletonEntry = {
+  rowId: "reader",
+  createdAt: 1,
+  role: "assistant",
+  byteLength: 10,
+  bodyDigest: "a",
+};
+const user: OpenMessage = {
+  role: "user",
+  messageId: "user-1",
+  sender: { type: "user", userId: "me" },
+  message: {
+    kind: "user",
+    content: { type: "doc", content: [] },
+    browserAnnotations: [],
+  },
+  timestamp: 1,
+  sessionAnchor: null,
+};
+const assistant: OpenMessage = {
+  role: "assistant",
+  messageId: "message-1",
+  turnId: "turn-1",
+  timestamp: 2,
+  startedAt: 2,
+  sender: {
+    type: "agent",
+    harnessId: "codex",
+    agentId: "codex",
+    displayName: "Codex",
+    reply: { expectsReply: false },
+    inReplyTo: null,
+  },
+  blocks: [],
+  usage: null,
+  reasoningEffort: null,
+  serviceTier: null,
+  envCredentialVar: null,
+  imageResolutions: [],
+};
+
+function freshWindow(): TranscriptWindow {
+  return {
+    ...emptyTranscriptWindow(),
+    epoch: 2,
+    rowCount: 1,
+    skeleton: [readerEntry],
+    skeletonComplete: true,
+    skeletonStreamCoveredThrough: 1,
+    indexRevisionRebuilding: false,
+    spans: [
+      {
+        fromOrdinal: 0,
+        rowIds: ["reader"],
+        rowContext: {},
+        messageIds: [],
+        eventIds: [],
+        contextBytes: 0,
+      },
+    ],
+  };
+}
+
+describe("current follow window proof", () => {
+  const row = { key: "reader", ordinal: 0, model: { id: "reader" } };
+  const tailEntry = {
+    ...readerEntry,
+    rowId: "assistant:turn-1",
+    createdAt: 2,
+  };
+  const tailRange = {
+    requestId: "tail",
+    epoch: 2,
+    fromOrdinal: 1,
+    rowIds: [tailEntry.rowId],
+    messages: [assistant],
+    events: [],
+    rowContext: {},
+    reachedStart: false,
+    reachedEnd: true,
+  };
+
+  function pendingIndexedTail(): TranscriptWindow {
+    return applyIndexChange(freshWindow(), {
+      activeTurnId: null,
+      epoch: 2,
+      rowCount: 2,
+      indexRevision: 1,
+      changes: [{ type: "appended", entries: [tailEntry] }],
+    });
+  }
+
+  function declareTailUnavailable(window: TranscriptWindow): TranscriptWindow {
+    return applyRangeResponse(
+      window,
+      { ...tailRange, messages: [], incompleteRowIds: [tailEntry.rowId] },
+      null,
+      null,
+    );
+  }
+
+  it("requires the current complete stream and a fresh served row", () => {
+    const window = freshWindow();
+    expect(currentWindowCanProveRow(window, window, row)).toBe(true);
+    expect(currentWindowCanProveRow(window, { ...window, epoch: 3 }, row)).toBe(
+      false,
+    );
+    const incomplete = { ...window, skeletonStreamCoveredThrough: 0 };
+    expect(currentWindowCanProveRow(incomplete, incomplete, row)).toBe(false);
+    const stale = { ...window, spans: [], staleSpans: window.spans };
+    expect(currentWindowCanProveRow(stale, stale, row)).toBe(false);
+  });
+
+  it("accepts a fresh range after a completed bootstrap without a concrete revision", () => {
+    const opening = applyWindowedSnapshot(
+      emptyTranscriptWindow(),
+      {
+        epoch: 2,
+        rowCount: 1,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 0,
+          rowIds: [readerEntry.rowId],
+          messages: [{ ...user, messageId: readerEntry.rowId }],
+          events: [],
+        },
+      },
+      null,
+      null,
+    );
+    expect(currentWindowCanProveRow(opening, opening, row)).toBe(false);
+    const completed = applySkeletonChunk(opening, {
+      epoch: 2,
+      fromOrdinal: 0,
+      entries: [{ ...readerEntry, role: "user" }],
+      isFinal: true,
+    });
+    expect(currentWindowCanProveRow(completed, completed, row)).toBe(false);
+    const reader = { ...user, messageId: readerEntry.rowId };
+    const window = applyRangeResponse(
+      completed,
+      {
+        ...tailRange,
+        fromOrdinal: 0,
+        rowIds: [reader.messageId],
+        messages: [reader],
+        reachedStart: true,
+      },
+      null,
+      null,
+    );
+    expect(window.indexRevisionRebuilding).toBe(true);
+    expect(currentWindowCanProveRow(window, window, row)).toBe(true);
+    const incomplete = { ...window, skeletonStreamCoveredThrough: 0 };
+    expect(currentWindowCanProveRow(incomplete, incomplete, row)).toBe(false);
+  });
+
+  it.each([
+    { digestChanged: false, duringRestream: "none", needsRange: false },
+    { digestChanged: true, duringRestream: "none", needsRange: true },
+    { digestChanged: true, duringRestream: "fresh range", needsRange: false },
+    { digestChanged: true, duringRestream: "restart", needsRange: true },
+  ])(
+    "checks a retained body against the completed skeleton: digest changed=$digestChanged, $duringRestream",
+    ({ digestChanged, duringRestream, needsRange }) => {
+      const reader = { ...user, messageId: row.key };
+      const last: OpenMessage = {
+        ...assistant,
+        startedAt: null,
+        blocks: [
+          {
+            type: "text",
+            blockId: "text",
+            status: "completed",
+            timestamp: 2,
+            text: "inline neighbor",
+            providerNotice: null,
+          },
+        ],
+      };
+      const inline: OpenMessage = { ...last, startedAt: 2 };
+      const lastRow = {
+        key: tailEntry.rowId,
+        ordinal: 1,
+        model: { id: tailEntry.rowId },
+      };
+      const updatedReader: OpenMessage = digestChanged
+        ? {
+            ...reader,
+            message: {
+              ...reader.message,
+              content: {
+                type: "doc",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [{ type: "text", text: "edited body" }],
+                  },
+                ],
+              },
+            },
+          }
+        : reader;
+      const skeleton = (first: OpenMessage, second: OpenMessage) =>
+        buildRowSkeleton(
+          {
+            chatId: "chat",
+            activeTurnId: null,
+            messages: [first, second],
+            events: [],
+          },
+          () => "",
+          null,
+        );
+      const revision = { epoch: 2, rowCount: 2, indexRevision: null };
+      const chunk = { epoch: revision.epoch, fromOrdinal: 0, isFinal: true };
+      const indexed = applySkeletonChunk(
+        applyWindowedSnapshot(
+          emptyTranscriptWindow(),
+          {
+            ...revision,
+            tail: {
+              fromOrdinal: 0,
+              rowIds: [reader.messageId, lastRow.key],
+              messages: [reader, last],
+              events: [],
+              rowContext: { [lastRow.key]: { legacyRowAnchorAt: 1 } },
+            },
+          },
+          null,
+          null,
+        ),
+        { ...chunk, entries: [...skeleton(reader, last)] },
+      );
+      const seated = applyRangeResponse(
+        indexed,
+        {
+          ...tailRange,
+          fromOrdinal: 0,
+          rowIds: [reader.messageId, lastRow.key],
+          messages: [reader, last],
+          rowContext: { [lastRow.key]: { legacyRowAnchorAt: 1 } },
+          reachedStart: true,
+        },
+        null,
+        null,
+      );
+      expect(currentWindowCanProveRow(seated, seated, row)).toBe(true);
+      expect(hydratedRowContext(seated)[lastRow.key]).toEqual({
+        legacyRowAnchorAt: 1,
+      });
+
+      const boundary = (window: TranscriptWindow) =>
+        applyWindowedSnapshot(
+          window,
+          {
+            ...revision,
+            tail: {
+              fromOrdinal: 1,
+              rowIds: [lastRow.key],
+              messages: [inline],
+              events: [],
+            },
+          },
+          null,
+          null,
+        );
+      const serveReader = (window: TranscriptWindow) =>
+        applyRangeResponse(
+          window,
+          {
+            requestId: "reader",
+            epoch: revision.epoch,
+            fromOrdinal: 0,
+            rowIds: [reader.messageId],
+            messages: [updatedReader],
+            events: [],
+            rowContext: {},
+            reachedStart: true,
+            reachedEnd: false,
+          },
+          null,
+          null,
+        );
+
+      const rebuilding = boundary(seated);
+      expect(currentWindowCanProveRow(rebuilding, rebuilding, row)).toBe(false);
+      // These seats overlap, so the two rows share a span during the rebuild.
+      expect(rebuilding.spans.map((span) => span.rowIds)).toEqual([
+        [reader.messageId, lastRow.key],
+      ]);
+
+      const entries = skeleton(updatedReader, inline);
+      let inProgress = applySkeletonChunk(rebuilding, {
+        ...chunk,
+        isFinal: false,
+        entries: entries.slice(0, 1),
+      });
+      if (duringRestream === "fresh range") {
+        inProgress = serveReader(inProgress);
+      }
+      if (duringRestream === "restart") {
+        inProgress = applySkeletonChunk(boundary(inProgress), {
+          ...chunk,
+          isFinal: false,
+          entries: entries.slice(0, 1),
+        });
+      }
+      const assembled = applySkeletonChunk(inProgress, {
+        ...chunk,
+        fromOrdinal: 1,
+        entries: entries.slice(1),
+      });
+
+      // The changed inline tail was seated before the digest was known.
+      // Its body and omitted context survive the split while proof waits.
+      expect(hydratedRowContext(assembled)[lastRow.key]).toBeUndefined();
+      expect(
+        hydratedRecords(assembled).messages.find(
+          (message) => message.messageId === inline.messageId,
+        ),
+      ).toBe(inline);
+      const rebuilt = applyRangeResponse(
+        assembled,
+        { ...tailRange, messages: [inline] },
+        null,
+        null,
+      );
+      const visible = { fromOrdinal: 0, toOrdinal: 2 };
+      expect
+        .soft(currentWindowCanProveRow(rebuilt, rebuilt, row))
+        .toBe(!needsRange);
+      expect
+        .soft(planTranscriptHydration(rebuilt, visible, []))
+        .toEqual(needsRange ? { fromOrdinal: 0, toOrdinal: 1 } : null);
+      expect(currentWindowCanProveRow(rebuilt, rebuilt, lastRow)).toBe(true);
+      if (needsRange) {
+        expect(
+          hydratedRecords(rebuilt).messages.find(
+            (message) => message.messageId === reader.messageId,
+          ),
+        ).toBe(reader);
+      }
+
+      const refreshed = serveReader(rebuilt);
+      expect(currentWindowCanProveRow(refreshed, refreshed, row)).toBe(true);
+      expect(planTranscriptHydration(refreshed, visible, [])).toBeNull();
+      expect(hydratedRecords(refreshed).messages).toEqual([
+        updatedReader,
+        inline,
+      ]);
+    },
+  );
+
+  it("waits for the host to account for a newly indexed reply below the drawn prefix", () => {
+    const pending = pendingIndexedTail();
+    expect(pending.skeletonComplete).toBe(true);
+    // Courier can omit the pending placeholder and draw only the reader's row.
+    expect(currentWindowCanProveRow(pending, pending, row)).toBe(false);
+
+    const served = applyRangeResponse(pending, tailRange, null, null);
+    expect(currentWindowCanProveRow(served, served, row)).toBe(true);
+    const unavailable = declareTailUnavailable(pending);
+    expect(currentWindowCanProveRow(unavailable, unavailable, row)).toBe(true);
+  });
+
+  it.each([
+    { bodyDigest: tailEntry.bodyDigest, unavailableStillCurrent: true },
+    { bodyDigest: "replacement", unavailableStillCurrent: false },
+  ])(
+    "keeps a same-id unavailable declaration only for the same digest: $bodyDigest",
+    ({ bodyDigest, unavailableStillCurrent }) => {
+      const unavailable = declareTailUnavailable(pendingIndexedTail());
+      const completed = applySkeletonChunk(
+        {
+          ...unavailable,
+          skeletonComplete: false,
+          skeletonStreamCoveredThrough: 0,
+        },
+        {
+          epoch: unavailable.epoch,
+          fromOrdinal: 0,
+          entries: [readerEntry, { ...tailEntry, bodyDigest }],
+          isFinal: true,
+        },
+      );
+      expect(completed.skeletonComplete).toBe(true);
+      expect(currentWindowCanProveRow(completed, completed, row)).toBe(
+        unavailableStillCurrent,
+      );
+      expect(
+        planTranscriptHydration(
+          completed,
+          { fromOrdinal: 1, toOrdinal: 2 },
+          [],
+        ),
+      ).toEqual(
+        unavailableStillCurrent ? null : { fromOrdinal: 1, toOrdinal: 2 },
+      );
+    },
+  );
+
+  it("replaces the loading presentation under the same key when the host declares it unavailable", () => {
+    const pending = pendingIndexedTail();
+    const unavailable = declareTailUnavailable(pending);
+    const projectedTail = (window: TranscriptWindow) =>
+      transcriptListRows({
+        window,
+        rendered: [],
+        splitLongTurns: false,
+        oldHistory: null,
+      }).at(-1);
+
+    const loading = projectedTail(pending);
+    const declared = projectedTail(unavailable);
+    if (loading === undefined || declared === undefined) {
+      throw new Error("expected the indexed tail in both projections");
+    }
+    expect(declared.key).toBe(tailEntry.rowId);
+    expect(declared.ordinal).toBe(loading.ordinal);
+    expect(isTranscriptListRowUnchanged(loading, declared)).toBe(false);
+  });
+
+  it("rejects a same-ordinal row whose current index names another body", () => {
+    const window = freshWindow();
+    expect(
+      currentWindowCanProveRow(window, window, { ...row, key: "old-reader" }),
+    ).toBe(false);
+    expect(
+      currentWindowCanProveRow(window, window, { ...row, key: "reader#part" }),
+    ).toBe(true);
+  });
+
+  it.each([false, true])(
+    "an overtaken declaration preserves earlier proof only when it was trusted: %s",
+    (earlierTrusted) => {
+      const pending = { ...freshWindow(), spans: [] };
+      const declaration = {
+        requestId: "unavailable",
+        epoch: pending.epoch,
+        fromOrdinal: 0,
+        rowIds: [readerEntry.rowId],
+        incompleteRowIds: [readerEntry.rowId],
+        messages: [],
+        events: [],
+        rowContext: {},
+        reachedStart: true,
+        reachedEnd: true,
+      };
+      const row = { key: readerEntry.rowId, ordinal: 0 };
+      const firstAnswer = applyRangeResponse(pending, declaration, null, null);
+      const wroteTurn = () => true;
+      const earlier = earlierTrusted
+        ? firstAnswer
+        : withholdOvertakenUnavailableProof(
+            pending,
+            firstAnswer,
+            declaration,
+            wroteTurn,
+          );
+      const lateAnswer = withholdOvertakenUnavailableProof(
+        earlier,
+        applyRangeResponse(earlier, declaration, null, null),
+        declaration,
+        wroteTurn,
+      );
+      expect(
+        currentWindowCanProveUnavailable(lateAnswer, lateAnswer, row),
+      ).toBe(earlierTrusted);
+      const freshAnswer = applyRangeResponse(
+        lateAnswer,
+        declaration,
+        null,
+        null,
+      );
+      expect(
+        currentWindowCanProveUnavailable(freshAnswer, freshAnswer, row),
+      ).toBe(true);
+    },
+  );
+
+  it("rejects a carried provisional live row", () => {
+    const window = {
+      ...freshWindow(),
+      snapshotProvisionalMessageIds: ["live"],
+    };
+    expect(
+      currentWindowCanProveRow(window, window, {
+        key: "live",
+        ordinal: null,
+        model: { id: "live" },
+      }),
+    ).toBe(false);
+  });
+
+  it("proves current live user and assistant rows, but not a partly provisional turn", () => {
+    const window = { ...freshWindow(), liveMessages: [user, assistant] };
+    expect(
+      currentWindowCanProveRow(window, window, {
+        key: "user-1",
+        ordinal: null,
+        model: { id: "user-1" },
+      }),
+    ).toBe(true);
+    const row = {
+      key: "assistant:turn-1",
+      ordinal: null,
+      model: { id: "assistant:turn-1" },
+    };
+    expect(currentWindowCanProveRow(window, window, row)).toBe(true);
+    const provisional = {
+      ...window,
+      snapshotProvisionalMessageIds: ["message-1"],
+    };
+    expect(currentWindowCanProveRow(provisional, provisional, row)).toBe(false);
+  });
+});

@@ -594,7 +594,15 @@ export function SandboxFrame(props: SandboxFrameProps) {
     if (iframe === null) return;
     if (reportHistoryGestureFrameWheel(iframe, wheel)) return;
     if (wheel.deltaY !== 0) {
-      onScrollGesture(wheel.deltaY > 0 ? "toward-end" : "away-from-end");
+      iframe.dispatchEvent(
+        new CustomEvent(SANDBOX_SCROLL_GESTURE_EVENT, {
+          bubbles: true,
+          detail: {
+            direction: wheel.deltaY > 0 ? "toward-end" : "away-from-end",
+            source: "wheel",
+          },
+        }),
+      );
     }
     scrollContainerOf(iframe)?.scrollBy({
       left: wheel.deltaX,

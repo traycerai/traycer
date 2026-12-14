@@ -289,7 +289,7 @@ export function didTranscriptListKeySequenceChange(
  * legitimately call unchanged, and LegendList would keep rendering the empty
  * one.
  */
-function isTranscriptListRowUnchanged(
+export function isTranscriptListRowUnchanged(
   a: TranscriptListRow,
   b: TranscriptListRow,
 ): boolean {
@@ -322,7 +322,11 @@ function isTranscriptListRowUnchanged(
   // the very entry objects the index held, so the same entry can come back as
   // a carried row: reusing the indexed row would publish a carried one as
   // authoritative.
-  return a.entry === b.entry && a.provenance === b.provenance;
+  return (
+    a.entry === b.entry &&
+    a.provenance === b.provenance &&
+    a.unavailable === b.unavailable
+  );
 }
 
 /** Whether two rows are the same old-history fold, drawn the same. */

@@ -6,7 +6,12 @@ import {
   useState,
   type RefObject,
 } from "react";
-import type { LegendListRef, LegendListState } from "@legendapp/list/react";
+import type {
+  LegendListReaderAnchor,
+  LegendListReaderAnchorHeld,
+  LegendListRef,
+  LegendListState,
+} from "@legendapp/list/react";
 import { VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
 import type { AppLogFields } from "@/lib/logger";
 import { LIVE_ASSISTANT_ROW_ID } from "@/stores/chats/rendered-messages";
@@ -25,6 +30,73 @@ export const CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX = 1;
  *  the scroll node's child. Not exported; the library finds it by this too. */
 const LEGEND_LIST_CONTENT_CONTAINER_CLASS = "legend-list-content-container";
 const LEGEND_LIST_SCROLL_SETTLED_EVENT = "legend-list-scroller-settled";
+
+function isEndRemainder(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isSettledHeldDetail(
+  value: unknown,
+): value is LegendListReaderAnchorHeld {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "generation" in value &&
+    typeof value.generation === "number" &&
+    "candidate" in value &&
+    typeof value.candidate === "number" &&
+    Number.isInteger(value.candidate) &&
+    value.candidate >= 0 &&
+    "key" in value &&
+    typeof value.key === "string" &&
+    "remainder" in value &&
+    isEndRemainder(value.remainder) &&
+    "pending" in value &&
+    value.pending === false &&
+    "refused" in value &&
+    value.refused === false
+  );
+}
+
+interface HeldReaderEvidence {
+  readonly node: HTMLElement;
+  readonly generation: number;
+  readonly key: string;
+  readonly geometry: ChatTimelineScrollGeometry;
+  readonly capture: ChatTimelineReaderAnchorCapture;
+  readonly needsRecheck: boolean;
+}
+
+interface SuppliedReaderCandidate {
+  readonly key: string;
+  readonly captureKey: string;
+}
+
+function heldReaderMatches(
+  held: HeldReaderEvidence | null,
+  node: HTMLElement | null | undefined,
+  owner: {
+    readonly generation: number;
+    readonly supplied: number | null;
+    readonly capture: ChatTimelineReaderAnchorCapture | null;
+  },
+): held is HeldReaderEvidence {
+  if (
+    held === null ||
+    held.needsRecheck ||
+    node !== held.node ||
+    held.generation !== owner.generation ||
+    owner.supplied !== owner.generation ||
+    held.capture !== owner.capture
+  )
+    return false;
+  const current = readScrollGeometry(held.node);
+  return (
+    current.scrollTop === held.geometry.scrollTop &&
+    current.scrollHeight === held.geometry.scrollHeight &&
+    current.clientHeight === held.geometry.clientHeight
+  );
+}
 
 /** How far reader input can move the view: not at all (toward an edge the
  *  view is already at), a pixel at most (a wheel of under a pixel: the
@@ -255,6 +327,12 @@ function creditReaderAnchorTravel(
   travel.credited = resting !== reference;
 }
 
+function gestureAccountedOrigin(
+  travel: ReaderAnchorTravel | null,
+): number | null {
+  return travel?.kind === "gesture" ? travel.accountedTop : null;
+}
+
 /** Whether a view stands over the end `write` landed on, or a lower one the
  *  content has shrunk to since, in the viewport the write was made in. A
  *  write's landing can be clamped down that way before the browser drops it;
@@ -357,9 +435,17 @@ export interface ChatTimelineFollowLatch {
   readonly followEndIfPermitted: () => void;
   /** Explicit controller transition (pill click / navigation fallback). */
   readonly setFollowIntent: (isFollowing: boolean) => void;
+  /** Replay a prior follow only while the current owner and tail still permit it. */
+  readonly requestPassiveReplay: (
+    cause: PassiveReplayCause,
+    isCurrent: () => boolean,
+    onGranted: () => void,
+  ) => void;
   /** Cancels any app-owned correction and supersedes a pending LegendList
    *  end command before a real reader gesture. */
   readonly noteReaderGesture: (intent: ChatTimelineReaderGestureIntent) => void;
+  /** A handled toward-end key moved nothing at the physical end. */
+  readonly noteReaderKeyAtEnd: () => void;
   /** Owns an explicit animated/non-animated "go live" operation. */
   readonly beginOwnedEndNavigation: () => void;
   /** Arms an explicit programmatic navigation to publish free-scrolling only
@@ -402,7 +488,11 @@ export interface ChatTimelineFollowLatch {
   readonly readerAnchor: ChatTimelineReaderAnchorSource;
   /** The list was given the anchor taken under `generation`: when the view
    *  next changes hands, the list retires it too (`retireReaderAnchor`). */
-  readonly noteReaderAnchorSupplied: (generation: number) => void;
+  readonly noteReaderAnchorSupplied: (
+    generation: number | null,
+    candidates: readonly SuppliedReaderCandidate[] | undefined,
+    projection: LegendListReaderAnchor | undefined,
+  ) => void;
   readonly canHoldReaderAnchor: (generation: number) => boolean;
   /** A restore is about to write the view, which it owns until it lands. */
   readonly noteRestoreIssued: () => void;
@@ -571,6 +661,8 @@ interface ReaderEndTracking {
 
 interface ReaderEndCandidate {
   readonly readerGestureGeneration: number;
+  readonly viewportAtGesture: number;
+  readonly scrollTopAtGesture: number;
   /** As `ReaderMomentumEnd.targetContentEnd`, for the gesture's end. */
   readonly targetContentEnd: number;
   /** As `ReaderMomentumEnd.tailBlock`, for the gesture's end. */
@@ -677,6 +769,8 @@ type ArmedReaderDeparture =
 export const CHAT_TIMELINE_FOLLOW_CORRECTION_MAX_ATTEMPTS = 5;
 
 interface ChatTimelineFollowLatchOptions {
+  /** Whether the current reader anchor and rendered transcript prove the tail. */
+  readonly isPassiveReattachProven?: (anchorKey: string) => boolean;
   readonly onFollowIntentChange: ((isFollowing: boolean) => void) | undefined;
   readonly onReaderGesture:
     | ((gesture: ChatTimelineReaderGesture) => void)
@@ -717,9 +811,89 @@ type ChatTimelineFollowGrantCause =
   | "free-navigation-landed-at-end"
   | "strict-bottom-report"
   | "strict-bottom-maintenance"
+  | "reader-wheel-at-end"
+  | "reader-key-at-end"
   | "reader-end-candidate"
   | "reader-momentum-arrival"
-  | "reader-end-reached-before-settle";
+  | "reader-end-reached-before-settle"
+  | PassiveReplayCause;
+
+type PassiveReplayCause = "visibility-replay" | "saved-anchor-gone";
+
+function strictEndArrival(observed: boolean, momentum: boolean): boolean {
+  return observed || momentum;
+}
+
+function strictEndCause(
+  fallback: "strict-bottom-report" | "strict-bottom-maintenance",
+  momentum: boolean,
+): ChatTimelineFollowGrantCause {
+  return momentum ? "reader-momentum-arrival" : fallback;
+}
+
+function strictReaderGrantCause(
+  arrived: boolean,
+  cause: ChatTimelineFollowGrantCause,
+): ChatTimelineFollowGrantCause {
+  if (!arrived || cause === "reader-momentum-arrival") return cause;
+  return "reader-end-candidate";
+}
+
+function isPassiveFollowCause(cause: ChatTimelineFollowGrantCause): boolean {
+  return (
+    cause === "strict-bottom-report" ||
+    cause === "strict-bottom-maintenance" ||
+    cause === "visibility-replay" ||
+    cause === "saved-anchor-gone"
+  );
+}
+
+function isDetachedPassiveGrant(
+  following: boolean,
+  cause: ChatTimelineFollowGrantCause,
+): boolean {
+  return !following && isPassiveFollowCause(cause);
+}
+
+function deferRecoveryReattach(
+  owned: boolean,
+  touch: boolean,
+  following: boolean,
+  suppressed: boolean,
+): boolean {
+  return !owned && !touch && !following && suppressed;
+}
+
+function readerReachedStrictEnd(input: {
+  readonly touch: boolean;
+  readonly traveled: boolean;
+  readonly candidateArrived: boolean;
+}): boolean {
+  return input.touch || input.traveled || input.candidateArrived;
+}
+
+function deferredReaderArrival(input: {
+  readonly traveled: boolean;
+  readonly candidate: ReaderEndCandidate | null;
+  readonly geometry: ChatTimelineScrollGeometry;
+  readonly arm: ArmedReaderDeparture;
+  readonly list: LegendListRef | null;
+  readonly generation: number;
+  readonly candidateArrived: boolean;
+}): ReaderEndCandidate | null {
+  const arrived = input.traveled
+    ? readerEndCandidateFor({
+        direction: "toward-end",
+        geometry: input.geometry,
+        arm: input.arm,
+        list: input.list,
+        readerGestureGeneration: input.generation,
+      })
+    : input.candidate;
+  return input.traveled || input.candidateArrived
+    ? reachedReaderEnd(arrived, input.generation)
+    : arrived;
+}
 
 // Programmatic navigation is the one gesture that does not freeze, and it is
 // not the reader's input.
@@ -738,6 +912,17 @@ function readScrollGeometry(node: HTMLElement): ChatTimelineScrollGeometry {
     scrollHeight: node.scrollHeight,
     clientHeight: node.clientHeight,
   };
+}
+
+function sameScrollGeometry(
+  a: ChatTimelineScrollGeometry,
+  b: ChatTimelineScrollGeometry,
+): boolean {
+  return (
+    a.scrollTop === b.scrollTop &&
+    a.scrollHeight === b.scrollHeight &&
+    a.clientHeight === b.clientHeight
+  );
 }
 
 function armBlocksAutomaticCorrection(arm: ArmedReaderDeparture): boolean {
@@ -1110,6 +1295,7 @@ function readerEndCandidateFor(input: {
   readonly arm: ArmedReaderDeparture;
   readonly readerGestureGeneration: number;
   readonly list: LegendListRef | null;
+  readonly accountedOrigin?: number | null;
 }): ReaderEndCandidate | null {
   const { geometry } = input;
   if (
@@ -1124,6 +1310,8 @@ function readerEndCandidateFor(input: {
   const lastRow = lastListRowTop(input.list);
   return {
     readerGestureGeneration: input.readerGestureGeneration,
+    viewportAtGesture: geometry.clientHeight,
+    scrollTopAtGesture: input.accountedOrigin ?? geometry.scrollTop,
     targetContentEnd: geometry.scrollHeight,
     tailBlock,
     unreadRowSize:
@@ -1131,6 +1319,40 @@ function readerEndCandidateFor(input: {
     lastRow,
     reached: false,
   };
+}
+
+function readerEndArrivalProven(input: {
+  readonly candidate: ReaderEndCandidate | null;
+  readonly geometry: ChatTimelineScrollGeometry;
+  readonly list: LegendListRef | null;
+  readonly generation: number;
+  readonly travel: ReaderAnchorTravel | null;
+}): boolean {
+  const { candidate, geometry, list, generation, travel } = input;
+  if (candidate === null || candidate.readerGestureGeneration !== generation)
+    return false;
+  if (candidate.reached) return true;
+  if (readerEndCandidateMet(candidate, geometry, list, generation) !== "met")
+    return false;
+  if (travel?.kind !== "gesture" || travel.accountedTop === null) return false;
+  const residual = geometry.scrollTop - travel.accountedTop;
+  const requiredTravel = Math.max(
+    0,
+    candidate.targetContentEnd -
+      geometry.clientHeight -
+      candidate.scrollTopAtGesture,
+  );
+  if (
+    residual > CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
+    residual >= requiredTravel - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+  )
+    return true;
+  return (
+    Math.abs(residual) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
+    requiredTravel <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
+    geometry.clientHeight > candidate.viewportAtGesture &&
+    geometry.scrollHeight >= candidate.targetContentEnd
+  );
 }
 
 /** Whether this view has reached the end a toward-end gesture asked for, with
@@ -1161,10 +1383,11 @@ function readerEndCandidateMet(
   ) {
     return "short";
   }
+  if (candidate.reached) return "met";
   const shift = readerEndShift(list, candidate);
   if (shift === null) return "unreadable";
   return geometry.scrollTop >=
-    endScrollTopOf(candidate.targetContentEnd, geometry, shift) -
+    endScrollTopOf(candidate.targetContentEnd, geometry, Math.max(0, shift)) -
       CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
     ? "met"
     : "short";
@@ -1948,6 +2171,7 @@ export function useChatTimelineFollowLatch(
     isReattachSuppressed,
     isTailOutsideList,
     onReaderContact,
+    isPassiveReattachProven,
   } = options;
   const permissionRef = useRef(initialScrollAtEnd);
   const onReaderContactRef = useRef(onReaderContact);
@@ -1995,6 +2219,7 @@ export function useChatTimelineFollowLatch(
   // delivered to another element entirely, so every clear below stands for it.
   const pressIsDownRef = useRef(false);
   const readerEndCandidateRef = useRef<ReaderEndCandidate | null>(null);
+  const shortReaderGestureRef = useRef<number | null>(null);
   // From a touch lift until the next reader input or owned navigation: the
   // momentum after the lift is the reader's own motion, with no touch event
   // to say where it is heading.
@@ -2091,6 +2316,21 @@ export function useChatTimelineFollowLatch(
   // The generation of the anchor the list was last given, until the
   // generation moves past it.
   const suppliedGenerationRef = useRef<number | null>(null);
+  const suppliedCandidatesRef = useRef<readonly SuppliedReaderCandidate[]>([]);
+  const suppliedProjectionRef = useRef<LegendListReaderAnchor | undefined>(
+    undefined,
+  );
+  const heldReaderRef = useRef<HeldReaderEvidence | null>(null);
+  const evaluatingHeldReaderRef = useRef(false);
+  const schedulePassiveRecheckRef = useRef<(() => void) | null>(null);
+  const passiveProofRef = useRef(isPassiveReattachProven);
+  const pendingReplayRef = useRef<{
+    readonly owner: number;
+    readonly gesture: number;
+    readonly cause: PassiveReplayCause;
+    readonly isCurrent: () => boolean;
+    readonly onGranted: () => void;
+  } | null>(null);
   const [readerAnchorStore] = useState(() =>
     createReaderAnchorStore(!initialScrollAtEnd),
   );
@@ -2130,6 +2370,11 @@ export function useChatTimelineFollowLatch(
     onReaderContactRef.current = onReaderContact;
   }, [onReaderContact]);
 
+  useLayoutEffect(() => {
+    passiveProofRef.current = isPassiveReattachProven;
+    schedulePassiveRecheckRef.current?.();
+  }, [isPassiveReattachProven]);
+
   // The view changes hands. An anchor the list was given under the generation
   // that ends is retired there at once, with any command the list holds: a
   // pass between now and the next commit must not write the reader back.
@@ -2137,9 +2382,13 @@ export function useChatTimelineFollowLatch(
     readerAnchorLandedRef.current = false;
     const retired = ownerGenerationRef.current;
     ownerGenerationRef.current = retired + 1;
+    heldReaderRef.current = null;
+    pendingReplayRef.current = null;
+    schedulePassiveRecheckRef.current?.();
     const wasSupplied = suppliedGenerationRef.current === retired;
     if (wasSupplied) {
       suppliedGenerationRef.current = null;
+      suppliedProjectionRef.current = undefined;
       listRef.current?.retireReaderAnchor(retired);
     }
     readerAnchorStore.publish({
@@ -2550,12 +2799,41 @@ export function useChatTimelineFollowLatch(
     ],
   );
 
+  const passiveFollowAllowed = useCallback((): boolean => {
+    const held = heldReaderRef.current;
+    const node = listRef.current?.getScrollableNode();
+    return (
+      evaluatingHeldReaderRef.current &&
+      !concealedRef.current &&
+      heldReaderMatches(held, node, {
+        generation: ownerGenerationRef.current,
+        supplied: suppliedGenerationRef.current,
+        capture: readerAnchorStore.source.getSnapshot().capture,
+      }) &&
+      isChatTimelineGeometryMeasurable(held.geometry) &&
+      isChatTimelineAtStrictBottom(held.geometry) &&
+      isCorrectionSuppressed?.() !== true &&
+      isReattachSuppressed?.() !== true &&
+      passiveProofRef.current?.(held.key) === true
+    );
+  }, [
+    isCorrectionSuppressed,
+    isReattachSuppressed,
+    listRef,
+    readerAnchorStore,
+  ]);
+
   // A detached reader becoming a following one is the transition a reader
   // feels. What made it is kept for the host, which knows the chat, to log
   // from `onFollowIntentChange` (`takeFollowGrant`).
   const grantFollow = useCallback(
     (cause: ChatTimelineFollowGrantCause): boolean => {
       if (isTailOutsideList?.() === true) return setFollowIntent(true);
+      if (
+        isDetachedPassiveGrant(permissionRef.current, cause) &&
+        !passiveFollowAllowed()
+      )
+        return false;
       if (!permissionRef.current) {
         const node = listRef.current?.getScrollableNode();
         const lastReaderInputAt = lastReaderInputAtRef.current;
@@ -2581,8 +2859,39 @@ export function useChatTimelineFollowLatch(
       isReattachSuppressed,
       isTailOutsideList,
       listRef,
+      passiveFollowAllowed,
       setFollowIntent,
     ],
+  );
+
+  const noteReaderKeyAtEnd = useCallback((): void => {
+    const node = listRef.current?.getScrollableNode();
+    if (node && isChatTimelineAtStrictBottom(readScrollGeometry(node))) {
+      grantFollow("reader-key-at-end");
+    }
+  }, [grantFollow, listRef]);
+
+  const requestPassiveReplay = useCallback(
+    (
+      cause: PassiveReplayCause,
+      isCurrent: () => boolean,
+      onGranted: () => void,
+    ): void => {
+      if (!isCurrent()) return;
+      if (permissionRef.current) {
+        if (grantFollow(cause)) onGranted();
+        return;
+      }
+      pendingReplayRef.current = {
+        owner: ownerGenerationRef.current,
+        gesture: readerGestureGenerationRef.current,
+        cause,
+        isCurrent,
+        onGranted,
+      };
+      schedulePassiveRecheckRef.current?.();
+    },
+    [grantFollow],
   );
 
   // A departure a reader owes stands at the first view off the strict bottom.
@@ -2655,7 +2964,10 @@ export function useChatTimelineFollowLatch(
         return;
       // A passive wheel can have moved the viewport before dispatch. Use
       // the preceding observation so its native report can still credit it.
-      const reference = lastObservedGeometryRef.current ?? geometry;
+      const reference =
+        accountedBeforeInput === null
+          ? (geometry ?? lastObservedGeometryRef.current)
+          : (lastObservedGeometryRef.current ?? geometry);
       readerAnchorTravelRef.current =
         mayMove && intent.direction !== "indeterminate"
           ? {
@@ -2742,6 +3054,7 @@ export function useChatTimelineFollowLatch(
         arm: armedReaderDepartureRef.current,
         readerGestureGeneration,
         list: listRef.current,
+        accountedOrigin: gestureAccountedOrigin(readerAnchorTravelRef.current),
       });
       if (
         intent.publishesReaderPosition &&
@@ -3178,9 +3491,17 @@ export function useChatTimelineFollowLatch(
       geometry: ChatTimelineScrollGeometry,
       isOwnedLanding: boolean,
       cause: ChatTimelineFollowGrantCause,
+      observedReaderTravel: boolean,
     ): void => {
       cancelActiveCorrection();
       const readerCandidate = readerEndCandidateRef.current;
+      const candidateArrived = readerEndArrivalProven({
+        candidate: readerCandidate,
+        geometry,
+        list: listRef.current,
+        generation: readerGestureGenerationRef.current,
+        travel: readerAnchorTravelRef.current,
+      });
       readerEndCandidateRef.current = null;
       const armedDeparture = armedReaderDepartureRef.current;
       // An owned free navigation's own frames can pass the strict edge (an
@@ -3189,6 +3510,9 @@ export function useChatTimelineFollowLatch(
       // the view, its completion reconciles the geometry it settles on.
       if (ownsFreeNavigationRef.current && !isOwnedLanding) return;
       const isTouchContact = armedDeparture?.source === "touch";
+      const touchArrived =
+        armedDeparture?.source === "touch" &&
+        touchStep(armedDeparture, geometry, listRef.current) === "toward-end";
       if (isTouchContact) {
         // The view is on the tail mid-contact, by the finger (streaming grew
         // it past the contact offset) or by a clamp a read saw before its
@@ -3202,10 +3526,12 @@ export function useChatTimelineFollowLatch(
       // never gets here while a recovery holds a detached reader: the
       // maintain path leaves them first).
       if (
-        !isTouchContact &&
-        !isOwnedLanding &&
-        !permissionRef.current &&
-        isReattachSuppressed?.() === true
+        deferRecoveryReattach(
+          isOwnedLanding,
+          isTouchContact,
+          permissionRef.current,
+          isReattachSuppressed?.() === true,
+        )
       ) {
         // A recovering transcript's clamp can land a detached reader at the
         // strict bottom for a frame. That landing is the list's, so it leaves
@@ -3214,10 +3540,15 @@ export function useChatTimelineFollowLatch(
         // navigation's landing is the reader's own. So is one the reader's
         // own request for the end reached: it survives as reached, and the
         // settle follows it even after the tail has grown past it.
-        readerEndCandidateRef.current = reachedReaderEnd(
-          readerCandidate,
-          readerGestureGenerationRef.current,
-        );
+        readerEndCandidateRef.current = deferredReaderArrival({
+          traveled: observedReaderTravel,
+          candidate: readerCandidate,
+          geometry,
+          arm: armedDeparture,
+          list: listRef.current,
+          generation: readerGestureGenerationRef.current,
+          candidateArrived,
+        });
         return;
       }
       if (strictBottomReleasesGestureArm(armedDeparture, geometry)) {
@@ -3237,8 +3568,25 @@ export function useChatTimelineFollowLatch(
       ) {
         return;
       }
-      if (suppressionLetsStrictBottomFollow()) grantFollow(cause);
-      else setFollowIntent(false);
+      const readerArrived = readerReachedStrictEnd({
+        touch: touchArrived,
+        traveled: observedReaderTravel,
+        candidateArrived,
+      });
+      if (suppressionLetsStrictBottomFollow()) {
+        if (!grantFollow(strictReaderGrantCause(readerArrived, cause))) {
+          readerEndCandidateRef.current = readerCandidate;
+          return;
+        }
+      } else {
+        setFollowIntent(false);
+        if (candidateArrived) {
+          readerEndCandidateRef.current = reachedReaderEnd(
+            readerCandidate,
+            readerGestureGenerationRef.current,
+          );
+        }
+      }
       oweDepartureAtView();
     },
     [
@@ -3272,7 +3620,12 @@ export function useChatTimelineFollowLatch(
       isChatTimelineGeometryMeasurable(geometry) &&
       isChatTimelineAtStrictBottom(geometry)
     ) {
-      reconcileStrictBottom(geometry, true, "free-navigation-landed-at-end");
+      reconcileStrictBottom(
+        geometry,
+        true,
+        "free-navigation-landed-at-end",
+        false,
+      );
       return;
     }
     setFollowIntent(false);
@@ -3310,7 +3663,27 @@ export function useChatTimelineFollowLatch(
         readerGestureGenerationRef.current,
       );
       if (met === "unreadable") readerEndCandidateRef.current = null;
-      if (met !== "met" || isCorrectionSuppressed?.() === true) {
+      if (
+        met !== "met" ||
+        !readerEndArrivalProven({
+          candidate: readerEndCandidateRef.current,
+          geometry,
+          list: listRef.current,
+          generation: readerGestureGenerationRef.current,
+          travel: readerAnchorTravelRef.current,
+        })
+      ) {
+        return false;
+      }
+      if (
+        !permissionRef.current &&
+        (isCorrectionSuppressed?.() === true ||
+          isReattachSuppressed?.() === true)
+      ) {
+        readerEndCandidateRef.current = reachedReaderEnd(
+          readerEndCandidateRef.current,
+          readerGestureGenerationRef.current,
+        );
         return false;
       }
       readerEndCandidateRef.current = null;
@@ -3319,7 +3692,13 @@ export function useChatTimelineFollowLatch(
       if (list) startEndCorrection(list, node);
       return true;
     },
-    [grantFollow, isCorrectionSuppressed, listRef, startEndCorrection],
+    [
+      grantFollow,
+      isCorrectionSuppressed,
+      isReattachSuppressed,
+      listRef,
+      startEndCorrection,
+    ],
   );
 
   /** Whether a non-bottom report under this arm is the reader leaving the
@@ -3684,6 +4063,9 @@ export function useChatTimelineFollowLatch(
       }
       if (movedAway && !isChatTimelineAtStrictBottom(geometry)) {
         readerMomentumEndRef.current = null;
+        if (readerEndCandidateRef.current?.reached === true) {
+          readerEndCandidateRef.current = null;
+        }
       }
     },
     [],
@@ -3792,11 +4174,63 @@ export function useChatTimelineFollowLatch(
     [publishArmedDeparture, setFollowIntent],
   );
 
+  const readerTraveledToEnd = useCallback(
+    (geometry: ChatTimelineScrollGeometry): boolean => {
+      const previous = lastObservedGeometryRef.current;
+      const expected = expectedScrollTopRef.current;
+      const departure = readerDepartureScrollTopRef.current;
+      const candidate = readerEndCandidateRef.current;
+      return (
+        shortReaderGestureRef.current !== readerGestureGenerationRef.current &&
+        previous !== null &&
+        expected !== null &&
+        departure !== null &&
+        geometry.scrollTop > expected &&
+        geometry.scrollTop > departure &&
+        geometry.scrollHeight === previous.scrollHeight &&
+        geometry.clientHeight <= previous.clientHeight &&
+        (candidate === null ||
+          readerEndCandidateMet(
+            candidate,
+            geometry,
+            listRef.current,
+            readerGestureGenerationRef.current,
+          ) === "met")
+      );
+    },
+    [listRef],
+  );
+
+  const retireShortReaderCandidate = useCallback(
+    (geometry: ChatTimelineScrollGeometry): void => {
+      const travel = readerAnchorTravelRef.current;
+      if (
+        readerEndCandidateRef.current !== null &&
+        !readerEndCandidateRef.current.reached &&
+        travel?.kind === "gesture" &&
+        travel.credited &&
+        readerEndCandidateMet(
+          readerEndCandidateRef.current,
+          geometry,
+          listRef.current,
+          readerGestureGenerationRef.current,
+        ) === "short"
+      ) {
+        // A later offset can be an unannounced layout move, so it cannot
+        // establish that this already-reported wheel reached the end.
+        shortReaderGestureRef.current = readerGestureGenerationRef.current;
+        readerEndCandidateRef.current = null;
+      }
+    },
+    [listRef],
+  );
+
   const judgeLiveGeometry = useCallback((): void => {
     const node = listRef.current?.getScrollableNode();
     if (!node) return;
     const geometry = readScrollGeometry(node);
     if (!isChatTimelineGeometryMeasurable(geometry)) return;
+    const observedReaderTravel = readerTraveledToEnd(geometry);
     // Before the ledger reads this offset: a viewport that grew since the last
     // observation took the view down with the end, and that is the browser's
     // move, not the reader's.
@@ -3811,10 +4245,16 @@ export function useChatTimelineFollowLatch(
     notePressView(geometry);
     const momentumArrived = noteReaderMomentum(geometry);
     if (isChatTimelineAtStrictBottom(geometry)) {
+      retireShortReaderCandidate(geometry);
       // The view reached the end: a correction the hold kept back has
       // nothing left to correct.
       owedCorrectionRef.current = false;
-      reconcileStrictBottom(geometry, false, "strict-bottom-report");
+      reconcileStrictBottom(
+        geometry,
+        false,
+        strictEndCause("strict-bottom-report", momentumArrived),
+        strictEndArrival(observedReaderTravel, momentumArrived),
+      );
       return;
     }
     // Ahead of a correction in flight: its own writes only move the view
@@ -3831,6 +4271,7 @@ export function useChatTimelineFollowLatch(
     if (tryReattachReader(node, geometry)) return;
     if (followReaderMomentumArrival(node, momentumArrived)) return;
     if (!permissionRef.current) {
+      retireShortReaderCandidate(geometry);
       publishFreeTouchWhileSuppressed(geometry);
       noteFreeReportAway(geometry);
       return;
@@ -3862,6 +4303,8 @@ export function useChatTimelineFollowLatch(
     publishArmedReport,
     publishFreeTouchWhileSuppressed,
     publishUnannouncedDeparture,
+    readerTraveledToEnd,
+    retireShortReaderCandidate,
     reconcileStrictBottom,
     startEndCorrection,
     tryReattachReader,
@@ -3923,8 +4366,22 @@ export function useChatTimelineFollowLatch(
         readerGestureGenerationRef.current,
       );
       if (met === "unreadable") readerEndCandidateRef.current = null;
-      if (met !== "met") return false;
-      if (!permissionRef.current && isReattachSuppressed?.() === true) {
+      if (
+        met !== "met" ||
+        !readerEndArrivalProven({
+          candidate: readerEndCandidateRef.current,
+          geometry,
+          list: listRef.current,
+          generation: readerGestureGenerationRef.current,
+          travel: readerAnchorTravelRef.current,
+        })
+      )
+        return false;
+      if (
+        !permissionRef.current &&
+        (isReattachSuppressed?.() === true ||
+          isCorrectionSuppressed?.() === true)
+      ) {
         readerEndCandidateRef.current = reachedReaderEnd(
           readerEndCandidateRef.current,
           readerGestureGenerationRef.current,
@@ -3933,20 +4390,44 @@ export function useChatTimelineFollowLatch(
       }
       return tryReattachReader(node, geometry);
     },
-    [isReattachSuppressed, listRef, tryReattachReader],
+    [isCorrectionSuppressed, isReattachSuppressed, listRef, tryReattachReader],
   );
 
   const reconcileMaintenanceAtStrictBottom = useCallback(
-    (geometry: ChatTimelineScrollGeometry): void => {
+    (
+      geometry: ChatTimelineScrollGeometry,
+      observedReaderTravel: boolean,
+      momentumArrived: boolean,
+    ): void => {
       if (isCorrectionSuppressed?.() === true) {
         // A partial hydration restore may be temporarily clamped to its own
         // short snapshot's end. Maintenance is not reader evidence and must
         // not resolve that pending transaction; only a live scroll report can
         // validate its frozen target through `reconcileStrictBottom`.
         cancelActiveCorrection();
+        if (
+          !permissionRef.current &&
+          readerEndArrivalProven({
+            candidate: readerEndCandidateRef.current,
+            geometry,
+            list: listRef.current,
+            generation: readerGestureGenerationRef.current,
+            travel: readerAnchorTravelRef.current,
+          })
+        ) {
+          readerEndCandidateRef.current = reachedReaderEnd(
+            readerEndCandidateRef.current,
+            readerGestureGenerationRef.current,
+          );
+        }
         return;
       }
-      if (endMetDepartedReader(geometry)) {
+      if (
+        endMetDepartedReader(geometry) &&
+        (!evaluatingHeldReaderRef.current ||
+          departureAwaitsReportRef.current !== null ||
+          armAwaitsScrollAway(armedReaderDepartureRef.current))
+      ) {
         // The end meeting a departed reader (a temporary end pad dropped) is
         // the list's, not the reader returning. The departure stands where
         // it put them, as at the report of it (`noteReportAfterDeparture`):
@@ -3960,10 +4441,20 @@ export function useChatTimelineFollowLatch(
         // clamp is not the reader arriving: leave a detached reader detached,
         // unless their own request for the end is what brought them here.
         cancelActiveCorrection();
-        readerEndCandidateRef.current = reachedReaderEnd(
-          readerEndCandidateRef.current,
-          readerGestureGenerationRef.current,
-        );
+        if (
+          readerEndArrivalProven({
+            candidate: readerEndCandidateRef.current,
+            geometry,
+            list: listRef.current,
+            generation: readerGestureGenerationRef.current,
+            travel: readerAnchorTravelRef.current,
+          })
+        ) {
+          readerEndCandidateRef.current = reachedReaderEnd(
+            readerEndCandidateRef.current,
+            readerGestureGenerationRef.current,
+          );
+        }
         return;
       }
       // Maintenance can be the only observable boundary after a collapsing
@@ -3972,13 +4463,19 @@ export function useChatTimelineFollowLatch(
       // leave a jump pill visible when there is no useful bottom to reach.
       // This performs no imperative navigation, preserving destructive-clamp
       // behavior while allowing subsequent streaming growth to stay latched.
-      reconcileStrictBottom(geometry, false, "strict-bottom-maintenance");
+      reconcileStrictBottom(
+        geometry,
+        false,
+        strictEndCause("strict-bottom-maintenance", momentumArrived),
+        strictEndArrival(observedReaderTravel, momentumArrived),
+      );
     },
     [
       cancelActiveCorrection,
       endMetDepartedReader,
       isCorrectionSuppressed,
       isReattachSuppressed,
+      listRef,
       reconcileStrictBottom,
     ],
   );
@@ -3994,6 +4491,7 @@ export function useChatTimelineFollowLatch(
     }
     // As on the report path: the clamp a grown viewport forced is absorbed
     // before this read can charge it to the reader.
+    const observedReaderTravel = readerTraveledToEnd(geometry);
     noteViewportGrowthClamp(geometry);
     const movedAway = noteViewRead(geometry);
     noteObservedTravel(geometry, movedAway);
@@ -4003,7 +4501,11 @@ export function useChatTimelineFollowLatch(
     notePressView(geometry);
     const momentumArrived = noteReaderMomentum(geometry);
     if (isChatTimelineAtStrictBottom(geometry)) {
-      reconcileMaintenanceAtStrictBottom(geometry);
+      reconcileMaintenanceAtStrictBottom(
+        geometry,
+        observedReaderTravel,
+        momentumArrived,
+      );
       return;
     }
     // A scroll applied ahead of its report: correcting it would undo it. The
@@ -4059,6 +4561,7 @@ export function useChatTimelineFollowLatch(
     noteViewportGrowthClamp,
     publishArmedDeparture,
     publishUnannouncedDeparture,
+    readerTraveledToEnd,
     reconcileMaintenanceAtStrictBottom,
     setFollowIntent,
     startEndCorrection,
@@ -4066,6 +4569,9 @@ export function useChatTimelineFollowLatch(
 
   const followEndIfPermitted = useCallback((): void => {
     if (!isConcealedFromReader()) maintainFollow();
+    if (!evaluatingHeldReaderRef.current && heldReaderRef.current !== null) {
+      schedulePassiveRecheckRef.current?.();
+    }
   }, [isConcealedFromReader, maintainFollow]);
 
   // Either hold bit falling: once neither holds, the correction owed is one
@@ -4086,6 +4592,7 @@ export function useChatTimelineFollowLatch(
         holdOpened();
       } else {
         flushOwedCorrection();
+        schedulePassiveRecheckRef.current?.();
       }
     },
     [flushOwedCorrection, holdOpened],
@@ -4101,6 +4608,7 @@ export function useChatTimelineFollowLatch(
     if (!structuralHoldRef.current) return;
     structuralHoldRef.current = false;
     flushOwedCorrection();
+    schedulePassiveRecheckRef.current?.();
   }, [flushOwedCorrection]);
 
   const reconcileTurnAtRest = useCallback((): void => {
@@ -4138,7 +4646,7 @@ export function useChatTimelineFollowLatch(
     // the strict bottom (a suppression, a recovering transcript) still
     // decides.
     readerDepartureScrollTopRef.current = null;
-    reconcileMaintenanceAtStrictBottom(geometry);
+    reconcileMaintenanceAtStrictBottom(geometry, false, false);
   }, [
     holdsDepartedReaderAtEnd,
     listRef,
@@ -4165,7 +4673,149 @@ export function useChatTimelineFollowLatch(
     const node = scrollNode;
     if (!node) return;
 
-    node.addEventListener("scroll", observeLiveGeometry, {
+    let heldFrame: number | null = null;
+    let renderedContentObserver: MutationObserver | null = null;
+    const content = node.querySelector(
+      `:scope > .${LEGEND_LIST_CONTENT_CONTAINER_CLASS}`,
+    );
+    const markHeldDirty = (): void => {
+      const held = heldReaderRef.current;
+      if (held !== null && !held.needsRecheck) {
+        heldReaderRef.current = { ...held, needsRecheck: true };
+      }
+    };
+    const refreshHeldEvidence = (): void => {
+      const held = heldReaderRef.current;
+      const list = listRef.current;
+      if (held === null || list === null || held.node !== node) return;
+      const geometry = readScrollGeometry(node);
+      if (!held.needsRecheck && sameScrollGeometry(geometry, held.geometry))
+        return;
+      // The return value means the list owned the pass; it does not prove a
+      // held report was published. Only a fresh report can clear this flag.
+      if (!held.needsRecheck) markHeldDirty();
+      const projection = suppliedProjectionRef.current;
+      if (
+        !isChatTimelineGeometryMeasurable(geometry) ||
+        !isChatTimelineAtStrictBottom(geometry) ||
+        projection?.generation !== held.generation ||
+        (expectedScrollTopRef.current === null &&
+          geometry.scrollTop !== held.geometry.scrollTop) ||
+        projection.canHold?.() === false
+      )
+        return;
+      list.recheckReaderAnchor(held.generation, projection);
+    };
+    const scheduleHeldRecheck = (): void => {
+      if (heldReaderRef.current === null) {
+        renderedContentObserver?.disconnect();
+        renderedContentObserver = null;
+        if (heldFrame !== null) cancelAnimationFrame(heldFrame);
+        heldFrame = null;
+        return;
+      }
+      if (renderedContentObserver === null && content !== null) {
+        renderedContentObserver = new MutationObserver(() => {
+          markHeldDirty();
+          scheduleHeldRecheck();
+        });
+        renderedContentObserver.observe(content, {
+          attributes: true,
+          attributeFilter: [
+            "data-follow-stamp",
+            "data-row-key",
+            "data-chat-image-unreserved",
+          ],
+          childList: true,
+          characterData: true,
+          subtree: true,
+        });
+      }
+      if (heldFrame !== null) return;
+      heldFrame = requestAnimationFrame(() => {
+        heldFrame = null;
+        refreshHeldEvidence();
+        evaluatingHeldReaderRef.current = true;
+        try {
+          const replay = pendingReplayRef.current;
+          if (replay !== null) {
+            if (
+              replay.owner !== ownerGenerationRef.current ||
+              replay.gesture !== readerGestureGenerationRef.current ||
+              !replay.isCurrent()
+            ) {
+              pendingReplayRef.current = null;
+              heldReaderRef.current = null;
+              return;
+            } else if (grantFollow(replay.cause)) {
+              replay.onGranted();
+              return;
+            }
+          }
+          followEndIfPermitted();
+        } finally {
+          evaluatingHeldReaderRef.current = false;
+        }
+      });
+    };
+    schedulePassiveRecheckRef.current = scheduleHeldRecheck;
+    const onReaderAnchorHeld = (event: Event): void => {
+      if (!(event instanceof CustomEvent) || event.target !== node) return;
+      const detail: unknown = event.detail;
+      const capture = readerAnchorStore.source.getSnapshot().capture;
+      if (
+        !isSettledHeldDetail(detail) ||
+        detail.key === null ||
+        detail.generation !== ownerGenerationRef.current ||
+        detail.generation !== suppliedGenerationRef.current ||
+        capture?.generation !== detail.generation ||
+        suppliedCandidatesRef.current[detail.candidate]?.key !== detail.key ||
+        !capture.rows.some(
+          (row) =>
+            (row.segmentId === null
+              ? row.rowId
+              : `${row.rowId}#${row.segmentId}`) ===
+            suppliedCandidatesRef.current[detail.candidate]?.captureKey,
+        )
+      ) {
+        heldReaderRef.current = null;
+        scheduleHeldRecheck();
+        return;
+      }
+      heldReaderRef.current = {
+        node,
+        generation: detail.generation,
+        key: detail.key,
+        geometry: readScrollGeometry(node),
+        capture,
+        needsRecheck: false,
+      };
+      scheduleHeldRecheck();
+    };
+    node.addEventListener("legend-list-reader-anchor-held", onReaderAnchorHeld);
+    node.addEventListener("load", scheduleHeldRecheck, true);
+    node.addEventListener("error", scheduleHeldRecheck, true);
+
+    const handleObservedScroll = (): void => {
+      const previousHeld = heldReaderRef.current;
+      if (previousHeld !== null && expectedScrollTopRef.current === null) {
+        const geometry = readScrollGeometry(node);
+        if (!sameScrollGeometry(geometry, previousHeld.geometry)) {
+          // With no accounted position (for example after a concealed view
+          // returns), this report can be reader movement. Do not ask the list
+          // to restore the old anchor over it.
+          heldReaderRef.current = null;
+        }
+      }
+      observeLiveGeometry();
+      const held = heldReaderRef.current;
+      if (held !== null) {
+        const geometry = readScrollGeometry(node);
+        if (!sameScrollGeometry(geometry, held.geometry)) markHeldDirty();
+      }
+      scheduleHeldRecheck();
+    };
+    node.addEventListener("scroll", handleObservedScroll, {
       passive: true,
     });
     node.addEventListener(
@@ -4192,13 +4842,24 @@ export function useChatTimelineFollowLatch(
       if (arm?.source === "gesture" && direction === "away-from-end") {
         armedReaderDepartureRef.current = { ...arm, departsOnGrowth: true };
       }
-      if (direction === "toward-end") followEndIfPermitted();
+      if (
+        direction === "toward-end" &&
+        (permissionRef.current ||
+          !isChatTimelineAtStrictBottom(readScrollGeometry(node)))
+      )
+        followEndIfPermitted();
     };
     // LegendList flushes reports before announcing rest. A leftover
     // scrollend has no claim on a wheel that has yet to move this view.
     const handleListScrollSettled = (event: Event): void => {
       if (!(event instanceof CustomEvent) || event.target !== node) return;
       const travel = readerAnchorTravelRef.current;
+      if (
+        event.detail === "touch" &&
+        armedReaderDepartureRef.current?.source !== "touch"
+      ) {
+        readerMomentumEndRef.current = null;
+      }
       if (
         (event.detail === "scroll" &&
           travel?.kind === "gesture" &&
@@ -4207,6 +4868,7 @@ export function useChatTimelineFollowLatch(
       ) {
         finishReaderAnchorTravel();
       }
+      scheduleHeldRecheck();
     };
     let wheelTravel: { event: WheelEvent; travel: ReaderAnchorTravel } | null =
       null;
@@ -4215,10 +4877,14 @@ export function useChatTimelineFollowLatch(
       readonly event: WheelEvent;
       readonly arm: ArmedReaderDeparture;
     } | null = null;
+    let wheelAtEnd: {
+      readonly event: WheelEvent;
+      readonly generation: number;
+    } | null = null;
     const handleWheel = (event: WheelEvent): void => {
       // A canceled wheel scrolls nothing (a history swipe's opening tick is
       // canceled before it reaches here).
-      if (event.deltaY === 0 || event.defaultPrevented) return;
+      if (event.deltaY === 0 || event.defaultPrevented || event.ctrlKey) return;
       const direction = event.deltaY > 0 ? "toward-end" : "away-from-end";
       // The wheel scrolls a nested element, not the transcript: no gesture
       // of the transcript's, and no arm waiting for a scroll that will not
@@ -4229,6 +4895,13 @@ export function useChatTimelineFollowLatch(
         event.deltaMode === WheelEvent.DOM_DELTA_PIXEL &&
           Math.abs(event.deltaY) < 1,
       );
+      if (
+        direction === "toward-end" &&
+        !permissionRef.current &&
+        isChatTimelineAtStrictBottom(readScrollGeometry(node))
+      ) {
+        wheelAtEnd = { event, generation: readerGestureGenerationRef.current };
+      }
       const travel = readerAnchorTravelRef.current;
       wheelTravel = travel === null ? null : { event, travel };
       const arm = armedReaderDepartureRef.current;
@@ -4243,6 +4916,16 @@ export function useChatTimelineFollowLatch(
     // (an ancestor's, in the bubble phase) means it scrolls nothing, and
     // the arm it left would wait for a report that never comes.
     const handleWheelDispatched = (event: WheelEvent): void => {
+      if (wheelAtEnd?.event === event) {
+        const candidate = wheelAtEnd;
+        wheelAtEnd = null;
+        if (
+          !event.defaultPrevented &&
+          candidate.generation === readerGestureGenerationRef.current &&
+          isChatTimelineAtStrictBottom(readScrollGeometry(node))
+        )
+          grantFollow("reader-wheel-at-end");
+      }
       if (wheelTravel?.event === event) {
         if (
           event.defaultPrevented &&
@@ -4258,7 +4941,8 @@ export function useChatTimelineFollowLatch(
       if (!event.defaultPrevented) return;
       if (armedReaderDepartureRef.current !== armed.arm) return;
       armedReaderDepartureRef.current = null;
-      followEndIfPermitted();
+      readerEndCandidateRef.current = null;
+      if (permissionRef.current) followEndIfPermitted();
     };
     const handleScrollEnd = (event: Event): void => {
       // The transcript's own scroll ended: a detached reader's view has
@@ -4294,9 +4978,24 @@ export function useChatTimelineFollowLatch(
     // scrolls are contained in the frame); it departs like any pan.
     const handleFrameScrollGesture = (event: Event): void => {
       if (!(event instanceof CustomEvent)) return;
-      const direction: unknown = event.detail;
+      const detail: unknown = event.detail;
+      const wheel =
+        typeof detail === "object" &&
+        detail !== null &&
+        "source" in detail &&
+        detail.source === "wheel" &&
+        "direction" in detail;
+      const direction: unknown = wheel ? detail.direction : detail;
       if (direction !== "toward-end" && direction !== "away-from-end") return;
       noteWheelGesture(direction, false);
+      if (
+        wheel &&
+        direction === "toward-end" &&
+        !permissionRef.current &&
+        isChatTimelineAtStrictBottom(readScrollGeometry(node))
+      ) {
+        grantFollow("reader-wheel-at-end");
+      }
     };
     const handleTouchStart = (event: TouchEvent): void => {
       lastTouchClientYRef.current = event.touches.item(0)?.clientY ?? null;
@@ -4367,6 +5066,22 @@ export function useChatTimelineFollowLatch(
         retireReaderAnchorForMove("move");
       }
     };
+    const observeDetachedTouchAtLift = (
+      armedDeparture: ArmedReaderDeparture,
+      liveGeometry: ChatTimelineScrollGeometry | null,
+    ): void => {
+      if (
+        !permissionRef.current &&
+        armedDeparture?.source === "touch" &&
+        liveGeometry !== null &&
+        isChatTimelineAtStrictBottom(liveGeometry) &&
+        touchStep(armedDeparture, liveGeometry, listRef.current) ===
+          "toward-end"
+      ) {
+        // Judge a final unreported move before losing the contact's witnesses.
+        observeLiveGeometry();
+      }
+    };
     const clearTouch = (event: TouchEvent): void => {
       lastTouchClientYRef.current = null;
       const travel = readerAnchorTravelRef.current;
@@ -4376,6 +5091,7 @@ export function useChatTimelineFollowLatch(
       const liveNode = listRef.current?.getScrollableNode();
       const liveGeometry = liveNode ? readScrollGeometry(liveNode) : null;
       const armedDeparture = armedReaderDepartureRef.current;
+      observeDetachedTouchAtLift(armedDeparture, liveGeometry);
       clearLandingAfterUnreportedTouch(armedDeparture, liveGeometry);
       // Everything up to the lift was the reader's movement, so the ledger
       // resumes from the view as it stands rather than waiting on a report
@@ -4582,7 +5298,9 @@ export function useChatTimelineFollowLatch(
     // and no scroll event, and a tail moved that way is still the latch's to
     // follow.
     const resizeObserver = new ResizeObserver(() => {
+      markHeldDirty();
       followEndIfPermitted();
+      scheduleHeldRecheck();
     });
     resizeObserver.observe(node);
     // The list writes its new content height in a commit just after it
@@ -4590,11 +5308,10 @@ export function useChatTimelineFollowLatch(
     // follows, so its observer callback comes a frame late. The style write
     // itself is seen before that frame paints.
     const contentStyleObserver = new MutationObserver(() => {
+      markHeldDirty();
       followEndIfPermitted();
+      scheduleHeldRecheck();
     });
-    const content = node.querySelector(
-      `:scope > .${LEGEND_LIST_CONTENT_CONTAINER_CLASS}`,
-    );
     if (content !== null) {
       resizeObserver.observe(content);
       contentStyleObserver.observe(content, {
@@ -4606,7 +5323,17 @@ export function useChatTimelineFollowLatch(
     followEndIfPermitted();
 
     return () => {
-      node.removeEventListener("scroll", observeLiveGeometry);
+      node.removeEventListener(
+        "legend-list-reader-anchor-held",
+        onReaderAnchorHeld,
+      );
+      node.removeEventListener("load", scheduleHeldRecheck, true);
+      node.removeEventListener("error", scheduleHeldRecheck, true);
+      if (heldFrame !== null) cancelAnimationFrame(heldFrame);
+      if (schedulePassiveRecheckRef.current === scheduleHeldRecheck)
+        schedulePassiveRecheckRef.current = null;
+      if (heldReaderRef.current?.node === node) heldReaderRef.current = null;
+      node.removeEventListener("scroll", handleObservedScroll);
       node.removeEventListener(
         CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
         noteScrollerMoved,
@@ -4646,6 +5373,7 @@ export function useChatTimelineFollowLatch(
       window.removeEventListener("pointerover", clearPressIsDownIfNoButtons);
       resizeObserver.disconnect();
       contentStyleObserver.disconnect();
+      renderedContentObserver?.disconnect();
       cancelActiveCorrection();
     };
   }, [
@@ -4654,6 +5382,7 @@ export function useChatTimelineFollowLatch(
     captureReaderAnchorIfFree,
     finishReaderAnchorTravel,
     followEndIfPermitted,
+    grantFollow,
     listRef,
     noteReaderAnchorActivity,
     noteReaderGesture,
@@ -4661,18 +5390,39 @@ export function useChatTimelineFollowLatch(
     noteReaderLift,
     noteScrollerMoved,
     observeLiveGeometry,
+    readerAnchorStore,
     retireEndWrites,
     retireReaderAnchorForMove,
     supersedePendingEndCorrection,
   ]);
 
-  const noteReaderAnchorSupplied = useCallback((generation: number): void => {
-    if (generation === ownerGenerationRef.current) {
+  const noteReaderAnchorSupplied = useCallback(
+    (
+      generation: number | null,
+      candidates: readonly SuppliedReaderCandidate[] | undefined,
+      projection: LegendListReaderAnchor | undefined,
+    ): void => {
+      if (generation === null) {
+        suppliedCandidatesRef.current = [];
+        suppliedProjectionRef.current = undefined;
+        heldReaderRef.current = null;
+        schedulePassiveRecheckRef.current?.();
+        return;
+      }
+      if (generation !== ownerGenerationRef.current) return;
+      const next = candidates ?? [];
+      // A new supplied anchor can change offsets even when its keys do not.
+      heldReaderRef.current = null;
+      schedulePassiveRecheckRef.current?.();
       suppliedGenerationRef.current = generation;
-    }
-  }, []);
+      suppliedCandidatesRef.current = [...next];
+      suppliedProjectionRef.current = projection;
+    },
+    [],
+  );
 
   const noteRestoreIssued = useCallback((): void => {
+    readerEndCandidateRef.current = null;
     readerAnchorTravelRef.current = null;
     retireReaderAnchorForMove("move");
   }, [retireReaderAnchorForMove]);
@@ -4702,7 +5452,14 @@ export function useChatTimelineFollowLatch(
     (concealed: boolean): void => {
       if (concealedRef.current === concealed) return;
       concealedRef.current = concealed;
-      if (concealed) readerAnchorTravelRef.current = null;
+      if (concealed) {
+        readerAnchorTravelRef.current = null;
+        readerEndCandidateRef.current = null;
+        readerMomentumEndRef.current = null;
+        heldReaderRef.current = null;
+        pendingReplayRef.current = null;
+        schedulePassiveRecheckRef.current?.();
+      }
       if (concealed || permissionRef.current) return;
       // Shown again. The detached reader's reports were not read while
       // concealed, so the next one re-bases the ledger rather than being
@@ -4716,8 +5473,10 @@ export function useChatTimelineFollowLatch(
   return useMemo(
     () => ({
       followEndIfPermitted,
+      requestPassiveReplay,
       setFollowIntent: setExplicitFollowIntent,
       noteReaderGesture,
+      noteReaderKeyAtEnd,
       beginOwnedEndNavigation,
       beginOwnedFreeNavigation,
       completeOwnedFreeNavigation,
@@ -4749,10 +5508,12 @@ export function useChatTimelineFollowLatch(
       completeOwnedFreeNavigation,
       completeOwnedEndNavigation,
       followEndIfPermitted,
+      requestPassiveReplay,
       hasPendingEndCorrection,
       isAtStrictEnd,
       noteReaderAnchorSupplied,
       noteReaderGesture,
+      noteReaderKeyAtEnd,
       noteRestoreIssued,
       noteRestoreLanded,
       noteReaderAnchorActivity,

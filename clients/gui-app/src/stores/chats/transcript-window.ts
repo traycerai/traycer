@@ -8,7 +8,15 @@ import type {
   ChatSkeletonChunk,
   OpenChatTranscriptWindow,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
+import {
+  recordByteLength,
+  RecordFingerprintMemo,
+} from "@traycer/protocol/persistence/chat-transcript/record-bytes";
+import {
+  legacySetupCardEventsBodyDigest,
+  setupCardEventsBodyDigest,
+  transcriptRowBodyDigests,
+} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import {
   assistantRowId,
   assistantRowTurnKey,
@@ -25,13 +33,29 @@ import {
 import {
   rowRecordIds,
   TRANSCRIPT_RANGE_MAX_BYTES,
+  type RowRecordIds,
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
+import {
+  partitionSetupCardWindows,
+  type SetupCardWindow,
+} from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
-import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-transcript/row-context";
+import {
+  EMPTY_ROW_CONTEXT,
+  type TranscriptRowContext,
+} from "@traycer/protocol/persistence/chat-transcript/row-context";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
+import { isInterviewBlockSettled } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
+import {
+  reconcileRangeInterviews,
+  type ReconciledRangeInterviews,
+  retireTransferredInterviews,
+  type RangeInterviewProgress,
+  type RangeInterviewObservation,
+} from "@/stores/chats/range-interview-authority";
 import type {
   ProtectedBytes,
   ProtectedRegionKind,
@@ -90,10 +114,32 @@ import type {
  * touches one ledger entry and every span referencing it reads the new truth -
  * no per-holder re-measure, and no retained figure to go stale.
  */
-export interface HydratedSpan {
+interface SetupSpanEvidence {
+  /** Exhaustive setup dependencies, retained only with the owned rows. */
+  readonly setupEventIdsByRow?: ReadonlyMap<string, readonly string[]>;
+  /** Digest-matched members of rows whose surplus has yet to be assigned. */
+  readonly setupEventMembersByRow?: ReadonlyMap<string, readonly string[]>;
+  /** The original serve for each held ordinal still awaiting setup ownership. */
+  readonly pendingSetupServesByOrdinal?: ReadonlyMap<number, PendingSetupServe>;
+}
+
+type PositionalAbsence = "declared" | "overtaken-by-write" | "superseded";
+
+interface PendingPositionalServe extends RowRecordIds {
+  readonly retained: boolean;
+  readonly unavailable: ReadonlyMap<string, PositionalAbsence>;
+  readonly rowContext: HydratedSpan["rowContext"];
+}
+
+export interface HydratedSpan extends SetupSpanEvidence {
   readonly fromOrdinal: number;
   /** One id per covered row, in order. Its length is the span's extent. */
   readonly rowIds: readonly string[];
+  /** Each pending slot refers to the original positional serve that owns it. */
+  readonly positionalServesByOrdinal?: ReadonlyMap<
+    number,
+    PendingPositionalServe
+  >;
   /**
    * What these rows render WITH, by row id - the host's answer to derivations
    * this client cannot make from a bounded subset (`row-context.ts`).
@@ -174,6 +220,14 @@ export interface RecordLedger {
   readonly revision: number;
 }
 
+interface RetainedBodyRestream {
+  readonly unchecked: readonly OrdinalRange[];
+  readonly changed: ReadonlyMap<number, string>;
+  /** Complete body seats made while this skeleton was still streaming. */
+  readonly served: readonly OrdinalRange[];
+  /** Dependencies from a complete seat that served a single setup card. */
+}
+
 export interface TranscriptWindow {
   readonly epoch: number;
   readonly rowCount: number;
@@ -217,6 +271,14 @@ export interface TranscriptWindow {
    * `indexRevision === null` rebuild boundary.
    */
   readonly skeletonStreamCoveredThrough: number;
+  /** Body authority while the replacement skeleton is being assembled. */
+  readonly retainedBodyRestream: RetainedBodyRestream | null;
+  /** Live index deltas that overtook unnamed positional seats in this stream. */
+  readonly positionalIndexUpdates?:
+    | ReadonlyMap<number, RowSkeletonEntry>
+    | undefined;
+  /** Bodies that need a serve taken after their replacement index entry arrived. */
+  readonly passiveFollowBodyFences: ReadonlyMap<number, string>;
   /**
    * The host index revision this window's skeleton reflects, within its epoch.
    *
@@ -382,12 +444,18 @@ export interface TranscriptWindow {
    * after the boundary.
    */
   readonly snapshotProvisionalMessageIds: readonly string[];
-  /** Row-producing live events carried across the latest snapshot boundary. */
+  /**
+   * Row-producing live events carried across a snapshot boundary. A setup
+   * event keeps this provenance until a serve supplies it or the live copy
+   * expires. Naming a lifecycle alone cannot verify its members.
+   */
   readonly snapshotProvisionalEventIds: readonly string[];
   /** Rows the current authority declared incomplete; do not hot-loop them. */
   readonly unavailableRowIds: readonly string[];
   /** Ordinals paired with unavailable row ids, including pre-skeleton serves. */
   readonly unavailableRowOrdinals: readonly number[];
+  /** Incomplete serves that still throttle hydration but cannot prove the tail. */
+  readonly unavailableRowProofWithheld: ReadonlyMap<number, string>;
   /**
    * The FRESH tier's charge: every ledger record a fresh span references
    * (fresh-exclusive AND shared with stale, counted once) plus the fresh
@@ -493,7 +561,9 @@ export interface TranscriptWindow {
    * where a missing one costs the placeholder flash the tier exists to prevent.
    */
   readonly visibleOrdinals: OrdinalRange | null;
-  /** Monotonic counter backing `touchedAt`. */
+  /** Last clock before the current epoch. Older serves may still be displayed as carry. */
+  readonly epochStartedAfter: number;
+  /** Monotonic counter backing `servedAt` and `touchedAt`. */
   readonly clock: number;
 }
 
@@ -576,6 +646,8 @@ export function emptyTranscriptWindow(): TranscriptWindow {
     skeletonRevision: 0,
     skeletonComplete: false,
     skeletonStreamCoveredThrough: 0,
+    retainedBodyRestream: null,
+    passiveFollowBodyFences: new Map(),
     indexRevision: 0,
     // ARMED, not clear. A window with no counter behind it must adopt the first
     // concrete revision it is given rather than compare against a zero it never
@@ -594,11 +666,13 @@ export function emptyTranscriptWindow(): TranscriptWindow {
     snapshotProvisionalEventIds: [],
     unavailableRowIds: [],
     unavailableRowOrdinals: [],
+    unavailableRowProofWithheld: new Map(),
     hydratedBytes: 0,
     evictionTerminal: "none",
     unsettledByteMessageIds: [],
     invalidated: false,
     visibleOrdinals: null,
+    epochStartedAfter: 0,
     clock: 0,
   };
 }
@@ -688,14 +762,18 @@ function referencedRecordIds(tiers: readonly (readonly HydratedSpan[])[]): {
   readonly messageIds: Set<string>;
   readonly eventIds: Set<string>;
 } {
-  const messageIds = new Set<string>();
-  const eventIds = new Set<string>();
+  const messageGroups = new Set<readonly string[]>();
+  const eventGroups = new Set<readonly string[]>();
   for (const spans of tiers) {
     for (const span of spans) {
-      for (const id of span.messageIds) messageIds.add(id);
-      for (const id of span.eventIds) eventIds.add(id);
+      messageGroups.add(span.messageIds);
+      eventGroups.add(span.eventIds);
     }
   }
+  const messageIds = new Set<string>();
+  const eventIds = new Set<string>();
+  for (const group of messageGroups) for (const id of group) messageIds.add(id);
+  for (const group of eventGroups) for (const id of group) eventIds.add(id);
   return { messageIds, eventIds };
 }
 
@@ -798,6 +876,15 @@ function carryIndexedSends(window: TranscriptWindow): TranscriptWindow {
     ),
     records: seatLedgerRecords(window.records, sends, [], window.clock),
   };
+}
+
+function reconcileSnapshotForEpoch(
+  window: TranscriptWindow,
+  rebased: boolean,
+  rowCount: number,
+): TranscriptWindow {
+  const reconciled = reconcileSnapshotProvisionalRecords(window);
+  return rebased && rowCount > 0 ? carryIndexedSends(reconciled) : reconciled;
 }
 
 /**
@@ -1262,6 +1349,13 @@ export function appendLiveRecords(
     ...window,
     liveMessages,
     liveEvents,
+    snapshotProvisionalEventIds:
+      overflow > 0
+        ? provisionalIdsStillLive(
+            window.snapshotProvisionalEventIds,
+            liveEvents,
+          )
+        : window.snapshotProvisionalEventIds,
     // Delta of the NEW records minus any events the cap just dropped.
     // Re-measuring the whole live set here would stringify every retained
     // event on each append - quadratic in the cap. This path does not
@@ -1294,6 +1388,7 @@ function pruneSupersededLiveRecords(
     string,
     Extract<OpenMessage, { role: "assistant" }>
   >,
+  retainedLiveInterviews: ReadonlySet<string> | undefined,
 ): TranscriptWindow {
   if (window.liveMessages.length === 0 && window.liveEvents.length === 0) {
     return window;
@@ -1309,6 +1404,7 @@ function pruneSupersededLiveRecords(
     ) {
       return true;
     }
+    if (retainedLiveInterviews?.has(message.messageId) === true) return true;
     const served = freshlyServedAssistantTurns.get(assistantTurnKey(message));
     return (
       served === undefined ||
@@ -1356,6 +1452,10 @@ function pruneSupersededLiveRecords(
     ...window,
     liveMessages,
     liveEvents,
+    snapshotProvisionalEventIds: provisionalIdsStillLive(
+      window.snapshotProvisionalEventIds,
+      liveEvents,
+    ),
     hydratedBytes: chargedWindowBytes(
       window.records,
       window.spans,
@@ -1363,6 +1463,16 @@ function pruneSupersededLiveRecords(
       liveEvents,
     ),
   };
+}
+
+function provisionalIdsStillLive(
+  ids: readonly string[],
+  events: readonly OpenChatEvent[],
+): readonly string[] {
+  if (ids.length === 0) return ids;
+  const held = new Set(events.map((event) => event.eventId));
+  const retained = ids.filter((id) => held.has(id));
+  return retained.length === ids.length ? ids : retained;
 }
 
 function assistantRenderBodyEqual(
@@ -1502,26 +1612,68 @@ function withUnavailableRows(
   fromOrdinal: number,
   unavailableRowIds: ReadonlySet<string>,
 ): TranscriptWindow {
-  const unavailableByOrdinal = new Map<number, string>();
-  for (
-    let index = 0;
-    index < window.unavailableRowOrdinals.length;
-    index += 1
-  ) {
-    unavailableByOrdinal.set(
-      window.unavailableRowOrdinals[index],
-      window.unavailableRowIds[index],
-    );
+  const declarations = new Map<number, UnavailableDeclaration>();
+  for (const [offset, rowId] of rowIds.entries()) {
+    if (unavailableRowIds.has(rowId))
+      declarations.set(fromOrdinal + offset, { rowId, proofWithheld: false });
   }
-  for (let index = 0; index < rowIds.length; index += 1) {
-    if (!unavailableRowIds.has(rowIds[index])) continue;
-    unavailableByOrdinal.set(fromOrdinal + index, rowIds[index]);
+  return withUnavailableDeclarations(window, declarations);
+}
+
+interface UnavailableDeclaration {
+  readonly rowId: string;
+  readonly proofWithheld: boolean;
+}
+
+function withUnavailableDeclarations(
+  window: TranscriptWindow,
+  declarations: ReadonlyMap<number, UnavailableDeclaration>,
+): TranscriptWindow {
+  if (declarations.size === 0) return window;
+  const unavailableByOrdinal = new Map<number, string>();
+  for (const [index, ordinal] of window.unavailableRowOrdinals.entries()) {
+    unavailableByOrdinal.set(ordinal, window.unavailableRowIds[index]);
+  }
+  const proofWithheld = new Map(window.unavailableRowProofWithheld);
+  for (const [ordinal, declaration] of declarations) {
+    unavailableByOrdinal.set(ordinal, declaration.rowId);
+    if (declaration.proofWithheld)
+      proofWithheld.set(ordinal, declaration.rowId);
+    else proofWithheld.delete(ordinal);
   }
   const unavailableRows = [...unavailableByOrdinal.entries()];
   return {
     ...window,
     unavailableRowIds: unavailableRows.map(([, rowId]) => rowId),
     unavailableRowOrdinals: unavailableRows.map(([ordinal]) => ordinal),
+    unavailableRowProofWithheld: proofWithheld,
+  };
+}
+
+/** Keep the hydration and proof state for exactly the ordinals still declared. */
+function retainUnavailableRows(
+  window: TranscriptWindow,
+  keptIndexes: readonly number[],
+): TranscriptWindow {
+  if (keptIndexes.length === window.unavailableRowOrdinals.length)
+    return window;
+  const proofWithheld = new Map<number, string>();
+  const unavailableRowIds: string[] = [];
+  const unavailableRowOrdinals: number[] = [];
+  for (const index of keptIndexes) {
+    const ordinal = window.unavailableRowOrdinals[index];
+    const rowId = window.unavailableRowIds[index];
+    unavailableRowOrdinals.push(ordinal);
+    unavailableRowIds.push(rowId);
+    if (window.unavailableRowProofWithheld.get(ordinal) === rowId) {
+      proofWithheld.set(ordinal, rowId);
+    }
+  }
+  return {
+    ...window,
+    unavailableRowIds,
+    unavailableRowOrdinals,
+    unavailableRowProofWithheld: proofWithheld,
   };
 }
 
@@ -1541,16 +1693,158 @@ function withoutUnavailableRows(
       ? []
       : [index],
   );
-  const unavailableRowIds = keptIndexes.map(
-    (index) => window.unavailableRowIds[index],
+  return retainUnavailableRows(window, keptIndexes);
+}
+
+function unavailableProofDependsOnWrite(
+  rowId: string,
+  entry: RowSkeletonEntry | undefined,
+  wroteTurn: (turnId: string | null) => boolean,
+): boolean {
+  const rowTurn = assistantRowTurnKey(rowId);
+  return (
+    !rowId.startsWith(chatTranscriptEventRowId("")) &&
+    (rowTurn !== null || entry?.role !== "system") &&
+    wroteTurn(rowTurn)
   );
-  const unavailableRowOrdinals = keptIndexes.map(
-    (index) => window.unavailableRowOrdinals[index],
+}
+
+/**
+ * An accepted incomplete answer overtaken by a turn write still throttles its
+ * ordinals. It cannot vouch for them after the turn ends. Earlier eligible
+ * evidence of the same indexed body can stand independently of this answer.
+ */
+export function withholdOvertakenUnavailableProof(
+  before: TranscriptWindow,
+  seated: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  wroteTurn: (turnId: string | null) => boolean,
+): TranscriptWindow {
+  if (
+    seated === before ||
+    seated.invalidated ||
+    !response.incompleteRowIds?.length
+  ) {
+    return seated;
+  }
+  const incomplete = new Set(response.incompleteRowIds);
+  const unavailable = new Map(
+    seated.unavailableRowOrdinals.map((ordinal, index) => [
+      ordinal,
+      seated.unavailableRowIds[index],
+    ]),
   );
-  return unavailableRowIds.length === window.unavailableRowIds.length &&
-    unavailableRowOrdinals.length === window.unavailableRowOrdinals.length
-    ? window
-    : { ...window, unavailableRowIds, unavailableRowOrdinals };
+  const previous = new Map(
+    before.unavailableRowOrdinals.map((ordinal, index) => [
+      ordinal,
+      before.unavailableRowIds[index],
+    ]),
+  );
+  const proofWithheld = new Map(seated.unavailableRowProofWithheld);
+  for (const [index, rowId] of response.rowIds.entries()) {
+    const ordinal = response.fromOrdinal + index;
+    if (
+      !incomplete.has(rowId) ||
+      unavailable.get(ordinal) !== rowId ||
+      !unavailableProofDependsOnWrite(
+        rowId,
+        seated.skeleton[ordinal],
+        wroteTurn,
+      )
+    )
+      continue;
+    const previousEntry = before.skeleton[ordinal];
+    if (
+      previous.get(ordinal) === rowId &&
+      before.unavailableRowProofWithheld.get(ordinal) !== rowId &&
+      previousEntry?.rowId === rowId &&
+      previousEntry.bodyDigest === seated.skeleton[ordinal]?.bodyDigest
+    ) {
+      continue;
+    }
+    proofWithheld.set(ordinal, rowId);
+  }
+  return proofWithheld.size === seated.unavailableRowProofWithheld.size
+    ? seated
+    : { ...seated, unavailableRowProofWithheld: proofWithheld };
+}
+
+/** A live write supersedes prior absence proof for the written turn. */
+export function withholdUnavailableProofForTurn(
+  window: TranscriptWindow,
+  turnId: string,
+): TranscriptWindow {
+  let withheld: Map<number, string> | null = null;
+  const wroteTurn = (rowTurn: string | null): boolean =>
+    rowTurn === null || rowTurn === turnId;
+  for (const [index, ordinal] of window.unavailableRowOrdinals.entries()) {
+    const rowId = window.unavailableRowIds[index];
+    if (
+      window.unavailableRowProofWithheld.get(ordinal) === rowId ||
+      !unavailableProofDependsOnWrite(
+        rowId,
+        window.skeleton[ordinal],
+        wroteTurn,
+      )
+    )
+      continue;
+    withheld ??= new Map(window.unavailableRowProofWithheld);
+    withheld.set(ordinal, rowId);
+  }
+  return updatePendingPositionalAbsences(
+    withheld === null
+      ? window
+      : { ...window, unavailableRowProofWithheld: withheld },
+    (rowId, evidence) =>
+      evidence === "declared" &&
+      unavailableProofDependsOnWrite(rowId, undefined, wroteTurn)
+        ? "overtaken-by-write"
+        : evidence,
+  );
+}
+
+function replacePendingPositionalServes(
+  window: TranscriptWindow,
+  revise: (serve: PendingPositionalServe) => PendingPositionalServe,
+): TranscriptWindow {
+  let revised: Map<PendingPositionalServe, PendingPositionalServe> | undefined;
+  let spans: HydratedSpan[] | undefined;
+  for (const [index, span] of window.spans.entries()) {
+    if (span.positionalServesByOrdinal === undefined) continue;
+    revised ??= new Map();
+    let seats: Map<number, PendingPositionalServe> | undefined;
+    for (const [ordinal, serve] of span.positionalServesByOrdinal) {
+      let next = revised.get(serve);
+      if (next === undefined) {
+        next = revise(serve);
+        revised.set(serve, next);
+      }
+      if (next === serve) continue;
+      seats ??= new Map(span.positionalServesByOrdinal);
+      seats.set(ordinal, next);
+    }
+    if (seats === undefined) continue;
+    spans ??= [...window.spans];
+    spans[index] = { ...span, positionalServesByOrdinal: seats };
+  }
+  return spans === undefined ? window : { ...window, spans };
+}
+
+function updatePendingPositionalAbsences(
+  window: TranscriptWindow,
+  revise: (rowId: string, evidence: PositionalAbsence) => PositionalAbsence,
+): TranscriptWindow {
+  return replacePendingPositionalServes(window, (serve) => {
+    if (serve.retained) return serve;
+    let unavailable: Map<string, PositionalAbsence> | undefined;
+    for (const [rowId, evidence] of serve.unavailable) {
+      const next = revise(rowId, evidence);
+      if (next === evidence) continue;
+      unavailable ??= new Map(serve.unavailable);
+      unavailable.set(rowId, next);
+    }
+    return unavailable === undefined ? serve : { ...serve, unavailable };
+  });
 }
 
 function completeServedRowIds(
@@ -1565,52 +1859,539 @@ function completeServedRowIds(
   return rowIds.filter((rowId) => !incomplete.has(rowId));
 }
 
-function recordsForRowIds(
+function projectRangeRecordRows(
   messages: readonly OpenMessage[],
   events: readonly OpenChatEvent[],
-  rowIds: ReadonlySet<string>,
-  setupRowOffset: number,
-): {
-  readonly messages: OpenMessage[];
-  readonly events: OpenChatEvent[];
-} {
-  const setupRowIds = [...rowIds].filter((rowId) =>
-    rowId.startsWith("setup-card:"),
-  );
-  const chatId =
-    (setupRowIds.at(0) ?? "").match(/^setup-card:(.*):\d+:\d+$/)?.[1] ?? "";
-  const messageIds = new Set<string>();
-  const eventIds = new Set<string>();
-  const projectedRows = projectTranscriptRows({
+): readonly TranscriptRowDescriptor[] {
+  return projectTranscriptRows({
     messages,
     events,
     activeTurnId: null,
-    chatId,
+    chatId: "",
   });
-  const projectedSetupRows = projectedRows.filter(
-    (row) => row.source.kind === "setup-card",
-  );
-  const fallbackSetupRows = new Set(
-    projectedSetupRows.slice(
-      setupRowOffset,
-      setupRowOffset + setupRowIds.length,
+}
+
+export interface RangeRecordScope {
+  readonly indexed: OrdinalRange;
+  readonly touchesUnindexedRows: boolean;
+}
+
+/** Find the contiguous turn that shares each admitted record. */
+export function rangeRecordScopes(
+  window: TranscriptWindow,
+  response: {
+    readonly rowIds: readonly string[];
+    readonly fromOrdinal: number;
+    readonly messages: readonly OpenMessage[];
+    readonly events: readonly OpenChatEvent[];
+  },
+  turnByMessageId: ReadonlyMap<string, string>,
+): ReadonlyMap<string, RangeRecordScope> {
+  const served = new Map(
+    response.rowIds.map(
+      (rowId, offset) => [rowId, response.fromOrdinal + offset] as const,
     ),
   );
-  for (const row of projectedRows) {
-    if (
-      row.source.kind === "setup-card"
-        ? !fallbackSetupRows.has(row)
-        : !rowIds.has(row.rowId)
-    ) {
-      continue;
+  const indexed = skeletonOrdinalByRowId(window.skeleton);
+  const byMessageId = new Map<
+    string,
+    { fromOrdinal: number; toOrdinal: number }
+  >();
+  for (const row of projectRangeRecordRows(
+    response.messages,
+    response.events,
+  )) {
+    const ordinal = served.get(row.rowId) ?? indexed.get(row.rowId);
+    if (ordinal === undefined) continue;
+    for (const id of rowRecordIds(row.source).messageIds) {
+      if (!turnByMessageId.has(id)) continue;
+      const extent = byMessageId.get(id);
+      if (extent === undefined) {
+        byMessageId.set(id, { fromOrdinal: ordinal, toOrdinal: ordinal + 1 });
+      } else {
+        extent.fromOrdinal = Math.min(extent.fromOrdinal, ordinal);
+        extent.toOrdinal = Math.max(extent.toOrdinal, ordinal + 1);
+      }
     }
+  }
+  const scopes = new Map<string, RangeRecordScope>();
+  for (const [id, turnId] of turnByMessageId) {
+    const extent = byMessageId.get(id);
+    if (extent === undefined) continue;
+    let { fromOrdinal, toOrdinal } = extent;
+    // A steer-only response can omit the event that creates a stopped slice.
+    // Any adjacent indexed assistant slice with this turn still shares its records.
+    while (turnKeyAt(window, fromOrdinal - 1) === turnId) fromOrdinal -= 1;
+    while (turnKeyAt(window, toOrdinal) === turnId) toOrdinal += 1;
+    scopes.set(id, {
+      indexed: { fromOrdinal, toOrdinal },
+      touchesUnindexedRows:
+        !window.skeletonComplete &&
+        ((fromOrdinal > 0 && window.skeleton[fromOrdinal - 1] === undefined) ||
+          (toOrdinal < window.rowCount &&
+            window.skeleton[toOrdinal] === undefined)),
+    });
+  }
+  return scopes;
+}
+
+interface SetupEventOwnership {
+  readonly byRow: ReadonlyMap<string, readonly string[]>;
+  readonly unassigned: readonly string[];
+  readonly members: ReadonlyMap<string, readonly string[]> | undefined;
+  readonly pending: PendingSetupServe | undefined;
+}
+
+const NO_SETUP_EVENTS: SetupEventOwnership = {
+  byRow: new Map(),
+  unassigned: [],
+  members: undefined,
+  pending: undefined,
+};
+
+interface SetupServeRows {
+  readonly fromOrdinal: number;
+  readonly rowIds: readonly string[];
+  readonly rowContext: Readonly<Record<string, TranscriptRowContext>>;
+  readonly incompleteRowIds?: readonly string[];
+}
+
+interface IndexedSetupRow {
+  readonly rowId: string;
+  readonly ordinal: number;
+  readonly context: TranscriptRowContext;
+  readonly incomplete: boolean;
+}
+
+type PendingSetupServe =
+  | {
+      readonly kind: "declared";
+      /** The original order includes incomplete rows and already owned edges. */
+      readonly rows: readonly IndexedSetupRow[];
+      readonly eventIds: readonly string[];
+    }
+  | {
+      readonly kind: "positional";
+      readonly fromOrdinal: number;
+      readonly toOrdinal: number;
+      readonly incompleteRowIds: ReadonlySet<string>;
+      readonly eventIds: readonly string[];
+    };
+
+function indexedSetupRows(served: SetupServeRows): IndexedSetupRow[] {
+  const rows: IndexedSetupRow[] = [];
+  const incomplete =
+    served.incompleteRowIds === undefined
+      ? null
+      : new Set(served.incompleteRowIds);
+  for (const [offset, rowId] of served.rowIds.entries()) {
+    if (!rowId.startsWith("setup-card:")) continue;
+    rows.push({
+      rowId,
+      ordinal: served.fromOrdinal + offset,
+      context: served.rowContext[rowId] ?? EMPTY_ROW_CONTEXT,
+      incomplete: incomplete?.has(rowId) === true,
+    });
+  }
+  return rows;
+}
+
+function setupEventRecords(
+  events: readonly OpenChatEvent[],
+): readonly OpenChatEvent[] {
+  return partitionSetupCardWindows(events).flatMap((window) => window.events);
+}
+
+function setupOwnersFromObservedBoundaries(
+  rowIds: readonly string[],
+  windows: readonly SetupCardWindow<OpenChatEvent>[],
+  events: readonly OpenChatEvent[],
+): ReadonlyMap<string, readonly string[]> | undefined {
+  if (
+    windows.length !== rowIds.length ||
+    !events.some((event) => event.type === "worktree.missing")
+  )
+    return undefined;
+  const setupIds = new Set(
+    windows.flatMap((window) => window.events.map((event) => event.eventId)),
+  );
+  const observedStarts = new Set<string>();
+  let sawBoundary = false;
+  for (const event of events) {
+    if (event.type === "worktree.missing") {
+      sawBoundary = true;
+    } else if (sawBoundary && setupIds.has(event.eventId)) {
+      observedStarts.add(event.eventId);
+      sawBoundary = false;
+    }
+  }
+  const owners = new Map<string, readonly string[]>();
+  for (const [index, window] of windows.entries()) {
+    const rowId = rowIds[index];
+    if (
+      (index > 0 && !observedStarts.has(window.events[0].eventId)) ||
+      rowId.slice(rowId.lastIndexOf(":") + 1) !== String(window.createdAt)
+    )
+      return undefined;
+    owners.set(
+      rowId,
+      window.events.map((event) => event.eventId),
+    );
+  }
+  return owners;
+}
+
+/** A setup window's records are contiguous in the serve's setup event order. */
+function setupGroupMatchingBody(
+  events: readonly OpenChatEvent[],
+  entry: RowSkeletonEntry,
+  memo: RecordFingerprintMemo,
+  fingerprint: (group: readonly OpenChatEvent[]) => string,
+): readonly string[] | undefined {
+  if (entry.byteLength <= 0) return undefined;
+  let start = 0;
+  let bytes = 0;
+  for (const [end, event] of events.entries()) {
+    bytes += memo.lookup(event).byteLength;
+    while (bytes > entry.byteLength) {
+      bytes -= memo.lookup(events[start]).byteLength;
+      start += 1;
+    }
+    if (bytes !== entry.byteLength) continue;
+    const group = events.slice(start, end + 1);
+    if (fingerprint(group) === entry.bodyDigest)
+      return group.map((record) => record.eventId);
+  }
+  return undefined;
+}
+
+function matchIndexedSetupOwners(
+  window: TranscriptWindow,
+  rows: readonly IndexedSetupRow[],
+  events: readonly OpenChatEvent[],
+): Map<string, readonly string[]> {
+  const owners = new Map<string, readonly string[]>();
+  if (window.invalidated || events.length === 0) return owners;
+  const memo = new RecordFingerprintMemo();
+  for (const { rowId, ordinal, context, incomplete } of rows) {
+    const entry = window.skeleton[ordinal];
+    if (
+      incomplete ||
+      ordinal >= window.skeletonStreamCoveredThrough ||
+      entry?.rowId !== rowId
+    )
+      continue;
+    const eventIds =
+      setupGroupMatchingBody(events, entry, memo, (group) =>
+        setupCardEventsBodyDigest(group, context, memo),
+      ) ??
+      setupGroupMatchingBody(events, entry, memo, (group) =>
+        legacySetupCardEventsBodyDigest(group, context),
+      );
+    if (eventIds !== undefined) owners.set(rowId, eventIds);
+  }
+  return owners;
+}
+
+/**
+ * The producer emits each card's events as a contiguous group in row order.
+ * A stale digest may match only part of its group. At an outer edge, every
+ * surplus event belongs to the only adjacent card if its anchor is present.
+ * An internal gap can belong to either adjacent card or an unmatched card.
+ */
+function closeIndexedSetupGroups(
+  rowIds: readonly string[],
+  events: readonly OpenChatEvent[],
+  indexed: ReadonlyMap<string, readonly string[]>,
+): ReadonlyMap<string, readonly string[]> {
+  if (indexed.size === 0) return indexed;
+  const positions = new Map(
+    events.map((event, index) => [event.eventId, index]),
+  );
+  const owners = new Map(indexed);
+  let previous: { rowId: string; index: number; end: number } | undefined;
+  for (const [index, rowId] of rowIds.entries()) {
+    const ids = indexed.get(rowId);
+    if (ids === undefined) continue;
+    const start = positions.get(ids[0]);
+    const precedingEnd = previous?.end ?? 0;
+    if (start === undefined || start < precedingEnd) return new Map();
+    if (start > precedingEnd) {
+      if (index === 0) {
+        owners.set(rowId, [
+          ...events.slice(0, start).map((event) => event.eventId),
+          ...ids,
+        ]);
+      } else {
+        if (previous !== undefined) owners.delete(previous.rowId);
+        owners.delete(rowId);
+      }
+    }
+    previous = { rowId, index, end: start + ids.length };
+  }
+  if (previous !== undefined && previous.end < events.length) {
+    const ids = owners.get(previous.rowId);
+    if (ids !== undefined && previous.index === rowIds.length - 1) {
+      owners.set(previous.rowId, [
+        ...ids,
+        ...events.slice(previous.end).map((event) => event.eventId),
+      ]);
+    } else {
+      owners.delete(previous.rowId);
+    }
+  }
+  return owners;
+}
+
+/** An unchanged wider serve can corroborate ownership learned from narrower serves. */
+function corroboratedSetupOwners(
+  window: TranscriptWindow,
+  served: SetupServeRows,
+  input: {
+    readonly setupRowIds: readonly string[];
+    readonly events: readonly OpenChatEvent[];
+    readonly verified: ReadonlyMap<string, readonly string[]>;
+  },
+): ReadonlyMap<string, readonly string[]> {
+  const { setupRowIds, events, verified } = input;
+  if (verified.size === setupRowIds.length) return verified;
+  const needed = new Set(setupRowIds);
+  const owners = new Map(verified);
+  for (const span of window.spans) {
+    for (const [rowId, ids] of span.setupEventIdsByRow ?? []) {
+      if (!needed.has(rowId) || owners.has(rowId)) continue;
+      const previous = span.rowContext[rowId] ?? EMPTY_ROW_CONTEXT;
+      const current = served.rowContext[rowId] ?? EMPTY_ROW_CONTEXT;
+      if (jsonValuesEqual(previous, current)) owners.set(rowId, ids);
+    }
+  }
+  if (owners.size === verified.size) return verified;
+  const servedIds = events.map((event) => event.eventId);
+  const sameOrder =
+    owners.size === setupRowIds.length
+      ? jsonValuesEqual(
+          servedIds,
+          setupRowIds.flatMap((rowId) => owners.get(rowId) ?? []),
+        )
+      : previouslyHeldSetupSlice(window, served, {
+          setupRows: setupRowIds,
+          eventIds: servedIds,
+          owners,
+        });
+  const corroborated =
+    sameOrder &&
+    events.every((event) =>
+      jsonValuesEqual(window.records.events.get(event.eventId)?.record, event),
+    );
+  return corroborated ? owners : verified;
+}
+
+function previouslyHeldSetupSlice(
+  window: TranscriptWindow,
+  served: SetupServeRows,
+  input: {
+    readonly setupRows: readonly string[];
+    readonly eventIds: readonly string[];
+    readonly owners: ReadonlyMap<string, readonly string[]>;
+  },
+): boolean {
+  const { setupRows, eventIds, owners } = input;
+  let nextEvent = 0;
+  for (const rowId of setupRows) {
+    const ids = owners.get(rowId);
+    if (ids === undefined) continue;
+    const start = eventIds.indexOf(ids[0], nextEvent);
+    if (
+      start === -1 ||
+      !jsonValuesEqual(eventIds.slice(start, start + ids.length), ids)
+    )
+      return false;
+    nextEvent = start + ids.length;
+  }
+  return window.spans.some((span) => {
+    const start = served.fromOrdinal - span.fromOrdinal;
+    const end = start + served.rowIds.length;
+    if (
+      start < 0 ||
+      !jsonValuesEqual(span.rowIds.slice(start, end), served.rowIds)
+    )
+      return false;
+    const precedingSetup = span.rowIds
+      .slice(0, start)
+      .some((id) => id.startsWith("setup-card:"));
+    const followingSetup = span.rowIds
+      .slice(end)
+      .some((id) => id.startsWith("setup-card:"));
+    if (precedingSetup && followingSetup) return false;
+    const held = setupEventRecords(spanEvents(window, span)).map(
+      (event) => event.eventId,
+    );
+    const edge = precedingSetup ? held.length - eventIds.length : 0;
+    return (
+      edge >= 0 &&
+      (followingSetup || edge + eventIds.length === held.length) &&
+      jsonValuesEqual(held.slice(edge, edge + eventIds.length), eventIds)
+    );
+  });
+}
+
+function setupEventsForServe(
+  window: TranscriptWindow,
+  served: SetupServeRows,
+  events: readonly OpenChatEvent[],
+  declaredIdentities: boolean,
+): SetupEventOwnership {
+  if (events.length === 0) return NO_SETUP_EVENTS;
+  const windows = partitionSetupCardWindows(events);
+  const setupEvents = windows.flatMap((partition) => partition.events);
+  if (setupEvents.length === 0) return NO_SETUP_EVENTS;
+  if (!declaredIdentities) {
+    const eventIds = setupEvents.map((event) => event.eventId);
+    return {
+      byRow: NO_SETUP_EVENTS.byRow,
+      unassigned: eventIds,
+      members: undefined,
+      pending: {
+        kind: "positional",
+        fromOrdinal: served.fromOrdinal,
+        toOrdinal: served.fromOrdinal + served.rowIds.length,
+        incompleteRowIds: new Set(served.incompleteRowIds),
+        eventIds,
+      },
+    };
+  }
+  const rows = indexedSetupRows(served);
+  if (rows.length === 0) return NO_SETUP_EVENTS;
+  const setupRows = rows.map((entry) => entry.rowId);
+  if (setupRows.length === 1) {
+    return {
+      byRow: new Map([
+        [setupRows[0], setupEvents.map((event) => event.eventId)],
+      ]),
+      unassigned: [],
+      members: undefined,
+      pending: undefined,
+    };
+  }
+  const observed = setupOwnersFromObservedBoundaries(
+    setupRows,
+    windows,
+    events,
+  );
+  if (observed !== undefined)
+    return {
+      byRow: observed,
+      unassigned: [],
+      members: undefined,
+      pending: undefined,
+    };
+  const indexed = matchIndexedSetupOwners(window, rows, setupEvents);
+  const verified = closeIndexedSetupGroups(setupRows, setupEvents, indexed);
+  const byRow = corroboratedSetupOwners(window, served, {
+    setupRowIds: setupRows,
+    events: setupEvents,
+    verified,
+  });
+  const assigned = new Set([...byRow.values()].flat());
+  const unassigned = setupEvents
+    .map((event) => event.eventId)
+    .filter((id) => !assigned.has(id));
+  return {
+    byRow,
+    unassigned,
+    members: unresolvedSetupMembers(indexed, byRow),
+    pending:
+      unassigned.length === 0
+        ? undefined
+        : { kind: "declared", rows, eventIds: unassigned },
+  };
+}
+
+function unresolvedSetupMembers(
+  indexed: ReadonlyMap<string, readonly string[]>,
+  known: ReadonlyMap<string, readonly string[]>,
+): ReadonlyMap<string, readonly string[]> | undefined {
+  return selectSetupRows(
+    indexed,
+    [...indexed.keys()].filter((rowId) => !known.has(rowId)),
+  );
+}
+
+function selectSetupRows<T>(
+  byRow: ReadonlyMap<string, T> | undefined,
+  rowIds: Iterable<string>,
+): ReadonlyMap<string, T> | undefined {
+  if (byRow === undefined || byRow.size === 0) return undefined;
+  const selected = new Map<string, T>();
+  for (const rowId of rowIds) {
+    const ids = byRow.get(rowId);
+    if (ids !== undefined) selected.set(rowId, ids);
+  }
+  return selected.size > 0 ? selected : undefined;
+}
+
+function setupEvidenceForRows(
+  setup: SetupEventOwnership,
+  served: { readonly fromOrdinal: number; readonly rowIds: readonly string[] },
+): SetupSpanEvidence {
+  if (setup === NO_SETUP_EVENTS) return {};
+  const { fromOrdinal, rowIds } = served;
+  const setupEventIdsByRow = selectSetupRows(setup.byRow, rowIds);
+  const setupEventMembersByRow = selectSetupRows(setup.members, rowIds);
+  const pending = setup.pending;
+  const pendingSetupServesByOrdinal = new Map<number, PendingSetupServe>();
+  if (pending !== undefined) {
+    for (const [offset, rowId] of rowIds.entries()) {
+      const ordinal = fromOrdinal + offset;
+      const holdsCandidate =
+        pending.kind === "positional"
+          ? ordinal >= pending.fromOrdinal && ordinal < pending.toOrdinal
+          : rowId.startsWith("setup-card:") && !setup.byRow.has(rowId);
+      if (holdsCandidate) pendingSetupServesByOrdinal.set(ordinal, pending);
+    }
+  }
+  return {
+    ...(setupEventIdsByRow === undefined ? {} : { setupEventIdsByRow }),
+    ...(setupEventMembersByRow === undefined ? {} : { setupEventMembersByRow }),
+    ...(pendingSetupServesByOrdinal.size === 0
+      ? {}
+      : { pendingSetupServesByOrdinal }),
+  };
+}
+
+function recordsForRowIds(
+  messages: readonly OpenMessage[],
+  events: readonly OpenChatEvent[],
+  served: { readonly fromOrdinal: number; readonly rowIds: readonly string[] },
+  setup: SetupEventOwnership,
+): {
+  readonly messages: OpenMessage[];
+  readonly events: OpenChatEvent[];
+  readonly setupEvidence: SetupSpanEvidence;
+} {
+  const rowIds = new Set(served.rowIds);
+  const messageIds = new Set<string>();
+  const eventIds = new Set<string>();
+  const projectedRows = projectRangeRecordRows(messages, events);
+  for (const row of projectedRows) {
+    if (row.source.kind === "setup-card" || !rowIds.has(row.rowId)) continue;
     const recordIds = rowRecordIds(row.source);
     for (const id of recordIds.messageIds) messageIds.add(id);
     for (const id of recordIds.eventIds) eventIds.add(id);
   }
+  for (const rowId of rowIds) {
+    if (
+      !rowId.startsWith("setup-card:") &&
+      !(rowId === "" && setup.pending?.kind === "positional")
+    )
+      continue;
+    for (const id of setup.byRow.get(rowId) ?? setup.unassigned)
+      eventIds.add(id);
+  }
   return {
     messages: messages.filter((message) => messageIds.has(message.messageId)),
     events: events.filter((event) => eventIds.has(event.eventId)),
+    setupEvidence: setupEvidenceForRows(setup, served),
   };
 }
 
@@ -2050,7 +2831,7 @@ function dedupeIdsInOrder(
 ): readonly string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const group of groups) {
+  for (const group of new Set(groups)) {
     for (const id of group) {
       if (seen.has(id)) continue;
       seen.add(id);
@@ -2139,18 +2920,22 @@ function insertSpan(
   unsettled: ReadonlySet<string>,
   spans: readonly HydratedSpan[],
   incoming: HydratedSpan,
-): readonly HydratedSpan[] {
+): {
+  readonly spans: readonly HydratedSpan[];
+  readonly retiredSetupCandidates: boolean;
+} {
   const untouched: HydratedSpan[] = [];
   const overlapping: HydratedSpan[] = [];
-  // Adjacency is absorbed only while the result stays a unit eviction can
-  // reclaim (see SPAN_MERGE_MAX_BYTES). Overlap is not optional: two spans
-  // covering one ordinal would place that row twice.
+  // An adjacent positional serve still awaiting identities stays separate.
+  // A contradiction in an older neighbor must not discard its new records.
+  // Named neighbors merge only while the result stays evictable.
   //
   // The ceiling metric is per-span and CHARGE-INCLUSIVE - each member's
   // records at full size, aliases not deduped. A deduped ceiling would let
   // spans sharing a turn's records merge into the unbounded tail the cap
   // exists to prevent.
   let mergedBytes = derivedSpanBytes(ledger, incoming, unsettled);
+  const incomingUnverified = incoming.rowIds.includes("");
   for (const span of spans) {
     const disjoint =
       spanEnd(span) < incoming.fromOrdinal ||
@@ -2163,7 +2948,12 @@ function insertSpan(
       spanEnd(span) === incoming.fromOrdinal ||
       spanEnd(incoming) === span.fromOrdinal;
     const spanBytes = derivedSpanBytes(ledger, span, unsettled);
-    if (touchesOnly && mergedBytes + spanBytes > SPAN_MERGE_MAX_BYTES) {
+    if (
+      touchesOnly &&
+      (mergedBytes + spanBytes > SPAN_MERGE_MAX_BYTES ||
+        incomingUnverified ||
+        span.rowIds.includes(""))
+    ) {
       untouched.push(span);
       continue;
     }
@@ -2171,9 +2961,12 @@ function insertSpan(
     overlapping.push(span);
   }
   if (overlapping.length === 0) {
-    return [...untouched, incoming].sort(
-      (left, right) => left.fromOrdinal - right.fromOrdinal,
-    );
+    return {
+      spans: [...untouched, incoming].sort(
+        (left, right) => left.fromOrdinal - right.fromOrdinal,
+      ),
+      retiredSetupCandidates: false,
+    };
   }
 
   const members = [...overlapping, incoming].sort(
@@ -2191,14 +2984,43 @@ function insertSpan(
     }
   }
   const messageIds = dedupeIdsInOrder(members.map((span) => span.messageIds));
-  const eventIds = dedupeIdsInOrder(members.map((span) => span.eventIds));
-  // Incoming last, so a re-served row's context supersedes the held copy for
-  // the same reason its row id does.
-  const rowContext = Object.assign(
-    {},
-    ...overlapping.map((span) => span.rowContext),
-    incoming.rowContext,
-  ) as Readonly<Record<string, TranscriptRowContext>>;
+  // An omitted context on a re-served row is authoritative too.
+  const servedRows = new Set(incoming.rowIds);
+  const rowContext = Object.fromEntries([
+    ...overlapping.flatMap((span) =>
+      Object.entries(span.rowContext).filter(
+        ([rowId]) => !servedRows.has(rowId),
+      ),
+    ),
+    ...Object.entries(incoming.rowContext),
+  ]);
+  const covered = { rowIds, served: servedRows };
+  const setupEvidence: SetupSpanEvidence = {
+    setupEventIdsByRow: mergedSetupRowEvidence(
+      overlapping,
+      incoming,
+      covered,
+      (span) => span.setupEventIdsByRow,
+    ),
+    setupEventMembersByRow: mergedSetupRowEvidence(
+      overlapping,
+      incoming,
+      covered,
+      (span) => span.setupEventMembersByRow,
+    ),
+    pendingSetupServesByOrdinal: mergeOrdinalEvidence(
+      overlapping,
+      incoming,
+      (span) => span.pendingSetupServesByOrdinal,
+    ),
+  };
+  const joinedEventIds = dedupeIdsInOrder(members.map((span) => span.eventIds));
+  const eventIds = withoutRetiredSetupEvents(
+    joinedEventIds,
+    overlapping,
+    setupEvidence,
+    incoming.eventIds,
+  );
   // Re-measured rather than summed from the members: the merge DEDUPES the
   // context map, so adding the members' charges would bill every row a
   // re-served span shares with the one it superseded.
@@ -2209,11 +3031,92 @@ function insertSpan(
     rowContext,
     messageIds,
     eventIds,
+    ...setupEvidence,
+    positionalServesByOrdinal: mergeOrdinalEvidence(
+      overlapping,
+      incoming,
+      (span) => span.positionalServesByOrdinal,
+    ),
     contextBytes,
   };
-  return [...untouched, merged].sort(
-    (left, right) => left.fromOrdinal - right.fromOrdinal,
-  );
+  return {
+    spans: [...untouched, merged].sort(
+      (left, right) => left.fromOrdinal - right.fromOrdinal,
+    ),
+    retiredSetupCandidates: eventIds.length < joinedEventIds.length,
+  };
+}
+
+function mergedSetupRowEvidence<T>(
+  overlapping: readonly HydratedSpan[],
+  incoming: HydratedSpan,
+  covered: {
+    readonly rowIds: readonly string[];
+    readonly served: ReadonlySet<string>;
+  },
+  read: (span: HydratedSpan) => ReadonlyMap<string, T> | undefined,
+): ReadonlyMap<string, T> | undefined {
+  const { rowIds, served } = covered;
+  const owners = new Map(read(incoming));
+  for (const span of overlapping) {
+    for (const [rowId, evidence] of read(span) ?? []) {
+      if (!served.has(rowId)) owners.set(rowId, evidence);
+    }
+  }
+  return selectSetupRows(owners, rowIds);
+}
+
+function mergeOrdinalEvidence<T>(
+  previous: readonly HydratedSpan[],
+  incoming: HydratedSpan,
+  read: (span: HydratedSpan) => ReadonlyMap<number, T> | undefined,
+): ReadonlyMap<number, T> | undefined {
+  const held = new Map(read(incoming));
+  const end = spanEnd(incoming);
+  for (const span of previous) {
+    for (const [ordinal, evidence] of read(span) ?? []) {
+      if (ordinal < incoming.fromOrdinal || ordinal >= end)
+        held.set(ordinal, evidence);
+    }
+  }
+  return held.size === 0 ? undefined : held;
+}
+
+function setupEventReferenceGroups(
+  evidence: SetupSpanEvidence,
+): readonly (readonly string[])[] {
+  return [
+    ...(evidence.setupEventIdsByRow?.values() ?? []),
+    ...(evidence.setupEventMembersByRow?.values() ?? []),
+    ...[...new Set(evidence.pendingSetupServesByOrdinal?.values())].map(
+      (serve) => serve.eventIds,
+    ),
+  ];
+}
+
+/** Release a setup event when the span has no remaining claim on it. */
+function withoutRetiredSetupEvents(
+  eventIds: readonly string[],
+  previous: readonly SetupSpanEvidence[],
+  evidence: SetupSpanEvidence,
+  supplied: readonly string[],
+): readonly string[] {
+  const retained = new Set(setupEventReferenceGroups(evidence));
+  const retired = new Set<string>();
+  for (const old of previous) {
+    for (const ids of setupEventReferenceGroups(old)) {
+      if (retained.has(ids)) continue;
+      for (const id of ids) retired.add(id);
+    }
+  }
+  if (retired.size === 0) return eventIds;
+  for (const ids of retained) {
+    for (const id of ids) retired.delete(id);
+  }
+  for (const id of supplied) retired.delete(id);
+  return retired.size === 0
+    ? eventIds
+    : eventIds.filter((id) => !retired.has(id));
 }
 
 /**
@@ -2407,7 +3310,9 @@ function reconcileSnapshotProvisionalRecords(
     liveMessages,
     liveEvents,
     snapshotProvisionalMessageIds: [],
-    snapshotProvisionalEventIds: [],
+    snapshotProvisionalEventIds: setupEventRecords(liveEvents)
+      .filter((event) => provisionalEventIds.has(event.eventId))
+      .map((event) => event.eventId),
   };
 }
 
@@ -2429,6 +3334,10 @@ export function isStaleSnapshotEpoch(
   indexRevision: number | null,
 ): boolean {
   return indexRevision !== null && snapshotEpoch < currentEpoch;
+}
+
+function lastClockBeforeEpoch(window: TranscriptWindow, epoch: number): number {
+  return epoch === window.epoch ? window.epochStartedAfter : window.clock;
 }
 
 /**
@@ -2456,6 +3365,7 @@ export function applyWindowedSnapshot(
      */
     readonly indexRevision: number | null;
     readonly tail: OpenChatTranscriptWindow;
+    readonly interviewAuthority?: InterviewSeatAuthority | undefined;
   },
   /**
    * The streaming turn, if any. A bulk snapshot serialized before newer block
@@ -2559,9 +3469,11 @@ export function applyWindowedSnapshot(
     rebased,
   );
   if (verdict === "straggler") return window;
-  const reconciled = reconcileSnapshotProvisionalRecords(window);
-  const reconciledWindow =
-    rebased && input.rowCount > 0 ? carryIndexedSends(reconciled) : reconciled;
+  const reconciledWindow = reconcileSnapshotForEpoch(
+    window,
+    rebased,
+    input.rowCount,
+  );
   const missedDeltas = verdict === "gap";
   const provisionalLiveMessages = provisionalLiveMessagesForSnapshot({
     window: reconciledWindow,
@@ -2632,6 +3544,7 @@ export function applyWindowedSnapshot(
           // not moved because the index was replaced, and the carry they are
           // looking at is bounded above before any new report can arrive.
           visibleOrdinals: reconciledWindow.visibleOrdinals,
+          epochStartedAfter: lastClockBeforeEpoch(window, input.epoch),
           clock,
         }
       : {
@@ -2718,7 +3631,13 @@ export function applyWindowedSnapshot(
     base.liveEvents.map((event) => event.eventId),
   );
   const snapshotBase = {
-    ...base,
+    ...replacePendingPositionalServes(base, (serve) =>
+      serve.retained
+        ? serve
+        : { ...serve, retained: true, unavailable: new Map() },
+    ),
+    positionalIndexUpdates:
+      input.indexRevision === null ? undefined : base.positionalIndexUpdates,
     snapshotProvisionalMessageIds: [...snapshotProvisionalMessageIds].filter(
       (messageId) => heldProvisionalMessageIds.has(messageId),
     ),
@@ -2727,6 +3646,7 @@ export function applyWindowedSnapshot(
     ),
     unavailableRowIds: [],
     unavailableRowOrdinals: [],
+    unavailableRowProofWithheld: new Map(),
   };
 
   // `rowCount` is authoritative even when a same-epoch `null` revision merely
@@ -2735,7 +3655,10 @@ export function applyWindowedSnapshot(
   // necessarily fires. Bound the retained coordinate data now: otherwise old
   // ordinals beyond the new end make final-skeleton completeness impossible,
   // and a deleted transient can survive every rebuild.
-  const boundedBase = boundWindowToRowCount(snapshotBase, input.rowCount);
+  const boundedBase = beginRetainedBodyRestream(
+    boundWindowToRowCount(snapshotBase, input.rowCount),
+    input.indexRevision,
+  );
   const tailRowIds = tailRowIdsFor(boundedBase, input);
   if (tailRowIds === null) {
     // Two different "no tail" answers, and only one of them is inert.
@@ -2758,15 +3681,65 @@ export function applyWindowedSnapshot(
   // positional ids `tailRowIdsFor` falls back to simply misses every lookup
   // rather than seating context under the wrong row.
   const tailRowContext = input.tail.rowContext ?? {};
+  const seatBase = separatePositionalTailFromOldPrefix(
+    boundedBase,
+    input.tail,
+    tailRowIds,
+  );
   return seatSnapshotTailSpan({
-    base: boundedBase,
+    base: seatBase,
     tail: input.tail,
     rowIds: tailRowIds,
     rowContext: tailRowContext,
+    setupEvidence: setupEvidenceForRows(
+      setupEventsForServe(
+        seatBase,
+        {
+          fromOrdinal: input.tail.fromOrdinal,
+          rowIds: tailRowIds,
+          rowContext: tailRowContext,
+          incompleteRowIds: input.tail.incompleteRowIds,
+        },
+        input.tail.events,
+        input.tail.rowIds !== undefined,
+      ),
+      { fromOrdinal: input.tail.fromOrdinal, rowIds: tailRowIds },
+    ),
     clock,
     activeTurnId,
     witnesses,
+    confirmsBodyProof:
+      input.indexRevision !== null && boundedBase.skeletonComplete,
+    interviewAuthority: input.interviewAuthority,
   });
+}
+
+/** Keep the old prefix drawable while new positional rows await their IDs. */
+function separatePositionalTailFromOldPrefix(
+  window: TranscriptWindow,
+  tail: OpenChatTranscriptWindow,
+  seatedRowIds: readonly string[],
+): TranscriptWindow {
+  if (
+    tail.rowIds !== undefined ||
+    (!seatedRowIds.includes("") && !tail.incompleteRowIds?.length)
+  )
+    return window;
+  const { fromOrdinal } = tail;
+  const crossing = window.spans.find(
+    (span) => span.fromOrdinal < fromOrdinal && spanEnd(span) > fromOrdinal,
+  );
+  if (crossing === undefined) return window;
+  const retained = window.spans.filter((span) => span !== crossing);
+  const replaced: HydratedSpan[] = [];
+  splitRetainedBodySpan(
+    window,
+    crossing,
+    (offset) => crossing.fromOrdinal + offset >= fromOrdinal,
+    (span, overlaps) => (overlaps ? replaced : retained).push(span),
+  );
+  retained.sort((left, right) => left.fromOrdinal - right.fromOrdinal);
+  return demoteHydratedSpans(window, retained, replaced);
 }
 
 /**
@@ -2783,30 +3756,85 @@ function stampSeatedMessages(
   for (const message of messages) witnesses.stampSeatedCopy(message);
 }
 
-function seatSnapshotTailSpan(input: {
+interface SnapshotTailSeat {
   readonly base: TranscriptWindow;
   readonly tail: OpenChatTranscriptWindow;
   readonly rowIds: readonly string[];
   readonly rowContext: Readonly<Record<string, TranscriptRowContext>>;
+  readonly setupEvidence: SetupSpanEvidence;
   readonly clock: number;
   readonly activeTurnId: string | null;
   readonly witnesses: ImageWitnessStore | null;
-}): TranscriptWindow {
-  const { base, tail, rowIds, rowContext, clock, witnesses } = input;
-  const conflictingRowIds = incompleteRowIdsToWithhold(tail.incompleteRowIds);
-  if (conflictingRowIds.size > 0) {
-    return seatNonConflictingTailRuns(
-      {
-        ...input,
-        base: dropSpansOverlappingFrom(base, tail.fromOrdinal),
-      },
-      conflictingRowIds,
-    );
+  readonly confirmsBodyProof: boolean;
+  readonly interviewAuthority: InterviewSeatAuthority | undefined;
+}
+
+function seatSnapshotTailSpan(input: SnapshotTailSeat): TranscriptWindow {
+  const conflicting = incompleteRowIdsToWithhold(input.tail.incompleteRowIds);
+  if (input.tail.rowIds !== undefined || !input.rowIds.includes("")) {
+    return conflicting.size === 0
+      ? seatSnapshotTailRecords(input, undefined)
+      : seatNonConflictingTailRuns(input, conflicting);
   }
-  const completeBase = withoutUnavailableRows(
-    base,
-    declaredCompleteTailRowIds(tail),
+
+  // The current stream supplies identity for both records and declarations.
+  const { base, rowIds, rowContext } = input;
+  if (conflicting.size === 0)
+    return seatSnapshotTailRecords(input, conflicting);
+  const tail = {
+    ...input.tail,
+    ...availableSnapshotRecords(input.tail, conflicting),
+  };
+  const { fromOrdinal } = tail;
+  const served = {
+    fromOrdinal,
+    rowIds,
+    rowContext,
+    incompleteRowIds: tail.incompleteRowIds,
+  };
+  return seatSnapshotTailRecords(
+    {
+      ...input,
+      tail,
+      setupEvidence: setupEvidenceForRows(
+        setupEventsForServe(base, served, tail.events, false),
+        served,
+      ),
+    },
+    conflicting,
+  );
+}
+
+function positionalSnapshotSeats(
+  span: HydratedSpan,
+  unavailable: ReadonlySet<string> | undefined,
+): HydratedSpan["positionalServesByOrdinal"] {
+  if (unavailable === undefined) return undefined;
+  const serve: PendingPositionalServe = {
+    messageIds: span.messageIds,
+    eventIds: span.eventIds,
+    rowContext: span.rowContext,
+    retained: false,
+    unavailable: new Map([...unavailable].map((id) => [id, "declared"])),
+  };
+  return new Map(
+    span.rowIds.map((_rowId, offset) => [span.fromOrdinal + offset, serve]),
+  );
+}
+
+function seatSnapshotTailRecords(
+  input: SnapshotTailSeat,
+  positionalUnavailable: ReadonlySet<string> | undefined,
+): TranscriptWindow {
+  const { base, tail, rowIds, rowContext, clock, witnesses } = input;
+  const servedBase = noteRestreamBodyServe(
+    withoutUnavailableRows(
+      base,
+      declaredCompleteTailRowIds(tail),
+      tail.fromOrdinal,
+    ),
     tail.fromOrdinal,
+    rowIds,
   );
   const contextBytes = contextByteLength(rowContext);
   // An accepted concrete snapshot is the authoritative-replacement member of
@@ -2826,14 +3854,32 @@ function seatSnapshotTailSpan(input: {
   // The same held-copy preference the range seat applies: a bulk snapshot
   // can be serialized before block deltas that arrive ahead of it, and its
   // tail must not displace the delta-rewritten copy of the streaming body.
+  const preferred = preferFresherHeldMessages(
+    servedBase,
+    tail.messages,
+    input.activeTurnId,
+    witnesses,
+  );
+  const { window: completeBase, messages: confirmed } =
+    tail.rowIds !== undefined &&
+    (input.confirmsBodyProof || input.interviewAuthority !== undefined)
+      ? reconcileSnapshotTailBodies({
+          window: servedBase,
+          serve: {
+            ...tail,
+            rowIds: tail.rowIds,
+            incompleteRowIds: tail.incompleteRowIds,
+            rowContext,
+          },
+          selected: preferred,
+          authority: input.interviewAuthority,
+          confirmsBodyProof: input.confirmsBodyProof,
+          witnesses,
+        })
+      : { window: servedBase, messages: preferred };
   const messages = keepEqualHeldCopies(
     completeBase.records,
-    preferFresherHeldMessages(
-      completeBase,
-      tail.messages,
-      input.activeTurnId,
-      witnesses,
-    ),
+    confirmed,
     witnesses,
   );
   // Captures land post-reset: a snapshot-seated copy stamps against the
@@ -2848,74 +3894,111 @@ function seatSnapshotTailSpan(input: {
     tail.events,
     clock,
   );
-  const tailSpan: HydratedSpan = {
+  const servedSpan: HydratedSpan = {
     fromOrdinal: tail.fromOrdinal,
     rowIds,
     rowContext,
     messageIds: messages.map((message) => message.messageId),
     eventIds: tail.events.map((event) => event.eventId),
+    ...input.setupEvidence,
     contextBytes,
   };
-  const spans = insertSpan(
+  const tailSpan: HydratedSpan = {
+    ...servedSpan,
+    positionalServesByOrdinal: positionalSnapshotSeats(
+      servedSpan,
+      positionalUnavailable,
+    ),
+  };
+  const { spans, retiredSetupCandidates } = insertSpan(
     records,
     new Set(completeBase.unsettledByteMessageIds),
     completeBase.spans,
     tailSpan,
   );
   const servedRowIds = declaredCompleteTailRowIds(tail);
+  const seated: TranscriptWindow = {
+    ...completeBase,
+    records,
+    spans,
+    hydratedBytes: chargedWindowBytes(
+      records,
+      spans,
+      completeBase.liveMessages,
+      completeBase.liveEvents,
+    ),
+  };
+  const pruned = retiredSetupCandidates
+    ? pruneUnreferencedRecords(seated)
+    : seated;
+  const resolved =
+    tailSpan.pendingSetupServesByOrdinal !== undefined && base.skeletonComplete
+      ? reconcileSpansWithSkeleton(
+          pruned,
+          tail.fromOrdinal,
+          spanEnd(tailSpan),
+          undefined,
+        )
+      : pruned;
   return reconcileServedTurnMembership(
     retireCoveredStaleSpans(
       pruneSupersededLiveRecords(
-        {
-          ...completeBase,
-          records,
-          spans,
-          hydratedBytes: chargedWindowBytes(
-            records,
-            spans,
-            completeBase.liveMessages,
-            completeBase.liveEvents,
-          ),
-        },
+        resolved,
         servedAssistantTurns(servedRowIds, messages, tail.events),
+        undefined,
       ),
     ),
     servedTurnMembership(servedRowIds, messages, tail.events),
     input.activeTurnId,
+    undefined,
   );
 }
 
-function seatNonConflictingTailRuns(
-  input: {
-    readonly base: TranscriptWindow;
-    readonly tail: OpenChatTranscriptWindow;
-    readonly rowIds: readonly string[];
-    readonly rowContext: Readonly<Record<string, TranscriptRowContext>>;
-    readonly clock: number;
-    readonly activeTurnId: string | null;
-    readonly witnesses: ImageWitnessStore | null;
-  },
+function availableSnapshotRecords(
+  tail: OpenChatTranscriptWindow,
   conflictingRowIds: ReadonlySet<string>,
-): TranscriptWindow {
+): Pick<OpenChatTranscriptWindow, "messages" | "events"> {
   const conflictingTurnKeys = new Set(
     [...conflictingRowIds]
       .map(assistantRowTurnKey)
       .filter((turnKey): turnKey is string => turnKey !== null),
   );
-  const messages = input.tail.messages.filter(
-    (message) =>
-      message.role !== "assistant" ||
-      !conflictingTurnKeys.has(assistantTurnKey(message)),
+  return {
+    messages: tail.messages.filter(
+      (message) =>
+        !conflictingRowIds.has(message.messageId) &&
+        (message.role !== "assistant" ||
+          !conflictingTurnKeys.has(assistantTurnKey(message))),
+    ),
+    events: tail.events.filter(
+      (event) =>
+        typeof event.turnId !== "string" ||
+        !conflictingTurnKeys.has(event.turnId),
+    ),
+  };
+}
+
+function seatNonConflictingTailRuns(
+  input: SnapshotTailSeat,
+  conflictingRowIds: ReadonlySet<string>,
+): TranscriptWindow {
+  const { messages, events } = availableSnapshotRecords(
+    input.tail,
+    conflictingRowIds,
   );
-  const events = input.tail.events.filter(
-    (event) =>
-      !("turnId" in event) ||
-      typeof event.turnId !== "string" ||
-      !conflictingTurnKeys.has(event.turnId),
+  const setup = setupEventsForServe(
+    input.base,
+    {
+      fromOrdinal: input.tail.fromOrdinal,
+      rowIds: input.rowIds,
+      rowContext: input.rowContext,
+      incompleteRowIds: input.tail.incompleteRowIds,
+    },
+    events,
+    input.tail.rowIds !== undefined,
   );
-  let next = input.base;
+  let next = dropSpansOverlappingFrom(input.base, input.tail.fromOrdinal);
   let runStart = -1;
-  let setupRowsBeforeRun = 0;
   for (let index = 0; index <= input.rowIds.length; index += 1) {
     const atEnd = index === input.rowIds.length;
     if (!atEnd && !conflictingRowIds.has(input.rowIds[index])) {
@@ -2925,20 +4008,22 @@ function seatNonConflictingTailRuns(
     if (runStart >= 0) {
       const rowIds = input.rowIds.slice(runStart, index);
       const rowIdSet = new Set(rowIds);
+      const fromOrdinal = input.tail.fromOrdinal + runStart;
       const records = recordsForRowIds(
         messages,
         events,
-        rowIdSet,
-        setupRowsBeforeRun,
+        { fromOrdinal, rowIds },
+        setup,
       );
       const rowContext = Object.fromEntries(
         Object.entries(input.rowContext).filter(([id]) => rowIdSet.has(id)),
       );
       next = seatSnapshotTailSpan({
         base: next,
+        confirmsBodyProof: input.confirmsBodyProof,
         tail: {
           ...input.tail,
-          fromOrdinal: input.tail.fromOrdinal + runStart,
+          fromOrdinal,
           rowIds,
           incompleteRowIds: input.tail.incompleteRowIds?.filter((id) =>
             rowIdSet.has(id),
@@ -2949,17 +4034,13 @@ function seatNonConflictingTailRuns(
         },
         rowIds,
         rowContext,
+        setupEvidence: records.setupEvidence,
         clock: input.clock,
         activeTurnId: input.activeTurnId,
         witnesses: input.witnesses,
+        interviewAuthority: input.interviewAuthority,
       });
-      setupRowsBeforeRun += rowIds.filter((rowId) =>
-        rowId.startsWith("setup-card:"),
-      ).length;
       runStart = -1;
-    }
-    if (!atEnd && input.rowIds[index].startsWith("setup-card:")) {
-      setupRowsBeforeRun += 1;
     }
   }
   return withUnavailableRows(
@@ -3058,7 +4139,11 @@ function tailRowIdsFor(
 ): readonly string[] | null {
   const extent = input.rowCount - input.tail.fromOrdinal;
   if (extent <= 0) return null;
-  if (input.tail.messages.length === 0 && input.tail.events.length === 0) {
+  if (
+    input.tail.messages.length === 0 &&
+    input.tail.events.length === 0 &&
+    !input.tail.incompleteRowIds?.length
+  ) {
     return null;
   }
   const declared = input.tail.rowIds;
@@ -3067,8 +4152,15 @@ function tailRowIdsFor(
   // planner is the thing that answers "the tail served nothing".
   if (declared !== undefined) return declared.length === 0 ? null : declared;
   const rowIds: string[] = [];
-  for (let index = 0; index < extent; index += 1) {
-    rowIds.push(base.skeleton[input.tail.fromOrdinal + index]?.rowId ?? "");
+  for (let offset = 0; offset < extent; offset += 1) {
+    const ordinal = input.tail.fromOrdinal + offset;
+    // A replacement stream can leave the previous skeleton visible while its
+    // new identities are still unknown. The new payload owns only a position.
+    rowIds.push(
+      ordinal < base.skeletonStreamCoveredThrough
+        ? (base.skeleton[ordinal]?.rowId ?? "")
+        : "",
+    );
   }
   return rowIds;
 }
@@ -3124,9 +4216,10 @@ function seatIndexChanges(
  */
 export function applySkeletonChunk(
   window: TranscriptWindow,
-  chunk: ChatSkeletonChunk,
+  incoming: ChatSkeletonChunk,
 ): TranscriptWindow {
-  if (chunk.epoch !== window.epoch) return window;
+  if (incoming.epoch !== window.epoch) return window;
+  const chunk = preservePositionalIndexUpdates(window, incoming);
   const skeleton = [...window.skeleton];
   let namesNewRow = false;
   for (let index = 0; index < chunk.entries.length; index += 1) {
@@ -3172,23 +4265,725 @@ export function applySkeletonChunk(
     skeletonRevision: window.skeletonRevision + (namesNewRow ? 1 : 0),
     skeletonComplete: complete && !lost,
     skeletonStreamCoveredThrough: coveredThrough,
+    passiveFollowBodyFences: observePassiveFollowBodies(window, chunk),
     invalidated: window.invalidated || lost,
     clock: window.clock + 1,
   };
-  const unavailableReconciled = reconcileUnavailableRowsWithSkeleton(
+  const toOrdinal = chunk.fromOrdinal + chunk.entries.length;
+  const checked = checkRestreamedBodyDigests(
     next,
+    window.skeleton,
     chunk.fromOrdinal,
-    chunk.fromOrdinal + chunk.entries.length,
+    toOrdinal,
+  );
+  const unavailableReconciled = reconcileUnavailableRowsWithSkeleton(
+    checked,
+    chunk.fromOrdinal,
+    toOrdinal,
+    window.skeleton,
+  );
+  const identified = reconcileSpansWithSkeleton(
+    withdrawSupersededPositionalAbsences(
+      unavailableReconciled,
+      window.skeleton,
+    ),
+    chunk.fromOrdinal,
+    toOrdinal,
+    undefined,
   );
   return retireCarriedSkeleton(
-    retireUnnamedStaleSpans(
-      reconcileSpansWithSkeleton(
-        unavailableReconciled,
-        chunk.fromOrdinal,
-        chunk.fromOrdinal + chunk.entries.length,
-      ),
-    ),
+    retireUnnamedStaleSpans(finishIndexedBodySeats(identified)),
   );
+}
+
+function withdrawSupersededPositionalAbsences(
+  window: TranscriptWindow,
+  previous: TranscriptWindow["skeleton"],
+): TranscriptWindow {
+  const superseded = new Set<string>();
+  for (const span of window.spans) {
+    for (const [ordinal, serve] of span.positionalServesByOrdinal ?? []) {
+      if (serve.retained || serve.unavailable.size === 0) continue;
+      const before = previous[ordinal];
+      const current = window.skeleton[ordinal];
+      if (
+        current !== undefined &&
+        before?.rowId === current.rowId &&
+        before.bodyDigest !== current.bodyDigest &&
+        serve.unavailable.has(current.rowId)
+      ) {
+        superseded.add(current.rowId);
+      }
+    }
+  }
+  return superseded.size === 0
+    ? window
+    : updatePendingPositionalAbsences(window, (rowId, evidence) =>
+        superseded.has(rowId) ? "superseded" : evidence,
+      );
+}
+
+/** An update from the live index wins over the in-progress snapshot's chunk. */
+function preservePositionalIndexUpdates(
+  window: TranscriptWindow,
+  chunk: ChatSkeletonChunk,
+): ChatSkeletonChunk {
+  let entries: RowSkeletonEntry[] | undefined;
+  for (const [ordinal, update] of window.positionalIndexUpdates ?? []) {
+    const offset = ordinal - chunk.fromOrdinal;
+    if (
+      chunk.entries[offset]?.rowId !== update.rowId ||
+      chunk.entries[offset] === update
+    )
+      continue;
+    entries ??= [...chunk.entries];
+    entries[offset] = update;
+  }
+  return entries === undefined ? chunk : { ...chunk, entries };
+}
+
+/** The same accepted body evidence also supersedes earlier range requests. */
+export function updatedPositionalBodyOrdinals(
+  before: TranscriptWindow,
+  accepted: TranscriptWindow,
+  updated: readonly number[] | "all",
+): readonly number[] {
+  if (updated === "all" || accepted.invalidated) return [];
+  return updated.filter((ordinal) => {
+    const entry = accepted.skeleton[ordinal];
+    // The prior stream's skeleton can draw rows outside current coverage.
+    // Its digest cannot attest to the positional body served by this stream.
+    const previous =
+      before.positionalIndexUpdates?.get(ordinal) ??
+      (ordinal < before.skeletonStreamCoveredThrough
+        ? before.skeleton[ordinal]
+        : undefined);
+    return (
+      entry !== undefined &&
+      (previous?.rowId !== entry.rowId ||
+        previous.bodyDigest !== entry.bodyDigest) &&
+      before.spans.some((span) => span.positionalServesByOrdinal?.has(ordinal))
+    );
+  });
+}
+
+function notePositionalIndexUpdates(
+  window: TranscriptWindow,
+  before: TranscriptWindow,
+  updated: readonly number[],
+): TranscriptWindow {
+  const ordinals = updatedPositionalBodyOrdinals(before, window, updated);
+  if (ordinals.length === 0) return window;
+  const updates = new Map(window.positionalIndexUpdates);
+  const fences = new Map(window.passiveFollowBodyFences);
+  for (const ordinal of ordinals) {
+    const entry = window.skeleton[ordinal];
+    if (entry === undefined) continue;
+    updates.set(ordinal, entry);
+    // The chunk override can end in this same fold. The body check survives
+    // it until settlement verifies the serve or a qualifying range repairs it.
+    if (assistantRowTurnKey(entry.rowId) !== null)
+      fences.set(ordinal, entry.rowId);
+  }
+  return {
+    ...window,
+    positionalIndexUpdates: updates,
+    passiveFollowBodyFences: fences,
+  };
+}
+
+/** Both index publications finish body authority after naming the last seat. */
+function finishIndexedBodySeats(window: TranscriptWindow): TranscriptWindow {
+  const settled = finishRetainedBodyRestream(settlePositionalSeats(window));
+  return (settled.skeletonComplete || settled.invalidated) &&
+    settled.positionalIndexUpdates !== undefined
+    ? { ...settled, positionalIndexUpdates: undefined }
+    : settled;
+}
+
+/** Whether a new index observation still needs evidence for this turn's body. */
+export function hasIndexedTurnBodyFence(
+  window: TranscriptWindow,
+  turnId: string,
+): boolean {
+  for (const [ordinal, rowId] of window.passiveFollowBodyFences) {
+    if (
+      assistantRowTurnKey(rowId) === turnId &&
+      window.skeleton[ordinal]?.rowId === rowId
+    )
+      return true;
+  }
+  return false;
+}
+
+function settlePositionalSeats(window: TranscriptWindow): TranscriptWindow {
+  if (!window.skeletonComplete || window.invalidated) return window;
+  const declarations = new Map<number, UnavailableDeclaration>();
+  const verified = new Map<number, string>();
+  let changed = false;
+  const kept: HydratedSpan[] = [];
+  for (const span of window.spans) {
+    const positional = span.positionalServesByOrdinal;
+    if (positional === undefined) {
+      kept.push(span);
+      continue;
+    }
+    changed = true;
+    const unserved = unservedPositionalOrdinals(window, span, positional, {
+      declarations,
+      verified,
+    });
+    const rowContext = settledPositionalRowContext(span, positional, unserved);
+    const cleared = {
+      ...span,
+      positionalServesByOrdinal: undefined,
+      rowContext,
+      contextBytes:
+        rowContext === span.rowContext
+          ? span.contextBytes
+          : contextByteLength(rowContext),
+    };
+    if (
+      unserved.size === 0 &&
+      ![...positional.values()].some((serve) => serve.retained)
+    ) {
+      kept.push(cleared);
+      continue;
+    }
+    splitRetainedBodySpan(
+      window,
+      cleared,
+      (index) => unserved.has(span.fromOrdinal + index),
+      (run, missing) => {
+        if (!missing) kept.push(run);
+      },
+    );
+  }
+  if (!changed) return window;
+  // A named range can seat newer absence evidence while the index streams.
+  for (const [index, ordinal] of window.unavailableRowOrdinals.entries()) {
+    if (declarations.get(ordinal)?.rowId === window.unavailableRowIds[index])
+      declarations.delete(ordinal);
+  }
+  const confirmed = confirmVerifiedPositionalRows(window, verified);
+  return withUnavailableDeclarations(
+    pruneUnreferencedRecords({
+      ...confirmed,
+      spans: kept,
+      hydratedBytes: chargedWindowBytes(
+        window.records,
+        kept,
+        window.liveMessages,
+        window.liveEvents,
+      ),
+    }),
+    declarations,
+  );
+}
+
+function settledPositionalRowContext(
+  span: HydratedSpan,
+  positional: ReadonlyMap<number, PendingPositionalServe>,
+  unserved: ReadonlySet<number>,
+): HydratedSpan["rowContext"] {
+  let context: Record<string, TranscriptRowContext> | undefined;
+  for (const [ordinal, serve] of positional) {
+    if (unserved.has(ordinal)) continue;
+    const rowId = span.rowIds[ordinal - span.fromOrdinal];
+    const served = Object.hasOwn(serve.rowContext, rowId)
+      ? serve.rowContext[rowId]
+      : undefined;
+    if (served === span.rowContext[rowId]) continue;
+    context ??= { ...span.rowContext };
+    if (served === undefined) delete context[rowId];
+    else context[rowId] = served;
+  }
+  return context ?? span.rowContext;
+}
+
+function confirmVerifiedPositionalRows(
+  window: TranscriptWindow,
+  verified: ReadonlyMap<number, string>,
+): TranscriptWindow {
+  if (verified.size === 0) return window;
+  const fences = new Map(window.passiveFollowBodyFences);
+  const restream = window.retainedBodyRestream;
+  const changed = new Map(restream?.changed);
+  for (const [ordinal, rowId] of verified) {
+    if (fences.get(ordinal) === rowId) fences.delete(ordinal);
+    if (changed.get(ordinal) === rowId) changed.delete(ordinal);
+  }
+  return {
+    ...window,
+    passiveFollowBodyFences: fences,
+    retainedBodyRestream: restream === null ? null : { ...restream, changed },
+  };
+}
+
+interface PositionalServeBodies {
+  readonly rows: readonly TranscriptRowDescriptor[];
+  readonly rowIds: ReadonlySet<string>;
+  readonly messages: readonly OpenMessage[];
+  readonly events: readonly OpenChatEvent[];
+  digests: ReadonlyMap<string, string> | undefined;
+}
+
+function positionalServeBodies(
+  window: TranscriptWindow,
+  span: HydratedSpan,
+  serve: PendingPositionalServe,
+): PositionalServeBodies {
+  const heldMessages = new Map(
+    spanMessages(window, span).map((message) => [message.messageId, message]),
+  );
+  const heldEvents = new Map(
+    spanEvents(window, span).map((event) => [event.eventId, event]),
+  );
+  const messages = serve.messageIds.flatMap((id) => {
+    const record = heldMessages.get(id);
+    return record === undefined ? [] : [record];
+  });
+  const events = serve.eventIds.flatMap((id) => {
+    const record = heldEvents.get(id);
+    return record === undefined ? [] : [record];
+  });
+  const rows = projectRangeRecordRows(messages, events).map((row) => ({
+    ...row,
+    context: serve.rowContext[row.rowId] ?? EMPTY_ROW_CONTEXT,
+  }));
+  return {
+    rows,
+    rowIds: new Set(rows.map((row) => row.rowId)),
+    messages,
+    events,
+    digests: undefined,
+  };
+}
+
+function unservedPositionalOrdinals(
+  window: TranscriptWindow,
+  span: HydratedSpan,
+  positional: ReadonlyMap<number, PendingPositionalServe>,
+  input: {
+    readonly declarations: Map<number, UnavailableDeclaration>;
+    readonly verified: Map<number, string>;
+  },
+): ReadonlySet<number> {
+  const { declarations, verified } = input;
+  const byServe = new Map<PendingPositionalServe, PositionalServeBodies>();
+  const withheld = new Set<number>();
+  for (const [ordinal, serve] of positional) {
+    const rowId = span.rowIds[ordinal - span.fromOrdinal];
+    const entry = window.skeleton[ordinal];
+    if (entry === undefined || entry.rowId !== rowId) {
+      withheld.add(ordinal);
+      continue;
+    }
+    const absence = serve.unavailable.get(rowId);
+    const updated =
+      window.positionalIndexUpdates?.get(ordinal)?.rowId === rowId;
+    if (absence !== undefined) {
+      if (!updated && absence !== "superseded") {
+        declarations.set(ordinal, {
+          rowId,
+          proofWithheld:
+            absence === "overtaken-by-write" &&
+            unavailableProofDependsOnWrite(rowId, entry, () => true),
+        });
+      }
+      withheld.add(ordinal);
+      continue;
+    }
+    let bodies = byServe.get(serve);
+    if (bodies === undefined) {
+      bodies = positionalServeBodies(window, span, serve);
+      byServe.set(serve, bodies);
+    }
+    const verify = serve.retained || updated;
+    if (
+      !positionalBodyIsCurrent(
+        span,
+        {
+          ordinal,
+          entry,
+          verify,
+          context: serve.rowContext[rowId] ?? EMPTY_ROW_CONTEXT,
+        },
+        bodies,
+      )
+    ) {
+      withheld.add(ordinal);
+    } else if (verify) {
+      verified.set(ordinal, rowId);
+    }
+  }
+  return withheld;
+}
+
+function positionalBodyIsCurrent(
+  span: HydratedSpan,
+  seat: {
+    readonly ordinal: number;
+    readonly entry: RowSkeletonEntry;
+    readonly verify: boolean;
+    readonly context: TranscriptRowContext;
+  },
+  bodies: PositionalServeBodies,
+): boolean {
+  const { ordinal, entry, verify, context } = seat;
+  const { rowId } = entry;
+  if (rowId.startsWith("setup-card:")) {
+    const setup = span.setupEventIdsByRow?.get(rowId);
+    return verify
+      ? setup !== undefined &&
+          retainedSetupBodyMatches(context, bodies.events, setup, entry)
+      : setup !== undefined ||
+          span.pendingSetupServesByOrdinal?.has(ordinal) === true;
+  }
+  if (!bodies.rowIds.has(rowId)) return false;
+  if (!verify) return true;
+  bodies.digests ??= transcriptRowBodyDigests(bodies.rows, bodies);
+  return bodies.digests.get(rowId) === entry.bodyDigest;
+}
+
+function retainedSetupBodyMatches(
+  context: TranscriptRowContext,
+  events: readonly OpenChatEvent[],
+  ownerIds: readonly string[],
+  entry: RowSkeletonEntry,
+): boolean {
+  const byId = new Map(events.map((event) => [event.eventId, event]));
+  const group = ownerIds.flatMap((id) => {
+    const event = byId.get(id);
+    return event === undefined ? [] : [event];
+  });
+  if (group.length !== ownerIds.length) return false;
+  return (
+    setupCardEventsBodyDigest(group, context, new RecordFingerprintMemo()) ===
+      entry.bodyDigest ||
+    legacySetupCardEventsBodyDigest(group, context) === entry.bodyDigest
+  );
+}
+
+function restreamBodyObservation(
+  previous: RowSkeletonEntry | undefined,
+  incoming: RowSkeletonEntry,
+): boolean {
+  return (
+    previous === undefined ||
+    (previous.rowId === incoming.rowId &&
+      previous.bodyDigest !== incoming.bodyDigest)
+  );
+}
+
+/** Range requests framed before these observations can carry the old body. */
+export function restreamBodyObservations(
+  window: TranscriptWindow,
+  chunk: ChatSkeletonChunk,
+): readonly number[] {
+  if (window.epoch !== chunk.epoch || window.retainedBodyRestream === null)
+    return [];
+  return preservePositionalIndexUpdates(window, chunk).entries.flatMap(
+    (entry, index) => {
+      const ordinal = chunk.fromOrdinal + index;
+      return restreamBodyObservation(window.skeleton.at(ordinal), entry)
+        ? [ordinal]
+        : [];
+    },
+  );
+}
+
+function observePassiveFollowBodies(
+  window: TranscriptWindow,
+  chunk: ChatSkeletonChunk,
+): ReadonlyMap<number, string> {
+  const previous = window.passiveFollowBodyFences;
+  if (window.retainedBodyRestream === null) return previous;
+  let fences: Map<number, string> | null = null;
+  let heldTurns: ReadonlySet<string> | undefined;
+  let spanIndex = 0;
+  for (const [index, entry] of chunk.entries.entries()) {
+    const ordinal = chunk.fromOrdinal + index;
+    const fencedId = previous.get(ordinal);
+    if (fencedId !== undefined && fencedId !== entry.rowId) {
+      fences ??= new Map(previous);
+      fences.delete(ordinal);
+    }
+    if (!restreamBodyObservation(window.skeleton.at(ordinal), entry)) continue;
+    while (
+      spanIndex < window.spans.length &&
+      spanEnd(window.spans[spanIndex]) <= ordinal
+    )
+      spanIndex += 1;
+    const span = window.spans.at(spanIndex);
+    if (span === undefined || span.fromOrdinal > ordinal) {
+      const turn = assistantRowTurnKey(entry.rowId);
+      if (turn === null) continue;
+      heldTurns ??= heldAssistantTurnKeys(window);
+      if (!heldTurns.has(turn)) continue;
+    }
+    fences ??= new Map(previous);
+    fences.set(ordinal, entry.rowId);
+  }
+  return fences ?? previous;
+}
+
+function heldAssistantTurnKeys(window: TranscriptWindow): ReadonlySet<string> {
+  const turns = new Set<string>();
+  for (const { record } of window.records.messages.values()) {
+    if (record.role === "assistant") turns.add(assistantTurnKey(record));
+  }
+  for (const message of window.liveMessages) {
+    if (message.role === "assistant") turns.add(assistantTurnKey(message));
+  }
+  return turns;
+}
+
+interface BodyProofServe {
+  readonly fromOrdinal: number;
+  readonly rowIds: readonly string[];
+  readonly incompleteRowIds: readonly string[] | undefined;
+  readonly messages: readonly OpenMessage[];
+  readonly events: readonly OpenChatEvent[];
+  readonly rowContext: HydratedSpan["rowContext"];
+}
+
+/**
+ * A range's age describes its wire records. A retained copy substituted in
+ * their place must match the indexed body's fingerprint to close its fence.
+ */
+function substitutedBodyProof(
+  serve: BodyProofServe,
+  installed: readonly OpenMessage[],
+): {
+  readonly affected: ReadonlySet<string>;
+  readonly turns: ReadonlySet<string>;
+  readonly digests: ReadonlyMap<string, string>;
+} | null {
+  if (installed === serve.messages) return null;
+  const substituted = new Set<string>();
+  const turns = new Set<string>();
+  for (const [index, message] of installed.entries()) {
+    const served = serve.messages[index];
+    if (message === served || jsonValuesEqual(message, served)) continue;
+    substituted.add(message.messageId);
+    if (message.role === "assistant") turns.add(assistantTurnKey(message));
+    if (served.role === "assistant") turns.add(assistantTurnKey(served));
+  }
+  if (substituted.size === 0) return null;
+  const affected = new Set(
+    projectRangeRecordRows(serve.messages, serve.events)
+      .filter(({ source }) =>
+        rowRecordIds(source).messageIds.some((id) => substituted.has(id)),
+      )
+      .map(({ rowId }) => rowId),
+  );
+  const rows = projectRangeRecordRows(installed, serve.events).map((row) => ({
+    ...row,
+    context: serve.rowContext[row.rowId] ?? EMPTY_ROW_CONTEXT,
+  }));
+  return {
+    affected,
+    turns,
+    digests: transcriptRowBodyDigests(rows, {
+      messages: installed,
+      events: serve.events,
+    }),
+  };
+}
+
+function confirmPassiveFollowBodies(
+  window: TranscriptWindow,
+  serve: BodyProofServe,
+  installed: readonly OpenMessage[],
+): TranscriptWindow {
+  const previous = window.passiveFollowBodyFences;
+  if (
+    previous.size === 0 ||
+    !serve.rowIds.some(
+      (id, index) => previous.get(serve.fromOrdinal + index) === id,
+    )
+  )
+    return window;
+  const incomplete = new Set(serve.incompleteRowIds);
+  const proof = substitutedBodyProof(serve, installed);
+  let fences: Map<number, string> | null = null;
+  for (const [index, rowId] of serve.rowIds.entries()) {
+    const ordinal = serve.fromOrdinal + index;
+    if (previous.get(ordinal) !== rowId || incomplete.has(rowId)) continue;
+    const turn = assistantRowTurnKey(rowId);
+    if (
+      proof !== null &&
+      (proof.affected.has(rowId) || (turn !== null && proof.turns.has(turn)))
+    ) {
+      const digest = proof.digests.get(rowId);
+      if (
+        digest === undefined ||
+        window.skeleton[ordinal]?.bodyDigest !== digest
+      )
+        continue;
+    }
+    fences ??= new Map(previous);
+    fences.delete(ordinal);
+  }
+  return fences === null
+    ? window
+    : { ...window, passiveFollowBodyFences: fences };
+}
+
+function beginRetainedBodyRestream(
+  window: TranscriptWindow,
+  indexRevision: number | null,
+): TranscriptWindow {
+  if (indexRevision !== null) return window;
+  const previous = window.retainedBodyRestream;
+  const changed = new Map<number, string>();
+  if (previous !== null) {
+    // A partial skeleton may already describe a rewrite that overtook one
+    // of its own body seats. Its digest cannot certify that seat after restart.
+    let servedIndex = 0;
+    for (const span of window.spans) {
+      for (const [offset, heldId] of span.rowIds.entries()) {
+        const ordinal = span.fromOrdinal + offset;
+        while (
+          servedIndex < previous.served.length &&
+          previous.served[servedIndex].toOrdinal <= ordinal
+        ) {
+          servedIndex += 1;
+        }
+        const rowId = heldId || window.skeleton[ordinal]?.rowId;
+        const servedRange = previous.served.at(servedIndex);
+        if (
+          rowId !== undefined &&
+          (previous.changed.get(ordinal) === rowId ||
+            (servedRange !== undefined && servedRange.fromOrdinal <= ordinal))
+        ) {
+          changed.set(ordinal, rowId);
+        }
+      }
+    }
+  }
+  return {
+    ...window,
+    retainedBodyRestream: {
+      unchecked: window.spans.map((span) => ({
+        fromOrdinal: span.fromOrdinal,
+        toOrdinal: spanEnd(span),
+      })),
+      changed,
+      served: [],
+    },
+  };
+}
+
+function removeCheckedBodyRange(
+  unchecked: readonly OrdinalRange[],
+  fromOrdinal: number,
+  toOrdinal: number,
+): readonly OrdinalRange[] {
+  return unchecked.flatMap((range) => {
+    if (range.toOrdinal <= fromOrdinal || range.fromOrdinal >= toOrdinal) {
+      return [range];
+    }
+    const remaining: OrdinalRange[] = [];
+    if (range.fromOrdinal < fromOrdinal) {
+      remaining.push({
+        fromOrdinal: range.fromOrdinal,
+        toOrdinal: fromOrdinal,
+      });
+    }
+    if (range.toOrdinal > toOrdinal) {
+      remaining.push({ fromOrdinal: toOrdinal, toOrdinal: range.toOrdinal });
+    }
+    return remaining;
+  });
+}
+
+function addServedBodyRange(
+  served: readonly OrdinalRange[],
+  fromOrdinal: number,
+  toOrdinal: number,
+): readonly OrdinalRange[] {
+  const ordered = [...served, { fromOrdinal, toOrdinal }].sort(
+    (left, right) => left.fromOrdinal - right.fromOrdinal,
+  );
+  const merged: OrdinalRange[] = [];
+  for (const range of ordered) {
+    const last = merged.at(-1);
+    if (last !== undefined && range.fromOrdinal <= last.toOrdinal) {
+      merged[merged.length - 1] = {
+        fromOrdinal: last.fromOrdinal,
+        toOrdinal: Math.max(last.toOrdinal, range.toOrdinal),
+      };
+    } else {
+      merged.push(range);
+    }
+  }
+  return merged;
+}
+
+/** Record the real complete seat before adjacent spans can merge. */
+function noteRestreamBodyServe(
+  window: TranscriptWindow,
+  fromOrdinal: number,
+  rowIds: readonly string[],
+): TranscriptWindow {
+  const restream = window.retainedBodyRestream;
+  if (restream === null) return window;
+  const toOrdinal = fromOrdinal + rowIds.length;
+  const unchecked = removeCheckedBodyRange(
+    restream.unchecked,
+    fromOrdinal,
+    toOrdinal,
+  );
+  const changed = new Map(restream.changed);
+  for (const ordinal of changed.keys()) {
+    if (ordinal >= fromOrdinal && ordinal < toOrdinal) changed.delete(ordinal);
+  }
+  return {
+    ...window,
+    retainedBodyRestream: {
+      unchecked,
+      changed,
+      served: addServedBodyRange(restream.served, fromOrdinal, toOrdinal),
+    },
+  };
+}
+
+function checkRestreamedBodyDigests(
+  window: TranscriptWindow,
+  previousSkeleton: TranscriptWindow["skeleton"],
+  fromOrdinal: number,
+  toOrdinal: number,
+): TranscriptWindow {
+  const restream = window.retainedBodyRestream;
+  if (restream === null || restream.unchecked.length === 0) return window;
+  const changed = new Map(restream.changed);
+  for (const range of restream.unchecked) {
+    const from = Math.max(range.fromOrdinal, fromOrdinal);
+    const to = Math.min(range.toOrdinal, toOrdinal);
+    for (let ordinal = from; ordinal < to; ordinal += 1) {
+      const previous = previousSkeleton[ordinal];
+      const entry = window.skeleton[ordinal];
+      if (
+        entry !== undefined &&
+        (previous === undefined ||
+          (previous.rowId === entry.rowId &&
+            previous.bodyDigest !== entry.bodyDigest))
+      ) {
+        changed.set(ordinal, entry.rowId);
+      }
+    }
+  }
+  const unchecked = removeCheckedBodyRange(
+    restream.unchecked,
+    fromOrdinal,
+    toOrdinal,
+  );
+  return {
+    ...window,
+    retainedBodyRestream: { ...restream, unchecked, changed },
+  };
 }
 
 /**
@@ -3225,12 +5020,49 @@ function retireUnnamedStaleSpans(window: TranscriptWindow): TranscriptWindow {
     return window;
   }
   const named = skeletonOrdinalByRowId(window.skeleton);
-  const kept = window.staleSpans.filter((span) =>
-    span.rowIds.some((rowId) => named.has(rowId)),
+  const kept = window.staleSpans.flatMap((span) =>
+    span.rowIds.some((rowId) => named.has(rowId))
+      ? [retireUnnamedSetupOwners(span, named)]
+      : [],
   );
-  return kept.length === window.staleSpans.length
+  return kept.length === window.staleSpans.length &&
+    kept.every((span, index) => span === window.staleSpans[index])
     ? window
     : pruneUnreferencedRecords({ ...window, staleSpans: kept });
+}
+
+/** A surviving message can hold a span after its setup card is gone. */
+function retireUnnamedSetupOwners(
+  span: HydratedSpan,
+  named: ReadonlyMap<string, number>,
+): HydratedSpan {
+  if (
+    span.setupEventIdsByRow === undefined &&
+    span.setupEventMembersByRow === undefined &&
+    span.pendingSetupServesByOrdinal === undefined
+  )
+    return span;
+  const owners = new Map(span.setupEventIdsByRow);
+  const members = new Map(span.setupEventMembersByRow);
+  const pending = new Map(span.pendingSetupServesByOrdinal);
+  let changed = false;
+  for (const [offset, rowId] of span.rowIds.entries()) {
+    if (rowId.startsWith("setup-card:") && named.has(rowId)) continue;
+    changed = owners.delete(rowId) || changed;
+    changed = members.delete(rowId) || changed;
+    changed = pending.delete(span.fromOrdinal + offset) || changed;
+  }
+  if (!changed) return span;
+  const evidence: SetupSpanEvidence = {
+    setupEventIdsByRow: owners.size === 0 ? undefined : owners,
+    setupEventMembersByRow: members.size === 0 ? undefined : members,
+    pendingSetupServesByOrdinal: pending.size === 0 ? undefined : pending,
+  };
+  return {
+    ...span,
+    ...evidence,
+    eventIds: withoutRetiredSetupEvents(span.eventIds, [span], evidence, []),
+  };
 }
 
 /**
@@ -3380,26 +5212,20 @@ function reconcileUnavailableRowsWithSkeleton(
   window: TranscriptWindow,
   fromOrdinal: number,
   toOrdinal: number,
+  previousSkeleton: TranscriptWindow["skeleton"],
 ): TranscriptWindow {
   const keptIndexes = window.unavailableRowOrdinals.flatMap(
     (ordinal, index) => {
       if (ordinal < fromOrdinal || ordinal >= toOrdinal) return [index];
-      return window.skeleton[ordinal]?.rowId === window.unavailableRowIds[index]
+      return window.skeleton[ordinal]?.rowId ===
+        window.unavailableRowIds[index] &&
+        previousSkeleton[ordinal]?.bodyDigest ===
+          window.skeleton[ordinal]?.bodyDigest
         ? [index]
         : [];
     },
   );
-  if (keptIndexes.length === window.unavailableRowOrdinals.length)
-    return window;
-  return {
-    ...window,
-    unavailableRowIds: keptIndexes.map(
-      (index) => window.unavailableRowIds[index],
-    ),
-    unavailableRowOrdinals: keptIndexes.map(
-      (index) => window.unavailableRowOrdinals[index],
-    ),
-  };
+  return retainUnavailableRows(window, keptIndexes);
 }
 
 /**
@@ -3445,6 +5271,7 @@ function reconcileSpansWithSkeleton(
   window: TranscriptWindow,
   fromOrdinal: number,
   toOrdinal: number,
+  retainedLiveInterviews: ReadonlySet<string> | undefined,
 ): TranscriptWindow {
   let changed = false;
   const kept: HydratedSpan[] = [];
@@ -3456,7 +5283,12 @@ function reconcileSpansWithSkeleton(
     const disjoint =
       spanEnd(span) <= fromOrdinal || span.fromOrdinal >= toOrdinal;
     if (disjoint) {
-      kept.push(span);
+      const resolved =
+        span.pendingSetupServesByOrdinal === undefined
+          ? span
+          : resolveSetupOwnershipFromIndex(window, span);
+      changed ||= resolved !== span;
+      kept.push(resolved);
       continue;
     }
     if (spanContradictsSkeleton(window, span)) {
@@ -3474,7 +5306,9 @@ function reconcileSpansWithSkeleton(
         adoptedAssistantTurns.set(turnKey, message);
       }
     }
-    kept.push(adopted);
+    const resolved = resolveSetupOwnershipFromIndex(window, adopted);
+    changed ||= resolved !== adopted;
+    kept.push(resolved);
   }
   if (!changed) return window;
   return pruneSupersededLiveRecords(
@@ -3489,7 +5323,191 @@ function reconcileSpansWithSkeleton(
       ),
     }),
     adoptedAssistantTurns,
+    retainedLiveInterviews,
   );
+}
+
+/** The index may verify members before it can settle a serve's full extent. */
+function resolveSetupOwnershipFromIndex(
+  window: TranscriptWindow,
+  span: HydratedSpan,
+): HydratedSpan {
+  if (span.pendingSetupServesByOrdinal === undefined || window.invalidated)
+    return span;
+  const owners = new Map(span.setupEventIdsByRow);
+  const members = new Map(span.setupEventMembersByRow);
+  const pending = new Map(span.pendingSetupServesByOrdinal);
+  const records = new Map(
+    spanEvents(window, span).map((event) => [event.eventId, event]),
+  );
+  const assigned = new Set([...owners.values()].flat());
+  let changed = retireNonSetupPositions(
+    span,
+    pending,
+    window.skeletonStreamCoveredThrough,
+  );
+  for (const [serve, ordinals] of pendingSetupOrdinalsByServe(pending)) {
+    const rows = heldSetupRows(
+      span,
+      serve,
+      ordinals,
+      window.skeletonStreamCoveredThrough,
+    );
+    const groups = indexedGroupsForSetupServe(window, serve, rows, {
+      owners,
+      records,
+      assigned,
+    });
+    if (groups === null) continue;
+    for (const { ordinal, rowId } of rows) {
+      const exact = groups.exact.get(rowId);
+      if (exact !== undefined) {
+        owners.set(rowId, exact);
+        for (const id of exact) assigned.add(id);
+        members.delete(rowId);
+        pending.delete(ordinal);
+        changed = true;
+        continue;
+      }
+      const indexed = groups.indexed.get(rowId);
+      if (
+        indexed !== undefined &&
+        !jsonValuesEqual(members.get(rowId), indexed)
+      ) {
+        members.set(rowId, indexed);
+        changed = true;
+      }
+    }
+  }
+  if (!changed) return span;
+  const evidence: SetupSpanEvidence = {
+    setupEventIdsByRow: owners.size === 0 ? undefined : owners,
+    setupEventMembersByRow: members.size === 0 ? undefined : members,
+    pendingSetupServesByOrdinal: pending.size === 0 ? undefined : pending,
+  };
+  return {
+    ...span,
+    ...evidence,
+    eventIds: withoutRetiredSetupEvents(span.eventIds, [span], evidence, []),
+  };
+}
+
+function retireNonSetupPositions(
+  span: HydratedSpan,
+  pending: Map<number, PendingSetupServe>,
+  coveredThrough: number,
+): boolean {
+  let changed = false;
+  for (const [ordinal, serve] of pending) {
+    if (serve.kind !== "positional" || ordinal >= coveredThrough) continue;
+    const rowId = span.rowIds[ordinal - span.fromOrdinal];
+    if (rowId === "" || rowId.startsWith("setup-card:")) continue;
+    pending.delete(ordinal);
+    changed = true;
+  }
+  return changed;
+}
+
+function pendingSetupOrdinalsByServe(
+  pending: ReadonlyMap<number, PendingSetupServe>,
+): Map<PendingSetupServe, number[]> {
+  const byServe = new Map<PendingSetupServe, number[]>();
+  for (const [ordinal, serve] of pending) {
+    const ordinals = byServe.get(serve);
+    if (ordinals === undefined) byServe.set(serve, [ordinal]);
+    else ordinals.push(ordinal);
+  }
+  return byServe;
+}
+
+function heldSetupRows(
+  span: HydratedSpan,
+  serve: PendingSetupServe,
+  ordinals: readonly number[],
+  coveredThrough: number,
+): readonly IndexedSetupRow[] {
+  if (serve.kind === "declared") {
+    const held = new Set(ordinals);
+    return serve.rows.filter((row) => held.has(row.ordinal));
+  }
+  return ordinals
+    .toSorted((left, right) => left - right)
+    .flatMap((ordinal) => {
+      const rowId = span.rowIds[ordinal - span.fromOrdinal];
+      return ordinal < coveredThrough && rowId.startsWith("setup-card:")
+        ? [
+            {
+              rowId,
+              ordinal,
+              context: span.rowContext[rowId] ?? EMPTY_ROW_CONTEXT,
+              incomplete: serve.incompleteRowIds.has(rowId),
+            },
+          ]
+        : [];
+    });
+}
+
+function indexedGroupsForSetupServe(
+  window: TranscriptWindow,
+  serve: PendingSetupServe,
+  rows: readonly IndexedSetupRow[],
+  input: {
+    readonly owners: ReadonlyMap<string, readonly string[]>;
+    readonly records: ReadonlyMap<string, OpenChatEvent>;
+    readonly assigned: ReadonlySet<string>;
+  },
+): {
+  readonly indexed: ReadonlyMap<string, readonly string[]>;
+  readonly exact: ReadonlyMap<string, readonly string[]>;
+} | null {
+  if (rows.length === 0) return null;
+  const unassigned: OpenChatEvent[] = [];
+  for (const id of serve.eventIds) {
+    if (input.assigned.has(id)) continue;
+    const record = input.records.get(id);
+    if (record === undefined) return null;
+    unassigned.push(record);
+  }
+  const sourceRows =
+    serve.kind === "declared"
+      ? serve.rows.filter((row) => !input.owners.has(row.rowId))
+      : rows;
+  const indexed = matchIndexedSetupOwners(window, sourceRows, unassigned);
+  if (serve.kind === "declared") {
+    // A newer body can consume records from this serve. Its row remains a
+    // boundary for surplus in the original order.
+    return {
+      indexed,
+      exact: closeIndexedSetupGroups(
+        serve.rows.map((row) => row.rowId),
+        unassigned,
+        indexed,
+      ),
+    };
+  }
+  const exact =
+    window.skeletonStreamCoveredThrough < serve.toOrdinal
+      ? new Map()
+      : exactSetupCover(
+          rows.map((row) => row.rowId),
+          unassigned.map((record) => record.eventId),
+          indexed,
+        );
+  return { indexed, exact };
+}
+
+/** A slice without its original wire extent can only use an exhaustive match. */
+function exactSetupCover(
+  rowIds: readonly string[],
+  eventIds: readonly string[],
+  indexed: ReadonlyMap<string, readonly string[]>,
+): ReadonlyMap<string, readonly string[]> {
+  return jsonValuesEqual(
+    rowIds.flatMap((rowId) => indexed.get(rowId) ?? []),
+    eventIds,
+  )
+    ? indexed
+    : new Map();
 }
 
 /**
@@ -3503,11 +5521,12 @@ function adoptSkeletonRowIds(
   window: TranscriptWindow,
   span: HydratedSpan,
 ): HydratedSpan {
-  const rowIds = span.rowIds.map((held, index) =>
-    held === ""
-      ? (window.skeleton[span.fromOrdinal + index]?.rowId ?? held)
-      : held,
-  );
+  const rowIds = span.rowIds.map((held, index) => {
+    const ordinal = span.fromOrdinal + index;
+    return held === "" && ordinal < window.skeletonStreamCoveredThrough
+      ? (window.skeleton[ordinal]?.rowId ?? held)
+      : held;
+  });
   // Compared rather than flagged, for the narrowing reason in
   // {@link mapWindowMessages}.
   return rowIds.some((rowId, index) => rowId !== span.rowIds[index])
@@ -3519,9 +5538,10 @@ function spanContradictsSkeleton(
   window: TranscriptWindow,
   span: HydratedSpan,
 ): boolean {
-  for (let index = 0; index < span.rowIds.length; index += 1) {
-    const known = window.skeleton[span.fromOrdinal + index];
-    const held = span.rowIds[index];
+  const covered = Math.min(spanEnd(span), window.skeletonStreamCoveredThrough);
+  for (let ordinal = span.fromOrdinal; ordinal < covered; ordinal += 1) {
+    const known = window.skeleton[ordinal];
+    const held = span.rowIds[ordinal - span.fromOrdinal];
     // An empty held id is an unverified tail row, not a claim - the skeleton
     // is the first authority to reach it, so adopt rather than contradict.
     if (known === undefined || held === "") continue;
@@ -3603,6 +5623,11 @@ export function isActiveTurnStreamingEcho(
   return sawUpdated;
 }
 
+function turnKeyAt(window: TranscriptWindow, ordinal: number): string | null {
+  const entry = window.skeleton[ordinal];
+  return entry === undefined ? null : assistantRowTurnKey(entry.rowId);
+}
+
 /**
  * Widen an `updated`'s ordinals to every row its rewritten RECORDS can reach.
  *
@@ -3630,9 +5655,8 @@ export function isActiveTurnStreamingEcho(
  *
  * ## The walk is bounded by the TURN, not by the transcript
  *
- * A turn's rows are contiguous, so this expands outward from each updated
- * ordinal while the row belongs to the same turn - never a scan of the
- * skeleton. That bound is load-bearing rather than incidental: an `updated`
+ * A turn's rows are contiguous, so this expands outward from an updated
+ * ordinal once per run while the row belongs to the same turn. An `updated`
  * arrives for the streaming row on every token batch, so an O(rowCount) reach
  * here would be O(history) work per token on a 20k-row chat, which is the cost
  * this whole line exists to delete.
@@ -4070,11 +6094,9 @@ function servedTurnMembership(
  *
  * - Only records the FRESH tier does not reference. A fresh reference is a
  *   serve too, and the two agree by construction.
- * - Never the active turn. A range is sliced before it is delivered, and the
- *   host mints the continuation row DURING the turn, so a serve of the
- *   streaming turn can predate the very record it would otherwise retire.
- *   Everything this repairs is visible only after the turn settles, so waiting
- *   for that costs nothing.
+ * - Protect the active turn and turns written after the range was requested.
+ *   A late reply can predate a continuation record even after its turn ends.
+ *   A current reply can confirm settled membership.
  * - Stale-span references and unplaced live records alike: the host pushes a
  *   record whole before the index places it, and a collapsed row can be held
  *   in either home.
@@ -4086,7 +6108,8 @@ function servedTurnMembership(
 function reconcileServedTurnMembership(
   window: TranscriptWindow,
   membership: ReadonlyMap<string, ReadonlySet<string>>,
-  activeTurnId: string | null,
+  heldAuthority: HeldBodyAuthority,
+  retainedLiveInterviews: ReadonlySet<string> | undefined,
 ): TranscriptWindow {
   if (membership.size === 0) return window;
   if (window.staleSpans.length === 0 && window.liveMessages.length === 0) {
@@ -4097,7 +6120,7 @@ function reconcileServedTurnMembership(
     if (message.role !== "assistant") return false;
     if (freshReferenced.has(message.messageId)) return false;
     const turnKey = assistantTurnKey(message);
-    if (turnKey === activeTurnId) return false;
+    if (hasHeldTurnAuthority(heldAuthority, turnKey)) return false;
     const served = membership.get(turnKey);
     // A served turn with no served record is not evidence of an empty turn -
     // a complete assistant row always carries at least the record it
@@ -4116,7 +6139,9 @@ function reconcileServedTurnMembership(
     return { ...span, messageIds };
   });
   const liveMessages = window.liveMessages.filter(
-    (message) => !retired(message),
+    (message) =>
+      retainedLiveInterviews?.has(message.messageId) === true ||
+      !retired(message),
   );
   if (liveMessages.length !== window.liveMessages.length) changed = true;
   if (!changed) return window;
@@ -4215,6 +6240,7 @@ function voidedTranscriptWindow(
     // they are looking at is bounded before any new report can arrive. See the
     // field.
     visibleOrdinals: window.visibleOrdinals,
+    epochStartedAfter: lastClockBeforeEpoch(window, input.epoch),
     clock: window.clock + 1,
   };
 }
@@ -4520,6 +6546,7 @@ export function applyIndexChange(
     indexRevisionRebuilding: false,
     unavailableRowIds: [],
     unavailableRowOrdinals: [],
+    unavailableRowProofWithheld: new Map(),
     // Whether the client holds a COMPLETE index once this frame is folded in,
     // re-derived from the two conditions {@link applySkeletonChunk} uses - and
     // deliberately NOT gated on the completeness this window arrived with.
@@ -4559,11 +6586,14 @@ export function applyIndexChange(
   // the ordinal, and then drops the real model as one the skeleton has already
   // placed - so a row this client HOLDS renders nowhere until the next
   // snapshot re-seats the tail.
+  const fenced = notePositionalIndexUpdates(next, window, invalidated);
   const reconciled =
     appendCursor > appendBase
-      ? reconcileSpansWithSkeleton(next, appendBase, appendCursor)
-      : next;
-  return reconcileUpdatedBodies(reconciled, input, invalidated);
+      ? reconcileSpansWithSkeleton(fenced, appendBase, appendCursor, undefined)
+      : fenced;
+  return finishIndexedBodySeats(
+    reconcileUpdatedBodies(reconciled, input, invalidated),
+  );
 }
 
 /**
@@ -4611,8 +6641,11 @@ function reconcileUpdatedBodies(
   },
   invalidated: readonly number[],
 ): TranscriptWindow {
-  if (isActiveTurnStreamingEcho(input.changes, input.activeTurnId)) {
-    return window;
+  if (
+    input.activeTurnId !== null &&
+    isActiveTurnStreamingEcho(input.changes, input.activeTurnId)
+  ) {
+    return withholdUnavailableProofForTurn(window, input.activeTurnId);
   }
   const affected = recordSharingOrdinals(window, invalidated);
   if (window.skeletonComplete || invalidated.length === 0)
@@ -4750,6 +6783,275 @@ function dropSpansForUpdatedOrdinals(
       dropped.push(span);
     }
   }
+  return demoteHydratedSpans(window, kept, dropped);
+}
+
+function unassignedSetupEvents(
+  span: HydratedSpan,
+  events: readonly OpenChatEvent[],
+): readonly string[] {
+  if (
+    span.pendingSetupServesByOrdinal === undefined &&
+    !span.rowIds.some(
+      (rowId) =>
+        rowId.startsWith("setup-card:") && !span.setupEventIdsByRow?.has(rowId),
+    )
+  ) {
+    return [];
+  }
+  const assigned = new Set<string>();
+  for (const ids of span.setupEventIdsByRow?.values() ?? []) {
+    for (const id of ids) assigned.add(id);
+  }
+  return setupEventRecords(events).flatMap((event) =>
+    assigned.has(event.eventId) ? [] : [event.eventId],
+  );
+}
+
+/** Retire changed old bodies without demoting adjacent current seats. */
+function finishRetainedBodyRestream(
+  window: TranscriptWindow,
+): TranscriptWindow {
+  const restream = window.retainedBodyRestream;
+  if (restream === null || !window.skeletonComplete || window.invalidated) {
+    return window;
+  }
+  const completed = { ...window, retainedBodyRestream: null };
+  if (restream.changed.size === 0) return completed;
+  const changedOrdinals = [...restream.changed.keys()].sort(
+    (left, right) => left - right,
+  );
+  const kept: HydratedSpan[] = [];
+  const dropped: HydratedSpan[] = [];
+  let changedIndex = 0;
+  for (const span of window.spans) {
+    while (
+      changedIndex < changedOrdinals.length &&
+      changedOrdinals[changedIndex] < span.fromOrdinal
+    ) {
+      changedIndex += 1;
+    }
+    if (
+      changedIndex === changedOrdinals.length ||
+      changedOrdinals[changedIndex] >= spanEnd(span)
+    ) {
+      kept.push(span);
+      continue;
+    }
+    const changedAt = (index: number) =>
+      restream.changed.get(span.fromOrdinal + index) === span.rowIds[index];
+    if (!span.rowIds.some((_rowId, index) => changedAt(index))) {
+      kept.push(span);
+      continue;
+    }
+    if (span.rowIds.every((_rowId, index) => changedAt(index))) {
+      dropped.push(span);
+      continue;
+    }
+    splitRetainedBodySpan(window, span, changedAt, (run, stale) => {
+      (stale ? dropped : kept).push(run);
+    });
+  }
+  return demoteHydratedSpans(completed, kept, dropped);
+}
+
+function splitRetainedBodySpan(
+  window: TranscriptWindow,
+  span: HydratedSpan,
+  changedAt: (index: number) => boolean,
+  onRun: (span: HydratedSpan, stale: boolean) => void,
+): void {
+  const events = spanEvents(window, span);
+  const projections = projectRangeRecordRows(
+    spanMessages(window, span),
+    events,
+  );
+  const byRowId = new Map(projections.map((row) => [row.rowId, row]));
+  const messageOrder = new Map(span.messageIds.map((id, index) => [id, index]));
+  const eventOrder = new Map(span.eventIds.map((id, index) => [id, index]));
+  const sharedSetupEvents = unassignedSetupEvents(span, events);
+  const unassigned = new Set(sharedSetupEvents);
+  const setupEventsByScope = new Map(
+    [...new Set(span.pendingSetupServesByOrdinal?.values())].map((scope) => [
+      scope,
+      scope.eventIds.filter((id) => unassigned.has(id)),
+    ]),
+  );
+  const turnMessageIds = new Map<string, readonly string[]>();
+  const turnEventIds = new Map<string, readonly string[]>();
+  const noIds: readonly string[] = [];
+  const recordsForRow = (
+    rowId: string,
+    pending: PendingSetupServe | undefined,
+  ): RowRecordIds | undefined => {
+    if (
+      rowId.startsWith("setup-card:") ||
+      (rowId === "" && pending !== undefined)
+    ) {
+      return {
+        messageIds: noIds,
+        eventIds:
+          span.setupEventIdsByRow?.get(rowId) ??
+          (pending === undefined
+            ? sharedSetupEvents
+            : (setupEventsByScope.get(pending) ?? sharedSetupEvents)),
+      };
+    }
+    const source = byRowId.get(rowId)?.source;
+    if (source === undefined) return undefined;
+    if (source.kind !== "assistant-slice" && source.kind !== "steer") {
+      const ids = rowRecordIds(source);
+      return {
+        messageIds: heldRecordIdsInOrder([ids.messageIds], messageOrder),
+        eventIds: heldRecordIdsInOrder([ids.eventIds], eventOrder),
+      };
+    }
+    let messageIds = turnMessageIds.get(source.turnKey);
+    if (messageIds === undefined) {
+      messageIds = heldRecordIdsInOrder(
+        [rowRecordIds(source).messageIds],
+        messageOrder,
+      );
+      turnMessageIds.set(source.turnKey, messageIds);
+    }
+    if (source.kind === "steer") return { messageIds, eventIds: noIds };
+    let eventIds = turnEventIds.get(source.turnKey);
+    if (eventIds === undefined) {
+      eventIds = heldRecordIdsInOrder([source.decoratingEventIds], eventOrder);
+      turnEventIds.set(source.turnKey, eventIds);
+    }
+    return { messageIds, eventIds };
+  };
+  const recordsForRun = (
+    rowIds: readonly string[],
+    positional: HydratedSpan["positionalServesByOrdinal"],
+    groups: {
+      readonly messages: ReadonlySet<readonly string[]>;
+      readonly events: ReadonlySet<readonly string[]>;
+    },
+  ): Pick<
+    HydratedSpan,
+    "rowContext" | "contextBytes" | "messageIds" | "eventIds"
+  > => {
+    // The original records are still candidates when a split precedes naming.
+    if (positional !== undefined && rowIds.includes("")) {
+      return {
+        rowContext: span.rowContext,
+        contextBytes: span.contextBytes,
+        messageIds: span.messageIds,
+        eventIds: span.eventIds,
+      };
+    }
+    const rowContext = Object.fromEntries(
+      rowIds.flatMap<[string, TranscriptRowContext]>((rowId) =>
+        Object.hasOwn(span.rowContext, rowId)
+          ? [[rowId, span.rowContext[rowId]]]
+          : [],
+      ),
+    );
+    return {
+      rowContext,
+      contextBytes: contextByteLength(rowContext),
+      messageIds: unionRestreamRecordGroups(groups.messages, messageOrder),
+      eventIds: unionRestreamRecordGroups(groups.events, eventOrder),
+    };
+  };
+  let runStart = 0;
+  for (let index = 1; index <= span.rowIds.length; index += 1) {
+    const stale = changedAt(runStart);
+    if (index !== span.rowIds.length && changedAt(index) === stale) continue;
+    const rowIds = span.rowIds.slice(runStart, index);
+    const messageGroups = new Set<readonly string[]>();
+    const eventGroups = new Set<readonly string[]>();
+    const pendingSetupServesByOrdinal = new Map<number, PendingSetupServe>();
+    for (const [offset, rowId] of rowIds.entries()) {
+      const ordinal = span.fromOrdinal + runStart + offset;
+      const pending = span.pendingSetupServesByOrdinal?.get(ordinal);
+      if (pending !== undefined)
+        pendingSetupServesByOrdinal.set(ordinal, pending);
+      const records = recordsForRow(rowId, pending);
+      if (records === undefined) continue;
+      if (records.messageIds.length > 0) messageGroups.add(records.messageIds);
+      if (records.eventIds.length > 0) eventGroups.add(records.eventIds);
+    }
+    const fromOrdinal = span.fromOrdinal + runStart;
+    const positionalServesByOrdinal = ordinalEvidenceInRange(
+      span.positionalServesByOrdinal,
+      fromOrdinal,
+      span.fromOrdinal + index,
+    );
+    const setupEventIdsByRow = selectSetupRows(span.setupEventIdsByRow, rowIds);
+    const setupEventMembersByRow = selectSetupRows(
+      span.setupEventMembersByRow,
+      rowIds,
+    );
+    const run: HydratedSpan = {
+      fromOrdinal,
+      positionalServesByOrdinal,
+      rowIds,
+      ...recordsForRun(rowIds, positionalServesByOrdinal, {
+        messages: messageGroups,
+        events: eventGroups,
+      }),
+      pendingSetupServesByOrdinal:
+        pendingSetupServesByOrdinal.size === 0
+          ? undefined
+          : pendingSetupServesByOrdinal,
+      ...(setupEventMembersByRow === undefined
+        ? {}
+        : { setupEventMembersByRow }),
+      ...(setupEventIdsByRow === undefined || setupEventIdsByRow.size === 0
+        ? {}
+        : { setupEventIdsByRow }),
+    };
+    onRun(run, stale);
+    runStart = index;
+  }
+}
+
+function ordinalEvidenceInRange<T>(
+  evidence: ReadonlyMap<number, T> | undefined,
+  fromOrdinal: number,
+  toOrdinal: number,
+): ReadonlyMap<number, T> | undefined {
+  if (evidence === undefined) return undefined;
+  const held = new Map(
+    [...evidence].filter(
+      ([ordinal]) => ordinal >= fromOrdinal && ordinal < toOrdinal,
+    ),
+  );
+  return held.size === 0 ? undefined : held;
+}
+
+function unionRestreamRecordGroups(
+  groups: ReadonlySet<readonly string[]>,
+  order: ReadonlyMap<string, number>,
+): readonly string[] {
+  const ordered = [...groups];
+  // An isolated turn's runs share the same dependency arrays.
+  return ordered.length === 1
+    ? ordered[0]
+    : heldRecordIdsInOrder(ordered, order);
+}
+
+function heldRecordIdsInOrder(
+  groups: readonly (readonly string[])[],
+  order: ReadonlyMap<string, number>,
+): readonly string[] {
+  return dedupeIdsInOrder(groups)
+    .flatMap((id) => {
+      const index = order.get(id);
+      return index === undefined ? [] : [{ id, index }];
+    })
+    .sort((left, right) => left.index - right.index)
+    .map(({ id }) => id);
+}
+
+function demoteHydratedSpans(
+  window: TranscriptWindow,
+  kept: readonly HydratedSpan[],
+  dropped: readonly HydratedSpan[],
+): TranscriptWindow {
   if (dropped.length === 0) return window;
   const hydratedBytes = chargedWindowBytes(
     window.records,
@@ -4965,6 +7267,33 @@ const assistantMessageOfTurn =
   (message: OpenMessage): boolean =>
     message.role === "assistant" && assistantTurnKey(message) === turnId;
 
+export interface InterviewSeatAuthority {
+  readonly interviewObservations: readonly RangeInterviewObservation[];
+  readonly servedInterviewProgress: readonly RangeInterviewProgress[];
+  /** Indexed slices that still need evidence for their shared assistant body. */
+  readonly interviewFenceRows: Set<number>;
+  /** Unconfirmed rows only a range reply may make eligible for a retry. */
+  readonly unconfirmedInterviewRows?: Set<number>;
+}
+
+export interface RangeBodyAuthority extends InterviewSeatAuthority {
+  readonly activeTurnId: string | null;
+  readonly writtenTurns: ReadonlySet<string>;
+  readonly servedOnly?: boolean;
+  readonly unconfirmedInterviewRows: Set<number>;
+}
+
+type HeldBodyAuthority = string | null | RangeBodyAuthority;
+
+function hasHeldTurnAuthority(
+  authority: HeldBodyAuthority,
+  turnId: string,
+): boolean {
+  return authority === null || typeof authority === "string"
+    ? authority === turnId
+    : authority.activeTurnId === turnId || authority.writtenTurns.has(turnId);
+}
+
 /**
  * While a turn streams, the held copy of its assistant message outranks any
  * served one.
@@ -4978,9 +7307,8 @@ const assistantMessageOfTurn =
  * authority on the active turn's body for as long as the turn is active, so
  * the served copy is substituted with the held one at the seat.
  *
- * Only the ACTIVE turn's assistant message: every other record is not being
- * rewritten client-side, so the served copy is the freshest thing the client
- * can hold.
+ * The active turn gets this protection, as does a turn whose last observed
+ * write overtook this request. A reply can outlive the turn it carries.
  *
  * TWO rules, because authority differs by record. For the ACTIVE turn the
  * stream is the authority: the held copy wins unless demonstrably BEHIND (see
@@ -5006,8 +7334,8 @@ const assistantMessageOfTurn =
  *
  * ## The arm is chosen by the CALLER, and a provisional body forfeits it
  *
- * `activeTurnId` is the only thing that selects the active arm, and the store
- * passes `null` for it deliberately when the held copy is one IT seated
+ * The store controls which turns get the held-copy preference. It relinquishes
+ * the active turn's preference deliberately when the held copy is one IT seated
  * provisionally - a body it accepted knowing the answer predated a write the
  * client dropped (see `chat-session-store`'s provisional-seat ledger). The
  * active arm's premise is that the held copy has every delta applied; for that
@@ -5024,28 +7352,33 @@ const assistantMessageOfTurn =
 function preferFresherHeldMessages(
   window: TranscriptWindow,
   messages: readonly OpenMessage[],
-  activeTurnId: string | null,
+  heldAuthority: HeldBodyAuthority,
   witnesses: ImageWitnessStore | null,
 ): readonly OpenMessage[] {
   // A Map rather than a copied-array-in-a-closure: an assignment inside a
   // callback is invisible to control-flow narrowing, which this module has
   // paid for before (see {@link rewriteWindowMessage}).
+  const hasHeldAuthority =
+    heldAuthority !== null &&
+    (typeof heldAuthority === "string" ||
+      heldAuthority.activeTurnId !== null ||
+      heldAuthority.writtenTurns.size > 0);
   const substitutions = new Map<number, OpenMessage>();
   messages.forEach((message, index) => {
     if (message.role !== "assistant") return;
     // A delayed same-epoch range response framed before `turnStateChanged` can
     // still carry the provisional launch `turnId` for the active turn's
     // assistant record after the client already remapped the held copy to the
-    // provider `turnId`. Check both `message` and `held` against `activeTurnId`
+    // provider `turnId`. Check authority against both `message` and `held`
     // so that delayed response does not revert `turnId` back to the provisional
     // id while keeping the fast exit for idle versionless scrollback.
-    if (activeTurnId === null && message.blocksVersion === undefined) return;
+    if (!hasHeldAuthority && message.blocksVersion === undefined) return;
     const held = heldMessageCopy(window, message.messageId);
     if (held === null) return;
     const active =
-      activeTurnId !== null &&
-      (assistantTurnKey(message) === activeTurnId ||
-        (held.role === "assistant" && assistantTurnKey(held) === activeTurnId));
+      hasHeldTurnAuthority(heldAuthority, assistantTurnKey(message)) ||
+      (held.role === "assistant" &&
+        hasHeldTurnAuthority(heldAuthority, assistantTurnKey(held)));
     // The ARM decides which rules run: the active arm never consults the
     // settled evidence rules - the stream is its authority, and
     // `heldCopyIsBehindServed` alone displaces it. A SETTLED record is only
@@ -5341,13 +7674,9 @@ function coverSharedTurn(
   records: RecordLedger,
   activeTurnId: string | null,
 ): HydratedSpan {
-  const sliceId = span.rowIds.find((id) => assistantRowTurnKey(id) !== null);
-  if (sliceId === undefined) return span;
-  const key = assistantRowTurnKey(sliceId);
-  if (key === null || key === activeTurnId || sliceId === assistantRowId(key))
-    return span;
-  if (derivedSpanBytes(records, span, new Set()) <= TRANSCRIPT_RANGE_MAX_BYTES)
-    return span;
+  const candidate = sharedTurnCandidate(span, records, activeTurnId);
+  if (candidate === null) return span;
+  const { sliceId, key } = candidate;
   const seated = { ...window, records };
   const siblings = projectTranscriptRows({
     messages: spanMessages(seated, span),
@@ -5380,6 +7709,17 @@ function coverSharedTurn(
     })
   )
     return span;
+  if (
+    !sharedTurnMatchesIndexedBodies({
+      window,
+      seated,
+      span,
+      sliceId,
+      siblings,
+      fromOrdinal,
+    })
+  )
+    return span;
   // Never merge through an existing span or an unavailable row. They can
   // carry a newer decision than this fetch, including an incomplete body.
   const gaps = transcriptHydrationGaps(window, { fromOrdinal, toOrdinal });
@@ -5396,6 +7736,47 @@ function coverSharedTurn(
     rowIds,
     ...sharedTurnContext(span, sliceId, rowIds),
   };
+}
+
+function sharedTurnCandidate(
+  span: HydratedSpan,
+  records: RecordLedger,
+  activeTurnId: string | null,
+): { readonly sliceId: string; readonly key: string } | null {
+  const sliceId = span.rowIds.find((id) => assistantRowTurnKey(id) !== null);
+  if (sliceId === undefined) return null;
+  const key = assistantRowTurnKey(sliceId);
+  if (key === null || key === activeTurnId || sliceId === assistantRowId(key))
+    return null;
+  const bytes = derivedSpanBytes(records, span, new Set());
+  // Bodies over the whole window budget need independently evictable seats.
+  return bytes <= TRANSCRIPT_RANGE_MAX_BYTES ||
+    bytes > TRANSCRIPT_WINDOW_MAX_BYTES
+    ? null
+    : { sliceId, key };
+}
+
+function sharedTurnMatchesIndexedBodies(input: {
+  readonly window: TranscriptWindow;
+  readonly seated: TranscriptWindow;
+  readonly span: HydratedSpan;
+  readonly sliceId: string;
+  readonly siblings: readonly TranscriptRowDescriptor[];
+  readonly fromOrdinal: number;
+}): boolean {
+  const { window, seated, span, sliceId, siblings, fromOrdinal } = input;
+  const context = span.rowContext[sliceId] ?? EMPTY_ROW_CONTEXT;
+  const digests = transcriptRowBodyDigests(
+    siblings.map((row) => ({ ...row, context })),
+    { messages: spanMessages(seated, span), events: spanEvents(seated, span) },
+  );
+  return siblings.every((row, index) => {
+    const ordinal = fromOrdinal + index;
+    return (
+      !window.passiveFollowBodyFences.has(ordinal) &&
+      window.skeleton[ordinal]?.bodyDigest === digests.get(row.rowId)
+    );
+  });
 }
 
 function sharedTurnContext(
@@ -5418,20 +7799,24 @@ function sharedTurnContext(
   };
 }
 
-/** A normal read names the active turn. A repair or a read started
- * under a partial index can only vouch for rows the host actually served. */
-type RangeAuthority =
-  | string
-  | null
+/** A repair or read started under a partial index can vouch only for served rows. */
+type RangeSeatAuthority =
+  | HeldBodyAuthority
   | { readonly servedOnly: true; readonly preferHeldTurnId: string | null };
 
-function rangeSeatPolicy(authority: RangeAuthority): {
-  readonly preferHeldTurnId: string | null;
+function rangeSeatPolicy(authority: RangeSeatAuthority): {
+  readonly heldAuthority: HeldBodyAuthority;
   readonly servedOnly: boolean;
 } {
-  return authority !== null && typeof authority === "object"
-    ? authority
-    : { preferHeldTurnId: authority, servedOnly: false };
+  if (authority !== null && typeof authority === "object") {
+    if ("preferHeldTurnId" in authority)
+      return { heldAuthority: authority.preferHeldTurnId, servedOnly: true };
+    return {
+      heldAuthority: authority,
+      servedOnly: authority.servedOnly === true,
+    };
+  }
+  return { heldAuthority: authority, servedOnly: false };
 }
 
 /**
@@ -5442,7 +7827,8 @@ function rangeSeatPolicy(authority: RangeAuthority): {
 export function applyRangeResponse(
   window: TranscriptWindow,
   response: OpenChatRangeResponse,
-  authority: RangeAuthority,
+  /** Held body authority for this reply, including any observed range writes. */
+  authority: RangeSeatAuthority,
   /**
    * The session's witness store, or `null` where none exists (the legacy
    * line). A range seat STAMPS the copies it lands - it never resets lineage;
@@ -5451,6 +7837,7 @@ export function applyRangeResponse(
    */
   witnesses: ImageWitnessStore | null,
 ): TranscriptWindow {
+  const { heldAuthority, servedOnly } = rangeSeatPolicy(authority);
   const admission = admitRangeResponse(window, response);
   if (admission === "drop") return window;
   if (admission === "void") {
@@ -5476,9 +7863,9 @@ export function applyRangeResponse(
         typeof event.turnId !== "string" ||
         !conflictingTurnKeys.has(event.turnId),
     );
+    const setup = setupEventsForServe(window, response, events, true);
     let next = window;
     let runStart = -1;
-    let setupRowsBeforeRun = 0;
     for (let index = 0; index <= response.rowIds.length; index += 1) {
       const atEnd = index === response.rowIds.length;
       if (!atEnd && !conflictingRowIds.has(response.rowIds[index])) {
@@ -5488,17 +7875,18 @@ export function applyRangeResponse(
       if (runStart >= 0) {
         const rowIds = response.rowIds.slice(runStart, index);
         const rowIdSet = new Set(rowIds);
+        const fromOrdinal = response.fromOrdinal + runStart;
         const records = recordsForRowIds(
           messages,
           events,
-          rowIdSet,
-          setupRowsBeforeRun,
+          { fromOrdinal, rowIds },
+          setup,
         );
-        next = applyRangeResponse(
+        next = seatCompleteRangeResponse(
           next,
           {
             ...response,
-            fromOrdinal: response.fromOrdinal + runStart,
+            fromOrdinal,
             rowIds,
             messages: records.messages,
             events: records.events,
@@ -5513,16 +7901,14 @@ export function applyRangeResponse(
             reachedStart: response.reachedStart && runStart === 0,
             reachedEnd: response.reachedEnd && index === response.rowIds.length,
           },
-          authority,
-          witnesses,
+          {
+            heldAuthority,
+            witnesses,
+            servedOnly,
+            setupEvidence: records.setupEvidence,
+          },
         );
-        setupRowsBeforeRun += rowIds.filter((rowId) =>
-          rowId.startsWith("setup-card:"),
-        ).length;
         runStart = -1;
-      }
-      if (!atEnd && response.rowIds[index].startsWith("setup-card:")) {
-        setupRowsBeforeRun += 1;
       }
     }
     return withUnavailableRows(
@@ -5532,23 +7918,359 @@ export function applyRangeResponse(
       conflictingRowIds,
     );
   }
-  const { servedOnly, preferHeldTurnId: activeTurnId } =
-    rangeSeatPolicy(authority);
-  const completeWindow = withoutUnavailableRows(
+  return seatCompleteRangeResponse(window, response, {
+    heldAuthority,
+    witnesses,
+    servedOnly,
+    setupEvidence: setupEvidenceForRows(
+      setupEventsForServe(window, response, response.events, true),
+      response,
+    ),
+  });
+}
+
+interface InterviewFenceEvidence {
+  readonly recordTurns: ReadonlyMap<string, string>;
+  readonly authority: InterviewSeatAuthority | null;
+}
+
+export function indexedInterviewRows(
+  window: TranscriptWindow,
+  serve: Pick<BodyProofServe, "fromOrdinal" | "rowIds" | "messages" | "events">,
+  recordTurns: ReadonlyMap<string, string>,
+): ReadonlyMap<number, string> {
+  const rows = new Map<number, string>();
+  if (recordTurns.size === 0) return rows;
+  // A persisted steer can carry a shared assistant body without serving
+  // any assistant row ID. Include the indexed slices that render it.
+  for (const [messageId, { indexed }] of rangeRecordScopes(
     window,
-    completeServedRowIds(response.rowIds, response.incompleteRowIds),
-    response.fromOrdinal,
+    serve,
+    recordTurns,
+  )) {
+    const turn = recordTurns.get(messageId);
+    for (
+      let ordinal = indexed.fromOrdinal;
+      ordinal < indexed.toOrdinal;
+      ordinal += 1
+    ) {
+      // A named serve can place the record before the replacement skeleton.
+      // Its row ID, when supplied, is the identity the fence must follow.
+      const offset = ordinal - serve.fromOrdinal;
+      const named = offset < 0 ? undefined : serve.rowIds.at(offset);
+      const rowId = named ?? window.skeleton[ordinal]?.rowId;
+      if (rowId !== undefined && assistantRowTurnKey(rowId) === turn)
+        rows.set(ordinal, rowId);
+    }
+  }
+  return rows;
+}
+
+function fenceRangeInterviewBodies(
+  window: TranscriptWindow,
+  serve: BodyProofServe,
+  turns: ReadonlySet<string>,
+  evidence: InterviewFenceEvidence | null,
+): TranscriptWindow {
+  if (turns.size === 0) return window;
+  const incomplete = new Set(serve.incompleteRowIds);
+  const fences = new Map(window.passiveFollowBodyFences);
+  for (const [offset, rowId] of serve.rowIds.entries()) {
+    const ordinal = serve.fromOrdinal + offset;
+    const turnId = assistantRowTurnKey(rowId);
+    const indexed = window.skeleton[ordinal];
+    if (
+      turnId !== null &&
+      turns.has(turnId) &&
+      (indexed === undefined || indexed.rowId === rowId)
+    ) {
+      fences.set(ordinal, rowId);
+      if (!incomplete.has(rowId)) {
+        evidence?.authority?.unconfirmedInterviewRows?.add(ordinal);
+        evidence?.authority?.interviewFenceRows.add(ordinal);
+      }
+    }
+  }
+  if (evidence !== null) {
+    for (const [ordinal, rowId] of indexedInterviewRows(
+      window,
+      serve,
+      evidence.recordTurns,
+    )) {
+      fences.set(ordinal, rowId);
+      evidence.authority?.interviewFenceRows.add(ordinal);
+    }
+  }
+  return { ...window, passiveFollowBodyFences: fences };
+}
+
+function retainServedInterviewFences(
+  window: TranscriptWindow,
+  serve: BodyProofServe,
+  authority: InterviewSeatAuthority,
+): void {
+  if (window.passiveFollowBodyFences.size === 0) return;
+  const recordTurns = new Map<string, string>();
+  for (const fact of authority.servedInterviewProgress) {
+    recordTurns.set(fact.messageId, fact.turnId);
+  }
+  for (const observation of authority.interviewObservations) {
+    recordTurns.set(observation.messageId, observation.turnId);
+  }
+  for (const [ordinal, rowId] of indexedInterviewRows(
+    window,
+    serve,
+    recordTurns,
+  )) {
+    // A successful lifecycle reconciliation can still leave the installed
+    // copy at odds with its indexed digest. Carry the decision into that
+    // fence without making this another reason to spend a retry.
+    if (window.passiveFollowBodyFences.get(ordinal) === rowId)
+      authority.interviewFenceRows.add(ordinal);
+  }
+}
+
+function fenceReconciledInterviewBodies(
+  window: TranscriptWindow,
+  serve: BodyProofServe,
+  installed: readonly OpenMessage[],
+  recordIds: ReadonlySet<string> | null,
+): TranscriptWindow {
+  if (recordIds === null || installed === serve.messages) return window;
+  // A serve that needs a local interview correction has yet to prove its body.
+  const rewritten = new Map<string, string>();
+  for (const [index, message] of installed.entries()) {
+    const wire = serve.messages[index];
+    if (
+      message.role === "assistant" &&
+      wire.role === "assistant" &&
+      recordIds.has(message.messageId) &&
+      message !== wire &&
+      !jsonValuesEqual(
+        message.blocks.filter(({ type }) => type === "interview"),
+        wire.blocks.filter(({ type }) => type === "interview"),
+      )
+    )
+      rewritten.set(message.messageId, assistantTurnKey(message));
+  }
+  const rows = indexedInterviewRows(window, serve, rewritten);
+  return rows.size === 0
+    ? window
+    : {
+        ...window,
+        passiveFollowBodyFences: new Map([
+          ...window.passiveFollowBodyFences,
+          ...rows,
+        ]),
+      };
+}
+
+function confirmInterviewBodyServe(input: {
+  readonly window: TranscriptWindow;
+  readonly serve: BodyProofServe;
+  readonly selected: readonly OpenMessage[];
+  readonly reconciled: ReconciledRangeInterviews | null;
+  readonly authority: InterviewSeatAuthority | null;
+  readonly recordsToVerify: ReadonlySet<string> | null;
+  readonly confirmsBodyProof: boolean;
+  readonly witnesses: ImageWitnessStore | null;
+}): {
+  readonly window: TranscriptWindow;
+  readonly messages: readonly OpenMessage[];
+} {
+  const {
+    window,
+    serve,
+    selected,
+    reconciled,
+    authority,
+    recordsToVerify,
+    confirmsBodyProof,
+    witnesses,
+  } = input;
+  if (reconciled === null)
+    return {
+      window: confirmsBodyProof
+        ? confirmPassiveFollowBodies(window, serve, selected)
+        : window,
+      messages: selected,
+    };
+  if (witnesses !== null) {
+    for (const { source, message } of reconciled.rewrites)
+      witnesses.carryRewrittenCopy(source, message);
+  }
+  // A provisional settlement may be newer than the first durable body.
+  // Confirm the installed copy, including any durable lifecycle rewrites.
+  const bodyWindow = fenceRangeInterviewBodies(
+    fenceReconciledInterviewBodies(
+      window,
+      serve,
+      reconciled.messages,
+      recordsToVerify,
+    ),
+    serve,
+    reconciled.changedTransferTurns,
+    null,
   );
+  const proved = confirmsBodyProof
+    ? confirmPassiveFollowBodies(bodyWindow, serve, reconciled.messages)
+    : bodyWindow;
+  const fenced = fenceRangeInterviewBodies(
+    proved,
+    serve,
+    reconciled.ambiguousTurns,
+    {
+      recordTurns: reconciled.ambiguousRecordTurns,
+      authority,
+    },
+  );
+  if (authority !== null) retainServedInterviewFences(fenced, serve, authority);
+  return { window: fenced, messages: reconciled.messages };
+}
+
+function reconcileSnapshotTailBodies(input: {
+  readonly window: TranscriptWindow;
+  readonly serve: BodyProofServe;
+  readonly selected: readonly OpenMessage[];
+  readonly authority: InterviewSeatAuthority | undefined;
+  readonly confirmsBodyProof: boolean;
+  readonly witnesses: ImageWitnessStore | null;
+}): {
+  readonly window: TranscriptWindow;
+  readonly messages: readonly OpenMessage[];
+} {
+  const { window, serve, selected, authority, confirmsBodyProof, witnesses } =
+    input;
+  if (authority === undefined)
+    return confirmInterviewBodyServe({
+      window,
+      serve,
+      selected,
+      authority: null,
+      reconciled: null,
+      recordsToVerify: null,
+      confirmsBodyProof,
+      witnesses,
+    });
+  const { interviewObservations, servedInterviewProgress } = authority;
+  const onlyMessageIds = new Set(
+    [...interviewObservations, ...servedInterviewProgress].map(
+      ({ messageId }) => messageId,
+    ),
+  );
+  const reconciled = reconcileRangeInterviews({
+    served: serve.messages,
+    selected,
+    held: (id) => heldMessageCopy(window, id),
+    live: [],
+    observations: interviewObservations,
+    servedProgress: servedInterviewProgress,
+    onlyMessageIds,
+  });
+  return confirmInterviewBodyServe({
+    window,
+    serve,
+    selected,
+    reconciled,
+    authority,
+    recordsToVerify: onlyMessageIds,
+    confirmsBodyProof,
+    witnesses,
+  });
+}
+
+function liveInterviewMessageIds(
+  liveMessages: readonly OpenMessage[],
+): ReadonlySet<string> | undefined {
+  const ids = liveMessages.flatMap((message) =>
+    message.role === "assistant" &&
+    isTransientLiveAssistantMessageId(message.messageId) &&
+    message.blocks.some(
+      (block) => block.type === "interview" && isInterviewBlockSettled(block),
+    )
+      ? [message.messageId]
+      : [],
+  );
+  return ids.length === 0 ? undefined : new Set(ids);
+}
+
+function seatCompleteRangeResponse(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  input: {
+    readonly heldAuthority: HeldBodyAuthority;
+    readonly witnesses: ImageWitnessStore | null;
+    readonly servedOnly: boolean;
+    readonly setupEvidence: SetupSpanEvidence;
+  },
+): TranscriptWindow {
+  const { heldAuthority, witnesses } = input;
+  const { servedOnly } = input;
+  const activeTurnId =
+    typeof heldAuthority === "object" && heldAuthority !== null
+      ? heldAuthority.activeTurnId
+      : heldAuthority;
+  const servedWindow = noteRestreamBodyServe(
+    withoutUnavailableRows(
+      window,
+      completeServedRowIds(response.rowIds, response.incompleteRowIds),
+      response.fromOrdinal,
+    ),
+    response.fromOrdinal,
+    response.rowIds,
+  );
+  const selected = preferFresherHeldMessages(
+    servedWindow,
+    response.messages,
+    heldAuthority,
+    witnesses,
+  );
+  const interviewAuthority =
+    typeof heldAuthority === "object" ? heldAuthority : null;
+  const reconciled =
+    interviewAuthority !== null
+      ? reconcileRangeInterviews({
+          served: response.messages,
+          selected,
+          held: (id) => heldMessageCopy(servedWindow, id),
+          live: servedWindow.liveMessages,
+          observations: interviewAuthority.interviewObservations,
+          servedProgress: interviewAuthority.servedInterviewProgress,
+        })
+      : null;
+  const { window: completeWindow, messages: preferred } =
+    confirmInterviewBodyServe({
+      window: servedWindow,
+      serve: { ...response, incompleteRowIds: response.incompleteRowIds },
+      selected,
+      reconciled,
+      authority: interviewAuthority,
+      recordsToVerify: interviewAuthority?.interviewObservations.length
+        ? new Set(
+            interviewAuthority.interviewObservations.flatMap((fact) =>
+              fact.awaitingBody === true ? [fact.messageId] : [],
+            ),
+          )
+        : null,
+      confirmsBodyProof: true,
+      witnesses,
+    });
+  const liveMessages =
+    reconciled === null
+      ? completeWindow.liveMessages
+      : retireTransferredInterviews(
+          completeWindow.liveMessages,
+          reconciled.transferred,
+        );
+  // Reconciliation owns the handoff. Turn membership and timestamps cannot
+  // retire an interview it left on the live record.
+  const retainedLiveInterviews =
+    reconciled === null ? undefined : liveInterviewMessageIds(liveMessages);
   const clock = completeWindow.clock + 1;
   const contextBytes = contextByteLength(response.rowContext);
   const messages = keepEqualHeldCopies(
     completeWindow.records,
-    preferFresherHeldMessages(
-      completeWindow,
-      response.messages,
-      activeTurnId,
-      witnesses,
-    ),
+    preferred,
     witnesses,
   );
   // Range seats stamp; they never reset.
@@ -5567,9 +8289,10 @@ export function applyRangeResponse(
     rowContext: response.rowContext,
     messageIds: messages.map((message) => message.messageId),
     eventIds: response.events.map((event) => event.eventId),
+    ...input.setupEvidence,
     contextBytes,
   };
-  const spans = insertSpan(
+  const { spans, retiredSetupCandidates } = insertSpan(
     records,
     new Set(completeWindow.unsettledByteMessageIds),
     completeWindow.spans,
@@ -5581,26 +8304,45 @@ export function applyRangeResponse(
     response.rowIds,
     response.incompleteRowIds,
   );
+  const folded: TranscriptWindow = {
+    ...completeWindow,
+    records,
+    spans,
+    liveMessages,
+    hydratedBytes: chargedWindowBytes(
+      records,
+      spans,
+      liveMessages,
+      completeWindow.liveEvents,
+    ),
+    clock,
+  };
+  const seated = retiredSetupCandidates
+    ? pruneUnreferencedRecords(folded)
+    : folded;
+  const resolved =
+    span.setupEventIdsByRow !== undefined &&
+    spans.some(
+      (candidate) => candidate.pendingSetupServesByOrdinal !== undefined,
+    )
+      ? reconcileSpansWithSkeleton(
+          seated,
+          response.fromOrdinal,
+          response.fromOrdinal + response.rowIds.length,
+          retainedLiveInterviews,
+        )
+      : seated;
   return reconcileServedTurnMembership(
     retireCoveredStaleSpans(
       pruneSupersededLiveRecords(
-        {
-          ...completeWindow,
-          records,
-          spans,
-          hydratedBytes: chargedWindowBytes(
-            records,
-            spans,
-            completeWindow.liveMessages,
-            completeWindow.liveEvents,
-          ),
-          clock,
-        },
+        resolved,
         servedAssistantTurns(servedRowIds, messages, response.events),
+        retainedLiveInterviews,
       ),
     ),
     servedTurnMembership(servedRowIds, messages, response.events),
-    activeTurnId,
+    heldAuthority,
+    retainedLiveInterviews,
   );
 }
 
@@ -5907,8 +8649,12 @@ function dedupeLedgerRecordsInOrder<T>(
 ): readonly T[] {
   const out: T[] = [];
   const placed = new Set<string>();
+  const groups = new Set<readonly string[]>();
   for (const span of spans) {
-    for (const id of pickIds(span)) {
+    const ids = pickIds(span);
+    if (groups.has(ids)) continue;
+    groups.add(ids);
+    for (const id of ids) {
       if (placed.has(id)) continue;
       const entry = ledger.get(id);
       if (entry === undefined) continue;
@@ -6300,6 +9046,11 @@ export function planTranscriptHydration(
 ): OrdinalRange | null {
   if (window.invalidated) return null;
   if (window.rowCount === 0) return null;
+  const pendingTail = firstUnresolvedSetupRange(window, {
+    fromOrdinal: window.rowCount - 1,
+    toOrdinal: window.rowCount,
+  });
+  if (pendingTail !== null) return pendingTail;
   if (!isTailHydrated(window)) {
     const tailGaps = transcriptHydrationGaps(window, {
       fromOrdinal: Math.max(0, window.rowCount - EAGER_TAIL_ROW_COUNT),
@@ -6314,7 +9065,100 @@ export function planTranscriptHydration(
   const requiredGap = firstRequiredGap(window, required);
   if (requiredGap !== null) return requiredGap;
   if (visible === null) return null;
-  return transcriptHydrationGaps(window, visible)[0] ?? null;
+  return (
+    firstUnresolvedSetupRange(window, visible) ??
+    transcriptHydrationGaps(window, visible).at(0) ??
+    null
+  );
+}
+
+/** Ask for one card so a repeated mixed serve cannot keep its membership ambiguous. */
+function firstUnresolvedSetupRange(
+  window: TranscriptWindow,
+  range: OrdinalRange,
+): OrdinalRange | null {
+  if (!window.skeletonComplete) return null;
+  const unavailable =
+    window.unavailableRowOrdinals.length === 0
+      ? null
+      : new Set(window.unavailableRowOrdinals);
+  for (const span of window.spans) {
+    if (span.pendingSetupServesByOrdinal === undefined) continue;
+    const end = Math.min(spanEnd(span), range.toOrdinal);
+    for (
+      let ordinal = Math.max(span.fromOrdinal, range.fromOrdinal);
+      ordinal < end;
+      ordinal += 1
+    ) {
+      const id = span.rowIds[ordinal - span.fromOrdinal];
+      if (
+        id.startsWith("setup-card:") &&
+        span.pendingSetupServesByOrdinal.has(ordinal) &&
+        !unavailable?.has(ordinal)
+      ) {
+        return { fromOrdinal: ordinal, toOrdinal: ordinal + 1 };
+      }
+    }
+  }
+  return null;
+}
+
+/** A fenced body still draws, but the host may owe no further index frame. */
+export function planPassiveFollowBodyRefresh(
+  window: TranscriptWindow,
+  covered: OrdinalRange,
+): OrdinalRange | null {
+  if (
+    window.invalidated ||
+    !window.skeletonComplete ||
+    covered.fromOrdinal >= covered.toOrdinal
+  )
+    return null;
+  return (
+    firstRequiredGap(window, [covered.fromOrdinal]) ??
+    firstUnresolvedSetupRange(window, covered) ??
+    firstFencedFollowRange(window, covered)
+  );
+}
+
+function firstFencedFollowRange(
+  window: TranscriptWindow,
+  covered: OrdinalRange,
+): OrdinalRange | null {
+  if (window.passiveFollowBodyFences.size === 0) return null;
+  const tail = window.rowCount - 1;
+  const needsServe = (ordinal: number): boolean => {
+    const rowId = window.passiveFollowBodyFences.get(ordinal);
+    return (
+      rowId !== undefined &&
+      window.skeleton[ordinal]?.rowId === rowId &&
+      !window.unavailableRowOrdinals.includes(ordinal)
+    );
+  };
+  if (covered.toOrdinal > tail && needsServe(tail)) {
+    const floor = Math.max(
+      0,
+      tail - EAGER_TAIL_ROW_COUNT + 1,
+      covered.fromOrdinal,
+    );
+    let fromOrdinal = tail;
+    while (fromOrdinal > floor && needsServe(fromOrdinal - 1)) fromOrdinal -= 1;
+    return { fromOrdinal, toOrdinal: tail + 1 };
+  }
+  let start = Number.POSITIVE_INFINITY;
+  for (const ordinal of window.passiveFollowBodyFences.keys()) {
+    if (
+      ordinal >= covered.fromOrdinal &&
+      ordinal < covered.toOrdinal &&
+      needsServe(ordinal)
+    )
+      start = Math.min(start, ordinal);
+  }
+  if (!Number.isFinite(start)) return null;
+  const limit = Math.min(covered.toOrdinal, start + EAGER_TAIL_ROW_COUNT);
+  let end = start + 1;
+  while (end < limit && needsServe(end)) end += 1;
+  return { fromOrdinal: start, toOrdinal: end };
 }
 
 /**

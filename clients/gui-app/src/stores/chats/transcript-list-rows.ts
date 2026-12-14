@@ -183,6 +183,8 @@ export type TranscriptListRow =
        * hydration; anything asking about authority reads `window.skeleton`.
        */
       readonly provenance: "index" | "carried";
+      /** The host declared this exact indexed row unavailable for this window. */
+      readonly unavailable?: true;
     }
   | {
       /**
@@ -676,6 +678,7 @@ type SkeletonArray = TranscriptWindow["skeleton"];
 interface SkeletonPlaceholderRows {
   /** Keyed by the authoritative entry's row id. */
   readonly indexed: Map<number, TranscriptListRow>;
+  readonly unavailable: Map<number, TranscriptListRow>;
   /** Keyed by {@link unplacedRowKey}: nothing may name the ordinal. */
   readonly unplaced: Map<number, TranscriptListRow>;
 }
@@ -758,7 +761,7 @@ function placeholderRowsFor(
 ): (ordinal: number) => TranscriptListRow {
   let rows = placeholderRowsBySkeleton.get(window.skeleton);
   if (rows === undefined) {
-    rows = { indexed: new Map(), unplaced: new Map() };
+    rows = { indexed: new Map(), unavailable: new Map(), unplaced: new Map() };
     placeholderRowsBySkeleton.set(window.skeleton, rows);
   }
   let carriedRows = carriedPlaceholderRowsByCarry.get(window.carriedSkeleton);
@@ -766,7 +769,13 @@ function placeholderRowsFor(
     carriedRows = new Map();
     carriedPlaceholderRowsByCarry.set(window.carriedSkeleton, carriedRows);
   }
-  const { indexed, unplaced } = rows;
+  const { indexed, unavailable: unavailableRows, unplaced } = rows;
+  const unavailableByOrdinal = new Map(
+    window.unavailableRowOrdinals.map((ordinal, index) => [
+      ordinal,
+      window.unavailableRowIds[index],
+    ]),
+  );
   const carried = carriedRows;
   const skeletonOrdinals = skeletonOrdinalByRowId(window.skeleton);
   const carriedOrdinals = skeletonOrdinalByRowId(window.carriedSkeleton);
@@ -777,7 +786,9 @@ function placeholderRowsFor(
         skeletonOrdinals.get(entry.rowId) === ordinal &&
         !isDrawn(entry.rowId)
       ) {
-        let row = indexed.get(ordinal);
+        const unavailable = unavailableByOrdinal.get(ordinal) === entry.rowId;
+        const cache = unavailable ? unavailableRows : indexed;
+        let row = cache.get(ordinal);
         if (row === undefined) {
           row = {
             kind: "placeholder",
@@ -785,8 +796,9 @@ function placeholderRowsFor(
             ordinal,
             entry,
             provenance: "index",
+            ...(unavailable ? { unavailable: true as const } : {}),
           };
-          indexed.set(ordinal, row);
+          cache.set(ordinal, row);
         }
         return row;
       }
@@ -1654,10 +1666,9 @@ function unfoldedTranscriptListRows(
           skeletonOrdinals,
         });
       if (model === undefined) {
-        // The span proves the body is HELD; its absence from `rendered` means
-        // a renderer policy withheld the row (see the module doc). Emit
-        // nothing at this ordinal.
-        suppressedOrdinals.add(ordinal);
+        // An absent setup model can be waiting on ownership of its events.
+        // Keep the ordinal visible so the rendered suffix cannot skip it.
+        if (!rowId.startsWith("setup-card:")) suppressedOrdinals.add(ordinal);
         return;
       }
       modelByOrdinal.set(ordinal, model);
@@ -2071,6 +2082,8 @@ export interface TranscriptRowView {
    * decided them and they take no placeholder.
    */
   readonly withheldRowIds: ReadonlySet<string>;
+  /** Rows whose index metadata alone decides that the view omits them. */
+  readonly hidesIndexedRow?: ((entry: RowSkeletonEntry) => boolean) | undefined;
   /** Omit only rows the view hides or the store loads without the viewport. */
   readonly hidesUnloadedRow: (
     entry: RowSkeletonEntry | null,

@@ -411,7 +411,11 @@ describe("skeleton chunks", () => {
         epoch: 1,
         rowCount: 3,
         indexRevision: null,
-        tail: { fromOrdinal: 1, messages: [userMessage("m-1", 1)], events: [] },
+        tail: {
+          fromOrdinal: 1,
+          messages: [userMessage("m-1", 1), userMessage("m-2", 2)],
+          events: [],
+        },
       },
       null,
       null,
@@ -422,10 +426,14 @@ describe("skeleton chunks", () => {
     const agreeing = applySkeletonChunk(seeded, {
       epoch: 1,
       fromOrdinal: 0,
-      entries: skeletonEntries(0, 3),
+      entries: [
+        skeletonEntry("row-0", 0),
+        skeletonEntry("m-1", 1),
+        skeletonEntry("m-2", 2),
+      ],
       isFinal: true,
     });
-    expect(agreeing.spans).toHaveLength(1);
+    expect(agreeing.spans.map((span) => span.rowIds)).toEqual([["m-1", "m-2"]]);
 
     // Now a span whose ids are KNOWN and contradicted must go.
     const hydrated = applyRangeResponse(
@@ -434,7 +442,7 @@ describe("skeleton chunks", () => {
         epoch: 1,
         fromOrdinal: 0,
         rowIds: ["row-0"],
-        messages: [userMessage("m-0", 0)],
+        messages: [userMessage("row-0", 0)],
       }),
       null,
       null,
@@ -2187,6 +2195,30 @@ describe("gaps and what to request next", () => {
       transcriptHydrationGaps(partial, { fromOrdinal: 0, toOrdinal: 1 }),
     ).toEqual([]);
     expect(unhydratedRowCount(partial)).toBe(1);
+  });
+
+  it("retires an unavailable declaration when the indexed body digest changes", () => {
+    const base = windowWithSkeleton(1);
+    const unavailable = {
+      ...base,
+      unavailableRowOrdinals: [0],
+      unavailableRowIds: ["row-0"],
+    };
+    const same = applySkeletonChunk(unavailable, {
+      epoch: 1,
+      fromOrdinal: 0,
+      entries: [skeletonEntry("row-0", 0)],
+      isFinal: true,
+    });
+    expect(same.unavailableRowOrdinals).toEqual([0]);
+    const changed = applySkeletonChunk(unavailable, {
+      epoch: 1,
+      fromOrdinal: 0,
+      entries: [{ ...skeletonEntry("row-0", 0), bodyDigest: "new-digest" }],
+      isFinal: true,
+    });
+    expect(changed.unavailableRowOrdinals).toEqual([]);
+    expect(changed.unavailableRowIds).toEqual([]);
   });
 
   it("counts nothing unhydrated on the legacy line's inert window", () => {

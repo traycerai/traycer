@@ -74,7 +74,6 @@ import {
   type TurnStoppedInfo,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-transcript/row-context";
-import type { SetupCardWindowIdentity } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
   checkpointEventTurnKey,
   isNoOpCheckpointEntry,
@@ -130,6 +129,7 @@ import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-s
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import {
   buildSetupCardRows,
+  type SetupCardWindows,
   type SetupCardRow,
 } from "@/stores/chats/setup-card-rows";
 
@@ -217,7 +217,7 @@ export interface RenderedMessagesInput {
    * legacy line, where the local partition already sees every event. See
    * `adoptWholeLogIdentity`.
    */
-  readonly setupCardWindows: ReadonlyArray<SetupCardWindowIdentity>;
+  readonly setupCardWindows: SetupCardWindows;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
   readonly pendingTurn?: PendingTurn | null;
   readonly turnObservedAt?: number;

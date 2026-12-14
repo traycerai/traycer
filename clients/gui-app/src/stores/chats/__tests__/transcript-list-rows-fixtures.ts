@@ -162,11 +162,15 @@ export function windowOf(input: {
     snapshotProvisionalEventIds: [],
     unavailableRowIds: [],
     unavailableRowOrdinals: [],
+    unavailableRowProofWithheld: new Map(),
+    retainedBodyRestream: null,
+    passiveFollowBodyFences: new Map(),
     hydratedBytes,
     evictionTerminal: "none",
     unsettledByteMessageIds: [],
     invalidated: input.invalidated,
     visibleOrdinals: null,
+    epochStartedAfter: 0,
     clock: 1,
   };
 }

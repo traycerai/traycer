@@ -1,12 +1,15 @@
 import { useEffect } from "react";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import type { ChatMessageDelivery } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { OpenChatQueueState } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SetupCardWindowIdentity } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   buildSetupCardRows,
+  setupCardWindowsWithOwnedEvents,
   type SetupCardRow,
+  type SetupCardWindows,
 } from "@/stores/chats/setup-card-rows";
 import {
   readEpicCreateSeed,
@@ -74,13 +77,19 @@ export function useEpicCreateSeedHoldDriver(
     (state) => state.messageDelivery,
   );
   const queue = useStore(handle.store, (state) => state.queue);
-  const events = useStore(handle.store, (state) => state.events);
   // The whole-log setup partition, for the same reason the transcript takes it:
   // on the windowed line `events` alone is not authoritative about how many
   // windows exist, and the card row's state is the rollup of ONE window.
-  const setupCardWindows = useStore(
+  const setup = useStore(
     handle.store,
-    (state) => state.transcriptDerived?.setupCardWindows,
+    useShallow((state) => ({
+      events: state.events,
+      windows: state.transcriptDerived?.setupCardWindows,
+      spans: state.transcriptWindow.spans,
+      staleSpans: state.transcriptWindow.staleSpans,
+      snapshotProvisionalEventIds:
+        state.transcriptWindow.snapshotProvisionalEventIds,
+    })),
   );
 
   const { epicId, chatId } = handle;
@@ -95,22 +104,18 @@ export function useEpicCreateSeedHoldDriver(
         chatId,
         messageDelivery,
         queue,
-        events,
-        setupCardWindows: setupCardWindows ?? EMPTY_SETUP_CARD_WINDOWS,
+        events: setup.events,
+        setupCardWindows: setupCardWindowsWithOwnedEvents(
+          setup.windows ?? EMPTY_SETUP_CARD_WINDOWS,
+          chatId,
+          setup,
+        ),
       })
     ) {
       return;
     }
     releaseEpicCreateSeed(epicId, chatId);
-  }, [
-    epicId,
-    chatId,
-    snapshotLoaded,
-    messageDelivery,
-    queue,
-    events,
-    setupCardWindows,
-  ]);
+  }, [epicId, chatId, snapshotLoaded, messageDelivery, queue, setup]);
 }
 
 interface StillProvisioningInput {
@@ -120,7 +125,7 @@ interface StillProvisioningInput {
   readonly messageDelivery: ChatMessageDelivery | null;
   readonly queue: OpenChatQueueState;
   readonly events: ReadonlyArray<OpenChatEvent>;
-  readonly setupCardWindows: ReadonlyArray<SetupCardWindowIdentity>;
+  readonly setupCardWindows: SetupCardWindows;
 }
 
 /**
