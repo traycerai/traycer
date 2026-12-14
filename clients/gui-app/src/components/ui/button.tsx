@@ -177,9 +177,11 @@ const buttonVariants = cva(
         // words' own margin opens the space and animates with them.
         "icon-pill": "h-6 gap-0 rounded-full px-1.25",
         // `icon-pill` one step smaller, for an eye that fits a phone's 16px
-        // text margin: the box is 16px, its hit area a finger's 44px.
+        // text margin, flush with the pane's edge 6px below its top: a
+        // finger's 44px tall, from that top down, and no wider than the
+        // margin, so it takes no tap meant for the control beside it.
         "icon-pill-xs":
-          "relative h-4 gap-0 rounded-full px-0.5 text-ui-xs before:absolute before:-inset-3.5 before:content-['']",
+          "relative h-4 gap-0 rounded-full px-0.5 text-ui-xs before:absolute before:inset-x-0 before:-top-1.5 before:-bottom-5.5 before:content-['']",
         sm: "h-7 gap-1 rounded-sm px-2.5 text-ui-sm in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
         // No box at all: a control that sits INSIDE a line of text (a `link`

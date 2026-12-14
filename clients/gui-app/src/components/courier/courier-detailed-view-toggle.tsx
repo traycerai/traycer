@@ -50,8 +50,14 @@ const VIEW_EYE_TAP_WORDS_MS = 2000;
  */
 const PHONE_EYE_IN_TEXT_MARGIN: boolean = false;
 
-/** The eye's gap from the top of the conversation, or from the find bar. */
+/**
+ * The eye's gap from the top of the conversation, the find bar, the minimap's
+ * rail and the dock.
+ */
 const FLOATING_EYE_GAP_PX = 6;
+
+/** The 24px eye's distance from the pane's right edge. */
+const FLOATING_EYE_EDGE_PX = 4;
 
 /** The chat whose view the eye floating over its conversation switches. */
 export function CourierViewEyeScope(props: {
@@ -77,8 +83,10 @@ export function CourierViewEyeScope(props: {
  * chat offers the switch (`useCourierViewEyeShown`): it takes no row and no
  * column, and stays the same button across a switch. It sits in the pane the
  * conversation fills, below anything drawn in flow above the conversation and
- * below the tile's find bar while that is open; the minimap's rail is centred
- * on the same edge. `hidden` while a subagent's conversation is open in the
+ * below the tile's find bar while that is open, and left of the minimap's
+ * rail where the two would meet (a short pane with the find bar open). Where
+ * it does not fit above the dock (a short pane with a list open in the dock)
+ * it is not drawn. `hidden` while a subagent's conversation is open in the
  * chat's place: it is not a chat of its own. In a bot nothing has been
  * written in, the pick is also the view the bots made after it start in.
  */
@@ -95,28 +103,43 @@ export function CourierFloatingEye(props: {
   const findOpen = useTileFindBarOpen();
   const coarse = useCoarsePointer();
   const inMargin = PHONE_EYE_IN_TEXT_MARGIN && coarse;
-  const [top, setTop] = useState(FLOATING_EYE_GAP_PX);
+  const edge = inMargin ? 0 : FLOATING_EYE_EDGE_PX;
+  const [spot, setSpot] = useState<FloatingEyeSpot>({
+    top: FLOATING_EYE_GAP_PX,
+    right: edge,
+    fits: true,
+  });
   const place = useCallback(
     (holder: HTMLDivElement | null) => {
       if (holder === null) return;
       const pane = holder.parentElement;
       if (pane === null) return;
       const reposition = (): void => {
-        setTop(floatingEyeTop(pane));
+        setSpot(floatingEyeSpot({ pane, eye: holder, edge }));
       };
       reposition();
+      // The rail is drawn once the conversation has rows, which can be a
+      // frame after the eye.
+      const frame = requestAnimationFrame(reposition);
       const observer = new ResizeObserver(reposition);
       observer.observe(pane);
-      const transcript = pane.querySelector("[data-chat-transcript]");
-      if (transcript !== null) observer.observe(transcript);
+      for (const selector of [
+        "[data-chat-transcript]",
+        RAIL_SELECTOR,
+        "[data-chat-lower-surfaces-overlay]",
+      ]) {
+        const element = pane.querySelector(selector);
+        if (element !== null) observer.observe(element);
+      }
       // The find bar is a new element each time it opens: observe that one.
       const bar = findOpen ? findBarOf(pane) : null;
       if (bar !== null) observer.observe(bar);
       return () => {
+        cancelAnimationFrame(frame);
         observer.disconnect();
       };
     },
-    [findOpen],
+    [findOpen, edge],
   );
   if (scope === null || props.hidden || !shown) return null;
   return (
@@ -127,9 +150,10 @@ export function CourierFloatingEye(props: {
       // under the eye does not show through it.
       className={cn(
         "pointer-events-auto absolute z-30 flex rounded-full bg-canvas text-ui-sm",
-        inMargin ? "right-0" : "right-1 shadow-sm",
+        !inMargin && "shadow-sm",
+        !spot.fits && "invisible",
       )}
-      style={{ top }}
+      style={{ top: spot.top, right: spot.right }}
     >
       <ViewEye
         detailed={detailed}
@@ -163,20 +187,63 @@ function findBarOf(pane: HTMLElement): Element | null {
   );
 }
 
+/** The minimap's rail of controls, drawn only for a pointer that hovers. */
+const RAIL_SELECTOR =
+  '[data-testid="chat-turn-minimap"] [aria-label="Message minimap controls"]';
+
+interface FloatingEyeSpot {
+  /** Its top and right offsets in the pane, px. */
+  readonly top: number;
+  readonly right: number;
+  /** Whether it fits above the dock; it is not drawn where it does not. */
+  readonly fits: boolean;
+}
+
 /**
- * The eye's top in `pane`: a gap below the top of the conversation (a line
- * drawn in flow above it, a destroyed sandbox's, pushes it down) and below the
- * tile's open find bar, which floats over the same corner.
+ * Where the eye goes in `pane`, `edge` px from its right edge at rest. Its
+ * top is a gap below the top of the conversation (a line drawn in flow above
+ * it, a destroyed sandbox's, pushes it down) and below the tile's open find
+ * bar, which floats over the same corner. Where the minimap's rail, centred
+ * on the same edge, reaches that height (a short pane with the find bar
+ * open), it moves left of the rail. It fits only with a gap above the dock.
+ * The eye's resting height is its width too: open to its words, it grows
+ * left, away from the rail.
  */
-function floatingEyeTop(pane: HTMLElement): number {
-  const paneTop = pane.getBoundingClientRect().top;
+function floatingEyeSpot(input: {
+  readonly pane: HTMLElement;
+  readonly eye: HTMLElement;
+  readonly edge: number;
+}): FloatingEyeSpot {
+  const { pane, eye, edge } = input;
+  const paneBox = pane.getBoundingClientRect();
+  const size = eye.getBoundingClientRect().height;
   const transcript = pane.querySelector("[data-chat-transcript]");
   const conversationTop =
-    transcript === null ? 0 : transcript.getBoundingClientRect().top - paneTop;
+    transcript === null
+      ? 0
+      : transcript.getBoundingClientRect().top - paneBox.top;
   const bar = findBarOf(pane);
   const barBottom =
-    bar === null ? 0 : bar.getBoundingClientRect().bottom - paneTop;
-  return Math.max(conversationTop, barBottom, 0) + FLOATING_EYE_GAP_PX;
+    bar === null ? 0 : bar.getBoundingClientRect().bottom - paneBox.top;
+  const top = Math.max(conversationTop, barBottom, 0) + FLOATING_EYE_GAP_PX;
+  const eyeTop = paneBox.top + top;
+  const eyeBottom = eyeTop + size;
+  let right = edge;
+  const rail = pane.querySelector(RAIL_SELECTOR)?.getBoundingClientRect();
+  if (rail !== undefined && rail.width > 0) {
+    const eyeRight = paneBox.right - edge;
+    const meets =
+      eyeTop < rail.bottom + FLOATING_EYE_GAP_PX &&
+      eyeBottom + FLOATING_EYE_GAP_PX > rail.top &&
+      eyeRight - size < rail.right &&
+      eyeRight > rail.left;
+    if (meets) right = paneBox.right - rail.left + FLOATING_EYE_GAP_PX;
+  }
+  const dock = pane.querySelector("[data-chat-lower-surfaces-overlay]");
+  const fits =
+    dock === null ||
+    eyeBottom + FLOATING_EYE_GAP_PX <= dock.getBoundingClientRect().top;
+  return { top, right, fits };
 }
 
 /**
