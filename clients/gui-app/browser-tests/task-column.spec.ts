@@ -1291,8 +1291,8 @@ test.describe("right-edge column drag-to-collapse", () => {
     const startY = handleBox.y + handleBox.height / 2;
     await page.mouse.move(startX, startY);
     await page.mouse.down();
-    // 230px toward the right edge from 400px leaves 170px: below the 200px
-    // floor and above the 124px collapse midpoint.
+    // 230px toward the right edge from 400px leaves 170px: below the floor
+    // and above the collapse point, the midpoint of the floor and the strip.
     await page.mouse.move(startX + 230, startY, { steps: 10 });
 
     await expect(column).toBeVisible();
