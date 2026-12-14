@@ -59,6 +59,11 @@ function sentEpicCreates(requester: QueuedEpicRequester) {
     );
 }
 
+// The case loads the composer harness's module graph inside itself, after the
+// real undelivered-sends bridge is installed; that load alone took 14 s on a
+// loaded machine. The budget covers it, not a wait.
+vi.setConfig({ testTimeout: 60_000 });
+
 describe("a staged create queued across another window's Clear", () => {
   it("issues the live request and keeps a later main-cleared request off the wire", async ({
     signal,
