@@ -1,5 +1,5 @@
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
-import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-attached-panel";
+import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-panel-resize";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";

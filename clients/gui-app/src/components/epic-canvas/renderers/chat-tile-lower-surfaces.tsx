@@ -798,6 +798,10 @@ const ChatLowerInteractionSurfacesBody = memo(
       ),
       queueItemCount: props.queue.value.items.length,
     });
+    const composerTopJoin = composerTopJoinUnder(
+      dockShown,
+      lowerSurfaceTopSpacing,
+    );
     const composerTopSpacing = composerTopSpacingUnder(lowerSurfaceTopSpacing, {
       courierSkin,
       dockShown,
@@ -973,12 +977,7 @@ const ChatLowerInteractionSurfacesBody = memo(
               ) : null}
               {courierWorkingAnnouncer}
               <ComposerFocusLayoutContext value={focusLayout}>
-                <ComposerTopJoinContext
-                  value={composerTopJoinUnder(
-                    dockShown,
-                    lowerSurfaceTopSpacing,
-                  )}
-                >
+                <ComposerTopJoinContext value={composerTopJoin}>
                   <ChatComposerRegion
                     model={composerModel}
                     layout={composerLayout}

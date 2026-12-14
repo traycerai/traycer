@@ -101,6 +101,11 @@ export interface DockRowHotspot {
 const DOCK_FRAME_CLASS =
   "@container relative isolate -mb-px overflow-hidden rounded-t-lg border border-b-0 border-border bg-canvas empty:hidden before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3";
 
+const DOCK_TOP_PADDING: Readonly<Record<ChatPinnedStackTopSpacing, string>> = {
+  compact: "pt-2",
+  normal: "pt-4",
+};
+
 export interface ChatLowerDockProps {
   readonly snapshotLoaded: boolean;
   readonly epicId: string;
@@ -307,8 +312,6 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
     return null;
   }
 
-  const topPadding = props.topSpacing === "compact" ? "pt-2" : "pt-4";
-
   return (
     <ChatDockCompactStripProvider value={drawnStrip}>
       <ChatDockPillActionsHostProvider value={pillActionsHost}>
@@ -340,7 +343,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
                 ? "pointer-events-none"
                 : "pointer-events-auto bg-canvas",
               readingWidth.className,
-              topPadding,
+              DOCK_TOP_PADDING[props.topSpacing],
             )}
             style={{ maxWidth: readingWidth.maxWidth }}
           >

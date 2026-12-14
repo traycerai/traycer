@@ -14,6 +14,10 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, useIsPresent, type Transition } from "motion/react";
 import * as m from "motion/react-m";
 import { ChatDockCompactStripContext } from "@/components/chat/chat-dock-compact-context";
+import {
+  cancelActiveDockPanelResize,
+  registerDockPanelResize,
+} from "@/components/chat/chat-dock-panel-resize";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   CHAT_DOCK_SECTION_NAME,
@@ -58,26 +62,6 @@ export const ChatDockPillActionsHostProvider =
  * says. Two things follow from that, and this flag is what both read.
  */
 const ChatDockPanelLeavingContext = createContext(false);
-
-/**
- * Cancel callback for the single attached-panel resize drag currently in
- * flight, if any. Read by the chip, pill-actions and slot Escape handlers
- * instead of a global keydown listener so no global listener ever swallows
- * Escape from a modal dialog or leaves a stale capture after pointer loss.
- */
-let activeDockPanelResizeCancel: (() => void) | null = null;
-
-/**
- * Cancels an active attached-panel resize drag, restoring the saved size
- * without writing to storage. Returns true when a drag was active so the
- * caller's Escape handler leaves the panel open.
- */
-export function cancelActiveDockPanelResize(): boolean {
-  const cancel = activeDockPanelResizeCancel;
-  if (cancel === null) return false;
-  cancel();
-  return true;
-}
 
 /**
  * Holds the dock's answer still for a copy of a panel that is on its way out,
@@ -632,13 +616,11 @@ export function ChatDockAttachedPanelSlot(props: {
         cancelDrag();
       }
     };
-    activeDockPanelResizeCancel = cancelDrag;
+    const unregister = registerDockPanelResize(cancelDrag);
     window.addEventListener("blur", onWindowBlur);
     document.addEventListener("focusin", onFocusIn, true);
     dragCleanupRef.current = () => {
-      if (activeDockPanelResizeCancel === cancelDrag) {
-        activeDockPanelResizeCancel = null;
-      }
+      unregister();
       window.removeEventListener("blur", onWindowBlur);
       document.removeEventListener("focusin", onFocusIn, true);
     };
