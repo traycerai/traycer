@@ -17,6 +17,7 @@ export interface DockState {
   readonly view: ViewState;
   readonly question: boolean;
   readonly queue: boolean;
+  readonly reconnecting: boolean;
   readonly tintTranscript: boolean;
 }
 

@@ -299,3 +299,57 @@ for (const width of [390, 360] as const) {
     });
   });
 }
+
+test.describe("joined chat dock pill in short landscape at 667x375", () => {
+  test.use({ viewport: { width: 667, height: 375 }, deviceScaleFactor: 1 });
+
+  test("the line and the message box keep one width and the pill aligns to the box's right edge on one line", async ({
+    page,
+  }) => {
+    await openDock(page, {
+      working: "agents",
+      agents: "3",
+      chips: "many",
+      view: "bots",
+    });
+
+    const line = await boxOf(page.locator(CHIP_ROW));
+    const pill = await boxOf(page.locator(PILL));
+    const box = await boxOf(page.locator(COMPOSER));
+    expect(Math.abs(line.x - box.x)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(right(line) - right(box))).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(right(pill) - right(box))).toBeLessThanOrEqual(0.5);
+    expect(line.height).toBeLessThanOrEqual(pill.height + 1);
+  });
+});
+
+test.describe("joined chat dock pill with composer reconnecting notice", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+
+  test("the message box keeps both top corners rounded while the reconnecting notice stands between it and the pill", async ({
+    page,
+  }) => {
+    await openDock(page, {
+      working: "agents",
+      agents: "3",
+      chips: "many",
+      view: "bots",
+      reconnecting: "1",
+    });
+
+    await expect(
+      page.locator('[data-testid="chat-composer-reconnecting"]'),
+    ).toBeVisible();
+    await expect(page.locator(PILL)).toBeVisible();
+
+    const radii = await page.locator(COMPOSER).evaluate((node) => {
+      const style = getComputedStyle(node);
+      return {
+        topLeft: style.borderTopLeftRadius,
+        topRight: style.borderTopRightRadius,
+      };
+    });
+    expect(radii.topLeft).not.toBe("0px");
+    expect(radii.topRight).not.toBe("0px");
+  });
+});

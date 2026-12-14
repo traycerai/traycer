@@ -22,6 +22,19 @@ import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schem
 vi.mock("@/components/chat/composer/chat-composer", () => ({
   ChatComposer: (props: { readonly workspaceControls: ReactNode }) => (
     <div data-testid="composer-stub">
+      <ComposerShell
+        pickerStore={createComposerPickerStore()}
+        onDragOver={() => undefined}
+        onDrop={() => undefined}
+        onDragEnter={() => undefined}
+        onDragLeave={() => undefined}
+        dragOverlayVariant="images"
+        utilityRail={null}
+        attachmentsStrip={null}
+        editor={<div />}
+        toolbar={<div />}
+        expansion={null}
+      />
       <ComposerWorkspaceRow workspaceControls={props.workspaceControls} />
     </div>
   ),
@@ -83,8 +96,15 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import { ChatStateLineContext } from "@/components/epic-canvas/renderers/chat-state-line";
 import type { SubagentDockView } from "@/components/chat/segments/subagent-open-as-chat";
+import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import { ComposerShell } from "@/components/home/composer/composer-shell";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
+import { SAMPLE_TODO } from "@/components/sample-workspace/sample-workspace-scene";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import {
   restoreElementSizeProps,
   stubElementRectWidth,
@@ -174,6 +194,7 @@ afterEach(() => {
   restoreElementSizeProps();
   DeliverableResizeObserver.instances.clear();
   vi.unstubAllGlobals();
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   vi.restoreAllMocks();
   vi.useRealTimers();
   coolAllEpics();
@@ -662,6 +683,56 @@ describe("the view eye in a chat's lower surface", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(bareRow()).toBeNull();
+  });
+
+  it("squares only the top-right corner of a restored draft's composer under the pill alone", () => {
+    useLayoutStore.getState().applyPreset("compact");
+    const tile = {
+      epicId: EPIC_ID,
+      chatId: CHAT,
+      viewTabId: "tab-1",
+      tileInstanceId: "tile-1",
+    };
+    const binding: BoundRestoredChatDraft = {
+      tile,
+      hostId: HOST,
+      canRetain: () => true,
+      mayConfirm: () => true,
+      mayEdit: () => true,
+    };
+
+    render(
+      <ComposerStartupTileContext value={tile}>
+        <RestoredChatComposerSnapshot tile={tile} verdict="writable" />
+        <ChatLowerInteractionSurfaces {...props({}, { todo: SAMPLE_TODO })} />
+      </ComposerStartupTileContext>,
+      "bot",
+      (inner) => (
+        <RestoredChatComposerOwner
+          binding={binding}
+          showPending
+          liveRouteMatches
+          livePresented
+          maySettle
+          liveReadOnly={false}
+          composing={false}
+        >
+          {inner}
+        </RestoredChatComposerOwner>
+      ),
+    );
+
+    const restoredDock = document.querySelector("[data-restored-chat-composer]");
+    if (!(restoredDock instanceof HTMLElement)) {
+      throw new Error("expected [data-restored-chat-composer]");
+    }
+    const shell = restoredDock.querySelector("[data-composer-shell]");
+    if (!(shell instanceof HTMLElement)) {
+      throw new Error("expected [data-composer-shell] inside restored slot");
+    }
+    expect(shell.classList.contains("rounded-tr-none")).toBe(true);
+    expect(shell.classList.contains("rounded-t-none")).toBe(false);
+    expect(shell.classList.contains("rounded-tl-none")).toBe(false);
   });
 
   describe("on a phone's one-row keyboard layout", () => {
