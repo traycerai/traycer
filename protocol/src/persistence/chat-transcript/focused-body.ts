@@ -158,6 +158,7 @@ export function focusedTurnBody(
       parts.set(id, partCopy(block, model));
     }
     for (const id of cardAncestorIds(model.segments, model.drawnIds)) {
+      if (!byId.has(id)) return { declined: "missing-input" };
       stubs.add(id);
     }
   }
@@ -210,7 +211,7 @@ export function focusedTurnBody(
   // What every slice of the turn shows alike, digested once: the reduced
   // records whole (each part, its card chain, its record, the turn's times
   // and its resume divider) and the events.
-  const turnFacts = versionOf([records, events]);
+  const turnFacts = versionOf([canonicalEmptied(records, emptied), events]);
   const slices = new Map<number, FocusedSliceLayout>();
   for (const slice of input.slices) {
     const model = input.models.get(slice.chunkIndex);
@@ -269,12 +270,17 @@ function declinedShape(
       return "nested-reaction";
     }
     const request = requestStampOf(block);
-    if (
-      request !== null &&
-      request.settlement !== null &&
-      !parts.has(block.blockId)
-    ) {
-      return "unkept-request";
+    if (request !== null && request.settlement !== null) {
+      // The copy must keep the settlement itself, not only the block.
+      const copied = parts.get(block.blockId);
+      const kept = copied === undefined ? null : requestStampOf(copied);
+      if (
+        kept === null ||
+        kept.requestId !== request.requestId ||
+        kept.settlement === null
+      ) {
+        return "unkept-request";
+      }
     }
   }
   return null;
@@ -294,6 +300,26 @@ function requestStampOf(block: OpenContentBlock): RequestStamp | null {
     default:
       return null;
   }
+}
+
+/**
+ * The reduced records as a version reads them: each empty stub for an
+ * emptied run named by its place among them, not by the private block it
+ * stands in for, so private work inside a run moves no version.
+ */
+function canonicalEmptied(
+  records: readonly AssistantRecord[],
+  emptied: ReadonlySet<string>,
+): unknown {
+  let place = 0;
+  return records.map((record) => ({
+    ...record,
+    blocks: record.blocks.map((block) => {
+      if (!emptied.has(block.blockId)) return block;
+      place += 1;
+      return { ...block, blockId: `empty:${place}` };
+    }),
+  }));
 }
 
 /** A block the turn model kept, copied by the card it draws. */
