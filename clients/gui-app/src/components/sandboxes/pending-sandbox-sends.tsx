@@ -269,7 +269,6 @@ import {
   subscribePendingSandboxLandings,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
-  getAppHostClientSnapshot,
   getHostBindingSnapshot,
   subscribeHostBindingSnapshot,
 } from "@/lib/host/runtime";
@@ -596,8 +595,10 @@ function UnconfirmedMarkedSendReturn(props: {
   );
   const stage = useStagedSandbox(pendingSendSurfaceKey(send.id));
   const [attempt, setAttempt] = useState(0);
+  // Only the host the task was created on can prove it absent. A record that
+  // does not name it, or a host this window cannot reach, keeps the message.
+  const client = useHostClientForHostId(send.taskHostId ?? null);
   useEffect(() => {
-    const client = getAppHostClientSnapshot();
     if (
       binding === null ||
       client === null ||
@@ -609,7 +610,8 @@ function UnconfirmedMarkedSendReturn(props: {
     let retry: number | null = null;
     const accountId = send.userId;
     void probeEpicExistence(client, send.epicId).then((verdict) => {
-      if (disposed || verdict === "exists") return;
+      // A host that refuses the lookup is asked again only when something changes.
+      if (disposed || verdict === "exists" || verdict === "give-up") return;
       if (verdict === "absent") {
         void returnMarkedPendingSandboxSend(
           send.id,
@@ -631,7 +633,7 @@ function UnconfirmedMarkedSendReturn(props: {
       disposed = true;
       if (retry !== null) window.clearTimeout(retry);
     };
-  }, [attempt, binding, landing, send, stage]);
+  }, [attempt, binding, client, landing, send, stage]);
   return null;
 }
 

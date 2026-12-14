@@ -821,9 +821,9 @@ describe("desktop staged placement", () => {
               let handCalled = false;
               const result = actions.startTaskOnStagedSandbox({
                 ...args,
-                hand: (id) => {
+                hand: (id, taskHostId) => {
                   handCalled = true;
-                  return args.hand(id);
+                  return args.hand(id, taskHostId);
                 },
               });
               actionCalls += 1;
@@ -1083,9 +1083,13 @@ describe("desktop staged placement", () => {
             .get("window-1")
             .landingDrafts.find((draft) => draft.id === draftId),
         ).toBeUndefined();
-        expect(
-          sendsPort.listUndeliveredSends(pendingName).entries[pendingKey],
-        ).toBeDefined();
+        const stored =
+          sendsPort.listUndeliveredSends(pendingName).entries[pendingKey];
+        // Main's record names the host the task was created on.
+        expect(JSON.parse(stored ?? "null")).toMatchObject({
+          taskHostId: hostId,
+          sourceMirrorHostId: null,
+        });
       };
       // The host refused the create: no task holds the message, so it
       // comes back to Drafts and the pending row goes.

@@ -439,9 +439,14 @@ const mocks = vi.hoisted(() => ({
         before: string | null,
       ) => Promise<SandboxSetupServerResult<SandboxSetupBuildLogPage>>
     >(),
-  /** What the app's host answers when a task is looked up; null: it cannot tell. */
+  /**
+   * What `taskLookupHost` answers when a task is looked up (null: it cannot
+   * tell); every other host has never held it.
+   */
   taskLookup: "confirmed-absent" as "found" | "confirmed-absent" | null,
-  taskLookups: 0,
+  taskLookupHost: "task-host",
+  /** The hosts asked, in order. */
+  taskLookups: [] as string[],
   /** Hosts whose client is not available here, as a host not dialled yet. */
   nullClientHosts: new Set<string>(),
   /** The account every host client's requests go out under; null: the signed-in one. */
@@ -547,6 +552,22 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     if (known !== undefined) return known;
     const created = {
       hostId,
+      request: (method: string, params: { readonly taskIds: string[] }) => {
+        if (method !== "epic.getTaskContexts")
+          return Promise.reject(new Error(`unexpected ${method}`));
+        mocks.taskLookups.push(hostId);
+        const status =
+          hostId === mocks.taskLookupHost
+            ? mocks.taskLookup
+            : "confirmed-absent";
+        if (status === null)
+          return Promise.reject(new Error("the lookup could not tell"));
+        return Promise.resolve({
+          tasks: Object.fromEntries(
+            params.taskIds.map((taskId) => [taskId, { status }]),
+          ),
+        });
+      },
       getRequestContextUserId: () =>
         mocks.requestContextUserId ??
         useAuthStore.getState().contextMetadata?.userId ??
@@ -911,20 +932,6 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
     ...actual,
     useHostClient: () =>
       mocks.useRuntimeBinding ? actual.useHostClient() : null,
-    // The app's host answers a task lookup as the test says.
-    getAppHostClientSnapshot: () => ({
-      request: (method: string, params: { readonly taskIds: string[] }) => {
-        mocks.taskLookups += 1;
-        if (method !== "epic.getTaskContexts" || mocks.taskLookup === null)
-          return Promise.reject(new Error("the lookup could not tell"));
-        const status = mocks.taskLookup;
-        return Promise.resolve({
-          tasks: Object.fromEntries(
-            params.taskIds.map((taskId) => [taskId, { status }]),
-          ),
-        });
-      },
-    }),
     useHostBinding: () =>
       mocks.useRuntimeBinding ? actual.useHostBinding() : hostBinding,
     // The failed line's real actions read the control plane through it.
@@ -1705,7 +1712,8 @@ beforeEach(() => {
   mocks.readSetupLog.mockReset();
   mocks.nullClientHosts.clear();
   mocks.taskLookup = "confirmed-absent";
-  mocks.taskLookups = 0;
+  mocks.taskLookupHost = "task-host";
+  mocks.taskLookups.length = 0;
   mocks.requestContextUserId = null;
   mocks.hostClient = null;
   mocks.modelsByHost.clear();

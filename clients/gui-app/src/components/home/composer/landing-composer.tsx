@@ -1964,7 +1964,7 @@ function ComputerLandingComposer(
             owner: resolvedOwner,
             sandboxTeamId,
             text,
-            hand: (epicId) => {
+            hand: (epicId, taskHostId) => {
               const result = handLandingSandboxSend({
                 landingMode: stagedDesktop ? "desktop" : "browser",
                 desktopSource,
@@ -1981,6 +1981,7 @@ function ComputerLandingComposer(
                   issueCurrent() &&
                   stagedScopeRetryCurrent(scope, scope.auth, signedInUserId()),
                 epicId,
+                taskHostId,
                 content,
                 ...landingDraftSetupFields(draftId),
                 // The send carries its draft's marker, so whoever gives the

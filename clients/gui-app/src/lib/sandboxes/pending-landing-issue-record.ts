@@ -23,11 +23,30 @@ const fields = new Set([
   "delivery",
   "dispatch",
   "landingSource",
+  "taskHostId",
+  "sourceMirrorHostId",
   "sandboxSetupFixFile",
   "sandboxSetupOrigin",
   "sandboxSetupStage",
   "intro",
 ]);
+
+/**
+ * The hosts a landing record names: the task's host, and the host holding a
+ * copy of its source draft (`null` for none). Each is absent on older records.
+ */
+export function pendingLandingRecordHostsValid(
+  raw: Readonly<Record<string, unknown>>,
+): boolean {
+  const named = (value: unknown): boolean =>
+    typeof value === "string" && value.trim().length > 0;
+  return (
+    (!Object.hasOwn(raw, "taskHostId") || named(raw.taskHostId)) &&
+    (!Object.hasOwn(raw, "sourceMirrorHostId") ||
+      raw.sourceMirrorHostId === null ||
+      named(raw.sourceMirrorHostId))
+  );
+}
 
 /** Only an unissued guarded landing handoff may retire its source. */
 export function pendingLandingIssueRecord(
@@ -110,7 +129,8 @@ function ownedInitialRecord(
     id.trim().length > 0 &&
     accountId.trim().length > 0 &&
     typeof raw.epicId === "string" &&
-    raw.epicId.trim().length > 0
+    raw.epicId.trim().length > 0 &&
+    pendingLandingRecordHostsValid(raw)
   );
 }
 

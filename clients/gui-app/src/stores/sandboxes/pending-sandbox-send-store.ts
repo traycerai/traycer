@@ -147,6 +147,13 @@ export interface PendingSandboxSend {
   readonly content: JsonContent;
   /** The original desktop landing source; it is not permission to issue or remove. */
   readonly landingSource?: PendingLandingSourceRef;
+  /**
+   * The host a landing created this send's task on. Only that host can say
+   * whether the task exists; a record without it cannot be looked up.
+   */
+  readonly taskHostId?: string;
+  /** The host holding a copy of the landing's source draft, if any. */
+  readonly sourceMirrorHostId?: string | null;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /**

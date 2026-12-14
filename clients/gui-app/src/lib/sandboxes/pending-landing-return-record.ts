@@ -4,6 +4,7 @@ import {
   type PreferenceFieldValue,
 } from "@traycer-clients/shared/preference-field-edits";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { pendingLandingRecordHostsValid } from "@/lib/sandboxes/pending-landing-issue-record";
 import { pendingLandingDisplayMatches } from "@/lib/composer/composer-display-plain-text";
 import {
   parsePendingLandingSourceRef,
@@ -45,6 +46,8 @@ const fields = new Set([
   "sandboxSetupStage",
   "intro",
   "landingSource",
+  "taskHostId",
+  "sourceMirrorHostId",
   "retryHandledId",
   "stopRequested",
   "stopRequestedAt",
@@ -128,7 +131,8 @@ function ownedReturnRecord(
     nonBlank(accountId) &&
     !Object.keys(raw).some((key) => !fields.has(key)) &&
     raw.id === id &&
-    raw.userId === accountId
+    raw.userId === accountId &&
+    pendingLandingRecordHostsValid(raw)
   );
 }
 
@@ -188,9 +192,7 @@ function observationAdmitted(raw: PreferenceFieldRecord): boolean {
  * The sandbox a returned draft keeps, exactly as the GUI reader would read it
  * back; no destination keeps none.
  */
-function returnDestination(
-  destination: PreferenceFieldValue,
-): {
+function returnDestination(destination: PreferenceFieldValue): {
   readonly target: StagedSandboxTarget | null;
   readonly clientRequestId: string | null;
 } | null {
