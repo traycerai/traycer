@@ -17,14 +17,19 @@ import {
 } from "@/lib/bots-in-tasks/created-here";
 import {
   clearNewTaskBots,
+  isNewTaskBotPending,
   noteNewTaskBot,
 } from "@/lib/bots-in-tasks/new-task-bot";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
+  getOpenEpicRegistry,
   handleHostIds,
+  releaseOpenEpicSession,
+  releaseOpenEpicSessionIfUnused,
 } from "@/lib/registries/epic-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
@@ -39,6 +44,7 @@ afterEach(() => {
   forgetChatCreatedHere(CHAT);
   clearNewTaskBots();
   coolAllEpics();
+  useEpicCanvasStore.setState({ openTabOrder: [], tabsById: {} });
   resetNegotiatedManifests();
 });
 
@@ -300,6 +306,98 @@ describe("useIsCourierChat", () => {
       } finally {
         handle.dispose();
       }
+    });
+
+    it("forgets the new-task-bot note when the task session is released with no row, so reopening stays classic", () => {
+      const acquireSession = () => {
+        const handle = getOpenEpicRegistry().acquire(EPIC_ID, () =>
+          openStoreForTest({
+            epicId: EPIC_ID,
+            userId: "owner-1",
+            factories: {
+              streamClientFactory: noopStreamFactory,
+              laneSelection: null,
+            },
+            writeCommand: null,
+          }),
+        );
+        handleHostIds.set(handle, HOST);
+        return handle;
+      };
+
+      noteNewTaskBot(HOST, EPIC_ID, CHAT);
+      const first = acquireSession();
+      const firstMount = render(
+        <TabHostProvider hostId={HOST}>
+          <EpicSessionContext value={first}>
+            <Probe />
+          </EpicSessionContext>
+        </TabHostProvider>,
+      );
+      expect(firstMount.container.textContent).toBe("conversation");
+      firstMount.unmount();
+
+      releaseOpenEpicSession(EPIC_ID);
+      expect(isNewTaskBotPending(HOST, EPIC_ID, CHAT)).toBe(false);
+
+      const reopened = acquireSession();
+      const secondMount = render(
+        <TabHostProvider hostId={HOST}>
+          <EpicSessionContext value={reopened}>
+            <Probe />
+          </EpicSessionContext>
+        </TabHostProvider>,
+      );
+      expect(secondMount.container.textContent).toBe("classic");
+    });
+
+    it("keeps the new-task-bot note while another pane of the same task stays open, and drops it once the last tab closes", () => {
+      noteNewTaskBot(HOST, EPIC_ID, CHAT);
+      const handle = getOpenEpicRegistry().acquire(EPIC_ID, () =>
+        openStoreForTest({
+          epicId: EPIC_ID,
+          userId: "owner-1",
+          factories: {
+            streamClientFactory: noopStreamFactory,
+            laneSelection: null,
+          },
+          writeCommand: null,
+        }),
+      );
+      handleHostIds.set(handle, HOST);
+      useEpicCanvasStore
+        .getState()
+        .resolveTargetTabForEpic(EPIC_ID, "Test epic");
+
+      const paneOne = render(
+        <TabHostProvider hostId={HOST}>
+          <EpicSessionContext value={handle}>
+            <Probe />
+          </EpicSessionContext>
+        </TabHostProvider>,
+      );
+      const paneTwo = render(
+        <TabHostProvider hostId={HOST}>
+          <EpicSessionContext value={handle}>
+            <Probe />
+          </EpicSessionContext>
+        </TabHostProvider>,
+      );
+      expect(paneOne.container.textContent).toBe("conversation");
+      expect(paneTwo.container.textContent).toBe("conversation");
+
+      // Closing one pane while the other tab of the task stays open keeps the
+      // shared session and its note alive.
+      paneOne.unmount();
+      releaseOpenEpicSessionIfUnused(EPIC_ID, "discard", null);
+      expect(isNewTaskBotPending(HOST, EPIC_ID, CHAT)).toBe(true);
+      expect(paneTwo.container.textContent).toBe("conversation");
+
+      // Closing the last tab releases the session and drops the note.
+      paneTwo.unmount();
+      useEpicCanvasStore.setState({ openTabOrder: [], tabsById: {} });
+      releaseOpenEpicSessionIfUnused(EPIC_ID, "discard", null);
+      expect(isNewTaskBotPending(HOST, EPIC_ID, CHAT)).toBe(false);
     });
 
     it("keeps a task bot created here classic when the lane host runs an older Traycer", () => {

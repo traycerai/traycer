@@ -10,7 +10,9 @@ import {
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
+  getOpenEpicRegistry,
   handleHostIds,
+  releaseOpenEpicSession,
 } from "@/lib/registries/epic-session-registry";
 import {
   forgetChatCreatedHere,
@@ -368,6 +370,45 @@ describe("useChatPowers in an open task before the chat record arrives", () => {
     } finally {
       handle.dispose();
     }
+  });
+
+  it("forgets the note when the task session is released with no row, so reopening reads unknown in hook and dispatch", () => {
+    const reopenEpicId = "epic-reopen-powers";
+    const acquireSession = () => {
+      const handle = getOpenEpicRegistry().acquire(reopenEpicId, () =>
+        openStoreForTest({
+          epicId: reopenEpicId,
+          userId: OWNER,
+          factories: {
+            streamClientFactory: noopStreamFactory,
+            laneSelection: null,
+          },
+          writeCommand: null,
+        }),
+      );
+      handleHostIds.set(handle, LANE_HOST);
+      return handle;
+    };
+
+    noteNewTaskBot(LANE_HOST, reopenEpicId, CHAT);
+    const first = acquireSession();
+    expect(readChatPowers(first, CHAT, LANE_HOST)).toBe("full");
+    expect(
+      renderHook(() => useChatPowers(CHAT, LANE_HOST), {
+        wrapper: inTask(reopenEpicId),
+      }).result.current,
+    ).toBe("full");
+
+    releaseOpenEpicSession(reopenEpicId);
+    expect(isNewTaskBotPending(LANE_HOST, reopenEpicId, CHAT)).toBe(false);
+
+    const reopened = acquireSession();
+    expect(readChatPowers(reopened, CHAT, LANE_HOST)).toBe("unknown");
+    expect(
+      renderHook(() => useChatPowers(CHAT, LANE_HOST), {
+        wrapper: inTask(reopenEpicId),
+      }).result.current,
+    ).toBe("unknown");
   });
 });
 
