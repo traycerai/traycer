@@ -6,6 +6,9 @@ import {
   type NotificationFeedOccurrence,
   type NotificationSenderMark,
 } from "@traycer-clients/shared/notifications/feed-delivery";
+import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/payloads";
+import { notificationBody } from "@/lib/notifications/reply-body";
+import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { NotificationShow } from "@/hooks/notifications/use-notifications";
 import type {
@@ -94,12 +97,18 @@ function feedOccurrenceKey(
   coalesceKey: string,
   entry: HostNotificationCloudEntryV210,
 ): string {
+  const payload =
+    entry.kind === "agent.stopped"
+      ? parseKnownHostNotificationPayloadForKind(entry.kind, entry.payload)
+      : null;
+  const burstAt =
+    payload?.kind === "chat" ? payload.personReply?.burstAt : undefined;
   return JSON.stringify([
     "feed-occurrence-v1",
     useAuthStore.getState().contextMetadata?.userId ?? null,
     originHostId,
     coalesceKey,
-    entry.updatedAt,
+    burstAt ?? entry.updatedAt,
     entry.sourceRef,
   ]);
 }
@@ -921,7 +930,7 @@ function buildNotificationToastContent(
   if (rows.length === 1) {
     return {
       title: first.title,
-      body: first.body,
+      body: notificationBody(first, useAgentActivityStore.getState().byHost),
       row: first,
       payload: first.payload,
       single: true,

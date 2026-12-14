@@ -30,6 +30,19 @@ export interface FocusedHostNotificationPresence {
   readonly entity: HostNotificationsPresenceEntity;
 }
 
+// A visible transcript can be reading history in either view. Scope this
+// to the tile so a second tab on the same chat keeps its own position.
+const readingHistory = new Set<string>();
+
+export function holdChatNotificationPresence(instanceId: string): () => void {
+  readingHistory.add(instanceId);
+  notifyPresenceListeners();
+  return () => {
+    readingHistory.delete(instanceId);
+    notifyPresenceListeners();
+  };
+}
+
 let appSuspended = false;
 const presenceListeners = new Set<() => void>();
 
@@ -145,6 +158,8 @@ function readActiveHostNotificationPresence(): FocusedHostNotificationPresence |
   if (activeTab === null || activeTab === undefined) return null;
   const canvas = state.canvasByTabId[activeTab.tabId] ?? EMPTY_CANVAS;
   const active = activeCanvasTile(canvas);
+  if (active?.type === "chat" && readingHistory.has(active.instanceId))
+    return null;
   if (active?.type === "chat" || active?.type === "terminal") {
     return {
       originHostId: active.hostId,

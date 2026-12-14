@@ -27,6 +27,26 @@ const CASES: readonly {
   readonly body: string;
 }[] = [
   {
+    name: "unread person replies show the latest message",
+    entry: {
+      ...BASE,
+      kind: "agent.stopped",
+      severity: "done",
+      outcome: "completed",
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        agentName: "Sam",
+        taskTitle: "Checkout",
+        outcome: "completed",
+        personReply: { count: 2, preview: "The fix is ready." },
+      },
+    },
+    title: "Checkout",
+    body: "Sam • 2 unread • The fix is ready.",
+  },
+  {
     name: "completed GUI agent",
     entry: {
       ...BASE,

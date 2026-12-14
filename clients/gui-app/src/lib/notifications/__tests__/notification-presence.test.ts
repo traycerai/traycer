@@ -3,6 +3,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import {
+  holdChatNotificationPresence,
   isDocumentFocused,
   readFocusedHostNotificationPresence,
   readHostNotificationPresenceFrame,
@@ -52,6 +53,18 @@ describe("notification presence", () => {
       entity: { epicId: "epic-1", chatId: "chat-1" },
       at: 123,
     });
+    const release = holdChatNotificationPresence("chat-instance-1");
+    try {
+      expect(readFocusedHostNotificationPresence()).toBeNull();
+      expect(
+        readHostNotificationPresenceFrame({
+          windowId: "window-1",
+          now: () => 124,
+        }).entity,
+      ).toBeNull();
+    } finally {
+      release();
+    }
     expect(readFocusedHostNotificationPresence()).toEqual({
       originHostId: "host-1",
       entity: { epicId: "epic-1", chatId: "chat-1" },

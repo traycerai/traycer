@@ -3456,14 +3456,21 @@ function navigationPayloadForChatStopped(
   // opens at the end of the transcript. Failures and qualified Done rows
   // retain their occurrence anchor.
   const includeTranscriptAnchor =
-    known.outcome === "errored" || known.backgroundWorkRunning === true;
+    known.personReply !== undefined ||
+    known.outcome === "errored" ||
+    known.backgroundWorkRunning === true;
   const scrollToEnd =
-    known.outcome === "completed" && known.backgroundWorkRunning !== true;
+    known.personReply === undefined &&
+    known.outcome === "completed" &&
+    known.backgroundWorkRunning !== true;
   return {
     kind: "chat",
     epicId: known.epicId,
     chatId: known.chatId ?? undefined,
     ...(known.hostId === undefined ? {} : { hostId: known.hostId }),
+    ...(known.personReply === undefined
+      ? {}
+      : { personReply: { blockId: known.personReply.blockId } }),
     messageId: includeTranscriptAnchor ? known.messageId : undefined,
     eventId: includeTranscriptAnchor ? known.eventId : undefined,
     ...(scrollToEnd ? { scrollToEnd: true as const } : {}),
