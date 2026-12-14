@@ -1,5 +1,8 @@
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
-import { openChatRangeResponseSchema } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import {
+  openChatRangeResponseSchema,
+  openChatTranscriptWindowSchema,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { openAssistantMessageSchema } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
   applyInterviewSettlement,
@@ -8431,7 +8434,7 @@ describe("indexed positional turn repair", () => {
     view: PublishedTranscript,
     indexRevision: number | null,
     named: boolean,
-  ): void {
+  ): WindowedSnapshotFrame["snapshot"]["tail"] {
     const { rowIds, ...tail } = sliceTranscriptTail(
       view.rows,
       view.lookup,
@@ -8450,21 +8453,23 @@ describe("indexed positional turn repair", () => {
       indexRevision,
     });
     const activeTurn = harness.handle.store.getState().activeTurn;
+    const served = {
+      ...tail,
+      ...(named ? { rowIds: [...rowIds] } : {}),
+      messages: [...tail.messages],
+      events: [...tail.events],
+      incompleteRowIds: [...tail.incompleteRowIds],
+    };
     harness.callbacks().onWindowedSnapshot({
       ...frame,
       snapshot: {
         ...frame.snapshot,
         activeTurn,
         runStatus: activeTurn === null ? "idle" : "running",
-        tail: {
-          ...tail,
-          ...(named ? { rowIds: [...rowIds] } : {}),
-          messages: [...tail.messages],
-          events: [...tail.events],
-          incompleteRowIds: [...tail.incompleteRowIds],
-        },
+        tail: served,
       },
     });
+    return served;
   }
 
   function openConfirmedTranscript(
@@ -9655,7 +9660,9 @@ describe("indexed positional turn repair", () => {
 
   function provisionalInterviewFixture(
     harness: WindowedHarness,
-    continuationText: string,
+    continuation:
+      | string
+      | readonly { readonly blockId: string; readonly text: string }[],
   ) {
     const callbacks = harness.callbacks();
     const store = harness.handle.store;
@@ -9757,7 +9764,13 @@ describe("indexed positional turn repair", () => {
     });
     if (answered === null)
       throw new Error("Expected a settled provisional row");
-    sendText("provisional-continuation", continuationText, 6);
+    const siblings =
+      typeof continuation === "string"
+        ? [{ blockId: "provisional-continuation", text: continuation }]
+        : continuation;
+    for (const [index, { blockId: id, text }] of siblings.entries()) {
+      sendText(id, text, 6 + index);
+    }
     completeActiveTurn(callbacks);
     expect(store.getState().activeTurn).toBeNull();
     const afterIdle = store
@@ -10001,6 +10014,147 @@ describe("indexed positional turn repair", () => {
           nextWitness,
         ]);
         expect(final.proof).toBe(true);
+        expect(
+          store.getState().transcriptWindow.retainedAssistantSiblings.size,
+        ).toBe(0);
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { phase: "held revision", body: "shorter" },
+    { phase: "same-epoch rebuild", body: "shorter" },
+    { phase: "held revision", body: "missing sibling" },
+  ] as const)(
+    "keeps a retained sibling through a versionless positional tail at $phase ($body)",
+    ({ phase, body }) => {
+      const harness = createWindowedHarness();
+      try {
+        const continuation = "Continued answer from the live turn";
+        const { afterIdle, callbacks, messageId, reader, rowId, store } =
+          provisionalInterviewFixture(harness, continuation);
+        const short = {
+          ...afterIdle,
+          messageId,
+          blocksVersion: 20,
+          blocks: afterIdle.blocks.map((block) =>
+            block.type === "text" &&
+            block.blockId === "provisional-continuation"
+              ? { ...block, text: "Continued", timestamp: block.timestamp - 1 }
+              : block,
+          ),
+        };
+        const publishIndex = (body: OpenMessage, indexRevision: number) => {
+          const view = transcript([reader, body], null);
+          callbacks.onIndexChanged({
+            kind: "indexChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            epoch: 1,
+            rowCount: view.entries.length,
+            indexRevision,
+            changes: [
+              {
+                type: "updated",
+                entries: [{ ordinal: 1, entry: view.entries[1] }],
+              },
+            ],
+          });
+          return view;
+        };
+        const installedBlocks = () =>
+          store.getState().transcriptWindow.records.messages.get(messageId)
+            ?.record;
+        const measured = () =>
+          measuredAssistantSuffix(store.getState(), reader.messageId, rowId);
+
+        publishTail(harness, publishIndex(short, 2), 2, true);
+        expect(
+          blockOf(installedBlocks(), "provisional-continuation"),
+        ).toMatchObject({
+          text: continuation,
+        });
+        expect(measured().proof).toBe(false);
+        expect(
+          store
+            .getState()
+            .transcriptWindow.retainedAssistantSiblings.has(messageId),
+        ).toBe(true);
+        expect(store.getState().transcriptWindow.liveMessages).toHaveLength(0);
+
+        const witnessText = "Positional body seated";
+        const witness = textBlock("positional-tail-witness", witnessText);
+        const { blocksVersion: _blocksVersion, ...oldBody } = short;
+        const blocks =
+          body === "shorter"
+            ? oldBody.blocks
+            : oldBody.blocks.filter(
+                (block) => block.blockId !== "provisional-continuation",
+              );
+        const positional = { ...oldBody, blocks: [...blocks, witness] };
+        const view = publishIndex(positional, 3);
+        const { rowIds, ...tail } = sliceTranscriptTail(
+          view.rows,
+          view.lookup,
+          TRANSCRIPT_TAIL_MAX_BYTES,
+          null,
+        );
+        expect(rowIds).toContain(rowId);
+        const frame = windowedSnapshot({
+          epoch: 1,
+          rowCount: view.entries.length,
+          tailFromOrdinal: tail.fromOrdinal,
+          tailMessages: tail.messages,
+          accumulatedFileChangeCount: 0,
+          indexRevision: phase === "held revision" ? 3 : null,
+        });
+        const decoded = openChatTranscriptWindowSchema.parse(tail);
+        expect(decoded.rowIds).toBeUndefined();
+        const priorClock = store.getState().transcriptWindow.clock;
+        callbacks.onWindowedSnapshot({
+          ...frame,
+          snapshot: { ...frame.snapshot, tail: decoded },
+        });
+        expect(store.getState().transcriptWindow.clock).toBeGreaterThan(
+          priorClock,
+        );
+        const expectedWitness = body === "shorter" ? [witnessText] : [];
+        if (body === "shorter")
+          expect(blockOf(installedBlocks(), witness.blockId)).toEqual(witness);
+        expect
+          .soft(blockOf(installedBlocks(), "provisional-continuation"))
+          .toMatchObject({
+            text: continuation,
+          });
+        if (phase === "same-epoch rebuild")
+          deliverChunk(callbacks, 0, view.entries, true);
+        const withheld = measured();
+        expect
+          .soft(withheld.text)
+          .toEqual(["Sibling text", continuation, ...expectedWitness]);
+        expect(withheld.interviews).toEqual([
+          { outcome: "answered", status: "completed" },
+        ]);
+        expect(withheld.proof).toBe(false);
+
+        const caughtUp = {
+          ...positional,
+          blocks: [...afterIdle.blocks, witness],
+        };
+        publishTail(harness, publishIndex(caughtUp, 4), 4, true);
+        const current = measured();
+        expect(current.text).toEqual([
+          "Sibling text",
+          continuation,
+          witnessText,
+        ]);
+        expect(current.interviews).toEqual([
+          { outcome: "answered", status: "completed" },
+        ]);
+        expect(current.proof).toBe(true);
         expect(
           store.getState().transcriptWindow.retainedAssistantSiblings.size,
         ).toBe(0);
@@ -10331,6 +10485,246 @@ describe("indexed positional turn repair", () => {
       harness.handle.dispose();
     }
   });
+
+  it.each([
+    { facts: 128, retirement: "matching prefixes" },
+    { facts: 129, retirement: "row removal" },
+    { facts: 129, retirement: "new epoch" },
+  ] as const)(
+    "checks $facts retained sibling facts on one row through $retirement",
+    ({ facts, retirement }) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const harness = createWindowedHarness();
+      try {
+        const siblings = Array.from({ length: facts }, (_, index) => ({
+          blockId: `sibling-${index}`,
+          text: `Partial ${index} plus its continuation`,
+        }));
+        const shortText = new Map(
+          siblings.map(({ blockId }, index) => [blockId, `Partial ${index}`]),
+        );
+        const { afterIdle, callbacks, messageId, reader, rowId, store } =
+          provisionalInterviewFixture(harness, siblings);
+        const full = { ...afterIdle, messageId, blocksVersion: 20 };
+        const short = {
+          ...full,
+          blocks: full.blocks.map((block) => {
+            const text = shortText.get(block.blockId);
+            return block.type === "text" && text !== undefined
+              ? { ...block, text, timestamp: block.timestamp - 1 }
+              : block;
+          }),
+        };
+        const window = () => store.getState().transcriptWindow;
+        const installed = () => {
+          const record = window().records.messages.get(messageId)?.record;
+          if (record?.role !== "assistant")
+            throw new Error("Expected the seated assistant");
+          return record;
+        };
+        const provesSuffix = () =>
+          measuredAssistantSuffix(store.getState(), reader.messageId, rowId)
+            .proof;
+        const index = (
+          view: PublishedTranscript,
+          indexRevision: number,
+          changes: Parameters<
+            ChatStreamCallbacks["onIndexChanged"]
+          >[0]["changes"],
+        ) =>
+          callbacks.onIndexChanged({
+            kind: "indexChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            epoch: 1,
+            rowCount: view.entries.length,
+            indexRevision,
+            changes,
+          });
+        const updateBody = (view: PublishedTranscript, revision: number) =>
+          index(view, revision, [
+            {
+              type: "updated",
+              entries: [{ ordinal: 1, entry: view.entries[1] }],
+            },
+          ]);
+
+        const first = transcript([reader, short], null);
+        expect(first.entries.map((entry) => entry.rowId)).toEqual([
+          reader.messageId,
+          rowId,
+        ]);
+        updateBody(first, 2);
+        publishTail(harness, first, 2, true);
+        expect(installed().blocks).toEqual(full.blocks);
+        expect(provesSuffix()).toBe(false);
+
+        if (retirement === "matching prefixes") {
+          expect(
+            window().retainedAssistantSiblings.get(messageId)?.prefixes,
+          ).toHaveLength(128);
+          expect(window().untrackedRetainedSiblingRows.size).toBe(0);
+          const caughtUp = transcript([reader, full], null);
+          updateBody(caughtUp, 3);
+          publishTail(harness, caughtUp, 3, true);
+          expect(window().retainedAssistantSiblings.size).toBe(0);
+          expect(provesSuffix()).toBe(true);
+          return;
+        }
+
+        expect(window().retainedAssistantSiblings.size).toBe(0);
+        expect(window().untrackedRetainedSiblingRows).toEqual(new Set([rowId]));
+        // A separate tail span leaves the assistant body eligible for eviction.
+        const gap = userMessage("overflow-gap", 200);
+        const terminal = userMessage("overflow-terminal", 201);
+        const appended = transcript([reader, short, gap, terminal], null);
+        index(appended, 3, [
+          { type: "appended", entries: appended.entries.slice(2) },
+        ]);
+        store.getState().requestFindReadOrdinal(3);
+        const messagesById = new Map(appended.lookup.messagesById);
+        messagesById.delete(gap.messageId);
+        answer(
+          callbacks,
+          { ...appended, lookup: { ...appended.lookup, messagesById } },
+          latestRequest(harness),
+        );
+        store.getState().requestFindReadOrdinal(null);
+        const cold = evictTranscriptWindowToEstimatedBudget(window(), 0, {
+          visible: null,
+          required: [],
+          recordOverheadBytes: 0,
+        });
+        expect(cold.records.messages.has(messageId)).toBe(false);
+        expect(cold.liveMessages).toEqual([]);
+        store.setState({ transcriptWindow: cold });
+
+        const witness = textBlock("overflow-replay", "Another indexed write");
+        const stale = {
+          ...short,
+          blocksVersion: 21,
+          blocks: [...short.blocks, witness],
+        };
+        const staleView = transcript([reader, stale, gap, terminal], null);
+        const caughtUp = transcript(
+          [
+            reader,
+            { ...full, blocksVersion: 22, blocks: [...full.blocks, witness] },
+            gap,
+            terminal,
+          ],
+          null,
+        );
+        updateBody(staleView, 4);
+        const named = publishTail(harness, staleView, 4, true);
+        expect(named.rowIds).toContain(rowId);
+        expect(named.incompleteRowIds).toEqual([]);
+        expect(window().skeletonComplete).toBe(true);
+        expect(window().indexRevision).toBe(4);
+        expect(window().skeleton[1]).toEqual(staleView.entries[1]);
+        const indexedDigest = window().skeleton[1]?.bodyDigest;
+        expect(indexedDigest).not.toBe(first.entries[1].bodyDigest);
+        expect(indexedDigest).not.toBe(caughtUp.entries[1].bodyDigest);
+        const wire = transcript(named.messages, null);
+        expect(wire.entries[1].bodyDigest).toBe(indexedDigest);
+        expect(installed()).toEqual(stale);
+        expect(
+          transcript([reader, installed(), gap, terminal], null).entries[1]
+            .bodyDigest,
+        ).toBe(indexedDigest);
+        expect(window().passiveFollowBodyFences.get(1)).toBeUndefined();
+        expect(provesSuffix(), "short body with the current digest").toBe(
+          false,
+        );
+
+        const requests = harness.rangeRequests.length;
+        const resnapshots = harness.resnapshotCount();
+        const demand = () =>
+          store.getState().requestPassiveFollowBodyProof(1, reader.messageId);
+        demand();
+        demand();
+        vi.advanceTimersByTime(3 * HYDRATION_REQUEST_TIMEOUT_MS);
+        expect(harness.rangeRequests).toHaveLength(requests);
+        expect(harness.resnapshotCount()).toBe(resnapshots);
+
+        updateBody(caughtUp, 5);
+        const currentTail = publishTail(harness, caughtUp, 5, true);
+        expect(installed().blocks).toEqual([...full.blocks, witness]);
+        expect(window().untrackedRetainedSiblingRows).toEqual(new Set([rowId]));
+        expect(provesSuffix()).toBe(false);
+        const caughtUpRequests = harness.rangeRequests.length;
+        demand();
+        expect(harness.rangeRequests).toHaveLength(caughtUpRequests);
+        expect(harness.resnapshotCount()).toBe(resnapshots);
+
+        const epoch = retirement === "new epoch" ? 2 : 1;
+        const next =
+          retirement === "new epoch"
+            ? caughtUp
+            : transcript([reader, gap, terminal], null);
+        if (epoch === 1) {
+          index(next, 6, [{ type: "reindexed" }]);
+          publishTail(harness, next, null, true);
+          deliverChunk(callbacks, 0, next.entries.slice(0, 1), false);
+          expect(window().untrackedRetainedSiblingRows).toEqual(
+            new Set([rowId]),
+          );
+          deliverChunk(callbacks, 1, next.entries.slice(1), true);
+          publishTail(harness, next, 6, true);
+        } else {
+          const frame = windowedSnapshot({
+            epoch,
+            rowCount: next.entries.length,
+            tailFromOrdinal: currentTail.fromOrdinal,
+            tailMessages: currentTail.messages,
+            accumulatedFileChangeCount: 0,
+          });
+          callbacks.onWindowedSnapshot({
+            ...frame,
+            snapshot: { ...frame.snapshot, tail: currentTail },
+          });
+          callbacks.onSkeletonChunk({
+            kind: "skeletonChunk",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            chunk: {
+              epoch,
+              fromOrdinal: 0,
+              entries: [...next.entries],
+              isFinal: true,
+            },
+          });
+          callbacks.onWindowedSnapshot({
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              tail: currentTail,
+              indexRevision: 1,
+            },
+          });
+        }
+        const current = window();
+        expect(current.epoch).toBe(epoch);
+        expect(current.skeletonComplete).toBe(true);
+        expect(current.untrackedRetainedSiblingRows.size).toBe(0);
+        const row = next.entries[1].rowId;
+        expect(
+          currentWindowCanProveRow(current, current, {
+            key: row,
+            ordinal: 1,
+            model: { id: row },
+          }),
+        ).toBe(true);
+      } finally {
+        harness.handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(["named", "range"] as const)(
     "keeps a newer sibling until the corrected %s body catches up",

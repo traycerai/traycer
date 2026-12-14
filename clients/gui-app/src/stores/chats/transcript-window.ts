@@ -3910,7 +3910,13 @@ function seatSnapshotTailRecords(
           confirmsBodyProof: input.confirmsBodyProof,
           witnesses,
         })
-      : { window: servedBase, messages: preferred };
+      : settleRetainedAssistantSiblings({
+          window: servedBase,
+          serve: { messages: tail.messages },
+          selected: preferred,
+          confirmsBodyProof: false,
+          witnesses,
+        });
   const retainedLiveInterviews = liveInterviewMessageIds(
     completeBase.liveMessages,
   );
@@ -8689,9 +8695,32 @@ function applySiblingPrefixes(
   return { message, remaining };
 }
 
+/** An unnamed serve cannot place a block it omits or describes incompatibly. */
+function keepPositionalSiblingBody(
+  window: TranscriptWindow,
+  selected: Extract<OpenMessage, { role: "assistant" }>,
+  prefixes: readonly RetainedSiblingPrefix[],
+): typeof selected {
+  if (prefixes.length === 0) return selected;
+  const held = heldMessageCopy(window, selected.messageId);
+  if (
+    held?.role !== "assistant" ||
+    assistantTurnKey(held) !== assistantTurnKey(selected)
+  )
+    return selected;
+  const oldBlocks = uniqueSnapshotBlocks(held.blocks);
+  const newBlocks = uniqueSnapshotBlocks(selected.blocks);
+  const losesPrefix = prefixes.some(
+    (prefix) =>
+      carriesSiblingPrefix(oldBlocks.get(prefix.blockId), prefix) &&
+      !carriesSiblingPrefix(newBlocks.get(prefix.blockId), prefix),
+  );
+  return losesPrefix ? held : selected;
+}
+
 function settleRetainedAssistantSiblings(input: {
   readonly window: TranscriptWindow;
-  readonly serve: BodyProofServe;
+  readonly serve: BodyProofServe | Pick<BodyProofServe, "messages">;
   readonly selected: readonly OpenMessage[];
   readonly confirmsBodyProof: boolean;
   readonly witnesses: ImageWitnessStore | null;
@@ -8700,11 +8729,14 @@ function settleRetainedAssistantSiblings(input: {
   readonly messages: readonly OpenMessage[];
 } {
   const { window, serve, selected, confirmsBodyProof, witnesses } = input;
+  const namedServe = "rowIds" in serve ? serve : null;
+  const confirmingServe = confirmsBodyProof ? namedServe : null;
   if (window.retainedAssistantSiblings.size === 0)
     return {
-      window: confirmsBodyProof
-        ? confirmPassiveFollowBodies(window, serve, selected)
-        : window,
+      window:
+        confirmingServe === null
+          ? window
+          : confirmPassiveFollowBodies(window, confirmingServe, selected),
       messages: selected,
     };
 
@@ -8726,17 +8758,22 @@ function settleRetainedAssistantSiblings(input: {
     );
     if (installed !== message)
       witnesses?.carryRewrittenCopy(message, installed);
+    if (namedServe === null)
+      return keepPositionalSiblingBody(window, installed, remaining);
     if (remaining.length === 0) retained.delete(message.messageId);
     else if (remaining.length !== record.prefixes.length)
       retained.set(message.messageId, { ...record, prefixes: remaining });
     return installed;
   });
-  if (confirmsBodyProof)
-    retireReplacedSiblingOwners(window, serve, messages, retained);
+  // Positional tails can carry the same record before they name its row.
+  if (namedServe === null) return { window, messages };
+  if (confirmingServe !== null)
+    retireReplacedSiblingOwners(window, confirmingServe, messages, retained);
   const withRetained = { ...window, retainedAssistantSiblings: retained };
-  const proved = confirmsBodyProof
-    ? confirmPassiveFollowBodies(withRetained, serve, messages)
-    : withRetained;
+  const proved =
+    confirmingServe === null
+      ? withRetained
+      : confirmPassiveFollowBodies(withRetained, confirmingServe, messages);
   return { window: fenceRetainedAssistantSiblings(proved), messages };
 }
 

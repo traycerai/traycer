@@ -1336,10 +1336,11 @@ function readerEndArrivalProven(input: {
     return false;
   if (travel?.kind !== "gesture" || travel.accountedTop === null) return false;
   const residual = geometry.scrollTop - travel.accountedTop;
+  const shift = readerEndShift(list, candidate);
+  if (shift === null) return false;
   const requiredTravel = Math.max(
     0,
-    candidate.targetContentEnd -
-      geometry.clientHeight -
+    endScrollTopOf(candidate.targetContentEnd, geometry, shift) -
       candidate.scrollTopAtGesture,
   );
   if (
@@ -4929,6 +4930,7 @@ export function useChatTimelineFollowLatch(
         if (
           !event.defaultPrevented &&
           candidate.generation === readerGestureGenerationRef.current &&
+          isChatTimelineGeometryMeasurable(readScrollGeometry(node)) &&
           isChatTimelineAtStrictBottom(readScrollGeometry(node))
         )
           grantFollow("reader-wheel-at-end");
@@ -4999,6 +5001,7 @@ export function useChatTimelineFollowLatch(
         wheel &&
         direction === "toward-end" &&
         !permissionRef.current &&
+        isChatTimelineGeometryMeasurable(readScrollGeometry(node)) &&
         isChatTimelineAtStrictBottom(readScrollGeometry(node))
       ) {
         grantFollow("reader-wheel-at-end");

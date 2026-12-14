@@ -9513,6 +9513,8 @@ describe("ChatMessages scroll policy", () => {
       "confirmation",
       "wheel before confirmation",
       "desktop held jump",
+      "hidden confirmation",
+      "hidden jump",
     ] as const)(
       "waits for the displayed terminal after the saved owner is declared unavailable (%s)",
       async (action) => {
@@ -9652,9 +9654,37 @@ describe("ChatMessages scroll policy", () => {
           expect(end).not.toHaveBeenCalled();
         }
         const confirmed = { ...base, snapshotProvisionalMessageIds: [] };
+        const prepareHidden = async (): Promise<void> => {
+          if (action !== "hidden confirmation" && action !== "hidden jump")
+            return;
+          view.rerenderWith({ visible: false });
+          await waitForNavigationSettle();
+          if (action === "hidden jump") {
+            act(() => handle.store.getState().requestTranscriptOrdinal(20));
+            view.rerenderWith({ transcriptJumpPending: true });
+          }
+        };
+        await prepareHidden();
         act(() => handle.store.setState({ transcriptWindow: confirmed }));
         view.rerenderWith({ transcriptWindow: confirmed });
         await waitForNavigationSettle();
+        if (action === "hidden jump") {
+          view.rerenderWith({ visible: true });
+          await waitForNavigationSettle();
+          expect(end).not.toHaveBeenCalled();
+          expect(pendingHydrationRestore(identity)).toBeNull();
+          expect(handle.store.getState().jumpTargetOrdinal).toBe(20);
+          view.unmount();
+          return;
+        }
+        if (action === "hidden confirmation") {
+          expect(end).not.toHaveBeenCalled();
+          expect(pendingHydrationRestore(identity)?.anchorRowKey).toBe(
+            owner.id,
+          );
+          view.rerenderWith({ visible: true });
+          await waitForNavigationSettle();
+        }
         if (heldJump) {
           expect(handle.store.getState().jumpTargetOrdinal).toBe(20);
           expect

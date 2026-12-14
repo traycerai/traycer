@@ -6554,6 +6554,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const replayEndIfNeeded = useEffectEvent((mode: string): boolean => {
     if (parkedRowRef.current !== null) {
+      if (pendingHydrationRestoreAnchorIdRef.current !== null) return true;
       showLatestOnReplay();
       return true;
     }
@@ -7333,6 +7334,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
   );
   useEffect(() => {
+    if (!visible) return;
     const anchorId = pendingHydrationRestoreAnchorIdRef.current;
     if (anchorId === null) return;
     const holdParkedRow = (
@@ -7521,6 +7523,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     rawSavedTabState,
     restoreSavedPosition,
     revealRowInSlice,
+    visible,
   ]);
 
   const onMinimapItemSelect = useCallback(

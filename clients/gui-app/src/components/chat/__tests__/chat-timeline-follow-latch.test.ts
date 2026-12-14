@@ -2043,6 +2043,46 @@ describe("useChatTimelineFollowLatch", () => {
     expect(onFollowIntentChange).toHaveBeenCalledWith(true);
   });
 
+  it.each(["direct", "relayed"] as const)(
+    "withholds %s wheel follow until the viewport is measurable",
+    (source) => {
+      const node = shim.makeNode({
+        scrollTop: 0,
+        scrollHeight: 0,
+        clientHeight: 0,
+      });
+      const onFollowIntentChange = vi.fn();
+      renderHook(() =>
+        useChatTimelineFollowLatch(makeFakeListRef(node), false, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          onFollowIntentChange,
+        }),
+      );
+      const wheel = () => {
+        if (source === "direct")
+          node.dispatchEvent(
+            new WheelEvent("wheel", { deltaY: 120, bubbles: true }),
+          );
+        else
+          node.dispatchEvent(
+            new CustomEvent(SANDBOX_SCROLL_GESTURE_EVENT, {
+              bubbles: true,
+              detail: { direction: "toward-end", source: "wheel" },
+            }),
+          );
+      };
+      wheel();
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      shim.setGeometry(node, {
+        scrollTop: 500,
+        scrollHeight: 1000,
+        clientHeight: 500,
+      });
+      wheel();
+      expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+    },
+  );
+
   it.each([false, true])(
     "tracks only uncanceled Ctrl-wheel scrolls: canceled=%s",
     (canceled) => {
@@ -3469,6 +3509,20 @@ describe("useChatTimelineFollowLatch", () => {
       shim.setGeometry(node, { scrollTop: 1000 });
       fireNativeScroll(node);
 
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+    });
+
+    it("does not attribute an indistinguishable later offset to a short wheel", () => {
+      const { node, onFollowIntentChange } = freeShortOfEndWithWheelDown();
+      shim.setGeometry(node, { scrollTop: 850 });
+      fireNativeScroll(node);
+      // The later report may be a layout write; it has no input attribution.
+      shim.setGeometry(node, { scrollTop: 1000 });
+      fireNativeScroll(node);
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+      node.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 40, bubbles: true }),
+      );
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
     });
 
@@ -7437,6 +7491,14 @@ describe("useChatTimelineFollowLatch", () => {
         ).toBe(readerTravel);
       },
     );
+
+    it("credits a wheel to the shifted tail when shrink does not move the viewport", () => {
+      const { node, listRef, onFollowIntentChange } = mountDetachedReader();
+      listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX - 50);
+      shim.setGeometry(node, { scrollHeight: 1450, scrollTop: 950 });
+      fireNativeScroll(node);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+    });
 
     it("does not reattach a reader at an end the list may have moved unreadably", () => {
       const { node, listRef, onFollowIntentChange } = mountDetachedReader();

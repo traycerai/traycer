@@ -344,7 +344,7 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
     test.setTimeout(60_000);
     await page.setViewportSize(VIEWPORT);
     await page.goto(
-      `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&turns=${String(TURNS)}&splitTurn=${String(SPLIT_TURN)}&skeletonChunkMs=300&tailBytes=512&incompleteRow=${encodeURIComponent(OWNER)}`,
+      `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&turns=${String(TURNS)}&splitTurn=${String(SPLIT_TURN)}&skeletonChunkMs=300&tailBytes=512&incompleteRow=${encodeURIComponent(OWNER)}&proofSession=1`,
     );
     await page.waitForFunction(() => "__chatScrollProbe" in window);
     await waitForSkeletonComplete(page);
@@ -652,6 +652,13 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
   test("a first-turn owner without a registered session cannot claim destination proof", async ({
     page,
   }) => {
+    await page.clock.install();
+    const endNavigations: string[] = [];
+    page.on("console", (message) => {
+      const line = message.text();
+      if (line.includes("[transcript] end navigation"))
+        endNavigations.push(line);
+    });
     const firstTurn = "assistant:turn-0";
     await coldMount(
       page,
@@ -666,8 +673,10 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
       true,
     );
     expect(await isNamed(page, firstTurn)).toBe(true);
+    await page.clock.fastForward(65_000);
     const view = await settle(page, 20);
     expect(view.mode).toBe("free-scrolling");
+    expect(endNavigations).toHaveLength(0);
     expect(
       await page.evaluate(() => window.__chatScrollProbe.pendingRestore()),
     ).not.toBeNull();
