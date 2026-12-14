@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture } from "./support/fixtures.ts";
 
 // A task's "⋯" on the phone's History list offers Labels → Factory, first in
 // the submenu, marked System, and wholly on screen. This pins the row's place,
@@ -31,7 +31,39 @@ for (const theme of ["dark", "light"] as const) {
       await expect(
         page.getByRole("menu").last().locator('[role^="menuitem"]').first(),
       ).toHaveText(/Factory/);
-      await nextFrames(page, 2);
+      const submenu = page.getByRole("menu").last();
+      await expect(submenu).toHaveAttribute("data-state", "open");
+      await factory.evaluate(async (element) => {
+        const menu = element.closest('[role="menu"]');
+        if (menu === null) throw new Error("Factory is outside its submenu");
+        let stableFrames = 0;
+        let previous: DOMRect | null = null;
+        while (stableFrames < 4) {
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => resolve());
+          });
+          const animations = menu.getAnimations({ subtree: true });
+          const animating = animations.some(
+            (animation) =>
+              animation.playState !== "finished" &&
+              animation.playState !== "idle",
+          );
+          const current = element.getBoundingClientRect();
+          if (
+            animating ||
+            previous === null ||
+            current.x !== previous.x ||
+            current.y !== previous.y ||
+            current.width !== previous.width ||
+            current.height !== previous.height
+          ) {
+            stableFrames = 0;
+          } else {
+            stableFrames += 1;
+          }
+          previous = current;
+        }
+      });
 
       const box = await factory.boundingBox();
       const viewport = page.viewportSize();
