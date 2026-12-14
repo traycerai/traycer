@@ -70,6 +70,28 @@ export const claimShutdownResponseSchema = lazySchema(() =>
   ]),
 );
 
+/**
+ * @1.3 adds two refusals of the update's own claim (`restartCause: "update"`),
+ * each keeping the staged build from replacing the running host:
+ *
+ * - `update-unverified`: the host checked the staged build against its signed
+ *   release and the check failed.
+ * - `update-unchecked`: the host could not run that check now.
+ *
+ * Waiting for work to finish clears neither, so the caller ends this update
+ * attempt instead of waiting on it. The host answers them only to a @1.3
+ * caller and only on a claim carrying the update cause; an older caller gets
+ * `busy`, the one denial its schema accepts.
+ */
+export const claimShutdownResponseSchemaV13 = lazySchema(() =>
+  z.union([
+    z.object({ granted: z.object({ token: z.string().min(1) }) }),
+    z.object({ denied: z.literal("busy") }),
+    z.object({ denied: z.literal("update-unverified") }),
+    z.object({ denied: z.literal("update-unchecked") }),
+  ]),
+);
+
 export const commitShutdownRequestSchema = lazySchema(() =>
   z.object({
     token: z.string().min(1),

@@ -29,6 +29,7 @@
     "smoke:exit-code": "node scripts/smoke-cli-exit-code.cjs"
   },
   "dependencies": {
+    "@noble/post-quantum": "0.7.1",
     "@sentry/node": "catalog:",
     "commander": "catalog:",
     "node-stream-zip": "catalog:",

@@ -19,7 +19,10 @@ import {
 } from "../internal/host-rpc";
 import { isRefusalAfterRejectedSignIn } from "../internal/sign-in-rejection";
 import { readHostInstallRecord } from "../manifest/host-install";
-import { readHostStagedRecord } from "../manifest/host-staged";
+import {
+  readHostStagedRecordAt,
+  stageCountersignatureEligibility,
+} from "../manifest/host-staged";
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { Environment } from "../runner/environment";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
@@ -375,7 +378,7 @@ async function readStagedObservation(
 ): Promise<StagedObservation> {
   let record;
   try {
-    record = await readHostStagedRecord(environment);
+    record = await readHostStagedRecordAt(hostStagedDir(environment));
   } catch {
     return withoutStageFingerprint(unreadableArtifact());
   }
@@ -387,6 +390,17 @@ async function readStagedObservation(
       absent ? absentArtifact() : unreadableArtifact(),
     );
   }
+  const stagedDir = hostStagedDir(environment);
+  const countersignature = await stageCountersignatureEligibility(
+    stagedDir,
+    record,
+  );
+  // A stage this build knows did not pass the ML-DSA check holds no usable
+  // bytes, the reading `resolveUpdatePlan` takes too, so recovery goes on to
+  // the installed leg or a fresh transfer instead of refusing on it.
+  if (countersignature === "ineligible") {
+    return withoutStageFingerprint(absentArtifact());
+  }
   // As on the install side: the stage's identity comes off the record as
   // parsed, so an unattested stage still says WHICH stage it is.
   const stageFingerprint = record.stageId;
@@ -394,7 +408,9 @@ async function readStagedObservation(
     ...observation,
     stageFingerprint,
   });
-  const stagedDir = hostStagedDir(environment);
+  if (countersignature === "unreadable") {
+    return identified(unreadableArtifact());
+  }
   const executablePath = join(stagedDir, record.executablePath);
   if (!containedPath(stagedDir, executablePath)) {
     return identified(unreadableArtifact());

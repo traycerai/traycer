@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, rename, rm, open } from "node:fs/promises";
 import { join } from "node:path";
 import { withCliScopedFileLock } from "../store/cli-lock";
@@ -12,7 +12,8 @@ import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { cliSharedHomeDir, ensurePrivateDir } from "../store/paths";
 import { fetchTextFromOrigins, type FetchOptions } from "./fetch-resource";
 import { verifyMinisignPayload } from "./minisign";
-import type { ParsedMinisignPublicKey, TrustedKeySet } from "./trusted-keys";
+import { verifyMldsaCountersignature } from "./mldsa";
+import type { TrustedKeySet } from "./trusted-keys";
 
 interface FeedPolicy {
   readonly policyRevision: number;
@@ -47,7 +48,7 @@ export async function readSignedFeed(
     opts.urls ?? signedFeedUrls(opts.feed),
     { ...opts, resource: "feed-envelope" },
     async (body, url, signal) => {
-      const payload = verifyEnvelope(body, url, trusted.keys);
+      const payload = verifyEnvelope(body, url, trusted);
       if (payload.schemaVersion !== 2)
         throw feedError("FEED_UNSUPPORTED_SCHEMA");
       if (payload.feed !== opts.feed) throw feedError("FEED_WRONG_FEED");
@@ -82,10 +83,12 @@ export async function readSignedFeed(
   );
 }
 
+// A build that bakes ML-DSA keys also requires the envelope's `mldsa` field:
+// an ML-DSA-65 countersignature over the payload and the minisign signature.
 export function verifyEnvelope(
   body: string,
   url: string,
-  keys: readonly ParsedMinisignPublicKey[],
+  trusted: TrustedKeySet,
 ): Record<string, unknown> {
   let envelope: unknown;
   try {
@@ -113,13 +116,28 @@ export function verifyEnvelope(
       envelope.payload,
       envelope.signature,
       url,
-      keys,
+      trusted.keys,
     ).keyId;
   } catch {
     throw feedError("FEED_SIGNATURE_INVALID");
   }
   if (keyId.toLowerCase() !== envelope.keyId.toLowerCase())
     throw feedError("FEED_KEY_ID_MISMATCH");
+  if (trusted.mldsaKeys !== null) {
+    try {
+      verifyMldsaCountersignature({
+        signature: "mldsa" in envelope ? envelope.mldsa : null,
+        sourceLabel: url,
+        contentDigest: createHash("blake2b512")
+          .update(envelope.payload, "utf8")
+          .digest(),
+        minisignSignature: Buffer.from(envelope.signature, "utf8"),
+        keys: trusted.mldsaKeys,
+      });
+    } catch {
+      throw feedError("FEED_SIGNATURE_INVALID");
+    }
+  }
   let payload: unknown;
   try {
     payload = JSON.parse(envelope.payload);

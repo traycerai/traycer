@@ -258,6 +258,7 @@ it.each([
       },
     };
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap: null,
@@ -323,6 +324,7 @@ it("a running host stays up when both definition reads fail during pre-swap repa
   };
 
   const handle = createServiceInstallLifecycle({
+    stagedUpdate: false,
     command: "host install",
     environment: "production",
     bootstrap: null,
@@ -396,6 +398,7 @@ describe("31b (bootstrap): the lifecycle's not-installed branch over the real Wi
     };
 
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap: { enableLinger: false, allowSelfInvocation: true },

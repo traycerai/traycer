@@ -325,6 +325,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
           args.noServiceRegister
             ? null
             : createServiceInstallLifecycle({
+                stagedUpdate: false,
                 environment: ctx.runtime.environment,
                 command: "host install",
                 bootstrap: {
