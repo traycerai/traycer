@@ -53,6 +53,11 @@ function seedAwakeStage(
   report();
 }
 
+// Each case boots desktop windows that reset the module registry, so it loads
+// the sandbox fixture's whole module graph afresh inside the case; that load
+// alone took 20 s on a loaded machine. The budget covers it, not a wait.
+const CASE_TIMEOUT_MS = 60_000;
+
 describe("pending sandbox sends across registered account sign-out", () => {
   main.setupMainRetirementSuite();
 
@@ -714,5 +719,6 @@ describe("pending sandbox sends across registered account sign-out", () => {
         }
       }
     },
+    CASE_TIMEOUT_MS,
   );
 });

@@ -361,7 +361,7 @@ function deleteLandingDraftWithUndo(
       : {
           expireUndo: () => {
             undoAvailable = false;
-            if (current()) retirement.finish();
+            retirement.finish();
           },
         }),
   };
