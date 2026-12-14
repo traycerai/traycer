@@ -1671,6 +1671,7 @@ function ScopedLocalSignInOwner(props: {
           key={`${active.hostId}:${active.state.providerId}`}
           attempt={active}
           scopeUsable={scopeUsable ? scope.hostId === active.hostId : false}
+          readHostAtDispatch={scope.readHostAtDispatch}
           onClose={() =>
             setAttempt((current) => (current === active ? null : current))
           }
@@ -1699,9 +1700,10 @@ function scopedLocalSignInSelectionIsCurrent(
 function ScopedLocalSignInDialog(props: {
   readonly attempt: ScopedLocalSignInAttempt;
   readonly scopeUsable: boolean;
+  readonly readHostAtDispatch: HostScope["readHostAtDispatch"];
   readonly onClose: () => void;
 }): ReactNode {
-  const { attempt, scopeUsable, onClose } = props;
+  const { attempt, scopeUsable, readHostAtDispatch, onClose } = props;
   const { hostId, hostName, mode, isSelectedHostLocal } = attempt;
   const client = useHostClientForHostId(hostId);
   const readiness = useReactiveHostReadiness(client);
@@ -1758,6 +1760,7 @@ function ScopedLocalSignInDialog(props: {
               return (
                 readyRef.current &&
                 scopedLocalSignInSelectionIsCurrent(attempt) &&
+                readHostAtDispatch(hostId)?.hostId === hostId &&
                 currentReadiness.hostId === hostId &&
                 currentReadiness.canExecute &&
                 current !== undefined &&
