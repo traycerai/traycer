@@ -123,9 +123,14 @@ export function TaskLabelsSubmenu(props: {
         className="w-max wrap-anywhere data-[side=left]:translate-x-[max(0px,calc(100%_-_var(--radix-popper-available-width)))] data-[side=right]:translate-x-[min(0px,calc(var(--radix-popper-available-width)_-_100%))]"
         onFocusOutside={(event) => {
           // Moved over its menu, it can open under a resting mouse pointer,
-          // which then leaves the Labels row and hands focus to the menu: a
-          // pointer on the submenu itself is never leaving it.
-          if (subContentRef.current?.matches(":hover") === true) {
+          // which then leaves the Labels row and hands focus to the menu
+          // itself: a pointer on the submenu is not leaving it. Focus moved to
+          // one of the menu's rows (the keyboard) still closes it.
+          if (
+            event.target instanceof HTMLElement &&
+            event.target.getAttribute("role") === "menu" &&
+            subContentRef.current?.matches(":hover") === true
+          ) {
             event.preventDefault();
           }
         }}
