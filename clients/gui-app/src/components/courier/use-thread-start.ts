@@ -8,7 +8,6 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import type { ThreadStart } from "@traycer/protocol/host/epic/thread-starts";
 import { useThreadAnchorSeen } from "@/components/courier/use-thread-anchor-text";
-import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -39,7 +38,7 @@ const HIDDEN_BOT_REFRESH_MS = 30_000;
  *
  * Read from the computer that holds the thread (its bot's), one request at a
  * time, shared with every other view of the same thread here, and asked again
- * when the thread is opened, on focus, when that computer is reachable again,
+ * when the thread is opened, on focus, when that computer can be asked again,
  * and when the bot's chat is seen to change, which also withdraws a
  * `removed`.
  */
@@ -74,7 +73,8 @@ export function useThreadStart(input: {
         : resolveNamedHostClient(binding, record.hostId),
     [binding, record.hostId],
   );
-  const viewerUserId = useReactiveHostReadiness(client).requestContextUserId;
+  const readiness = useReactiveHostReadiness(client);
+  const viewerUserId = readiness.requestContextUserId;
   const source = useMemo(
     () =>
       anchorMessageId === null ||
@@ -106,7 +106,7 @@ export function useThreadStart(input: {
     reader?.refresh();
   }, [reader]);
   useRefetchOnWindowFocus(refresh);
-  useRefreshWhenReachable(record.hostId, reader);
+  useRefreshWhenReady(readiness.canExecute, reader);
   useChangedWhenBotChanges(record.botUpdatedAt, reader);
   useEffect(() => {
     if (reader === null || record.botUpdatedAt !== null) return undefined;
@@ -123,8 +123,8 @@ export function useThreadStart(input: {
         reader === null ? () => undefined : reader.subscribe(listener),
       [reader],
     ),
-    () => reader?.current ?? "unknown",
-    () => "unknown",
+    (): ThreadStart => reader?.current ?? "unknown",
+    (): ThreadStart => "unknown",
   );
   const seen = useThreadAnchorSeen({
     taskId,
@@ -158,19 +158,20 @@ function useHeldReader(
   );
 }
 
-/** Asks again when the thread's computer turns reachable after it was not. */
-function useRefreshWhenReachable(
-  hostId: string | null,
+/**
+ * Asks again when the thread's computer can be asked again after it could
+ * not: its directory row regained an address, or the viewer's sign-in came
+ * back.
+ */
+function useRefreshWhenReady(
+  canExecute: boolean,
   reader: ThreadStartReader | null,
 ): void {
-  const reachable = useHostReachability(hostId ?? "").status === "reachable";
-  const wasReachable = useRef(reachable);
+  const couldExecute = useRef(canExecute);
   useEffect(() => {
-    if (reachable && !wasReachable.current && hostId !== null) {
-      reader?.refresh();
-    }
-    wasReachable.current = reachable;
-  }, [hostId, reachable, reader]);
+    if (canExecute && !couldExecute.current) reader?.refresh();
+    couldExecute.current = canExecute;
+  }, [canExecute, reader]);
 }
 
 /** Tells the reader when the bot's record shows its chat changed. */
