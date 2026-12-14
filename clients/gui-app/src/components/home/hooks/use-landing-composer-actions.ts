@@ -1134,19 +1134,19 @@ export function useLandingComposerActions(
             const placed =
               settlement.kind === "closed"
                 ? { kind: "missing" as const }
-                : tabCommandCoordinator.replaceDraftWithEpicGuarded(
-                    {
+                : tabCommandCoordinator.replaceDraftWithEpicGuarded({
+                    command: {
                       draftId: attempt.draftId,
                       epicId,
                       epicTabId: tabId,
                       epicName: epicTitle,
                     },
                     current,
-                    consumed,
+                    postConsumeCurrent: consumed,
                     consume,
-                    () => witness.state,
-                    publish,
-                  );
+                    consumptionState: () => witness.state,
+                    publishTaskMetadata: publish,
+                  });
             if (placed.kind === "veto" || placed.kind === "uncertain") return;
             if (placed.kind === "missing") {
               if (consume() !== "consumed" || !consumed()) return;
@@ -3004,20 +3004,20 @@ function placeStagedDesktopTask(input: {
     !useLandingDraftStore
       .getState()
       .drafts.some((draft) => draft.id === draftId);
-  const placed = tabCommandCoordinator.replaceDraftWithEpicGuarded(
-    { draftId, epicId, epicTabId: tabId, epicName: epicTitle },
+  const placed = tabCommandCoordinator.replaceDraftWithEpicGuarded({
+    command: { draftId, epicId, epicTabId: tabId, epicName: epicTitle },
     current,
-    owned,
-    () => {
+    postConsumeCurrent: owned,
+    consume: () => {
       const result = desktop.consume();
       if (result !== "consumed") return result;
       return owned() && pruneGuardedRecoveryDraft(history) && owned()
         ? "consumed"
         : "uncertain";
     },
-    () => desktop.consumptionState(),
-    input.publish,
-  );
+    consumptionState: () => desktop.consumptionState(),
+    publishTaskMetadata: input.publish,
+  });
   if (placed.kind !== "replaced" || !owned()) return null;
   if (placed.activate)
     navigateToTabIntent(
