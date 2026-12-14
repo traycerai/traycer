@@ -21,6 +21,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import {
+  NO_QUEUED_MESSAGE_STAGES,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
 import type { CourierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
   CourierBotDoingContext,
@@ -152,6 +156,7 @@ interface DockState {
   readonly view: ViewState;
   readonly question: boolean;
   readonly queue: boolean;
+  readonly reconnecting: boolean;
   readonly tintTranscript: boolean;
 }
 
@@ -486,6 +491,7 @@ function startState(): DockState {
     view: view === "detailed" ? "detailed" : "bots",
     question: query.get("question") === "1",
     queue: query.get("queue") === "1",
+    reconnecting: query.get("reconnecting") === "1",
     tintTranscript: query.get("tintTranscript") === "1",
   };
 }
@@ -604,7 +610,18 @@ export function LowerDockRowFixture(): ReactElement {
                 data-chat-lower-surfaces-overlay=""
               >
                 <div className="pointer-events-none">
-                  <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+                  <QueuedMessageStagesContext
+                    value={
+                      state.reconnecting
+                        ? {
+                            ...NO_QUEUED_MESSAGE_STAGES,
+                            streamReconnecting: true,
+                          }
+                        : NO_QUEUED_MESSAGE_STAGES
+                    }
+                  >
+                    <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+                  </QueuedMessageStagesContext>
                 </div>
               </div>
             </CourierBotDoingContext>

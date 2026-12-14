@@ -104,7 +104,7 @@ export function ChatAccumulatedChangesPanel(
   const changes = restore.accumulatedFileChanges;
   const opener = useChatSnapshotDiffOpener();
   // Attached above the composer because its pill is the open one (L-142):
-  // no header of its own, actions in the pill row, body resizable.
+  // no header of its own, actions in the open list's bar, body resizable.
   const attached = useChatDockSectionAttached("filesChanged");
   const [open, setOpen] = useState(false);
   const [confirmUndoAll, setConfirmUndoAll] = useState(false);
@@ -198,8 +198,8 @@ export function ChatAccumulatedChangesPanel(
 
   // The header's two actions, written once: in the dock's full row they close
   // the header strip, and while this panel is the attached one they are
-  // portalled to the right end of the pill row (L-142). Same buttons, same
-  // gates, same pending spinner - only the node they land in differs.
+  // portalled to the bar at the top right of the open list. Same buttons,
+  // same gates, same pending spinner - only the node they land in differs.
   const actions = (
     <>
       {reviewAll === null ? null : (

@@ -19,22 +19,10 @@ const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
   "discord",
 ]);
 
-/**
- * GitHub and Sentry settings stay closed until the provider-generic
- * current-install carrier can filter them. An advertised row does not prove
- * that stored settings belong to the current account. An empty set does not
- * guess or compare an install key. Slack follows the server-filtered read.
- */
-const CURRENT_INSTALL_CARRIER: Readonly<
-  Record<"personal" | "team", ReadonlySet<string>>
-> = {
-  personal: new Set(),
-  team: new Set(),
-};
-
 export type BotTriggerServiceAdvertisement = {
   readonly provider: ConnectorProviderId;
   readonly installKey: string | null;
+  readonly accountName: string | null;
   readonly connected: boolean;
   readonly descriptor: ConnectorBindingSchema;
 };
@@ -53,6 +41,7 @@ export function advertisementsFromDescriptors(
       cards.push({
         provider: entry.provider,
         installKey: null,
+        accountName: null,
         connected: false,
         descriptor: entry.bindingSchema,
       });
@@ -62,6 +51,7 @@ export function advertisementsFromDescriptors(
       cards.push({
         provider: entry.provider,
         installKey: install.installKey,
+        accountName: install.accountDisplayName,
         connected: true,
         descriptor: entry.bindingSchema,
       });
@@ -92,29 +82,37 @@ export function isBotKey(bot: ConnectorBotKey): boolean {
   );
 }
 
-function installKeyCarrierCovers(
-  provider: string,
-  environmentKind: "personal" | "team" | null,
-): boolean {
-  if (environmentKind === null) return false;
-  return CURRENT_INSTALL_CARRIER[environmentKind].has(provider);
-}
-
-/** Channel providers belong on Channels. GitHub and Sentry settings stay closed. */
+/**
+ * The server filters bindings to the environment's current installs.
+ * Only channel providers have a separate section in the dialog.
+ */
 export function visibleTriggerServices(
   services: readonly BotTriggerServiceAdvertisement[],
-  environmentKind: "personal" | "team" | null,
 ): readonly BotTriggerServiceAdvertisement[] {
-  return services.filter((service) => {
-    if (!connectorProviderIdSchema.safeParse(service.provider).success) {
-      return false;
-    }
-    if (CHANNEL_PROVIDERS.has(service.provider)) return false;
-    if (service.provider === "github" || service.provider === "sentry") {
-      return installKeyCarrierCovers(service.provider, environmentKind);
-    }
-    return true;
-  });
+  return services.filter(
+    (service) =>
+      connectorProviderIdSchema.safeParse(service.provider).success &&
+      !CHANNEL_PROVIDERS.has(service.provider),
+  );
+}
+
+/**
+ * Descriptors can refresh before bindings. GitHub has one card per account
+ * and no retained install after disconnect. Sentry retains its settings
+ * while disconnected, but a replacement install must not inherit them.
+ */
+export function bindingBelongsToCard(
+  binding: Pick<ConnectorBindingRead, "provider" | "installKey">,
+  service: BotTriggerServiceAdvertisement,
+): boolean {
+  if (binding.provider !== service.provider) return false;
+  if (
+    service.provider === "github" ||
+    (service.provider === "sentry" && service.connected)
+  ) {
+    return binding.installKey === service.installKey;
+  }
+  return true;
 }
 
 /** Webhook has no Connectors row. Every other unconnected trigger service does. */
@@ -185,6 +183,7 @@ export function selectionComplete(
   triggers: readonly TriggerDraft[],
   descriptor: ConnectorBindingSchema,
 ): boolean {
+  if (triggers.length === 0) return false;
   return triggers.every((trigger) => {
     const definition = descriptor.triggers.find(
       (candidate) => candidate.kind === trigger.kind,

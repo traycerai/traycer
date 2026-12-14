@@ -1,4 +1,20 @@
 import {
+  host,
+  PUSH_SCHEMA,
+  deferred,
+  type Deferred,
+  triggerInput,
+  EPIC_ID,
+  OWNER_ID,
+  BOT_ID,
+  KEY,
+  STORED,
+  dialogState,
+  openDialog,
+  saveButton,
+  setupDialogChannelsHooks,
+} from "./bot-settings-dialog-channels-support";
+import {
   act,
   fireEvent,
   screen,
@@ -6,8 +22,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
-import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import { describe, expect, it } from "vitest";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   DISABLED_SLACK,
@@ -26,102 +41,6 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
-import {
-  host,
-  EPIC_ID,
-  OWNER_ID,
-  BOT_ID,
-  KEY,
-  STORED,
-  dialogState,
-  openDialog,
-  saveButton,
-  setupDialogChannelsHooks,
-} from "./bot-settings-dialog-channels-support";
-
-// The host layer is not under test here: the dialog's own fields reach a host
-// client, a support probe or a host mutation, none of which this suite can
-// stand up without a host runtime. Each stub below answers "nothing to do" for
-// the field it feeds, so only Name and the Channels section are live.
-//
-// - Support probe: reads the process-wide RPC tier plan, which only a booted
-//   app sets. Answering false keeps Mascot and Description read-only and adds
-//   no write to Save.
-//   A test names the methods its host has in `host.methods`.
-vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/host/use-host-supports-method")
-  >()),
-  useHostSupportsMethod: (
-    _hostId: string | null,
-    method: string | { readonly method: string },
-  ) => host.methods.has(typeof method === "string" ? method : method.method),
-}));
-// - Host client and directory row: both resolve through a mounted host runtime.
-vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/host/use-host-client-for-host-id")
-  >()),
-  useHostClientForHostId: () => null,
-  useHostDirectoryEntryForHostId: () => null,
-}));
-// - Host mutations and the rename commit: Save adds none of these writes here,
-//   so they only have to exist.
-vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/epic/use-epic-chat-mutations")
-  >()),
-  useEpicArchiveChats: () => ({
-    mutateAsync: async (input: {
-      readonly chats: ReadonlyArray<{ readonly chatId: string }>;
-    }) => {
-      host.archived.push(...input.chats.map((chat) => chat.chatId));
-      if (host.archiveGate !== null) await host.archiveGate;
-      return input.chats.map(() => ({
-        status: "fulfilled",
-        value: { updated: true },
-      }));
-    },
-  }),
-}));
-vi.mock(
-  "@/hooks/epic/use-epic-set-chat-appearance-mutation",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/epic/use-epic-set-chat-appearance-mutation")
-    >()),
-    useEpicSetChatAppearance: () => ({
-      mutateAsync: async (input: { readonly appearance: ChatAppearance }) => {
-        host.appearanceWrites += 1;
-        host.onAppearanceWrite(input.appearance);
-        if (host.appearanceGate !== null) await host.appearanceGate;
-        if (host.appearanceAnswerLost) {
-          throw new Error("the host connection dropped");
-        }
-        return { updated: host.appearanceUpdated };
-      },
-    }),
-  }),
-);
-vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
-  useRenameCanvasTabCommit: () => () => Promise.resolve(true),
-}));
-// - Archive's route: reads the record-write routing snapshot of a booted app.
-vi.mock(
-  "@/hooks/epic/use-epic-record-mutation-client",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/epic/use-epic-record-mutation-client")
-    >()),
-    useRecordWriteServingHostId: (hostId: string | null) => hostId,
-  }),
-);
-// - The viewport query: jsdom has no media-query layout; the dialog form is
-//   the one under test, not the phone sheet.
-vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
-  useIsMobileViewport: () => false,
-}));
 
 setupDialogChannelsHooks();
 
@@ -449,19 +368,7 @@ describe("a Save that lost to another writer in another workspace", () => {
 
 const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
   provider: "linear",
-  bindingSchema: {
-    scopeKinds: ["repo"],
-    triggers: [
-      {
-        kind: "push",
-        label: "Push",
-        sender: "either",
-        requiresExistingConversation: false,
-        addressesBot: false,
-        parameters: [{ key: "branch", type: "string", required: true }],
-      },
-    ],
-  },
+  bindingSchema: PUSH_SCHEMA,
   installs: [{ installKey: "L1", accountDisplayName: null }],
 };
 
@@ -476,7 +383,7 @@ const LINEAR_ROW: ConnectorBindingWrite = {
 
 const JIRA_DESCRIPTOR: ConnectorTriggerDescriptor = {
   provider: "jira",
-  bindingSchema: LINEAR_DESCRIPTOR.bindingSchema,
+  bindingSchema: PUSH_SCHEMA,
   installs: [{ installKey: "J1", accountDisplayName: null }],
 };
 
@@ -488,25 +395,6 @@ const JIRA_ROW: ConnectorBindingWrite = {
   installKey: "J1",
   ...KEY,
 };
-
-function triggerInput(testId: string): HTMLInputElement {
-  const element = screen.getByTestId(testId);
-  if (!(element instanceof HTMLInputElement)) throw new Error(testId);
-  return element;
-}
-
-interface Deferred {
-  readonly promise: Promise<void>;
-  resolve: () => void;
-}
-
-function deferred(): Deferred {
-  let resolve = (): void => undefined;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
 describe("the bot settings dialog's Triggers section", () => {
   it.each([
@@ -582,14 +470,14 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
   });
 
-  it("draws a stored row when the provider is listed with no installs, and does not draw GitHub", async () => {
+  it("draws a stored row when the provider is listed with no installs, and draws GitHub beside it", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
       bindings: [LINEAR_ROW],
       descriptors: [
         {
           provider: "github",
-          bindingSchema: LINEAR_DESCRIPTOR.bindingSchema,
+          bindingSchema: PUSH_SCHEMA,
           installs: [{ installKey: "G1", accountDisplayName: "octocat" }],
         },
         { ...LINEAR_DESCRIPTOR, installs: [] },
@@ -606,7 +494,8 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(
       within(dialog).getByTestId("bot-trigger-connectors-linear"),
     ).toBeTruthy();
-    expect(within(dialog).queryByText("GitHub")).toBeNull();
+    expect(within(dialog).getByText("GitHub")).toBeTruthy();
+    expect(within(dialog).getByText("octocat")).toBeTruthy();
     await waitFor(() => {
       expect(saveButton().disabled).toBe(false);
     });
@@ -686,7 +575,7 @@ describe("the bot settings dialog's Triggers section", () => {
     );
     fireEvent.change(linear, { target: { value: "release" } });
     fireEvent.change(jira, { target: { value: "held" } });
-    server.state.optionsClosed = ["jira"];
+    server.state.optionsClosed = ["J1"];
     await act(async () => {
       await dialogState.queryClient.invalidateQueries({
         queryKey: ["bot-connector-settings", "options"],

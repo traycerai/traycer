@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   chatProjection,
@@ -46,6 +47,77 @@ export const host = {
   archiveGate: ((): Promise<void> | null => null)(),
 };
 
+// Each test opts in to host methods. Without a running host, the other
+// fields stay read-only and Save only writes to the fake connector server.
+vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-supports-method")
+  >()),
+  useHostSupportsMethod: (
+    _hostId: string | null,
+    method: string | { readonly method: string },
+  ) => host.methods.has(typeof method === "string" ? method : method.method),
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-client-for-host-id")
+  >()),
+  useHostClientForHostId: () => null,
+  useHostDirectoryEntryForHostId: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-epic-chat-mutations")
+  >()),
+  useEpicArchiveChats: () => ({
+    mutateAsync: async (input: {
+      readonly chats: ReadonlyArray<{ readonly chatId: string }>;
+    }) => {
+      host.archived.push(...input.chats.map((chat) => chat.chatId));
+      if (host.archiveGate !== null) await host.archiveGate;
+      return input.chats.map(() => ({
+        status: "fulfilled",
+        value: { updated: true },
+      }));
+    },
+  }),
+}));
+vi.mock(
+  "@/hooks/epic/use-epic-set-chat-appearance-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-set-chat-appearance-mutation")
+    >()),
+    useEpicSetChatAppearance: () => ({
+      mutateAsync: async (input: { readonly appearance: ChatAppearance }) => {
+        host.appearanceWrites += 1;
+        host.onAppearanceWrite(input.appearance);
+        if (host.appearanceGate !== null) await host.appearanceGate;
+        if (host.appearanceAnswerLost) {
+          throw new Error("the host connection dropped");
+        }
+        return { updated: host.appearanceUpdated };
+      },
+    }),
+  }),
+);
+vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
+  useRenameCanvasTabCommit: () => () => Promise.resolve(true),
+}));
+vi.mock(
+  "@/hooks/epic/use-epic-record-mutation-client",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-record-mutation-client")
+    >()),
+    useRecordWriteServingHostId: (hostId: string | null) => hostId,
+  }),
+);
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => false,
+}));
+
 export const EPIC_ID = "task-dialog-channels";
 export const HOST_ID = "host-dialog-channels";
 export const OWNER_ID = "owner-dialog-channels";
@@ -65,6 +137,39 @@ export const STORED: ConnectorBindingWrite = {
   ]),
   ...KEY,
 };
+
+export const PUSH_SCHEMA: ConnectorBindingSchema = {
+  scopeKinds: ["repo"],
+  triggers: [
+    {
+      kind: "push",
+      label: "Push",
+      sender: "either",
+      requiresExistingConversation: false,
+      addressesBot: false,
+      parameters: [{ key: "branch", type: "string", required: true }],
+    },
+  ],
+};
+
+export function triggerInput(testId: string): HTMLInputElement {
+  const element = screen.getByTestId(testId);
+  if (!(element instanceof HTMLInputElement)) throw new Error(testId);
+  return element;
+}
+
+export interface Deferred {
+  readonly promise: Promise<void>;
+  resolve: () => void;
+}
+
+export function deferred(): Deferred {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 export const dialogState: {
   queryClient: QueryClient;

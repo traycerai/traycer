@@ -14,6 +14,10 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, useIsPresent, type Transition } from "motion/react";
 import * as m from "motion/react-m";
 import { ChatDockCompactStripContext } from "@/components/chat/chat-dock-compact-context";
+import {
+  cancelActiveDockPanelResize,
+  registerDockPanelResize,
+} from "@/components/chat/chat-dock-panel-resize";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   CHAT_DOCK_SECTION_NAME,
@@ -32,13 +36,14 @@ import {
 import { cn } from "@/lib/utils";
 
 /**
- * The node in the pill row that an OPEN pill's actions are portalled into.
+ * The node an OPEN pill's actions are portalled into: a slim bar at the
+ * top right of the open list, under the pill.
  *
- * L-142 puts "Review all / Undo all" and "Stop all" at the right end of the
- * pill row rather than inside the panel, so the panel below the pills is pure
- * content. A portal rather than a prop because the
+ * "Review all / Undo all" and "Stop all" stand there rather than in the
+ * panel's own header, which an attached panel drops (its pill is its
+ * header). A portal rather than a prop because the
  * actions are made of the panel's own state - pending mutations, gates,
- * confirm dialogs - and lifting them into the strip would mean lifting all of
+ * confirm dialogs - and lifting them into the slot would mean lifting all of
  * that with them, or duplicating it.
  *
  * `null` is "no strip on this surface", which is the landing composer and the
@@ -57,26 +62,6 @@ export const ChatDockPillActionsHostProvider =
  * says. Two things follow from that, and this flag is what both read.
  */
 const ChatDockPanelLeavingContext = createContext(false);
-
-/**
- * Cancel callback for the single attached-panel resize drag currently in
- * flight, if any. Read by the chip, pill-actions and slot Escape handlers
- * instead of a global keydown listener so no global listener ever swallows
- * Escape from a modal dialog or leaves a stale capture after pointer loss.
- */
-let activeDockPanelResizeCancel: (() => void) | null = null;
-
-/**
- * Cancels an active attached-panel resize drag, restoring the saved size
- * without writing to storage. Returns true when a drag was active so the
- * caller's Escape handler leaves the panel open.
- */
-export function cancelActiveDockPanelResize(): boolean {
-  const cancel = activeDockPanelResizeCancel;
-  if (cancel === null) return false;
-  cancel();
-  return true;
-}
 
 /**
  * Holds the dock's answer still for a copy of a panel that is on its way out,
@@ -120,11 +105,12 @@ function ChatDockAttachedPanelSection(props: {
 }
 
 /**
- * One attached panel's actions, drawn at the right end of the pill row.
+ * One attached panel's actions, drawn in the bar at the top right of the open
+ * list.
  *
- * Renders nothing until the strip's host node exists, which is the same commit
- * the strip first paints in - so an attached panel's actions arrive with it
- * rather than a frame later.
+ * Renders nothing until the slot's host node exists. The slot reports it from
+ * the commit it first paints in, and React draws the update a ref callback
+ * schedules before the browser paints, so the actions arrive with the list.
  */
 export function ChatDockPillActions(props: {
   readonly children: ReactNode;
@@ -132,11 +118,11 @@ export function ChatDockPillActions(props: {
   const host = useContext(ChatDockPillActionsHostContext);
   const leaving = useContext(ChatDockPanelLeavingContext);
   // A panel that is fading out portals nothing. Its rows are behind `inert`
-  // inside the ghost, but the actions are PORTALLED into the pill row - out
-  // of that subtree, and therefore live and clickable - so a swap would put
-  // two sets of header actions side by side for the length of the crossfade,
-  // one of them belonging to a panel that is no longer open. The actions
-  // follow the panel being DRAWN (L-150).
+  // inside the ghost, but the actions are PORTALLED into the slot's actions
+  // bar - out of that subtree, and therefore live and clickable - so a swap
+  // would put two sets of header actions side by side for the length of the
+  // crossfade, one of them belonging to a panel that is no longer open. The
+  // actions follow the panel being DRAWN (L-150).
   if (host === null || leaving) return null;
   return createPortal(props.children, host);
 }
@@ -529,9 +515,11 @@ export function ChatDockAttachedPanelSlot(props: {
   readonly settled: boolean;
   /** Called when Escape is pressed inside the panel (and not cancelling a resize drag). */
   readonly onEscape?: () => void;
+  /** Receives the bar the open panel's actions are portalled into. */
+  readonly actionsRef: (node: HTMLDivElement | null) => void;
   readonly children: ReactNode;
 }): ReactNode {
-  const { onEscape } = props;
+  const { onEscape, actionsRef } = props;
   const motionEnabled = useMotionEnabled();
   const present = useIsPresent();
   const slotRef = useRef<HTMLDivElement | null>(null);
@@ -628,13 +616,11 @@ export function ChatDockAttachedPanelSlot(props: {
         cancelDrag();
       }
     };
-    activeDockPanelResizeCancel = cancelDrag;
+    const unregister = registerDockPanelResize(cancelDrag);
     window.addEventListener("blur", onWindowBlur);
     document.addEventListener("focusin", onFocusIn, true);
     dragCleanupRef.current = () => {
-      if (activeDockPanelResizeCancel === cancelDrag) {
-        activeDockPanelResizeCancel = null;
-      }
+      unregister();
       window.removeEventListener("blur", onWindowBlur);
       document.removeEventListener("focusin", onFocusIn, true);
     };
@@ -795,6 +781,12 @@ export function ChatDockAttachedPanelSlot(props: {
               />
             </div>
           ) : null}
+          {/* Empty, and no height, while the panel has no actions. */}
+          <div
+            ref={actionsRef}
+            data-testid="chat-dock-pill-actions"
+            className="flex shrink-0 items-center justify-end gap-1 px-2 pt-1.5 empty:hidden"
+          />
           {/* The crossfade stage: `relative` so a leaving panel can lie over
               the one that replaced it, and nothing else - its height is the
               INCOMING panel's, which is what the slot eases to.

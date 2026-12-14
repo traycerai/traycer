@@ -1,3 +1,15 @@
+import {
+  host,
+  EPIC_ID,
+  OWNER_ID,
+  BOT_ID,
+  KEY,
+  STORED,
+  dialogState,
+  openDialog,
+  saveButton,
+  setupDialogChannelsHooks,
+} from "./bot-settings-dialog-channels-support";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,102 +34,6 @@ import {
 } from "@/lib/task-bots/mascot-mark";
 import { mascotPng } from "@/lib/task-bots/mascot-png";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import {
-  host,
-  EPIC_ID,
-  OWNER_ID,
-  BOT_ID,
-  KEY,
-  STORED,
-  dialogState,
-  openDialog,
-  saveButton,
-  setupDialogChannelsHooks,
-} from "./bot-settings-dialog-channels-support";
-
-// The host layer is not under test here: the dialog's own fields reach a host
-// client, a support probe or a host mutation, none of which this suite can
-// stand up without a host runtime. Each stub below answers "nothing to do" for
-// the field it feeds, so only Name and the Channels section are live.
-//
-// - Support probe: reads the process-wide RPC tier plan, which only a booted
-//   app sets. Answering false keeps Mascot and Description read-only and adds
-//   no write to Save.
-//   A test names the methods its host has in `host.methods`.
-vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/host/use-host-supports-method")
-  >()),
-  useHostSupportsMethod: (
-    _hostId: string | null,
-    method: string | { readonly method: string },
-  ) => host.methods.has(typeof method === "string" ? method : method.method),
-}));
-// - Host client and directory row: both resolve through a mounted host runtime.
-vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/host/use-host-client-for-host-id")
-  >()),
-  useHostClientForHostId: () => null,
-  useHostDirectoryEntryForHostId: () => null,
-}));
-// - Host mutations and the rename commit: Save adds none of these writes here,
-//   so they only have to exist.
-vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/epic/use-epic-chat-mutations")
-  >()),
-  useEpicArchiveChats: () => ({
-    mutateAsync: async (input: {
-      readonly chats: ReadonlyArray<{ readonly chatId: string }>;
-    }) => {
-      host.archived.push(...input.chats.map((chat) => chat.chatId));
-      if (host.archiveGate !== null) await host.archiveGate;
-      return input.chats.map(() => ({
-        status: "fulfilled",
-        value: { updated: true },
-      }));
-    },
-  }),
-}));
-vi.mock(
-  "@/hooks/epic/use-epic-set-chat-appearance-mutation",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/epic/use-epic-set-chat-appearance-mutation")
-    >()),
-    useEpicSetChatAppearance: () => ({
-      mutateAsync: async (input: { readonly appearance: ChatAppearance }) => {
-        host.appearanceWrites += 1;
-        host.onAppearanceWrite(input.appearance);
-        if (host.appearanceGate !== null) await host.appearanceGate;
-        if (host.appearanceAnswerLost) {
-          throw new Error("the host connection dropped");
-        }
-        return { updated: host.appearanceUpdated };
-      },
-    }),
-  }),
-);
-vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
-  useRenameCanvasTabCommit: () => () => Promise.resolve(true),
-}));
-// - Archive's route: reads the record-write routing snapshot of a booted app.
-vi.mock(
-  "@/hooks/epic/use-epic-record-mutation-client",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/epic/use-epic-record-mutation-client")
-    >()),
-    useRecordWriteServingHostId: (hostId: string | null) => hostId,
-  }),
-);
-// - The viewport query: jsdom has no media-query layout; the dialog form is
-//   the one under test, not the phone sheet.
-vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
-  useIsMobileViewport: () => false,
-}));
 
 setupDialogChannelsHooks();
 

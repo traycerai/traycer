@@ -5,6 +5,7 @@ import {
   MODES,
   PHONES,
   expectOnScreen,
+  holdFinger,
   openDrawer,
   readNarrowMenus,
   rowOf,
@@ -39,31 +40,6 @@ async function tapOpenCard(
   await page.touchscreen.tap(x, y);
   await expect(page.getByTestId("task-row-hover-card")).toBeVisible();
   await page.mouse.move(phone.width - 4, 4);
-}
-
-/** A hold of a finger on a point, as the browser delivers it, then its lift. */
-async function holdFinger(
-  page: Page,
-  point: { readonly x: number; readonly y: number },
-  holdMs: number,
-): Promise<{ readonly lift: () => Promise<void> }> {
-  const cdp = await page.context().newCDPSession(page);
-  const touch = [{ x: point.x, y: point.y, id: 1 }];
-  await cdp.send("Input.dispatchTouchEvent", {
-    type: "touchStart",
-    touchPoints: touch,
-  });
-  // Past the long press that opens a menu: the wait is the claim.
-  await page.waitForTimeout(holdMs);
-  return {
-    lift: async () => {
-      await cdp.send("Input.dispatchTouchEvent", {
-        type: "touchEnd",
-        touchPoints: [],
-      });
-      await cdp.detach();
-    },
-  };
 }
 
 /** A point on a row's title: not its card button, and a place a click opens the task. */

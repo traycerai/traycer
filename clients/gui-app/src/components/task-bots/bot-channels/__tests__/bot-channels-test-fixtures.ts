@@ -112,7 +112,7 @@ interface ServerState {
   bindingsGate: Promise<void> | null;
   /** Holds each options read until it settles. */
   optionsGate: Promise<void> | null;
-  /** Providers whose options read answers not connected. */
+  /** Installs whose options read answers not connected. */
   optionsClosed: readonly string[];
   /** When set, the options list has a second page holding these. */
   moreOptions: Array<{ key: string; label: string }> | null;
@@ -386,7 +386,7 @@ function answerRead(
         }
       );
     case "options.list":
-      if (state.optionsClosed.includes(request.query.provider))
+      if (state.optionsClosed.includes(request.query.installKey))
         return { kind: "not_connected" };
       if (state.optionsFailureByCursor !== null) {
         const failure =

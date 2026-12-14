@@ -76,6 +76,33 @@ export type FocusedComposerKind = "landing" | "chat-tile";
  * provider" / "Select PC" items so users drill one level into a
  * picker without leaving the palette.
  */
+/** Parent bot presentation metadata for a thread row in the pane opener. */
+export interface OpenerChatParentMeta {
+  /** Resolved parent bot chat id, or `null` when the parent bot is unavailable. */
+  readonly botChatId: string | null;
+  /** Saved mascot appearance for a local bot, or `null` for cloud / fallback. */
+  readonly appearance: ChatAppearance | null;
+  /** Parent bot display name, or `"Bot unavailable"`. */
+  readonly label: string;
+}
+
+/** Shared chat presentation metadata for the pane opener's Bots, Threads, and Workers pages. */
+export interface OpenerChatRowMeta {
+  readonly kind: "bot" | "thread" | "worker" | "legacy-chat";
+  /** Chat id used for mascot derivation (local id or cloud chatId). */
+  readonly chatId: string;
+  /** Saved mascot appearance for a local bot, or `null` for cloud / non-bots. */
+  readonly appearance: ChatAppearance | null;
+  /** Non-viewer owner label (collaborator name, `"Teammate"`, or `"Team computer"`), or `null`. */
+  readonly ownerLabel: string | null;
+  /** Whether this row itself is archived (`archivedAt !== null` or cloud `isArchived`). */
+  readonly archived: boolean;
+  /** Local activity tier (`"idle"` for cloud-only rows). */
+  readonly activity: "turn" | "background" | "idle";
+  /** Parent bot metadata for threads; `null` for non-threads. */
+  readonly parentBot: OpenerChatParentMeta | null;
+}
+
 export interface CommandItem {
   readonly id: string;
   readonly label: string;
@@ -126,7 +153,7 @@ export interface CommandItem {
     readonly chatId: string;
     readonly appearance: ChatAppearance | null;
   };
-  /** Agent-tree presentation metadata used by the unified Agents opener. */
+  /** Agent-tree presentation metadata used by the Workers opener. */
   readonly agentTreeRow?: {
     readonly nodeId: string;
     readonly depth: number;
@@ -134,6 +161,10 @@ export interface CommandItem {
     readonly hasChildren: boolean;
     readonly activity: "turn" | "background" | "idle";
   };
+  /** Chat presentation metadata used by the Bots, Threads, and Workers openers. */
+  readonly openerChatRow?: OpenerChatRowMeta;
+  /** Non-selectable status notice for an empty, loading, or failed opener sub-page. */
+  readonly statusNotice?: "loading" | "error" | "empty";
   /** Artifact-tree presentation metadata used by the Artifacts opener. */
   readonly artifactTreeRow?: {
     readonly epicId: string;

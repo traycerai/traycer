@@ -122,8 +122,9 @@ export function CourierBotBubble(props: {
         // `SHOWN_WHILE_POINTED` in courier-bubble-actions.tsx decides.
         focusable &&
           cn(
-            "transition-colors pointer-fine:hover:border-foreground/25 pointer-fine:focus-visible:border-foreground/25",
-            "pointer-fine:group-has-[[data-courier-line]:hover]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_:focus-visible]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_[data-state=open]]/courier-bubble:border-foreground/25",
+            "transition-colors pointer-fine:not-in-[[data-courier-menu-open]]:hover:border-foreground/25 pointer-fine:focus-visible:border-foreground/25",
+            "pointer-fine:not-in-[[data-courier-menu-open]]:group-has-[[data-courier-line]:hover]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_:focus-visible]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_[data-state=open]]/courier-bubble:border-foreground/25",
+            "pointer-fine:not-in-[[data-courier-menu-open]]:in-[[data-courier-row-box]:hover]:border-foreground/25",
             COURIER_TAP_RING,
           ),
       )}

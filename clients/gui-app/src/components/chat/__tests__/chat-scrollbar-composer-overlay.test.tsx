@@ -453,7 +453,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       // with pt-4 for normal spacing and pt-2 for close, or the focus layout's
       // row; the gutter never carries any.
       expect(source).toMatch(
-        /frame\.block,[\s\S]*function composerFrame\([\s\S]*gutter: "px-2", block: "py-0\.5"[\s\S]*gutter: "px-4",\s*block: COMPOSER_TOP_PADDING\[topSpacing\]/,
+        /frame\.block,[\s\S]*function composerFrame\([\s\S]*gutter: "px-2", block: topJoin === null \? "py-0\.5" : "pb-0\.5"[\s\S]*gutter: "px-4",\s*block: COMPOSER_TOP_PADDING\[topSpacing\]/,
       );
       expect(source).toMatch(
         /const COMPOSER_TOP_PADDING\b[^=]*=[^{]*\{\s*normal: "pt-4 pb-4",\s*close: "pt-2 pb-4",\s*connected: "pb-4",\s*\};/,

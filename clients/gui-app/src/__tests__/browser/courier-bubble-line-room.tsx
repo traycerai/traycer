@@ -13,6 +13,10 @@ import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import {
+  SandboxSetupTranscriptContext,
+  type SandboxSetupTranscript,
+} from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -121,6 +125,12 @@ const STREAM =
  */
 const NO_SCOPE =
   new URLSearchParams(window.location.search).get("scope") === "none";
+/**
+ * `?toolswitch=1`: a sandbox tools update timed at the first message, drawn
+ * above it in the same virtual-list item.
+ */
+const TOOL_SWITCH =
+  new URLSearchParams(window.location.search).get("toolswitch") === "1";
 const STREAM_ROW_INDEX = 40;
 const STREAM_ROW_ID = `message-${String(STREAM_ROW_INDEX)}`;
 const TEAMMATE_ID = "courier-bubble-line-room-teammate";
@@ -129,6 +139,19 @@ const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 /** Noon, so a few minutes either way stay on one local day. */
 const START = Date.UTC(2026, 5, 10, 12, 0, 0);
+const TOOL_SWITCH_TRANSCRIPT: SandboxSetupTranscript | null = TOOL_SWITCH
+  ? {
+      cards: null,
+      binding: null,
+      toolSwitches: [
+        {
+          switchId: "fixture-tool-switch",
+          createdAt: START,
+          changes: [{ tool: "node", previous: "20.11", current: "22.0" }],
+        },
+      ],
+    }
+  : null;
 
 function toolSegment(
   id: string,
@@ -695,6 +718,13 @@ function Conversation(): ReactNode {
       subagentDrillIn={subagentDrillIn}
     />
   );
+  const content = TOOL_SWITCH ? (
+    <SandboxSetupTranscriptContext value={TOOL_SWITCH_TRANSCRIPT}>
+      {list}
+    </SandboxSetupTranscriptContext>
+  ) : (
+    list
+  );
   return (
     <CourierSkinContext value>
       <div
@@ -704,7 +734,7 @@ function Conversation(): ReactNode {
       >
         <TileMinimapScope tileInstanceId={INSTANCE_ID}>
           {NO_SCOPE ? (
-            list
+            content
           ) : (
             <CourierConversationScope
               taskId={EPIC_ID}
@@ -715,7 +745,7 @@ function Conversation(): ReactNode {
               messages={messages}
               transcriptWindow={null}
             >
-              {list}
+              {content}
             </CourierConversationScope>
           )}
         </TileMinimapScope>

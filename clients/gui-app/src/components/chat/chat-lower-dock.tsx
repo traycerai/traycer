@@ -2,7 +2,6 @@ import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   use,
   useCallback,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -33,14 +32,12 @@ import {
   useChatQueueCollapsed,
 } from "@/stores/chats/chat-dock-open-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 
 import {
   ChatDockCompactStrip,
   ChatDockCompactStripProvider,
 } from "@/components/chat/chat-dock-compact-strip";
 import {
-  cancelActiveDockPanelResize,
   ChatDockAttachedPanelSlot,
   ChatDockPillActionsHostProvider,
 } from "@/components/chat/chat-dock-attached-panel";
@@ -55,6 +52,7 @@ import { dockMemberMaterialised } from "@/components/chat/chat-dock-fold";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import type { ChatPinnedStackTopSpacing } from "@/components/chat/chat-pinned-stack";
+import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 
 /** One dock row's hotspot, registered by the tile regardless of which of the
  *  two anchors (the full row in the frame below, or the compact chip in the
@@ -85,7 +83,9 @@ export interface DockRowHotspot {
  *
  * One frame tucked under the composer, not a stack of cards: `-mb-px` plus
  * `border-b-0` is what makes the dock and the input read as one surface, and
- * the panels inside it draw their own `border-t` separators.
+ * the panels inside it draw their own `border-t` separators. As wide as the
+ * box, whose top corners square under it (`ComposerTopJoinContext`), so the
+ * two read as one shape.
  *
  * The fill is `bg-foreground/3`, not the `bg-muted/30` this frame used to
  * carry. gui-app's AGENTS.md bans a muted fill on a RAISED surface: every
@@ -100,7 +100,17 @@ export interface DockRowHotspot {
  * bordered box with nothing in it is not a frame, it is a bug.
  */
 const DOCK_FRAME_CLASS =
-  "@container relative isolate mx-3 -mb-px overflow-hidden rounded-t-lg border border-b-0 border-border bg-canvas empty:hidden before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3";
+  "@container relative isolate -mb-px overflow-hidden rounded-t-lg border border-b-0 border-border bg-canvas empty:hidden before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3";
+
+/** The side gutter, the one `chat-composer.tsx` gives the box below. */
+function dockGutter(oneRowBelow: boolean): string {
+  return oneRowBelow ? "px-2" : "px-4";
+}
+
+const DOCK_TOP_PADDING: Readonly<Record<ChatPinnedStackTopSpacing, string>> = {
+  compact: "pt-2",
+  normal: "pt-4",
+};
 
 export interface ChatLowerDockProps {
   readonly snapshotLoaded: boolean;
@@ -215,6 +225,10 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   const lead = use(ChatDockRowLeadContext);
   const courierSkin = useCourierSkin();
   const readingWidth = useReadingWidthStyle();
+  // The composer below on its one row (a phone on its side keeps the dock
+  // visible) takes the narrower gutter, and the frame standing on it takes
+  // the same, so the two keep one width.
+  const oneRowBelow = use(ComposerFocusLayoutContext);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const workerListOpen = useChatDockWorkerListOpen(props.epicId, props.chatId);
   // The node an open pill's actions are portalled into. State rather than a
@@ -276,23 +290,6 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
       )
       ?.focus();
   }, [strip, openSection]);
-  useEffect(() => {
-    if (pillActionsHost === null || openSection === null) return undefined;
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      if (cancelActiveDockPanelResize()) {
-        event.preventDefault();
-        return;
-      }
-      if (useEpicDndStore.getState().activeSource !== null) return;
-      event.preventDefault();
-      handleEscapeAttached();
-    };
-    pillActionsHost.addEventListener("keydown", onKeyDown);
-    return () => {
-      pillActionsHost.removeEventListener("keydown", onKeyDown);
-    };
-  }, [pillActionsHost, openSection, handleEscapeAttached]);
   // ONE slot, kept mounted across a switch and keyed by nothing (L-152): the
   // pills are a switcher over a single box, so replacing what is inside it
   // must ease the box's height from one content's to the other's rather than
@@ -308,6 +305,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
         separated={anyRowVisible || queueVisible}
         settled={stripSettled}
         onEscape={handleEscapeAttached}
+        actionsRef={setPillActionsHost}
       >
         {attached}
       </ChatDockAttachedPanelSlot>
@@ -324,14 +322,12 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
     return null;
   }
 
-  const topPadding = props.topSpacing === "compact" ? "pt-2" : "pt-4";
-
   return (
     <ChatDockCompactStripProvider value={drawnStrip}>
       <ChatDockPillActionsHostProvider value={pillActionsHost}>
         <div
           ref={dockRef}
-          className="pointer-events-none px-4"
+          className={cn("pointer-events-none", dockGutter(oneRowBelow))}
           data-testid="chat-lower-dock"
         >
           <div
@@ -357,7 +353,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
                 ? "pointer-events-none"
                 : "pointer-events-auto bg-canvas",
               readingWidth.className,
-              topPadding,
+              DOCK_TOP_PADDING[props.topSpacing],
             )}
             style={{ maxWidth: readingWidth.maxWidth }}
           >
@@ -384,7 +380,6 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
             >
               {lead}
               <ChatDockCompactStrip
-                actionsRef={setPillActionsHost}
                 snapshotLoaded={props.snapshotLoaded}
                 onSettled={markStripSettled}
               />

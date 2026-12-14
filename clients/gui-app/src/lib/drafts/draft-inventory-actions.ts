@@ -16,6 +16,8 @@ import type { UseNavigateResult } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { PoolDraftRow } from "@/lib/drafts/pool-drafts";
 import type { HostRpcRegistry } from "@/lib/host";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
@@ -43,6 +45,7 @@ import {
   composerDraftWrite,
   newChatTarget,
   requiredChatTarget,
+  runSettingsFromDraftEcho,
 } from "@/lib/drafts/draft-write-codec";
 import { returnedSandboxFor } from "@/lib/sandboxes/returned-sandbox";
 import { activateTabIntent } from "@/lib/tab-navigation";
@@ -51,6 +54,7 @@ import {
   resourceEpicTabIntent,
 } from "@/lib/tab-navigation/intents";
 import {
+  applyComposerHostDeleteAtAddress,
   applyComposerHostDocument,
   readComposerDraftSnapshot,
   useComposerDraftStore,
@@ -60,14 +64,19 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
+  applyNewChatHostDelete,
   applyNewChatHostDocument,
+  findNewChatByDraftId,
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   draftHasWorkInFlight,
   offerDesktopLandingUndo,
+  sameLandingDraftWorkspace,
+  sameNullableChatRunSettings,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -383,6 +392,114 @@ function restoreLandingDraft(
     durability: "in-memory",
   });
   return restored ? id : null;
+}
+
+type OrdinaryDraftMirror = DraftState | NewConversationModalDraftPatch;
+
+/**
+ * Reconcile a confirmed ordinary pool delete against clean local content.
+ * A new-chat head read started before the delete can still be in flight.
+ */
+export function capturePoolDraftMirrorDeletion(
+  row: PoolDraftRow,
+): (() => void) | null {
+  if (row.kind === "landing" || row.ownerHostId === POOL_HOST_ID) return null;
+  const read =
+    row.kind === "chat"
+      ? () => readComposerDraftSnapshot(row)
+      : () =>
+          useNewConversationModalStore.getState().draftPatchesByEpicId[
+            row.epicId
+          ];
+  const atPress = read();
+  if (
+    atPress?.draftId === row.id &&
+    !poolDeleteMatchesMirror(row, atPress, undefined)
+  ) {
+    return null;
+  }
+  return () => {
+    // The live mirror is responsible for its own tombstones and successors.
+    if (hasDraftMirrorSession(row.ownerHostId)) return;
+    const current = read();
+    if (
+      current?.draftId === row.id &&
+      !poolDeleteMatchesMirror(row, current, atPress)
+    ) {
+      return;
+    }
+    if (row.kind === "chat") {
+      if (current?.draftId === row.id) {
+        applyComposerHostDeleteAtAddress(row, row.id);
+      }
+      return;
+    }
+    const held = findNewChatByDraftId(row.id);
+    if (held === null || held.epicId === row.epicId) {
+      applyNewChatHostDelete(row.id);
+    }
+  };
+}
+
+function poolDeleteStillMatchesPress(
+  row: PoolDraftRow,
+  atPress: OrdinaryDraftMirror,
+  current: OrdinaryDraftMirror,
+): boolean {
+  // A caret change or a refreshed copy of the published head can land
+  // while Delete is in flight without adding a local edit.
+  return (
+    current.generation === atPress.generation &&
+    ((current.revision === atPress.revision &&
+      current.hostRevision === atPress.hostRevision &&
+      current.content === atPress.content) ||
+      poolDraftMirrorHasPublishedContent(row, current))
+  );
+}
+
+function poolDeleteMatchesMirror(
+  row: PoolDraftRow,
+  mirror: OrdinaryDraftMirror,
+  atPress: OrdinaryDraftMirror | undefined,
+): boolean {
+  if (
+    mirror.ownerHostId !== row.ownerHostId ||
+    mirror.generation > mirror.syncedGeneration
+  ) {
+    return false;
+  }
+  if (atPress?.draftId === row.id) {
+    return poolDeleteStillMatchesPress(row, atPress, mirror);
+  }
+  // A caret move also advances recency, without changing the draft.
+  return (
+    mirror.lastTouchedAt <= row.lastTouchedAt ||
+    poolDraftMirrorHasPublishedContent(row, mirror)
+  );
+}
+
+function poolDraftMirrorHasPublishedContent(
+  row: PoolDraftRow,
+  mirror: OrdinaryDraftMirror,
+): boolean {
+  if (
+    mirror.content === null ||
+    !sameDraftHostContent(mirror.content, row.poolDraft.portable.content)
+  ) {
+    return false;
+  }
+  if (!("settings" in mirror)) return true;
+  const { workspace, portable } = row.poolDraft;
+  return (
+    sameNullableChatRunSettings(
+      mirror.settings,
+      runSettingsFromDraftEcho(portable.runSettings, mirror.settings),
+    ) &&
+    (mirror.workspace === workspace ||
+      (mirror.workspace !== null &&
+        workspace !== null &&
+        sameLandingDraftWorkspace(mirror.workspace, workspace)))
+  );
 }
 
 /**

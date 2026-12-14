@@ -19,6 +19,7 @@ import {
   COURIER_PERSON_REPLY_AUTHOR,
   courierPersonName,
   courierReplyQuoteAuthor,
+  courierReplyQuoteFirstBlock,
   courierReplyQuoteOf,
   replyQuoteTargetOf,
   type CourierReplyQuote,
@@ -768,7 +769,7 @@ function UserMessageReplyQuote(props: {
         quotedAuthor,
         message.senderUserId === undefined,
       )}
-      text={quote.lines.find((line) => line.trim().length > 0) ?? ""}
+      text={courierReplyQuoteFirstBlock(quote)}
       target={target}
     />
   );

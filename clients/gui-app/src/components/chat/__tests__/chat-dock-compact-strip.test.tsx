@@ -90,7 +90,6 @@ function stripUi(value: ChatDockCompactStripValue, snapshotLoaded: boolean) {
     <TooltipProvider delayDuration={0}>
       <ChatDockCompactStripProvider value={value}>
         <ChatDockCompactStrip
-          actionsRef={() => undefined}
           snapshotLoaded={snapshotLoaded}
           onSettled={() => undefined}
         />
@@ -136,11 +135,7 @@ describe("<ChatDockCompactStrip />", () => {
   it("renders nothing outside a provider", () => {
     const { container } = render(
       <TooltipProvider delayDuration={0}>
-        <ChatDockCompactStrip
-          actionsRef={() => undefined}
-          snapshotLoaded
-          onSettled={() => undefined}
-        />
+        <ChatDockCompactStrip snapshotLoaded onSettled={() => undefined} />
       </TooltipProvider>,
     );
 

@@ -84,10 +84,13 @@ import {
 import { ChatStateLineContext } from "@/components/epic-canvas/renderers/chat-state-line";
 import type { SubagentDockView } from "@/components/chat/segments/subagent-open-as-chat";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
-  CourierViewEyeScope,
-  VIEW_EYE_WORDS_AFTER_SWITCH_MS,
-} from "@/components/courier/courier-detailed-view-toggle";
+  restoreElementSizeProps,
+  stubElementRectWidth,
+  stubElementSizeProp,
+} from "@/__tests__/stub-element-size";
+import { CourierViewEyeScope } from "@/components/courier/courier-detailed-view-toggle";
 import {
   RestoredChatComposerOwner,
   RestoredChatComposerSnapshot,
@@ -168,6 +171,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  restoreElementSizeProps();
+  DeliverableResizeObserver.instances.clear();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
   coolAllEpics();
@@ -536,11 +542,7 @@ describe("the view eye in a chat's lower surface", () => {
       return eyes()[0];
     }
 
-    function isOpen(eye: HTMLElement): boolean {
-      return eye.getAttribute("data-open") === "true";
-    }
-
-    it("keeps the focus and the words as the eye moves into its own row and back", () => {
+    it("keeps the focus as the eye moves into its own row and back", () => {
       vi.useFakeTimers();
       mountSimple({});
       const inFooter = theEye();
@@ -567,16 +569,9 @@ describe("the view eye in a chat's lower surface", () => {
       ).toBe(inRow);
       expect(screen.getByTestId("full-question-card")).toBeTruthy();
       expect(document.activeElement).toBe(inRow);
-      expect(isOpen(inRow)).toBe(true);
 
       // The card's own focus, a frame later, yields to the eye.
       frame();
-      expect(document.activeElement).toBe(inRow);
-
-      act(() => {
-        vi.advanceTimersByTime(VIEW_EYE_WORDS_AFTER_SWITCH_MS);
-      });
-      expect(isOpen(inRow)).toBe(false);
       expect(document.activeElement).toBe(inRow);
 
       // And back to the bots view: the eye returns to the footer row.
@@ -590,13 +585,8 @@ describe("the view eye in a chat's lower surface", () => {
       ).toBe(backInFooter);
       expect(bareRow()).toBeNull();
       expect(document.activeElement).toBe(backInFooter);
-      expect(isOpen(backInFooter)).toBe(true);
       frame();
       expect(document.activeElement).toBe(backInFooter);
-      act(() => {
-        vi.advanceTimersByTime(VIEW_EYE_WORDS_AFTER_SWITCH_MS);
-      });
-      expect(isOpen(backInFooter)).toBe(false);
     });
 
     it("hands no focus to the eye that a press without focus moves", () => {
@@ -607,7 +597,6 @@ describe("the view eye in a chat's lower surface", () => {
       frame();
 
       expect(document.activeElement).not.toBe(theEye());
-      expect(isOpen(theEye())).toBe(true);
     });
 
     it("shows no eye in any row while a subagent's conversation is open", () => {
@@ -710,6 +699,65 @@ describe("the view eye in a chat's lower surface", () => {
 
       expect(bareRow()).not.toBeNull();
       expect(eyes()).toHaveLength(1);
+    });
+  });
+
+  describe("the eye's own row (CourierBareEyeRow) room rule", () => {
+    function mountBareRowWithSlotWidth(slotWidth: number): {
+      readonly row: HTMLElement;
+      readonly eye: HTMLElement;
+    } {
+      vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+      render(
+        <ChatLowerInteractionSurfaces
+          {...props({ messageInput: false }, {})}
+        />,
+        "bot",
+        (inner) => inner,
+      );
+      const row = bareRow();
+      if (row === null) throw new Error("no bare eye row");
+      const eye = within(row).getByTestId("courier-detailed-view-toggle");
+      const slot = eye.parentElement?.parentElement;
+      if (slot === null || slot === undefined) {
+        throw new Error("no ViewEyeSlot inside bare eye row");
+      }
+      slot.style.fontSize = "14px";
+      stubElementSizeProp(slot, "clientWidth", slotWidth);
+      stubElementRectWidth(slot, slotWidth);
+      act(() => {
+        DeliverableResizeObserver.deliver();
+      });
+      return { row, eye };
+    }
+
+    it("renders the words and keeps the tooltip shut when the bare row is roomy", () => {
+      const { row, eye } = mountBareRowWithSlotWidth(200);
+
+      expect(
+        within(row).queryByTestId("courier-detailed-view-words"),
+      ).not.toBeNull();
+      act(() => {
+        eye.focus();
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("omits the words and shows a tooltip on focus when the bare row is narrow", () => {
+      const { row, eye } = mountBareRowWithSlotWidth(100);
+
+      expect(
+        within(row).queryByTestId("courier-detailed-view-words"),
+      ).toBeNull();
+      act(() => {
+        eye.focus();
+      });
+      expect(screen.getByRole("tooltip").textContent).toBe("Focused view");
+
+      act(() => {
+        eye.blur();
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
     });
   });
 });
