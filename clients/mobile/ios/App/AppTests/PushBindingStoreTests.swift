@@ -2988,6 +2988,32 @@ final class PushBindingStoreTests: XCTestCase {
         store.testWakeDrained { completion.fulfill() }
         wait(for: [completion], timeout: 5)
     }
+
+    func testExactInt64AcceptsOnlyFiniteIntegersInTheJavaScriptSafeRange() {
+        let safe = 9_007_199_254_740_991.0
+        let accepted: [(Double, Int64)] = [
+            (0, 0), (-0.0, 0), (1, 1), (-1, -1), (42, 42),
+            (safe, 9_007_199_254_740_991), (-safe, -9_007_199_254_740_991),
+        ]
+        for (value, expected) in accepted {
+            XCTAssertEqual(PushBindingPlugin.exactInt64(value), expected, "\(value)")
+        }
+
+        let rejected: [Double] = [
+            safe + 2, -safe - 2, 1e19, -1e19, 1e30, Double.greatestFiniteMagnitude,
+            Double.infinity, -Double.infinity, Double.nan,
+            1.5, -0.5, 0.1, 4_503_599_627_370_495.5,
+        ]
+        for value in rejected {
+            XCTAssertNil(PushBindingPlugin.exactInt64(value), "\(value)")
+        }
+
+        // CFBooleans are NSNumbers too; only genuine 0 and 1 numbers are integers.
+        XCTAssertNil(PushBindingPlugin.exactInt64(NSNumber(value: true)))
+        XCTAssertNil(PushBindingPlugin.exactInt64(NSNumber(value: false)))
+        XCTAssertEqual(PushBindingPlugin.exactInt64(NSNumber(value: 0)), 0)
+        XCTAssertEqual(PushBindingPlugin.exactInt64(NSNumber(value: 1)), 1)
+    }
 }
 
 private struct ParsedPushTaskDescription {
