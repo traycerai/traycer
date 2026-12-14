@@ -3,6 +3,7 @@ import { rmSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-lifecycle-types";
+import type { DesktopStateAdmission } from "../../../ipc-contracts/desktop-state-types";
 import { FakeRenderer, type BootWindow } from "./boot-fixtures";
 
 // The real boot (`runDesktopStartup`): the real window registry, bridge,
@@ -547,6 +548,14 @@ vi.mock("../../host/host-key-pins", () => ({
   installDesktopHostKeyPins: () => undefined,
   setHostKeyPinMismatchEmitter: () => undefined,
 }));
+// A sign-in's bearer is checked against authn's published keys, over the
+// network; here every bearer is authentic for the account it names.
+vi.mock("../../auth/bearer-verifier", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../auth/bearer-verifier")>()),
+  createDesktopBearerVerifier: () => ({
+    verify: () => Promise.resolve(null),
+  }),
+}));
 
 // The quit's stay-open branches all lower the shell's quitting mark, which is
 // how a test sees "the app stayed open" without waiting for nothing.
@@ -659,28 +668,85 @@ export async function bootUnreadyWindow(): Promise<FakeRenderer> {
   return new FakeRenderer(window, invoke);
 }
 
+const ACCOUNT_ID = "synthetic-account";
+
+async function admissionOf(window: BootWindow): Promise<DesktopStateAdmission> {
+  return (await invoke(
+    RunnerHostInvoke.desktopStateAdmission,
+    window,
+  )) as DesktopStateAdmission;
+}
+
+/** The admission a window's account writes are made under, as its renderer reads it. */
+export async function writeAdmission(window: BootWindow): Promise<number> {
+  const admission = await admissionOf(window);
+  return admission.writeAdmissionId ?? admission.admissionId;
+}
+
+/** The window loads the signed-in account's records, as its renderer does once mounted. */
+export async function loadAccount(renderer: FakeRenderer): Promise<void> {
+  const admission = await admissionOf(renderer.window);
+  expect(
+    await invoke(RunnerHostInvoke.desktopStateLoadAccount, renderer.window, {
+      accountId: ACCOUNT_ID,
+      admissionId: admission.admissionId,
+      appliedClearRevision: admission.clearRevision ?? 0,
+      requestId: `load-${renderer.window.windowId}`,
+      importReport: { kind: "complete", values: {} },
+      emailImport: null,
+    }),
+  ).toMatchObject({ kind: "loaded", accountId: ACCOUNT_ID });
+}
+
+/**
+ * The person signs in from the window, which then loads their records: a
+ * window's landing drafts are its account's, so only a window bound to the
+ * signed-in account keeps any.
+ */
+export async function signIn(renderer: FakeRenderer): Promise<void> {
+  expect(
+    await invoke(RunnerHostInvoke.authSessionSet, renderer.window, {
+      status: "signed-in",
+      token: "synthetic-bearer",
+      profile: {
+        userId: ACCOUNT_ID,
+        userName: "Synthetic account",
+        email: "synthetic test identity",
+      },
+      credentialVersion: 0,
+    }),
+  ).toMatchObject({ outcome: "accepted" });
+  await loadAccount(renderer);
+}
+
 /** Saves a new landing draft in the window, as its renderer does. */
 export async function writeDraft(
   renderer: FakeRenderer,
   id: string,
 ): Promise<void> {
-  await invoke(RunnerHostInvoke.perWindowStateUpdate, renderer.window, {
-    landingDraftEdits: [
-      {
-        kind: "create",
-        clearRevision: 0,
-        draft: {
-          id,
-          content: { type: "doc" },
-          selection: null,
-          lastTouchedAt: 1,
-          settings: null,
-          workspace: null,
-          closed: false,
+  const answer = await invoke(
+    RunnerHostInvoke.perWindowStateUpdate,
+    renderer.window,
+    {
+      landingAdmissionId: await writeAdmission(renderer.window),
+      landingDraftEdits: [
+        {
+          kind: "create",
+          clearRevision: 0,
+          draft: {
+            id,
+            content: { type: "doc" },
+            selection: null,
+            lastTouchedAt: 1,
+            settings: null,
+            workspace: null,
+            closed: false,
+          },
         },
-      },
-    ],
-  });
+      ],
+    },
+  );
+  expect(answer).not.toHaveProperty("landingRejected");
 }
 
 /** What the person ends up with once the quit has been decided. */
