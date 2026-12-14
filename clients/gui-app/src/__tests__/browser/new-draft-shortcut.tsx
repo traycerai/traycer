@@ -270,8 +270,8 @@ interface NewDraftShortcutApi {
   readonly activeSurface: () => string | null;
   /** What the active draft is marked as: `task`, `factory`, or `null` unmarked. */
   readonly activeDraftIntro: () => string | null;
-  /** Closes the active draft, which keeps its text, so the next New task opens a fresh one. */
-  readonly closeActiveDraft: () => void;
+  /** What the stored draft behind `surface` is marked as: `task`, `factory`, or `null` unmarked. */
+  readonly introOf: (surface: string) => string | null;
   readonly editorText: (surface: string) => string | null;
   /** What the stored draft behind `surface` holds, drawn or not. */
   readonly storedText: (surface: string) => string | null;
@@ -305,12 +305,11 @@ window.__newDraftShortcut = {
       drafts.find((draft) => draft.id === activeDraftId)?.intro?.kind ?? null
     );
   },
-  closeActiveDraft: () => {
-    const { activeDraftId } = useLandingDraftStore.getState();
-    if (activeDraftId !== null) {
-      useLandingDraftStore.getState().closeDraft(activeDraftId);
-    }
-  },
+  introOf: (surface) =>
+    useLandingDraftStore
+      .getState()
+      .drafts.find((candidate) => `draft:${candidate.id}` === surface)?.intro
+      ?.kind ?? null,
   editorText: (surface) => {
     const editor = document.querySelector(
       `[data-surface-ref="${surface}"] [data-testid="composer-editor"]`,
