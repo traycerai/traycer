@@ -3,7 +3,9 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import {
   courierPersonName,
+  courierReplyExcerpt,
   courierReplyQuoteAuthor,
+  courierReplyQuoteFirstBlock,
   courierReplyQuoteNode,
   courierReplyQuoteOf,
   type CourierReplyQuote,
@@ -540,5 +542,155 @@ describe("courierPersonName", () => {
     expect(courierPersonName("", "user-2")).toBe("Teammate");
     expect(courierPersonName(null, "user-2")).toBe("Teammate");
     expect(courierPersonName("user-2", "user-2")).toBe("Teammate");
+  });
+});
+
+describe("courierReplyExcerpt and courierReplyQuoteFirstBlock", () => {
+  function quoteOf(markdown: string): CourierReplyQuote {
+    const quote = courierReplyQuoteOf(
+      {
+        type: "doc",
+        content: [
+          { ...replyQuoteBlock(BOT, markdown), attrs: undefined },
+          paragraphOf("Got it."),
+        ],
+      },
+      BOT,
+    );
+    if (quote === null) throw new Error("not read as a reply");
+    return quote;
+  }
+
+  it.each<{
+    readonly name: string;
+    readonly markdown: string;
+    readonly excerpt: string;
+    readonly firstBlock: string;
+  }>([
+    {
+      name: "bold with asterisks",
+      markdown: "**The database change** (cloud, staging first):",
+      excerpt: "The database change (cloud, staging first):",
+      firstBlock: "The database change (cloud, staging first):",
+    },
+    {
+      name: "bold with underscores",
+      markdown: "__Staging__ is ready",
+      excerpt: "Staging is ready",
+      firstBlock: "Staging is ready",
+    },
+    {
+      name: "italic with asterisks",
+      markdown: "Run *before* deploy",
+      excerpt: "Run before deploy",
+      firstBlock: "Run before deploy",
+    },
+    {
+      name: "italic with underscores",
+      markdown: "Check _every_ region",
+      excerpt: "Check every region",
+      firstBlock: "Check every region",
+    },
+    {
+      name: "inline code",
+      markdown: "Run `bun run setup` first",
+      excerpt: "Run bun run setup first",
+      firstBlock: "Run bun run setup first",
+    },
+    {
+      name: "a heading followed by a paragraph",
+      markdown: "## Migration plan\n\nDetails follow.",
+      excerpt: "Migration plan · Details follow.",
+      firstBlock: "Migration plan",
+    },
+    {
+      name: "a bullet list",
+      markdown: "- first step\n- second step",
+      excerpt: "first step · second step",
+      firstBlock: "first step",
+    },
+    {
+      name: "a numbered list",
+      markdown: "1. build image\n2. deploy service",
+      excerpt: "build image · deploy service",
+      firstBlock: "build image",
+    },
+    {
+      name: "a link (shows its label, not its URL)",
+      markdown: "See [the runbook](https://example.com/runbook) for details",
+      excerpt: "See the runbook for details",
+      firstBlock: "See the runbook for details",
+    },
+    {
+      name: "an image (shows its alt text)",
+      markdown: "![Architecture diagram](https://example.com/arch.png)",
+      excerpt: "Architecture diagram",
+      firstBlock: "Architecture diagram",
+    },
+    {
+      name: "a table row (no pipes)",
+      markdown: "| Service | Status |\n| --- | --- |\n| API | green |",
+      excerpt: "Service Status API green",
+      firstBlock: "Service Status API green",
+    },
+    {
+      name: "a blockquote",
+      markdown: "> Quoted line\n\nFollow-up",
+      excerpt: "Quoted line · Follow-up",
+      firstBlock: "Quoted line",
+    },
+    {
+      name: "an inline HTML tag",
+      markdown: "Before <strong>label</strong> after",
+      excerpt: "Before label after",
+      firstBlock: "Before label after",
+    },
+    {
+      name: "a code-fence-only message",
+      markdown: "```ts\nconst ready = true;\n```",
+      excerpt: "Code",
+      firstBlock: "Code",
+    },
+    {
+      name: "literal multiplication",
+      markdown: "2 * 3 * 4",
+      excerpt: "2 * 3 * 4",
+      firstBlock: "2 * 3 * 4",
+    },
+    {
+      name: "literal snake_case identifier",
+      markdown: "snake_case_name",
+      excerpt: "snake_case_name",
+      firstBlock: "snake_case_name",
+    },
+    {
+      name: "literal path with underscore",
+      markdown: "src/lib/a_b.ts",
+      excerpt: "src/lib/a_b.ts",
+      firstBlock: "src/lib/a_b.ts",
+    },
+  ])(
+    "formats $name as clean plain text",
+    ({ markdown, excerpt, firstBlock }) => {
+      expect(courierReplyExcerpt(markdown)).toBe(excerpt);
+      expect(courierReplyQuoteFirstBlock(quoteOf(markdown))).toBe(firstBlock);
+    },
+  );
+
+  it("keeps raw markdown in quote.lines and replyQuoteTargetOf messageText", () => {
+    const raw = "**The database change** (cloud, staging first):\n\n- step one";
+    const quote = quoteOf(raw);
+
+    expect(quote.lines).toEqual([
+      "**The database change** (cloud, staging first):",
+      "",
+      "- step one",
+    ]);
+    expect(replyQuoteTargetOf(quote, 5_000)).toEqual({
+      kind: "sent-text",
+      receiverAgentId: "person",
+      messageText: raw,
+      repliedAt: 5_000,
+    });
   });
 });

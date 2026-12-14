@@ -226,6 +226,32 @@ describe("a person's reply in a bot's conversation", () => {
     expect(jumped).toEqual([{ kind: "block", blockId: "send-1" }]);
   });
 
+  it("draws an older reply holding raw markdown without asterisks and still jumps to its target", async () => {
+    const rawMarkdown =
+      "**The database change** (cloud, staging first):\n\nDetails follow.";
+    const jumped = renderMessage({
+      message: replyRow({
+        structuredContent: docOf(
+          olderQuote("Release helper", rawMarkdown),
+          paragraphOf(TYPED),
+        ),
+        sentAt: 7_000,
+      }),
+      bubbles,
+      rows: [botTurn(rawMarkdown, 6_000)],
+    });
+
+    const quoteStrip = strip();
+    expect(quoteStrip.textContent).not.toContain("*");
+    expect(quoteStrip.textContent).toBe(
+      "Release helper: The database change (cloud, staging first):, go to message",
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: STRIP_NAME }));
+
+    expect(jumped).toEqual([{ kind: "block", blockId: "send-1" }]);
+  });
+
   it("is not a button when the message is gone from a chat held whole", () => {
     renderMessage({ message: replyRow({}), bubbles, rows: [] });
 

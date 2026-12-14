@@ -144,6 +144,17 @@ describe("CourierBubbleQuote", () => {
 
     expect(screen.queryByTestId("courier-bubble-quote")).toBeNull();
   });
+
+  it("keeps a person's literal markdown-like text unchanged", () => {
+    renderQuote({
+      chat: null,
+      quote: { ...QUOTE, text: "1. first\n# 5\na * b" },
+    });
+
+    expect(screen.getByTestId("courier-bubble-quote").textContent).toBe(
+      "You: 1. first\n# 5\na * b",
+    );
+  });
 });
 
 describe("CourierBubbleQuote: a way to the message", () => {

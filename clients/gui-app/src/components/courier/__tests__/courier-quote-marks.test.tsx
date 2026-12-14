@@ -192,6 +192,27 @@ describe("CourierReplyBar marks", () => {
     unmount();
     expect(listeners).toBe(0);
   });
+
+  it("shows clean text with no markdown asterisks in the excerpt", () => {
+    const session = openSession();
+    setCourierReply(
+      { hostId: HOST_ID, chatId: BOT_CHAT_ID },
+      {
+        author: "Release helper",
+        text: "**The database change** (cloud, staging first): check *every* [step](https://example.com/steps).",
+        quoted: { kind: "block", blockId: "block-1" },
+      },
+    );
+    inSession(
+      session,
+      <CourierReplyBar hostId={HOST_ID} chatId={BOT_CHAT_ID} />,
+    );
+    const bar = screen.getByTestId("courier-reply-bar");
+    expect(bar.textContent).not.toContain("*");
+    expect(bar.textContent).toContain(
+      "The database change (cloud, staging first): check every step.",
+    );
+  });
 });
 
 describe("CourierQuoteStrip marks", () => {
