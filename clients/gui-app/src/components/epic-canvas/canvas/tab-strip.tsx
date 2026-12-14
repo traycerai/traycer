@@ -209,11 +209,6 @@ export interface TabStripProps {
    * button on the active tab. Absent on every other strip.
    */
   readonly taskPane?: boolean;
-  /**
-   * The leading task pane replaces split and close-group with "Split into
-   * tiles" alone. A task pane that does not lead shows neither.
-   */
-  readonly taskTools?: boolean;
   readonly menuHandlers: Pick<
     TabStripContextMenuProps,
     | "onClose"
@@ -280,7 +275,6 @@ export function TabStrip(props: TabStripProps) {
     menuHandlers,
   } = props;
   const taskPane = props.taskPane === true;
-  const taskTools = props.taskTools === true;
 
   const stripRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -438,8 +432,6 @@ export function TabStrip(props: TabStripProps) {
           )}
         >
           <TabStripTools
-            taskTools={taskTools}
-            taskPane={taskPane}
             groupId={groupId}
             onSplit={onSplit}
             onCloseGroup={onCloseGroup}
@@ -451,25 +443,13 @@ export function TabStrip(props: TabStripProps) {
 }
 
 function TabStripTools(props: {
-  readonly taskTools: boolean;
-  readonly taskPane: boolean;
   readonly groupId: string;
   readonly onSplit: (groupId: string, direction: SplitDirection) => void;
   readonly onCloseGroup: (groupId: string) => void;
 }): ReactNode {
-  if (props.taskPane && !props.taskTools) return null;
-  if (props.taskTools) {
-    return (
-      <SplitGroupButton groupId={props.groupId} onSplit={props.onSplit} tiles />
-    );
-  }
   return (
     <>
-      <SplitGroupButton
-        groupId={props.groupId}
-        onSplit={props.onSplit}
-        tiles={false}
-      />
+      <SplitGroupButton groupId={props.groupId} onSplit={props.onSplit} />
       <Button
         type="button"
         variant="ghost"
@@ -487,8 +467,6 @@ function TabStripTools(props: {
 interface SplitGroupButtonProps {
   readonly groupId: string;
   readonly onSplit: (groupId: string, direction: SplitDirection) => void;
-  /** Task panes name the same split "Split into tiles". */
-  readonly tiles: boolean;
 }
 
 function SplitGroupButton(props: SplitGroupButtonProps) {
@@ -499,7 +477,7 @@ function SplitGroupButton(props: SplitGroupButtonProps) {
   const splitVerticalBinding = useBindingForAction("group.split.vertical");
   const splitsDown = shiftHeld && (hovered || focused);
   const direction = splitsDown ? "vertical" : "horizontal";
-  const actionLabel = splitActionLabel(splitsDown, props.tiles);
+  const actionLabel = splitsDown ? "Split group down" : "Split group right";
   const shortcut = splitsDown ? splitVerticalBinding : splitHorizontalBinding;
 
   return (
@@ -602,12 +580,6 @@ export function TabItemIcon(props: {
       fallback={icon}
     />
   );
-}
-
-function splitActionLabel(splitsDown: boolean, tiles: boolean): string {
-  if (splitsDown) return "Split group down";
-  if (tiles) return "Split into tiles";
-  return "Split group right";
 }
 
 /**

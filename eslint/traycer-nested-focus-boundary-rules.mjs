@@ -65,7 +65,6 @@ export const NESTED_FOCUS_BOUNDARY_ACTION_NAMES = [
   "closeRightCanvasTabs",
   "closeAllCanvasTabs",
   "closeCanvasPane",
-  "closeFreePanesInTab",
   "applyNestedRouteFocus",
 ];
 

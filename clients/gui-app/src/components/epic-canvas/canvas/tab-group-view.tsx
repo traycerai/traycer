@@ -164,10 +164,7 @@ import { isTileRefRecordBacked } from "@/stores/epics/canvas/tile-schema";
 import { isWorkspaceFileRef } from "@/stores/epics/canvas/types";
 import { requestFileTreeReveal } from "@/stores/file-tree/file-tree-reveal-store";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
-import {
-  paneLeadsTaskChrome,
-  resolveActivePaneTab,
-} from "@/stores/epics/canvas/tile-tree";
+import { resolveActivePaneTab } from "@/stores/epics/canvas/tile-tree";
 import { surfaceOwnerFor } from "@/components/epic-canvas/surface-host/surface-owner";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { reportChatRemoteDeletionState } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
@@ -316,9 +313,6 @@ export const TabGroupView = memo(function TabGroupView(
     (s) => s.canvasByTabId[tabId]?.root?.kind === "group",
   );
   const taskPane = pane.role === "bots" || pane.role === "threads";
-  const taskTools = useEpicCanvasStore((s) =>
-    paneLeadsTaskChrome(s.canvasByTabId[tabId]?.root ?? null, pane.id),
-  );
   // Hide the strip only for a lone, empty root pane - there is nothing to
   // act on. Every other pane keeps its strip with the split + close
   // buttons; an empty pane inside a split still needs them.
@@ -582,7 +576,6 @@ export const TabGroupView = memo(function TabGroupView(
                   onOpenBlankTab={handleOpenBlankTab}
                   canRenameTabs={canRenameTabs}
                   taskPane={taskPane}
-                  taskTools={taskTools}
                   menuHandlers={{
                     onClose: handleCloseTab,
                     onCloseOthers: (gid, tid) =>
