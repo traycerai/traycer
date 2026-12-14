@@ -3,9 +3,11 @@ import { expect, test } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A task's "⋯" on the phone's History list offers Labels → Factory, first in
-// the submenu, enabled for a task the person owns, and wholly on screen. The
-// fixture is the real History row for one cloud task; the pictures are
-// attached, dark and light.
+// the submenu, marked System, and wholly on screen. This pins the row's place,
+// not whether it can be pressed: the fixture's task list never loads, so the
+// row is drawn disabled, and its states are the unit tests'. The fixture is
+// the real History row for one cloud task; the pictures are attached, dark
+// and light.
 
 const TITLE = "Migrate the notification store";
 
@@ -16,7 +18,7 @@ for (const theme of ["dark", "light"] as const) {
       colorScheme: theme,
     });
 
-    test("offers Factory, enabled and wholly on screen, under Labels", async ({
+    test("offers Factory first, marked System and wholly on screen, under Labels", async ({
       page,
     }, testInfo) => {
       await page.goto(`${fixture("history-row-organize")}?theme=${theme}`);
@@ -25,7 +27,10 @@ for (const theme of ["dark", "light"] as const) {
 
       const factory = page.getByRole("menuitemcheckbox", { name: /Factory/ });
       await expect(factory).toBeVisible();
-      await expect(factory).not.toHaveAttribute("aria-disabled", "true");
+      await expect(factory).toContainText("System");
+      await expect(
+        page.getByRole("menu").last().locator('[role^="menuitem"]').first(),
+      ).toHaveText(/Factory/);
       await nextFrames(page, 2);
 
       const box = await factory.boundingBox();

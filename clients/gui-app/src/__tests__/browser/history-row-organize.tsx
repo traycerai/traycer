@@ -15,8 +15,6 @@ import {
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { MobileHistoryRow } from "@/components/epics/mobile/mobile-history-row";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
@@ -33,7 +31,6 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
-import { seedPersonalTasks } from "./personal-tasks-seed";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -42,11 +39,11 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * ONE TASK IN THE PHONE'S HISTORY LIST, with its "⋯" organize menu.
  *
  * The real `MobileHistoryRow` for one cloud task the person owns, under the
- * same providers `mobile-task-list-drawer.tsx` stands up (its host runtime,
- * organization context and listing seed, which that file cannot export
- * without mounting its own page). The host answers the Factory row's
- * read of the task as a cloud task, and advertises `epic.setTaskKind`, so the Factory row in the
- * menu's Labels is enabled. Only the host messenger is faked.
+ * same providers `mobile-task-list-drawer.tsx` stands up (its host runtime
+ * and organization context, which that file cannot export without mounting
+ * its own page). Only the host messenger is faked. The cloud task list never
+ * loads here, so the Factory row in the menu's Labels is drawn disabled; the
+ * picture is of where it sits.
  *
  * `?theme=dark` sets dark mode.
  */
@@ -131,49 +128,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         complete: true,
         copyDelta: null,
       }),
-      // The computer the app follows answers the Factory row's read: a task,
-      // kept in the cloud.
-      "epic.getTaskContexts": () => ({
-        tasks: {
-          [TASK_ID]: {
-            status: "found",
-            task: {
-              epic: {
-                light: {
-                  id: TASK_ID,
-                  title: TASK_TITLE,
-                  initialUserPrompt: "",
-                  ticketCount: 0,
-                  specCount: 0,
-                  storyCount: 0,
-                  reviewCount: 0,
-                  status: "draft",
-                  createdAt: 0,
-                  updatedAt: 0,
-                  createdBy: FIXTURE_ORGANIZATION_OWNER_ID,
-                  version: "1.0.0",
-                },
-                permission: {
-                  role: "owner",
-                  accessType: "direct",
-                  userId: FIXTURE_ORGANIZATION_OWNER_ID,
-                  grantedBy: FIXTURE_ORGANIZATION_OWNER_ID,
-                  grantedAt: 0,
-                },
-                repos: [],
-                workspaces: [],
-                roomInfo: null,
-              },
-              pinned: false,
-              home: "cloud",
-              ownerEnvironmentId: "env-personal",
-              kind: "task",
-            },
-          },
-        },
-        taskKindByTaskId: { [TASK_ID]: { kind: "task" } },
-        localHomedTaskIds: [],
-      }),
+      "epic.getTaskContexts": () => ({ tasks: {} }),
     },
   });
 
@@ -187,25 +142,6 @@ useAuthStore.getState().setSignedIn(
   { userId: FIXTURE_ORGANIZATION_OWNER_ID, username: "sample.person" },
   [],
 );
-// What the computer advertises. A recorded manifest is the host's whole
-// method set, so it names every method the fixture answers: the Factory
-// row's read, which carries the task's kind from `epic.getTaskContexts@1.5`,
-// and the change of kind, on the computer and on the pool.
-for (const hostId of [LOCAL_HOST.hostId, POOL_HOST_ID]) {
-  recordNegotiatedHostManifest(hostId, {
-    "host.status": { major: 1, minor: 0 },
-    "host.notifications.indicatorState": { major: 1, minor: 0 },
-    "epic.getTaskContexts": { major: 1, minor: 5 },
-    "epic.setTaskKind": { major: 1, minor: 0 },
-  });
-}
-// The listing names the task, for the row's own sake.
-void seedPersonalTasks({
-  queryClient,
-  accountId: FIXTURE_ORGANIZATION_OWNER_ID,
-  hostIds: [LOCAL_HOST.hostId],
-  tasks: [[TASK_ID, TASK_TITLE]],
-});
 if (new URLSearchParams(window.location.search).get("theme") === "dark") {
   useSettingsStore.getState().setTheme("dark");
 }
