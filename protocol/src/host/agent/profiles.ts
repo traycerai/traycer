@@ -326,11 +326,11 @@ export const agentListProviderProfilesUpgradeV60ToV70 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const agentListProviderProfilesDowngradeV70ToV60 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV60 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV60
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -353,11 +353,11 @@ export const agentListProviderProfilesDowngradeV70ToV60 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV70ToV50 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV50 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV50
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -380,11 +380,11 @@ export const agentListProviderProfilesDowngradeV70ToV50 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV70ToV40 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV40 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV40
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -404,11 +404,11 @@ export const agentListProviderProfilesDowngradeV70ToV40 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV70ToV30 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV30 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV30
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -428,11 +428,11 @@ export const agentListProviderProfilesDowngradeV70ToV30 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV70ToV20 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV20 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV20
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 2, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -452,11 +452,11 @@ export const agentListProviderProfilesDowngradeV70ToV20 = defineDowngradePath<
   },
 });
 
-export const agentListProviderProfilesDowngradeV70ToV10 = defineDowngradePath<
-  typeof agentListProviderProfilesV70,
+export const agentListProviderProfilesDowngradeV71ToV10 = defineDowngradePath<
+  typeof agentListProviderProfilesV71,
   typeof agentListProviderProfilesV10
 >({
-  from: { major: 7, minor: 0 },
+  from: { major: 7, minor: 1 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
