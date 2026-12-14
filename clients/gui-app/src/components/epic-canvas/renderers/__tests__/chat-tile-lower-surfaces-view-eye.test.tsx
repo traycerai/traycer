@@ -720,6 +720,10 @@ describe("the view eye in a chat's lower surface", () => {
       if (row === null) throw new Error("no bare eye row");
       const eye = within(row).getByTestId("courier-detailed-view-toggle");
       const words = within(row).getByTestId("courier-detailed-view-words");
+      const label = words.querySelector(":scope > span > span");
+      if (!(label instanceof HTMLElement)) {
+        throw new Error("no inner words span inside bare eye row");
+      }
       const slot = eye.parentElement?.parentElement;
       if (slot === null || slot === undefined) {
         throw new Error("no ViewEyeSlot inside bare eye row");
@@ -727,7 +731,7 @@ describe("the view eye in a chat's lower surface", () => {
       stubElementSizeProp(slot, "clientWidth", slotWidth);
       stubElementSizeProp(eye, "offsetWidth", 24);
       stubElementSizeProp(words, "offsetWidth", 0);
-      stubElementSizeProp(words, "scrollWidth", 90);
+      stubElementSizeProp(label, "offsetWidth", 90);
       act(() => {
         DeliverableResizeObserver.deliver();
       });

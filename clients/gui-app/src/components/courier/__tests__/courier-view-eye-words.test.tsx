@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
   restoreElementSizeProps,
+  stubElementRectWidth,
   stubElementSizeProp,
 } from "@/__tests__/stub-element-size";
 import { NewBotsDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
@@ -89,7 +90,12 @@ function mountInSlot(dims: {
   readonly eyeWidth: number;
   readonly wordsOpenWidth: number;
   readonly wordsFullWidth: number;
-}): HTMLElement {
+}): {
+  readonly slot: HTMLElement;
+  readonly button: HTMLElement;
+  readonly opening: HTMLElement;
+  readonly label: HTMLElement;
+} {
   vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   render(
     <ViewEyeSlot>
@@ -98,18 +104,25 @@ function mountInSlot(dims: {
   );
   const button = eye();
   const opening = words();
+  const label = opening.querySelector(":scope > span > span");
+  if (!(label instanceof HTMLElement)) {
+    throw new Error("no inner words span");
+  }
   const slot = button.parentElement?.parentElement;
   if (slot === null || slot === undefined) {
     throw new Error("no ViewEyeSlot element");
   }
   stubElementSizeProp(slot, "clientWidth", dims.slotWidth);
+  stubElementRectWidth(slot, dims.slotWidth);
   stubElementSizeProp(button, "offsetWidth", dims.eyeWidth);
   stubElementSizeProp(opening, "offsetWidth", dims.wordsOpenWidth);
-  stubElementSizeProp(opening, "scrollWidth", dims.wordsFullWidth);
+  stubElementRectWidth(opening, dims.wordsOpenWidth);
+  stubElementSizeProp(label, "offsetWidth", dims.wordsFullWidth);
+  stubElementRectWidth(label, dims.wordsFullWidth);
   act(() => {
     DeliverableResizeObserver.deliver();
   });
-  return button;
+  return { slot, button, opening, label };
 }
 
 describe("the view eye", () => {
@@ -321,6 +334,85 @@ describe("the view eye inside a ViewEyeSlot", () => {
     fireEvent.pointerEnter(eye(), { pointerType: "touch" });
     expect(isOpen()).toBe(false);
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("holds the tooltip back while a shrinking slot's words still have width, then opens it at 0", () => {
+    const { slot, button, opening } = mountInSlot({
+      slotWidth: 200,
+      eyeWidth: 24,
+      wordsOpenWidth: 0,
+      wordsFullWidth: 90,
+    });
+
+    fireEvent.pointerEnter(button, { pointerType: "mouse" });
+    expect(isOpen()).toBe(true);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    // Words are mid-transition (width > 0) when the slot shrinks below room.
+    stubElementSizeProp(opening, "offsetWidth", 90);
+    stubElementRectWidth(opening, 90);
+    stubElementSizeProp(button, "offsetWidth", 114);
+    stubElementSizeProp(slot, "clientWidth", 80);
+    stubElementRectWidth(slot, 80);
+    act(() => {
+      DeliverableResizeObserver.deliver();
+    });
+
+    expect(isOpen()).toBe(false);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    // Once the words' clipping box reaches 0, the tooltip opens.
+    stubElementSizeProp(opening, "offsetWidth", 0);
+    stubElementRectWidth(opening, 0);
+    stubElementSizeProp(button, "offsetWidth", 24);
+    act(() => {
+      DeliverableResizeObserver.deliver();
+    });
+
+    expect(isOpen()).toBe(false);
+    expect(screen.getByRole("tooltip").textContent).toBe("Focused view");
+  });
+
+  it("hides the tooltip on Escape and brings it back on a fresh pointerenter", () => {
+    mountInSlot({
+      slotWidth: 80,
+      eyeWidth: 24,
+      wordsOpenWidth: 0,
+      wordsFullWidth: 90,
+    });
+
+    fireEvent.pointerEnter(eye(), { pointerType: "mouse" });
+    expect(screen.getByRole("tooltip").textContent).toBe("Focused view");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(isOpen()).toBe(false);
+
+    fireEvent.pointerLeave(eye(), { pointerType: "mouse" });
+    fireEvent.pointerEnter(eye(), { pointerType: "mouse" });
+    expect(screen.getByRole("tooltip").textContent).toBe("Focused view");
+  });
+
+  it("switches from words to a tooltip when the words span widens in the same slot", () => {
+    const { label } = mountInSlot({
+      slotWidth: 140,
+      eyeWidth: 24,
+      wordsOpenWidth: 0,
+      wordsFullWidth: 90,
+    });
+
+    fireEvent.pointerEnter(eye(), { pointerType: "mouse" });
+    expect(isOpen()).toBe(true);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    stubElementSizeProp(label, "offsetWidth", 115);
+    stubElementRectWidth(label, 115);
+    act(() => {
+      DeliverableResizeObserver.deliver();
+    });
+
+    expect(isOpen()).toBe(false);
+    expect(screen.getByRole("tooltip").textContent).toBe("Focused view");
   });
 });
 
