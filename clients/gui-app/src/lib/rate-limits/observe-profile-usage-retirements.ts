@@ -218,13 +218,12 @@ function retireChangedProfiles(
     const current = currentProviders.get(provider.providerId);
     const prior = priorProviders.get(provider.providerId);
     // Retained credential evidence can include a row that no longer owns the
-    // local sign-in. Take the prior owner from the last list the host sent.
+    // local sign-in. Use the actual lists, including a provider's absence.
     if (
       prior !== undefined &&
-      current !== undefined &&
       foldedLocalSignInChanged(
         prior.profiles,
-        current.profiles,
+        current?.profiles ?? [],
         provider.profiles,
       )
     )
