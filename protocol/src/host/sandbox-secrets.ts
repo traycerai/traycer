@@ -1,11 +1,14 @@
 /**
  * What the app reads and writes about a sandbox's secrets on the broker
  * (authn), with the signed-in user's bearer: the grants summary a sandbox's
- * card shows, and the decision on an agent's grant request.
+ * card shows, the decision on an agent's grant request, the approval and
+ * withdrawal of access for one sandbox that needs no stored secret, and a
+ * separate Snowflake session approved in the person's own browser.
  *
- * A client holds no secret and no control over one beyond these two calls:
- * the values, their bindings and every other change live on the dashboard.
- * Neither body carries a value, a placeholder or an id beyond a name.
+ * A client holds no secret and no control over one beyond these calls: the
+ * values, their bindings and every other change live on the dashboard. No
+ * body carries a value or a placeholder; a Snowflake authorization code and
+ * PKCE verifier pass through the desktop's memory to the broker only.
  *
  * Read tolerantly, as `sandbox-control.ts` is: the broker ships on its own
  * schedule, so a field it adds is ignored, and the open strings below
@@ -34,7 +37,29 @@ export interface SandboxGrantRoute {
    * reason a newer broker names; the route is still one that cannot be used.
    */
   readonly unready: string | null;
+  /**
+   * On a Snowflake route, the separate browser session the person approved
+   * for this sandbox, or `null` when none is open (or the broker could not
+   * ask, or does not report it).
+   */
+  readonly snowflakeSession: SandboxSnowflakeSession | null;
 }
+
+/** A separate Snowflake session approved in the person's own browser. */
+export interface SandboxSnowflakeSession {
+  /** The Snowflake login the person signed in as, when the account names it. */
+  readonly loginName: string | null;
+  /** Epoch ms. */
+  readonly expiresAt: number;
+}
+
+export const sandboxSnowflakeSessionSchema: z.ZodType<SandboxSnowflakeSession> =
+  lazySchema(() =>
+    z.object({
+      loginName: z.string().min(1).nullable().default(null),
+      expiresAt: z.number().int().nonnegative(),
+    }),
+  );
 
 /** The route's private connector is offline. */
 export const SANDBOX_ROUTE_UNREADY_CONNECTOR_OFFLINE = "connector_offline";
@@ -46,6 +71,7 @@ export const sandboxGrantRouteSchema: z.ZodType<SandboxGrantRoute> = lazySchema(
       destination: z.string().min(1),
       port: z.number().int().positive().nullable().default(null),
       unready: z.string().min(1).nullable().default(null),
+      snowflakeSession: sandboxSnowflakeSessionSchema.nullable().default(null),
     }),
 );
 
@@ -164,12 +190,48 @@ export const sandboxGitHubAccessSchema: z.ZodType<SandboxGitHubAccess> =
     }),
   );
 
+/**
+ * Access approved for this one sandbox that is not a stored secret: today an
+ * Azure storage endpoint the sandbox reaches with the person's own key
+ * (`access` known: {@link SANDBOX_ACCESS_AZURE_INDEPENDENT}). `id` is the
+ * request it was approved on, and what a withdrawal is posted against.
+ */
+export interface SandboxIndependentAccess {
+  readonly id: string;
+  readonly access: string;
+  readonly destination: string | null;
+  readonly account: string | null;
+  /** Epoch ms. */
+  readonly approvedAt: number;
+  /** Epoch ms, or `null` while it lasts until withdrawn. */
+  readonly expiresAt: number | null;
+}
+
+export const sandboxIndependentAccessSchema: z.ZodType<SandboxIndependentAccess> =
+  lazySchema(() =>
+    z.object({
+      id: z.string().min(1),
+      access: z.string().min(1),
+      destination: z.string().min(1).nullable().default(null),
+      account: z.string().min(1).nullable().default(null),
+      approvedAt: z.number().int().nonnegative(),
+      expiresAt: z.number().int().nonnegative().nullable().default(null),
+    }),
+  );
+
 export interface SandboxGrantsSummary {
   /** The grant set's version; moves on every grant change. */
   readonly version: number;
   readonly grants: readonly SandboxGrant[];
   /** `null` from a broker that does not report GitHub access here. */
   readonly github: SandboxGitHubAccess | null;
+  /**
+   * What this broker serves beyond the summary (known:
+   * {@link SANDBOX_CAPABILITY_SNOWFLAKE_BROWSER_SESSION}); empty from an
+   * older broker, which hides the actions that need them.
+   */
+  readonly capabilities: readonly string[];
+  readonly independentAccess: readonly SandboxIndependentAccess[];
 }
 
 export const sandboxGrantsSummarySchema: z.ZodType<SandboxGrantsSummary> =
@@ -178,8 +240,14 @@ export const sandboxGrantsSummarySchema: z.ZodType<SandboxGrantsSummary> =
       version: z.number(),
       grants: z.array(sandboxGrantSchema),
       github: sandboxGitHubAccessSchema.nullable().default(null),
+      capabilities: z.array(z.string()).default([]),
+      independentAccess: z.array(sandboxIndependentAccessSchema).default([]),
     }),
   );
+
+/** The broker serves `snowflake-sessions/{authorize,redeem,end}`. */
+export const SANDBOX_CAPABILITY_SNOWFLAKE_BROWSER_SESSION =
+  "snowflake_browser_session";
 
 // ─── `POST /api/v3/environments/:environmentId/secrets/requests/:id/decide` ─
 
@@ -248,3 +316,113 @@ export const secretRequestDecideBodySchema: z.ZodType<SecretRequestDecideBody> =
       decidedBy: z.string().min(1).nullable().default(null),
     }),
   );
+
+// ─── Access approved for one sandbox without a stored secret ────────────────
+
+/**
+ * A grant request's `access` for Azure storage the sandbox reaches with the
+ * person's own key: approved and verified for that sandbox on its own, with
+ * no extra key, and Azure charges the storage account as before.
+ */
+export const SANDBOX_ACCESS_AZURE_INDEPENDENT = "azure_independent";
+
+/**
+ * The `409` code `sandbox-access/requests/:id/decide` answers an approval
+ * with when Azure could not verify the person's key for that storage
+ * account: nothing was approved and the request stays `pending`, so the
+ * person can approve again.
+ */
+export const SANDBOX_ACCESS_CODE_VERIFY_FAILED = "verify_failed";
+
+/**
+ * The `409` code the secrets decide route answers when asked to approve an
+ * access request: only `sandbox-access/requests/:id/decide` approves one.
+ */
+export const SECRET_REQUEST_CODE_SANDBOX_ACCESS_ROUTE_REQUIRED =
+  "sandbox_access_route_required";
+
+/** An access request is approved for its one sandbox, or declined. */
+export const SANDBOX_ACCESS_DECISIONS = ["approve", "decline"] as const;
+export type SandboxAccessDecision = (typeof SANDBOX_ACCESS_DECISIONS)[number];
+
+/**
+ * `POST .../sandbox-access/:accessId/revoke` `200` body. A repeat answers the
+ * same.
+ */
+export interface SandboxAccessRevokeBody {
+  readonly status: string;
+}
+
+export const sandboxAccessRevokeBodySchema: z.ZodType<SandboxAccessRevokeBody> =
+  lazySchema(() => z.object({ status: z.string().min(1) }));
+
+// ─── `.../secrets/hosts/:hostId/snowflake-sessions/*` ───────────────────────
+
+/**
+ * `authorize` `200`: a single-use authorization for one Snowflake route of
+ * one sandbox. The client opens the person's own browser at `authorizeUrl`
+ * (only when it is `https:` on `accountHost`) with its own PKCE verifier,
+ * state and loopback redirect.
+ */
+export interface SnowflakeSessionAuthorization {
+  readonly id: string;
+  readonly accountHost: string;
+  readonly authorizeUrl: string;
+  readonly clientId: string;
+  /** Epoch ms. */
+  readonly expiresAt: number;
+}
+
+export const snowflakeSessionAuthorizeBodySchema: z.ZodType<{
+  readonly authorization: SnowflakeSessionAuthorization;
+}> = lazySchema(() =>
+  z.object({
+    authorization: z.object({
+      id: z.string().min(1).max(1024),
+      accountHost: z.string().min(1),
+      authorizeUrl: z.string().min(1),
+      clientId: z.string().min(1),
+      expiresAt: z.number().int().nonnegative(),
+    }),
+  }),
+);
+
+/** `redeem` `200`: the session now open for the route. */
+export interface SnowflakeSessionOpened {
+  readonly route: string;
+  readonly accountHost: string;
+  readonly loginName: string | null;
+  /** Epoch ms. */
+  readonly expiresAt: number;
+}
+
+export const snowflakeSessionRedeemBodySchema: z.ZodType<{
+  readonly session: SnowflakeSessionOpened;
+}> = lazySchema(() =>
+  z.object({
+    session: z.object({
+      route: z.string().min(1),
+      accountHost: z.string().min(1),
+      loginName: z.string().min(1).nullable().default(null),
+      expiresAt: z.number().int().nonnegative(),
+    }),
+  }),
+);
+
+/** `end` `200`: whether a session was open. */
+export const snowflakeSessionEndBodySchema: z.ZodType<{
+  readonly ended: boolean;
+}> = lazySchema(() => z.object({ ended: z.boolean() }));
+
+/** A refusal body on these routes: `{ code }`. */
+export const sandboxSecretsRefusalBodySchema: z.ZodType<{
+  readonly code: string | null;
+}> = lazySchema(() =>
+  z.object({ code: z.string().min(1).nullable().default(null) }),
+);
+
+/**
+ * The sign-in a connector in the sandbox uses for an approved session:
+ * `authenticator=OAUTH` with this token, against the same account host.
+ */
+export const SNOWFLAKE_BROWSER_SESSION_TOKEN = "traycer-browser-session";

@@ -226,6 +226,16 @@ export const sandboxMutationKeys = {
   // Per request, so two approval cards never share a pending state.
   decideSecretRequest: (requestId: string) =>
     ["auth", "sandbox", "secret-request", "decide", requestId] as const,
+  // Per request, like a grant request's decision.
+  decideSandboxAccessRequest: (requestId: string) =>
+    ["auth", "sandbox", "access-request", "decide", requestId] as const,
+  // Per approval: one withdraw button never holds another's.
+  revokeSandboxAccess: (accessId: string) =>
+    ["auth", "sandbox", "access", "revoke", accessId] as const,
+  // Per Snowflake route of a sandbox: approve and end share one key, so the
+  // route's buttons hold while either runs.
+  snowflakeSession: (hostId: string, route: string) =>
+    ["auth", "sandbox", "snowflake-session", hostId, route] as const,
   // A host RPC, not a control-plane call: the sandbox host repairs itself.
   repairGuestConfiguration: () =>
     ["host.sandbox.repairGuestConfiguration"] as const,

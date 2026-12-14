@@ -84,6 +84,7 @@ import {
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useSandboxEgressEvents } from "@/hooks/sandboxes/use-sandbox-egress-events";
 import { useSandboxGrants } from "@/hooks/sandboxes/use-sandbox-grants-query";
+import { SandboxSeparateAccess } from "@/components/hosts/sandbox-separate-access";
 import {
   sandboxRouteAddresses,
   SANDBOX_STAND_IN_CLAUSE,
@@ -851,6 +852,13 @@ function SandboxSecretsSection(props: {
           routes={routes}
           readiness={readiness}
         />
+        {grantsSummary === null ? null : (
+          <SandboxSeparateAccess
+            environmentId={summary.environmentId}
+            hostId={summary.hostId}
+            summary={grantsSummary}
+          />
+        )}
       </section>
       {summary.phase === null ? null : (
         <SandboxNetworkEvents

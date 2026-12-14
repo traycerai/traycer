@@ -381,6 +381,14 @@ export function createFakeRunnerHost(
       Promise.resolve({ kind: "failed" as const }),
     decideSecretRequest: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
+    decideSandboxAccessRequest: () =>
+      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
+    revokeSandboxAccess: () =>
+      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
+    openSnowflakeBrowserSession: () =>
+      Promise.resolve({ kind: "unsupported" as const }),
+    endSnowflakeSession: () =>
+      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     openExternalLink: () => Promise.resolve(),
     getRegisteredUrlSchemes: () => Promise.resolve([]),
     requestMicrophoneAccess: () => Promise.resolve("granted" as const),

@@ -1,6 +1,7 @@
 import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/payloads";
 import type { HostNotificationKind } from "@traycer/protocol/host/notifications/host-notifications";
 import {
+  SANDBOX_ACCESS_AZURE_INDEPENDENT,
   SECRET_REQUEST_STATUS_OF_DECISION,
   type SecretRequestDecision,
 } from "@traycer/protocol/host/sandbox-secrets";
@@ -23,6 +24,11 @@ export type SecretsNotificationDetail = {
   readonly destination: string | null;
   readonly port: number | null;
   readonly protocol: string | null;
+  /**
+   * What is asked for when it is not a stored secret (known:
+   * `azure_independent`), or `null` for a secret grant request.
+   */
+  readonly access: string | null;
   readonly reason: string;
   readonly sandboxName: string | null;
   /** The environment the request is decided in; `null` is Personal. */
@@ -49,6 +55,7 @@ export function secretsNotificationDetail(
       destination: known.destination,
       port: known.port ?? null,
       protocol: known.protocol,
+      access: known.access ?? null,
       reason: known.reason,
       sandboxName: known.sandboxName ?? null,
       environmentId: known.environmentId ?? null,
@@ -58,6 +65,53 @@ export function secretsNotificationDetail(
     };
   }
   return null;
+}
+
+/** An Azure storage endpoint, read from its host name. */
+export interface AzureStorageEndpoint {
+  readonly account: string;
+  readonly service: string;
+  readonly host: string;
+}
+
+/**
+ * The Azure storage endpoint an `azure_independent` request is for, or `null`
+ * for any other request (or a destination that is not an Azure storage host,
+ * which the card then refuses to offer).
+ */
+export function azureIndependentEndpoint(
+  detail: Extract<SecretsNotificationDetail, { kind: "grant-request" }>,
+): AzureStorageEndpoint | null {
+  if (detail.access !== SANDBOX_ACCESS_AZURE_INDEPENDENT) return null;
+  if (detail.destination === null) return null;
+  const host = detail.destination.toLowerCase();
+  const labels = host.split(".");
+  if (labels.length < 4 || !host.endsWith(".core.windows.net")) return null;
+  const [account = "", service = ""] = labels;
+  if (account.length === 0 || service.length === 0) return null;
+  return { account, service, host };
+}
+
+/**
+ * The terms of an Azure approval, word for word as the owner ruled them: the
+ * request card states them before the answer, and the sandbox card beside
+ * each approval.
+ */
+export const AZURE_INDEPENDENT_TERMS =
+  "Azure access is approved and verified for this sandbox on its own, with no extra key and the same Azure charges.";
+
+const AZURE_STATUS_LINE: Readonly<Record<string, string>> = {
+  approved: "Approved for this sandbox on its own.",
+  declined: "Declined. Nothing was approved and the agent has been told.",
+  expired: "This request expired before it was answered.",
+  pending: "This request is still waiting for an answer.",
+};
+
+/** Where an Azure access request stands, in words. */
+export function azureAccessStatusLine(status: string): string {
+  return Object.hasOwn(AZURE_STATUS_LINE, status)
+    ? AZURE_STATUS_LINE[status]
+    : "This request is closed.";
 }
 
 /** The longest agent-authored reason the card shows. */

@@ -820,6 +820,11 @@ export type HostNotificationBrowserHumanNeededPayload = z.infer<
  * environment's team (null or absent for Personal). Once the row resolves,
  * `decision` carries the request's final status (known: approved,
  * approved_default, declined, expired).
+ *
+ * `access` names what is asked for when it is not a stored secret (known:
+ * `azure_independent`, see `host/sandbox-secrets.ts`). Such a request names no secret,
+ * is decided through its own route, and is never approved for every sandbox.
+ * A host at an older pin carries it through the catchall.
  */
 export const hostNotificationSecretGrantRequestPayloadSchema = lazySchema(() =>
   z
@@ -831,6 +836,7 @@ export const hostNotificationSecretGrantRequestPayloadSchema = lazySchema(() =>
       destination: z.string().min(1).nullable(),
       port: z.number().int().positive().nullable().optional(),
       protocol: z.string().min(1).nullable(),
+      access: z.string().min(1).nullable().optional(),
       reason: z.string(),
       sandboxName: z.string().optional(),
       agentId: z.string().min(1).nullable().optional(),

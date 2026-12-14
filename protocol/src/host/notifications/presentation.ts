@@ -126,7 +126,7 @@ export function formatHostNotificationPresentation(
     // copy that also reaches email and hooks.
     case "secret.grant.requested":
       return {
-        title: "Secret requested",
+        title: secretGrantRequestTitle(known),
         body: `${secretGrantRequestSubject(known) ?? "A sandbox agent"} • ${resolvableRequestStatus(entry.resolvedAt, "Waiting for your decision", secretGrantDecidedBy(known) ?? "Decided")}`,
       };
     case "secret.export.minted":
@@ -739,6 +739,16 @@ function installingAdminGoneLine(
     default:
       return `${adminName} can no longer install GitHub for ${teamName}`;
   }
+}
+
+/** "Azure access requested" for access without a stored secret. */
+function secretGrantRequestTitle(
+  known: HostNotificationKnownPayload | null,
+): string {
+  if (known?.kind !== "secret_grant_request") return "Secret requested";
+  return known.access === "azure_independent"
+    ? "Azure access requested"
+    : "Secret requested";
 }
 
 function secretGrantRequestSubject(

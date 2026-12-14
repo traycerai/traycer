@@ -183,7 +183,13 @@ const openSandboxAutomationViaHttpMock = vi.hoisted(() =>
 const fetchSandboxGrantsViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxGrantsViaHttp>(async () => ({
     kind: "ok",
-    summary: { version: 3, grants: [], github: null },
+    summary: {
+      version: 3,
+      grants: [],
+      github: null,
+      capabilities: [],
+      independentAccess: [],
+    },
   })),
 );
 const decideSecretRequestViaHttpMock = vi.hoisted(() =>
@@ -1028,6 +1034,10 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.getEnvironmentProviders,
           RunnerHostInvoke.replaceEnvironmentApiKey,
           RunnerHostInvoke.decideSecretRequest,
+          RunnerHostInvoke.decideSandboxAccessRequest,
+          RunnerHostInvoke.revokeSandboxAccess,
+          RunnerHostInvoke.openSnowflakeBrowserSession,
+          RunnerHostInvoke.endSnowflakeSession,
           RunnerHostInvoke.listUserSessions,
           RunnerHostInvoke.revokeUserSession,
           RunnerHostInvoke.revokeAllSessions,
@@ -2153,7 +2163,13 @@ describe("RunnerIpcBridge", () => {
       grants(bareEvent(), "bearer-1", "env-1", "host-1"),
     ).resolves.toEqual({
       kind: "ok",
-      summary: { version: 3, grants: [], github: null },
+      summary: {
+        version: 3,
+        grants: [],
+        github: null,
+        capabilities: [],
+        independentAccess: [],
+      },
     });
     expect(fetchSandboxGrantsViaHttpMock).toHaveBeenLastCalledWith(
       "http://localhost:5005",
@@ -8348,7 +8364,7 @@ exit 1
     if (handler === undefined) throw new Error("notificationShow missing");
     const webContents = Object.assign(new EventEmitter(), { id: 101 });
     const event = { sender: webContents, senderFrame: { parent: null } };
-    const withMark = (key: string, senderMark?: unknown) => ({
+    const withMark = (key: string, senderMark: unknown) => ({
       key,
       title: `t-${key}`,
       body: `b-${key}`,
@@ -8406,7 +8422,7 @@ exit 1
       });
     }
     // An older renderer sends no mark; an explicit null is the same.
-    expect(await show(withMark("mark-absent"))).toMatchObject({
+    expect(await show(withMark("mark-absent", undefined))).toMatchObject({
       display: { feedOccurrences: [{ senderMark: null }] },
     });
     expect(await show(withMark("mark-null", null))).toMatchObject({

@@ -257,6 +257,19 @@ function buildFakeBridge(
       kind: "network-error" as const,
       detail: "test",
     }),
+    decideSandboxAccessRequest: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
+    revokeSandboxAccess: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
+    openSnowflakeBrowserSession: async () => ({ kind: "unsupported" as const }),
+    endSnowflakeSession: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
     tokenStore: ((): ITokenStore => {
       let stored: StoredCredentials | null = null;
       return {
@@ -1308,7 +1321,13 @@ describe("DesktopRunnerHost Automations calls", () => {
 
 describe("DesktopRunnerHost.getSandboxGrants", () => {
   it("hands the preload bridge the bearer and the host, and returns its answer", async () => {
-    const summary = { version: 2, grants: [], github: null };
+    const summary = {
+      version: 2,
+      grants: [],
+      github: null,
+      capabilities: [],
+      independentAccess: [],
+    };
     const getSandboxGrants = vi.fn<DesktopPreloadBridge["getSandboxGrants"]>(
       async () => ({ kind: "ok", summary }),
     );

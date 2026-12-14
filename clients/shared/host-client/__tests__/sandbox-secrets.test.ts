@@ -58,6 +58,7 @@ const SUMMARY_BODY = {
           destination: "db.example.com",
           port: 3306,
           unready: null,
+          snowflakeSession: null,
         },
       ],
     },
@@ -66,6 +67,8 @@ const SUMMARY_BODY = {
     linked: true,
     installations: [{ account: "traycerai", repositorySelection: "all" }],
   },
+  capabilities: [],
+  independentAccess: [],
 };
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -196,6 +199,8 @@ describe("fetchSandboxGrantsViaHttp", () => {
           },
         ],
         github: null,
+        capabilities: [],
+        independentAccess: [],
       },
     });
   });

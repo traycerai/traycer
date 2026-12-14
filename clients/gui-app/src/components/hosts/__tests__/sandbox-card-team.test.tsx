@@ -386,7 +386,13 @@ describe("team cost view", () => {
   });
 
   it("opens the team Secrets page from Manage", () => {
-    mocks.grantsData = { version: 3, grants: [], github: null };
+    mocks.grantsData = {
+      version: 3,
+      grants: [],
+      github: null,
+      capabilities: [],
+      independentAccess: [],
+    };
     renderCard(sandboxOf("awake", false, { environmentId: ENV }), true);
 
     fireEvent.click(screen.getByRole("button", { name: "Manage" }));

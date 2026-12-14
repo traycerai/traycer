@@ -27,6 +27,7 @@ import {
   NotificationMarkBadge,
 } from "@/components/notifications/notification-chat-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
+import { SandboxAccessRequestCard } from "@/components/notifications/sandbox-access-request-card";
 import { SecretGrantRequestCard } from "@/components/notifications/secret-grant-request-card";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -336,6 +337,14 @@ function notificationRowInlineControls(
   originUnavailable: boolean,
 ): ReactNode {
   const secrets = row.secrets ?? null;
+  if (secrets !== null && secrets.access !== null) {
+    return (
+      <SandboxAccessRequestCard
+        detail={secrets}
+        resolved={row.resolvedAt !== null}
+      />
+    );
+  }
   if (secrets !== null) {
     return (
       <SecretGrantRequestCard

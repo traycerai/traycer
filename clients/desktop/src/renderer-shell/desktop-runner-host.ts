@@ -206,11 +206,17 @@ import type {
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,
   EnvironmentProvidersFetchResult,
+  SandboxAccessRevokeFetchResult,
   SandboxGrantsFetchResult,
+  SnowflakeSessionEndFetchResult,
   TeamEnvironmentFetchResult,
   SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
+import type { SnowflakeBrowserSessionResult } from "@traycer-clients/shared/host-client/snowflake-browser-session";
+import type {
+  SandboxAccessDecision,
+  SecretRequestDecision,
+} from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -406,6 +412,29 @@ export interface DesktopPreloadBridge {
     requestId: string,
     decision: SecretRequestDecision,
   ): Promise<SecretRequestDecideFetchResult>;
+  decideSandboxAccessRequest(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+    decision: SandboxAccessDecision,
+  ): Promise<SecretRequestDecideFetchResult>;
+  revokeSandboxAccess(
+    bearerToken: string,
+    environmentId: string | null,
+    accessId: string,
+  ): Promise<SandboxAccessRevokeFetchResult>;
+  openSnowflakeBrowserSession(
+    bearerToken: string,
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeBrowserSessionResult>;
+  endSnowflakeSession(
+    bearerToken: string,
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeSessionEndFetchResult>;
   // Credentials-file token store (tech plan §3): an IPC client of the main
   // `FileTokenStore`. Replaces the renderer-local encrypt-storage token slots.
   tokenStore: ITokenStore;
@@ -1659,6 +1688,60 @@ export class DesktopRunnerHost implements IRunnerHost {
       environmentId,
       requestId,
       decision,
+    );
+  }
+
+  decideSandboxAccessRequest(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+    decision: SandboxAccessDecision,
+  ): Promise<SecretRequestDecideFetchResult> {
+    return this.bridge.decideSandboxAccessRequest(
+      bearerToken,
+      environmentId,
+      requestId,
+      decision,
+    );
+  }
+
+  revokeSandboxAccess(
+    bearerToken: string,
+    environmentId: string | null,
+    accessId: string,
+  ): Promise<SandboxAccessRevokeFetchResult> {
+    return this.bridge.revokeSandboxAccess(
+      bearerToken,
+      environmentId,
+      accessId,
+    );
+  }
+
+  openSnowflakeBrowserSession(
+    bearerToken: string,
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeBrowserSessionResult> {
+    return this.bridge.openSnowflakeBrowserSession(
+      bearerToken,
+      environmentId,
+      hostId,
+      route,
+    );
+  }
+
+  endSnowflakeSession(
+    bearerToken: string,
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeSessionEndFetchResult> {
+    return this.bridge.endSnowflakeSession(
+      bearerToken,
+      environmentId,
+      hostId,
+      route,
     );
   }
 

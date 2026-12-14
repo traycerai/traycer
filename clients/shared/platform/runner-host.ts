@@ -77,11 +77,17 @@ import type {
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,
   EnvironmentProvidersFetchResult,
+  SandboxAccessRevokeFetchResult,
   SandboxGrantsFetchResult,
+  SnowflakeSessionEndFetchResult,
   TeamEnvironmentFetchResult,
   SecretRequestDecideFetchResult,
 } from "../host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
+import type { SnowflakeBrowserSessionResult } from "../host-client/snowflake-browser-session";
+import type {
+  SandboxAccessDecision,
+  SecretRequestDecision,
+} from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -716,6 +722,40 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     requestId: string,
     decision: SecretRequestDecision,
   ): Promise<SecretRequestDecideFetchResult>;
+  /**
+   * Access for one sandbox that needs no stored secret (an Azure endpoint
+   * the sandbox reaches with the person's own key): the answer to its
+   * request, and its withdrawal.
+   */
+  decideSandboxAccessRequest(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+    decision: SandboxAccessDecision,
+  ): Promise<SecretRequestDecideFetchResult>;
+  revokeSandboxAccess(
+    bearerToken: string,
+    environmentId: string | null,
+    accessId: string,
+  ): Promise<SandboxAccessRevokeFetchResult>;
+  /**
+   * A separate Snowflake session on one route of a sandbox, approved in the
+   * person's own browser (`host-client/snowflake-browser-session.ts`). Only
+   * a desktop shell has the browser and loopback port this needs; every
+   * other shell resolves `unsupported` without a request.
+   */
+  openSnowflakeBrowserSession(
+    bearerToken: string,
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeBrowserSessionResult>;
+  endSnowflakeSession(
+    bearerToken: string,
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeSessionEndFetchResult>;
   openExternalLink(url: string): Promise<void>;
 
   /**

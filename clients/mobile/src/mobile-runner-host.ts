@@ -241,8 +241,13 @@ import {
   type VoiceTrayAction,
 } from "@traycer-clients/shared/host-client/voice-sessions";
 import {
+  decideSandboxAccessRequestViaHttp,
   decideSecretRequestViaHttp,
+  endSnowflakeSessionViaHttp,
   replaceEnvironmentApiKeyViaHttp,
+  revokeSandboxAccessViaHttp,
+  type SandboxAccessRevokeFetchResult,
+  type SnowflakeSessionEndFetchResult,
   type EnvironmentApiKeyReplaceRequest,
   type EnvironmentApiKeyReplaceResult,
   fetchEnvironmentProvidersViaHttp,
@@ -253,7 +258,11 @@ import {
   type TeamEnvironmentFetchResult,
   type SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
+import type { SnowflakeBrowserSessionResult } from "@traycer-clients/shared/host-client/snowflake-browser-session";
+import type {
+  SandboxAccessDecision,
+  SecretRequestDecision,
+} from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -1739,6 +1748,57 @@ export class MobileRunnerHost implements IRunnerHost {
       environmentId,
       requestId,
       decision,
+    );
+  }
+
+  decideSandboxAccessRequest(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+    decision: SandboxAccessDecision,
+  ): Promise<SecretRequestDecideFetchResult> {
+    return decideSandboxAccessRequestViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+      requestId,
+      decision,
+    );
+  }
+
+  revokeSandboxAccess(
+    bearerToken: string,
+    environmentId: string | null,
+    accessId: string,
+  ): Promise<SandboxAccessRevokeFetchResult> {
+    return revokeSandboxAccessViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+      accessId,
+    );
+  }
+
+  /**
+   * A phone has no loopback port a desktop browser sign-in can return to;
+   * the card says to approve on the person's computer.
+   */
+  openSnowflakeBrowserSession(): Promise<SnowflakeBrowserSessionResult> {
+    return Promise.resolve({ kind: "unsupported" });
+  }
+
+  endSnowflakeSession(
+    bearerToken: string,
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeSessionEndFetchResult> {
+    return endSnowflakeSessionViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+      hostId,
+      route,
     );
   }
 

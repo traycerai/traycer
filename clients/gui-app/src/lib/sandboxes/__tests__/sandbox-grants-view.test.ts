@@ -27,6 +27,7 @@ function grant(overrides: Partial<SandboxGrant>): SandboxGrant {
         destination: "db.internal",
         port: 5432,
         unready: null,
+        snowflakeSession: null,
       },
     ],
     ...overrides,
@@ -34,7 +35,13 @@ function grant(overrides: Partial<SandboxGrant>): SandboxGrant {
 }
 
 function summary(grants: readonly SandboxGrant[]): SandboxGrantsSummary {
-  return { version: 1, grants, github: null };
+  return {
+    version: 1,
+    grants,
+    github: null,
+    capabilities: [],
+    independentAccess: [],
+  };
 }
 
 function readiness(
@@ -120,6 +127,7 @@ describe("sandboxGrantViews", () => {
               destination: "db.internal",
               port: 5432,
               unready: "connector_offline",
+              snowflakeSession: null,
             },
           ],
         }),
@@ -144,6 +152,7 @@ describe("sandboxGrantViews", () => {
           destination: "db.internal",
           port: 5432,
           unready: "connector_offline",
+          snowflakeSession: null,
         },
       ],
     });
@@ -167,6 +176,7 @@ describe("sandboxGrantViews", () => {
               destination: "db.internal",
               port: 5432,
               unready: null,
+              snowflakeSession: null,
             },
           ],
         }),
@@ -189,6 +199,7 @@ describe("sandboxGrantViews", () => {
               destination: "db.internal",
               port: 5432,
               unready: "connector_offline",
+              snowflakeSession: null,
             },
           ],
         }),
@@ -211,6 +222,7 @@ describe("sandboxGrantViews", () => {
               destination: "db.internal",
               port: 5432,
               unready: "future_reason",
+              snowflakeSession: null,
             },
           ],
         }),
@@ -245,12 +257,14 @@ describe("sandboxGrantViews", () => {
               destination: "db.internal",
               port: 5432,
               unready: null,
+              snowflakeSession: null,
             },
             {
               route: "route-2",
               destination: "cache.internal",
               port: null,
               unready: null,
+              snowflakeSession: null,
             },
           ],
         }),
@@ -274,6 +288,7 @@ describe("sandboxGrantViews", () => {
               destination: "api.example.com",
               port: null,
               unready: null,
+              snowflakeSession: null,
             },
           ],
         }),
@@ -330,6 +345,7 @@ describe("sandboxGrantViews", () => {
               destination: "cache.internal",
               port: 6379,
               unready: null,
+              snowflakeSession: null,
             },
           ],
         }),
@@ -425,12 +441,14 @@ describe("sandboxRouteAddresses", () => {
               destination: "api.example.com",
               port: null,
               unready: null,
+              snowflakeSession: null,
             },
             {
               route: "route-3",
               destination: "cache.internal",
               port: 6379,
               unready: null,
+              snowflakeSession: null,
             },
           ],
         }),

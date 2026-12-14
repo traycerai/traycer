@@ -120,11 +120,17 @@ import type {
 import type {
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,
+  SandboxAccessRevokeFetchResult,
   SandboxGrantsFetchResult,
+  SnowflakeSessionEndFetchResult,
   TeamEnvironmentFetchResult,
   SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
+import type { SnowflakeBrowserSessionResult } from "@traycer-clients/shared/host-client/snowflake-browser-session";
+import type {
+  SandboxAccessDecision,
+  SecretRequestDecision,
+} from "@traycer/protocol/host/sandbox-secrets";
 import {
   fetchEnvironmentInvitations,
   acceptEnvironmentInvitation,
@@ -4651,6 +4657,71 @@ export class AuthService
       environmentId,
       requestId,
       decision,
+    );
+  }
+
+  /** The user's answer to a request for access that needs no stored secret. */
+  async decideSandboxAccessRequest(
+    environmentId: string | null,
+    requestId: string,
+    decision: SandboxAccessDecision,
+  ): Promise<SecretRequestDecideFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return this.runnerHost.decideSandboxAccessRequest(
+      bearer,
+      environmentId,
+      requestId,
+      decision,
+    );
+  }
+
+  /** Withdraw access approved for one sandbox. */
+  async revokeSandboxAccess(
+    environmentId: string | null,
+    accessId: string,
+  ): Promise<SandboxAccessRevokeFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return this.runnerHost.revokeSandboxAccess(bearer, environmentId, accessId);
+  }
+
+  /** A separate Snowflake session, approved in the person's own browser. */
+  async openSnowflakeBrowserSession(
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeBrowserSessionResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return this.runnerHost.openSnowflakeBrowserSession(
+      bearer,
+      environmentId,
+      hostId,
+      route,
+    );
+  }
+
+  async endSnowflakeSession(
+    environmentId: string | null,
+    hostId: string,
+    route: string,
+  ): Promise<SnowflakeSessionEndFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return this.runnerHost.endSnowflakeSession(
+      bearer,
+      environmentId,
+      hostId,
+      route,
     );
   }
 
