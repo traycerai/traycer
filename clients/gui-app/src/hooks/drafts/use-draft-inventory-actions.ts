@@ -17,6 +17,7 @@ import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-j
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
 import { isPoolDraftRow } from "@/lib/drafts/pool-drafts";
 import {
+  capturePoolDraftMirrorDeletion,
   deleteComposerDraftRow,
   deleteLandingDraftRow,
   deleteNewChatDraftRow,
@@ -176,9 +177,13 @@ export function useDraftInventoryActions(
         if (!undoOffered) toast("Deleted");
       };
       if (isPoolDraftRow(row)) {
-        // Only the cloud directory can retire a landing mirror here.
         removeFromPool(
-          { draftId: row.id, landing: row.kind === "landing", press },
+          {
+            draftId: row.id,
+            landing: row.kind === "landing",
+            press,
+            clearMirror: capturePoolDraftMirrorDeletion(row),
+          },
           {
             onSuccess: (deleted) => {
               if (deleted && !writePressEnded(press)) recordDelete(false);
