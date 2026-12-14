@@ -237,7 +237,6 @@ describe("T9 split interactions", () => {
     const choices = getFillableSlotChoicesWithCatalog("split-a", "left", []);
 
     expect(choices.map((choice) => choice.label)).toEqual([
-      "History",
       "Partner",
       "New Task",
     ]);

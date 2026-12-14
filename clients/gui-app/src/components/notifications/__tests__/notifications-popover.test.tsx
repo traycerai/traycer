@@ -47,7 +47,7 @@ import {
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
-import { setSettingsModalAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import {
@@ -977,7 +977,7 @@ describe("NotificationsPopover", () => {
 
   afterEach(() => {
     cleanup();
-    setSettingsModalAvailable(false);
+    setSystemModalsAvailable(false);
     useAuthStore.getState().setSignedOut();
     __resetTabNavigationControllerForTesting();
     hostBindingState.current = null;
@@ -2691,7 +2691,7 @@ describe("NotificationsPopover", () => {
 
   it("opens Notification settings from the header gear without an overflow menu", async () => {
     // The app is up past the readiness gate, where Settings opens as the modal.
-    setSettingsModalAvailable(true);
+    setSystemModalsAvailable(true);
     useSettingsSectionStore.getState().setSection(null);
     const captured: TargetCapture = {
       epicId: null,

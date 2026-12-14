@@ -1,6 +1,6 @@
 /**
  * The phone's Settings page on a window that is not a phone's, once the app is
- * up: `useSettingsPageBecomesModal` turns it into the modal over the page it
+ * up: `useSystemPageBecomesModal` turns it into the modal over the page it
  * hides, and never opens one for a page the person has already left. Driven
  * through the real router, tab navigation controller and route bridge, with
  * the same hydration signal the desktop bridge gives the app.
@@ -31,6 +31,12 @@ import {
   createPersistentMemoryHistory,
   getHistoryController,
 } from "@/lib/persistent-history";
+import {
+  DEFAULT_HISTORY_SEARCH,
+  historySearchParamsSchema,
+} from "@/lib/history-search";
+import { takeArmedHistoryModalScope } from "@/lib/history-scope-handoff";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
@@ -39,8 +45,7 @@ import { tabItemId } from "@/stores/tabs/layout";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
-  resetSystemTabModalColdLoadForTests,
-  useSettingsPageBecomesModal,
+  useSystemPageBecomesModal,
   useSystemTabModalController,
   type SystemTabModalApi,
 } from "@/stores/tabs/use-system-tab-modal";
@@ -62,7 +67,7 @@ const hostControl: {
 };
 
 function HookHost() {
-  useSettingsPageBecomesModal();
+  useSystemPageBecomesModal();
   const modal = useSystemTabModalController();
   useEffect(() => {
     hostControl.modal = modal;
@@ -106,6 +111,12 @@ function buildRouter(
     path: "/epics/$epicId/$tabId",
     component: () => <div data-testid="epic-route" />,
   });
+  const historyRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics",
+    validateSearch: (raw) => historySearchParamsSchema.parse(raw),
+    component: () => <div data-testid="history-route" />,
+  });
   const settingsRoutes = [
     "/settings",
     "/settings/host",
@@ -118,7 +129,11 @@ function buildRouter(
     }),
   );
   return createRouter({
-    routeTree: rootRoute.addChildren([epicRoute, ...settingsRoutes]),
+    routeTree: rootRoute.addChildren([
+      epicRoute,
+      historyRoute,
+      ...settingsRoutes,
+    ]),
     history,
   });
 }
@@ -155,8 +170,9 @@ beforeEach(() => {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
   __resetTabNavigationControllerForTesting();
-  resetSystemTabModalColdLoadForTests();
   hostControl.modal = null;
+  useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
+  takeArmedHistoryModalScope();
 });
 
 afterEach(() => {
@@ -170,7 +186,7 @@ afterEach(() => {
   __resetTabNavigationControllerForTesting();
 });
 
-describe("useSettingsPageBecomesModal", () => {
+describe("useSystemPageBecomesModal", () => {
   it("leaves the phone's Settings page alone, then turns it into the modal once the window is widened", async () => {
     publishModalApi();
     setWindowWidth(PHONE_WIDTH);
@@ -198,6 +214,36 @@ describe("useSettingsPageBecomesModal", () => {
     });
     expect(useSettingsSectionStore.getState().section).toBe("host");
     expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+  });
+
+  it("turns the phone's History page into the History modal once the window is widened, keeping the link's search", async () => {
+    publishModalApi();
+    setWindowWidth(PHONE_WIDTH);
+    const epicPath = seedEpicTab();
+    const router = buildRouter(
+      memoryHistory([epicPath, "/epics?historyQuery=foo&historyScope=tasks"]),
+      { hookMounted: true, hydrated: true },
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics");
+    });
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+
+    act(() => {
+      setWindowWidth(DESKTOP_WIDTH);
+      window.dispatchEvent(new Event("resize"));
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(epicPath);
+      expect(router.state.location.search).toMatchObject({
+        historyOverlay: true,
+      });
+    });
+    expect(useHistorySearchStore.getState().search.query).toBe("foo");
+    expect(takeArmedHistoryModalScope()).toBe("tasks");
+    expect(useTabsStore.getState().systemTabs.history).toBeNull();
   });
 
   it("keeps the routed Settings page on a wide window until the modal's host is up, then converts it", async () => {

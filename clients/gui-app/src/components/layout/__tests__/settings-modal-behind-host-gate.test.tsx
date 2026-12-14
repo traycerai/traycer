@@ -69,11 +69,10 @@ import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { setSettingsModalAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { resetSystemTabModalColdLoadForTests } from "@/stores/tabs/use-system-tab-modal";
 import {
   DESKTOP_WIDTH,
   restoreWindowWidth,
@@ -219,12 +218,11 @@ beforeEach(() => {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
   __resetTabNavigationControllerForTesting();
-  resetSystemTabModalColdLoadForTests();
 });
 
 afterEach(() => {
   cleanup();
-  setSettingsModalAvailable(false);
+  setSystemModalsAvailable(false);
   restoreWindowWidth();
   useAuthStore.setState({ status: "signed-out" });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
