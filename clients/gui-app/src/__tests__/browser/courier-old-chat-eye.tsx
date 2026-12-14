@@ -112,6 +112,12 @@ const EMPTY = PARAMS.has("empty");
 const HEADER_CHAT = PARAMS.get("header") === "bot" ? CHAT_ID : null;
 /** `?menu`: the phone drawer's Detailed view row, drawn open beside the tile. */
 const MENU = PARAMS.has("menu");
+/** `?host=`: display name for the local host in the footer's host picker. */
+const HOST_NAME = PARAMS.get("host") ?? "This computer";
+/** `?w=`: fixes the tile's container width in px (e.g. a narrow pane). */
+const TILE_WIDTH = PARAMS.get("w") === null ? null : Number(PARAMS.get("w"));
+/** `?folders=0`: no attached folders, so the footer shows Add folder. */
+const NO_FOLDERS = PARAMS.get("folders") === "0";
 const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
 /** When the new message was accepted: after every old exchange. */
@@ -315,23 +321,25 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
       pendingApprovals: [],
       pendingInterviews: [],
       worktreeBinding: {
-        entries: [
-          {
-            workspacePath: "/fixture/project",
-            mode: "local",
-            worktreePath: null,
-            repoIdentifier: null,
-            branch: "main",
-            isPrimary: true,
-            isImported: false,
-            setupState: "not_required",
-            setupTerminalSessionId: null,
-            setupExitCode: null,
-            setupFailedAt: null,
-            createdAt: 1,
-            ownedSubmodules: [],
-          },
-        ],
+        entries: NO_FOLDERS
+          ? []
+          : [
+              {
+                workspacePath: "/fixture/project",
+                mode: "local",
+                worktreePath: null,
+                repoIdentifier: null,
+                branch: "main",
+                isPrimary: true,
+                isImported: false,
+                setupState: "not_required",
+                setupTerminalSessionId: null,
+                setupExitCode: null,
+                setupFailedAt: null,
+                createdAt: 1,
+                ownedSubmodules: [],
+              },
+            ],
       },
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -503,7 +511,7 @@ const runnerHost = new MockRunnerHost({
     version: "0.0.0-fixture",
     pid: 1,
     systemHostName: "fixture",
-    displayName: "This computer",
+    displayName: HOST_NAME,
     availability: "available",
   },
   hosts: [],
@@ -556,7 +564,14 @@ const rootRoute = createRootRoute({
                 <TooltipProvider>
                   <EpicSessionContext value={SESSION}>
                     <TabHostProvider hostId={HOST_ID}>
-                      <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
+                      <div
+                        className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground"
+                        style={
+                          TILE_WIDTH === null
+                            ? undefined
+                            : { width: `${String(TILE_WIDTH)}px` }
+                        }
+                      >
                         <MobileHeaderChatContext value={HEADER_CHAT}>
                           <ChatTile
                             node={{

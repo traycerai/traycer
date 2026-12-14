@@ -54,7 +54,6 @@ for (const variant of VARIANTS) {
         if (detailed) {
           await eye.click();
           await expect(eye).toHaveAttribute("aria-pressed", "true");
-          await page.waitForTimeout(2_500);
         }
         await page.mouse.move(2, 2);
         await expect(eye).toHaveAttribute("data-open", "false");
@@ -69,7 +68,8 @@ for (const variant of VARIANTS) {
 
         await eye.click();
         await page.mouse.move(2, 2);
-        await expect(eye).toHaveAttribute("data-open", "true");
+        await expect(eye).toHaveAttribute("data-open", "false");
+        await expect(page.getByRole("tooltip")).toHaveCount(0);
         await shot(page, testInfo, `${view}-just-switched`);
       });
     }
