@@ -57,8 +57,6 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useAutoPolicyQuery } from "@/hooks/auto-mode/use-auto-policy-query";
 import { useConfigurationGuideQuery } from "@/hooks/environment/team/use-guide-query";
-import { useConfigurationReadClient } from "@/hooks/environment/team/use-configuration-read-client";
-import { useEnvironmentSkillsQuery } from "@/hooks/environment/team/use-environment-skills";
 
 const clientRef = vi.hoisted(() => ({
   current: null as HostClient<HostRpcRegistry> | null,
@@ -129,7 +127,6 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
     });
     let autoPolicyRequests = 0;
     let guideRequests = 0;
-    let skillsRequests = 0;
     let titleRequests = 0;
     let taskListRequests = 0;
     let localHistoryRequests = 0;
@@ -155,16 +152,6 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
             outcome: "ok",
             text: "Guide",
             revision: `guide-${guideRequests}`,
-          };
-        },
-        "environment.configuration.skills.list": () => {
-          skillsRequests += 1;
-          return {
-            outcome: "listed",
-            revision: null,
-            policyRevision: null,
-            skills: [],
-            deletedBundled: [],
           };
         },
         "epic.getChatTitle": () => {
@@ -289,12 +276,10 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
     const poolRequester = client.createRequesterForHostId(POOL_HOST_ID);
     const rendered = renderHook(
       () => {
-        const skillsClient = useConfigurationReadClient();
         return {
           servingDecision: useAppServingDecision(),
           autoPolicy: useAutoPolicyQuery(),
           guide: useConfigurationGuideQuery(),
-          skills: useEnvironmentSkillsQuery(skillsClient, true),
           title: useHostQuery({
             cacheKeyIdentity: ["viewer-1"],
             client: poolRequester,
@@ -312,7 +297,6 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
       await waitFor(() => {
         expect(autoPolicyRequests).toBe(1);
         expect(guideRequests).toBe(1);
-        expect(skillsRequests).toBe(1);
         expect(titleRequests).toBe(1);
         expect(taskListRequests).toBe(1);
       });
@@ -338,28 +322,17 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
           )
           .map((call) => call.authority.endpoint.hostId),
       ).toEqual(["pool"]);
-      expect(
-        messenger.calls
-          .filter(
-            (call) => call.method === "environment.configuration.skills.list",
-          )
-          .map((call) => call.authority.endpoint.hostId),
-      ).toEqual(["pool"]);
 
       const teamPeer = hostById.get("team-computer");
       if (teamPeer === undefined) throw new Error("team fixture must exist");
       const currentManifest = accountWideManifestFixtures().current;
-      expect(currentManifest.size).toBe(23);
+      expect(currentManifest.size).toBe(19);
       const teamManifest: ConnectionManifest = Object.fromEntries(
         [...currentManifest].map((method) => [
           method,
           {
             major: 1,
-            minor:
-              method === "environment.configuration.guide.get" ||
-              method === "environment.configuration.skills.list"
-                ? 1
-                : 0,
+            minor: method === "environment.configuration.guide.get" ? 1 : 0,
           },
         ]),
       );
@@ -396,10 +369,8 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
         expect(rendered.result.current.title.isFetching).toBe(false);
         expect(rendered.result.current.autoPolicy.isFetching).toBe(false);
         expect(rendered.result.current.guide.isFetching).toBe(false);
-        expect(rendered.result.current.skills.isFetching).toBe(false);
         expect(rendered.result.current.tasks.query.isFetching).toBe(false);
         expect(guideRequests).toBe(2);
-        expect(skillsRequests).toBe(2);
       });
       expect(autoPolicyRequests).toBe(1);
       expect(titleRequests).toBe(1);
@@ -408,13 +379,6 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
         messenger.calls
           .filter(
             (call) => call.method === "environment.configuration.guide.get",
-          )
-          .map((call) => call.authority.endpoint.hostId),
-      ).toEqual(["pool", teamPeer.hostId]);
-      expect(
-        messenger.calls
-          .filter(
-            (call) => call.method === "environment.configuration.skills.list",
           )
           .map((call) => call.authority.endpoint.hostId),
       ).toEqual(["pool", teamPeer.hostId]);

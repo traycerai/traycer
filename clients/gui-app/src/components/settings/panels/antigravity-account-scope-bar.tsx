@@ -41,8 +41,10 @@ export function AntigravityAccountScopeBar(props: {
   readonly context: AntigravityAccountTabContext;
   readonly selection: AntigravityAccountSelection;
   readonly surfaceLabel: "MCP servers" | "plugins" | "skills";
+  /** The tab only lists: the bar says nothing about changing what it lists. */
+  readonly listOnly: boolean;
 }): ReactNode {
-  const { context, selection, surfaceLabel } = props;
+  const { context, selection, surfaceLabel, listOnly } = props;
   const { state } = context;
   const pick = useEnvironmentPick();
   const personalHostName = usePersonalHostName();
@@ -109,7 +111,7 @@ export function AntigravityAccountScopeBar(props: {
           offersSignIns={offersSignIns}
         />
       ) : null}
-      {selection.isTerminalSharedScope ? (
+      {selection.isTerminalSharedScope && !listOnly ? (
         <div
           role="note"
           data-testid="antigravity-terminal-shared-scope-notice"
@@ -121,11 +123,24 @@ export function AntigravityAccountScopeBar(props: {
       ) : null}
       {selection.account === null ? (
         <p className="text-ui-xs text-muted-foreground">
-          {labelledProfiles.length === 0
-            ? `No accounts are available on this host to configure ${surfaceLabel}.`
-            : `Select an active account above to view or edit its ${surfaceLabel}.`}
+          {noAccountLine(labelledProfiles.length > 0, surfaceLabel, listOnly)}
         </p>
       ) : null}
     </div>
   );
+}
+
+function noAccountLine(
+  hasAccounts: boolean,
+  surfaceLabel: string,
+  listOnly: boolean,
+): string {
+  if (!hasAccounts) {
+    return listOnly
+      ? "No accounts are available on this host."
+      : `No accounts are available on this host to configure ${surfaceLabel}.`;
+  }
+  return listOnly
+    ? `Select an active account above to view its ${surfaceLabel}.`
+    : `Select an active account above to view or edit its ${surfaceLabel}.`;
 }

@@ -1031,6 +1031,7 @@ function ProviderMcpTabBody(props: {
           context={accountContext}
           selection={accountSelection}
           surfaceLabel="MCP servers"
+          listOnly={false}
         />
       ) : null}
       <McpScopeHeader

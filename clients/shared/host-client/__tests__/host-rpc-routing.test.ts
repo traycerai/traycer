@@ -17,6 +17,7 @@ import {
   HOST_UNARY_RPC_ROUTES,
   NO_POOL_HOST_RPC_TIER_PLAN,
   NO_SERVING_PEER_DECISION,
+  RETAINED_SKILL_CONFIGURATION_METHODS,
   ROUTES_THE_POOL_NEVER_SERVES,
   chatServingHostId,
   isMachineHostDirectoryEntry,
@@ -218,10 +219,6 @@ const CONFIGURATION_ACCOUNT_WIDE = [
   "environment.configuration.mcpServers.setEnabled",
   "environment.configuration.policy.put",
   "environment.configuration.revision",
-  "environment.configuration.skills.list",
-  "environment.configuration.skills.remove",
-  "environment.configuration.skills.setPolicy",
-  "environment.configuration.skills.setProviders",
   "environment.configuration.skills.upload",
   "environment.history",
   "environment.host.list",
@@ -255,6 +252,13 @@ const EXPECTED_PROTOCOL_RETAINED_PROFILE_SYNC_METHODS = [
   "providers.profileSync.syncNow",
 ].sort();
 
+const EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS = [
+  "environment.configuration.skills.list",
+  "environment.configuration.skills.remove",
+  "environment.configuration.skills.setPolicy",
+  "environment.configuration.skills.setProviders",
+].sort();
+
 const POOL_TASK_READ_UNARY = [
   "epic.fetchArtifactAttachment",
   "epic.listChatRecords",
@@ -281,27 +285,40 @@ describe("host RPC routing table", () => {
     }
   });
 
-  it("routes every client method and leaves exactly the retained profile-sync methods unrouted", () => {
+  it("routes every client method and leaves exactly retained protocol methods unrouted", () => {
     const protocolRetained = Object.keys(PROFILE_SYNC_LINK_RPC_METHODS).sort();
+    const skillConfigurationRetained = [
+      ...RETAINED_SKILL_CONFIGURATION_METHODS,
+    ].sort();
+    const expectedUnrouted = [
+      ...protocolRetained,
+      ...skillConfigurationRetained,
+    ].sort();
+    expect(skillConfigurationRetained).toEqual(
+      EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS,
+    );
     const clientUnary = Object.keys(hostRpcRegistry)
-      .filter((name) => !protocolRetained.includes(name))
+      .filter((name) => !expectedUnrouted.includes(name))
       .sort();
-    const names = [
+    const names = new Set([
       ...releasedMethodNames,
       ...releasedStreamMethodNames,
       ...clientUnary,
       ...Object.keys(hostStreamRpcRegistry),
-    ];
-    const unrouted = names.filter((name) => hostRpcRouteOf(name) === null);
-    expect([...clientUnary, ...protocolRetained].sort()).toEqual(
+      ...expectedUnrouted,
+    ]);
+    const unrouted = [...names]
+      .filter((name) => hostRpcRouteOf(name) === null)
+      .sort();
+    expect([...clientUnary, ...expectedUnrouted].sort()).toEqual(
       Object.keys(hostRpcRegistry).sort(),
     );
     expect(protocolRetained).toEqual(
       EXPECTED_PROTOCOL_RETAINED_PROFILE_SYNC_METHODS,
     );
     expect(Object.keys(HOST_UNARY_RPC_ROUTES).sort()).toEqual(clientUnary);
-    expect(unrouted).toEqual([]);
-    for (const method of protocolRetained) {
+    expect(unrouted).toEqual(expectedUnrouted);
+    for (const method of expectedUnrouted) {
       expect(hostRpcRouteOf(method)).toBeNull();
     }
   });
@@ -338,7 +355,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(50);
+    ).toHaveLength(46);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -349,17 +366,11 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("environment.host.read")).toBe("target-host");
   });
 
-  it("sends a skill's update, restore, state read and import to the host serving the configuration", () => {
-    expect(hostRpcRouteOf("environment.configuration.skills.update")).toBe(
+  it("sends the built-in skills list and read to the host serving the configuration", () => {
+    expect(hostRpcRouteOf("environment.builtInSkills.list")).toBe(
       "target-host",
     );
-    expect(
-      hostRpcRouteOf("environment.configuration.skills.restoreBundled"),
-    ).toBe("target-host");
-    expect(hostRpcRouteOf("environment.configuration.skills.state")).toBe(
-      "target-host",
-    );
-    expect(hostRpcRouteOf("environment.configuration.skills.import")).toBe(
+    expect(hostRpcRouteOf("environment.builtInSkills.read")).toBe(
       "target-host",
     );
   });
@@ -396,14 +407,14 @@ describe("decideHostRpcDispatch", () => {
       current,
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
-    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 23]);
-    expect(accountWideMethods).toHaveLength(50);
+    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 19]);
+    expect(accountWideMethods).toHaveLength(46);
     expect(
       fixtures.map(
         (fixture) =>
           accountWideMethods.filter((method) => fixture.has(method)).length,
       ),
-    ).toEqual([6, 46, 15]);
+    ).toEqual([6, 42, 11]);
     expect(
       fixtures.map((fixture) =>
         [...fixture].filter(
@@ -413,7 +424,7 @@ describe("decideHostRpcDispatch", () => {
             hostRpcRouteOf(method) !== "account-wide-stream",
         ),
       ),
-    ).toEqual([[], [], []]);
+    ).toEqual([[], EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS, []]);
 
     for (const method of accountWideMethods) {
       const route =

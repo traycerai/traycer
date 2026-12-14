@@ -1,8 +1,8 @@
 // A Personal MCP server or skill is one of the person's settings: the host
 // forwards only Remove and an MCP server's tool switches for it, and refuses
-// the rest with "Change this in Settings ▸ Personal." The rows say so up front and
-// hold those controls off. Rendered inside a real Personal page frame over a
-// fake host whose `environment.status` carries the items with `appliedAs`.
+// the rest. The rows hold those controls off. Rendered inside a real Personal
+// page frame over a fake host whose `environment.status` carries the items
+// with `appliedAs`.
 
 // The Personal pages read through the window's own host. Mocked at the scope
 // boundary, as the other Personal suites do.
@@ -164,7 +164,6 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 const HOST_ID = "host-a";
 const HOST_NAME = "dev-box";
 const LOCKED_TESTID = "mcp-server-toggle-locked";
-const SKILL_NOTE = "skill-detail-locked-note";
 
 type NativeMutateRequest = RequestOfMethod<
   HostRpcRegistry,
@@ -621,7 +620,7 @@ describe("A project-scope MCP server with a Personal server's name", () => {
 });
 
 describe("A Personal skill", () => {
-  it("opens with the sentence, no edit or update control, and Remove still offered", async () => {
+  it("opens with no note, no edit or update control, and Remove still offered", async () => {
     listMock.skills = [skill("deploy")];
     // SKILL.md is readable and the origin is known, so a local skill WOULD be
     // editable and updatable here: their absence is the lock's doing.
@@ -633,7 +632,7 @@ describe("A Personal skill", () => {
     );
 
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByTestId(SKILL_NOTE).textContent).toBe(
+    expect(dialog.textContent).not.toContain(
       "Change this in Settings ▸ Personal.",
     );
     expect(within(dialog).queryByRole("button", { name: "Edit" })).toBeNull();
@@ -695,7 +694,7 @@ describe("A Personal skill", () => {
 });
 
 describe("A local skill", () => {
-  it("opens with Edit and Update from source where advertised, and no note", async () => {
+  it("opens with Edit and Update from source where advertised", async () => {
     listMock.skills = [localSkill("deploy")];
     listMock.skillFile = skillMarkdown("deploy");
     // The host applied a DIFFERENT skill of the person's.
@@ -712,7 +711,6 @@ describe("A local skill", () => {
     expect(
       within(dialog).getByRole("button", { name: "Update from source" }),
     ).toBeTruthy();
-    expect(within(dialog).queryByTestId(SKILL_NOTE)).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Remove" })).toBeTruthy();
   });
 
@@ -729,7 +727,6 @@ describe("A local skill", () => {
     expect(
       await within(dialog).findByRole("button", { name: "Edit" }),
     ).toBeTruthy();
-    expect(within(dialog).queryByTestId(SKILL_NOTE)).toBeNull();
   });
 
   it("the remove confirmation keeps the disk text", async () => {

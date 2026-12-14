@@ -299,7 +299,7 @@ function skillsState(): ProviderCliState {
 async function openSkill(): Promise<void> {
   await userEvent.click(
     await screen.findByRole("button", {
-      name: "Open find-skills (Codex only)",
+      name: "Open find-skills (Codex)",
     }),
   );
 }
