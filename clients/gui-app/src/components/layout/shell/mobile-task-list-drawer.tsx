@@ -11,6 +11,7 @@ import {
   SideStripAccount,
   SideStripHostStatus,
 } from "@/components/layout/tabs/side-strip/side-strip-foot";
+import { SideHomeRow } from "@/components/layout/tabs/side-strip/side-home-row";
 import { SideStripSkeleton } from "@/components/layout/tabs/side-strip/side-strip-skeleton";
 import { SIDE_STRIP_INSET_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-needs-you-scope";
@@ -38,9 +39,10 @@ const TASK_LIST_DRAWER_WIDTH = "w-[82%]";
 
 /**
  * The phone's task list, a drawer from the header's menu button: the desktop
- * list as it is, with its environment switcher, bell and History over the
- * Factories and Tasks it lists, and the account row at its foot. Only the
- * window's open tasks and factories are listed, as on the desktop.
+ * list as it is, with its environment switcher, bell and History, then Home's
+ * row while Home is on, over the Factories and Tasks it lists, and the account
+ * row at its foot. Only the window's open tasks and factories are listed, as
+ * on the desktop.
  *
  * It closes once the person is somewhere else (a task opened, History,
  * Settings), on a row's name, and on an action in a row's card; a row's mark
@@ -148,6 +150,19 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
             onClickCapture={closeOnOpen}
           >
             <MobileTaskListTop onClose={onClose} />
+            {/* Home's fixed row while it is on, 4px under the controls as in
+                the desktop list. A press opens Home and closes the drawer,
+                as any tab's does. */}
+            {controller.homeTabDrawn ? (
+              <div className={cn("pt-1", SIDE_STRIP_INSET_CLASS)}>
+                <SideHomeRow
+                  variant="expanded"
+                  align="section-headings"
+                  isActive={controller.homeIsActive}
+                  onActivate={controller.onHomeTab}
+                />
+              </div>
+            ) : null}
             <StripNeedsYouScope controller={controller}>
               <TabStripIndicatorScope indicators={controller.indicators}>
                 {hydrated ? (

@@ -11,11 +11,32 @@ import { NO_LIVE_AGENTS } from "./side-tab-live-agents";
 
 const HOME_LABEL = "Home";
 
+/**
+ * What the expanded row lines its icon and label up with: the nav rows above
+ * the open tabs, or the task list's section headings below it.
+ */
+export type SideHomeRowAlign = "nav-rows" | "section-headings";
+
 interface SideHomeRowProps {
   readonly variant: SideTabRowVariant;
+  /** The expanded row's alignment; the rail's tile is centred either way. */
+  readonly align: SideHomeRowAlign;
   readonly isActive: boolean;
   readonly onActivate: () => void;
 }
+
+/**
+ * The icon's room on the expanded row, whose own 8px padding comes first.
+ * Under the nav rows its label stands where theirs do, after a 16px icon and a
+ * 16px space. Over the task list the icon stands in a section heading's icon
+ * column and the label where the heading's name starts: the heading's 6px
+ * inset, its 20px fold chevron and their 8px gap, less the row's padding, put
+ * the icon 26px in, with the heading's 8px gap after it.
+ */
+const TITLE_ICON_CLASS: Readonly<Record<SideHomeRowAlign, string>> = {
+  "nav-rows": "size-4 me-4",
+  "section-headings": "size-4 ms-6.5 me-2",
+};
 
 /**
  * Home in the vertical strip, inside Home's own menu (L-19): the same
@@ -31,12 +52,10 @@ export function SideHomeRow(props: SideHomeRowProps): ReactNode {
 }
 
 function SideHomeRowBody(props: SideHomeRowProps): ReactNode {
-  const { variant, isActive, onActivate } = props;
+  const { variant, align, isActive, onActivate } = props;
   const { ref } = useLayoutRegion({ regionId: "homeTab", instanceId: null });
   const icon = <House className="size-4" />;
-  // Home sits in the nav block: its label stands where the nav rows' do, after
-  // a 16px icon and a 16px space.
-  const titleIcon = <House className="size-4 me-4" />;
+  const titleIcon = <House className={TITLE_ICON_CLASS[align]} />;
   const frame: SideRowFrame = {
     ref,
     role: "tab",
