@@ -103,6 +103,7 @@ export function BotTriggerService(props: {
           bot={props.bot}
           canEdit={controller.canEdit}
           pending={controller.webhookPending}
+          setAwaitingDisplay={controller.setWebhookAwaitingDisplay}
           installKey={service.installKey}
         />
       ) : null}

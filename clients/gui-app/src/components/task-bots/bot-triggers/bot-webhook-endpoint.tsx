@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { IssuedBotWebhook } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -18,15 +18,24 @@ export function BotWebhookEndpoint(props: {
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
   readonly pending: boolean;
+  readonly setAwaitingDisplay: (waiting: boolean) => void;
   readonly installKey: string | null;
 }) {
   const read = useBotWebhookQuery(props.bot);
   const create = useBotWebhookCreateMutation(props.bot);
   const remove = useBotWebhookRemoveMutation(props.bot);
-  const { key, setIssued } = useIssuedWebhookKey(
+  const { key, setIssued, awaitingDisplay } = useIssuedWebhookKey(
     props.installKey,
     read.data?.installKey,
   );
+  // Only the issuing view can lose an unseen key to Save. Its unmount
+  // releases the block even if the old descriptor never catches up.
+  const { setAwaitingDisplay } = props;
+  useLayoutEffect(() => {
+    if (!awaitingDisplay) return;
+    setAwaitingDisplay(true);
+    return () => setAwaitingDisplay(false);
+  }, [awaitingDisplay, setAwaitingDisplay]);
   if (read.isPending) {
     return (
       <AgentSpinningDots
@@ -124,6 +133,7 @@ function useIssuedWebhookKey(
   addressInstallKey: string | undefined,
 ): {
   readonly key: string | null;
+  readonly awaitingDisplay: boolean;
   readonly setIssued: (value: IssuedBotWebhook | null) => void;
 } {
   const [view, setView] = useState<{
@@ -133,7 +143,7 @@ function useIssuedWebhookKey(
   const setIssued = (issued: IssuedBotWebhook | null): void => {
     setView(issued === null ? null : { issued, lastDescriptor: installKey });
   };
-  if (view === null) return { key: null, setIssued };
+  if (view === null) return { key: null, awaitingDisplay: false, setIssued };
 
   const { issued, lastDescriptor } = view;
   const matches = installKey === issued.installKey;
@@ -145,11 +155,16 @@ function useIssuedWebhookKey(
     (!matches && !awaitingFirstAdvertisement)
   ) {
     setView(null);
-    return { key: null, setIssued };
+    return { key: null, awaitingDisplay: false, setIssued };
   }
   if (installKey !== lastDescriptor)
     setView({ issued, lastDescriptor: installKey });
-  return { key: matches || installKey === null ? issued.key : null, setIssued };
+  const awaitingDisplay = !matches && installKey !== null;
+  return {
+    key: awaitingDisplay ? null : issued.key,
+    awaitingDisplay,
+    setIssued,
+  };
 }
 
 function CopyField(props: {

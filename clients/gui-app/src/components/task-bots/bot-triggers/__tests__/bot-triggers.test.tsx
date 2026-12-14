@@ -2853,6 +2853,39 @@ describe("Triggers webhook", () => {
     },
   );
 
+  it.each(["bot", "viewer", "session", "removal"] as const)(
+    "releases Save while waiting for the first advertisement on %s change",
+    async (change) => {
+      const server = createServer({});
+      const options = {
+        ...BASE,
+        services: [{ ...WEBHOOK, connected: true, installKey: "previous" }],
+      };
+      const { queryClient, rerender } = renderTriggers(server, options);
+      await userEvent.click(await screen.findByTestId("bot-webhook-create"));
+      await screen.findByRole("button", { name: "Copy URL" });
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(saveGateText()).toBe("blocked");
+      expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
+
+      if (change === "bot") rerender({ ...options, bot: BOT_B });
+      if (change === "viewer") signIn("user-2");
+      if (change === "session") {
+        act(() => {
+          moveIdentity(null);
+          moveIdentity("user-1");
+          server.client.notify();
+        });
+      }
+      if (change === "removal") {
+        await userEvent.click(screen.getByTestId("bot-webhook-remove"));
+        await screen.findByTestId("bot-webhook-create");
+      }
+      await waitFor(() => expect(saveGateText()).toBe("open"));
+      expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
+    },
+  );
+
   it("resets URL copy feedback when the address changes to another install", async () => {
     const user = userEvent.setup();
     const server = createServer({
