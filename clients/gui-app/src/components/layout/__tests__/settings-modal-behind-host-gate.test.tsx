@@ -39,7 +39,7 @@ vi.mock("@/components/epics/history-modal-content", () => ({
   HistoryModalContent: () => <div data-testid="history-body-probe" />,
 }));
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -125,7 +125,9 @@ const readinessControl: { setReady: (ready: boolean) => void } = {
 
 function ReadinessProvider(props: { readonly children: ReactNode }) {
   const [ready, setReady] = useState(false);
-  readinessControl.setReady = setReady;
+  useEffect(() => {
+    readinessControl.setReady = setReady;
+  }, []);
   return (
     <HostReadinessControllerContext.Provider value={controllerFor(ready)}>
       {props.children}
