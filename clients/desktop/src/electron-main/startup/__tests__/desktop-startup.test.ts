@@ -36,6 +36,7 @@ import { systemDesktopStateClock } from "../../desktop-state/desktop-state-servi
 import type { DraftImageLedger } from "../../draft-images/draft-image-store";
 import { appIconBadgeWindows } from "../../windows/app-icon-badge-windows";
 import { PerWindowState } from "../../windows/per-window-state";
+import { DesktopStateStore } from "../../windows/desktop-state-store";
 import {
   WindowRegistry,
   type RegistryManagedWindow,
@@ -995,7 +996,12 @@ describe("the sign-in main's host token source mints with", () => {
     profile,
   };
 
-  afterEach(() => {
+  // Startup stops with desktop-windows.json still owed a write; it lands
+  // before the case's folder is removed.
+  const startedStores: DesktopStateStore[] = [];
+
+  afterEach(async () => {
+    for (const store of startedStores.splice(0)) await store.flush();
     startupWiring.constructCredentialsStore = false;
     startupWiring.hostTokenSources.splice(0);
     capturedAuthSessions.sessions.splice(0);
@@ -1012,9 +1018,16 @@ describe("the sign-in main's host token source mints with", () => {
       token: { token: "minted-host-token", expiresAtMs: Date.now() + 600_000 },
     });
     const { runDesktopStartup } = await import("../desktop-startup");
-    await expect(runDesktopStartup()).rejects.toThrow(
-      "stop-after-host-token-source",
-    );
+    const load = vi.spyOn(DesktopStateStore.prototype, "load");
+    try {
+      await expect(runDesktopStartup()).rejects.toThrow(
+        "stop-after-host-token-source",
+      );
+    } finally {
+      for (const store of load.mock.contexts)
+        if (store instanceof DesktopStateStore) startedStores.push(store);
+      load.mockRestore();
+    }
     const session = capturedAuthSessions.sessions[0];
     const source = startupWiring.hostTokenSources[0];
     if (session === undefined || source === undefined) {
