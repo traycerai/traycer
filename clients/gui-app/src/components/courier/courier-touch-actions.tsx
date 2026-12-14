@@ -438,14 +438,6 @@ interface DockPlace {
   readonly offset: number;
 }
 
-/** Where the strip stands, as its style: none until it is measured. */
-function stripStyle(place: DockPlace | null): CSSProperties | undefined {
-  if (place === null) return undefined;
-  return place.edge === "bottom"
-    ? { bottom: place.offset }
-    : { top: place.offset };
-}
-
 function TouchLine(props: {
   readonly align: "start" | "end";
   readonly actions: ReactNode;
@@ -662,7 +654,13 @@ function TouchLine(props: {
               onAnimationEnd={() => {
                 if (!selected) setFading(false);
               }}
-              style={stripStyle(place)}
+              // How far from its edge of the layer it stands; the edge is a
+              // class below.
+              style={
+                {
+                  "--courier-dock-offset": `${String(place?.offset ?? 0)}px`,
+                } as CSSProperties
+              }
               className={cn(
                 // Only its opacity moves: the duration below times the fade, and
                 // with no transition of its own the strip would also glide from
@@ -671,6 +669,9 @@ function TouchLine(props: {
                 "absolute flex items-center rounded-lg bg-background px-0.75 text-muted-foreground ring-1 ring-input transition-none ring-inset [&_svg]:size-4",
                 // On the sender's side, in from the edge as the rows' own text.
                 props.align === "end" ? "right-4" : "left-4",
+                place?.edge === "top"
+                  ? "top-(--courier-dock-offset)"
+                  : "bottom-(--courier-dock-offset)",
                 // Measured before it paints, then docked.
                 place === null && "invisible bottom-0",
                 selected
