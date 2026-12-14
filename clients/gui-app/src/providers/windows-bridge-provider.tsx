@@ -368,39 +368,26 @@ function installDesktopWindowsBridge(
     withSnapshotBoundary(() => applyNewestSnapshotNow(snapshot, source));
   }
 
-  const applyNewestSnapshotNow = (
+  const applyOrganizationNotice = (
+    snapshot: DesktopPerWindowSnapshot,
+  ): void => {
+    if (
+      (snapshot.organizationLayoutRevision ?? 0) >
+      (snapshotObservation.organizationNotice?.organizationLayoutRevision ?? 0)
+    ) {
+      snapshotObservation.organizationNotice = snapshot;
+      applyDesktopOrganizationLayout(snapshot);
+    }
+  };
+
+  const olderThanLatest = (snapshot: DesktopPerWindowSnapshot): boolean =>
+    snapshotObservation.latest !== null &&
+    (snapshot.revision ?? 0) < (snapshotObservation.latest.revision ?? 0);
+
+  const noteAccountScope = (
     snapshot: DesktopPerWindowSnapshot,
     source: SnapshotSource,
   ): void => {
-    // Only the live ownership event can carry the source's move evidence.
-    // Bootstrap and account refreshes reuse the cached snapshot.
-    let move: DesktopPerWindowSnapshot["landingDraftMove"];
-    if (snapshot.landingDraftMove !== undefined) {
-      const { landingDraftMove, ...rest } = snapshot;
-      if (source === "change") move = landingDraftMove;
-      snapshot = rest;
-    }
-    if (snapshot.organizationLayoutOnly) {
-      if (
-        (snapshot.organizationLayoutRevision ?? 0) >
-        (snapshotObservation.organizationNotice?.organizationLayoutRevision ??
-          0)
-      ) {
-        snapshotObservation.organizationNotice = snapshot;
-        applyDesktopOrganizationLayout(snapshot);
-      }
-      return;
-    }
-    if (
-      snapshotObservation.latest !== null &&
-      (snapshot.revision ?? 0) < (snapshotObservation.latest.revision ?? 0)
-    ) {
-      return;
-    }
-    const previousBind = snapshotObservation.pendingBind;
-    const keepPreviousBind =
-      previousBind !== null &&
-      desktopPendingBindStillCurrent(previousBind, snapshot);
     if (
       snapshot.landingRoutePending === true ||
       snapshot.landingAdmissionId !== undefined ||
@@ -413,62 +400,125 @@ function installDesktopWindowsBridge(
       snapshot.landingAdmissionId === undefined
     )
       forgetDesktopPendingNeutralNavigation();
-    let pendingBind: DesktopPendingBind | null = null;
-    let nextAdmission: number | null = null;
-    if (accountScopedLanding) {
-      const agreed = agreedAdmission();
-      if (
-        agreed !== null &&
-        appliedLandingAdmission === agreed &&
-        snapshot.landingAdmissionId !== undefined &&
-        snapshot.landingAdmissionId < agreed
-      ) {
-        return;
-      }
-      if (agreed !== null && snapshot.landingAdmissionId === agreed) {
-        nextAdmission = agreed;
-        admissionBeingApplied = agreed;
-        if (appliedLandingAdmission !== agreed) {
-          projectionBridge.setLandingAdmission(null);
-          snapshot = { ...snapshot, landingAccountChanged: true };
-        }
-      } else {
-        if (
-          snapshot.landingAdmissionId !== undefined &&
-          agreed === null &&
-          !keepPreviousBind
-        )
-          pendingBind = captureDesktopPendingBind(snapshot);
-        projectionBridge.setLandingAdmission(null);
-        const {
-          landingPlacements: _placements,
-          landingRecoveryUpgrades: _upgrades,
-          landingDraftLineage: _lineage,
-          landingDraftLineageOnly: _lineageOnly,
-          landingDraftOwnershipChange: _ownership,
-          landingDraftsRestored: _restored,
-          landingDraftsRestoredIfMissing: _restoredIfMissing,
-          landingDraftsRemoved: _removed,
-          pendingLandingDraftId: _pending,
-          ...neutral
-        } = snapshot;
-        snapshot = {
-          ...neutral,
-          landingDrafts: [],
-          activeLandingDraftId: null,
-          landingAdmissionId: undefined,
-          activeRoute:
-            neutral.activeRoute?.startsWith("/draft/") === true
-              ? null
-              : neutral.activeRoute,
-          landingAccountChanged: true,
-          landingRoutePending: true,
+  };
+
+  /**
+   * Admit an account-scoped snapshot under the agreed admission, or show it
+   * as a neutral landing until one is agreed. "stale" names an older one.
+   */
+  const admitAccountSnapshot = (
+    snapshot: DesktopPerWindowSnapshot,
+    keepPreviousBind: boolean,
+  ): SnapshotAdmission => {
+    if (!accountScopedLanding)
+      return {
+        kind: "admitted",
+        snapshot,
+        pendingBind: null,
+        nextAdmission: null,
+      };
+    const agreed = agreedAdmission();
+    if (
+      agreed !== null &&
+      appliedLandingAdmission === agreed &&
+      snapshot.landingAdmissionId !== undefined &&
+      snapshot.landingAdmissionId < agreed
+    )
+      return { kind: "stale" };
+    if (agreed !== null && snapshot.landingAdmissionId === agreed) {
+      admissionBeingApplied = agreed;
+      if (appliedLandingAdmission === agreed)
+        return {
+          kind: "admitted",
+          snapshot,
+          pendingBind: null,
+          nextAdmission: agreed,
         };
-      }
+      projectionBridge.setLandingAdmission(null);
+      return {
+        kind: "admitted",
+        snapshot: { ...snapshot, landingAccountChanged: true },
+        pendingBind: null,
+        nextAdmission: agreed,
+      };
     }
+    const pendingBind =
+      snapshot.landingAdmissionId !== undefined &&
+      agreed === null &&
+      !keepPreviousBind
+        ? captureDesktopPendingBind(snapshot)
+        : null;
+    projectionBridge.setLandingAdmission(null);
+    return {
+      kind: "admitted",
+      snapshot: neutralLandingSnapshot(snapshot),
+      pendingBind,
+      nextAdmission: null,
+    };
+  };
+
+  const takesTabsSnapshot = (snapshot: DesktopPerWindowSnapshot): boolean =>
+    tabsCompatible &&
+    (snapshot.landingAccountChanged === true ||
+      (snapshot.landingDraftOwnershipChange === undefined &&
+        (snapshot.landingDraftsRestored === undefined ||
+          desktopRestoredRouteWaiting()) &&
+        snapshot.landingDraftsRemoved === undefined &&
+        shouldApplyDesktopTabsSnapshot(snapshot)));
+
+  /** Hydrate the strip; false when the snapshot lost its admission meanwhile. */
+  const hydrateTabsFromSnapshot = (
+    snapshot: DesktopPerWindowSnapshot,
+    stillAdmitted: () => boolean,
+  ): boolean => {
+    const pending = snapshotObservation.pendingBind;
+    if (pending !== null && desktopPendingBindHasLiveProof(pending))
+      pendingBindBeingHydrated = pending;
+    if (pending === null) hydrateDesktopTabs(snapshot, true, null);
+    else hydrateDesktopTabsDuringPendingBind(snapshot, pending, true, null);
+    if (!stillAdmitted()) return false;
+    snapshotObservation.pendingBind = null;
+    commitAppliedDesktopTabsSnapshot(snapshot);
+    return true;
+  };
+
+  const projectsAutomaticClosures = (
+    snapshot: DesktopPerWindowSnapshot,
+    nextAdmission: number | null,
+  ): boolean =>
+    !accountScopedLanding ||
+    (nextAdmission !== null &&
+      snapshot.landingAdmissionId === nextAdmission &&
+      agreedAdmission() === nextAdmission);
+
+  const applyNewestSnapshotNow = (
+    incoming: DesktopPerWindowSnapshot,
+    source: SnapshotSource,
+  ): void => {
+    // Only the live ownership event can carry the source's move evidence.
+    // Bootstrap and account refreshes reuse the cached snapshot.
+    const { snapshot: received, move } = withoutLandingDraftMove(
+      incoming,
+      source === "change",
+    );
+    if (received.organizationLayoutOnly) {
+      applyOrganizationNotice(received);
+      return;
+    }
+    if (olderThanLatest(received)) return;
+    const previousBind = snapshotObservation.pendingBind;
+    const keepPreviousBind =
+      previousBind !== null &&
+      desktopPendingBindStillCurrent(previousBind, received);
+    noteAccountScope(received, source);
+    const admission = admitAccountSnapshot(received, keepPreviousBind);
+    if (admission.kind === "stale") return;
+    const { snapshot, pendingBind, nextAdmission } = admission;
     const first = snapshotObservation.latest === null;
     snapshotObservation.latest = snapshot;
-    snapshotObservation.pendingBind = keepPreviousBind ? previousBind : pendingBind;
+    snapshotObservation.pendingBind = keepPreviousBind
+      ? previousBind
+      : pendingBind;
     const previousAdmission = appliedLandingAdmission;
     if (accountScopedLanding && nextAdmission === null)
       appliedLandingAdmission = null;
@@ -487,67 +537,34 @@ function installDesktopWindowsBridge(
       }
       return true;
     };
-    let automaticClosures: NonNullable<
-      DesktopPerWindowStatePatch["landingDraftEdits"]
-    >;
-    if (first) {
-      const {
-        landingDraftOwnershipChange: _ownerChange,
-        landingDraftLineageOnly: _lineageOnly,
-        landingDraftsRestored: _restored,
-        landingDraftsRestoredIfMissing: _restoredIfMissing,
-        landingDraftsRemoved: _removed,
-        ...complete
-      } = snapshot;
-      automaticClosures = applyPerWindowSnapshot(complete);
-    } else {
-      automaticClosures = applyPerWindowSnapshot(
-        move !== undefined &&
-          nextAdmission !== null &&
-          previousAdmission === nextAdmission &&
-          snapshot.landingDraftOwnershipChange !== undefined
-          ? { ...snapshot, landingDraftMove: move }
-          : snapshot,
-      );
-    }
+    const automaticClosures = applyPerWindowSnapshot(
+      first
+        ? firstPerWindowSnapshot(snapshot)
+        : withOwnershipMove(
+            snapshot,
+            move,
+            nextAdmission !== null && previousAdmission === nextAdmission,
+          ),
+    );
     if (!stillAdmitted()) return;
     if (accountScopedLanding) {
       appliedLandingAdmission = nextAdmission;
       projectionBridge.setLandingAdmission(nextAdmission);
     }
     if (
-      tabsCompatible &&
-      (snapshot.landingAccountChanged === true ||
-        (snapshot.landingDraftOwnershipChange === undefined &&
-          (snapshot.landingDraftsRestored === undefined ||
-            desktopRestoredRouteWaiting()) &&
-          snapshot.landingDraftsRemoved === undefined &&
-          shouldApplyDesktopTabsSnapshot(snapshot)))
-    ) {
-      const pending = snapshotObservation.pendingBind;
-      if (pending !== null && desktopPendingBindHasLiveProof(pending))
-        pendingBindBeingHydrated = pending;
-      if (pending === null) hydrateDesktopTabs(snapshot, true, null);
-      else hydrateDesktopTabsDuringPendingBind(snapshot, pending, true, null);
-      if (!stillAdmitted()) return;
-      snapshotObservation.pendingBind = null;
-      commitAppliedDesktopTabsSnapshot(snapshot);
-    }
+      takesTabsSnapshot(snapshot) &&
+      !hydrateTabsFromSnapshot(snapshot, stillAdmitted)
+    )
+      return;
     observeDesktopLandingRoute(snapshot);
     if (!stillAdmitted()) return;
-    if (
-      !accountScopedLanding ||
-      (nextAdmission !== null &&
-        snapshot.landingAdmissionId === nextAdmission &&
-        agreedAdmission() === nextAdmission)
-    )
+    if (projectsAutomaticClosures(snapshot, nextAdmission))
       projectDesktopAutomaticClosures(automaticClosures);
   };
 
-  const perWindowSubscription =
-    bridge.perWindowState.onChange((snapshot) =>
-      applyNewestSnapshot(snapshot, "change"),
-    );
+  const perWindowSubscription = bridge.perWindowState.onChange((snapshot) =>
+    applyNewestSnapshot(snapshot, "change"),
+  );
 
   const refreshAccountProjection = (): void => {
     if (!accountScopedLanding || lifecycle.cancelled) return;
@@ -607,6 +624,14 @@ function installDesktopWindowsBridge(
 
   const isCancelled = (): boolean => lifecycle.cancelled;
 
+  // The chat tile the restored layout focuses is the one text typed while
+  // the window starts is kept for.
+  const bindRestoredChat = (route: string): void => {
+    const tile = restoredChatTile(route);
+    bindStartupKeysToChat(tile);
+    if (tile !== null && tabsCompatible) void onRestoredChat(tile, isCancelled);
+  };
+
   void (async () => {
     if (isCancelled()) return;
     try {
@@ -627,7 +652,6 @@ function installDesktopWindowsBridge(
       configureDesktopTabsAuthority(bootstrapCompatible);
       let hydrationSnapshot = snapshotObservation.latest ?? snapshot;
       const historyRoute = readPersistedCurrentRoute(bridge.windowId);
-      let bootstrapInvalidated = false;
       const hydrateCurrent = () => {
         const previousAdmission = appliedLandingAdmission;
         return withSnapshotBoundary(() => {
@@ -660,16 +684,15 @@ function installDesktopWindowsBridge(
               !desktopPendingBindHasLiveProof(pendingBindBeingHydrated))
           )
             deferredAdmissionReset = true;
-          bootstrapInvalidated = deferredAdmissionReset;
-          return hydrated;
+          return { tabs: hydrated, invalidated: deferredAdmissionReset };
         });
       };
-      let hydratedTabs = hydrateCurrent();
-      while (bootstrapInvalidated && !isCancelled()) {
-        bootstrapInvalidated = false;
+      let hydration = hydrateCurrent();
+      while (hydration.invalidated && !isCancelled()) {
         hydrationSnapshot = snapshotObservation.latest ?? snapshot;
-        hydratedTabs = hydrateCurrent();
+        hydration = hydrateCurrent();
       }
+      const hydratedTabs = hydration.tabs;
       if (isCancelled()) return;
       tabsCompatible = bootstrapCompatible;
       snapshotObservation.pendingBind = null;
@@ -688,12 +711,7 @@ function installDesktopWindowsBridge(
         hydrationSnapshot.epicTabs.length > 0 ||
           hydrationSnapshot.landingDrafts.length > 0,
       );
-      // The chat tile the restored layout focuses is the one text typed while
-      // the window starts is kept for.
-      const tile = restoredChatTile(hydratedTabs.route);
-      bindStartupKeysToChat(tile);
-      if (tile !== null && tabsCompatible)
-        void onRestoredChat(tile, isCancelled);
+      bindRestoredChat(hydratedTabs.route);
     } catch (error) {
       if (isCancelled()) return;
       // Fall back to not applying a snapshot (empty/absent snapshot
@@ -787,6 +805,87 @@ function clearDesktopWindowsBridge(): void {
   setLandingDraftDesktopProjectionBridge(null);
   setDesktopEpicOwnershipBridge(null);
   setActiveDesktopPerWindowProjectionBridge(null);
+}
+
+type SnapshotAdmission =
+  | { readonly kind: "stale" }
+  | {
+      readonly kind: "admitted";
+      readonly snapshot: DesktopPerWindowSnapshot;
+      readonly pendingBind: DesktopPendingBind | null;
+      readonly nextAdmission: number | null;
+    };
+
+/** Split off a snapshot's move evidence, kept only from the live change event. */
+function withoutLandingDraftMove(
+  snapshot: DesktopPerWindowSnapshot,
+  fromChange: boolean,
+): {
+  readonly snapshot: DesktopPerWindowSnapshot;
+  readonly move: DesktopPerWindowSnapshot["landingDraftMove"];
+} {
+  if (snapshot.landingDraftMove === undefined)
+    return { snapshot, move: undefined };
+  const { landingDraftMove, ...rest } = snapshot;
+  return { snapshot: rest, move: fromChange ? landingDraftMove : undefined };
+}
+
+/** The snapshot with no landing: what shows until an admission is agreed. */
+function neutralLandingSnapshot(
+  snapshot: DesktopPerWindowSnapshot,
+): DesktopPerWindowSnapshot {
+  const {
+    landingPlacements: _placements,
+    landingRecoveryUpgrades: _upgrades,
+    landingDraftLineage: _lineage,
+    landingDraftLineageOnly: _lineageOnly,
+    landingDraftOwnershipChange: _ownership,
+    landingDraftsRestored: _restored,
+    landingDraftsRestoredIfMissing: _restoredIfMissing,
+    landingDraftsRemoved: _removed,
+    pendingLandingDraftId: _pending,
+    ...neutral
+  } = snapshot;
+  return {
+    ...neutral,
+    landingDrafts: [],
+    activeLandingDraftId: null,
+    landingAdmissionId: undefined,
+    activeRoute:
+      neutral.activeRoute?.startsWith("/draft/") === true
+        ? null
+        : neutral.activeRoute,
+    landingAccountChanged: true,
+    landingRoutePending: true,
+  };
+}
+
+/** The first snapshot applies whole: none of its change notices apply. */
+function firstPerWindowSnapshot(
+  snapshot: DesktopPerWindowSnapshot,
+): DesktopPerWindowSnapshot {
+  const {
+    landingDraftOwnershipChange: _ownerChange,
+    landingDraftLineageOnly: _lineageOnly,
+    landingDraftsRestored: _restored,
+    landingDraftsRestoredIfMissing: _restoredIfMissing,
+    landingDraftsRemoved: _removed,
+    ...complete
+  } = snapshot;
+  return complete;
+}
+
+/** Carry the move evidence on an ownership change under the same admission. */
+function withOwnershipMove(
+  snapshot: DesktopPerWindowSnapshot,
+  move: DesktopPerWindowSnapshot["landingDraftMove"],
+  sameAdmission: boolean,
+): DesktopPerWindowSnapshot {
+  return move !== undefined &&
+    sameAdmission &&
+    snapshot.landingDraftOwnershipChange !== undefined
+    ? { ...snapshot, landingDraftMove: move }
+    : snapshot;
 }
 
 function applyPerWindowSnapshot(
