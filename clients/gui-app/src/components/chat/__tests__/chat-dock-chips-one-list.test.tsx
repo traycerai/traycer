@@ -188,7 +188,7 @@ function UnifiedChipDockHarness(props: {
     <LazyMotion features={domAnimation}>
       <TabHostProvider hostId={HOST_ID}>
         <TooltipProvider delayDuration={0}>
-          <CourierSkinContext value={true}>
+          <CourierSkinContext value>
             <CourierBotDoingContext value="thinking">
               <ChatDockRowLeadContext value={lead}>
                 <ChatDockCompactStripProvider
@@ -717,10 +717,14 @@ describe("Escape and focus for both panel kinds", () => {
   });
 
   it("closes an open attached dock panel on Escape inside chat-dock-pill-actions and returns focus to its chip", () => {
-    render(<UnifiedChipDockHarness epicId={EPIC_ID} chatId={CHAT_ID} />);
+    const { rerender } = render(
+      <UnifiedChipDockHarness epicId={EPIC_ID} chatId={CHAT_ID} />,
+    );
     const chip = focusAndClickChip("filesChanged");
+    const slot = screen.getByTestId("chat-dock-attached-panel-slot");
     const actionsHost = screen.getByTestId("chat-dock-pill-actions");
     const undoAll = screen.getByTestId("accumulated-undo-all");
+    expect(slot.contains(actionsHost)).toBe(true);
     expect(actionsHost.contains(undoAll)).toBe(true);
     undoAll.focus();
 
@@ -728,6 +732,9 @@ describe("Escape and focus for both panel kinds", () => {
 
     assertOnlyListMounted(null, false);
     expect(document.activeElement).toBe(chip);
+
+    rerender(<UnifiedChipDockHarness epicId={EPIC_ID} chatId={CHAT_ID} />);
+    assertOnlyListMounted(null, false);
   });
 
   it("cancels an active resize drag on Escape while keeping the panel open, then closes on a second Escape", () => {
@@ -1028,7 +1035,7 @@ describe("skin switch clears hidden lists from the store", () => {
     );
 
     // Switch to bots skin: activeAgents is hidden and cleared from the store.
-    view.rerender(<ChromeProbe courierSkin={true} />);
+    view.rerender(<ChromeProbe courierSkin />);
     expect(screen.getByTestId("chrome-open").textContent).toBe("none");
     expect(screen.getByTestId("chrome-chips").textContent).not.toContain(
       "activeAgents",
@@ -1089,7 +1096,7 @@ describe("skin switch clears hidden lists from the store", () => {
       );
     }
 
-    const view = render(<WorkersSkinHarness courierSkin={true} />);
+    const view = render(<WorkersSkinHarness courierSkin />);
     act(() => {
       setWorkerListOpen(EPIC_ID, botId, "working");
     });

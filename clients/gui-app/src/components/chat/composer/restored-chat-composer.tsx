@@ -53,6 +53,10 @@ import {
   type PaneSurfaceActivity,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
+import {
+  ComposerTopJoinContext,
+  type ComposerTopJoin,
+} from "@/components/home/composer/composer-top-join-context";
 import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer-focus-surface-context";
 import { SurfaceActivityContext } from "@/components/home/composer/surface-activity-context-internal";
 import { preferFirstRestoredDraftInput } from "@/hooks/drafts/cloud-draft-head-reads";
@@ -86,6 +90,7 @@ interface ComposerSlotContexts {
   readonly drop: ComposerDropScopeBinding | null;
   readonly epicSession: OpenEpicStoreHandle | null;
   readonly focusLayout: boolean;
+  readonly topJoin: ComposerTopJoin;
   readonly focusSurface: string | null;
   readonly focusIntent: PaneActivationFocusIntent;
   readonly focusProbe: () => boolean;
@@ -110,6 +115,7 @@ function useComposerSlotContexts(): ComposerSlotContexts {
     drop: use(ComposerDropScopeContext),
     epicSession: use(EpicSessionContext),
     focusLayout: use(ComposerFocusLayoutContext),
+    topJoin: use(ComposerTopJoinContext),
     focusSurface: use(ComposerFocusSurfaceContext),
     focusIntent: use(PaneActivationFocusIntentContext),
     focusProbe: use(PaneFocusProbeContext),
@@ -395,9 +401,15 @@ export function RestoredChatComposerOwner(
                                                       <CourierViewEyeScopeContext
                                                         value={contexts.viewEye}
                                                       >
-                                                        <ChatComposer
-                                                          {...input}
-                                                        />
+                                                        <ComposerTopJoinContext
+                                                          value={
+                                                            contexts.topJoin
+                                                          }
+                                                        >
+                                                          <ChatComposer
+                                                            {...input}
+                                                          />
+                                                        </ComposerTopJoinContext>
                                                       </CourierViewEyeScopeContext>
                                                     </ChatOpencodeLineHeldContext>
                                                   </ChatOpencodeLineContext>

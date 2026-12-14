@@ -16,6 +16,7 @@ import { ComposerMenu } from "@/components/chat/composer/menu/composer-menu";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer-focus-surface-context";
+import { ComposerTopJoinContext } from "@/components/home/composer/composer-top-join-context";
 import { ComposerNarrowProvider } from "@/components/home/composer/composer-narrow-context";
 import { useComposerNarrowObserver } from "@/components/home/composer/composer-narrow-hooks";
 import { useComposerEditorOverflow } from "@/components/home/composer/use-composer-editor-overflow";
@@ -388,6 +389,7 @@ function ComposerAreaImpl({
   // sheet, which is how a long draft gets its room back. The same elements
   // restyle, so the editor keeps its focus.
   const focusRow = use(ComposerFocusLayoutContext) && !expanded;
+  const topJoin = use(ComposerTopJoinContext);
   const { slotRef, sheetRef } = useComposerSheetPin(expanded);
   const pull = useComposerPull(expansion);
   const { ref: frameRef, overflows } = useComposerEditorOverflow(
@@ -423,6 +425,9 @@ function ComposerAreaImpl({
           {...pull.carry}
           className={cn(
             "group/composer-shell relative rounded-lg bg-foreground/3 ring-1 ring-border ring-inset focus-within:ring-ring/30",
+            // Square where the dock's frame stands on the card; the open
+            // sheet lifts away from it and keeps every corner.
+            !expanded && topJoin === "frame" && "rounded-t-none",
             focusRow && "flex items-center",
             // The sheet fills the SURFACE the card sits on, by taking the box
             // of the slot above (`useComposerSheetPin`). The slot is `fixed`, so
