@@ -4,6 +4,7 @@ import {
   triggerInput,
   OWNER_ID,
   KEY,
+  STORED,
   dialogState,
   openDialog,
   saveButton,
@@ -23,6 +24,7 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
 import {
   createServer,
   DISABLED_SLACK,
+  ENABLED_SLACK,
   binding,
   nth,
   opsOf,
@@ -733,6 +735,133 @@ describe("bot settings dialog trigger drafts", () => {
         g2Update,
       ]);
       expect(opsOf(server, "bindings.create")).toMatchObject([g1Create]);
+    },
+  );
+
+  it.each(["unavailable", "invalidated"] as const)(
+    "keeps G2 pending when a Slack removal lands on an %s binding list",
+    async (read) => {
+      const removalGate = deferred();
+      const g1UpdateGate = deferred();
+      const slackUpdateGate = deferred();
+      const slackRow = { ...STORED, id: "b2", scopeKey: "channel:C2" };
+      const server = createServer({
+        channels: [ENABLED_SLACK],
+        bindings: [STORED, slackRow, G1_ROW, G2_ROW],
+        descriptors: [GITHUB_DESCRIPTOR],
+        removeGate: removalGate.promise,
+        bindingUpdateGate: g1UpdateGate.promise,
+      });
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, false);
+      const dialog = await screen.findByRole("dialog");
+      const channels = await within(dialog).findByRole("region", {
+        name: "Channels",
+      });
+      const triggers = await within(dialog).findByRole("region", {
+        name: "Triggers",
+      });
+      await within(channels).findByText("random");
+      await user.click(
+        nth(
+          within(channels).getAllByRole("checkbox", { name: "Every message" }),
+          1,
+        ),
+      );
+      await user.click(
+        nth(within(channels).getAllByRole("button", { name: "Remove" }), 0),
+      );
+      fireEvent.change(triggerInput("bot-trigger-param-g1-push-branch"), {
+        target: { value: "g1-release" },
+      });
+      fireEvent.change(triggerInput("bot-trigger-param-g2-push-branch"), {
+        target: { value: "g2-release" },
+      });
+      await user.click(saveButton());
+      const removal = { query: { bindingId: STORED.id } };
+      await waitFor(() => {
+        expect(opsOf(server, "bindings.remove")).toMatchObject([removal]);
+        expect(opsOf(server, "bindings.update")).toMatchObject([g1Update]);
+      });
+
+      const queryKey = ["bot-connector-settings", "bindings"];
+      if (read === "unavailable") {
+        server.state.bindingsFailure = { kind: "unavailable" };
+        await refreshBindings();
+        await within(triggers).findByText("Couldn't load Triggers.");
+      } else {
+        await act(async () => {
+          await dialogState.queryClient.invalidateQueries({
+            queryKey,
+            refetchType: "none",
+          });
+        });
+      }
+
+      // Hold the next Slack answer so its final refresh cannot repair the
+      // shared list before G1 settles and Triggers considers sending G2.
+      server.state.bindingUpdateGate = slackUpdateGate.promise;
+      removalGate.resolve();
+      const firstUpdates = [
+        g1Update,
+        {
+          binding: {
+            id: slackRow.id,
+            triggers: [...slackRow.triggers, { kind: "every_message" }],
+          },
+        },
+      ];
+      await waitFor(() => {
+        expect(opsOf(server, "bindings.update")).toMatchObject(firstUpdates);
+      });
+      server.state.bindingUpdateGate = null;
+      const reads = opsOf(server, "bindings.list").length;
+      g1UpdateGate.resolve();
+      await waitFor(() => {
+        expect(opsOf(server, "bindings.list").length).toBeGreaterThan(reads);
+        expect(dialogState.queryClient.isFetching({ queryKey })).toBe(0);
+      });
+      expect(opsOf(server, "bindings.update")).toMatchObject(firstUpdates);
+
+      // Another writer turned Every message off after Slack committed.
+      // A retained edit would overwrite that choice on the next Save.
+      server.state.bindings = server.state.bindings.map((row) =>
+        row.id === slackRow.id
+          ? { ...slackRow, updatedAt: "2026-12-12T11:00:00.000Z" }
+          : row,
+      );
+      const beforeSlack = opsOf(server, "bindings.list").length;
+      slackUpdateGate.resolve();
+      await waitFor(() => {
+        expect(opsOf(server, "bindings.list").length).toBeGreaterThan(
+          beforeSlack,
+        );
+        expect(dialogState.queryClient.isMutating()).toBe(0);
+      });
+      expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+      if (read === "unavailable") {
+        expect(saveButton().disabled).toBe(true);
+        server.state.bindingsFailure = null;
+        await user.click(
+          within(triggers).getByRole("button", { name: "Retry" }),
+        );
+      }
+      await within(dialog).findByDisplayValue("g2-release");
+      await within(channels).findByRole("checkbox", {
+        name: "Every message",
+        checked: false,
+      });
+      await waitFor(() => expect(saveButton().disabled).toBe(false));
+      expect(opsOf(server, "bindings.update")).toMatchObject(firstUpdates);
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      });
+      expect(opsOf(server, "bindings.remove")).toMatchObject([removal]);
+      expect(opsOf(server, "bindings.update")).toMatchObject([
+        ...firstUpdates,
+        g2Update,
+      ]);
     },
   );
 });
