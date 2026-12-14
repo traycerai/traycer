@@ -449,6 +449,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -476,6 +477,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -500,6 +502,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -526,6 +529,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: "msg-1",
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -559,6 +563,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: "msg-1",
+        tailMessageIds: null,
         acceptedActions: { "action-1": accepted },
         nowMs: 5000,
       };
@@ -569,6 +574,7 @@ describe("chat-queue-reconciler", () => {
       const controlResult = reconcileSnapshotChange({
         ...input,
         deliveryViewMessageId: null,
+        tailMessageIds: null,
       });
       expect(controlResult.settledAcceptedActionIds.has("action-1")).toBe(true);
       expect(controlResult.failedSendRestoration).not.toBeNull();
@@ -597,6 +603,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 0,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -628,6 +635,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 0,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -662,6 +670,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -697,6 +706,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -723,6 +733,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 0,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -762,6 +773,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 0,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -786,6 +798,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -861,6 +874,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -903,6 +917,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -949,6 +964,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -994,6 +1010,7 @@ describe("chat-queue-reconciler", () => {
           connectionEpoch: snapshotEpoch,
           worktreePartition: (intent) => ({ survivors: intent, swept: null }),
           deliveryViewMessageId: null,
+          tailMessageIds: null,
           acceptedActions: {},
           nowMs: 5000,
         };
@@ -1052,6 +1069,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -1122,6 +1140,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -1844,6 +1863,7 @@ describe("chat-queue-reconciler", () => {
         currentAccountContext: { type: "TEAM", teamId: "team-7" },
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         connectionEpoch: 1,
         nowMs: 5000,

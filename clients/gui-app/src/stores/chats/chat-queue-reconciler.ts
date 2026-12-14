@@ -221,6 +221,14 @@ export type ReconcileSnapshotInput = {
    * is still read as usual: it only ever confirms.
    */
   readonly deliveryViewMessageId: string | null;
+  /**
+   * The ids of the snapshot's contiguous tail of rows, up to the newest, when
+   * `messages` is only part of the transcript (the windowed line's hydrated
+   * rows); `null` when `messages` is the whole transcript. A row missing from
+   * a partial `messages` may sit in a stretch nobody loaded, so absence
+   * there is evidence only for a row this tail would hold.
+   */
+  readonly tailMessageIds: ReadonlySet<string> | null;
   readonly nowMs: number;
 };
 
@@ -1272,7 +1280,11 @@ export function reconcileSnapshotChange(
       // host never took (`lostPersonReaction`).
       if (pending.restore === null) {
         return lostPersonReaction(pending, input)
-          ? withoutLostPersonReaction(next, pending)
+          ? withoutLostPersonReaction(
+              next,
+              pending,
+              snapshotWouldShowReaction(pending.wireContent, input),
+            )
           : next;
       }
       // The host's delivery view speaks for this message. The record stays
@@ -1421,15 +1433,33 @@ function lostPersonReaction(
 }
 
 /**
+ * Whether this snapshot would show the reaction's row had the host stored it.
+ * A stored reaction comes after the bot's message it names, so a tail holding
+ * that message holds every place the reaction could be.
+ */
+function snapshotWouldShowReaction(
+  wireContent: JsonContent | null,
+  input: ReconcileSnapshotInput,
+): boolean {
+  if (input.tailMessageIds === null) return true;
+  const reaction =
+    wireContent === null ? null : personReactionOfContent(wireContent);
+  return reaction !== null && input.tailMessageIds.has(reaction.onMessageId);
+}
+
+/**
  * A lost reaction settles: its action and its row go (with them its mark, its
- * optimistic queue item, and the turn and Stop it held), and it is said, as a
- * refused one is. Nothing goes to the composer: it never was text there.
+ * optimistic queue item, and the turn and Stop it held). Nothing goes to the
+ * composer: it never was text there. It is said, as a refused one is, only
+ * where the snapshot shows it is lost (`said`): one older than the loaded tail
+ * may be stored, and its mark is drawn again from its row once that loads.
  */
 function withoutLostPersonReaction(
   next: ReconcileSnapshotPatch,
   pending: PendingChatAction,
+  said: boolean,
 ): ReconcileSnapshotPatch {
-  return {
+  const settled: ReconcileSnapshotPatch = {
     ...next,
     pendingActions: withoutPendingAction(
       next.pendingActions,
@@ -1438,6 +1468,10 @@ function withoutLostPersonReaction(
     pendingUserMessages: next.pendingUserMessages.filter(
       (message) => message.clientActionId !== pending.clientActionId,
     ),
+  };
+  if (!said) return settled;
+  return {
+    ...settled,
     appendedErrorNotices: [
       ...next.appendedErrorNotices,
       {

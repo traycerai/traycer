@@ -5832,6 +5832,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       extra: Partial<ChatSessionState> | null,
       authFailureTurnKey: string | null,
       proof: SnapshotProof | null,
+      /** See `ReconcileSnapshotInput.tailMessageIds`. */
+      tailMessageIds: ReadonlySet<string> | null,
     ): void => {
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
@@ -5966,6 +5968,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           worktreePartition,
           acceptedActions: state.acceptedActions,
           deliveryViewMessageId,
+          tailMessageIds,
           nowMs: now,
         });
         // `reconcileSnapshotChange` only settles sends still awaiting their
@@ -8452,6 +8455,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         // the shape that falls outside the inline tail.
         frame.snapshot.derived.latestAssistantAuthFailureTurnKey,
         baselineProof,
+        // The records are the hydrated subset; the tail is the stretch that
+        // reaches the newest row.
+        new Set(
+          frame.snapshot.tail.messages.map((message) => message.messageId),
+        ),
       );
     };
 
@@ -8494,6 +8502,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           { personWrite: personWriteOf(frame.snapshot) },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
           proof,
+          null,
         );
         commitLegacyTranscriptBudget();
         return;
@@ -8561,6 +8570,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // scan is again the whole-transcript answer.
         latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
         proof,
+        null,
       );
       commitLegacyTranscriptBudget();
     };
