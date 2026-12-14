@@ -934,6 +934,39 @@ function isRowServedWhole(
   return window?.spans.some((span) => span.rowIds.includes(rowId)) === true;
 }
 
+/** The saved owner must be the currently indexed, freshly served body. */
+function currentRestoreOwner(
+  window: TranscriptWindow,
+  row: { readonly key: string; readonly ordinal: number | null },
+): boolean {
+  const ordinal = row.ordinal;
+  if (
+    ordinal === null ||
+    window.invalidated ||
+    !window.skeletonComplete ||
+    window.skeletonStreamCoveredThrough < window.rowCount ||
+    window.carriedSkeleton.length > 0 ||
+    window.skeleton[ordinal]?.rowId !== row.key ||
+    window.passiveFollowBodyFences.get(ordinal) === row.key
+  )
+    return false;
+  return window.spans.some(
+    (span) => span.rowIds[ordinal - span.fromOrdinal] === row.key,
+  );
+}
+
+/** A destination body or an exact current absence must account for the tail. */
+function currentRestoreDestination(window: TranscriptWindow): boolean {
+  const ordinal = window.rowCount - 1;
+  const entry = window.skeleton[ordinal];
+  if (entry === undefined) return false;
+  const row = { key: entry.rowId, ordinal, model: { id: entry.rowId } };
+  return (
+    currentWindowCanProveRow(window, window, row) ||
+    currentWindowCanProveUnavailable(window, window, row)
+  );
+}
+
 function hasCurrentFollowBaseline(
   state: ChatSessionState | undefined,
   baselineEpoch: number,
@@ -3288,6 +3321,23 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const readerCapture =
     visible && readerSnapshot?.detached ? readerSnapshot.capture : null;
   const readerSession = useExistingChatSessionHandle(epicId, taskId, hostId);
+  const restoreAuthorityRef = useRef({
+    store: readerSession?.store,
+    baselineEpoch,
+  });
+  useInsertionEffect(() => {
+    restoreAuthorityRef.current = {
+      store: readerSession?.store,
+      baselineEpoch,
+    };
+  }, [readerSession, baselineEpoch]);
+  useEffect(() => {
+    const proof = parkedProofRef.current;
+    if (proof !== null && proof.owner !== readerSession?.store) {
+      parkedProofRef.current = null;
+      proof.release();
+    }
+  }, [readerSession]);
   const completeFollowProof = useCallback((): void => {
     readerSession?.store.getState().completePassiveFollowBodyProof(instanceId);
   }, [readerSession, instanceId]);
@@ -4470,14 +4520,21 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // not hold: the slice moves to the tail first. Not animated then - the rows
   // the list scrolled through are gone, so there is nothing to scroll past.
   const scrollToEnd = useCallback(
-    (animated: boolean, cause: ChatEndNavigationCause): boolean => {
+    (
+      animated: boolean,
+      cause: ChatEndNavigationCause,
+      isCurrent: (() => boolean) | undefined,
+    ): boolean => {
       cancelUnissuedScrollRequest();
       const placement = revealChatEnd(
         "tail",
-        () => scrollListToEnd(false, cause),
+        () => {
+          if (isCurrent?.() !== false) scrollListToEnd(false, cause);
+        },
         null,
       );
-      if (placement === "in-slice") scrollListToEnd(animated, cause);
+      if (placement === "in-slice" && isCurrent?.() !== false)
+        scrollListToEnd(animated, cause);
       return placement !== "blocked";
     },
     [cancelUnissuedScrollRequest, revealChatEnd, scrollListToEnd],
@@ -4575,7 +4632,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         scrollAction === "bottom" &&
         !resolvedRowSliceRef.current.touchesTail
       ) {
-        scrollToEnd(false, "end-key");
+        scrollToEnd(false, "end-key", undefined);
         return;
       }
       const towardEnd =
@@ -6474,13 +6531,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
     if (mode !== "following-end") return false;
     const readerGeneration = readerPositionGenerationRef.current;
-    const navigationGeneration = anchorUserScrollGenerationRef.current;
     followLatchRef.current?.requestPassiveReplay(
       "visibility-replay",
       () =>
         wasSurfaceVisibleRef.current &&
         readerPositionGenerationRef.current === readerGeneration &&
-        anchorUserScrollGenerationRef.current === navigationGeneration &&
         pendingScrollRequestLandingRef.current === null,
       () => {
         const list = chatTimelineRef.current;
@@ -6934,25 +6989,30 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // Once a saved coordinate is proved gone, retire that restore and ask the
   // latch to follow only if the current reader and rendered tail permit it.
   const followLatestOverGoneAnchor = useEffectEvent(
-    (parkedRestoreOwnsEnd: boolean): void => {
+    (
+      parkedRestoreOwnsEnd: boolean,
+      destinationIsCurrent: (() => boolean) | undefined,
+    ): void => {
       const readerGeneration = readerPositionGenerationRef.current;
       const navigationGeneration = anchorUserScrollGenerationRef.current;
       const pendingAnchor = pendingHydrationRestoreAnchorIdRef.current;
       const restorePending = restorePersistencePendingRef.current;
       const isCurrent = (): boolean =>
+        chatTimelineRef.current !== null &&
         wasSurfaceVisibleRef.current &&
         readerPositionGenerationRef.current === readerGeneration &&
         anchorUserScrollGenerationRef.current === navigationGeneration &&
         pendingHydrationRestoreAnchorIdRef.current === pendingAnchor &&
         restorePersistencePendingRef.current === restorePending &&
-        pendingScrollRequestLandingRef.current === null;
+        pendingScrollRequestLandingRef.current === null &&
+        destinationIsCurrent?.() !== false;
       queueMicrotask(() => {
         if (!isCurrent()) return;
         // A parked mount, or a missing part of a turn, has no saved position
         // to preserve. A current absence permits its owned fallback; a reader
         // gesture or newer jump still wins through the generation checks.
         if (parkedRestoreOwnsEnd) {
-          scrollToEnd(false, "saved-anchor-gone");
+          scrollToEnd(false, "saved-anchor-gone", isCurrent);
           return;
         }
         pendingHydrationRestoreAnchorIdRef.current = null;
@@ -6963,10 +7023,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         );
         const latch = followLatchRef.current;
         latch?.noteRestoreLanded();
+        // The latch expires the replay on a gesture. The ownership check
+        // keeps a held anchor when the gesture left the reader in place.
         const fallbackIsCurrent = (): boolean =>
           wasSurfaceVisibleRef.current &&
           readerPositionGenerationRef.current === readerGeneration &&
-          anchorUserScrollGenerationRef.current === navigationGeneration &&
           pendingHydrationRestoreAnchorIdRef.current === null &&
           !restorePersistencePendingRef.current &&
           pendingScrollRequestLandingRef.current === null;
@@ -6974,7 +7035,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           "saved-anchor-gone",
           fallbackIsCurrent,
           () => {
-            scrollToEnd(false, "saved-anchor-gone");
+            scrollToEnd(false, "saved-anchor-gone", undefined);
           },
         );
       });
@@ -6987,10 +7048,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // has no neighbour to settle for, so those follow the latest once the saved
   // row is proved gone.
   const retireGoneAnchor = useEffectEvent(
-    (parkedRestoreOwnsEnd: boolean): void => {
+    (
+      parkedRestoreOwnsEnd: boolean,
+      destinationIsCurrent: (() => boolean) | undefined,
+    ): void => {
       releaseParkedRow();
       if (initialParkAtEnd || isSavedTurnPart) {
-        followLatestOverGoneAnchor(parkedRestoreOwnsEnd);
+        followLatestOverGoneAnchor(parkedRestoreOwnsEnd, destinationIsCurrent);
         return;
       }
       if (!holdsSavedCoordinate) return;
@@ -7027,7 +7091,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         return;
       }
       if (split.state.anchorMessageId === null) {
-        followLatestOverGoneAnchor(false);
+        followLatestOverGoneAnchor(false, undefined);
         return;
       }
       restorePersistedTimelineLocation(
@@ -7054,7 +7118,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         rowKeys,
       );
       if (!neighbor?.anchorMessageId) {
-        retireGoneAnchor(false);
+        retireGoneAnchor(false, undefined);
         return;
       }
       const key = neighbor.anchorMessageId;
@@ -7132,11 +7196,72 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // clear (`cancelTimelineLiveFollowForUserNavigation`'s
   // `publishesReaderPosition` branch, `navigateToMessage`,
   // `releaseForExplicitNavigation`), independent of this effect.
+  const requestRestoreProof = useEffectEvent((ordinal: number): void => {
+    const store = readerSession?.store;
+    if (store === undefined) return;
+    if (parkedProofRef.current?.owner !== store) {
+      parkedProofRef.current?.release();
+      parkedProofRef.current = {
+        owner: store,
+        release: () =>
+          store
+            .getState()
+            .completePassiveFollowBodyProof(`${instanceId}:parked-restore`),
+      };
+    }
+    store
+      .getState()
+      .requestPassiveFollowBodyProof(ordinal, `${instanceId}:parked-restore`);
+  });
+  const settleMissingPart = useEffectEvent(
+    (row: Extract<TranscriptListRow, { readonly kind: "hydrated" }>): void => {
+      const store = readerSession?.store;
+      const window = transcriptWindowRef.current;
+      if (window === null) {
+        retireGoneAnchor(false, undefined);
+        return;
+      }
+      // A host-qualified session may be registered after this render. Keep
+      // the restore pending until that session can establish its authority.
+      if (store === undefined) return;
+      const current = (): boolean => {
+        const state = store.getState();
+        return (
+          restoreAuthorityRef.current.store === store &&
+          restoreAuthorityRef.current.baselineEpoch === baselineEpoch &&
+          transcriptWindowRef.current === window &&
+          state.transcriptWindow === window &&
+          hasCurrentFollowBaseline(state, baselineEpoch) &&
+          currentRestoreOwner(window, row) &&
+          currentRestoreDestination(window)
+        );
+      };
+      const state = store.getState();
+      if (
+        state.transcriptWindow !== window ||
+        !hasCurrentFollowBaseline(state, baselineEpoch) ||
+        !currentRestoreOwner(window, row)
+      )
+        return;
+      if (!currentRestoreDestination(window)) {
+        requestRestoreProof(window.rowCount - 1);
+        return;
+      }
+      retireGoneAnchor(true, current);
+    },
+  );
+  const resolveServedOwner = useEffectEvent(
+    (
+      row: Exclude<TranscriptListRow, { readonly kind: "placeholder" }>,
+    ): void => {
+      if (!isRowServedWhole(transcriptWindowRef.current, row.key)) return;
+      if (isSavedTurnPart && row.kind === "hydrated") settleMissingPart(row);
+      else retireGoneAnchor(false, undefined);
+    },
+  );
   useEffect(() => {
     const anchorId = pendingHydrationRestoreAnchorIdRef.current;
     if (anchorId === null) return;
-    // A parked restore has its own bounded proof demand, released with the hold.
-    const parkedProofReader = `${instanceId}:parked-restore`;
     const holdParkedRow = (
       row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
     ): { key: string; ordinal: number; release: () => void } => {
@@ -7167,23 +7292,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         !window.invalidated &&
         window.skeleton[row.ordinal]?.rowId === row.key &&
         window.unavailableRowProofWithheld.get(row.ordinal) === row.key
-      ) {
-        const store = readerSession?.store;
-        if (store === undefined) return;
-        if (parkedProofRef.current?.owner !== store) {
-          parkedProofRef.current?.release();
-          parkedProofRef.current = {
-            owner: store,
-            release: () =>
-              store
-                .getState()
-                .completePassiveFollowBodyProof(parkedProofReader),
-          };
-        }
-        store
-          .getState()
-          .requestPassiveFollowBodyProof(row.ordinal, parkedProofReader);
-      }
+      )
+        requestRestoreProof(row.ordinal);
     };
     const parkUnavailableRow = (
       row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
@@ -7214,7 +7324,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const parkedRestoreOwnsEnd =
         parkedRestoreHasCurrentAbsence(window, row, parked) ||
         ((initialParkAtEnd || isSavedTurnPart) && exactCurrentAbsence);
-      retireGoneAnchor(parkedRestoreOwnsEnd);
+      retireGoneAnchor(parkedRestoreOwnsEnd, undefined);
       releaseParkedRow();
       return true;
     };
@@ -7295,9 +7405,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const ownerRow = listRows[ownerIndex];
       if (ownerRow.kind !== "placeholder") {
         // Served whole, its body proves no part carries the saved segment.
-        if (isRowServedWhole(transcriptWindowRef.current, ownerRow.key)) {
-          retireGoneAnchor(false);
-        }
+        resolveServedOwner(ownerRow);
         return;
       }
       // The saved index used the expanded list. Demand the owning ordinal
@@ -7320,6 +7428,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       onExhausted: () => undefined,
     });
   }, [
+    baselineEpoch,
     chatRows,
     everyRowIsNamed,
     fullscreenPinnedRowKeys,
@@ -7496,7 +7605,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const superseded = pendingScrollRequestLandingRef.current;
       if (superseded !== null)
         settleScrollRequest(superseded.requestId, "cancelled");
-      scrollToEnd(request.animated ?? true, "end-request");
+      scrollToEnd(request.animated ?? true, "end-request", undefined);
       scrollRequestRef.current = null;
       return;
     }
@@ -7793,7 +7902,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   {hasContent ? (
                     <ScrollToEndPill
                       state={scrollToEndPillState}
-                      onClick={() => scrollToEnd(true, "pill")}
+                      onClick={() => scrollToEnd(true, "pill", undefined)}
                       bottomOffsetPx={endInset + 4}
                     />
                   ) : null}

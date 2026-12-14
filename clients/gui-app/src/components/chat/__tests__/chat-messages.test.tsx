@@ -1,3 +1,6 @@
+import * as followLatchModule from "@/components/chat/chat-timeline-follow-latch";
+import * as namedHostHooks from "@/hooks/host/use-host-client-for-host-id";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as chatSessionRegistry from "@/lib/registries/chat-session-registry";
 import {
   createChatSessionStore,
@@ -1051,6 +1054,7 @@ interface RenderChatMessagesOptions {
   readonly instanceId?: string;
   readonly epicId?: string;
   readonly taskId?: string;
+  readonly hostId?: string;
   readonly visible?: boolean;
   readonly composerOverlayHeight?: number;
   readonly taskTitle?: string;
@@ -1184,7 +1188,8 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
     `instance-${Math.random().toString(36).slice(2)}`;
   const epicId = options.epicId ?? "epic-1";
   const taskId = options.taskId ?? "task-1";
-  const identity = makeTestIdentity(instanceId, epicId, taskId);
+  const hostId = options.hostId ?? null;
+  const identity = { ...makeTestIdentity(instanceId, epicId, taskId), hostId };
   // Alias kept for existing call-site destructuring (`scrollStateKey`).
   const scrollStateKey = instanceId;
   const groupId = options.groupId ?? "pane-1";
@@ -1238,7 +1243,7 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
             taskTitle={state.taskTitle}
             taskId={taskId}
             epicId={epicId}
-            hostId={null}
+            hostId={hostId}
             payerHostId={null}
             messages={state.messages}
             baselineEpoch={state.baselineEpoch}
@@ -1284,11 +1289,21 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
       </ConcealmentKeepsBoxContext>
     );
   };
+  const queryClient = hostId === null ? null : new QueryClient();
+  if (queryClient !== null) onTestFinished(() => queryClient.clear());
+  const contentWithHostQueries = (): ReactNode =>
+    queryClient === null ? (
+      contentWithKeptBox()
+    ) : (
+      <QueryClientProvider client={queryClient}>
+        {contentWithKeptBox()}
+      </QueryClientProvider>
+    );
   const jsx = (): ReactNode =>
     options.strictMode === true ? (
-      <StrictMode>{contentWithKeptBox()}</StrictMode>
+      <StrictMode>{contentWithHostQueries()}</StrictMode>
     ) : (
-      contentWithKeptBox()
+      contentWithHostQueries()
     );
 
   const result = render(jsx());
@@ -8405,6 +8420,1043 @@ describe("ChatMessages scroll policy", () => {
       }
     });
 
+    it("does not follow a missing saved part while its owner is fenced", async () => {
+      const rows = makeCompletedTranscript(24);
+      const owner = rows[1];
+      const last = rows.length - 1;
+      const tail = rows[last];
+      const instanceId = "saved-part-fenced-owner";
+      const identity = makeDefaultTestIdentity(instanceId);
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: `${owner.id}#missing-segment`,
+        anchorRowKey: owner.id,
+        anchorIndex: 1,
+        offset: -24,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const requests: ChatLoadRangeRequest[] = [];
+      const handle = createChatSessionStore({
+        environment: CHAT_STORE_TEST_ENVIRONMENT,
+        hostId: "proof-host",
+        epicId: "epic-1",
+        chatId: "task-1",
+        userId: "proof-reader",
+        onAuthError: null,
+        onProviderAuthError: null,
+        wakeTransport: null,
+        streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+        streamClientFactory: () => ({
+          sendAction: () => undefined,
+          sameTurnSteeringProtocolSupported: () => true,
+          draftBlobBridgeSupported: () => true,
+          requestTranscriptRange: (request) => requests.push(request),
+          requestResnapshot: () => undefined,
+          close: () => undefined,
+        }),
+      });
+      const registry = vi
+        .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
+        .mockReturnValue(handle);
+      const complete = vi.spyOn(
+        handle.store.getState(),
+        "completePassiveFollowBodyProof",
+      );
+      try {
+        const span = (ordinal: number, id: string) => ({
+          fromOrdinal: ordinal,
+          rowIds: [id],
+          rowContext: {},
+          messageIds: [],
+          eventIds: [],
+          contextBytes: 0,
+        });
+        const base = {
+          ...completeWindow(rows),
+          spans: [span(1, owner.id), span(last, tail.id)],
+        };
+        const fenced = {
+          ...base,
+          passiveFollowBodyFences: new Map([[1, owner.id]]),
+        };
+        handle.store.setState({
+          transcriptWindow: fenced,
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          connectionEpoch: 0,
+          transcriptBaselineEpoch: 0,
+        });
+        const view = renderChatMessages({
+          messages: [owner, tail],
+          instanceId,
+          transcriptWindow: fenced,
+          baselineEpoch: 0,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(requests).toHaveLength(0);
+        view.unmount();
+      } finally {
+        complete.mockRestore();
+        registry.mockRestore();
+        handle.dispose();
+      }
+    });
+
+    it("replays the saved part when only its baseline becomes current", async () => {
+      const rows = makeCompletedTranscript(24);
+      const owner = rows[1];
+      const last = rows.length - 1;
+      const tail = rows[last];
+      const instanceId = "compare-baseline-only";
+      const identity = makeDefaultTestIdentity(instanceId);
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: `${owner.id}#missing-segment`,
+        anchorRowKey: owner.id,
+        anchorIndex: 1,
+        offset: -24,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const requests: ChatLoadRangeRequest[] = [];
+      const handle = createChatSessionStore({
+        environment: CHAT_STORE_TEST_ENVIRONMENT,
+        hostId: "proof-host",
+        epicId: "epic-1",
+        chatId: "task-1",
+        userId: "proof-reader",
+        onAuthError: null,
+        onProviderAuthError: null,
+        wakeTransport: null,
+        streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+        streamClientFactory: () => ({
+          sendAction: () => undefined,
+          sameTurnSteeringProtocolSupported: () => true,
+          draftBlobBridgeSupported: () => true,
+          requestTranscriptRange: (request) => requests.push(request),
+          requestResnapshot: () => undefined,
+          close: () => undefined,
+        }),
+      });
+      const registry = vi
+        .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
+        .mockReturnValue(handle);
+      const complete = vi.spyOn(
+        handle.store.getState(),
+        "completePassiveFollowBodyProof",
+      );
+      try {
+        const span = (ordinal: number, id: string) => ({
+          fromOrdinal: ordinal,
+          rowIds: [id],
+          rowContext: {},
+          messageIds: [],
+          eventIds: [],
+          contextBytes: 0,
+        });
+        const base = {
+          ...completeWindow(rows),
+          spans: [span(1, owner.id), span(last, tail.id)],
+        };
+        const fenced = base;
+        handle.store.setState({
+          transcriptWindow: fenced,
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          connectionEpoch: 1,
+          transcriptBaselineEpoch: 1,
+        });
+        const view = renderChatMessages({
+          messages: [owner, tail],
+          instanceId,
+          transcriptWindow: fenced,
+          baselineEpoch: 0,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(requests).toHaveLength(0);
+        view.rerenderWith({ baselineEpoch: 1 });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(requests).toHaveLength(0);
+        view.unmount();
+      } finally {
+        complete.mockRestore();
+        registry.mockRestore();
+        handle.dispose();
+      }
+    });
+
+    it("retires a proof-only read when its accepting session is replaced", async () => {
+      const rows = makeCompletedTranscript(24);
+      const owner = rows[1];
+      const last = rows.length - 1;
+      const tail = rows[last];
+      const instanceId = "compare-session-replacement";
+      const identity = makeDefaultTestIdentity(instanceId);
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: `${owner.id}#missing-segment`,
+        anchorRowKey: owner.id,
+        anchorIndex: 1,
+        offset: -24,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const requests: ChatLoadRangeRequest[] = [];
+      const createHandle = () =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId: "proof-host",
+          epicId: "epic-1",
+          chatId: "task-1",
+          userId: "proof-reader",
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: (request) => requests.push(request),
+            requestResnapshot: () => undefined,
+            close: () => undefined,
+          }),
+        });
+      const handle = createHandle();
+      const replacement = createHandle();
+      const registry = vi
+        .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
+        .mockReturnValue(handle);
+      const complete = vi.spyOn(
+        handle.store.getState(),
+        "completePassiveFollowBodyProof",
+      );
+      try {
+        const span = (ordinal: number, id: string) => ({
+          fromOrdinal: ordinal,
+          rowIds: [id],
+          rowContext: {},
+          messageIds: [],
+          eventIds: [],
+          contextBytes: 0,
+        });
+        const base = {
+          ...completeWindow(rows),
+          spans: [span(1, owner.id), span(last, tail.id)],
+        };
+        const fenced = {
+          ...base,
+          passiveFollowBodyFences: new Map([[last, tail.id]]),
+        };
+        handle.store.setState({
+          transcriptWindow: fenced,
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          connectionEpoch: 0,
+          transcriptBaselineEpoch: 0,
+        });
+        const view = renderChatMessages({
+          messages: [owner, tail],
+          instanceId,
+          transcriptWindow: fenced,
+          baselineEpoch: 0,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).toMatchObject({
+          fromOrdinal: last,
+          toOrdinal: last,
+        });
+        registry.mockReturnValue(replacement);
+        view.rerenderWith({ baselineEpoch: 1 });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(
+          complete.mock.calls.filter(
+            ([reader]) => reader === `${instanceId}:parked-restore`,
+          ),
+        ).toHaveLength(1);
+        view.unmount();
+      } finally {
+        replacement.dispose();
+        complete.mockRestore();
+        registry.mockRestore();
+        handle.dispose();
+      }
+    });
+
+    it.each([
+      "microtask",
+      "slice commit",
+      "unchanged owner",
+      "unmount",
+    ] as const)(
+      "keeps a queued saved-part navigation with its accepting session (%s)",
+      async (timing) => {
+        const rows = makeCompletedTranscript(80);
+        const owner = rows[1];
+        const last = rows.length - 1;
+        const tail = rows[last];
+        const instanceId = `queued-destination-owner-${timing}`;
+        const identity = makeDefaultTestIdentity(instanceId);
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: `${owner.id}#missing-segment`,
+          anchorRowKey: owner.id,
+          anchorIndex: 1,
+          offset: -24,
+        });
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+        );
+        tileLiveness.live = true;
+        const requests: ChatLoadRangeRequest[] = [];
+        const createHandle = () =>
+          createChatSessionStore({
+            environment: CHAT_STORE_TEST_ENVIRONMENT,
+            hostId: "proof-host",
+            epicId: "epic-1",
+            chatId: "task-1",
+            userId: "proof-reader",
+            onAuthError: null,
+            onProviderAuthError: null,
+            wakeTransport: null,
+            streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+            streamClientFactory: () => ({
+              sendAction: () => undefined,
+              sameTurnSteeringProtocolSupported: () => true,
+              draftBlobBridgeSupported: () => true,
+              requestTranscriptRange: (request) => requests.push(request),
+              requestResnapshot: () => undefined,
+              close: () => undefined,
+            }),
+          });
+        const handle = createHandle();
+        const replacement = createHandle();
+        const registry = vi
+          .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
+          .mockReturnValue(handle);
+        try {
+          const span = (ordinal: number, id: string) => ({
+            fromOrdinal: ordinal,
+            rowIds: [id],
+            rowContext: {},
+            messageIds: [],
+            eventIds: [],
+            contextBytes: 0,
+          });
+          const base = {
+            ...completeWindow(rows),
+            spans: [span(1, owner.id), span(last, tail.id)],
+          };
+          const fenced = {
+            ...base,
+            passiveFollowBodyFences: new Map([[last, tail.id]]),
+          };
+          handle.store.setState({
+            transcriptWindow: fenced,
+            connectionStatus: "open",
+            snapshotLoaded: true,
+            connectionEpoch: 0,
+            transcriptBaselineEpoch: 0,
+          });
+          const view = renderChatMessages({
+            messages: [owner, tail],
+            instanceId,
+            ...(timing === "unmount" ? {} : { heightCap: 2000 }),
+            transcriptWindow: fenced,
+            baselineEpoch: 0,
+          });
+          await waitForNavigationSettle();
+          expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+          expect(pendingHydrationRestore(identity)).not.toBeNull();
+          expect(requests).toHaveLength(1);
+          expect(requests[0]).toMatchObject({
+            fromOrdinal: last,
+            toOrdinal: last,
+          });
+          const list = legendListRefHolder.current;
+          if (list === null) throw new Error("Expected transcript list");
+          const hasTail = () =>
+            list
+              .getState()
+              .data.some(
+                (row: unknown) =>
+                  typeof row === "object" &&
+                  row !== null &&
+                  "key" in row &&
+                  row.key === tail.id,
+              );
+          expect(hasTail()).toBe(timing === "unmount");
+          const scrollToEnd = vi.spyOn(list, "scrollToEnd");
+          onTestFinished(() => {
+            scrollToEnd.mockRestore();
+          });
+          const parkedReader = `${instanceId}:parked-restore`;
+          let capture = false;
+          const queued: Array<() => void> = [];
+          const queue = globalThis.queueMicrotask;
+          const queueSpy = vi
+            .spyOn(globalThis, "queueMicrotask")
+            .mockImplementation((run) => {
+              if (!capture) {
+                queue(run);
+                return;
+              }
+              capture = false;
+              queued.push(run);
+            });
+          const complete =
+            handle.store.getState().completePassiveFollowBodyProof;
+          const completion = vi
+            .spyOn(handle.store.getState(), "completePassiveFollowBodyProof")
+            .mockImplementation((id) => {
+              complete(id);
+              if (id === parkedReader) capture = true;
+            });
+          try {
+            act(() => {
+              handle.store.setState({ transcriptWindow: base });
+            });
+            view.rerenderWith({ transcriptWindow: base });
+            expect(queued).toHaveLength(1);
+            const issue = queued.at(0);
+            if (issue === undefined)
+              throw new Error("Expected queued navigation");
+            if (timing === "unmount") {
+              view.unmount();
+              const pending = pendingHydrationRestore(identity);
+              expect(pending?.anchorMessageId).toEqual(
+                `${owner.id}#missing-segment`,
+              );
+              act(issue);
+              expect(pendingHydrationRestore(identity)).toBe(pending);
+              return;
+            }
+            const replace = (): void => {
+              registry.mockReturnValue(replacement);
+              // The session has changed. The displayed window still came from
+              // the last publication of the old session.
+              view.rerenderWith({ taskTitle: "Replacement session" });
+            };
+            if (timing === "microtask") replace();
+            act(() => {
+              issue();
+              if (timing === "slice commit") replace();
+            });
+            await waitForNavigationSettle();
+            if (timing === "unchanged owner") {
+              expect(hasTail()).toBe(true);
+              expect(scrollToEnd).toHaveBeenCalled();
+              expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+              expect(pendingHydrationRestore(identity)).toBeNull();
+            } else {
+              expect(scrollToEnd).not.toHaveBeenCalled();
+              expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+              expect(pendingHydrationRestore(identity)).not.toBeNull();
+            }
+          } finally {
+            queueSpy.mockRestore();
+            completion.mockRestore();
+            view.unmount();
+          }
+        } finally {
+          replacement.dispose();
+          registry.mockRestore();
+          handle.dispose();
+        }
+      },
+    );
+
+    it.each([false, true])(
+      "handles a host-qualified session registering after mount (reader moved=%s)",
+      async (readerMoved) => {
+        const rows = makeCompletedTranscript(24);
+        const owner = rows[1];
+        const last = rows.length - 1;
+        const tail = rows[last];
+        const instanceId = `destination-new-session-${readerMoved}`;
+        const hostId = `proof-host-late-${readerMoved}`;
+        const identity = { ...makeDefaultTestIdentity(instanceId), hostId };
+        const { epicId, chatId } = identity;
+        // The registry is real. This view never makes unary Find or announcement RPCs.
+        const hostClient = vi
+          .spyOn(namedHostHooks, "useHostClientForHostId")
+          .mockReturnValue(null);
+        onTestFinished(() => {
+          hostClient.mockRestore();
+        });
+        const registry = chatSessionRegistry.__getChatSessionRegistryForTests();
+        expect(registry.peek(epicId, chatId, hostId)).toBeNull();
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: `${owner.id}#missing-segment`,
+          anchorRowKey: owner.id,
+          anchorIndex: 1,
+          offset: -24,
+        });
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+        );
+        tileLiveness.live = true;
+        const requests: ChatLoadRangeRequest[] = [];
+        const handle = createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId,
+          epicId,
+          chatId,
+          userId: "proof-reader",
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: (request) => requests.push(request),
+            requestResnapshot: () => undefined,
+            close: () => undefined,
+          }),
+        });
+        const span = (ordinal: number, id: string) => ({
+          fromOrdinal: ordinal,
+          rowIds: [id],
+          rowContext: {},
+          messageIds: [],
+          eventIds: [],
+          contextBytes: 0,
+        });
+        const base = {
+          ...completeWindow(rows),
+          spans: [span(1, owner.id), span(last, tail.id)],
+        };
+        const fenced = {
+          ...base,
+          passiveFollowBodyFences: new Map([[last, tail.id]]),
+        };
+        handle.store.setState({
+          transcriptWindow: fenced,
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          connectionEpoch: 0,
+          transcriptBaselineEpoch: 0,
+        });
+        const view = renderChatMessages({
+          messages: [owner, tail],
+          instanceId,
+          hostId,
+          transcriptWindow: fenced,
+          baselineEpoch: 0,
+        });
+        try {
+          await waitForNavigationSettle();
+          expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+          expect(pendingHydrationRestore(identity)?.anchorMessageId).toEqual(
+            `${owner.id}#missing-segment`,
+          );
+          expect(requests).toHaveLength(0);
+          if (readerMoved) {
+            expect(getScrollNode().scrollTop).toBeGreaterThan(0);
+            fireEvent.wheel(getScrollNode(), { deltaY: -120 });
+            await waitForNavigationSettle();
+            expect(pendingHydrationRestore(identity)).toBeNull();
+          }
+          act(() => {
+            registry.acquire(
+              { epicId, chatId, hostId, scopeKey: instanceId },
+              () => handle,
+            );
+          });
+          await waitForNavigationSettle();
+          expect(registry.peek(epicId, chatId, hostId)).toBe(handle);
+          expect(
+            requests.map(({ fromOrdinal, toOrdinal }) => [
+              fromOrdinal,
+              toOrdinal,
+            ]),
+          ).toEqual(readerMoved ? [] : [[last, last]]);
+          act(() => {
+            handle.store.setState({ transcriptWindow: base });
+          });
+          view.rerenderWith({ transcriptWindow: base });
+          await waitForNavigationSettle();
+          expect(getScrollNode().dataset.scrollMode).toBe(
+            readerMoved ? "free-scrolling" : "following-end",
+          );
+          expect(pendingHydrationRestore(identity)).toBeNull();
+          expect(requests).toHaveLength(readerMoved ? 0 : 1);
+        } finally {
+          view.unmount();
+          registry.forceRelease(epicId, chatId, hostId);
+          handle.dispose();
+        }
+      },
+    );
+
+    it("holds a saved restore when the final row changes before the tail slice commits", async () => {
+      const rows = makeCompletedTranscript(80);
+      const owner = rows[1];
+      const last = rows.length - 1;
+      const tail = rows[last];
+      const instanceId = "compare-tail-slice-invalidation";
+      const identity = makeDefaultTestIdentity(instanceId);
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: `${owner.id}#missing-segment`,
+        anchorRowKey: owner.id,
+        anchorIndex: 1,
+        offset: -24,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const requests: ChatLoadRangeRequest[] = [];
+      const handle = createChatSessionStore({
+        environment: CHAT_STORE_TEST_ENVIRONMENT,
+        hostId: "proof-host",
+        epicId: "epic-1",
+        chatId: "task-1",
+        userId: "proof-reader",
+        onAuthError: null,
+        onProviderAuthError: null,
+        wakeTransport: null,
+        streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+        streamClientFactory: () => ({
+          sendAction: () => undefined,
+          sameTurnSteeringProtocolSupported: () => true,
+          draftBlobBridgeSupported: () => true,
+          requestTranscriptRange: (request) => requests.push(request),
+          requestResnapshot: () => undefined,
+          close: () => undefined,
+        }),
+      });
+      const registry = vi
+        .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
+        .mockReturnValue(handle);
+      const complete = vi.spyOn(
+        handle.store.getState(),
+        "completePassiveFollowBodyProof",
+      );
+      try {
+        const span = (ordinal: number, id: string) => ({
+          fromOrdinal: ordinal,
+          rowIds: [id],
+          rowContext: {},
+          messageIds: [],
+          eventIds: [],
+          contextBytes: 0,
+        });
+        const base = {
+          ...completeWindow(rows),
+          spans: [span(1, owner.id), span(last, tail.id)],
+        };
+        const fenced = {
+          ...base,
+          passiveFollowBodyFences: new Map([[last, tail.id]]),
+        };
+        handle.store.setState({
+          transcriptWindow: fenced,
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          connectionEpoch: 0,
+          transcriptBaselineEpoch: 0,
+        });
+        const view = renderChatMessages({
+          messages: [owner, tail],
+          instanceId,
+          heightCap: 2000,
+          transcriptWindow: fenced,
+          baselineEpoch: 0,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).toMatchObject({
+          fromOrdinal: last,
+          toOrdinal: last,
+        });
+        const list = legendListRefHolder.current;
+        if (list === null) throw new Error("Expected the transcript list");
+        const end = vi.spyOn(list, "scrollToEnd");
+        onTestFinished(() => {
+          end.mockRestore();
+        });
+        const hasTail = (rows: readonly unknown[]): boolean =>
+          rows.some(
+            (row) =>
+              typeof row === "object" &&
+              row !== null &&
+              "key" in row &&
+              row.key === tail.id,
+          );
+        expect(hasTail(list.getState().data)).toBe(false);
+        const changed = {
+          ...base,
+          skeleton: base.skeleton.map((row, ordinal) =>
+            ordinal === last && row !== undefined
+              ? { ...row, bodyDigest: "new-tail-proof" }
+              : row,
+          ),
+          passiveFollowBodyFences: fenced.passiveFollowBodyFences,
+        };
+        let changedBeforePlacement = false;
+        legendListRefHolder.onData = (rows) => {
+          if (!hasTail(rows)) return;
+          legendListRefHolder.onData = null;
+          changedBeforePlacement = true;
+          handle.store.setState({ transcriptWindow: changed });
+        };
+        act(() => {
+          handle.store.setState({ transcriptWindow: base });
+        });
+        view.rerenderWith({ transcriptWindow: base });
+        await waitForNavigationSettle();
+        expect(changedBeforePlacement).toBe(true);
+        expect(end).not.toHaveBeenCalled();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        view.unmount();
+      } finally {
+        legendListRefHolder.onData = null;
+        complete.mockRestore();
+        registry.mockRestore();
+        handle.dispose();
+      }
+    });
+
+    it("follows a missing saved part when the destination is already current", async () => {
+      const rows = makeCompletedTranscript(24);
+      const owner = rows[1];
+      const last = rows.length - 1;
+      const tail = rows[last];
+      const instanceId = "saved-part-current-destination";
+      const identity = makeDefaultTestIdentity(instanceId);
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: `${owner.id}#missing-segment`,
+        anchorRowKey: owner.id,
+        anchorIndex: 1,
+        offset: -24,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const requests: ChatLoadRangeRequest[] = [];
+      const handle = createChatSessionStore({
+        environment: CHAT_STORE_TEST_ENVIRONMENT,
+        hostId: "proof-host",
+        epicId: "epic-1",
+        chatId: "task-1",
+        userId: "proof-reader",
+        onAuthError: null,
+        onProviderAuthError: null,
+        wakeTransport: null,
+        streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+        streamClientFactory: () => ({
+          sendAction: () => undefined,
+          sameTurnSteeringProtocolSupported: () => true,
+          draftBlobBridgeSupported: () => true,
+          requestTranscriptRange: (request) => requests.push(request),
+          requestResnapshot: () => undefined,
+          close: () => undefined,
+        }),
+      });
+      const registry = vi
+        .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
+        .mockReturnValue(handle);
+      const complete = vi.spyOn(
+        handle.store.getState(),
+        "completePassiveFollowBodyProof",
+      );
+      try {
+        const span = (ordinal: number, id: string) => ({
+          fromOrdinal: ordinal,
+          rowIds: [id],
+          rowContext: {},
+          messageIds: [],
+          eventIds: [],
+          contextBytes: 0,
+        });
+        const base = {
+          ...completeWindow(rows),
+          spans: [span(1, owner.id), span(last, tail.id)],
+        };
+        const fenced = base;
+        handle.store.setState({
+          transcriptWindow: fenced,
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          connectionEpoch: 0,
+          transcriptBaselineEpoch: 0,
+        });
+        const view = renderChatMessages({
+          messages: [owner, tail],
+          instanceId,
+          transcriptWindow: fenced,
+          baselineEpoch: 0,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(requests).toHaveLength(0);
+        view.unmount();
+      } finally {
+        complete.mockRestore();
+        registry.mockRestore();
+        handle.dispose();
+      }
+    });
+
+    it("a reader wheel cancels a pending saved-part destination proof", async () => {
+      const rows = makeCompletedTranscript(24);
+      const owner = rows[1];
+      const last = rows.length - 1;
+      const tail = rows[last];
+      const instanceId = "saved-part-destination-wheel";
+      const identity = makeDefaultTestIdentity(instanceId);
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: `${owner.id}#missing-segment`,
+        anchorRowKey: owner.id,
+        anchorIndex: 1,
+        offset: -24,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const requests: ChatLoadRangeRequest[] = [];
+      const handle = createChatSessionStore({
+        environment: CHAT_STORE_TEST_ENVIRONMENT,
+        hostId: "proof-host",
+        epicId: "epic-1",
+        chatId: "task-1",
+        userId: "proof-reader",
+        onAuthError: null,
+        onProviderAuthError: null,
+        wakeTransport: null,
+        streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+        streamClientFactory: () => ({
+          sendAction: () => undefined,
+          sameTurnSteeringProtocolSupported: () => true,
+          draftBlobBridgeSupported: () => true,
+          requestTranscriptRange: (request) => requests.push(request),
+          requestResnapshot: () => undefined,
+          close: () => undefined,
+        }),
+      });
+      const registry = vi
+        .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
+        .mockReturnValue(handle);
+      const complete = vi.spyOn(
+        handle.store.getState(),
+        "completePassiveFollowBodyProof",
+      );
+      try {
+        const span = (ordinal: number, id: string) => ({
+          fromOrdinal: ordinal,
+          rowIds: [id],
+          rowContext: {},
+          messageIds: [],
+          eventIds: [],
+          contextBytes: 0,
+        });
+        const base = {
+          ...completeWindow(rows),
+          spans: [span(1, owner.id), span(last, tail.id)],
+        };
+        const fenced = {
+          ...base,
+          passiveFollowBodyFences: new Map([[last, tail.id]]),
+        };
+        handle.store.setState({
+          transcriptWindow: fenced,
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          connectionEpoch: 0,
+          transcriptBaselineEpoch: 0,
+        });
+        const view = renderChatMessages({
+          messages: [owner, tail],
+          instanceId,
+          transcriptWindow: fenced,
+          baselineEpoch: 0,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).toMatchObject({
+          fromOrdinal: last,
+          toOrdinal: last,
+        });
+        fireEvent.wheel(getScrollNode(), { deltaY: -120 });
+        await waitForNavigationSettle();
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        act(() => {
+          handle.store.setState({ transcriptWindow: base });
+        });
+        view.rerenderWith({ transcriptWindow: base });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(requests).toHaveLength(1);
+        expect(
+          complete.mock.calls.filter(
+            ([reader]) => reader === `${instanceId}:parked-restore`,
+          ),
+        ).toHaveLength(1);
+        view.unmount();
+      } finally {
+        complete.mockRestore();
+        registry.mockRestore();
+        handle.dispose();
+      }
+    });
+
+    it("a newer jump cancels a pending saved-part destination proof", async () => {
+      const rows = makeCompletedTranscript(24);
+      const owner = rows[1];
+      const last = rows.length - 1;
+      const tail = rows[last];
+      const instanceId = "saved-part-destination-jump";
+      const identity = makeDefaultTestIdentity(instanceId);
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: `${owner.id}#missing-segment`,
+        anchorRowKey: owner.id,
+        anchorIndex: 1,
+        offset: -24,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const requests: ChatLoadRangeRequest[] = [];
+      const handle = createChatSessionStore({
+        environment: CHAT_STORE_TEST_ENVIRONMENT,
+        hostId: "proof-host",
+        epicId: "epic-1",
+        chatId: "task-1",
+        userId: "proof-reader",
+        onAuthError: null,
+        onProviderAuthError: null,
+        wakeTransport: null,
+        streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+        streamClientFactory: () => ({
+          sendAction: () => undefined,
+          sameTurnSteeringProtocolSupported: () => true,
+          draftBlobBridgeSupported: () => true,
+          requestTranscriptRange: (request) => requests.push(request),
+          requestResnapshot: () => undefined,
+          close: () => undefined,
+        }),
+      });
+      const registry = vi
+        .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
+        .mockReturnValue(handle);
+      const complete = vi.spyOn(
+        handle.store.getState(),
+        "completePassiveFollowBodyProof",
+      );
+      try {
+        const span = (ordinal: number, id: string) => ({
+          fromOrdinal: ordinal,
+          rowIds: [id],
+          rowContext: {},
+          messageIds: [],
+          eventIds: [],
+          contextBytes: 0,
+        });
+        const base = {
+          ...completeWindow(rows),
+          spans: [span(1, owner.id), span(last, tail.id)],
+        };
+        const fenced = {
+          ...base,
+          passiveFollowBodyFences: new Map([[last, tail.id]]),
+        };
+        handle.store.setState({
+          transcriptWindow: fenced,
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          connectionEpoch: 0,
+          transcriptBaselineEpoch: 0,
+        });
+        const view = renderChatMessages({
+          messages: [owner, tail],
+          instanceId,
+          transcriptWindow: fenced,
+          baselineEpoch: 0,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).toMatchObject({
+          fromOrdinal: last,
+          toOrdinal: last,
+        });
+        view.rerenderWith({
+          scrollRequest: {
+            kind: "message",
+            messageId: owner.id,
+            blockId: null,
+            requestId: 879,
+          },
+        });
+        await waitForNavigationSettle();
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        act(() => {
+          handle.store.setState({ transcriptWindow: base });
+        });
+        view.rerenderWith({ transcriptWindow: base });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(requests).toHaveLength(1);
+        expect(
+          complete.mock.calls.filter(
+            ([reader]) => reader === `${instanceId}:parked-restore`,
+          ),
+        ).toHaveLength(1);
+        view.unmount();
+      } finally {
+        complete.mockRestore();
+        registry.mockRestore();
+        handle.dispose();
+      }
+    });
+
     it.each(["current absence", "unmount"] as const)(
       "releases saved-part proof without an ordinal hold on %s",
       async (finish) => {
@@ -8666,7 +9718,7 @@ describe("ChatMessages scroll policy", () => {
       },
     );
 
-    it("retires a missing saved part without following an unproven tail", async () => {
+    it("keeps a missing saved part pending without following an unproven tail", async () => {
       // A stale body can draw part of a row. Without the saved segment it
       // proves nothing until the host serves the row whole.
       const rowCount = 80;
@@ -8751,11 +9803,12 @@ describe("ChatMessages scroll policy", () => {
 
       view.rerenderWith({ transcriptWindow: servedWindow });
       await waitForNavigationSettle();
-      await waitFor(() => {
-        expect(pendingHydrationRestore(identity)).toBeNull();
-      });
+      expect(pendingHydrationRestore(identity)).not.toBeNull();
       expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
       expect(legendListRefHolder.current?.getState().isAtEnd).toBe(false);
+      fireEvent.wheel(getScrollNode(), { deltaY: -120 });
+      expect(pendingHydrationRestore(identity)).toBeNull();
+      expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
       view.unmount();
     });
 
@@ -9006,6 +10059,23 @@ describe("ChatMessages scroll policy", () => {
       await settleLegendList();
       expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
 
+      const owners: Array<() => boolean> = [];
+      const useFollowLatch = followLatchModule.useChatTimelineFollowLatch;
+      const followLatch = vi
+        .spyOn(followLatchModule, "useChatTimelineFollowLatch")
+        .mockImplementation((...args) => {
+          const latch = useFollowLatch(...args);
+          return {
+            ...latch,
+            requestPassiveReplay(cause, isCurrent, onGranted) {
+              if (cause === "saved-anchor-gone") owners.push(isCurrent);
+              latch.requestPassiveReplay(cause, isCurrent, onGranted);
+            },
+          };
+        });
+      onTestFinished(() => {
+        followLatch.mockRestore();
+      });
       view.rerenderWith({
         messages: hydratedTurn,
         transcriptWindow: hydratedWindow,
@@ -9016,6 +10086,19 @@ describe("ChatMessages scroll policy", () => {
       });
       await waitForNavigationSettle();
       expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+
+      const replayOwner = owners.at(-1);
+      if (replayOwner === undefined) throw new Error("Expected passive replay");
+      expect(replayOwner()).toBe(true);
+      const scroller = getScrollNode();
+      const row = scroller.querySelector<HTMLElement>("[data-row-key]");
+      if (row === null) throw new Error("Expected a rendered row");
+      fireEvent.pointerDown(row, { button: 0, pointerType: "mouse" });
+      fireEvent.pointerUp(row, { button: 0, pointerType: "mouse" });
+      expect(replayOwner()).toBe(true);
+      expect(scroller.scrollTop).toBeGreaterThan(0);
+      fireEvent.wheel(scroller, { deltaY: -120 });
+      expect(replayOwner()).toBe(false);
 
       view.unmount();
       expect(peekSavedChatTabState(identity)).toMatchObject({

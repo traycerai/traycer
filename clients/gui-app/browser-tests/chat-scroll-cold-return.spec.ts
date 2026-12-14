@@ -81,9 +81,14 @@ async function coldMount(
   page: Page,
   seed: Seed,
   splitTurn: number,
-  skeletonFirst: boolean,
+  skeletonFirst: boolean | "proofSession",
 ): Promise<void> {
-  await loadWithheld(page, splitTurn, skeletonFirst);
+  await loadWithheld(
+    page,
+    splitTurn,
+    skeletonFirst !== false,
+    skeletonFirst === "proofSession",
+  );
   await openWithheld(page, seed, "answered");
 }
 
@@ -93,12 +98,13 @@ async function loadWithheld(
   page: Page,
   splitTurn: number,
   skeletonFirst: boolean,
+  proofSession: boolean,
 ): Promise<void> {
   await page.setViewportSize(VIEWPORT);
   await page.goto(
     `${fixture("chat-scroll-model")}?line=windowed&mountLater=1` +
       `&turns=${String(TURNS)}&splitTurn=${String(splitTurn)}` +
-      `&skeletonChunkMs=300&tailBytes=512`,
+      `&skeletonChunkMs=300&tailBytes=512${proofSession ? "&proofSession=1" : ""}`,
   );
   await page.waitForFunction(() => "__chatScrollProbe" in window, undefined, {
     polling: "raf",
@@ -467,7 +473,7 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
   test("a cold whole row that a complete index removes ends its restore and lets the reader's position save", async ({
     page,
   }) => {
-    await loadWithheld(page, SPLIT_TURN, true);
+    await loadWithheld(page, SPLIT_TURN, true, false);
     // Held ranges keep the saved row cold until it is gone.
     await openWithheld(page, LONG_ROW_ANCHOR, "held");
     await page.waitForFunction(
@@ -643,6 +649,30 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
     expect(view.fromEnd).toBeLessThanOrEqual(1);
   });
 
+  test("a first-turn owner without a registered session cannot claim destination proof", async ({
+    page,
+  }) => {
+    const firstTurn = "assistant:turn-0";
+    await coldMount(
+      page,
+      {
+        mode: "free-scrolling",
+        anchorMessageId: `${firstTurn}#gone-seg`,
+        anchorRowKey: firstTurn,
+        anchorIndex: 2,
+        offset: SAVED_OFFSET,
+      },
+      0,
+      true,
+    );
+    expect(await isNamed(page, firstTurn)).toBe(true);
+    const view = await settle(page, 20);
+    expect(view.mode).toBe("free-scrolling");
+    expect(
+      await page.evaluate(() => window.__chatScrollProbe.pendingRestore()),
+    ).not.toBeNull();
+  });
+
   test("a first-turn owner already named at mount follows the latest, not the top", async ({
     page,
   }) => {
@@ -659,8 +689,16 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
         offset: SAVED_OFFSET,
       },
       0,
-      true,
+      "proofSession",
     );
+    expect(
+      await page.evaluate((key) => {
+        const witness = Reflect.get(window, "__passiveFixtureWitness") as (
+          key: string,
+        ) => { registered: boolean; baseline: boolean };
+        return witness(key);
+      }, firstTurn),
+    ).toMatchObject({ registered: true, baseline: true });
     expect(await isNamed(page, firstTurn), "the owner is named at mount").toBe(
       true,
     );

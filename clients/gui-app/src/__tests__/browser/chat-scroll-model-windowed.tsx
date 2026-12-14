@@ -1533,7 +1533,7 @@ if (params.has("parkedBeforeIndex")) {
     },
   });
 }
-if (params.has("passiveFollow")) {
+if (params.has("passiveFollow") || params.has("proofSession")) {
   Reflect.set(window, "__digestReview", {
     change: () => host.stageDigestReviewChange(),
     holdRanges: () => host.holdRanges(),
@@ -1881,7 +1881,7 @@ const passiveRunner = new MockRunnerHost({
 
 export function WindowedFixture(): ReactElement {
   const body = useMemo(() => <WindowedFixtureBody />, []);
-  if (params.has("passiveFollow"))
+  if (params.has("passiveFollow") || params.has("proofSession"))
     return (
       <QueryClientProvider client={passiveQueryClient}>
         <RunnerHostProvider runnerHost={passiveRunner}>
@@ -1978,7 +1978,7 @@ function WindowedFixtureBody(): ReactElement {
   const transcriptWindow = isWindowedTranscript(state)
     ? state.transcriptWindow
     : null;
-  if (params.has("passiveFollow")) {
+  if (params.has("passiveFollow") || params.has("proofSession")) {
     Reflect.set(window, "__passiveFixtureWitness", (key: string) => {
       const current = handle.store.getState();
       const windowState = current.transcriptWindow;
@@ -2160,7 +2160,7 @@ function WindowedFixtureBody(): ReactElement {
           tileInstanceId: instance.id,
           epicId: EPIC_ID,
           chatId: TASK_ID,
-          hostId: null,
+          hostId: params.has("proofSession") ? HOST_ID : null,
         }),
       instanceId: () => instance.id,
       isPlaceholder: (messageId) => {
@@ -2301,7 +2301,7 @@ function WindowedFixtureBody(): ReactElement {
           tileInstanceId: instance.id,
           epicId: EPIC_ID,
           chatId: TASK_ID,
-          hostId: null,
+          hostId: params.has("proofSession") ? HOST_ID : null,
         }),
       // A reading position this tab saved in an earlier renderer session,
       // as durable storage hands it back (the fixture has no signed-in
@@ -2312,7 +2312,7 @@ function WindowedFixtureBody(): ReactElement {
             tileInstanceId: instance.id,
             epicId: EPIC_ID,
             chatId: TASK_ID,
-            hostId: null,
+            hostId: params.has("proofSession") ? HOST_ID : null,
           },
           ...saved,
         });
@@ -2383,7 +2383,11 @@ function WindowedFixtureBody(): ReactElement {
                     taskTitle="Chat scroll model"
                     taskId={TASK_ID}
                     epicId={EPIC_ID}
-                    hostId={params.has("passiveFollow") ? HOST_ID : null}
+                    hostId={
+                      params.has("passiveFollow") || params.has("proofSession")
+                        ? HOST_ID
+                        : null
+                    }
                     payerHostId={null}
                     messages={messages}
                     transcriptWindow={transcriptWindow}

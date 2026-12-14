@@ -54,6 +54,7 @@ import {
   isTailHydrated,
   planTranscriptHydration,
   spanMessages,
+  transcriptHydrationGaps,
   TRANSCRIPT_WINDOW_MAX_BYTES,
 } from "@/stores/chats/transcript-window";
 import {
@@ -8478,6 +8479,122 @@ describe("indexed positional turn repair", () => {
     );
   }
 
+  it.each(["current", "refresh", "cancel", "lost twice"] as const)(
+    "bounds saved-part destination proof to the indexed final row (%s)",
+    (scenario) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const harness = createWindowedHarness();
+      try {
+        const store = harness.handle.store;
+        const cb = harness.callbacks();
+        const first = userMessage("first-reader", 1);
+        const owner = assistantWithBlocks("served-owner", 2, "served-turn", [
+          textBlock("first-only", "The saved segment is absent"),
+        ]);
+        const middle = Array.from({ length: 40 }, (_unused, i) =>
+          userMessage(`cold-middle-${i}`, i + 3),
+        );
+        const last = assistantWithBlocks(
+          "final-reader-body",
+          100,
+          "final-turn",
+          [textBlock("final-body", "The actual newest answer")],
+        );
+        const view = transcript(
+          [
+            first,
+            owner,
+            ...middle,
+            oversizedMessage("tail-budget-cut", 90),
+            last,
+          ],
+          null,
+        );
+        const ordinal = view.entries.length - 1;
+        const entry = view.entries[ordinal];
+        const row = {
+          ordinal,
+          key: entry.rowId,
+          model: { id: last.messageId },
+        };
+        const window = () => store.getState().transcriptWindow;
+        const provesDestination = () =>
+          currentWindowCanProveRow(window(), window(), row);
+        const reader = "saved-part-destination";
+        openConfirmedTranscript(harness, view);
+        if (!window().records.messages.has(owner.messageId)) {
+          store.getState().requestFindReadOrdinal(1);
+          const ownerRead = latestRequest(harness);
+          expect(ownerRead).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+          answer(cb, view, ownerRead);
+          store.getState().requestFindReadOrdinal(null);
+        }
+        expect(window().records.messages.has(owner.messageId)).toBe(true);
+        expect(
+          transcriptHydrationGaps(window(), {
+            fromOrdinal: 2,
+            toOrdinal: ordinal,
+          }).length,
+        ).toBeGreaterThan(0);
+        expect(provesDestination()).toBe(true);
+
+        const initialCount = harness.rangeRequests.length;
+        if (scenario !== "current") {
+          store.setState({
+            transcriptWindow: {
+              ...window(),
+              passiveFollowBodyFences: new Map([[ordinal, entry.rowId]]),
+            },
+          });
+          expect(provesDestination()).toBe(false);
+        }
+        const requestTail = () =>
+          store.getState().requestPassiveFollowBodyProof(ordinal, reader);
+        requestTail();
+        requestTail();
+        if (scenario === "current") {
+          expect(harness.rangeRequests).toHaveLength(initialCount);
+          return;
+        }
+        expect(harness.rangeRequests).toHaveLength(initialCount + 1);
+        const proofRead = latestRequest(harness);
+        expect(proofRead).toMatchObject({
+          fromOrdinal: ordinal,
+          toOrdinal: ordinal,
+        });
+        if (scenario === "refresh") {
+          answer(cb, view, proofRead);
+          expect(provesDestination()).toBe(true);
+          store.getState().completePassiveFollowBodyProof(reader);
+        }
+        if (scenario === "cancel") {
+          store.getState().completePassiveFollowBodyProof(reader);
+        }
+        if (scenario === "lost twice") {
+          vi.advanceTimersByTime(2 * HYDRATION_REQUEST_TIMEOUT_MS + 1);
+          expect(harness.rangeRequests).toHaveLength(initialCount + 2);
+          const wake = latestRequest(harness);
+          expect(wake.requestId).not.toBe(proofRead.requestId);
+          expect(wake).toMatchObject({
+            fromOrdinal: ordinal,
+            toOrdinal: ordinal,
+          });
+          requestTail();
+        }
+        vi.advanceTimersByTime(3 * HYDRATION_REQUEST_TIMEOUT_MS);
+        expect(harness.rangeRequests).toHaveLength(
+          initialCount + (scenario === "lost twice" ? 2 : 1),
+        );
+        expect(provesDestination()).toBe(scenario === "refresh");
+      } finally {
+        harness.handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(["current absence", "overtaken once", "overtaken twice"] as const)(
     "refreshes an exact withheld final absence without another index frame (%s)",
     (scenario) => {
@@ -9733,8 +9850,14 @@ describe("indexed positional turn repair", () => {
     },
   );
 
-  it.each(["pending", "current", "unmatched"] as const)(
-    "preserves an interview settled on the provisional live row after a %s named snapshot",
+  it.each([
+    "pending",
+    "current",
+    "unmatched",
+    "unmatched with earlier wire text",
+    "unmatched with later wire text",
+  ] as const)(
+    "preserves an interview settled on the provisional live row after a named snapshot (%s)",
     (bodyState) => {
       const harness = createWindowedHarness();
       try {
@@ -9750,26 +9873,52 @@ describe("indexed positional turn repair", () => {
         } = provisionalInterviewFixture(harness);
         if (durable.role !== "assistant")
           throw new Error("Expected the durable assistant record");
-        const unmatched = bodyState === "unmatched";
+        const unmatched = bodyState.startsWith("unmatched");
         const pending = bodyState === "pending";
         const opening = durable.blocks.find(
           (block) => block.blockId === blockId,
         );
         if (opening === undefined)
           throw new Error("Expected the pending opening");
-        const current = { ...afterIdle, messageId };
+        const laterText = bodyState === "unmatched with later wire text";
+        const earlierText = bodyState === "unmatched with earlier wire text";
+        const expectedText = laterText
+          ? "Continued answer from the host"
+          : "Continued answer";
+        const current = {
+          ...afterIdle,
+          messageId,
+          blocks: afterIdle.blocks.map((block) =>
+            laterText &&
+            block.type === "text" &&
+            block.blockId === "provisional-continuation"
+              ? { ...block, text: expectedText, timestamp: block.timestamp + 1 }
+              : block,
+          ),
+        };
         const wire =
           pending || unmatched
             ? {
                 ...current,
-                blocks: current.blocks.map((block) =>
-                  block.blockId === blockId
-                    ? {
-                        ...opening,
-                        blockId: unmatched ? "unrelated-opening" : blockId,
-                      }
-                    : block,
-                ),
+                blocks: current.blocks.map((block) => {
+                  if (block.blockId === blockId) {
+                    return {
+                      ...opening,
+                      blockId: unmatched ? "unrelated-opening" : blockId,
+                    };
+                  }
+                  if (
+                    earlierText &&
+                    block.type === "text" &&
+                    block.blockId === "provisional-continuation"
+                  )
+                    return {
+                      ...block,
+                      text: "Continued",
+                      timestamp: block.timestamp - 1,
+                    };
+                  return block;
+                }),
               }
             : current;
         const seatSnapshot = (body: OpenMessage, revision: number): void => {
@@ -9810,7 +9959,7 @@ describe("indexed positional turn repair", () => {
           ).toEqual({
             proof,
             interviews: [{ outcome: "answered", status: "completed" }],
-            text: ["Sibling text", "Continued answer"],
+            text: ["Sibling text", expectedText],
           });
         };
         seatSnapshot(wire, 2);
@@ -9828,6 +9977,32 @@ describe("indexed positional turn repair", () => {
           expect(blockOf(provisional, blockId)).toMatchObject({
             outcome: "answered",
             status: "completed",
+          });
+          expect(
+            state.messages.filter(
+              (message) => blockOf(message, blockId) !== undefined,
+            ),
+          ).toHaveLength(1);
+          expect(
+            measuredAssistantSuffix(state, reader.messageId, rowId),
+          ).toEqual({
+            proof: false,
+            interviews: [
+              { outcome: null, status: "streaming" },
+              { outcome: "answered", status: "completed" },
+            ],
+            text: ["Sibling text", expectedText],
+          });
+          publishTail(harness, transcript([reader, wire], null), 2, true);
+          expect(
+            measuredAssistantSuffix(store.getState(), reader.messageId, rowId),
+          ).toEqual({
+            proof: false,
+            interviews: [
+              { outcome: null, status: "streaming" },
+              { outcome: "answered", status: "completed" },
+            ],
+            text: ["Sibling text", expectedText],
           });
           seatSnapshot(current, 3);
           check(true);

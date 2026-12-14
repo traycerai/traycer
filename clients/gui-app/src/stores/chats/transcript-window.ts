@@ -591,6 +591,7 @@ import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/replica-memory/budget-limi
 
 import type {
   OpenChatEvent,
+  OpenContentBlock,
   OpenMessage,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 
@@ -8164,6 +8165,176 @@ function rememberSnapshotInterviewTransfers(
   }
 }
 
+function uniqueSnapshotBlocks(
+  blocks: readonly OpenContentBlock[],
+): ReadonlyMap<string, OpenContentBlock | null> {
+  const unique = new Map<string, OpenContentBlock | null>();
+  for (const block of blocks)
+    unique.set(block.blockId, unique.has(block.blockId) ? null : block);
+  return unique;
+}
+
+/** A same-owner text delta can extend its prefix, including across a snapshot. */
+function newerSnapshotSibling(
+  body: OpenContentBlock,
+  observed: OpenContentBlock | null | undefined,
+): OpenContentBlock {
+  if (
+    body.type === "text" &&
+    observed?.type === "text" &&
+    body.parentBlockId === observed.parentBlockId &&
+    (body.providerNotice ?? null) === null &&
+    (observed.providerNotice ?? null) === null &&
+    jsonValuesEqual(body.browserSession, observed.browserSession) &&
+    observed.timestamp >= body.timestamp &&
+    observed.text.length > body.text.length &&
+    observed.text.startsWith(body.text)
+  )
+    return observed;
+  return body;
+}
+
+function snapshotSiblingCovers(
+  body: OpenContentBlock,
+  local: OpenContentBlock,
+): boolean {
+  return (
+    jsonValuesEqual(body, local) || newerSnapshotSibling(local, body) === body
+  );
+}
+
+function mergeSnapshotSiblingBlocks(input: {
+  readonly message: Extract<OpenMessage, { role: "assistant" }>;
+  readonly turnBlocks: ReadonlyMap<string, OpenContentBlock | null>;
+  readonly live: Extract<OpenMessage, { role: "assistant" }>;
+  readonly held: OpenMessage | null;
+  readonly retired: Set<OpenContentBlock>;
+}): Extract<OpenMessage, { role: "assistant" }> {
+  const { message, turnBlocks, live, held, retired } = input;
+  // The rendered text carries its record's markdown image resolutions. Leave
+  // those blocks in their original records until the resolution agrees too.
+  if (!jsonValuesEqual(message.imageResolutions, live.imageResolutions))
+    return message;
+  const liveBlocks = uniqueSnapshotBlocks(live.blocks);
+  const heldBlocks =
+    held?.role === "assistant" &&
+    assistantTurnKey(held) === assistantTurnKey(message) &&
+    jsonValuesEqual(message.imageResolutions, held.imageResolutions)
+      ? uniqueSnapshotBlocks(held.blocks)
+      : null;
+  const blocks = message.blocks.map((block) => {
+    if (block.type === "interview" || turnBlocks.get(block.blockId) !== block)
+      return block;
+    const retained = newerSnapshotSibling(
+      block,
+      heldBlocks?.get(block.blockId),
+    );
+    const local = liveBlocks.get(block.blockId);
+    const chosen = newerSnapshotSibling(retained, local);
+    if (
+      local &&
+      local.type !== "interview" &&
+      snapshotSiblingCovers(chosen, local)
+    )
+      retired.add(local);
+    return chosen;
+  });
+  return blocks.every((block, index) => block === message.blocks[index])
+    ? message
+    : { ...message, blocks };
+}
+
+/** Keep a still-unmatched decision without also drawing served sibling blocks. */
+function reconcileSnapshotInterviewSiblings(input: {
+  readonly window: TranscriptWindow;
+  readonly serve: BodyProofServe;
+  readonly reconciled: ReconciledRangeInterviews;
+}): {
+  readonly reconciled: ReconciledRangeInterviews;
+  readonly liveMessages: readonly OpenMessage[];
+} {
+  const { window, serve, reconciled } = input;
+  const liveMessages = retireTransferredInterviews(
+    window.liveMessages,
+    reconciled.transferred,
+  );
+  const retainedIds = liveInterviewMessageIds(liveMessages);
+  if (retainedIds === undefined) return { reconciled, liveMessages };
+
+  const complete = completeServedRowIds(serve.rowIds, serve.incompleteRowIds);
+  const namedTurns = new Set(complete.map(assistantRowTurnKey));
+  const served = servedAssistantTurns(
+    complete,
+    reconciled.messages,
+    serve.events,
+  );
+  const pending = new Map<
+    string,
+    Extract<OpenMessage, { role: "assistant" }>
+  >();
+  for (const message of liveMessages) {
+    if (message.role !== "assistant" || !retainedIds.has(message.messageId))
+      continue;
+    const turn = assistantTurnKey(message);
+    if (namedTurns.has(turn) && served.has(turn)) pending.set(turn, message);
+  }
+  if (pending.size === 0) return { reconciled, liveMessages };
+
+  const retired = new Set<OpenContentBlock>();
+  const ambiguousTurns = new Set([
+    ...reconciled.ambiguousTurns,
+    ...pending.keys(),
+  ]);
+  const turnBlocks = new Map(
+    [...served].map(([turn, message]) => [
+      turn,
+      uniqueSnapshotBlocks(message.blocks),
+    ]),
+  );
+  const rewrites = [...reconciled.rewrites];
+  const messages = reconciled.messages.map((message) => {
+    if (message.role !== "assistant") return message;
+    const turn = assistantTurnKey(message);
+    const live = pending.get(turn);
+    const blocks = turnBlocks.get(turn);
+    if (live === undefined || blocks === undefined) return message;
+    const installed = mergeSnapshotSiblingBlocks({
+      message,
+      turnBlocks: blocks,
+      live,
+      held: heldMessageCopy(window, message.messageId),
+      retired,
+    });
+    if (installed !== message)
+      rewrites.push({ source: message, message: installed });
+    return installed;
+  });
+  return {
+    reconciled: {
+      ...reconciled,
+      messages,
+      rewrites,
+      ambiguousTurns,
+    },
+    liveMessages:
+      retired.size === 0
+        ? liveMessages
+        : liveMessages.map((message) => {
+            if (
+              message.role !== "assistant" ||
+              pending.get(assistantTurnKey(message)) !== message
+            )
+              return message;
+            const blocks = message.blocks.filter(
+              (block) => !retired.has(block),
+            );
+            return blocks.length === message.blocks.length
+              ? message
+              : { ...message, blocks };
+          }),
+  };
+}
+
 function reconcileSnapshotTailBodies(input: {
   readonly window: TranscriptWindow;
   readonly serve: BodyProofServe;
@@ -8221,11 +8392,19 @@ function reconcileSnapshotTailBodies(input: {
       authority.transferredInterviews,
       reconciled,
     );
-  const confirmed = confirmInterviewBodyServe({
+  const siblings = reconcileSnapshotInterviewSiblings({
     window,
     serve,
-    selected,
     reconciled,
+  });
+  return confirmInterviewBodyServe({
+    window:
+      siblings.liveMessages === window.liveMessages
+        ? window
+        : { ...window, liveMessages: siblings.liveMessages },
+    serve,
+    selected,
+    reconciled: siblings.reconciled,
     authority:
       authority === undefined
         ? null
@@ -8240,17 +8419,6 @@ function reconcileSnapshotTailBodies(input: {
     confirmsBodyProof,
     witnesses,
   });
-  const liveMessages = retireTransferredInterviews(
-    confirmed.window.liveMessages,
-    reconciled.transferred,
-  );
-  return {
-    ...confirmed,
-    window:
-      liveMessages === confirmed.window.liveMessages
-        ? confirmed.window
-        : { ...confirmed.window, liveMessages },
-  };
 }
 
 function liveInterviewMessageIds(
