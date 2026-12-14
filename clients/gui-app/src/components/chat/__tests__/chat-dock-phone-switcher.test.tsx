@@ -107,7 +107,7 @@ function hotspot(hasContent: boolean): DockRowHotspot {
 
 function dockChipModel(
   section: ChatDockSection,
-  pulseToken: string | null = null,
+  pulseToken: string | null,
 ): ChatDockCompactChipModel {
   return {
     section,
