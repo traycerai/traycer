@@ -848,9 +848,9 @@ function useSelectedTabInView(
       if (tab === null) return;
       const box = list.getBoundingClientRect();
       const edge = tab.getBoundingClientRect();
-      if (edge.left < box.left) list.scrollLeft -= box.left - edge.left;
+      if (edge.left < box.left) list.scrollBy({ left: edge.left - box.left });
       else if (edge.right > box.right)
-        list.scrollLeft += edge.right - box.right;
+        list.scrollBy({ left: edge.right - box.right });
     };
     reveal();
     const observer = new ResizeObserver(reveal);
@@ -870,11 +870,16 @@ function useSelectedTabInView(
  */
 export function ChatDockPhoneSwitcher(): ReactNode {
   const line = use(ChatDockPhoneLineContext);
-  const [list, setList] = useState<HTMLDivElement | null>(null);
+  // The box the tabs scroll sideways in when they do not fit.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const sections = line === null ? [] : line.sections;
   const open = sections.find((section) => section.open) ?? null;
-  useSwitcherEscape(list, open);
-  useSelectedTabInView(list, open === null ? null : open.key, sections.length);
+  useSwitcherEscape(scroller, open);
+  useSelectedTabInView(
+    scroller,
+    open === null ? null : open.key,
+    sections.length,
+  );
   if (line === null || line.tab === null || open === null) return null;
   return (
     <Tabs
@@ -884,38 +889,45 @@ export function ChatDockPhoneSwitcher(): ReactNode {
       }}
       className="gap-0"
     >
-      <TabsList
-        ref={setList}
-        variant="line"
-        aria-label="Lists"
-        data-testid="chat-dock-switcher"
-        className="w-full shrink-0 justify-start overflow-x-auto border-border/50 px-1.5 pt-1.5 no-scrollbar group-data-[orientation=horizontal]/tabs:h-auto"
+      <div
+        ref={setScroller}
+        // On touch each tab gets a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
+        className="shrink-0 overflow-x-auto px-1.5 pt-1.5 no-scrollbar"
       >
-        {sections.map((section) => (
-          <TabsTrigger
-            key={section.key}
-            value={section.key}
-            id={line.tabId(section.key)}
-            aria-controls={
-              section.open ? (section.controls ?? undefined) : undefined
-            }
-            data-testid={`chat-dock-switcher-${section.key}`}
-            data-dock-focus-key={section.key}
-            className="h-8 flex-none px-2.5 text-ui-xs"
-          >
-            {section.icon}
-            <span>{section.name}</span>
-            <span
-              className={cn(
-                "font-mono text-code-xs tabular-nums",
-                section.tone === "failure" && "text-destructive",
-              )}
+        <TabsList
+          variant="line"
+          size="sm"
+          aria-label="Lists"
+          data-testid="chat-dock-switcher"
+          className="min-w-full justify-start"
+        >
+          {sections.map((section) => (
+            <TabsTrigger
+              key={section.key}
+              value={section.key}
+              id={line.tabId(section.key)}
+              aria-controls={
+                section.open ? (section.controls ?? undefined) : undefined
+              }
+              data-testid={`chat-dock-switcher-${section.key}`}
+              data-dock-focus-key={section.key}
+              className="flex-none"
             >
-              {section.text}
-            </span>
-          </TabsTrigger>
-        ))}
-      </TabsList>
+              {section.icon}
+              <span>{section.name}</span>
+              <span
+                className={cn(
+                  "font-mono text-code-xs tabular-nums",
+                  section.tone === "failure" && "text-destructive",
+                )}
+              >
+                {section.text}
+              </span>
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </div>
     </Tabs>
   );
 }
