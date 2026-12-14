@@ -80,10 +80,6 @@ import {
 import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
-import {
-  DEFAULT_LAYOUT_SNAPSHOT,
-  useLayoutStore,
-} from "@/stores/layout/layout-store";
 import userEvent from "@testing-library/user-event";
 import { markRenameInFlight } from "@/stores/epics/open-epic/rename-in-flight";
 
@@ -479,8 +475,13 @@ function renderTabStripWithSession(
   );
 }
 
-/** The leading task pane's strip, whose More menu offers the task's column. */
-function renderTaskPaneStrip(): void {
+interface TaskPaneStripOptions {
+  readonly canCloseOtherTiles: boolean;
+  readonly onCloseOtherTiles: (() => void) | undefined;
+}
+
+/** The leading task pane's strip, with its split and close-others tools. */
+function renderTaskPaneStrip(options: TaskPaneStripOptions): void {
   const tab = TERMINAL_TAB;
   seedActivePreviewTab(tab, []);
   render(
@@ -507,6 +508,8 @@ function renderTaskPaneStrip(): void {
                   canRenameTabs
                   taskPane
                   taskTools
+                  canCloseOtherTiles={options.canCloseOtherTiles}
+                  onCloseOtherTiles={options.onCloseOtherTiles}
                   menuHandlers={{
                     onClose: () => undefined,
                     onCloseOthers: () => undefined,
@@ -1760,29 +1763,61 @@ describe("<TabStrip /> shell output tabs", () => {
   });
 });
 
-describe("<TabStrip /> task pane More menu", () => {
+describe("<TabStrip /> leading task pane strip tools", () => {
   afterEach(() => {
     cleanup();
-    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
   });
 
-  async function openMore(): Promise<void> {
-    renderTaskPaneStrip();
-    await userEvent.setup().click(screen.getByTestId("tab-strip-more"));
-  }
+  it("shows the split button and no More menu", () => {
+    renderTaskPaneStrip({
+      canCloseOtherTiles: false,
+      onCloseOtherTiles: undefined,
+    });
 
-  it("offers Everything in this task while a panel shows the task's bots", async () => {
-    await openMore();
-
-    expect(await screen.findByText("Everything in this task")).toBeTruthy();
+    expect(screen.queryByTestId("tab-strip-more")).toBeNull();
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    expect(screen.getByTestId("tab-strip-split")).toBeTruthy();
   });
 
-  it("still offers it when the layout hides Bots, which always stays shown", async () => {
-    useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
-    await openMore();
+  it("draws no Close the other tiles button unless other tiles can be closed with a handler", () => {
+    renderTaskPaneStrip({
+      canCloseOtherTiles: false,
+      onCloseOtherTiles: vi.fn(),
+    });
+    expect(screen.queryByTestId("tab-strip-close-other-tiles")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Close the other tiles" }),
+    ).toBeNull();
+    cleanup();
 
-    expect(await screen.findByText("Everything in this task")).toBeTruthy();
+    renderTaskPaneStrip({
+      canCloseOtherTiles: true,
+      onCloseOtherTiles: undefined,
+    });
+    expect(screen.queryByTestId("tab-strip-close-other-tiles")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Close the other tiles" }),
+    ).toBeNull();
+  });
+
+  it("draws Close the other tiles when other tiles are open and calls its handler on click", async () => {
+    const onCloseOtherTiles = vi.fn();
+    renderTaskPaneStrip({
+      canCloseOtherTiles: true,
+      onCloseOtherTiles,
+    });
+
+    const button = screen.getByRole("button", {
+      name: "Close the other tiles",
+    });
+    expect(button.getAttribute("data-testid")).toBe(
+      "tab-strip-close-other-tiles",
+    );
+
+    await userEvent.setup().click(button);
+
+    expect(onCloseOtherTiles).toHaveBeenCalledOnce();
   });
 });
