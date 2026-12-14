@@ -1,5 +1,9 @@
 import { Profiler, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
   Outlet,
@@ -175,6 +179,7 @@ function buildActionRouter() {
 
 describe("settings section is store-backed, not URL-backed", () => {
   beforeEach(() => {
+    publishModalApi();
     __resetTabNavigationControllerForTesting();
     modalProbe.current = null;
     actionProbeRenderSpy.mockClear();
@@ -189,6 +194,7 @@ describe("settings section is store-backed, not URL-backed", () => {
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
   });
   afterEach(() => {
+    clearModalApi();
     cleanup();
     __resetTabNavigationControllerForTesting();
     useSettingsSectionStore.setState({ section: null });
@@ -965,6 +971,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
   }
 
   beforeEach(() => {
+    publishModalApi();
     __resetTabNavigationControllerForTesting();
     modalProbe.current = null;
     intentProbe.current = null;
@@ -979,6 +986,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
     });
   });
   afterEach(() => {
+    clearModalApi();
     cleanup();
     setInnerWidth(originalInnerWidth);
     __resetTabNavigationControllerForTesting();
@@ -1208,11 +1216,13 @@ describe("Settings opens and closes in place in the browser's history", () => {
   }
 
   beforeEach(() => {
+    publishModalApi();
     __resetTabNavigationControllerForTesting();
     modalProbe.current = null;
     useSettingsSectionStore.setState({ section: null });
   });
   afterEach(() => {
+    clearModalApi();
     cleanup();
     __resetTabNavigationControllerForTesting();
     Object.defineProperty(window, "innerWidth", {

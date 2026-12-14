@@ -1,5 +1,8 @@
 import { tabNavigationController } from "@/lib/tab-navigation";
-import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import {
+  setSettingsModalAvailable,
+  setSystemTabModalApi,
+} from "@/stores/tabs/system-tab-modal-bridge";
 import type { SystemTabModalApi } from "@/stores/tabs/use-system-tab-modal";
 
 const STUB_API: SystemTabModalApi = {
@@ -13,16 +16,19 @@ const STUB_API: SystemTabModalApi = {
 };
 
 /**
- * Publishes a modal API, as `SystemTabModalHost` does once the app is up
- * behind the readiness gate. Settings shows as the modal only while one is
- * published, so a case about the running app on a wide window needs it.
+ * Publishes a modal API and the flag that the readiness gate lets the app
+ * through, as `SystemTabModalHost` does once the app is up. Settings shows as
+ * the modal only while the flag is up, so a case about the running app on a
+ * wide window needs it.
  */
 export function publishModalApi(): void {
   setSystemTabModalApi(STUB_API);
+  setSettingsModalAvailable(true);
 }
 
 export function clearModalApi(): void {
   setSystemTabModalApi(null);
+  setSettingsModalAvailable(false);
 }
 
 /**
