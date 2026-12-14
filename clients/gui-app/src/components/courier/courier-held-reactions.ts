@@ -44,3 +44,35 @@ export function heldPersonReactionIds(
 }
 
 const NO_HELD_REACTIONS: ReadonlyArray<string> = [];
+
+/**
+ * Drops the viewer's held reactions ({@link heldPersonReactionIds}) through
+ * `cancel`, at most once per item on each connection. `sent` is the caller's
+ * memory of those cancels (item to the connection it went out on): a cancel
+ * the host refused is not sent again on that connection, where every replay
+ * of the same paused queue would be refused the same way, and a new
+ * connection, which may have lost it, sends it once more. An item is
+ * forgotten only once it has left the queue: while its cancel is on its way
+ * it is not held, but still remembered.
+ */
+export function dropHeldPersonReactions(
+  state: Pick<
+    ChatSessionState,
+    "queue" | "pendingActions" | "acceptedActions" | "connectionEpoch"
+  >,
+  viewerUserId: string,
+  sent: Map<string, number>,
+  cancel: (queueItemId: string) => string | null,
+): void {
+  const queued = new Set(state.queue.items.map((item) => item.queueItemId));
+  for (const queueItemId of sent.keys()) {
+    if (!queued.has(queueItemId)) sent.delete(queueItemId);
+  }
+  const held = heldPersonReactionIds(state, viewerUserId);
+  for (const queueItemId of held) {
+    if (sent.get(queueItemId) === state.connectionEpoch) continue;
+    if (cancel(queueItemId) !== null) {
+      sent.set(queueItemId, state.connectionEpoch);
+    }
+  }
+}

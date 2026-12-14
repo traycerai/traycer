@@ -221,6 +221,14 @@ export type ReconcileSnapshotInput = {
    * is still read as usual: it only ever confirms.
    */
   readonly deliveryViewMessageId: string | null;
+  /**
+   * The ids of the snapshot's contiguous tail of rows, up to the newest, when
+   * `messages` is only part of the transcript (the windowed line's hydrated
+   * rows); `null` when `messages` is the whole transcript. A row missing from
+   * a partial `messages` may sit in a stretch nobody loaded, so absence
+   * there is evidence only for a row this tail would hold.
+   */
+  readonly tailMessageIds: ReadonlySet<string> | null;
   readonly nowMs: number;
 };
 
@@ -1272,7 +1280,11 @@ export function reconcileSnapshotChange(
       // host never took (`lostPersonReaction`).
       if (pending.restore === null) {
         return lostPersonReaction(pending, input)
-          ? withoutLostPersonReaction(next, pending)
+          ? withoutLostPersonReaction(
+              next,
+              pending,
+              snapshotWouldShowReaction(pending.wireContent, input),
+            )
           : next;
       }
       // The host's delivery view speaks for this message. The record stays
@@ -1400,6 +1412,10 @@ const NO_SETTLED_ACCEPTED_IDS: ReadonlySet<string> = new Set();
 /** What the person reads when a reaction of theirs did not reach the bot. */
 export const PERSON_REACTION_NOT_SENT_MESSAGE = "Couldn't send the reaction.";
 
+/** What they read when the snapshot cannot show whether it did. */
+const PERSON_REACTION_UNCONFIRMED_MESSAGE =
+  "The reaction may not have been sent.";
+
 /**
  * A person's reaction (a send with no restore copy whose content is a
  * reaction) dispatched on an earlier connection that this authoritative
@@ -1421,13 +1437,31 @@ function lostPersonReaction(
 }
 
 /**
+ * Whether this snapshot would show the reaction's row had the host stored it.
+ * A stored reaction comes after the bot's message it names, so a tail holding
+ * that message holds every place the reaction could be.
+ */
+function snapshotWouldShowReaction(
+  wireContent: JsonContent | null,
+  input: ReconcileSnapshotInput,
+): boolean {
+  if (input.tailMessageIds === null) return true;
+  const reaction =
+    wireContent === null ? null : personReactionOfContent(wireContent);
+  return reaction !== null && input.tailMessageIds.has(reaction.onMessageId);
+}
+
+/**
  * A lost reaction settles: its action and its row go (with them its mark, its
- * optimistic queue item, and the turn and Stop it held), and it is said, as a
- * refused one is. Nothing goes to the composer: it never was text there.
+ * optimistic queue item, and the turn and Stop it held). Nothing goes to the
+ * composer: it never was text there. It is said, as a refused one is, where
+ * the snapshot shows it is lost (`shown`). One older than the loaded tail may
+ * be stored or not, so the person is told it may not have been sent.
  */
 function withoutLostPersonReaction(
   next: ReconcileSnapshotPatch,
   pending: PendingChatAction,
+  shown: boolean,
 ): ReconcileSnapshotPatch {
   return {
     ...next,
@@ -1441,8 +1475,12 @@ function withoutLostPersonReaction(
     appendedErrorNotices: [
       ...next.appendedErrorNotices,
       {
-        code: "PERSON_REACTION_NOT_CONFIRMED",
-        message: PERSON_REACTION_NOT_SENT_MESSAGE,
+        code: shown
+          ? "PERSON_REACTION_NOT_CONFIRMED"
+          : "PERSON_REACTION_UNCONFIRMED",
+        message: shown
+          ? PERSON_REACTION_NOT_SENT_MESSAGE
+          : PERSON_REACTION_UNCONFIRMED_MESSAGE,
         severity: "warning",
         clientActionId: pending.clientActionId,
       },
