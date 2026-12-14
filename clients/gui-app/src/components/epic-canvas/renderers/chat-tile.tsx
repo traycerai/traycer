@@ -3305,7 +3305,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                     loaded={view.snapshotLoaded}
                     hasMessages={hasMessages}
                   >
-                    <CourierFloatingEye hidden={subagentDockView !== null} />
+                    <CourierFloatingEye
+                      hidden={subagentDockView !== null}
+                      dock={lowerSurfacesElement}
+                    />
                     {showChatComposer(composerRuntime) ? (
                       <ChatLowerDock
                         tile={startupTile}

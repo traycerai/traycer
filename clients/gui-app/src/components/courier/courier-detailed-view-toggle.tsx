@@ -24,6 +24,7 @@ import {
   useCoarsePointer,
 } from "@/hooks/ui/use-coarse-pointer";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
+import { useArrangementValue } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import {
   setCourierDetailedView,
@@ -92,7 +93,13 @@ export function CourierViewEyeScope(props: {
  */
 export function CourierFloatingEye(props: {
   readonly hidden: boolean;
+  /**
+   * The chat's lower surfaces as the tile measures them, the live dock or a
+   * restored thread's; `null` while it has none.
+   */
+  readonly dock: HTMLElement | null;
 }): ReactNode {
+  const { dock } = props;
   const scope = use(CourierViewEyeScopeContext);
   const chatId = scope?.chatId ?? "";
   const loaded = scope?.loaded ?? false;
@@ -101,6 +108,8 @@ export function CourierFloatingEye(props: {
   const detailed = useCourierDetailedView(chatId);
   const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
   const findOpen = useTileFindBarOpen();
+  // A move of the minimap to the other side moves its rail with no resize.
+  const minimapSide = useArrangementValue("minimapSide");
   const coarse = useCoarsePointer();
   const inMargin = PHONE_EYE_IN_TEXT_MARGIN && coarse;
   const edge = inMargin ? 0 : FLOATING_EYE_EDGE_PX;
@@ -115,7 +124,15 @@ export function CourierFloatingEye(props: {
       const pane = holder.parentElement;
       if (pane === null) return;
       const reposition = (): void => {
-        setSpot(floatingEyeSpot({ pane, eye: holder, edge }));
+        setSpot(
+          floatingEyeSpot({
+            pane,
+            eye: holder,
+            edge,
+            dock,
+            railOnRight: minimapSide === "right",
+          }),
+        );
       };
       reposition();
       let frame = 0;
@@ -123,15 +140,14 @@ export function CourierFloatingEye(props: {
         cancelAnimationFrame(frame);
         frame = requestAnimationFrame(reposition);
       };
+      // What changed this placement (a side, the dock) may be laid out a
+      // frame later.
+      repositionNextFrame();
       const observer = new ResizeObserver(reposition);
       observer.observe(pane);
-      for (const selector of [
-        "[data-chat-transcript]",
-        "[data-chat-lower-surfaces-overlay]",
-      ]) {
-        const element = pane.querySelector(selector);
-        if (element !== null) observer.observe(element);
-      }
+      if (dock !== null) observer.observe(dock);
+      const transcript = pane.querySelector("[data-chat-transcript]");
+      if (transcript !== null) observer.observe(transcript);
       // The find bar is a new element each time it opens: observe that one.
       const bar = findOpen ? findBarOf(pane) : null;
       if (bar !== null) observer.observe(bar);
@@ -167,7 +183,7 @@ export function CourierFloatingEye(props: {
         drawn.disconnect();
       };
     },
-    [findOpen, edge],
+    [findOpen, edge, dock, minimapSide],
   );
   if (scope === null || props.hidden || !shown) return null;
   return (
@@ -260,8 +276,11 @@ function floatingEyeSpot(input: {
   readonly pane: HTMLElement;
   readonly eye: HTMLElement;
   readonly edge: number;
+  readonly dock: HTMLElement | null;
+  /** Whether the minimap's rail is on the eye's side. */
+  readonly railOnRight: boolean;
 }): FloatingEyeSpot {
-  const { pane, eye, edge } = input;
+  const { pane, eye, edge, dock, railOnRight } = input;
   const paneBox = pane.getBoundingClientRect();
   const size = eye.getBoundingClientRect().height;
   const transcript = pane.querySelector("[data-chat-transcript]");
@@ -276,7 +295,9 @@ function floatingEyeSpot(input: {
   const eyeTop = paneBox.top + top;
   const eyeBottom = eyeTop + size;
   let right = edge;
-  const rail = pane.querySelector(RAIL_SELECTOR)?.getBoundingClientRect();
+  const rail = railOnRight
+    ? pane.querySelector(RAIL_SELECTOR)?.getBoundingClientRect()
+    : undefined;
   if (rail !== undefined && rail.width > 0) {
     const eyeRight = paneBox.right - edge;
     const meets =
@@ -286,7 +307,6 @@ function floatingEyeSpot(input: {
       eyeRight > rail.left;
     if (meets) right = paneBox.right - rail.left + FLOATING_EYE_GAP_PX;
   }
-  const dock = pane.querySelector("[data-chat-lower-surfaces-overlay]");
   const fits =
     dock === null ||
     eyeBottom + FLOATING_EYE_GAP_PX <= dock.getBoundingClientRect().top;
