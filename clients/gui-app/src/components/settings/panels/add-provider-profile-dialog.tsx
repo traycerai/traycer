@@ -298,20 +298,13 @@ function ProviderProfileSignInDialog({
   const supportsLoginOwnership = useProvidersLoginOwnershipForClient(client);
   const hostBlock = providerHostBlock(state, "sign-in-and-enable");
   const macosBlock = hostBlock?.kind === "macos" ? hostBlock : null;
-  const cachedOutcomes = useAddProfileOutcomes(
-    validatedOutcomes === undefined ? client : null,
-    state.providerId,
+  const { offersSignIns, profileOutcomes } = useAddProfileOutcomes({
+    client,
+    providerId: state.providerId,
     target,
     open,
-  );
-  const offersSignIns =
-    validatedOutcomes?.offersSignIns ?? cachedOutcomes.offersSignIns;
-  const profileOutcomes =
-    validatedOutcomes === undefined
-      ? cachedOutcomes.profileOutcomes
-      : offersSignIns
-        ? validatedOutcomes.reader
-        : null;
+    validatedOutcomes,
+  });
   const flow = useProviderDestinationLoginFlow(
     {
       hostBlock,
@@ -671,16 +664,19 @@ function ProviderProfileSignInDialog({
  * computer that offers sign-ins by itself, by the list `state` came from (read
  * from the cache its caller keeps, never fetched here).
  */
-function useAddProfileOutcomes(
-  client: HostClient<HostRpcRegistry> | null,
-  providerId: ProviderCliState["providerId"],
-  target: ProviderLoginTarget | null,
-  open: boolean,
-): {
+function useAddProfileOutcomes(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly providerId: ProviderCliState["providerId"];
+  readonly target: ProviderLoginTarget | null;
+  readonly open: boolean;
+  readonly validatedOutcomes: AddProviderProfileDialogProps["validatedOutcomes"];
+}): {
   readonly offersSignIns: boolean;
   readonly profileOutcomes: CachedProviderProfilesReader | null;
 } {
-  const source = target === null ? client : null;
+  const { client, providerId, target, open, validatedOutcomes } = input;
+  const source =
+    target === null && validatedOutcomes === undefined ? client : null;
   const liveOffersSignIns = listOffersSignIns(useCachedProvidersList(source));
   const [offersSignInsAtOpen, setOffersSignInsAtOpen] = useState<
     boolean | null
@@ -690,6 +686,14 @@ function useAddProfileOutcomes(
   if (!open && offersSignInsAtOpen !== null) setOffersSignInsAtOpen(null);
   const offersSignIns = offersSignInsAtOpen ?? liveOffersSignIns;
   const reader = useCachedProviderProfilesReader(source, providerId);
+  if (validatedOutcomes !== undefined) {
+    return {
+      offersSignIns: validatedOutcomes.offersSignIns,
+      profileOutcomes: validatedOutcomes.offersSignIns
+        ? validatedOutcomes.reader
+        : null,
+    };
+  }
   return {
     offersSignIns: target !== null || offersSignIns,
     profileOutcomes: target === null && offersSignIns ? reader : null,

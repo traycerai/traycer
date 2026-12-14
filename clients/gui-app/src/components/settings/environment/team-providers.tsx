@@ -15,7 +15,10 @@ import {
   type CloudProviderKeyScope,
 } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { CloudProviderApiKeySection } from "./cloud-provider-api-key-section";
-import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderId,
+  ProviderProfile,
+} from "@traycer/protocol/host/provider-schemas";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type {
   EnvironmentOs,
@@ -30,7 +33,7 @@ import { providerSupportsManagedProfiles } from "@/components/settings/panels/pr
 import { SettingsMasterSelect } from "@/components/settings/settings-master-detail";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import {
-  useTeamViewingHost,
+  useTeamViewingHostWithInventoryRetention,
   type TeamViewingHost,
 } from "@/hooks/environment/team/use-team-viewing-host";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
@@ -95,6 +98,7 @@ import {
   mayChangeConfiguration,
   useConfigurationIsPersonal,
   useConfigurationSource,
+  type ConfigurationSource,
 } from "./configuration-source";
 import {
   EnvironmentLocalSignInDialog,
@@ -102,6 +106,7 @@ import {
   type EnvironmentAccountDropdown,
 } from "./environment-local-sign-ins";
 import {
+  computerProviderState,
   environmentLocalSignInStatus,
   environmentProviderAccounts,
 } from "./environment-provider-accounts";
@@ -177,9 +182,9 @@ export function TeamProviders(): ReactNode {
   const keyQuery = useCloudProviderApiKeyQuery(keyScope);
   const query = useConfigurationProviderItemsQuery();
   const read = useBoundedRead(query);
-  const scope = useTeamViewingHost({
-    inventoryGcTime: OFFLINE_REPORT_CACHE_MS,
-  });
+  const scope = useTeamViewingHostWithInventoryRetention(
+    OFFLINE_REPORT_CACHE_MS,
+  );
   const records = useTeamProviderRecordsRead();
   const computers = useEnvironmentProviderComputers(
     scope.hosts,
@@ -188,8 +193,6 @@ export function TeamProviders(): ReactNode {
   );
   const canEditLocalSignIns =
     source.kind === "pool" && mayChangeConfiguration(source.effectiveRole);
-  const plansQuery = useConfigurationPlansQuery();
-  const secretsQuery = useEnvironmentSecretsQuery(useHostClient());
   const items = query.data ?? [];
   const [providerId, setProviderId] = useState<ProviderId>("claude-code");
   const [activeTab, setActiveTab] = useState("plans");
@@ -230,13 +233,7 @@ export function TeamProviders(): ReactNode {
     records: answeredRecords,
     personal,
   });
-  const rows = providerRailRows({
-    items: listing.railItems,
-    plans: plansQuery.data?.plans ?? null,
-    secrets: secretsQuery.data?.secrets ?? null,
-    keyRecords: keyQuery.isError ? null : (keyQuery.data ?? null),
-    computers,
-  });
+  const rows = useProviderRailRows(listing.railItems, keyQuery, computers);
   const railKey = rows
     .map((row) => `${row.providerId}:${row.railClass}`)
     .join("|");
@@ -314,20 +311,7 @@ export function TeamProviders(): ReactNode {
     computers.find(
       (computer) => computer.hostId === scope.viewingHost?.hostId,
     ) ?? null;
-  const savedPacks = items.filter((item) => item.kind === "pack_policy");
-  const packId =
-    viewingComputer?.list?.providers.find(
-      (state) => state.providerId === providerId,
-    )?.packId ?? null;
-  const packs = savedPacks.filter(
-    (item) => packId === null || item.key === packId,
-  );
-  const packIds = [
-    ...new Set([
-      ...packs.map((item) => item.key),
-      ...(packId === null ? [] : [packId]),
-    ]),
-  ];
+  const { packs, packIds } = providerPacks(items, viewingComputer, providerId);
   return (
     <TeamProviderRecordsContext.Provider value={records}>
       <TeamProvidersView
@@ -378,39 +362,89 @@ export function TeamProviders(): ReactNode {
           setSignInRequest({ providerId, profileId, hostId })
         }
       />
-      {canEditLocalSignIns &&
-      signInRequest?.profileId === AMBIENT_PROFILE_ID_SENTINEL ? (
+      <ProviderSignInDialogs
+        computers={computers}
+        source={source}
+        personal={personal}
+        canEdit={canEditLocalSignIns}
+        signInRequest={signInRequest}
+        personalLogin={personalLogin}
+        profileRowsById={profileRowsById}
+        onCloseLocal={() => setSignInRequest(null)}
+        onClosePersonal={() => setPersonalLogin(null)}
+        onAddAsNew={(hostId) =>
+          setPersonalLogin({ providerId, profileId: null, hostId })
+        }
+        onSignedIn={(profileId) => {
+          setPersonalFocus(profileId);
+          setPersonalLogin(null);
+          void query.refetch();
+          void keyQuery.refetch();
+        }}
+      />
+    </TeamProviderRecordsContext.Provider>
+  );
+}
+
+function ProviderSignInDialogs(props: {
+  readonly computers: readonly EnvironmentProviderComputer[];
+  readonly source: ConfigurationSource;
+  readonly personal: boolean;
+  readonly canEdit: boolean;
+  readonly signInRequest: TeamSignInRequest | null;
+  readonly personalLogin: PersonalProfileLoginRequest | null;
+  readonly profileRowsById: ReadonlyMap<string, string>;
+  readonly onCloseLocal: () => void;
+  readonly onClosePersonal: () => void;
+  readonly onAddAsNew: (hostId: string) => void;
+  readonly onSignedIn: (profileId: string) => void;
+}): ReactNode {
+  const { computers, source, personal, canEdit, signInRequest, personalLogin } =
+    props;
+  if (!canEdit) return null;
+  return (
+    <>
+      {signInRequest?.profileId === AMBIENT_PROFILE_ID_SENTINEL ? (
         <EnvironmentLocalSignInDialog
           key={`${signInRequest.hostId}:${signInRequest.providerId}`}
           computers={computers}
           request={signInRequest}
-          onClose={() => setSignInRequest(null)}
+          onClose={props.onCloseLocal}
         />
       ) : null}
-      {personal &&
-      source.kind === "pool" &&
-      canEditLocalSignIns &&
-      personalLogin !== null ? (
+      {personal && source.kind === "pool" && personalLogin !== null ? (
         <PersonalProviderProfileLogin
           key={`${personalLogin.providerId}:${personalLogin.profileId}:${personalLogin.hostId}`}
           computers={computers}
           request={personalLogin}
           environmentId={source.environmentId}
-          profileRowsById={profileRowsById}
-          onClose={() => setPersonalLogin(null)}
-          onAddAsNew={(hostId) =>
-            setPersonalLogin({ providerId, profileId: null, hostId })
-          }
-          onSignedIn={(profileId) => {
-            setPersonalFocus(profileId);
-            setPersonalLogin(null);
-            void query.refetch();
-            void keyQuery.refetch();
-          }}
+          profileRowsById={props.profileRowsById}
+          onClose={props.onClosePersonal}
+          onAddAsNew={props.onAddAsNew}
+          onSignedIn={props.onSignedIn}
         />
       ) : null}
-    </TeamProviderRecordsContext.Provider>
+    </>
   );
+}
+
+function providerPacks(
+  items: readonly ConfigurationItem[],
+  viewingComputer: EnvironmentProviderComputer | null,
+  providerId: ProviderId,
+): {
+  readonly packs: readonly ConfigurationItem[];
+  readonly packIds: readonly string[];
+} {
+  const packId =
+    computerProviderState(viewingComputer, providerId)?.packId ?? null;
+  const packs = items.filter(
+    (item) =>
+      item.kind === "pack_policy" && (packId === null || item.key === packId),
+  );
+  const packIds = new Set(packs.map((item) => item.key));
+  if (packId !== null) packIds.add(packId);
+  return { packs, packIds: [...packIds] };
 }
 
 /**
@@ -769,15 +803,7 @@ function environmentProfileRowIds(
       (row) => row.providerId === providerId,
     )?.profiles ?? [];
   for (const profile of profiles) {
-    const oldIds =
-      records?.accountAliases
-        .filter(
-          (alias) =>
-            alias.providerId === providerId &&
-            alias.profileId === profile.profileId,
-        )
-        .map((alias) => alias.oldProfileId) ?? [];
-    const ids = [profile.profileId, ...(profile.aliases ?? []), ...oldIds];
+    const ids = environmentProfileIds(profile, records, providerId);
     const displayRow =
       renderedRecords === null
         ? ids.map((id) => byId.get(id)).find((key) => key !== undefined)
@@ -786,6 +812,34 @@ function environmentProfileRowIds(
     for (const id of ids) byId.set(id, displayRow);
   }
   return byId;
+}
+
+function environmentProfileIds(
+  profile: ProviderProfile,
+  records: AnsweredProfileRecords["list"],
+  providerId: ProviderId,
+): readonly string[] {
+  const ids = [profile.profileId, ...(profile.aliases ?? [])];
+  for (const alias of records?.accountAliases ?? []) {
+    if (
+      alias.providerId === providerId &&
+      alias.profileId === profile.profileId
+    )
+      ids.push(alias.oldProfileId);
+  }
+  return ids;
+}
+
+function useProviderRailRows(
+  items: readonly ConfigurationItem[] | undefined,
+  keyQuery: UseQueryResult<EnvironmentProfileRecords, HostRpcError>,
+  computers: readonly EnvironmentProviderComputer[],
+): readonly ProviderRailRow[] {
+  const plans = useConfigurationPlansQuery().data?.plans ?? null;
+  const secrets =
+    useEnvironmentSecretsQuery(useHostClient()).data?.secrets ?? null;
+  const keyRecords = keyQuery.isError ? null : (keyQuery.data ?? null);
+  return providerRailRows({ items, plans, secrets, keyRecords, computers });
 }
 
 function providerRailRows(input: {

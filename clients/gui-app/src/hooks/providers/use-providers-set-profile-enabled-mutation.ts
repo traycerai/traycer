@@ -32,7 +32,7 @@ interface SetProfileEnabledContext {
 export function useProvidersSetProfileEnabledForClient(
   client: HostClient<HostRpcRegistry> | null,
   providerId: string | null,
-  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "providers.setProfileEnabled">,
   HostRpcError,

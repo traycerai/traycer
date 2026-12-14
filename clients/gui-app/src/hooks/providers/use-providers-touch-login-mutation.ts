@@ -31,7 +31,7 @@ type TouchLoginMutationResult = UseMutationResult<
  * toast per missed keepalive would be noise.
  */
 export function useProvidersTouchLogin(
-  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
 ): TouchLoginMutationResult {
   return useProvidersTouchLoginForClient(useHostClient(), admitDispatch);
 }
@@ -39,7 +39,7 @@ export function useProvidersTouchLogin(
 /** Client-scoped variant - see `useProvidersStartLoginForClient`. */
 export function useProvidersTouchLoginForClient(
   client: HostClient<HostRpcRegistry> | null,
-  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
 ): TouchLoginMutationResult {
   return useHostMutation<HostRpcRegistry, "providers.touchLogin">({
     client,

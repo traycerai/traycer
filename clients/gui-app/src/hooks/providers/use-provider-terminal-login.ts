@@ -162,6 +162,7 @@ export function useProviderTerminalLogin(args: {
     tabClient,
     onSuccess,
     undefined,
+    undefined,
   );
 
   const start = useCallback((): void => {

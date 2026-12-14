@@ -54,9 +54,7 @@ function requiredStartLoginMinor(request: StartLoginRequest): number | null {
 // `providers.awaitLogin` (the host blocks until the login child closes, then
 // re-probes), not by polling `providers.list`.
 export function useProvidersStartLogin(
-  ...[admitDispatch]:
-    | []
-    | [HostDispatchAdmissionFor<StartLoginRequest> | undefined]
+  admitDispatch: HostDispatchAdmissionFor<StartLoginRequest> | undefined,
 ): StartLoginMutationResult {
   return useProvidersStartLoginForClient(useHostClient(), admitDispatch);
 }
@@ -66,9 +64,7 @@ export function useProvidersStartLogin(
  *  host instead of the app-wide default. */
 export function useProvidersStartLoginForClient(
   client: HostClient<HostRpcRegistry> | null,
-  ...[admitDispatch]:
-    | []
-    | [HostDispatchAdmissionFor<StartLoginRequest> | undefined]
+  admitDispatch: HostDispatchAdmissionFor<StartLoginRequest> | undefined,
 ): StartLoginMutationResult {
   return useHostScopedMutationForClient(client, {
     method: "providers.startLogin",

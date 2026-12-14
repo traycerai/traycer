@@ -22,7 +22,10 @@ import {
 } from "@/components/ui/dialog";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { HostRuntimeContext, type HostRpcRegistry } from "@/lib/host";
-import type { ComputerProviderState } from "./environment-provider-accounts";
+import {
+  computerProviderState,
+  type ComputerProviderState,
+} from "./environment-provider-accounts";
 import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
 
 export interface PersonalProfileLoginRequest {
@@ -60,44 +63,62 @@ function matchesRequestedProfile(
   );
 }
 
-export function PersonalProviderProfileLogin(
-  props: PersonalProfileLoginProps,
-): ReactNode {
-  const { request } = props;
-  const [hostId, setHostId] = useState(request.hostId);
-  const pendingComputer = props.computers.find(
-    (computer) => computer.hostId === hostId,
-  );
-  const state = pendingComputer?.list?.providers.find(
-    (row) => row.providerId === request.providerId,
-  );
+function personalLoginCandidate(input: {
+  readonly computer: EnvironmentProviderComputer | undefined;
+  readonly request: PersonalProfileLoginRequest;
+  readonly profileRowsById: ReadonlyMap<string, string>;
+  readonly client: HostClient<HostRpcRegistry> | null;
+}): {
+  readonly state: ComputerProviderState | undefined;
+  readonly profile: ProviderProfile | null | undefined;
+  readonly available: boolean;
+  readonly isLocal: boolean;
+} {
+  const { computer, request, profileRowsById, client } = input;
+  const state = computerProviderState(computer, request.providerId);
   const requested = request.profileId;
   const profile =
     requested === null
       ? null
       : state?.profiles.find((row) =>
-          matchesRequestedProfile(row, requested, props.profileRowsById),
+          matchesRequestedProfile(row, requested, profileRowsById),
         );
-  const client = useHostClientForHostId(hostId);
-  const route = client?.getActiveHost();
-  const isLocalHost = route?.kind === "local";
-  const canStart =
-    pendingComputer?.offline === false &&
+  const route = client?.getActiveHost() ?? null;
+  const isLocal = route?.kind === "local";
+  const available =
+    computer?.offline === false &&
     state !== undefined &&
     profile !== undefined &&
     route !== null &&
-    route !== undefined &&
-    providerCanStartProfileOauth(state, isLocalHost);
+    providerCanStartProfileOauth(state, isLocal);
+  return { state, profile, available, isLocal };
+}
+
+export function PersonalProviderProfileLogin(
+  props: PersonalProfileLoginProps,
+): ReactNode {
+  const { request, onClose } = props;
+  const [hostId, setHostId] = useState(request.hostId);
+  const pendingComputer = props.computers.find(
+    (computer) => computer.hostId === hostId,
+  );
+  const client = useHostClientForHostId(hostId);
+  const { state, profile, available, isLocal } = personalLoginCandidate({
+    computer: pendingComputer,
+    request,
+    profileRowsById: props.profileRowsById,
+    client,
+  });
   const [admittedProfile, setAdmittedProfile] = useState<
     ProviderProfile | null | undefined
   >(undefined);
-  if (admittedProfile === undefined && canStart) setAdmittedProfile(profile);
+  if (admittedProfile === undefined && available) setAdmittedProfile(profile);
   const lost =
     admittedProfile !== undefined &&
     (pendingComputer === undefined || state === undefined);
   useEffect(() => {
-    if (lost) props.onClose();
-  }, [lost, props.onClose]);
+    if (lost) onClose();
+  }, [lost, onClose]);
   const title = request.profileId === null ? "Add a profile" : "Sign in again";
 
   if (
@@ -113,7 +134,7 @@ export function PersonalProviderProfileLogin(
         profile={admittedProfile}
         computer={pendingComputer}
         client={client}
-        isLocalHost={isLocalHost}
+        isLocalHost={isLocal}
       />
     );
   }
@@ -158,23 +179,12 @@ function ProfileLoginComputerButton(props: {
 }): ReactNode {
   const { computer, request } = props;
   const client = useHostClientForHostId(computer.hostId);
-  const state = computer.list?.providers.find(
-    (row) => row.providerId === request.providerId,
-  );
-  const requested = request.profileId;
-  const hasProfile =
-    requested === null ||
-    state?.profiles.some((profile) =>
-      matchesRequestedProfile(profile, requested, props.profileRowsById),
-    ) === true;
-  const available =
-    !computer.offline &&
-    state !== undefined &&
-    hasProfile &&
-    providerCanStartProfileOauth(
-      state,
-      client?.getActiveHost()?.kind === "local",
-    );
+  const { available } = personalLoginCandidate({
+    computer,
+    request,
+    profileRowsById: props.profileRowsById,
+    client,
+  });
   return (
     <Button
       type="button"

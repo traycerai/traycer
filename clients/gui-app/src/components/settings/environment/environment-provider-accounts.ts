@@ -23,6 +23,13 @@ export interface LocalSignInRow {
 
 const computerNames = new Intl.ListFormat("en", { type: "conjunction" });
 
+export function computerProviderState(
+  computer: Pick<EnvironmentProviderComputer, "list"> | undefined | null,
+  providerId: ProviderId,
+): ComputerProviderState | undefined {
+  return computer?.list?.providers.find((row) => row.providerId === providerId);
+}
+
 export function environmentProviderAccounts(
   computers: readonly EnvironmentProviderComputer[],
   providerId: ProviderId,
@@ -34,9 +41,7 @@ export function environmentProviderAccounts(
   const computersByProfile = new Map<string, string[]>();
   const localSignIns: LocalSignInRow[] = [];
   for (const computer of computers) {
-    const state = computer.list?.providers.find(
-      (row) => row.providerId === providerId,
-    );
+    const state = computerProviderState(computer, providerId);
     if (state?.localSignIn === undefined) continue;
     const signIn = state.localSignIn;
     if (signIn.status === "signed-in") {
@@ -55,12 +60,10 @@ export function environmentProviderAccounts(
         const names = computersByProfile.get(rowId) ?? [];
         names.push(name);
         computersByProfile.set(rowId, names);
-      } else if (ambient !== undefined || folded !== undefined) {
-        localSignIns.push({
-          computer,
-          state,
-          profile: ambient ?? folded ?? null,
-        });
+      } else {
+        const profile = ambient ?? folded;
+        if (profile !== undefined)
+          localSignIns.push({ computer, state, profile });
       }
     } else if (
       signIn.status === "disabled" &&

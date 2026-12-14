@@ -1523,6 +1523,105 @@ function ProviderEnablementControl(props: {
   );
 }
 
+function useScopedLocalSignIn(input: {
+  readonly state: ProviderListState;
+  readonly hostId: string | null;
+  readonly isSelectedHostLocal: boolean;
+  readonly initialProfileId: string | null;
+  readonly initialSignIn: boolean;
+}): {
+  readonly profile: ProviderProfile | undefined;
+  readonly disabledProfile: ProviderProfile | undefined;
+  readonly rows: ReactNode;
+  readonly dialog: ReactNode;
+} {
+  const {
+    state,
+    hostId,
+    isSelectedHostLocal,
+    initialProfileId,
+    initialSignIn,
+  } = input;
+  const needsSignIn = state.localSignIn?.needsSignIn === true;
+  const disabledProfile = state.localSignIn?.disabledProfile;
+  const mode = useLocalProviderSignInMode(state, hostId, isSelectedHostLocal);
+  const [open, setOpen] = useState(
+    () =>
+      initialSignIn &&
+      initialProfileId === AMBIENT_PROFILE_ID_SENTINEL &&
+      (needsSignIn ||
+        (state.localSignIn === undefined && isProviderAmbientSignedOut(state))),
+  );
+  const hostName = usePersonalHostName() ?? "this computer";
+  const profile =
+    disabledProfile ??
+    (state.localSignIn?.status === "signed-in"
+      ? state.profiles.find((candidate) => candidate.kind === "ambient")
+      : undefined);
+  const rows =
+    hostId !== null && (needsSignIn || profile !== undefined) ? (
+      <EnvironmentLocalSignIns
+        inMenu={false}
+        canEdit
+        rows={[
+          {
+            computer: {
+              hostId,
+              name: hostName,
+              offline: false,
+              authorizeWrite: null,
+            },
+            state,
+            profile: profile ?? null,
+          },
+        ]}
+        onSignIn={() => setOpen(true)}
+      />
+    ) : null;
+  const dialog =
+    open && mode !== null && hostId !== null ? (
+      <LocalProviderSignInDialog
+        key={`${hostId}:${state.providerId}`}
+        state={state}
+        hostId={hostId}
+        hostName={hostName}
+        mode={mode}
+        beforeWrite={null}
+        onClose={() => setOpen(false)}
+      />
+    ) : null;
+  return { profile, disabledProfile, rows, dialog };
+}
+
+function startsFocusedProfileReauth(input: {
+  readonly initialSignIn: boolean;
+  readonly initialProfileId: string | null;
+  readonly selectedProfileId: string | null;
+  readonly profiles: readonly ProviderProfile[];
+  readonly removedProfiles: readonly RemovedProviderProfile[];
+  readonly canAddProfile: boolean;
+}): boolean {
+  const { initialProfileId, profiles, removedProfiles } = input;
+  if (
+    !input.initialSignIn ||
+    initialProfileId === null ||
+    initialProfileId === AMBIENT_PROFILE_ID_SENTINEL ||
+    !input.canAddProfile
+  )
+    return false;
+  // A focus request may predate a profile entering the waiting state.
+  const focusedProfile = focusedSettingsProfile(
+    profiles,
+    removedProfiles,
+    initialProfileId,
+  );
+  return (
+    focusedProfile !== null &&
+    input.selectedProfileId === profileCommitId(focusedProfile) &&
+    !profileSignInWithheld(focusedProfile)
+  );
+}
+
 function ProviderDetail({
   state,
   providers,
@@ -1569,22 +1668,13 @@ function ProviderDetail({
   // for one provider must never appear in another's field.
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [addProfileOpen, setAddProfileOpen] = useState(false);
-  const needsLocalSignIn = state.localSignIn?.needsSignIn === true;
-  const disabledLocalSignIn = state.localSignIn?.disabledProfile;
-  const localSignInMode = useLocalProviderSignInMode(
+  const localSignIn = useScopedLocalSignIn({
     state,
     hostId,
     isSelectedHostLocal,
-  );
-  const [localSignInOpen, setLocalSignInOpen] = useState(
-    () =>
-      initialSignIn &&
-      initialProfileId === AMBIENT_PROFILE_ID_SENTINEL &&
-      (needsLocalSignIn ||
-        (state.localSignIn === undefined && isProviderAmbientSignedOut(state))),
-  );
-  const personalHostName = usePersonalHostName();
-  const localSignInHostName = personalHostName ?? "this computer";
+    initialProfileId,
+    initialSignIn,
+  });
   const [failedProfileAttempt, setFailedProfileAttempt] =
     useState<FailedProviderProfileAttempt | null>(null);
   // Which profile the profile-scoped section is inspecting - local UI state,
@@ -1596,11 +1686,7 @@ function ProviderDetail({
   // changes.
   const list = useProvidersList({ enabled: true, subscribed: true }).data;
   const removedProfiles = removedProfilesForProvider(list, providerId);
-  const localSignInProfile =
-    disabledLocalSignIn ??
-    (state.localSignIn?.status === "signed-in"
-      ? state.profiles.find((profile) => profile.kind === "ambient")
-      : undefined);
+  const localSignInProfile = localSignIn.profile;
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(
     () =>
       initialSelectedProfileId(
@@ -1636,7 +1722,8 @@ function ProviderDetail({
     state.profiles.some((profile) =>
       profileEnablementPending(profileCommitId(profile)),
     ) ||
-    (disabledLocalSignIn !== undefined && profileEnablementPending(null));
+    (localSignIn.disabledProfile !== undefined &&
+      profileEnablementPending(null));
   // Whether the detail pane below the header is inert - the Account controls
   // included. The Profiles tab is the one exception (`tab !== "usage"` below)
   // and holds its own controls instead (`ProviderProfileScopedSection`),
@@ -1661,27 +1748,14 @@ function ProviderDetail({
     state,
     isSelectedHostLocal,
   );
-  // A focus intent names a profile by its wire `profileId`, while the selection
-  // holds its commit id - `null` for the Terminal account, whose wire id is
-  // the "ambient" sentinel. Comparing the two raw values made a sign-in link
-  // to the Terminal account select the row and then never open its sign-in.
-  const focusedProfile =
-    initialProfileId === null
-      ? null
-      : focusedSettingsProfile(
-          state.profiles,
-          removedProfiles,
-          initialProfileId,
-        );
-  // A link that asked for a sign-in was armed from an older read: an account
-  // that now reads waiting opens on its row without starting one.
-  const shouldStartInReauth =
-    initialSignIn &&
-    initialProfileId !== AMBIENT_PROFILE_ID_SENTINEL &&
-    focusedProfile !== null &&
-    selectedProfileId === profileCommitId(focusedProfile) &&
-    !profileSignInWithheld(focusedProfile) &&
-    canAddProfile;
+  const shouldStartInReauth = startsFocusedProfileReauth({
+    initialSignIn,
+    initialProfileId,
+    selectedProfileId,
+    profiles: state.profiles,
+    removedProfiles,
+    canAddProfile,
+  });
   const enabledProviderCount = providers.filter(
     (provider) => provider.enabled,
   ).length;
@@ -1775,26 +1849,7 @@ function ProviderDetail({
           />
         }
       />
-      {hostId !== null &&
-      (needsLocalSignIn || localSignInProfile !== undefined) ? (
-        <EnvironmentLocalSignIns
-          inMenu={false}
-          canEdit
-          rows={[
-            {
-              computer: {
-                hostId,
-                name: localSignInHostName,
-                offline: false,
-                authorizeWrite: null,
-              },
-              state,
-              profile: localSignInProfile ?? null,
-            },
-          ]}
-          onSignIn={() => setLocalSignInOpen(true)}
-        />
-      ) : null}
+      {localSignIn.rows}
       {activeTab === "usage" &&
       localSignInProfile !== undefined &&
       state.profiles.every((profile) => profile.kind === "ambient") &&
@@ -1960,17 +2015,7 @@ function ProviderDetail({
           onProfileCreated={setSelectedProfileId}
         />
       ) : null}
-      {localSignInOpen && localSignInMode !== null && hostId !== null ? (
-        <LocalProviderSignInDialog
-          key={`${hostId}:${providerId}`}
-          state={state}
-          hostId={hostId}
-          hostName={localSignInHostName}
-          mode={localSignInMode}
-          beforeWrite={null}
-          onClose={() => setLocalSignInOpen(false)}
-        />
-      ) : null}
+      {localSignIn.dialog}
     </div>
   );
 }

@@ -219,10 +219,10 @@ const LOST_WAIT_LONGEST_RETRY_MS = 60_000;
  */
 async function askAcrossHostAway(
   client: HostClient<HostRpcRegistry>,
+  hostId: string | null,
   signal: AbortSignal,
   ask: () => Promise<AwaitLoginResponse>,
 ): Promise<AwaitLoginResponse> {
-  const hostId = client.getActiveHostId();
   const context = client.getRequestContext();
   let retryMs = LOST_WAIT_FIRST_RETRY_MS;
   for (;;) {
@@ -363,13 +363,14 @@ async function awaitWithRecording(
     readonly targeted: boolean;
     readonly ambientReconnect: boolean;
     readonly press: WritePress;
+    readonly hostId: string | null;
     readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
   },
 ): Promise<AwaitLoginAnswer> {
   const { targeted, ambientReconnect, press } = call;
   let guardedAnswer = false;
   const ask = (request: AwaitLoginRequest): Promise<AwaitLoginResponse> =>
-    askAcrossHostAway(client, variables.signal, async () => {
+    askAcrossHostAway(client, call.hostId, variables.signal, async () => {
       const hostId = client.getActiveHostId();
       const guarded =
         ambientReconnect &&
@@ -523,7 +524,7 @@ export function useProvidersAwaitLogin(): UseMutationResult<
  * `HostRuntimeContext`, not a tab-bound host.
  */
 export function useHostScopedProvidersAwaitLogin(
-  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
 ): UseMutationResult<
   AwaitLoginAnswer,
   HostRpcError,
@@ -759,6 +760,7 @@ function useProvidersAwaitLoginCore(
           targeted,
           ambientReconnect,
           press: write,
+          hostId: client.getActiveHostId() ?? args.getCacheHostId(),
           admitDispatch: args.admitDispatch,
         });
       }),

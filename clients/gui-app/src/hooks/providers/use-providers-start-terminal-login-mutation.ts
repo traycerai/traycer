@@ -62,7 +62,7 @@ export function useProvidersStartTerminalLoginForClient<Captured>(
         >,
       ) => Captured)
     | undefined,
-  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
 ): StartTerminalLoginMutationResult<Captured> {
   return useHostScopedMutationForClient(client, {
     method: "providers.startTerminalLogin",

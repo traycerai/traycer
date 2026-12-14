@@ -49,7 +49,7 @@ interface EnsurePackMutationContext {
  * report of the same thing.
  */
 export function useProvidersEnsurePack(
-  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
 ): EnsurePackMutationResult {
   return useProvidersEnsurePackForClient(useHostClient(), admitDispatch);
 }
@@ -57,7 +57,7 @@ export function useProvidersEnsurePack(
 /** Client-scoped variant - see `useProvidersTouchLoginForClient`. */
 export function useProvidersEnsurePackForClient(
   client: HostClient<HostRpcRegistry> | null,
-  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
 ): EnsurePackMutationResult {
   const queryClient = useQueryClient();
   return useHostMutation<

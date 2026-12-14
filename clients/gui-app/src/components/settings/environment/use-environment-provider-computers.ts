@@ -191,10 +191,9 @@ export function useEnvironmentProviderComputers(
       ).queryKey,
     [scope.environmentId, scope.viewerId],
   );
-  const inventoryHash =
-    queryClient.defaultQueryOptions({
-      queryKey: inventoryKey,
-    }).queryHash ?? JSON.stringify(inventoryKey);
+  const inventoryHash = queryClient.defaultQueryOptions({
+    queryKey: inventoryKey,
+  }).queryHash;
   const getMembership = (): EnvironmentHostListResponseV12 | undefined => {
     const entry = queryClient.getQueryState<
       EnvironmentHostListResponseV12,
@@ -337,6 +336,21 @@ export function useEnvironmentProviderComputers(
       query.error !== null && canKeepOfflineReport(query.error);
     const report = query.data;
     const refused = report !== undefined && "refusal" in report;
+    const requireMemberRequester = () => {
+      verifyViewer();
+      if (!isMember(getMembership(), hostId, personal))
+        throw new Error(
+          "This computer no longer serves the selected environment.",
+        );
+      const current = readHostReadiness(client);
+      if (client === null || current.hostId === null || !current.hasRpcEndpoint)
+        throw offlineProviderReportError("");
+      if (current.hostId !== hostId)
+        throw new Error(
+          "This computer no longer serves the selected environment.",
+        );
+      return client;
+    };
     return {
       hostId,
       name,
@@ -369,17 +383,7 @@ export function useEnvironmentProviderComputers(
       }),
       authorizeWrite: async (providerId, requireSignIn, checkingLifetime) => {
         checkingLifetime?.throwIfAborted();
-        verifyViewer();
-        if (
-          client === null ||
-          client.getActiveHostId() !== hostId ||
-          !isMember(getMembership(), hostId, personal)
-        )
-          throw new Error(
-            "This computer no longer serves the selected environment.",
-          );
-        if (!readHostReadiness(client).hasRpcEndpoint)
-          throw offlineProviderReportError("");
+        const requester = requireMemberRequester();
         const admission = new AbortController();
         const stillAdmitted = (): boolean => {
           try {
@@ -388,7 +392,7 @@ export function useEnvironmentProviderComputers(
             return false;
           }
           return (
-            client.getActiveHostId() === hostId &&
+            requester.getActiveHostId() === hostId &&
             isMember(getMembership(), hostId, personal)
           );
         };
@@ -423,19 +427,16 @@ export function useEnvironmentProviderComputers(
             checkingLifetime === undefined
               ? admission.signal
               : anyAbortSignal([admission.signal, checkingLifetime]);
-          const list = await client.requestWithSignalRequiringHostMethodVersion(
-            METHOD,
-            request.params,
-            checkingSignal,
-            REQUIRED_VERSION,
-          );
+          const list =
+            await requester.requestWithSignalRequiringHostMethodVersion(
+              METHOD,
+              request.params,
+              checkingSignal,
+              REQUIRED_VERSION,
+            );
           checkingLifetime?.throwIfAborted();
-          verifyViewer();
-          if (
-            admission.signal.aborted ||
-            client.getActiveHostId() !== hostId ||
-            !isMember(getMembership(), hostId, personal)
-          )
+          requireMemberRequester();
+          if (admission.signal.aborted)
             throw new Error(
               "This computer no longer serves the selected environment.",
             );

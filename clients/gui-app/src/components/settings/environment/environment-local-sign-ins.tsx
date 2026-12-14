@@ -20,6 +20,7 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useProvidersSetProfileEnabledForClient } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import {
+  computerProviderState,
   localSignInName,
   type LocalSignInRow,
 } from "./environment-provider-accounts";
@@ -39,11 +40,10 @@ export function EnvironmentLocalSignInDialog(props: {
   };
   readonly onClose: () => void;
 }): ReactNode {
-  const { hostId, providerId } = props.request;
-  const computer = props.computers.find((row) => row.hostId === hostId);
-  const state = computer?.list?.providers.find(
-    (row) => row.providerId === providerId,
-  );
+  const { computers, request, onClose } = props;
+  const { hostId, providerId } = request;
+  const computer = computers.find((row) => row.hostId === hostId);
+  const state = computerProviderState(computer, providerId);
   const client = useHostClientForHostId(hostId);
   const availableMode = useLocalProviderSignInMode(
     state,
@@ -59,8 +59,8 @@ export function EnvironmentLocalSignInDialog(props: {
   const standingLost =
     mode !== null && (computer === undefined || state === undefined);
   useEffect(() => {
-    if (standingLost) props.onClose();
-  }, [standingLost, props.onClose]);
+    if (standingLost) onClose();
+  }, [standingLost, onClose]);
   if (computer === undefined || state === undefined || mode === null)
     return null;
   return (
@@ -73,7 +73,7 @@ export function EnvironmentLocalSignInDialog(props: {
       beforeWrite={(requireSignIn, checkingLifetime) =>
         computer.authorizeWrite(providerId, requireSignIn, checkingLifetime)
       }
-      onClose={props.onClose}
+      onClose={onClose}
     />
   );
 }
@@ -142,8 +142,9 @@ function EnvironmentLocalSignInRow(props: {
   const enabled = state.localSignIn?.status !== "disabled";
   const toggle =
     profile !== null && canEdit && (supportsToggle || computer.offline);
+  const toggleDisabled = setEnabled.isPending || computer.offline;
   const setLocalEnabled = (next: boolean): void => {
-    if (setEnabled.isPending || computer.offline) return;
+    if (toggleDisabled) return;
     setEnabled.mutate({
       providerId: state.providerId,
       profileId: AMBIENT_PROFILE_ID_SENTINEL,
@@ -152,7 +153,66 @@ function EnvironmentLocalSignInRow(props: {
   };
   const signIn = profile === null && canEdit && mode !== null;
   const title = `Sign in on ${computer.name}`;
-  const label = (
+  const label = <LocalSignInLabel row={row} enabled={enabled} />;
+  if (inMenu) {
+    if (toggle) {
+      return (
+        <DropdownMenuCheckboxItem
+          aria-label={`Allow agents to use the local sign-in on ${computer.name}`}
+          checked={enabled}
+          disabled={toggleDisabled}
+          onSelect={(event) => event.preventDefault()}
+          onCheckedChange={setLocalEnabled}
+        >
+          {label}
+        </DropdownMenuCheckboxItem>
+      );
+    }
+    if (signIn) {
+      return (
+        <DropdownMenuItem
+          disabled={computer.offline}
+          onSelect={() => props.onSignIn(computer.hostId)}
+        >
+          {label}
+          <span className="shrink-0 text-ui-xs">{title}</span>
+        </DropdownMenuItem>
+      );
+    }
+  }
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2 px-2 py-1.5 text-ui-sm">
+      {label}
+      {toggle ? (
+        <Switch
+          aria-label={`Allow agents to use the local sign-in on ${computer.name}`}
+          checked={enabled}
+          disabled={toggleDisabled}
+          onCheckedChange={setLocalEnabled}
+        />
+      ) : null}
+      {signIn ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={computer.offline}
+          onClick={() => props.onSignIn(computer.hostId)}
+        >
+          {title}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function LocalSignInLabel(props: {
+  readonly row: LocalSignInRow;
+  readonly enabled: boolean;
+}): ReactNode {
+  const { row, enabled } = props;
+  const { computer, profile } = row;
+  return (
     <span className="flex min-w-0 flex-1 items-center gap-2">
       {profile === null ? null : (
         <AccentDot
@@ -173,53 +233,5 @@ function EnvironmentLocalSignInRow(props: {
         </span>
       </span>
     </span>
-  );
-  if (inMenu && toggle) {
-    return (
-      <DropdownMenuCheckboxItem
-        aria-label={`Allow agents to use the local sign-in on ${computer.name}`}
-        checked={enabled}
-        disabled={computer.offline || setEnabled.isPending}
-        onSelect={(event) => event.preventDefault()}
-        onCheckedChange={setLocalEnabled}
-      >
-        {label}
-      </DropdownMenuCheckboxItem>
-    );
-  }
-  if (inMenu && signIn) {
-    return (
-      <DropdownMenuItem
-        disabled={computer.offline}
-        onSelect={() => props.onSignIn(computer.hostId)}
-      >
-        {label}
-        <span className="shrink-0 text-ui-xs">{title}</span>
-      </DropdownMenuItem>
-    );
-  }
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 px-2 py-1.5 text-ui-sm">
-      {label}
-      {toggle ? (
-        <Switch
-          aria-label={`Allow agents to use the local sign-in on ${computer.name}`}
-          checked={enabled}
-          disabled={computer.offline || setEnabled.isPending}
-          onCheckedChange={setLocalEnabled}
-        />
-      ) : null}
-      {signIn ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={computer.offline}
-          onClick={() => props.onSignIn(computer.hostId)}
-        >
-          {title}
-        </Button>
-      ) : null}
-    </div>
   );
 }

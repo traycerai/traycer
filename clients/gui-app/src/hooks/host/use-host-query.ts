@@ -1005,17 +1005,14 @@ function dispatchOnPress<
     ): Promise<ResponseOfMethod<Registry, Method>> => {
       const signal = args.signalFor?.(variables) ?? undefined;
       const queued = args.dispatchSignalFor?.(variables) ?? undefined;
-      const dispatchSignal =
-        queued === undefined
-          ? admission
-          : admission === undefined
-            ? queued
-            : guardHostDispatch(
-                anyAbortSignal([queued, admission]),
-                () =>
-                  hostDispatchIsCurrent(queued) &&
-                  hostDispatchIsCurrent(admission),
-              );
+      let dispatchSignal = queued ?? admission;
+      if (queued !== undefined && admission !== undefined) {
+        dispatchSignal = guardHostDispatch(
+          anyAbortSignal([queued, admission]),
+          () =>
+            hostDispatchIsCurrent(queued) && hostDispatchIsCurrent(admission),
+        );
+      }
       signal?.throwIfAborted();
       if (idempotencyKey !== null || dispatchSignal !== undefined) {
         return client.requestWithOptions(args.method, params, {

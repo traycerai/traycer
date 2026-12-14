@@ -34,7 +34,7 @@ type SubmitLoginCodeMutationResult = UseMutationResult<
 export function useProvidersSubmitLoginCode(
   readCode: () => string,
   clearCodeInput: () => void,
-  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
 ): SubmitLoginCodeMutationResult {
   return useProvidersSubmitLoginCodeForClient(
     useHostClient(),
@@ -49,7 +49,7 @@ export function useProvidersSubmitLoginCodeForClient(
   client: HostClient<HostRpcRegistry> | null,
   readCode: () => string,
   clearCodeInput: () => void,
-  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
 ): SubmitLoginCodeMutationResult {
   return useHostMutation<
     HostRpcRegistry,
