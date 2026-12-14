@@ -163,6 +163,17 @@ export interface HostControllerStatus {
   readonly updateDeferral: HostUpdateDeferral | null;
 }
 
+/**
+ * A status read, and the earliest instant at which the clock alone would make
+ * the same files read differently: a terminal attempt's retention running out,
+ * a holder-less active attempt's staleness grace ending, a park latch's TTL.
+ * `null` when nothing in the read has such an instant.
+ */
+export interface TimedHostControllerStatus {
+  readonly status: HostControllerStatus;
+  readonly expiresAtMs: number | null;
+}
+
 /** Mirror of `@traycer-clients/shared`'s `HostEnsureFailure` - see there. */
 export interface HostEnsureFailure {
   readonly message: string;

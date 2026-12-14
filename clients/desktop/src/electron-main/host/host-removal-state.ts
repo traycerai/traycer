@@ -26,6 +26,7 @@ const DEFAULT_STATE: HostRemovalState = { removedByUser: false };
 let store: JsonFileStore<HostRemovalState> | null = null;
 let cached: HostRemovalState | null = null;
 let loadInFlight: Promise<HostRemovalState> | null = null;
+const changeListeners = new Set<() => void>();
 
 export function hostRemovalStatePath(): string {
   return join(app.getPath("userData"), "host-removal-state.json");
@@ -85,6 +86,32 @@ export async function isHostRemovedByUser(): Promise<boolean> {
   return cached.removedByUser;
 }
 
+/**
+ * Notified after `mark` / `clear` changes the in-memory value. The sentinel is
+ * process-wide and written from outside `HostController` too (the removal IPC
+ * handlers), so the status broadcast hears it here rather than from each
+ * writer.
+ */
+export function onHostRemovalStateChanged(listener: () => void): () => void {
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
+  };
+}
+
+function adopt(next: HostRemovalState): void {
+  const changed = cached?.removedByUser !== next.removedByUser;
+  cached = next;
+  if (!changed) return;
+  for (const listener of changeListeners) {
+    try {
+      listener();
+    } catch (err) {
+      log.warn("[host-removal] change listener threw", err);
+    }
+  }
+}
+
 /** Mark the device as removed-by-user and persist it. */
 export async function markHostRemovedByUser(): Promise<void> {
   const store = getStore();
@@ -101,14 +128,15 @@ export async function markHostRemovedByUser(): Promise<void> {
   if (!persisted.removedByUser) {
     throw new Error("Failed to persist host removal state to disk");
   }
-  cached = next;
+  adopt(next);
   log.info("[host-removal] marked removed by user");
 }
 
 /** Clear the sentinel so the next ensure reinstalls the host. */
 export async function clearHostRemovedByUser(): Promise<void> {
-  cached = { removedByUser: false };
-  await getStore().save(cached);
+  const next: HostRemovalState = { removedByUser: false };
+  adopt(next);
+  await getStore().save(next);
   log.info("[host-removal] cleared removed-by-user");
 }
 
@@ -123,4 +151,5 @@ export function __resetHostRemovalStateForTest(): void {
   store = null;
   cached = null;
   loadInFlight = null;
+  changeListeners.clear();
 }

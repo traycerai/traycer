@@ -303,8 +303,14 @@ export class MenuController {
    * (Flow 6). The launch-time registry probe in `main-process.ts` calls
    * this with the latest registry version when an upgrade is available;
    * `null` clears the tray row.
+   *
+   * Every host status broadcast calls this, whether or not the version moved.
+   * The same version changes nothing the menu or the tray shows, so it builds
+   * nothing: a rebuild replaces the native menu and, off macOS, makes every
+   * window fetch the menu again.
    */
   setHostUpdateAvailableVersion(version: string | null): void {
+    if (version === this.hostUpdateAvailableVersion) return;
     this.hostUpdateAvailableVersion = version;
     this.rebuild();
   }

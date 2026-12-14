@@ -18,6 +18,7 @@ import {
   isAttachedOutsideHolds,
 } from "./page-debugger-holds";
 import type {
+  AppMetricsSnapshot,
   ProcessMetricsSnapshot,
   RendererJsHeapBreakdown,
   RendererJsHeapIsolate,
@@ -33,14 +34,29 @@ export async function handleGetMetrics(): Promise<ProcessMetricsSnapshot> {
   const memory = await process.getProcessMemoryInfo();
   return {
     main: memory,
-    // Electron reports machine share here, unlike the host's per-core CPU.
-    // Rename at the shared GUI/report producer so the unit is explicit.
-    appMetrics: app.getAppMetrics().map((metric) => {
-      const { percentCPUUsage, ...cpu } = metric.cpu;
-      return { ...metric, cpu: { ...cpu, cpuSharePercent: percentCPUUsage } };
-    }),
+    appMetrics: readAppMetrics(),
     cpuUsage: process.cpuUsage(),
   };
+}
+
+/**
+ * The per-process figures alone, for a reader that polls them: the status
+ * bar's desktop reading asks once a second while a window shows it. It takes
+ * no memory reading of the main process: `process.getProcessMemoryInfo()`
+ * requests a memory dump on Chromium's MemoryInfra thread on every call, and
+ * that reader never looks at it.
+ */
+export function handleGetAppMetrics(): AppMetricsSnapshot {
+  return { appMetrics: readAppMetrics() };
+}
+
+function readAppMetrics(): ProcessMetricsSnapshot["appMetrics"] {
+  // Electron reports machine share here, unlike the host's per-core CPU.
+  // Rename at the shared GUI/report producer so the unit is explicit.
+  return app.getAppMetrics().map((metric) => {
+    const { percentCPUUsage, ...cpu } = metric.cpu;
+    return { ...metric, cpu: { ...cpu, cpuSharePercent: percentCPUUsage } };
+  });
 }
 
 /**

@@ -265,6 +265,9 @@ class FakeHost {
     return this.snapshot;
   }
   ensureWatcherInstalled(): void {}
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
+  }
   async getRecentLogTail(_maxLines: number): Promise<string | null> {
     return null;
   }

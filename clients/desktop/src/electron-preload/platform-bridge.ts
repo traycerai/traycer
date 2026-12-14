@@ -5,6 +5,7 @@ import {
   RunnerHostInvoke,
 } from "../ipc-contracts/ipc-channels";
 import type {
+  AppMetricsSnapshot,
   AccessibilityThemeSnapshot,
   BackgroundMaterial,
   DisplayTopology,
@@ -68,6 +69,7 @@ export interface PlatformBridgeSurface {
   };
   diagnostics: {
     getMetrics(): Promise<ProcessMetricsSnapshot>;
+    getAppMetrics(): Promise<AppMetricsSnapshot>;
     takeHeapSnapshot(): Promise<string | null>;
     measureJsHeaps(): Promise<RendererJsHeapBreakdown | null>;
     traceStart(): Promise<boolean>;
@@ -209,6 +211,10 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
         invokeRunnerHost(
           RunnerHostInvoke.diagnosticsGetMetrics,
         ) as Promise<ProcessMetricsSnapshot>,
+      getAppMetrics: () =>
+        invokeRunnerHost(
+          RunnerHostInvoke.diagnosticsGetAppMetrics,
+        ) as Promise<AppMetricsSnapshot>,
       takeHeapSnapshot: () =>
         invokeRunnerHost(
           RunnerHostInvoke.diagnosticsTakeHeapSnapshot,

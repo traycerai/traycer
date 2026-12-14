@@ -293,6 +293,7 @@ export const RunnerHostInvoke = {
   windowSetDocumentEdited: "runnerHost:window:setDocumentEdited",
   windowSetContentProtection: "runnerHost:window:setContentProtection",
   diagnosticsGetMetrics: "runnerHost:diagnostics:getMetrics",
+  diagnosticsGetAppMetrics: "runnerHost:diagnostics:getAppMetrics",
   diagnosticsTakeHeapSnapshot: "runnerHost:diagnostics:takeHeapSnapshot",
   diagnosticsMeasureJsHeaps: "runnerHost:diagnostics:measureJsHeaps",
   diagnosticsTraceStart: "runnerHost:diagnostics:trace:start",

@@ -19,6 +19,34 @@ vi.mock("electron-log", () => ({
   },
 }));
 
+// A re-check of an endpoint that does not answer is a call to the endpoint
+// probe: the process-identity read is skipped for it. The probe still runs for
+// real; this records when it was asked, and can hold it for `delayMs` of fake
+// time to stand in for a slow check.
+const endpointProbe = vi.hoisted(() => ({
+  askedAtMs: [] as number[],
+  delayMs: 0,
+}));
+
+vi.mock("../local-host-endpoint", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../local-host-endpoint")>();
+  return {
+    ...actual,
+    probeLocalHostEndpoint: async (
+      ...args: Parameters<typeof actual.probeLocalHostEndpoint>
+    ): Promise<boolean> => {
+      endpointProbe.askedAtMs.push(Date.now());
+      if (endpointProbe.delayMs > 0) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, endpointProbe.delayMs);
+        });
+      }
+      return actual.probeLocalHostEndpoint(...args);
+    },
+  };
+});
+
 import {
   HOST_READY_POLL_MS,
   HOST_READY_TIMEOUT_MS,
@@ -120,6 +148,8 @@ function useFakeClock(): void {
 }
 
 afterEach(() => {
+  endpointProbe.askedAtMs.length = 0;
+  endpointProbe.delayMs = 0;
   __setAsyncProcessLivenessReaderForTest(null);
   vi.useRealTimers();
 });
@@ -182,16 +212,18 @@ describe("waitForHostReady", () => {
   it("re-checks a published endpoint that does not answer every 250ms, not on every poll", async () => {
     const dir = await mkdtemp(join(tmpdir(), "host-readiness-"));
     const pidPath = join(dir, "pid.json");
-    const readLiveness = vi.fn(async () => "alive" as const);
-    __setAsyncProcessLivenessReaderForTest(readLiveness);
+    __setAsyncProcessLivenessReaderForTest(async () => "alive");
     publishPidRecord(pidPath, process.pid, await closedPort());
     useFakeClock();
+    const startedAtMs = Date.now();
     try {
       const { result } = await waitOnFakeClock(1_000, pidPath, () => undefined);
 
       expect(result.ready).toBe(false);
       // At 0, 250, 500 and 750ms.
-      expect(readLiveness).toHaveBeenCalledTimes(4);
+      expect(endpointProbe.askedAtMs.map((at) => at - startedAtMs)).toEqual([
+        0, 250, 500, 750,
+      ]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -200,20 +232,18 @@ describe("waitForHostReady", () => {
   it("leaves the whole 250ms after a slow check answers before checking again", async () => {
     const dir = await mkdtemp(join(tmpdir(), "host-readiness-"));
     const pidPath = join(dir, "pid.json");
-    const checkedAtMs: number[] = [];
     publishPidRecord(pidPath, process.pid, await closedPort());
     useFakeClock();
     const startedAtMs = Date.now();
-    __setAsyncProcessLivenessReaderForTest(async () => {
-      checkedAtMs.push(Date.now() - startedAtMs);
-      await new Promise<void>((resolve) => setTimeout(resolve, 200));
-      return "alive";
-    });
+    __setAsyncProcessLivenessReaderForTest(async () => "alive");
+    endpointProbe.delayMs = 200;
     try {
       await waitOnFakeClock(1_000, pidPath, () => undefined);
 
       // Each check takes 200ms, so the next starts 450ms after it did.
-      expect(checkedAtMs).toEqual([0, 450, 900]);
+      expect(endpointProbe.askedAtMs.map((at) => at - startedAtMs)).toEqual([
+        0, 450, 900,
+      ]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
