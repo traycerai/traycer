@@ -50,6 +50,17 @@ import {
 /** Chromium's `net::ERR_ABORTED`: the navigation was cancelled, not refused. */
 const ERR_ABORTED = -3;
 
+// A key held across app blur can finish in a different renderer. The app
+// cannot wait for that keyup, and the new guest must not receive its tail.
+function orphanedFrameKey(entry: BrowserViewEntry, input: Input): boolean {
+  const keys = entry.frameKeys;
+  if (!keys || isFromDebugger(input)) return false;
+  if (input.type === "keyUp") return !keys.delete(input.code);
+  if (input.isAutoRepeat) return !keys.has(input.code);
+  keys.add(input.code);
+  return false;
+}
+
 /** Bounded, single-line copy for a load failure the tile shows the user. */
 function failedLoadReason(errorDescription: string): string {
   const description = errorDescription.trim();
@@ -531,7 +542,10 @@ export class BrowserViewEntryFactory {
     input: Input,
   ): void {
     // Ahead of the chords: a stray key is the person's, typed for the owner.
-    if (this.agentFocus.redirectStrayKey(entry, input)) {
+    if (
+      this.agentFocus.redirectStrayKey(entry, input) ||
+      orphanedFrameKey(entry, input)
+    ) {
       event.preventDefault();
       return;
     }

@@ -144,6 +144,7 @@ function codeFileLeaves(args: CodeFileLeavesArgs): ReadonlyArray<CommandItem> {
         gitStatus: undefined,
         item: openerActionLeaf({
           id: `open:files:${workspacePath}:${result.relPath}`,
+          openerNavigation: true,
           // Workspace-relative path so duplicate basenames are distinguishable,
           // and so the host-searched text is what the opener re-filters on.
           label: result.relPath,
@@ -193,6 +194,7 @@ function liveCodeFileLeaves(args: {
     gitStatus: undefined,
     item: openerActionLeaf({
       id: `open:files:${args.workspacePath}:${path}`,
+      openerNavigation: true,
       label: path,
       keywords: [path, name],
       run: () => {
@@ -383,6 +385,7 @@ function artifactLeaves(args: ArtifactLeavesArgs): ReadonlyArray<CommandItem> {
         gitStatus: undefined,
         item: openerActionLeaf({
           id: `open:files:artifacts:${entry.id}`,
+          openerNavigation: true,
           // Ancestor-title path distinguishes duplicate leaf titles and reads
           // better than the folder slug; the slug path rides in keywords so the
           // host match survives the opener's re-filter.

@@ -1,3 +1,4 @@
+import { retryTaskOpen } from "@/lib/perf/task-open";
 import { useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -6,6 +7,7 @@ import { useLocalStoreRebindMutation } from "@/hooks/local-store/use-local-store
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicRequestFreshSnapshot } from "@/lib/epic-selectors";
 import { getClientAppVersion } from "@/lib/app-version";
 import {
@@ -28,6 +30,7 @@ interface SnapshotErrorBannerProps {
 
 export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const requestFreshSnapshot = useEpicRequestFreshSnapshot();
+  const handle = useMaybeOpenEpicHandle();
   const clock = useServerClockSkew();
   const sessionHostId = useEpicSessionHostId();
   // Direction-aware copy only for a genuine INCOMPATIBLE close — every
@@ -92,7 +95,10 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
             size="sm"
             variant="outline"
             data-testid="snapshot-error-retry"
-            onClick={() => requestFreshSnapshot()}
+            onClick={() => {
+              if (handle) retryTaskOpen(handle.epicId, null);
+              requestFreshSnapshot();
+            }}
           >
             Retry
           </Button>

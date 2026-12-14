@@ -84,7 +84,7 @@ import {
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
   simulatorSessionsServerFrameSchemaV11,
-  simulatorStreamServerFrameSchemaV10,
+  simulatorStreamServerFrameSchemaV11,
 } from "@traycer/protocol/host/simulator/stream-contracts";
 import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
@@ -2781,7 +2781,7 @@ describe("canonical stream frame pairing (worktree.deleteByPath)", () => {
 
 describe("canonical stream frame pairing (simulator streams)", () => {
   // The shared `simulator-*-stream-client.ts` wrappers parse with these two
-  // explicit versioned schemas (sessions `V11`, stream `V10`); a later minor
+  // explicit versioned schemas (sessions and stream `V11`); a later minor
   // that leaves them behind would silently strip its new keys
   // (`protocol/README.md`, "Opening a new minor on a stream"), so the pin is
   // held here by identity.
@@ -2793,10 +2793,10 @@ describe("canonical stream frame pairing (simulator streams)", () => {
     ).toBe(simulatorSessionsServerFrameSchemaV11);
   });
 
-  it("simulatorStreamServerFrameSchemaV10 is the canonical serverFrameSchema for simulator.stream", () => {
+  it("simulatorStreamServerFrameSchemaV11 is the canonical serverFrameSchema for simulator.stream", () => {
     expect(
       latestStreamServerFrameSchema(hostStreamRpcRegistry["simulator.stream"]),
-    ).toBe(simulatorStreamServerFrameSchemaV10);
+    ).toBe(simulatorStreamServerFrameSchemaV11);
   });
 });
 

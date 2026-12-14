@@ -1,7 +1,20 @@
-import { useMemo } from "react";
+import { createContext, use, useMemo } from "react";
+import {
+  QueryClient,
+  QueryClientContext,
+  queryOptions,
+  skipToken,
+  useQuery,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import type { ChatBoundAtRestClient } from "@traycer-clients/shared/host-transport/chat-bound-at-rest-client";
+import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type {
+  ChatLocateRowResponse,
+  TranscriptRowLocator,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
@@ -54,6 +67,11 @@ export function useChatLocateRow(args: ChatLocateRowArgs): number | null {
   const answer = useChatLocateRowAnswer(args);
   return answer.status === "found" ? answer.ordinal : null;
 }
+
+export const BoundPoolLocateContext = createContext<{
+  readonly subscriberId: string;
+  readonly reader: ChatBoundAtRestClient;
+} | null>(null);
 
 export interface ChatLocateRowArgs {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -113,10 +131,12 @@ export function useChatLocateRowAnswer(
   args: ChatLocateRowArgs,
 ): ChatLocateRowAnswer {
   const { chatId, epicId, epoch, target, poolStream } = args;
+  const bound = use(BoundPoolLocateContext);
   const client = useChatLocateRequester(args);
   const fence = poolLocateQueryFence(poolStream);
-  const query = useHostQuery<HostRpcRegistry, "chat.locateRow">({
-    client,
+  const located = useBoundPoolAnswer(args, fence.open);
+  const ordinary = useHostQuery<HostRpcRegistry, "chat.locateRow">({
+    client: bound === null ? client : null,
     method: "chat.locateRow",
     // The disabled shape still needs well-typed params. A `block` locator with
     // an empty id is never dispatched - `enabled` is false in exactly that
@@ -129,7 +149,7 @@ export function useChatLocateRowAnswer(
     cacheKeyIdentity: [epoch, ...fence.identity],
     ...fence.dispatchGuard,
     options: {
-      enabled: target !== null && fence.open,
+      enabled: bound === null && target !== null && fence.open,
       // A row's ordinal is not immutable - an earlier row appearing shifts it -
       // but the answer is consumed within the same jump, and a jump re-issued
       // later advances `requestId` and asks again. Caching across the tile's
@@ -141,6 +161,7 @@ export function useChatLocateRowAnswer(
   });
   if (target === null) return WAITING;
   if (!fence.open) return ABSENT;
+  const query = bound === null ? ordinary : located;
   const data = query.data;
   if (data === undefined) {
     if (!query.isError) return WAITING;
@@ -161,6 +182,33 @@ export function useChatLocateRowAnswer(
   // waiting, and re-asked under the new epoch by the key change.
   if (data.epoch !== epoch) return WAITING;
   return { status: "found", ordinal: data.ordinal };
+}
+
+const DISABLED_LOCATE_CLIENT = new QueryClient();
+
+function useBoundPoolAnswer(
+  { epoch, target }: ChatLocateRowArgs,
+  open: boolean,
+): UseQueryResult<ChatLocateRowResponse> {
+  const bound = use(BoundPoolLocateContext);
+  const queryClient = use(QueryClientContext);
+  return useQuery(
+    queryOptions({
+      queryKey: cloudChatQueryKeys.locate(
+        bound?.subscriberId ?? "",
+        epoch,
+        target,
+      ),
+      queryFn:
+        bound !== null && target !== null && open && queryClient !== undefined
+          ? () => bound.reader.locate(target)
+          : skipToken,
+      staleTime: 0,
+      retry: false,
+      gcTime: 0,
+    }),
+    queryClient ?? DISABLED_LOCATE_CLIENT,
+  );
 }
 
 function useChatLocateRequester(

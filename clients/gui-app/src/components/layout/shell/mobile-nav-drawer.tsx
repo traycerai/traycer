@@ -1,3 +1,4 @@
+import { withTaskInput } from "@/lib/perf/task-open";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { formatUnreadCount } from "@/lib/notifications/unread-count";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -509,37 +510,39 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
   const openItem = (item: HistoryItem) => {
     // Same refusal as every History list: this drawer lists the same tasks,
     // and a delete confirmed there is still running while the row is here.
-    if (isEpicDeleteInFlight(item.epicId)) return;
-    props.onNavigate();
-    // The end of the mobile "your tasks" branch of the first-task guide: it
-    // asked the user to pick up where they left off, and this is them doing
-    // it. Read imperatively - the drawer has no reason to re-render on the
-    // guide's state, and every other row in this list is a task too.
-    const guide = useFirstTaskGuideStore.getState();
-    if (guide.status === "active") guide.dismiss();
-    if (item.taskType === "phase") {
-      activateTabIntent(
-        navigate,
-        openPhaseMigrationIntent({
-          phaseId: item.epicId,
-          name: item.title,
-          focus: {
-            focusedAt: undefined,
-            focusArtifactId: undefined,
-            focusAgentPublicId: undefined,
-            focusThreadId: undefined,
-            migrationSource: "phase",
-          },
-        }),
-        undefined,
-      );
-      return;
-    }
-    // Passing the row's raw title threads it through tab creation so the
-    // cold-open canvas skeleton renders the real epic title immediately.
-    openEpicFromList(navigate, item.epicId, pathname, {
-      title: item.title,
-      source: "direct_ui",
+    withTaskInput("touch", undefined, undefined, () => {
+      if (isEpicDeleteInFlight(item.epicId)) return;
+      props.onNavigate();
+      // The end of the mobile "your tasks" branch of the first-task guide: it
+      // asked the user to pick up where they left off, and this is them doing
+      // it. Read imperatively - the drawer has no reason to re-render on the
+      // guide's state, and every other row in this list is a task too.
+      const guide = useFirstTaskGuideStore.getState();
+      if (guide.status === "active") guide.dismiss();
+      if (item.taskType === "phase") {
+        activateTabIntent(
+          navigate,
+          openPhaseMigrationIntent({
+            phaseId: item.epicId,
+            name: item.title,
+            focus: {
+              focusedAt: undefined,
+              focusArtifactId: undefined,
+              focusAgentPublicId: undefined,
+              focusThreadId: undefined,
+              migrationSource: "phase",
+            },
+          }),
+          undefined,
+        );
+        return;
+      }
+      // Passing the row's raw title threads it through tab creation so the
+      // cold-open canvas skeleton renders the real epic title immediately.
+      openEpicFromList(navigate, item.epicId, pathname, {
+        title: item.title,
+        source: "direct_ui",
+      });
     });
   };
 

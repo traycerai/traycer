@@ -1,3 +1,13 @@
+import { composerBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  draftDestinationId,
+  ownsOpeningDraftRow,
+  openingDraftText,
+  type OpeningNote,
+} from "@traycer-clients/shared/opening-chat-draft";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { OpeningDraftWriter } from "@/lib/persist/opening-chat-drafts";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   createContext,
   useCallback,
@@ -24,8 +34,11 @@ import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
+  type DraftSelection,
+  type DraftState,
   composerDraftRowIsForeign,
   readComposerDraftSnapshot,
+  selectComposerDraft,
 } from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -34,6 +47,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 
 export interface RestoredChatDraft {
+  readonly opening?: OpeningDraftEditor | undefined;
   readonly mayEdit: () => boolean;
   readonly onConfirmation?: (confirm: () => void) => () => void;
 }
@@ -258,4 +272,190 @@ export function useClaimedRestoredChatDraft(
       mayConfirm: () => readClaim() && draft.mayConfirm(),
     };
   }, [claimed, draft, readClaim]);
+}
+
+/** An opening editor is never registered as a mirror or a startup hand-back.
+ * The live verdict still belongs to the existing ChatComposer slot. */
+export class OpeningDraftEditor {
+  private readonly ordinary: ChatDraftAddress;
+  readonly isolated: ChatDraftAddress;
+  private note: OpeningNote;
+  private latest: Promise<boolean>;
+  private readonly listeners = new Set<() => void>();
+  private state: {
+    readonly unsaved: boolean;
+    readonly conflict: boolean;
+    readonly edited: boolean;
+  };
+  private settling = false;
+  constructor(private readonly writer: OpeningDraftWriter) {
+    const { epicId, chatId } = writer.scope;
+    const id = draftDestinationId(writer.scope);
+    this.ordinary = { epicId, chatId, destination: { id, isolated: false } };
+    this.isolated = { epicId, chatId, destination: { id, isolated: true } };
+    this.note = writer.initial;
+    this.state = {
+      unsaved: writer.unsaved,
+      edited: writer.initial.edited,
+      conflict: false,
+    };
+    this.latest = Promise.resolve(!writer.unsaved);
+  }
+
+  readonly snapshot = () => this.state;
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+  private publish(unsaved: boolean, conflict: boolean): void {
+    const { edited } = this.note;
+    if (
+      this.state.unsaved === unsaved &&
+      this.state.conflict === conflict &&
+      this.state.edited === edited
+    )
+      return;
+    this.state = { unsaved, conflict, edited };
+    for (const listener of this.listeners) listener();
+  }
+
+  get recover() {
+    return this.writer.otherNotes ? this.writer.recover : undefined;
+  }
+
+  get current(): OpeningNote {
+    return this.note;
+  }
+
+  get canKeepBoth(): boolean {
+    return !this.state.unsaved || this.writer.retained?.(this.note) === true;
+  }
+
+  /** Recheck the actual projection at handoff. Browser rows and desktop
+   * projections can both change independently of the opening snapshot. */
+  addressFor(drafts: Partial<Record<string, DraftState>>): ChatDraftAddress {
+    const row = selectComposerDraft(drafts, this.ordinary);
+    if (selectComposerDraft(drafts, this.isolated) !== undefined)
+      return this.isolated;
+    if (row === undefined)
+      return this.note.baseDraftId === null ? this.ordinary : this.isolated;
+    return ownsOpeningDraftRow(this.writer.scope, row)
+      ? this.ordinary
+      : this.isolated;
+  }
+
+  change(content: JsonContent | null, selection: DraftSelection): boolean {
+    const text = content === null ? this.note.text : openingDraftText(content);
+    if (text === null) {
+      this.publish(true, true);
+      return false;
+    }
+    if (!this.note.edited && content === null) {
+      this.note = { ...this.note, selection };
+      return true;
+    }
+    const note = {
+      ...this.note,
+      text,
+      selection,
+      edited: this.note.edited || content !== null,
+      sequence: this.note.sequence + 1,
+    };
+    this.note = note;
+    this.latest = this.writer.save(note);
+    void this.latest.then((saved) => {
+      if (this.note === note) this.publish(!saved, this.state.conflict);
+    });
+    return true;
+  }
+
+  private async latestSaved(
+    eligible: () => boolean,
+  ): Promise<OpeningNote | null> {
+    let note = this.note;
+    while (note.edited) {
+      const saved = await this.latest;
+      if (!eligible()) return null;
+      if (note !== this.note) {
+        note = this.note;
+        continue;
+      }
+      if (!saved) {
+        this.publish(true, true);
+        return null;
+      }
+      break;
+    }
+    return note;
+  }
+
+  async keepBoth(eligible: () => boolean): Promise<boolean> {
+    if (!this.state.conflict || !eligible()) return false;
+    // An unsaved note can only be left behind if this exact edit survives
+    // the private editor. It must never enter the adoption path.
+    if (this.state.unsaved) return this.canKeepBoth;
+    const saved = await this.latestSaved(eligible);
+    if (saved !== this.note || !eligible()) return false;
+    if (saved.edited && !saved.separate && !(await this.writer.keep?.(saved))) {
+      if (saved === this.note) this.publish(true, true);
+      return false;
+    }
+    return saved === this.note && eligible();
+  }
+
+  async finish(
+    eligible: () => boolean,
+    address: StartupChatTile,
+  ): Promise<boolean> {
+    if (this.settling || this.state.conflict) return false;
+    this.settling = true;
+    try {
+      const note = await this.latestSaved(eligible);
+      if (!note || !eligible()) return false;
+      // Do not retire a private writer just because an untouched editor
+      // became eligible. The final composition may still be in the DOM.
+      if (
+        note !== this.note ||
+        this.writer.otherNotes ||
+        (note.edited && note.separate)
+      ) {
+        this.publish(this.state.unsaved, true);
+        return false;
+      }
+      if (!note.edited) return true;
+      if (composerBoundHostId(address) !== null) {
+        this.publish(this.state.unsaved, true);
+        return false;
+      }
+      const result = await this.writer.finish(note);
+      if (!eligible()) return false;
+      if (
+        result.kind !== "adopted" ||
+        !this.adoptionVisible(address, note, result.draftId)
+      ) {
+        this.publish(this.state.unsaved, true);
+        return false;
+      }
+      return true;
+    } catch {
+      this.publish(true, true);
+      return false;
+    } finally {
+      this.settling = false;
+    }
+  }
+
+  private adoptionVisible(
+    address: StartupChatTile,
+    note: OpeningNote,
+    draftId: string,
+  ): boolean {
+    const projected = readComposerDraftSnapshot(address);
+    return (
+      note === this.note &&
+      projected.draftId === draftId &&
+      projected.draftEditId === note.epoch &&
+      ownsOpeningDraftRow(this.writer.scope, projected)
+    );
+  }
 }

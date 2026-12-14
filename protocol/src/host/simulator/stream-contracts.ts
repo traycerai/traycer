@@ -1,4 +1,12 @@
 import { z } from "zod";
+import {
+  openViewBindingSchema,
+  openViewConfirmationSchema,
+} from "@traycer/protocol/host/open-view";
+import {
+  frameInvalidatedSchema,
+  frameProvenanceSchema,
+} from "@traycer/protocol/host/frame-provenance";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { simulatorOrientationSchema } from "./actions";
@@ -287,9 +295,20 @@ export const simulatorStreamServerFrameSchemaV10 = lazySchema(() =>
 /** The live line's server frames; the same object as the `@1.0` schema. */
 export const simulatorStreamServerFrameSchema =
   simulatorStreamServerFrameSchemaV10;
-export type SimulatorStreamServerFrame = z.infer<
-  typeof simulatorStreamServerFrameSchema
->;
+export const SIMULATOR_STREAM_FRAME_MINOR = 1;
+export const simulatorStreamServerFrameSchemaV11 = lazySchema(() => {
+  const [started, image, ...rest] = simulatorStreamServerFrameSchemaV10.options;
+  return z.discriminatedUnion("kind", [
+    started,
+    image.extend({ provenance: frameProvenanceSchema }),
+    ...rest,
+    frameInvalidatedSchema,
+    openViewConfirmationSchema,
+  ]);
+});
+export type SimulatorStreamServerFrame =
+  | z.infer<typeof simulatorStreamServerFrameSchemaV10>
+  | z.infer<typeof simulatorStreamServerFrameSchemaV11>;
 
 export const SIMULATOR_HARDWARE_BUTTONS = [
   "home",
@@ -383,5 +402,18 @@ export const simulatorStreamV10 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   openRequestSchema: simulatorStreamOpenRequestSchema,
   serverFrameSchema: simulatorStreamServerFrameSchemaV10,
+  clientFrameSchema: simulatorStreamClientFrameSchema,
+});
+
+export const simulatorStreamOpenRequestV11Schema = lazySchema(() =>
+  simulatorStreamOpenRequestSchema.extend({
+    opening: openViewBindingSchema.optional(),
+  }),
+);
+export const simulatorStreamV11 = defineStreamRpcContract({
+  method: "simulator.stream",
+  schemaVersion: { major: 1, minor: SIMULATOR_STREAM_FRAME_MINOR } as const,
+  openRequestSchema: simulatorStreamOpenRequestV11Schema,
+  serverFrameSchema: simulatorStreamServerFrameSchemaV11,
   clientFrameSchema: simulatorStreamClientFrameSchema,
 });

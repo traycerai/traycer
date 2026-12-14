@@ -127,6 +127,10 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
   }, []);
 
   const onRenderFailureRef = useRef(props.onRenderFailure);
+  const onPaint = useRef(props.onPaint);
+  useEffect(() => {
+    onPaint.current = props.onPaint;
+  }, [props.onPaint]);
   useEffect(() => {
     onRenderFailureRef.current = props.onRenderFailure;
   });
@@ -215,6 +219,9 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
       });
       eventBus.on("pagechanging", (evt: { readonly pageNumber: number }) => {
         setPageNumber(evt.pageNumber);
+      });
+      eventBus.on("pagerendered", () => {
+        if (!isCancelled()) onPaint.current?.();
       });
       eventBus.on("scalechanging", (evt: { readonly scale: number }) => {
         setScalePercent(Math.round(evt.scale * 100));

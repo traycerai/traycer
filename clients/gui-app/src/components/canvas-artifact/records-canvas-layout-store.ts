@@ -1,4 +1,9 @@
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import type {
+  OpenViewConfirmation,
+  OpenViewCut,
+} from "@traycer/protocol/host/open-view";
 import { isUnsyncedExitFenceHeld } from "@/lib/windows/unsynced-exit-fence";
 import type {
   IStreamSession,
@@ -8,6 +13,8 @@ import type {
 import {
   CANVAS_PRESENCE_MAX_DRAG_ITEMS,
   CANVAS_SUBSCRIBE_METHOD,
+  canvasOpeningCut,
+  canvasSubscribeV11,
   canvasSubscribeServerFrameSchemaV10,
   type CanvasBoardMoveWire,
   type CanvasDragItemWire,
@@ -21,6 +28,17 @@ export interface CanvasStreamClient {
     method: typeof CANVAS_SUBSCRIBE_METHOD,
     params: CanvasSubscribeOpenRequestV10,
   ): IStreamSession;
+}
+interface CanvasOpening {
+  readonly session: IStreamSession;
+  readonly permits: () => boolean;
+  readonly canAct: () => boolean;
+  readonly confirm: (
+    store: RecordsCanvasLayoutStore,
+    cut: OpenViewCut,
+    frame: OpenViewConfirmation,
+  ) => void;
+  readonly fail: () => void;
 }
 import type {
   CanvasBoardFrame,
@@ -57,6 +75,7 @@ const EMPTY_PRESENCE: CanvasPresenceSnapshot = {
  */
 export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private readonly session: IStreamSession;
+  private readonly opening: CanvasOpening | null;
   private readonly sessionId: string = crypto.randomUUID();
   private readonly listeners = new Set<() => void>();
   private readonly presenceListeners = new Set<() => void>();
@@ -86,7 +105,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   readonly presence: CanvasRecordsPresencePort;
 
   constructor(
-    wsStreamClient: CanvasStreamClient,
+    source: CanvasStreamClient | CanvasOpening,
     epicId: string,
     artifactId: string,
   ) {
@@ -168,16 +187,36 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
       },
     };
 
-    this.session = wsStreamClient.subscribe(CANVAS_SUBSCRIBE_METHOD, {
-      epicId,
-      artifactId,
-    });
+    if ("subscribe" in source) {
+      this.opening = null;
+      this.session = source.subscribe(CANVAS_SUBSCRIBE_METHOD, {
+        epicId,
+        artifactId,
+      });
+    } else {
+      this.opening = source;
+      this.session = source.session;
+    }
 
-    this.session.onServerFrame((envelope) => {
-      if (this.disposed) return;
-      const parsed = canvasSubscribeServerFrameSchemaV10.safeParse(envelope);
-      if (!parsed.success) return;
+    const { opening } = this;
+    let cut: OpenViewCut | null = null;
+    const readFrame = (envelope: unknown, bytes: Uint8Array | null) => {
+      if (!opening)
+        return canvasSubscribeServerFrameSchemaV10.safeParse(envelope).data;
+      if (!opening.permits()) return;
+      const parsed = canvasSubscribeV11.serverFrameSchema.safeParse(envelope);
+      if (!parsed.success || bytes !== null) return opening.fail();
       const frame = parsed.data;
+      if ("artifactId" in frame && frame.artifactId !== artifactId)
+        return opening.fail();
+      if (frame.kind !== "openViewConfirmed") return frame;
+      if (!cut) return opening.fail();
+      opening.confirm(this, cut, frame);
+    };
+    this.session.onServerFrame((envelope, bytes) => {
+      if (this.disposed) return;
+      const frame = readFrame(envelope, bytes);
+      if (!frame) return;
       if (frame.kind === "snapshot") {
         this.ready = true;
         this.hostReadOnly = frame.readOnly;
@@ -196,6 +235,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
           readOnly: this.hostReadOnly || !this.streamWritable,
           writeRefusal: frame.tooLarge ? this.state.writeRefusal : null,
         };
+        if (opening) cut = canvasOpeningCut(frame);
         this.notify();
         return;
       }
@@ -250,6 +290,8 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
         continuity: StreamContinuity,
       ) => {
         if (this.disposed) return;
+        if (opening && (status === "closed" || status === "reconnecting"))
+          return opening.fail();
         this.handleStreamStatus(status, continuity);
       },
     );
@@ -331,7 +373,12 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
 
   private sendRaw(frame: CanvasSubscribeClientFrameV10): void {
     if (this.disposed || !this.streamWritable) return;
-    this.session.sendClientFrame(frame, null);
+    const { opening } = this;
+    if (opening && !opening.canAct()) return;
+    this.session.sendClientFrame(
+      opening ? guardHostDispatch(frame, opening.canAct) : frame,
+      null,
+    );
   }
 
   private canMutate(): boolean {

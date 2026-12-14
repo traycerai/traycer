@@ -1,3 +1,4 @@
+import { ReviewOpeningContext } from "@/components/epic-canvas/opening/review-opening-context";
 import { readDesktopHorizontalWheelOwnership } from "@/components/layout/shell/desktop-history-gesture-ownership";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -135,6 +136,47 @@ afterEach(() => {
 });
 
 describe("<ImageDiffView />", () => {
+  it.each(["load", "error"])(
+    "reports content only after both image sides decode (%s)",
+    (outcome) => {
+      const onPaint = vi.fn();
+      const onUnavailable = vi.fn();
+      render(
+        <ReviewOpeningContext.Provider
+          value={{
+            signal: new AbortController().signal,
+            permits: () => true,
+            canAct: () => false,
+            dispatch: { begin: () => null, allows: () => false },
+            onPaint,
+            onUnavailable,
+          }}
+        >
+          <ImageDiffView {...DEFAULT_PROPS} />
+        </ReviewOpeningContext.Provider>,
+      );
+      const images = screen.getAllByRole("img");
+      for (const image of images) {
+        Object.defineProperties(image, {
+          naturalWidth: { value: 10 },
+          naturalHeight: { value: 10 },
+        });
+      }
+      expect(onPaint).not.toHaveBeenCalled();
+      fireEvent.load(images[0]);
+      expect(onPaint).not.toHaveBeenCalled();
+      if (outcome === "error") {
+        fireEvent.error(images[1]);
+        expect(onPaint).not.toHaveBeenCalled();
+        expect(onUnavailable).toHaveBeenCalledOnce();
+      } else {
+        fireEvent.load(images[1]);
+        expect(onPaint).toHaveBeenCalledOnce();
+        expect(onUnavailable).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("requests both git sides and threads previousPath to each request", () => {
     renderDiff({ previousPath: "images/old-name.png" });
 

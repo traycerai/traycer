@@ -108,6 +108,17 @@ export function clearWorkspaceFileRevealTarget(
   });
 }
 
+export function readWorkspaceFileRevealTarget(
+  viewTabId: string,
+  contentId: string,
+) {
+  return (
+    useWorkspaceFileRevealStore.getState().targetsByKey[
+      revealKey(viewTabId, contentId)
+    ] ?? null
+  );
+}
+
 /**
  * Per-tile selector hook: subscribes a `WorkspaceFileTile` to just its own
  * reveal target by `(viewTabId, contentId)`, so unrelated reveal requests - for

@@ -136,6 +136,8 @@ export function MobileTerminalKeyBar(props: MobileTerminalKeyBarProps) {
       // Focus must stay on xterm's hidden textarea - the default would move it
       // to the button and dismiss the phone's soft keyboard on every tap.
       event.preventDefault();
+      const target = getTerminalKeyInput(instanceId);
+      if (target === null) return;
       sendActionKey(def.key);
       if (!def.repeatable) return;
       stopRepeat();
@@ -143,11 +145,15 @@ export function MobileTerminalKeyBar(props: MobileTerminalKeyBarProps) {
       repeatDelayRef.current = window.setTimeout(() => {
         repeatDelayRef.current = null;
         repeatIntervalRef.current = window.setInterval(() => {
+          if (getTerminalKeyInput(instanceId) !== target) {
+            stopRepeat();
+            return;
+          }
           sendActionKey(def.key);
         }, KEY_REPEAT_INTERVAL_MS);
       }, KEY_REPEAT_DELAY_MS);
     },
-    [sendActionKey, stopRepeat],
+    [instanceId, sendActionKey, stopRepeat],
   );
 
   const handleActionPointerEnd = useCallback(
@@ -223,13 +229,15 @@ export function MobileTerminalKeyBar(props: MobileTerminalKeyBarProps) {
               onPointerDown={(event) => {
                 if (event.button !== 0) return;
                 event.preventDefault();
-                toggleTerminalKeyBarModifier(def.key);
+                if (getTerminalKeyInput(instanceId) !== null)
+                  toggleTerminalKeyBarModifier(def.key);
               }}
               onClick={(event) => {
                 // detail === 0 identifies keyboard/AT activation, which fires
                 // click without a preceding pointerdown.
                 if (event.detail !== 0) return;
-                toggleTerminalKeyBarModifier(def.key);
+                if (getTerminalKeyInput(instanceId) !== null)
+                  toggleTerminalKeyBarModifier(def.key);
               }}
             >
               {def.label}

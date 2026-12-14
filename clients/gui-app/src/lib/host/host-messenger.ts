@@ -57,6 +57,7 @@ import {
   type IRemoteSession,
   type RemoteHostTransport,
 } from "@traycer-clients/shared/host-transport/remote/index";
+import { MESSENGER_DIAL_INTEREST } from "@traycer-clients/shared/host-transport/remote/remote-dial-demand";
 import type { RowConfirmationAttach } from "@traycer-clients/shared/host-transport/row-confirmation";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/transport-config";
 import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
@@ -232,6 +233,7 @@ export function buildRawHostMessengerForTarget<
     >({
       hostId: params.target.hostId,
       userId: params.userId,
+      dialDemand: MESSENGER_DIAL_INTEREST,
       relayAttachUrl: params.target.websocketUrl,
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,

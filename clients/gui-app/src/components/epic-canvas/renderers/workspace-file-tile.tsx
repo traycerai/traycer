@@ -6,7 +6,10 @@ import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { CopyPathButton } from "@/components/copy-path-button";
 import { HoverCard } from "@/components/ui/hover-card";
 import { resolveAbsolutePath } from "@/lib/path/cross-platform-path";
-import { useWorkspaceReadFile } from "@/hooks/workspace/use-read-file-query";
+import {
+  useWorkspaceReadFile,
+  type WorkspaceFileOpening,
+} from "@/hooks/workspace/use-read-file-query";
 import { useFileEditSession } from "@/hooks/workspace/use-file-edit-session";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import type { FileEditRuntime } from "@/lib/workspace/file-edit-runtime";
@@ -16,6 +19,7 @@ import {
   type ReportIssueContext,
 } from "@/lib/report-issue-context";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { WorkspaceReadFileResponse } from "@traycer/protocol/host/workspace/unary-schemas";
 import { ExternalLinkIcon, Settings2 } from "lucide-react";
 import { SvgViewToggleButton } from "@/components/epic-canvas/renderers/svg-view-toggle-button";
 import { cn } from "@/lib/utils";
@@ -30,6 +34,7 @@ import type { WorkspaceFileRef } from "@/stores/epics/canvas/types";
 import {
   clearWorkspaceFileRevealTarget,
   useWorkspaceFileRevealTarget,
+  readWorkspaceFileRevealTarget,
   type WorkspaceFileRevealTarget,
 } from "@/stores/epics/canvas/workspace-file-reveal-store";
 import {
@@ -76,7 +81,13 @@ import {
   isSvgAssetPath,
   type DocumentAssetKind,
 } from "@/lib/assets/image-extension-allowlist";
-import { useFileAsset } from "@/hooks/assets/use-file-asset";
+import {
+  describeFileAssetFailure,
+  fileAssetDecodeFailureReason,
+  useFileAsset,
+  type FileAssetRenderKind,
+  type UseFileAssetResult,
+} from "@/hooks/assets/use-file-asset";
 import {
   PDF_VIEWER_UNAVAILABLE_REASON,
   PdfPreviewLazy,
@@ -96,6 +107,7 @@ import { useEffectiveDefaultEditor } from "@/hooks/editor/use-effective-default-
 import { useDocumentOpenExternallyTarget } from "@/hooks/editor/use-document-open-target";
 import { useWorkspaceFileOpenExternally } from "@/hooks/editor/use-workspace-file-open-externally";
 import { ownValue } from "@/lib/own-value";
+import type { WorkspaceOpeningAsset } from "./workspace-opening-asset";
 const MAX_MARKDOWN_PREVIEW_CHARS = 100_000;
 
 /**
@@ -145,6 +157,8 @@ export function WorkspaceFileTile(props: {
   readonly node: WorkspaceFileRef;
   readonly viewTabId: string;
   readonly isActive: boolean;
+  readonly opening?: WorkspaceFileOpening;
+  readonly asset?: WorkspaceOpeningAsset | undefined;
 }) {
   const { node } = props;
   const tabHostId = useTabHostId();
@@ -155,6 +169,7 @@ export function WorkspaceFileTile(props: {
   // doesn't move another tab's preview of the same file (CL-6).
   const revealTarget = useWorkspaceFileRevealTarget(props.viewTabId, node.id);
   const isDeadTile = reachability.status === "unreachable";
+  useWorkspaceUnavailable(isDeadTile, props.opening);
 
   // A reveal target on a dead / inactive tile can never be consumed: the live
   // preview that runs the consume effect never mounts. Drop it so these
@@ -181,6 +196,8 @@ export function WorkspaceFileTile(props: {
       viewTabId={props.viewTabId}
       isActive={props.isActive}
       revealTarget={revealTarget}
+      opening={props.opening}
+      asset={props.asset}
     />
   );
 }
@@ -197,6 +214,8 @@ function WorkspaceFileTileRouter(props: {
   readonly viewTabId: string;
   readonly isActive: boolean;
   readonly revealTarget: WorkspaceFileRevealTarget | null;
+  readonly opening: WorkspaceFileOpening | undefined;
+  readonly asset: WorkspaceOpeningAsset | undefined;
 }) {
   const { node } = props;
   const isImage = isImageAssetPath(node.filePath);
@@ -218,6 +237,8 @@ function WorkspaceFileTileRouter(props: {
         kind={documentKind}
         viewTabId={props.viewTabId}
         revealTarget={props.revealTarget}
+        opening={props.opening}
+        asset={props.asset}
       />
     );
   }
@@ -229,7 +250,8 @@ function WorkspaceFileTileRouter(props: {
         viewTabId={props.viewTabId}
         isActive={props.isActive}
         revealTarget={props.revealTarget}
-        svgToggle={null}
+        onSwitchToImage={null}
+        opening={props.opening}
       />
     );
   }
@@ -241,12 +263,8 @@ function WorkspaceFileTileRouter(props: {
         viewTabId={props.viewTabId}
         isActive={props.isActive}
         revealTarget={props.revealTarget}
-        svgToggle={
-          <SvgViewToggleButton
-            switchTo="image"
-            onClick={() => setViewAsSource(false)}
-          />
-        }
+        opening={props.opening}
+        onSwitchToImage={() => setViewAsSource(false)}
       />
     );
   }
@@ -256,8 +274,10 @@ function WorkspaceFileTileRouter(props: {
       node={node}
       viewTabId={props.viewTabId}
       revealTarget={props.revealTarget}
+      opening={props.opening}
+      asset={props.asset}
       svgToggle={
-        isSvg ? (
+        isSvg && (props.opening === undefined || props.opening.live) ? (
           <SvgViewToggleButton
             switchTo="source"
             onClick={() => setViewAsSource(true)}
@@ -280,13 +300,11 @@ function WorkspaceImageFileTile(props: {
   readonly viewTabId: string;
   readonly revealTarget: WorkspaceFileRevealTarget | null;
   readonly svgToggle: ReactNode;
+  readonly asset: WorkspaceOpeningAsset | undefined;
+  readonly opening: WorkspaceFileOpening | undefined;
 }) {
   const { node, revealTarget } = props;
-  const assetState = useFileAsset({
-    method: "workspace",
-    workspacePath: node.workspacePath,
-    filePath: node.filePath,
-  });
+  const assetState = useWorkspaceMedia(node, "image", props.asset);
   // Magic-valid, header-parseable bytes can still fail to decode in the
   // browser `<img onError>` has no other signal
   // path. `reportDecodeFailure` discards the exact
@@ -295,14 +313,17 @@ function WorkspaceImageFileTile(props: {
   // failure - no local decode-failed flag to track or reset.
   const handleDecodeError = assetState.reportDecodeFailure;
   const openTarget = useEffectiveDefaultEditor(node.hostId);
-  const {
-    opening: openExternallyOpening,
-    onOpenExternally: handleOpenExternally,
-  } = useWorkspaceFileOpenExternally({
-    workspacePath: node.workspacePath,
-    filePath: node.filePath,
-    target: openTarget,
-  });
+  const { opening: openExternallyOpening, onOpenExternally } =
+    useWorkspaceFileOpenExternally({
+      workspacePath: node.workspacePath,
+      filePath: node.filePath,
+      target: openTarget,
+    });
+  const handleOpenExternally = guardedMediaAction(
+    onOpenExternally,
+    props.opening,
+  );
+  useWorkspaceUnavailable(assetState.status === "fallback", props.opening);
 
   // No line-goto in image mode - a reveal target aimed at this file can never
   // be consumed here, so evict it immediately rather than stranding it on the
@@ -315,7 +336,10 @@ function WorkspaceImageFileTile(props: {
 
   if (assetState.status === "fallback") {
     return (
-      <div className="flex h-full min-h-0 flex-col bg-canvas text-canvas-foreground">
+      <div
+        className="flex h-full min-h-0 flex-col bg-canvas text-canvas-foreground"
+        data-pane-read=""
+      >
         <WorkspaceMediaFileToolbar
           workspacePath={node.workspacePath}
           filePath={node.filePath}
@@ -341,7 +365,10 @@ function WorkspaceImageFileTile(props: {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-canvas text-canvas-foreground">
+    <div
+      className="flex h-full min-h-0 flex-col bg-canvas text-canvas-foreground"
+      data-pane-read=""
+    >
       <WorkspaceMediaFileToolbar
         workspacePath={node.workspacePath}
         filePath={node.filePath}
@@ -369,6 +396,7 @@ function WorkspaceImageFileTile(props: {
           onTransformChange={null}
           doubleClickOverride={null}
           onDecodeError={handleDecodeError}
+          onPaint={props.opening?.onPaint}
           toolbarActions={null}
           toolbarLabel={null}
         />
@@ -388,14 +416,12 @@ function WorkspaceDocumentFileTile(props: {
   readonly kind: DocumentAssetKind;
   readonly viewTabId: string;
   readonly revealTarget: WorkspaceFileRevealTarget | null;
+  readonly asset: WorkspaceOpeningAsset | undefined;
+  readonly opening: WorkspaceFileOpening | undefined;
 }) {
   const { node, revealTarget } = props;
   const { Viewer, unavailableReason } = DOCUMENT_VIEWERS[props.kind];
-  const assetState = useFileAsset({
-    method: "workspace",
-    workspacePath: node.workspacePath,
-    filePath: node.filePath,
-  });
+  const assetState = useWorkspaceMedia(node, props.kind, props.asset);
   const handleRenderFailure = assetState.reportDecodeFailure;
   // The viewer itself could not load or start on this device (old engine) -
   // distinct from a decode failure: the bytes are fine, so the blob stays
@@ -409,14 +435,20 @@ function WorkspaceDocumentFileTile(props: {
   // editor.openPaths admits the format; older hosts keep the default-editor
   // behavior.
   const openTarget = useDocumentOpenExternallyTarget(node.hostId, props.kind);
-  const {
-    opening: openExternallyOpening,
-    onOpenExternally: handleOpenExternally,
-  } = useWorkspaceFileOpenExternally({
-    workspacePath: node.workspacePath,
-    filePath: node.filePath,
-    target: openTarget,
-  });
+  const { opening: openExternallyOpening, onOpenExternally } =
+    useWorkspaceFileOpenExternally({
+      workspacePath: node.workspacePath,
+      filePath: node.filePath,
+      target: openTarget,
+    });
+  const handleOpenExternally = guardedMediaAction(
+    onOpenExternally,
+    props.opening,
+  );
+  useWorkspaceUnavailable(
+    assetState.status === "fallback" || viewerUnavailable,
+    props.opening,
+  );
 
   // No line-goto in document mode either - evict a reveal target immediately
   // rather than stranding it (same rationale as the image mode above).
@@ -428,7 +460,10 @@ function WorkspaceDocumentFileTile(props: {
 
   if (assetState.status === "fallback" || viewerUnavailable) {
     return (
-      <div className="flex h-full min-h-0 flex-col bg-canvas text-canvas-foreground">
+      <div
+        className="flex h-full min-h-0 flex-col bg-canvas text-canvas-foreground"
+        data-pane-read=""
+      >
         <WorkspaceMediaFileToolbar
           workspacePath={node.workspacePath}
           filePath={node.filePath}
@@ -458,7 +493,10 @@ function WorkspaceDocumentFileTile(props: {
     // as its caption and the tile's Open Externally action - a second
     // path/actions bar above it would repeat both.
     return (
-      <div className="flex h-full min-h-0 flex-col bg-canvas text-canvas-foreground">
+      <div
+        className="flex h-full min-h-0 flex-col bg-canvas text-canvas-foreground"
+        data-pane-read=""
+      >
         <Viewer
           url={assetState.url}
           fileName={node.filePath}
@@ -473,6 +511,7 @@ function WorkspaceDocumentFileTile(props: {
           }
           onRenderFailure={handleRenderFailure}
           onUnavailable={handleViewerUnavailable}
+          onPaint={props.opening?.onPaint}
         />
       </div>
     );
@@ -504,6 +543,81 @@ function WorkspaceDocumentFileTile(props: {
       </div>
     </div>
   );
+}
+
+function useWorkspaceMedia(
+  node: WorkspaceFileRef,
+  kind: FileAssetRenderKind,
+  asset: WorkspaceOpeningAsset | undefined,
+): UseFileAssetResult {
+  const ordinary = useFileAsset(
+    asset
+      ? null
+      : {
+          method: "workspace",
+          workspacePath: node.workspacePath,
+          filePath: node.filePath,
+        },
+  );
+  const [decodeFailed, setDecodeFailed] = useState(false);
+  const reportDecodeFailure = useCallback(() => setDecodeFailed(true), []);
+  if (!asset) return ordinary;
+  const { data } = asset;
+  if ("failure" in data)
+    return {
+      status: "fallback",
+      url: null,
+      meta: null,
+      totalBytes: null,
+      servedFromCache: false,
+      missing: data.failure.reason === "not-found",
+      reason: describeFileAssetFailure(data.failure, kind),
+      reportDecodeFailure,
+    };
+  const totalBytes = data.header.sizeBytes;
+  if (decodeFailed)
+    return {
+      status: "fallback",
+      url: null,
+      meta: null,
+      totalBytes,
+      servedFromCache: false,
+      missing: false,
+      reason: fileAssetDecodeFailureReason(kind),
+      reportDecodeFailure,
+    };
+  return {
+    status: "ready",
+    url: data.url,
+    meta: data.header,
+    totalBytes,
+    servedFromCache: false,
+    missing: false,
+    reason: null,
+    reportDecodeFailure,
+  };
+}
+
+function useWorkspaceUnavailable(
+  fallback: boolean,
+  opening: WorkspaceFileOpening | undefined,
+): void {
+  const onUnavailable = opening?.onUnavailable;
+  useLayoutEffect(() => {
+    if (fallback) onUnavailable?.();
+  }, [fallback, onUnavailable]);
+}
+
+function guardedMediaAction(
+  action: (() => void) | null,
+  opening: WorkspaceFileOpening | undefined,
+) {
+  if (!opening || !action) return action;
+  if (!opening.live) return null;
+  return () => {
+    const gesture = opening.dispatch.begin();
+    if (opening.canAct() && opening.dispatch.allows(gesture)) action();
+  };
 }
 
 function OpenExternallyIconButton(props: {
@@ -578,10 +692,10 @@ function WorkspaceFileTileLive(props: {
   readonly viewTabId: string;
   readonly isActive: boolean;
   readonly revealTarget: WorkspaceFileRevealTarget | null;
-  /** Non-null only when `node` is an SVG reached via its image-mode toggle; `null` renders nothing (byte-identical text path for every other file). */
-  readonly svgToggle: ReactNode;
+  readonly opening: WorkspaceFileOpening | undefined;
+  readonly onSwitchToImage: (() => void) | null;
 }) {
-  const { node, revealTarget } = props;
+  const { node, revealTarget, opening } = props;
   const tabHostId = useTabHostId();
   const tabHostClient = useTabHostClient();
   const supportsWrite = useHostSupportsMethod(tabHostId, "workspace.writeFile");
@@ -591,29 +705,10 @@ function WorkspaceFileTileLive(props: {
     tabHostClient,
     node.workspacePath,
     node.filePath,
-    undefined,
+    opening,
   );
-  const rawContent = readFileContent(query.data);
-  const payloadError = readFilePayloadError(query.data);
-  const displayError = readFileDisplayError(
-    payloadError,
-    query.isError,
-    query.error,
-  );
-  // The current cached payload reporting an error (e.g. a permission-denied
-  // read) can still carry `content: ""` - empty-origin editing made "" a
-  // meaningful, editable value, so it can no longer stand in for "no
-  // content" the way `null` does. A payload error must never be treated as
-  // valid disk content to seed or reconcile editing from; a transport-only
-  // failure (query.isError with query.data retained from the last good
-  // fetch) is unaffected, since that retained payload's own error is null.
-  const validatedContent = payloadError === null ? rawContent : null;
-  const reportContext = readFileReportContext(
-    payloadError,
-    query.isError,
-    query.error,
-  );
-  const truncated = readFileTruncated(query.data);
+  const { validatedContent, displayError, reportContext, truncated } =
+    fileQueryDisplay(query);
   const language = useMemo(() => languageForFileName(node.name), [node.name]);
   const markdownFile = useMemo(
     () => isMarkdownFileName(node.name),
@@ -649,6 +744,7 @@ function WorkspaceFileTileLive(props: {
     ),
     truncated,
     supportsWrite,
+    opening,
   });
   const editSession = useFileEditSession({
     client: tabHostClient,
@@ -656,6 +752,7 @@ function WorkspaceFileTileLive(props: {
     diskContent: validatedContent,
     surfaceId: editSurfaceId,
     autoAttach: editEnabled,
+    permission: opening,
   });
   const editing = editSession.state?.ownerSurfaceId === editSurfaceId;
   const editAdapter = useDiffClickToEdit({
@@ -663,8 +760,17 @@ function WorkspaceFileTileLive(props: {
     enabled: editEnabled,
     active: editing,
     onActivate: async (request) => {
+      const gesture = opening?.dispatch.begin() ?? null;
+      const isCurrent = () =>
+        request.isCurrent() &&
+        (opening === undefined ||
+          (opening.canAct() && opening.dispatch.allows(gesture)));
       await request.editorReady;
-      return editSession.activate(request, validatedContent ?? "");
+      if (!isCurrent()) return { kind: "rejected" };
+      return editSession.activate(
+        { ...request, isCurrent },
+        validatedContent ?? "",
+      );
     },
     onActivationError: () => {
       reportableErrorToast(
@@ -736,11 +842,16 @@ function WorkspaceFileTileLive(props: {
     hasError: displayError !== null,
     hasContent: renderedContent !== null,
   });
-  useEffect(() => {
-    if (settledUnconsumable && revealTarget !== null) {
+  const handleRevealConsumed = useCallback((): void => {
+    if (
+      readWorkspaceFileRevealTarget(props.viewTabId, node.id) === revealTarget
+    ) {
       clearWorkspaceFileRevealTarget(props.viewTabId, node.id);
     }
-  }, [settledUnconsumable, revealTarget, props.viewTabId, node.id]);
+  }, [node.id, props.viewTabId, revealTarget]);
+  useEffect(() => {
+    if (settledUnconsumable && revealTarget !== null) handleRevealConsumed();
+  }, [settledUnconsumable, revealTarget, handleRevealConsumed]);
 
   const markdownPreviewDisabled =
     renderedContent !== null &&
@@ -850,9 +961,7 @@ function WorkspaceFileTileLive(props: {
       );
     }
   }, [editSession, readLatestDiskContent, tabHostId]);
-  const handleRevealConsumed = useCallback((): void => {
-    clearWorkspaceFileRevealTarget(props.viewTabId, node.id);
-  }, [node.id, props.viewTabId]);
+  useWorkspaceUnavailable(settledUnconsumable, opening);
 
   useLayoutEffect(() => {
     findEnvironmentRef.current = {
@@ -896,7 +1005,13 @@ function WorkspaceFileTileLive(props: {
           onViewModeChange={setViewMode}
           wordWrap={wordWrap}
           onWordWrapChange={setWordWrap}
-          svgToggle={props.svgToggle}
+          svgToggle={
+            <WorkspaceSourceToggle
+              switchToImage={props.onSwitchToImage}
+              opening={opening}
+              runtime={editSession.runtime}
+            />
+          }
           status={
             <FileAutosaveStatus
               appearance="pill"
@@ -944,10 +1059,37 @@ function WorkspaceFileTileLive(props: {
             }}
             onMarkdownPreviewRootChange={handleMarkdownPreviewRootChange}
             onRevealConsumed={handleRevealConsumed}
+            onPaint={opening?.onPaint}
+            showEmptyEdit={editEnabled}
           />
         </div>
       </div>
     </WorkspaceMarkdownLinkProvider>
+  );
+}
+
+function WorkspaceSourceToggle(props: {
+  readonly switchToImage: (() => void) | null;
+  readonly runtime: FileEditRuntime | null;
+  readonly opening: WorkspaceFileOpening | undefined;
+}) {
+  const pending = useRef(false);
+  const { switchToImage, opening, runtime } = props;
+  if (!switchToImage) return null;
+  return (
+    <SvgViewToggleButton
+      switchTo="image"
+      onClick={() => {
+        if (!opening) return switchToImage();
+        if (pending.current || !opening.permits()) return;
+        pending.current = true;
+        const reopen = () => {
+          pending.current = false;
+          if (opening.permits()) opening.retry();
+        };
+        void (runtime?.flush() ?? Promise.resolve()).then(reopen, reopen);
+      }}
+    />
   );
 }
 
@@ -980,6 +1122,7 @@ function WorkspaceFileToolbar(props: {
       className="flex h-9 shrink-0 items-center gap-2 border-b border-canvas-border/70 px-3"
       data-mobile-shell-touch-scope={isMobileViewport ? "" : undefined}
       data-testid="workspace-file-toolbar"
+      data-pane-read=""
     >
       <WorkspaceFilePath
         workspacePath={props.workspacePath}
@@ -1127,6 +1270,31 @@ function readFileContent(
   return data?.content ?? null;
 }
 
+function fileQueryDisplay(query: {
+  readonly data: WorkspaceReadFileResponse | undefined;
+  readonly isError: boolean;
+  readonly error: unknown;
+}) {
+  const payloadError = readFilePayloadError(query.data);
+  return {
+    // An error-bearing response may carry an empty string. Only a successful
+    // payload can seed an editable empty file or reconcile a recovered draft.
+    validatedContent:
+      payloadError === null ? readFileContent(query.data) : null,
+    displayError: readFileDisplayError(
+      payloadError,
+      query.isError,
+      query.error,
+    ),
+    reportContext: readFileReportContext(
+      payloadError,
+      query.isError,
+      query.error,
+    ),
+    truncated: readFileTruncated(query.data),
+  };
+}
+
 function readFilePayloadError(
   data: { readonly error?: string | null } | undefined,
 ): string | null {
@@ -1166,6 +1334,8 @@ function WorkspaceFilePreviewContent(props: {
   readonly fileIdentity: DiffContentFrameFileIdentity | null;
   readonly onMarkdownPreviewRootChange: (root: HTMLElement | null) => void;
   readonly onRevealConsumed: () => void;
+  readonly onPaint: (() => void) | undefined;
+  readonly showEmptyEdit: boolean;
 }) {
   if (props.isLoading) {
     return (
@@ -1190,7 +1360,10 @@ function WorkspaceFilePreviewContent(props: {
   if (props.content === null) {
     if (props.displayError !== null) {
       return (
-        <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-ui-sm text-muted-foreground">
+        <div
+          className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-ui-sm text-muted-foreground"
+          data-pane-read=""
+        >
           <p>{props.displayError}</p>
           <ReportIssueAction
             context={props.reportContext}
@@ -1230,6 +1403,8 @@ function WorkspaceFilePreviewContent(props: {
       findTarget={props.sourceFindTarget}
       fileIdentity={props.fileIdentity}
       onRevealConsumed={props.onRevealConsumed}
+      onPaint={props.onPaint}
+      showEmptyEdit={props.showEmptyEdit}
     />
   );
 }
@@ -1383,9 +1558,15 @@ function isWorkspaceFileEditEnabled(args: {
   readonly hasContent: boolean;
   readonly truncated: boolean;
   readonly supportsWrite: boolean;
+  readonly opening: WorkspaceFileOpening | undefined;
 }): boolean {
+  const { opening } = args;
   return (
-    args.isActive && args.hasContent && !args.truncated && args.supportsWrite
+    args.isActive &&
+    args.hasContent &&
+    !args.truncated &&
+    args.supportsWrite &&
+    (opening === undefined || (opening.live && opening.canAct()))
   );
 }
 

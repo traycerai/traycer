@@ -129,6 +129,15 @@ const hostDirectory = vi.hoisted(() => ({
   onChange: () => ({ dispose: () => undefined }),
 }));
 
+// These cases exercise a retained registry lease behind a hidden tab. A
+// selected-pane opening retires that tab's subscriber when it is hidden.
+vi.mock("@/lib/registries/task-presentation", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/registries/task-presentation")
+  >()),
+  TaskAdmission: undefined,
+}));
+
 // No socket is opened; the task's stream is driven at the worker seam.
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =

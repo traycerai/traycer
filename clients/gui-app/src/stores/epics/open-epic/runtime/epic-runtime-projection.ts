@@ -504,6 +504,9 @@ export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
   /** Viewer generation whose full chat-record answer reached this worker. */
   readonly externalFactsEpoch?: number | null;
+  readonly taskOpeningRevision?: string;
+  readonly taskAttemptId?: string;
+  readonly taskSourceAttemptId?: string;
   readonly poolTaskStatus:
     | "status-ready"
     | "failed"

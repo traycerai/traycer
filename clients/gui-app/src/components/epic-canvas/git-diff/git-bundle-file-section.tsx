@@ -1,3 +1,7 @@
+import {
+  useReviewGitVersion,
+  useReviewUnavailable,
+} from "@/components/epic-canvas/opening/review-opening-context";
 import { useCallback, useEffect, useMemo, type ReactNode } from "react";
 import type { GitChangedFile } from "@traycer/protocol/host";
 import { Button } from "@/components/ui/button";
@@ -57,6 +61,7 @@ export function BundleFileSection(props: BundleFileSectionProps): ReactNode {
   const collapsed = props.node.view.collapsedFilePaths.includes(
     props.file.path,
   );
+  useReviewUnavailable(collapsed);
   const totalChangedLines = props.file.insertions + props.file.deletions;
   const isLarge = totalChangedLines > BUNDLE_INLINE_LINE_THRESHOLD;
 
@@ -153,6 +158,7 @@ function BundleFileSectionBody(props: BundleFileSectionBodyProps): ReactNode {
   // view, so it shares the same "binary" find-coverage state as a true
   // binary image - see `gitImageDiffRouting` for the routing decision
   // itself, shared with the single-file diff tile.
+  const version = useReviewGitVersion(props.file.path);
   const { routeToImageDiff } = gitImageDiffRouting(props.file);
   // Same decision as the single-file tile: by extension, image routing
   // winning a straddling rename. No host-version gate - `git.streamFileAsset`
@@ -177,9 +183,17 @@ function BundleFileSectionBody(props: BundleFileSectionBodyProps): ReactNode {
     routeToDocumentBlock,
   ]);
 
+  useReviewUnavailable(
+    !routeToImageDiff &&
+      (routeToDocumentBlock || props.file.isBinary || props.isLarge),
+  );
   if (routeToImageDiff) {
     const sides = gitImageDiffSides(props.file);
-    const revisionKey = gitImageDiffRevisionKey(props.file, props.headSha);
+    const revisionKey = gitImageDiffRevisionKey(
+      props.file,
+      props.headSha,
+      version,
+    );
     // `ImageDiffView` owns its own bounded height in `compact` mode
     // - it needs both sides' decoded
     // dimensions to size itself snugly, which only it has access to (this
@@ -334,6 +348,9 @@ function BundleInlineDiff(props: BundleInlineDiffProps): ReactNode {
     props.node,
   ]);
 
+  useReviewUnavailable(
+    displayedDiff?.isBinary === true || displayedDiffError !== null,
+  );
   if (displayedDiffPending) {
     return (
       <DiffContentLoadingSkeleton
