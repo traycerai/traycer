@@ -1537,6 +1537,50 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     ).toBe("hidden");
   });
 
+  test("a strip hidden for a sliver is back in the key order once the pointer leaves and the bubble is in view", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    const before = await boxOf(subject.bubble);
+    await scrollBubbleTo(page, subject, 5 - (before.bottom - before.top));
+    const bubble = await boxOf(subject.bubble);
+
+    await page.mouse.move(bubble.left + 30, scroller.top + 2);
+    await nextFrames(page, 6);
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).toBe("hidden");
+
+    await pointAway(page);
+    await expect
+      .poll(() =>
+        subject.actions.evaluate((el) => getComputedStyle(el).opacity),
+      )
+      .toBe("0");
+
+    await scrollBubbleTo(page, subject, 40);
+    await nextFrames(page, 4);
+
+    // The next bubble's Reply is where Shift+Tab starts.
+    const nextReply = groupOf(page, "Threaded:").getByRole("button", {
+      name: "Reply",
+    });
+    await nextReply.focus();
+    await expect(nextReply).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+
+    expect(
+      await subject.line.evaluate((line) =>
+        line.contains(document.activeElement),
+      ),
+    ).toBe(true);
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).not.toBe("hidden");
+  });
+
   test("30px of the bubble in view: the strip is shown, inside the bubble's row and the list", async ({
     page,
   }) => {
