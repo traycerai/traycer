@@ -5,18 +5,18 @@ import {
   SCROLLER,
   boxOf,
   groupOf,
-  type Box,
 } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A mention in a person's message, on the real courier bubble (fixture
 // `src/__tests__/browser/courier-bubble-line-room.tsx` with `?scene=side&mention=1`):
-// a tap on its chip selects no message for the bubble's actions, a key still
-// reaches it with a visible ring, and a key reaching a mention under "Show
-// more" shows the whole message.
+// a tap on its chip selects no message (on a phone no strip shows in the
+// conversation's touch layer), a key still reaches it with a visible ring, and
+// a key reaching a mention under "Show more" shows the whole message.
 
 const CHIP = '[data-composer-chip="mention"]';
-const LINE = '[data-testid="courier-bubble-line"]';
+const TOUCH_STRIP =
+  '[data-testid="courier-touch-layer"] [data-testid="courier-bubble-line"]';
 
 async function openSide(page: Page): Promise<void> {
   await page.goto(
@@ -57,25 +57,22 @@ test.describe("phone 390x844", () => {
     hasTouch: true,
   });
 
-  test("a tap on a mention's chip focuses nothing and grows no actions, and a key still reaches it with a ring", async ({
+  test("a tap on a mention's chip focuses nothing and selects no message, and a key still reaches it with a ring", async ({
     page,
   }) => {
     await openSide(page);
     const group = groupOf(page, "Mention short:");
     const bubble = group.locator(ANY_BUBBLE_IN_GROUP).first();
     const chip = group.locator(CHIP);
-    const line = group.locator(LINE);
-    const measure = async (): Promise<readonly [Box, Box]> => [
-      await boxOf(bubble),
-      await boxOf(line),
-    ];
-    const before = await measure();
+    const before = await boxOf(bubble);
 
     await chip.tap();
     await nextFrames(page, 10);
 
     expect(await isChipFocused(page)).toBe(false);
-    expect(await measure()).toEqual(before);
+    expect(await boxOf(bubble)).toEqual(before);
+    await expect(page.locator(TOUCH_STRIP)).toHaveCount(0);
+    await expect(group).not.toHaveAttribute("data-courier-selected", "");
 
     await tabToChip(page, bubble);
     expect(await chip.evaluate((el) => el.matches(":focus-visible"))).toBe(
