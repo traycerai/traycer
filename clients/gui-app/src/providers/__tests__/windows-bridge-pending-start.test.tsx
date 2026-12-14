@@ -304,17 +304,17 @@ async function mountVerifiedPendingStart(options: {
   let holdBootstrapVerification =
     options.holdBootstrapVerification === true;
   let releaseBootstrapVerification: (() => void) | null = null;
-  let bootstrapVerificationStarted = false;
+  const bootstrapVerificationStarted = Promise.withResolvers<void>();
   const bootstrapVerificationGate = new Promise<void>((resolve) => {
     releaseBootstrapVerification = resolve;
   });
   let releaseStartupRouteSettlement: (() => void) | null = null;
-  let startupRouteIsPending = false;
+  const startupRouteIsPending = Promise.withResolvers<void>();
   const startupRouteGate = new Promise<void>((resolve) => {
     releaseStartupRouteSettlement = resolve;
   });
   let holdSettingsPersistence = false;
-  let settingsPersistenceStarted = false;
+  const settingsPersistenceStarted = Promise.withResolvers<void>();
   let releaseSettingsPersistence: (() => void) | null = null;
   const settingsPersistenceGate = new Promise<void>((resolve) => {
     releaseSettingsPersistence = resolve;
@@ -589,10 +589,7 @@ async function mountVerifiedPendingStart(options: {
       legacyEmail: null,
     });
     if (options.holdAccountPreferenceInstall === true) {
-      await waitFor(
-        () => expect(main.bridge.heldLoads.length).toBeGreaterThan(0),
-        { timeout: 2000 },
-      );
+      await act(() => main.bridge.waitForHeldLoadCount(1));
       expect(preferenceStorage.boundAccountPreferences()?.accountId).toBe(
         accountId,
       );
@@ -614,7 +611,7 @@ async function mountVerifiedPendingStart(options: {
           updates.push(patch);
           if (holdSettingsPersistence && patch.activeRoute === "/settings") {
             holdSettingsPersistence = false;
-            settingsPersistenceStarted = true;
+            settingsPersistenceStarted.resolve();
             await settingsPersistenceGate;
           }
           if (
@@ -622,7 +619,7 @@ async function mountVerifiedPendingStart(options: {
             Object.keys(patch).length === 0
           ) {
             holdBootstrapVerification = false;
-            bootstrapVerificationStarted = true;
+            bootstrapVerificationStarted.resolve();
             await bootstrapVerificationGate;
           }
           const answer = await perWindow.update("window-1", patch);
@@ -659,7 +656,7 @@ async function mountVerifiedPendingStart(options: {
       loader:
         options.holdStartupRouteSettlement === true
           ? async () => {
-              startupRouteIsPending = true;
+              startupRouteIsPending.resolve();
               await startupRouteGate;
             }
           : undefined,
@@ -729,17 +726,15 @@ async function mountVerifiedPendingStart(options: {
       </RunnerHostProvider>,
     );
     if (options.holdBootstrapVerification === true) {
-      await waitFor(() => expect(bootstrapVerificationStarted).toBe(true), {
-        timeout: 2000,
-      });
+      await act(() => bootstrapVerificationStarted.promise);
       expect(screen.getByTestId("hydration-state").textContent).toBe(
         "pending",
       );
       expect(desktopLandingRoutePending()).toBe(true);
     } else if (options.holdStartupRouteSettlement === true) {
+      await act(() => startupRouteIsPending.promise);
       await waitFor(() => {
         const projection = perWindow.landingProjection("window-1");
-        expect(startupRouteIsPending).toBe(true);
         expect(router.state.status).toBe("pending");
         expect(screen.getByTestId("hydration-state").textContent).toBe(
           "hydrated",
@@ -837,9 +832,7 @@ async function mountVerifiedPendingStart(options: {
         holdSettingsPersistence = held;
       },
       waitForSettingsPersistenceStarted: (): Promise<void> =>
-        waitFor(() => expect(settingsPersistenceStarted).toBe(true), {
-          timeout: 2000,
-        }),
+        act(() => settingsPersistenceStarted.promise),
       releaseSettingsPersistence: (): void => {
         releaseSettingsPersistence?.();
       },
@@ -853,9 +846,7 @@ async function mountVerifiedPendingStart(options: {
         releaseBootstrapVerification?.();
       },
       waitForStartupRoutePending: (): Promise<void> =>
-        waitFor(() => expect(startupRouteIsPending).toBe(true), {
-          timeout: 2000,
-        }),
+        act(() => startupRouteIsPending.promise),
       releaseStartupRouteSettlement: (): void => {
         releaseStartupRouteSettlement?.();
       },
