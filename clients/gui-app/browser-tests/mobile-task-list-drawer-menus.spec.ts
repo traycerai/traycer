@@ -145,15 +145,15 @@ async function expectLabelsRowsReadable(
 }
 
 /** A picture of the 360-wide browser case, for a person to look at. */
-async function saveLabelsShot(
-  page: Page,
-  mode: Mode,
-  phone: Phone,
-  testInfo: TestInfo,
-  name: string,
-): Promise<void> {
-  if (mode.app || phone.width !== 360) return;
-  await page.screenshot({ path: testInfo.outputPath(name) });
+async function saveLabelsShot(shot: {
+  readonly page: Page;
+  readonly mode: Mode;
+  readonly phone: Phone;
+  readonly testInfo: TestInfo;
+  readonly name: string;
+}): Promise<void> {
+  if (shot.mode.app || shot.phone.width !== 360) return;
+  await shot.page.screenshot({ path: shot.testInfo.outputPath(shot.name) });
 }
 
 function defineMenuTests(mode: Mode, phone: Phone): void {
@@ -210,13 +210,13 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
       // Radix closes a submenu whose pointer left it within a short grace: the wait is the claim.
       await page.waitForTimeout(400);
       await expect(page.getByRole("menu")).toHaveCount(2);
-      await saveLabelsShot(
+      await saveLabelsShot({
         page,
         mode,
         phone,
         testInfo,
-        "labels-submenu-360-hover.png",
-      );
+        name: "labels-submenu-360-hover.png",
+      });
     });
   }
 
@@ -277,13 +277,13 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
         await nextFrames(page, 10);
         await page.getByRole("menuitem", { name: "Labels" }).tap();
         await expectLabelsRowsReadable(page, phone);
-        await saveLabelsShot(
+        await saveLabelsShot({
           page,
           mode,
           phone,
           testInfo,
-          "labels-submenu-360-tap.png",
-        );
+          name: "labels-submenu-360-tap.png",
+        });
       });
     }
   });
