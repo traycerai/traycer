@@ -7,7 +7,9 @@
  * geometry helpers stay out of the main bundle until the first `.pptx` file is
  * opened.
  */
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
+import { PresentationCommentContext } from "./pptx-comment-context";
+import { CommentablePresentation } from "./pptx-comments";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import {
   ShadowDocumentViewer,
@@ -42,5 +44,14 @@ const PPTX_RENDERER: ShadowDocumentRenderer = {
 };
 
 export default function PptxPreview(props: DocumentViewerProps): ReactNode {
+  const scope = use(PresentationCommentContext);
+  if (scope !== null)
+    return (
+      <CommentablePresentation
+        {...props}
+        renderer={PPTX_RENDERER}
+        scope={scope}
+      />
+    );
   return <ShadowDocumentViewer {...props} renderer={PPTX_RENDERER} />;
 }

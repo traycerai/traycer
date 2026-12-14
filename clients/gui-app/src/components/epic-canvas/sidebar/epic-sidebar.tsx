@@ -2,7 +2,7 @@ import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id"
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
+import { supportsArtifactComments } from "@/lib/comments/artifact-comment-kind";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
@@ -782,7 +782,7 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
   const hasActiveCommentableArtifact =
     activeArtifact !== null &&
     "kind" in activeArtifact &&
-    isCommentArtifactKind(activeArtifact.kind);
+    supportsArtifactComments(activeArtifact);
   // The PR panel records presence under the canvas host.
   const canvasHostId = useCanvasHostId();
   const hasPullRequests = usePrPresenceStore(

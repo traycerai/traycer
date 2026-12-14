@@ -154,6 +154,7 @@ export function AnchoredDraftPopover(
     readonly hostClient: HostClient<HostRpcRegistry> | null;
     readonly onCreated: (threadId: string) => void;
     readonly onClosed: () => void;
+    readonly anchorElement?: HTMLElement;
     readonly captureFrameDocument?: (path: string) => () => boolean;
     /** Lets the surface adopt a first comment's tid without reloading the board. */
     readonly onTidInserted?: (
@@ -275,7 +276,7 @@ export function AnchoredDraftPopover(
   useLayoutEffect(() => {
     const floating = floatingRef.current;
     if (floating === null || draft === null) return;
-    const reference = {
+    const reference = props.anchorElement ?? {
       getBoundingClientRect: () =>
         new DOMRect(
           draft.rect.x,
@@ -318,7 +319,7 @@ export function AnchoredDraftPopover(
       active = false;
       stop();
     };
-  }, [draft, paneContainer, insets]);
+  }, [draft, paneContainer, insets, props.anchorElement]);
   const prepareAnchor = async (
     target: AnchoredCommentDraft,
     isCurrent: () => boolean,

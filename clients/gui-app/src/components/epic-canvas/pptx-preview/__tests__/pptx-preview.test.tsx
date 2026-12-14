@@ -43,6 +43,47 @@ vi.mock("@/lib/links/open-link", () => ({
 }));
 
 import PptxPreview from "../pptx-preview";
+import { PresentationCommentContext } from "../pptx-comment-context";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
+
+const comments = vi.hoisted(() => ({
+  activate: vi.fn(),
+  scope: {
+    epicId: "epic",
+    artifactId: "deck",
+    tileId: "tile",
+    viewTabId: "tab",
+    sha256: "a".repeat(64),
+  },
+  threads: [
+    {
+      threadId: "saved",
+      resolved: false,
+      data: {
+        anchorKind: "element",
+        artboard: "Slide 1",
+        elementId: "a".repeat(64) + ":2",
+        label: "Title",
+      },
+    },
+  ],
+}));
+vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
+  useFrameCommentThreads: () => comments.threads,
+}));
+vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
+  useFrameCommentsEnabled: () => true,
+}));
+vi.mock("@/hooks/comments/use-activate-comment-thread", () => ({
+  useActivateCommentThread: () => comments.activate,
+}));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock("@/components/comments/anchored-draft-popover", () => ({
+  AnchoredDraftPopover: () => null,
+}));
 import {
   BASE_DECK,
   BASE_SLIDE,
@@ -227,6 +268,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAnchoredDraftStore.getState().clearDrafts();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -300,6 +342,46 @@ describe("<PptxPreview />", () => {
 
     // "ne" + "edle ..." on slide 2 spans two runs; slide 3 has it in one.
     expect(screen.getByText("1 / 2")).toBeTruthy();
+  });
+
+  it("picks linked text as a slide element and reveals the saved thread on that element", async () => {
+    stubFetchWith(buildPptx(DECK));
+    const scope = comments.scope;
+    render(
+      <PresentationCommentContext value={scope}>
+        <PptxPreview {...baseProps({})} />
+      </PresentationCommentContext>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Comments, 1 open" }),
+    );
+    const link = shadowRootOf().querySelector("a[href]");
+    const node = link?.closest(".pptx-el");
+    if (!link || !node) throw new Error("Expected linked shape");
+    fireEvent.click(link);
+    expect(state.openLink).not.toHaveBeenCalled();
+    expect(
+      useAnchoredDraftStore.getState().byEpicId[scope.epicId],
+    ).toMatchObject({
+      artifactId: "deck",
+      artifactType: "file",
+      anchor: {
+        kind: "element",
+        artboard: "Slide 1",
+        elementId: scope.sha256 + ":2",
+        label: "Slide 1 · Open the report",
+      },
+    });
+    const pin = node.querySelector("button");
+    if (pin === null) throw new Error("Expected a comment pin");
+    fireEvent.click(pin);
+    expect(comments.activate).toHaveBeenCalledWith("saved");
+    const scroll = vi.fn();
+    node.scrollIntoView = scroll;
+    act(() => {
+      revealCommentThreadAnchor(scope.epicId, scope.artifactId, "saved");
+    });
+    expect(scroll).toHaveBeenCalled();
   });
 
   it("opens an external hyperlink through the markdown link policy", async () => {
