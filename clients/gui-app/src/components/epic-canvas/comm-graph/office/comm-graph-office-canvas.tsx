@@ -115,6 +115,9 @@ import { createCommGraphFindAdapter } from "@/components/epic-canvas/comm-graph/
 import { useRegisterTileFindAdapter } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
+import { sameTaskChatHost } from "@/components/task-bots/task-chat-mark";
+import { useTaskBotAppearances } from "@/components/task-bots/use-task-chat-mark";
+import { chatMascot } from "@/lib/task-bots/mascot-mark";
 import {
   drawOfficeSprite,
   officePalette,
@@ -2980,23 +2983,36 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     runtime.setSelectedAgentId(selectedAgentId);
   }, [runtime, selectedAgentId]);
 
+  // ONE shared store observer for every bot's saved mascot in this task
+  // (reusing the open-task mark observer rather than subscribing per
+  // character). Threads and workers are omitted and keep humanoid sprites.
+  const botAppearances = useTaskBotAppearances();
+
   const officeAgents = useMemo<ReadonlyArray<OfficeAgentInput>>(
     () =>
-      agents.map((agent) => ({
-        id: agent.id,
-        name: agent.name,
-        kind: agent.kind,
-        hostId: agent.hostId,
-        archivedAt: agent.archivedAt,
-        modelTier: officeModelTier(agent.model),
-        harnessId: agent.harnessId,
-        model: agent.model,
-        parentId: agent.parentId,
-        archived: agent.archived,
-        createdAt: agent.createdAt,
-        appearance: agentAppearance(agent.id, agent.kind, agent.harnessId),
-      })),
-    [agents],
+      agents.map((agent) => {
+        const base = agentAppearance(agent.id, agent.kind, agent.harnessId);
+        const bot = botAppearances.get(agent.id);
+        const appearance =
+          bot !== undefined && sameTaskChatHost(agent.hostId, bot.hostId)
+            ? { ...base, botMascot: chatMascot(agent.id, bot.appearance) }
+            : base;
+        return {
+          id: agent.id,
+          name: agent.name,
+          kind: agent.kind,
+          hostId: agent.hostId,
+          archivedAt: agent.archivedAt,
+          modelTier: officeModelTier(agent.model),
+          harnessId: agent.harnessId,
+          model: agent.model,
+          parentId: agent.parentId,
+          archived: agent.archived,
+          createdAt: agent.createdAt,
+          appearance,
+        };
+      }),
+    [agents, botAppearances],
   );
 
   // The "!" bubble's source. Read for every agent in one store subscription

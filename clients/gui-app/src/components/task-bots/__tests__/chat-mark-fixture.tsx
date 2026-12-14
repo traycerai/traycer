@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { render } from "@testing-library/react";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -61,6 +61,23 @@ export function warmTask(
   const handle = __getOpenEpicRegistryForTests().peek(epicId);
   if (handle === null) throw new Error(`${epicId} is not warm`);
   return handle;
+}
+
+/** Counts live `handle.store.subscribe` listeners on an open task store. */
+export function watchStoreListeners(handle: OpenEpicStoreHandle): {
+  readonly listeners: () => number;
+} {
+  const originalSubscribe = handle.store.subscribe.bind(handle.store);
+  let listeners = 0;
+  vi.spyOn(handle.store, "subscribe").mockImplementation((listener) => {
+    listeners += 1;
+    const stop = originalSubscribe(listener);
+    return () => {
+      listeners -= 1;
+      stop();
+    };
+  });
+  return { listeners: () => listeners };
 }
 
 /** Registers task `epicId` holding the three chats and returns its session. */

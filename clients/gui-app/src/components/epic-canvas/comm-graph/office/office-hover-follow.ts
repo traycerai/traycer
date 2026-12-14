@@ -7,9 +7,9 @@
  * whether the pointer is still on the agent and where the agent has got to.
  * Kept out of the component file so the card itself stays a pure component.
  */
+import { officeHitRegionAt } from "@/lib/comm-graph/office/office-scene";
 import type {
   OfficeHitRegion,
-  OfficePoint,
   OfficeRect,
 } from "@/lib/comm-graph/office/office-types";
 
@@ -37,26 +37,7 @@ export interface OfficeHoverAnchor {
   readonly screenY: number;
 }
 
-export function hitRegionFor(
-  regions: ReadonlyArray<OfficeHitRegion>,
-  point: OfficePoint,
-): OfficeHitRegion | null {
-  // FIRST match wins: `hitRegions` arrives front-most first, so the character
-  // painted on top of another is the one the pointer is over. The frame is
-  // culled to the viewport, so scanning it front to back and stopping is also
-  // the cheaper half of the two orders.
-  for (const region of regions) {
-    if (
-      point.x >= region.rect.x &&
-      point.x <= region.rect.x + region.rect.width &&
-      point.y >= region.rect.y &&
-      point.y <= region.rect.y + region.rect.height
-    ) {
-      return region;
-    }
-  }
-  return null;
-}
+export { officeHitRegionAt as hitRegionFor };
 
 /**
  * Where the open hover's trigger belongs on THIS frame, in container screen
@@ -72,7 +53,7 @@ export function followOfficeHover(
   regions: ReadonlyArray<OfficeHitRegion>,
   camera: OfficeHoverCamera,
 ): OfficeRect | null {
-  const region = hitRegionFor(regions, {
+  const region = officeHitRegionAt(regions, {
     x: (anchor.screenX - camera.x) / camera.zoom,
     y: (anchor.screenY - camera.y) / camera.zoom,
   });
