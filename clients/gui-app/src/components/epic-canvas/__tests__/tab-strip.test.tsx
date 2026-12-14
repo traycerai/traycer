@@ -474,8 +474,8 @@ function renderTabStripWithSession(
   );
 }
 
-/** The leading task pane's strip, with its split button alone. */
-function renderTaskPaneStrip(): void {
+/** A task pane's strip, with the same split and close-group tools as any other pane. */
+function renderTaskPaneStrip(onCloseGroup: (groupId: string) => void): void {
   const tab = TERMINAL_TAB;
   seedActivePreviewTab(tab, []);
   render(
@@ -497,11 +497,10 @@ function renderTaskPaneStrip(): void {
                   onCloseTab={() => undefined}
                   onPromotePreview={() => undefined}
                   onSplit={() => undefined}
-                  onCloseGroup={() => undefined}
+                  onCloseGroup={onCloseGroup}
                   onOpenBlankTab={() => undefined}
                   canRenameTabs
                   taskPane
-                  taskTools
                   menuHandlers={{
                     onClose: () => undefined,
                     onCloseOthers: () => undefined,
@@ -1755,21 +1754,32 @@ describe("<TabStrip /> shell output tabs", () => {
   });
 });
 
-describe("<TabStrip /> leading task pane strip tools", () => {
+describe("<TabStrip /> task pane strip tools", () => {
   afterEach(() => {
     cleanup();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
   });
 
-  it("shows the split button and no More menu", () => {
-    renderTaskPaneStrip();
+  it("shows Split group right and Close group, with no More or Close the other tiles", () => {
+    const onCloseGroup = vi.fn();
+    renderTaskPaneStrip(onCloseGroup);
 
     expect(screen.queryByTestId("tab-strip-more")).toBeNull();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Close the other tiles" }),
     ).toBeNull();
-    expect(screen.getByTestId("tab-strip-split")).toBeTruthy();
+
+    const split = screen.getByRole("button", { name: "Split group right" });
+    expect(split.getAttribute("data-testid")).toBe("tab-strip-split");
+
+    const closeGroup = screen.getByRole("button", { name: "Close group" });
+    expect(closeGroup.getAttribute("data-testid")).toBe(
+      "tab-strip-close-group",
+    );
+
+    fireEvent.click(closeGroup);
+    expect(onCloseGroup).toHaveBeenCalledExactlyOnceWith("group-1");
   });
 });
