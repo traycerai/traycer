@@ -80,12 +80,19 @@ function shellWith(skill: ListedSkill): SkillStoreShell {
 const CHANGE: WaitingChange = waitingChange({ version: "w1", name: "notes" });
 
 async function openSkill(user: UserEvent): Promise<HTMLElement> {
-  await user.click(await findListRow("notes"));
+  // The tab panel also reads “Skills” until its count arrives.
+  const list = await screen.findByLabelText("Skills", {
+    selector: "[aria-label]",
+  });
+  await user.click(within(list).getByRole("button", { name: /^notes/ }));
   return screen.findByRole("dialog");
 }
 
 async function openReview(user: UserEvent): Promise<HTMLElement> {
-  await user.click(await screen.findByRole("button", { name: "Review" }));
+  const approval = await screen.findByRole("region", {
+    name: "Needs approval",
+  });
+  await user.click(within(approval).getByRole("button", { name: "Review" }));
   const review = await screen.findByRole("dialog");
   await waitFor(() => {
     expect(
