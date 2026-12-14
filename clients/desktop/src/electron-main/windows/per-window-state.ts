@@ -2806,17 +2806,26 @@ export class PerWindowState {
     if (this.accounts !== null && (binding === undefined || !this.isLandingBound(windowId)))
       return false;
     const moving = new Set(this.pendingLandingMoves.values());
-    const drafts = this.reconcileLandingSnapshot(
+    const held = this.reconcileLandingSnapshot(
       this.storedSnapshot(windowId),
       "store",
     ).landingDrafts.filter(({ id }) => {
       const owner = this.transferredDrafts.get(id);
       return (
-        !moving.has(id) &&
-        (owner === undefined || owner.windowId === windowId) &&
-        this.handsOff(windowId, id)
+        !moving.has(id) && (owner === undefined || owner.windowId === windowId)
       );
     });
+    // Before the delivery ledger is ready a row's fate is unknown, so the
+    // account keeps every row under this window rather than lose one.
+    if (
+      held.some(
+        ({ id }) =>
+          this.landingDraftMoveAdmission(windowId, id) === "unknown" &&
+          this.delivered?.hasPendingRetirement?.(id) !== true,
+      )
+    )
+      return false;
+    const drafts = held.filter(({ id }) => this.handsOff(windowId, id));
     if (drafts.length === 0) return true;
     const target = survivors.find(
       (id) =>
