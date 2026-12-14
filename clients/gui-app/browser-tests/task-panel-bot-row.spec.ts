@@ -485,6 +485,15 @@ test.describe('a bot row\'s "…" and right-click menus in dark', () => {
   test('lists the same entries from the "…" button and a right-click on the idle bot', async ({
     page,
   }, testInfo) => {
+    const expectedEntries = ["Edit bot", "New thread", "Archive", "Delete"];
+    const expectMenuEntries = async (menu: Locator): Promise<void> => {
+      const items = menu.getByRole("menuitem");
+      await expect(items).toHaveCount(expectedEntries.length);
+      for (let i = 0; i < expectedEntries.length; i += 1) {
+        await expect(items.nth(i)).toHaveAccessibleName(expectedEntries[i]);
+      }
+    };
+
     await page.goto(`${fixture("task-panel-bot-row")}?theme=dark`);
     await page.waitForFunction("window.__botRowProbe?.ready === true");
     const row = rowOf(page, IDLE_BOT_ID);
@@ -498,10 +507,7 @@ test.describe('a bot row\'s "…" and right-click menus in dark', () => {
     );
     const menu = page.getByRole("menu");
     await expect(menu).toBeVisible();
-    const dotsLabels = (await menu.getByRole("menuitem").allTextContents()).map(
-      (text) => text.trim(),
-    );
-    expect(dotsLabels).toEqual(["Edit bot", "New thread", "Archive", "Delete"]);
+    await expectMenuEntries(menu);
     await nextFrames(page, 2);
     await page.screenshot({ path: testInfo.outputPath("bot-menu-dots.png") });
 
@@ -511,10 +517,7 @@ test.describe('a bot row\'s "…" and right-click menus in dark', () => {
     const rowCentre = await centreOf(row);
     await page.mouse.click(rowCentre.x, rowCentre.y, { button: "right" });
     await expect(menu).toBeVisible();
-    const contextLabels = (
-      await menu.getByRole("menuitem").allTextContents()
-    ).map((text) => text.trim());
-    expect(contextLabels).toEqual(dotsLabels);
+    await expectMenuEntries(menu);
     await nextFrames(page, 2);
     await page.screenshot({
       path: testInfo.outputPath("bot-menu-right-click.png"),
