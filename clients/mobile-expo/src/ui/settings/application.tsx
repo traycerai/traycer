@@ -1,6 +1,8 @@
 import { createContext, useContext } from "react";
 import { Alert, Linking, Platform, View } from "react-native";
 import {
+  setStartPage,
+  useStartPage,
   setColorMode,
   setPalette,
   useColorMode,
@@ -35,6 +37,17 @@ export function Preference({
   checked?: boolean;
 }) {
   const sample = useContext(SamplePreferences);
+  const prefs = useStartPage();
+  if (label === "Show greeting" || label === "Show tasks on the start page") {
+    const key = label === "Show greeting" ? "greeting" : "history";
+    return (
+      <Toggle
+        label={label}
+        value={prefs[key]}
+        onChange={(next) => setStartPage(key, next)}
+      />
+    );
+  }
   if (!sample) return <Row label={label} detail="Unavailable on this device" />;
   const stored = sample.values[label];
   if (!options)

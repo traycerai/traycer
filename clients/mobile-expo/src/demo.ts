@@ -106,6 +106,7 @@ export const demo: Client = {
         listeners.clear();
         sessions.clear();
       },
+      userId: null,
       async computers() {
         return [{ hostId: "sample", name: "Sample Mac" }];
       },

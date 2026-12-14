@@ -23,18 +23,20 @@ import {
 import { Field, Row, Section, Sheet } from "./sheet";
 
 export function Workspaces({
+  switchHost,
   computer,
   folders,
   onChange,
   disabled,
 }: {
+  switchHost: () => void;
   computer: ComputerClient;
   folders: Folder[];
   onChange: (folders: Folder[]) => void;
   disabled: boolean;
 }) {
   const { colors } = useAppearance();
-  const [page, setPage] = useState<"computer" | "folders" | null>(null);
+  const [page, setPage] = useState<"folders" | null>(null);
   const first = folders[0];
   const close = () => setPage(null);
   const label = first
@@ -52,9 +54,8 @@ export function Workspaces({
           { maxWidth: "46%" },
           pressed && common.pressed,
         ]}
-        onPress={() => setPage("computer")}
+        onPress={switchHost}
       >
-        <Feather name="monitor" color={colors.muted} size={15} />
         <Text numberOfLines={1} style={[styles.label, { color: colors.text }]}>
           {computer.name}
         </Text>
@@ -72,18 +73,18 @@ export function Workspaces({
           color={colors.muted}
           size={15}
         />
-        <Text numberOfLines={1} style={[styles.label, { color: colors.text }]}>
-          {label}
-        </Text>
+        {first && (
+          <Text
+            numberOfLines={1}
+            style={[styles.label, { color: colors.text }]}
+          >
+            {label}
+          </Text>
+        )}
         {first && (
           <Feather name="chevron-down" size={13} color={colors.muted} />
         )}
       </Pressable>
-      {page === "computer" && (
-        <Sheet title="Computer" close={close}>
-          <Row label={computer.name} selected icon="monitor" onPress={close} />
-        </Sheet>
-      )}
       {page === "folders" && (
         <FolderPicker
           remote={computer.remote}
@@ -487,5 +488,5 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     paddingHorizontal: 4,
   },
-  label: { flexShrink: 1, fontSize: 13, fontWeight: "500" },
+  label: { flexShrink: 1, fontSize: 14, fontFamily: "Figtree_500Medium" },
 });

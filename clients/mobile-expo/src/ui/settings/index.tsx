@@ -27,6 +27,7 @@ import {
 } from "./sections";
 
 interface Props {
+  initialSection: Section | undefined;
   computer: ComputerClient;
   name: string;
   onSwitch: () => void;
@@ -61,6 +62,7 @@ export function SettingsPage(props: Props) {
 }
 
 function Settings({
+  initialSection,
   computer,
   name,
   onSwitch,
@@ -70,8 +72,12 @@ function Settings({
 }: Props) {
   const { colors } = useAppearance();
   const remote = computer.remote;
-  const [section, setSection] = useState<Section | null>(null);
-  const [area, setArea] = useState("");
+  const [section, setSection] = useState<Section | null>(
+    initialSection ?? null,
+  );
+  const [area, setArea] = useState(
+    initialSection ? initialArea(initialSection, "") : "",
+  );
   const [query, setQuery] = useState("");
   const [environments, setEnvironments] = useState<Environment[]>(
     remote === null ? demoEnvironments : [],

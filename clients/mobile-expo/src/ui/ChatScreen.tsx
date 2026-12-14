@@ -9,6 +9,7 @@ import {
 import {
   Alert,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -107,6 +108,21 @@ function ConversationView({
   function followLatest() {
     if (following.current) list.current?.scrollToEnd({ animated: false });
   }
+  // FlatList can still have its pre-keyboard viewport during onLayout.
+  // Follow only readers who were already at the end of the conversation.
+  useEffect(() => {
+    let frame: number | undefined;
+    const subscription = Keyboard.addListener("keyboardDidShow", () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (following.current) list.current?.scrollToEnd({ animated: false });
+      });
+    });
+    return () => {
+      subscription.remove();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, []);
   function beginScroll() {
     following.current = false;
     setExpanded(null);

@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useEffect,
   useState,
+  useMemo,
   useCallback,
 } from "react";
 import {
@@ -52,11 +53,11 @@ export const layout = StyleSheet.create({
     fontSize: 11,
     letterSpacing: 0.65,
     textTransform: "uppercase",
-    fontWeight: "500",
+    fontFamily: "Figtree_500Medium",
   },
-  title: { fontSize: 16, fontWeight: "600", flexShrink: 1 },
-  label: { fontSize: 14, lineHeight: 19 },
-  sub: { fontSize: 12, lineHeight: 17 },
+  title: { fontSize: 16, fontFamily: "Figtree_600SemiBold", flexShrink: 1 },
+  label: { fontFamily: "Figtree_400Regular", fontSize: 14, lineHeight: 19 },
+  sub: { fontFamily: "Figtree_400Regular", fontSize: 12, lineHeight: 17 },
 });
 export function Button({
   icon,
@@ -221,74 +222,136 @@ export function Choices({
     </Modal>
   );
 }
+const sidebarRatio = 0.82;
+function settle(progress: Animated.Value, opened: boolean, close: () => void) {
+  Animated.spring(progress, {
+    toValue: opened ? 1 : 0,
+    useNativeDriver: true,
+    overshootClamping: true,
+    speed: 24,
+    bounciness: 0,
+  }).start(({ finished }) => {
+    if (finished && !opened) close();
+  });
+}
+
+export function useDrawerGesture(
+  open: boolean,
+  pulling: boolean,
+  show: (dialog: "sidebar" | "pull" | null) => void,
+) {
+  const width = useWindowDimensions().width * sidebarRatio;
+  const [progress] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (pulling) return;
+    if (open) settle(progress, true, () => show(null));
+    else progress.setValue(0);
+  }, [open, pulling, progress, show]);
+  const start = useCallback(() => show("pull"), [show]);
+  const finish = useCallback(
+    (visible: boolean) => {
+      if (visible) show("sidebar");
+      else settle(progress, false, () => show(null));
+    },
+    [progress, show],
+  );
+  const handlers = useMemo(() => {
+    return PanResponder.create({
+      onMoveShouldSetPanResponder: (_, g) =>
+        g.x0 < 24 && g.dx > 8 && Math.abs(g.dy) < g.dx * 0.5,
+      onPanResponderGrant: start,
+      onPanResponderMove: (_, g) =>
+        progress.setValue(Math.min(1, Math.max(0, g.dx / width))),
+      onPanResponderRelease: (_, g) =>
+        finish(g.vx > 0.65 || (g.vx > -0.65 && g.dx > width * 0.32)),
+      onPanResponderTerminate: () => finish(false),
+    }).panHandlers;
+  }, [width, progress, start, finish]);
+  return { handlers, progress };
+}
+
 export function Drawer({
   children,
   close,
-  wide,
+  progress: external,
 }: {
   children: ReactNode;
   close: () => void;
-  wide: boolean;
+  progress?: Animated.Value;
 }) {
   const { colors } = useAppearance();
-  const width = useWindowDimensions().width * (wide ? 0.87 : 0.82);
-  const [offset] = useState(() => new Animated.Value(-width));
-  const reveal = useCallback(() => {
-    Animated.spring(offset, {
-      toValue: 0,
-      useNativeDriver: true,
-      overshootClamping: true,
-      speed: 24,
-    }).start();
-  }, [offset]);
+  // The navigation rail opens from the left. The task inspector occupies
+  // the opposite edge and must also dismiss in the opposite direction.
+  const side = external ? -1 : 1;
+  const width = useWindowDimensions().width * (external ? sidebarRatio : 0.87);
+  const [local] = useState(() => new Animated.Value(0));
+  const progress = external ?? local;
+  const reveal = useCallback(
+    () => settle(progress, true, () => {}),
+    [progress],
+  );
   function dismiss() {
-    Animated.timing(offset, {
-      toValue: -width,
-      duration: 150,
-      useNativeDriver: true,
-    }).start(({ finished }) => {
-      if (finished) close();
-    });
+    settle(progress, false, close);
   }
   useEffect(() => {
     Keyboard.dismiss();
-    reveal();
-  }, [reveal]);
+    if (!external) reveal();
+  }, [external, reveal]);
   const swipe = PanResponder.create({
     onMoveShouldSetPanResponder: (_, g) =>
-      g.dx < -12 &&
-      Math.abs(g.dy) < -g.dx * 0.55 &&
-      (g.x0 > width - 32 || g.y0 > 200),
-    onPanResponderMove: (_, g) => offset.setValue(Math.min(0, g.dx)),
+      g.dx * side > 10 && Math.abs(g.dy) < g.dx * side * 0.55,
+    onPanResponderMove: (_, g) =>
+      progress.setValue(Math.min(1, Math.max(0, 1 - (side * g.dx) / width))),
     onPanResponderRelease: (_, g) => {
-      if (g.dx < -width * 0.28 || g.vx < -0.65) dismiss();
+      if (
+        side * g.vx > 0.65 ||
+        (side * g.dx > width * 0.32 && side * g.vx > -0.65)
+      )
+        dismiss();
       else reveal();
     },
     onPanResponderTerminate: reveal,
   });
   return (
-    <Modal transparent visible onRequestClose={dismiss} statusBarTranslucent>
-      <View style={{ flex: 1, backgroundColor: "#0007" }}>
+    <View
+      accessibilityViewIsModal
+      style={StyleSheet.absoluteFill}
+      {...swipe.panHandlers}
+    >
+      <Animated.View
+        style={[
+          StyleSheet.absoluteFill,
+          { backgroundColor: "#0007", opacity: progress },
+        ]}
+      >
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Close drawer"
           onPress={dismiss}
           style={StyleSheet.absoluteFill}
         />
-        <Animated.View
-          {...swipe.panHandlers}
-          style={{
-            width,
-            flex: 1,
-            transform: [{ translateX: offset }],
-            borderRightWidth: StyleSheet.hairlineWidth,
-            borderColor: colors.border,
-            backgroundColor: colors.background,
-          }}
-        >
-          <SafeAreaView style={common.fill}>{children}</SafeAreaView>
-        </Animated.View>
-      </View>
-    </Modal>
+      </Animated.View>
+      <Animated.View
+        style={{
+          width,
+          flex: 1,
+          transform: [
+            {
+              translateX: progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [side * width, 0],
+              }),
+            },
+          ],
+          alignSelf: external ? "flex-start" : "flex-end",
+          borderRightWidth: external ? StyleSheet.hairlineWidth : 0,
+          borderLeftWidth: external ? 0 : StyleSheet.hairlineWidth,
+          borderColor: colors.border,
+          backgroundColor: colors.background,
+        }}
+      >
+        <SafeAreaView style={common.fill}>{children}</SafeAreaView>
+      </Animated.View>
+    </View>
   );
 }

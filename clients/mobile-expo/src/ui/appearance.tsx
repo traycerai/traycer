@@ -164,3 +164,17 @@ export const common = StyleSheet.create({
   body: { fontSize: 16, lineHeight: 23, textAlign: "center" },
   pressed: { opacity: 0.55 },
 });
+
+const startPageKey = "lab.startPage";
+const flags = stored(startPageKey);
+let startPage = { greeting: flags?.[0] !== "0", history: flags?.[1] !== "0" };
+export function useStartPage() {
+  return useSyncExternalStore(subscribe, () => startPage);
+}
+export function setStartPage(key: keyof typeof startPage, enabled: boolean) {
+  startPage = { ...startPage, [key]: enabled };
+  persist(
+    startPageKey,
+    (startPage.greeting ? "1" : "0") + (startPage.history ? "1" : "0"),
+  );
+}

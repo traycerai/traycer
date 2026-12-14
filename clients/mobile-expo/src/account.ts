@@ -77,6 +77,7 @@ export function accountFor({
   }
 
   return {
+    userId,
     async computers() {
       return (await directory()).map((row) => ({
         hostId: row.hostId,

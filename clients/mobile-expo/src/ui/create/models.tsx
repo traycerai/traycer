@@ -183,8 +183,8 @@ export function ModelControls({
             style={{
               flexShrink: 1,
               color: colors.text,
-              fontWeight: "500",
-              fontSize: 13,
+              fontFamily: "Figtree_500Medium",
+              fontSize: 12,
             }}
           >
             {label}
@@ -327,8 +327,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     flexDirection: "row",
     borderRadius: 18,
-    borderWidth: 1,
+    borderWidth: 0,
     gap: 4,
   },
-  model: { paddingHorizontal: 10, flexShrink: 1 },
+  model: { paddingHorizontal: 5, flexShrink: 1 },
 });

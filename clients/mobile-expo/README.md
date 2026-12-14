@@ -4,15 +4,15 @@ A separate staging-only Expo client for iPhone. The native application has its o
 
 ## Evaluate on an iPhone
 
-- **Try a sample workspace** → **Sample Mac** opens local examples. In History, open **Test the checkout flow**. Send a message, interrupt the sample reply, then start a draft and reopen the chat. Exit sample clears the session.
-- Tap the menu or swipe from the left edge for open factories and tasks. Use the clock for all recent tasks and the bell for notifications. Tap the row’s list icon for a task summary. Closing a task removes its tab.
+- **Try a sample workspace** opens the new task composer directly. Tap **View history**, then **Test the checkout flow** to enter **Checkout review**. Send a message, interrupt the sample reply, then start a draft and reopen the chat. Exit sample clears the session.
+- Tap the menu or swipe from the left edge for open factories and tasks. Use the clock for all recent tasks and the bell for notifications. The plus next to the environment starts a new task or factory. Hold a task for its summary. Closing a task removes its tab.
 - In a task, tap the title for open tabs or the list icon for **In this task**. Scroll the panel strip or tap the trailing menu to choose any panel. Try Bots, Artifacts, Workers and Threads. Hold a bot name in the top bar to rename it or change its mascot.
-- Use **Settings → Appearance → Themes** to compare Neutral and AMOLED. System mode follows the phone. AMOLED uses true black in dark mode. Appearance preferences are device-local.
-- **Sign in to staging** starts the mobile approval flow. Verify the code, approve in your browser and return to the app. Pick your own connected staging computer. Sending messages, creating tasks, answering requests and changing host settings here can start real work or change real data.
+- Use **Settings → Appearance → Themes** to compare Neutral and AMOLED. System mode follows the phone. AMOLED uses true black in dark mode. Under **Start page**, turn off both the greeting and recent tasks to center the composer. Appearance preferences are device-local.
+- For staging, scan the QR code or enter the link code shown by the staging desktop. Compare the codes before approving. Alternatively choose **Sign in**, approve in the browser and return to the app. The app automatically connects to an available personal computer. Change computers from the composer. Sending messages, creating tasks, answering requests and changing host settings here can start real work or change real data.
 
 ### Scope
 
-The staging client currently connects to personal computers. History loads recent tasks in pages. A task can have no available chats on the selected computer. The app saves the sign-in token, a small list of open task IDs for the most recent account and host, and appearance preferences on device. Recent tasks must still be accessible to reopen. Host key pins and message drafts live in memory.
+The staging client currently connects to personal computers. History loads recent tasks in pages. A task can have no available chats on the selected computer. The app saves the sign-in token, up to 20 open task IDs and the focused chat or panel for the most recent account and host, and appearance preferences on device. After relaunch, the app rechecks access and restores a valid focused tab. With no saved focus or a missing chat it opens the composer. An expired access token requires a new sign-in. Host key pins and draft text live in memory. The Drafts sheet on the start page covers unsent task text in this session. It does not sync with other devices or store folder or model selections.
 
 The chat shows recent text, a subset of structured prompts and individual approvals. Use the existing client for older transcript pages, complex approvals, device attachments, voice and push. Some tool panels show snapshots. Terminal input and browser or simulator management are sample-only. File, diff, pull request, comment and sharing views focus on reading. HTML and canvas artifacts show files and source. Some settings are view-only. See [Settings coverage](src/ui/settings/README.md).
 
@@ -40,6 +40,7 @@ bun run vitest run src/__tests__/demo.test.ts
 bun run vitest run src/live/__tests__/computer.test.ts
 bun run vitest run src/ui/__tests__/drafts.test.ts
 bun run vitest run src/ui/__tests__/navigation.test.ts
+bun run vitest run src/ui/__tests__/startup.test.ts
 bun run vitest run src/ui/chat/__tests__/format.test.ts
 bun run vitest run src/ui/create/__tests__/creation.test.ts
 bun run vitest run src/ui/resources/__tests__/resources.test.ts

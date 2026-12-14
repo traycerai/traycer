@@ -8,6 +8,8 @@ import {
 } from "../navigation";
 
 const history: Page = { type: "history" };
+const settings: Page = { type: "settings" };
+const composer: Page = { type: "create", kind: "task", task: null };
 const first = { id: "a", title: "First" };
 const second = { id: "b", title: "Second" };
 const bots: Page = { type: "task", task: first, chat: null, panel: "bots" };
@@ -15,7 +17,6 @@ const artifacts: Page = { ...bots, task: second, panel: "artifacts" };
 const createWorker: Page = { type: "create", kind: "worker", task: first };
 
 it("keeps the current panel and forward history when another task closes", () => {
-  const settings: Page = { type: "settings" };
   const pages = [history, bots, artifacts, createWorker, settings];
   expect(closeTask({ pages, index: 2 }, first.id)).toEqual({
     pages: [history, artifacts, settings],
@@ -23,7 +24,20 @@ it("keeps the current panel and forward history when another task closes", () =>
   });
 });
 
-it("returns to history without stale panels or forms when the current task closes", () => {
+it("returns to the most recent remaining task, skipping intervening settings", () => {
+  const older: Page = { ...bots, task: { id: "c", title: "Older" } };
+  const pages = [older, artifacts, settings, bots];
+  const next = closeTask({ pages, index: 3 }, first.id);
+  expect(next.pages[next.index]).toEqual(artifacts);
+});
+
+it("selects a remaining task in forward history when none precedes the closed task", () => {
+  const pages = [history, bots, settings, artifacts];
+  const next = closeTask({ pages, index: 1 }, first.id);
+  expect(next.pages[next.index]).toEqual(artifacts);
+});
+
+it("leaves only a fresh composer when the last task closes, even with history", () => {
   const pages: Page[] = [
     history,
     { ...bots, panel: "threads" },
@@ -31,22 +45,32 @@ it("returns to history without stale panels or forms when the current task close
     createWorker,
   ];
   expect(closeTask({ pages, index: 2 }, first.id)).toEqual({
-    pages: [history],
+    pages: [composer],
     index: 0,
   });
 });
 
-it("replaces the completed creation form so Back cannot submit it again", () => {
-  const form = visit(
-    { pages: [history], index: 0 },
-    {
-      type: "create",
-      kind: "task",
-      task: null,
-    },
-  );
-  expect(visit(form, bots)).toEqual({ pages: [history, bots], index: 1 });
-});
+it.each([settings, history, bots])(
+  "keeps the task draft reachable via Back after opening $type",
+  (destination) => {
+    expect(visit({ pages: [composer], index: 0 }, destination)).toEqual({
+      pages: [composer, destination],
+      index: 1,
+    });
+  },
+);
+
+it.each([
+  createWorker,
+  { ...createWorker, kind: "bot" },
+  { type: "create", kind: "factory", task: null },
+] satisfies Page[])(
+  "removes the completed $kind form so Back cannot submit it again",
+  (form) => {
+    const trail = visit({ pages: [history], index: 0 }, form);
+    expect(visit(trail, bots)).toEqual({ pages: [history, bots], index: 1 });
+  },
+);
 
 it("groups pinned tasks first and splits local days at midnight across New Year", () => {
   const now = new Date(2026, 0, 1, 12).getTime();

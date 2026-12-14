@@ -12,8 +12,12 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { Conversation } from "../../client";
+import { restoreWorkspace } from "../../ui/openTasks";
+import type { Saved } from "../../ui/startup";
 import { createComputer } from "../computer";
 import { listChats, listHistory } from "../tasks";
+
+vi.mock("expo-secure-store", () => ({}));
 
 const address = { ...IDS, hasBinaryPayload: false };
 const sender = { type: "user", userId: "user-1" };
@@ -175,6 +179,78 @@ function chatRow() {
     parentChatId: null,
   };
 }
+
+function savedWorkspace() {
+  const { computer, remote, session } = connect();
+  const saved: Saved = {
+    account: remote.userId,
+    host: remote.hostId,
+    ids: ["restricted", IDS.epicId],
+    focus: { taskId: IDS.epicId, chatId: IDS.chatId, panel: "bots" },
+  };
+  const light = {
+    id: IDS.epicId,
+    title: "Older task",
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  session.sendUnary.mockResolvedValueOnce({
+    tasks: {
+      [IDS.epicId]: { status: "found", task: { epic: { light } } },
+      restricted: { status: "unknown", reason: "denied" },
+    },
+  });
+  return { computer, session, saved, light };
+}
+
+it("restores an older tab and its exact chat by ID without paging through History", async () => {
+  const { computer, session, saved, light } = savedWorkspace();
+  const row = chatRow();
+  session.sendUnary.mockResolvedValueOnce({
+    kind: "snapshot",
+    chats: [
+      { ...row, chatId: "newer", updatedAt: 10 },
+      { ...row, title: "Saved chat", chatKind: "bot" },
+    ],
+  });
+  expect(await restoreWorkspace(computer, saved)).toMatchObject({
+    tabs: [light],
+    page: {
+      type: "task",
+      task: light,
+      chat: { id: IDS.chatId, title: "Saved chat" },
+      panel: "bots",
+    },
+  });
+  expect(session.sendUnary.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+    ["epic.getTaskContexts", { taskIds: saved.ids }],
+    ["epic.listChatRecords", expect.objectContaining({ epicId: IDS.epicId })],
+  ]);
+});
+
+it("drops an inaccessible focused tab without requesting its chats", async () => {
+  const { computer, session, saved, light } = savedWorkspace();
+  saved.focus = { taskId: "restricted", chatId: IDS.chatId, panel: "bots" };
+  expect(await restoreWorkspace(computer, saved)).toMatchObject({
+    tabs: [light],
+    page: { type: "create", kind: "task", task: null },
+  });
+  expect(session.sendUnary).toHaveBeenCalledOnce();
+});
+
+it.each(["host", "account"] as const)(
+  "skips host requests when saved tabs belong to another %s",
+  async (field) => {
+    const { computer, session, saved } = savedWorkspace();
+    expect(
+      await restoreWorkspace(computer, { ...saved, [field]: "different" }),
+    ).toEqual({
+      tabs: [],
+      page: { type: "create", kind: "task", task: null },
+    });
+    expect(session.sendUnary).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps host-stated chat kinds and archives while the picker shows only active owned chats", async () => {
   const { computer, remote, session } = connect();

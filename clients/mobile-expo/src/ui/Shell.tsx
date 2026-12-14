@@ -1,4 +1,5 @@
-import { restoreOpenTasks, saveOpenTasks } from "./openTasks";
+import { nextDraft, type TaskDrafts } from "./create/taskDrafts";
+import { type InitialWorkspace, saveOpenTasks } from "./openTasks";
 import { ChatIdentity } from "./ChatIdentity";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useState } from "react";
@@ -6,7 +7,6 @@ import {
   Alert,
   AppState,
   BackHandler,
-  PanResponder,
   Pressable,
   StyleSheet,
   Text,
@@ -31,53 +31,89 @@ import {
   type Trail,
 } from "./navigation";
 import { loadNotices, Notifications } from "./Notifications";
-import { Button, Choices, Drawer, icons, layout, type Icon } from "./parts";
+import {
+  useDrawerGesture,
+  Button,
+  Choices,
+  Drawer,
+  icons,
+  layout,
+  type Icon,
+} from "./parts";
 import { SettingsPage } from "./settings";
 import { Sidebar } from "./Sidebar";
 import { Mascot } from "./Mascot";
 import { PanelContent, TaskDrawer } from "./TaskViews";
 
 type Choice = { title: string; icon: Icon; action: () => void };
-type Dialog = "sidebar" | "task" | "menu" | "tabs" | null;
+type Dialog = "pull" | "sidebar" | "task" | "menu" | "tabs" | null;
 export function Shell({
   computer,
   hostId,
   drafts,
+  initial,
+  draft,
+  changeDraft,
   switchHost,
   signOut,
 }: {
   computer: ComputerClient;
   hostId: string;
   drafts: Drafts;
+  initial: InitialWorkspace;
+  draft: TaskDrafts;
+  changeDraft: (text: TaskDrafts) => void;
   switchHost: () => void;
   signOut: () => void;
 }) {
   const { colors } = useAppearance();
   const sample = computer.remote === null;
   const [trail, navigate] = useState<Trail>({
-    pages: [{ type: "history" }],
+    pages: [initial.page],
     index: 0,
   });
   const page = trail.pages[trail.index];
   const [dialog, show] = useState<Dialog>(null);
-  const [restored, setRestored] = useState(false);
-  const [tabs, setTabs] = useState<readonly Task[]>([]);
+  const [tabs, setTabs] = useState(initial.tabs);
+  const focus = trail.pages
+    .slice(0, trail.index + 1)
+    .reverse()
+    .find(
+      (entry) =>
+        entry.type === "task" ||
+        (entry.type === "create" && entry.kind === "task"),
+    );
   useEffect(() => {
-    if (restored) saveOpenTasks(computer, tabs);
-  }, [computer, tabs, restored]);
-  const [opened, setOpened] = useState<Record<string, readonly Chat[]>>({});
+    // Reading an old tab can fail temporarily while the host wakes. Do not
+    // erase it with the fallback composer before the user navigates.
+    if (
+      focus &&
+      (!initial.preserveUntilNavigation ||
+        focus !== initial.page ||
+        tabs !== initial.tabs)
+    )
+      saveOpenTasks(computer, tabs, focus);
+  }, [computer, tabs, focus, initial]);
+  const [opened, setOpened] = useState(() => {
+    const entries = new Map<string, readonly Chat[]>();
+    if (initial.page.type === "task" && initial.page.chat)
+      entries.set(initial.page.task.id, [initial.page.chat]);
+    return entries;
+  });
   const [editing, setEditing] = useState<Chat | null>(null);
   function edit(c: Chat) {
     dismiss();
     setEditing(c);
   }
-  const [panel, choose] = useState<Panel>("bots");
+  const [panel, choose] = useState<Panel>(
+    initial.page.type === "task" ? initial.page.panel : "bots",
+  );
   const [pending, wait] = useState(false);
   const [needs, mark] = useState(new Map<string, number>());
   const [intent] = useState(createRequestTracker);
   const task = page.type === "task" ? page.task : null;
   const chat = page.type === "task" ? page.chat : null;
-  const last = task ? (opened[task.id]?.[0] ?? null) : null;
+  const last = task ? (opened.get(task.id)?.[0] ?? null) : null;
   const title =
     page.type === "task"
       ? (page.chat?.title ?? panels[page.panel])
@@ -88,15 +124,6 @@ export function Shell({
           : "History";
   useEffect(() => {
     let active = true;
-    void restoreOpenTasks(computer).then(
-      (items) => {
-        if (active) {
-          setTabs((prev) => mergeRows(items, prev));
-          setRestored(true);
-        }
-      },
-      () => undefined,
-    );
     const refresh = () =>
       void loadNotices(computer, "attention").then(
         (notices) => {
@@ -130,8 +157,9 @@ export function Shell({
   function move(step: number) {
     dismiss();
     navigate((prev) => {
+      const current = prev.pages[prev.index];
       const pages =
-        step < 0 && prev.pages[prev.index].type === "create"
+        step < 0 && current.type === "create" && current.kind !== "task"
           ? prev.pages.slice(0, prev.index)
           : prev.pages;
       return {
@@ -146,7 +174,7 @@ export function Shell({
       return;
     }
     if (trail.index) move(-1);
-    else switchHost();
+    else show("sidebar");
   }
   useEffect(() => {
     if (page.type === "settings") return;
@@ -156,23 +184,17 @@ export function Shell({
     });
     return () => sub.remove();
   });
-  const swipe = PanResponder.create({
-    onMoveShouldSetPanResponder: (_, g) =>
-      g.x0 < 24 && g.dx > 12 && Math.abs(g.dy) < g.dx * 0.5,
-    onPanResponderRelease: (_, g) => {
-      if (g.dx > 50 || g.vx > 0.6) show("sidebar");
-    },
-  });
+  const visibleSidebar = dialog === "sidebar" || dialog === "pull";
+  const swipe = useDrawerGesture(dialog === "sidebar", dialog === "pull", show);
   function display(item: Task, selected: Chat | null, section: Panel) {
     setTabs((rows) => mergeRows(rows, [item]));
     if (selected)
-      setOpened((prev) => ({
-        ...prev,
-        [item.id]: [
+      setOpened((prev) =>
+        new Map(prev).set(item.id, [
           selected,
-          ...(prev[item.id] ?? []).filter((c) => c.id !== selected.id),
-        ],
-      }));
+          ...(prev.get(item.id) ?? []).filter((c) => c.id !== selected.id),
+        ]),
+      );
     choose(section);
     go({ type: "task", task: item, chat: selected, panel: section });
   }
@@ -184,7 +206,7 @@ export function Shell({
     wanted: Chat | null,
     targetId?: string | null,
   ) {
-    const current = wanted ?? (!targetId ? opened[item.id]?.[0] : null);
+    const current = wanted ?? (!targetId ? opened.get(item.id)?.[0] : null);
     if (current) {
       openChat(item, current);
       return;
@@ -221,13 +243,14 @@ export function Shell({
     dismiss();
     setTabs((prev) => prev.filter((t) => t.id !== item.id));
     setOpened((prev) => {
-      const next = { ...prev };
-      delete next[item.id];
+      const next = new Map(prev);
+      next.delete(item.id);
       return next;
     });
     navigate((prev) => closeTask(prev, item.id));
   }
   function create(kind: "task" | "factory" | "worker" | "bot") {
+    if (kind === "task") changeDraft(nextDraft(draft, ""));
     go({
       type: "create",
       kind,
@@ -264,6 +287,7 @@ export function Shell({
   const content =
     page.type === "settings" ? (
       <SettingsPage
+        initialSection={page.section}
         computer={computer}
         name={computer.name}
         onSwitch={switchHost}
@@ -293,8 +317,12 @@ export function Shell({
         computer={computer}
         kind={page.kind}
         task={page.task}
-        onCancel={page.kind === "task" ? history : back}
+        draft={draft}
+        changeDraft={changeDraft}
+        switchHost={switchHost}
+        onCancel={page.kind === "task" ? () => show("sidebar") : back}
         onCreated={(item, newChat, initial) => {
+          if (page.kind === "task") changeDraft({ ...draft, text: "" });
           computer.addSample?.(item, newChat, initial);
           if (newChat) openChat(item, newChat);
           else display(item, null, "bots");
@@ -323,118 +351,142 @@ export function Shell({
         />
       ))
     );
+  const home = page.type === "create" && page.kind === "task";
   const isSettings = page.type === "settings";
   return (
-    <SafeAreaView
-      edges={
-        chat ? ["top", "left", "right"] : ["top", "left", "right", "bottom"]
-      }
-      style={[common.fill, { backgroundColor: colors.background }]}
-    >
-      <View style={common.fill} {...(isSettings ? {} : swipe.panHandlers)}>
-        {!isSettings && (
-          <View
-            style={[
-              layout.row,
-              {
-                backgroundColor: colors.surface,
-                borderBottomWidth: StyleSheet.hairlineWidth,
-                borderColor: colors.border,
-                paddingHorizontal: 4,
-                gap: 0,
-                minHeight: 48,
-              },
-            ]}
-          >
-            <Button
-              icon="menu"
-              label="Tasks and factories"
-              onPress={() => show("sidebar")}
-            />
-            {page.type === "create" || page.type === "notifications" ? (
-              <Button icon="chevron-left" label="Back" onPress={back} />
-            ) : null}
-            {page.type === "task" ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Open tabs"
-                onLongPress={chat ? () => edit(chat) : undefined}
-                onPress={() => show("tabs")}
-                style={[layout.row, { flex: 1, minHeight: 44, paddingLeft: 4 }]}
-              >
-                {chat ? (
-                  <Mascot chat={chat} />
-                ) : (
-                  <Feather
-                    name={icons[page.panel]}
-                    size={16}
-                    color={colors.muted}
+    <View style={common.fill}>
+      <SafeAreaView
+        importantForAccessibility={
+          visibleSidebar || dialog === "task" ? "no-hide-descendants" : "auto"
+        }
+        edges={
+          chat ? ["top", "left", "right"] : ["top", "left", "right", "bottom"]
+        }
+        style={[common.fill, { backgroundColor: colors.background }]}
+      >
+        <View style={common.fill} {...(isSettings ? {} : swipe.handlers)}>
+          {!isSettings && (
+            <View
+              style={[
+                layout.row,
+                {
+                  backgroundColor: colors.background,
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderColor: colors.border,
+                  paddingHorizontal: 4,
+                  gap: 0,
+                  minHeight: 48,
+                },
+              ]}
+            >
+              <Button
+                icon="menu"
+                label="Tasks and factories"
+                onPress={() => show("sidebar")}
+              />
+              {!home && !task ? (
+                <Button icon="chevron-left" label="Back" onPress={back} />
+              ) : null}
+              {home ? (
+                <>
+                  <View style={common.fill} />
+                  <Button
+                    icon="pie-chart"
+                    label="Usage"
+                    onPress={() => go({ type: "settings", section: "Usage" })}
                   />
-                )}
+                  <Button
+                    icon="cpu"
+                    label="Host resources"
+                    onPress={() =>
+                      go({ type: "settings", section: "Overview" })
+                    }
+                  />
+                </>
+              ) : page.type === "task" ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Open tabs"
+                  onLongPress={chat ? () => edit(chat) : undefined}
+                  onPress={() => show("tabs")}
+                  style={[
+                    layout.row,
+                    { flex: 1, minHeight: 44, paddingLeft: 4 },
+                  ]}
+                >
+                  {chat ? (
+                    <Mascot chat={chat} />
+                  ) : (
+                    <Feather
+                      name={icons[page.panel]}
+                      size={16}
+                      color={colors.muted}
+                    />
+                  )}
+                  <Text
+                    numberOfLines={1}
+                    style={[layout.title, { color: colors.text }]}
+                  >
+                    {title}
+                  </Text>
+                  <Feather name="chevron-down" color={colors.muted} size={14} />
+                </Pressable>
+              ) : (
                 <Text
                   numberOfLines={1}
-                  style={[layout.title, { color: colors.text }]}
+                  style={[layout.title, { flex: 1, color: colors.text }]}
                 >
                   {title}
                 </Text>
-                <Feather name="chevron-down" color={colors.muted} size={14} />
-              </Pressable>
-            ) : (
-              <Text
-                numberOfLines={1}
-                style={[layout.title, { flex: 1, color: colors.text }]}
-              >
-                {title}
-              </Text>
-            )}
-            {sample && !task && (
-              <Text style={{ color: colors.muted, fontSize: 11 }}>Sample</Text>
-            )}
-            {page.type !== "notifications" && (
-              <Button
-                icon="bell"
-                label="Notifications"
-                badge={needs.size > 0}
-                onPress={notifications}
-              />
-            )}
-            {task ? (
-              <Button
-                icon="list"
-                label="Show what is in this task"
-                onPress={() => show("task")}
-              />
-            ) : page.type === "history" ? (
-              <Button
-                icon="plus"
-                label="New task"
-                onPress={() => create("task")}
-              />
-            ) : null}
-            <Button
-              icon="more-horizontal"
-              label="More"
-              onPress={() => show("menu")}
-            />
-          </View>
-        )}
-        {content}
-        {pending && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Cancel opening task"
-            onPress={dismiss}
-            style={[
-              StyleSheet.absoluteFill,
-              { backgroundColor: colors.background, opacity: 0.93 },
-            ]}
-          >
-            <Loading label="Opening task…" />
-          </Pressable>
-        )}
-      </View>
-      {dialog === "sidebar" && (
-        <Drawer close={dismiss} wide={false}>
+              )}
+              {page.type !== "notifications" && (
+                <Button
+                  icon="bell"
+                  label="Notifications"
+                  badge={needs.size > 0}
+                  onPress={notifications}
+                />
+              )}
+              {task ? (
+                <Button
+                  icon="list"
+                  label="Show what is in this task"
+                  onPress={() => show("task")}
+                />
+              ) : page.type === "history" ? (
+                <Button
+                  icon="plus"
+                  label="New task"
+                  onPress={() => create("task")}
+                />
+              ) : null}
+              {!home && (
+                <Button
+                  icon="more-horizontal"
+                  label="More"
+                  onPress={() => show("menu")}
+                />
+              )}
+            </View>
+          )}
+          {content}
+          {pending && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cancel opening task"
+              onPress={dismiss}
+              style={[
+                StyleSheet.absoluteFill,
+                { backgroundColor: colors.background, opacity: 0.93 },
+              ]}
+            >
+              <Loading label="Opening task…" />
+            </Pressable>
+          )}
+        </View>
+      </SafeAreaView>
+      {visibleSidebar && (
+        <Drawer close={dismiss} progress={swipe.progress}>
           <Sidebar
             computer={computer}
             tabs={tabs}
@@ -456,14 +508,15 @@ export function Shell({
             close={close}
             open={(item, selected) => void openTask(item, selected)}
             showPanels={(item) => {
-              display(item, null, "bots");
+              if (item.id !== task?.id) display(item, null, "bots");
+              choose("bots");
               show("task");
             }}
           />
         </Drawer>
       )}
       {dialog === "task" && task && (
-        <Drawer close={dismiss} wide>
+        <Drawer close={dismiss}>
           <TaskDrawer
             edit={edit}
             computer={computer}
@@ -486,12 +539,14 @@ export function Shell({
           close={() => setEditing(null)}
           onSave={(updated) => {
             computer.editSample?.(task.id, updated);
-            setOpened((prev) => ({
-              ...prev,
-              [task.id]: (prev[task.id] ?? []).map((c) =>
-                c.id === updated.id ? updated : c,
+            setOpened((prev) =>
+              new Map(prev).set(
+                task.id,
+                (prev.get(task.id) ?? []).map((c) =>
+                  c.id === updated.id ? updated : c,
+                ),
               ),
-            }));
+            );
             navigate((prev) => ({
               ...prev,
               pages: prev.pages.map((entry) =>
@@ -517,7 +572,7 @@ export function Shell({
           title={task.title}
           close={dismiss}
           options={[
-            ...(opened[task.id] ?? []).map((c) => ({
+            ...(opened.get(task.id) ?? []).map((c) => ({
               title: c.title,
               icon: icons[sectionFor(c)],
               action: () => openChat(task, c),
@@ -527,6 +582,6 @@ export function Shell({
           ]}
         />
       )}
-    </SafeAreaView>
+    </View>
   );
 }

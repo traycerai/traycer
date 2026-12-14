@@ -17,7 +17,8 @@ export const panels = {
 };
 export type Panel = keyof typeof panels;
 export type Page =
-  | { type: "history" | "settings" | "notifications" }
+  | { type: "history" | "notifications" }
+  | { type: "settings"; section?: "Overview" | "Usage" }
   | { type: "task"; task: Task; chat: Chat | null; panel: Panel }
   | {
       type: "create";
@@ -77,7 +78,7 @@ export function visit(state: Trail, page: Page): Trail {
   const current = state.pages[state.index];
   // Returning to a completed creation form can issue a second create.
   const replace =
-    current.type === "create" ||
+    (current.type === "create" && current.kind !== "task") ||
     (page.type === current.type && page.type !== "task");
   const pages = state.pages
     .slice(0, state.index + (replace ? 0 : 1))
@@ -91,7 +92,13 @@ export function closeTask(state: Trail, id: string): Trail {
   const current = state.pages[state.index];
   const index = pages.indexOf(current);
   if (index >= 0) return { pages, index };
-  return { pages: [{ type: "history" }], index: 0 };
+  const previous = state.pages
+    .slice(0, state.index)
+    .reverse()
+    .find((page) => page.type === "task" && page.task.id !== id);
+  const next = previous ?? pages.find((page) => page.type === "task");
+  if (next) return { pages, index: pages.indexOf(next) };
+  return { pages: [{ type: "create", kind: "task", task: null }], index: 0 };
 }
 
 // A later navigation or query supersedes an in-flight host read.

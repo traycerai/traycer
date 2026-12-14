@@ -81,14 +81,24 @@ export interface ComputerClient {
   dispose(): void;
 }
 export interface Account {
+  readonly userId: string | null;
   computers(): Promise<readonly Computer[]>;
   connect(hostId: string): Promise<ComputerClient>;
   signOut(): Promise<void>;
 }
 export interface Client {
+  signInWithLinkCode?: (
+    code: string,
+    signal: AbortSignal,
+    showMatchCode: (matchCode: string | null) => void,
+  ) => Promise<Account>;
   restore(): Promise<Account | null>;
   signIn(
-    showCode: (code: string, url: string) => void,
+    showCode: (
+      code: string,
+      url: string,
+      details: { expiresAtMs: number; verificationUri: string },
+    ) => void,
     signal: AbortSignal,
   ): Promise<Account>;
 }

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { Chat, ComputerClient, Task } from "../client";
 import { Action, common, Loading, useAppearance } from "./appearance";
-import { age, Button, Choices, layout } from "./parts";
+import { Button, Choices, layout } from "./parts";
 import { Mascot } from "./Mascot";
 
 interface Props {
@@ -102,12 +102,12 @@ function Summary({ task, actions }: { task: Task; actions: Props }) {
 export function Sidebar(props: Props) {
   const { colors } = useAppearance();
   const { computer, tabs, current, needs, history, create } = props;
-  const [collapse, setCollapse] = useState({ factory: false, task: false });
+
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [choice, setChoice] = useState<"account" | "scope" | "info" | null>(
+  const [choice, setChoice] = useState<"account" | "scope" | "create" | null>(
     null,
   );
-  const [scope, setScope] = useState("All");
+  const [scope, setScope] = useState(computer.remote ? "Personal" : "Sample");
   const [name, setName] = useState(
     computer.remote ? "My account" : "Sample workspace",
   );
@@ -124,8 +124,14 @@ export function Sidebar(props: Props) {
     };
   }, [computer]);
   const environment = computer.remote ? "Personal" : "Sample";
+  // One personal environment in the lab. The switcher row owns its
+  // create action and the single section omits its redundant heading.
+  const ordered = [
+    ...tabs.filter((t) => t.kind === "factory"),
+    ...tabs.filter((t) => t.kind !== "factory"),
+  ];
   return (
-    <View style={[common.fill, { paddingHorizontal: 10 }]}>
+    <View style={[common.fill, { paddingHorizontal: 8 }]}>
       <View style={[layout.row, { gap: 0 }]}>
         <Pressable
           accessibilityRole="button"
@@ -151,6 +157,11 @@ export function Sidebar(props: Props) {
           <Feather name="chevron-down" size={12} color={colors.muted} />
         </Pressable>
         <Button
+          icon="plus"
+          label="New task or factory"
+          onPress={() => setChoice("create")}
+        />
+        <Button
           label="Notifications"
           icon="bell"
           badge={needs.size > 0}
@@ -172,177 +183,89 @@ export function Sidebar(props: Props) {
         />
       </View>
       <ScrollView contentContainerStyle={{ paddingTop: 6, paddingBottom: 16 }}>
-        {(["factory", "task"] as const).map((kind) => {
-          const factories = kind === "factory";
-          const tasks = tabs.filter((task) => (task.kind ?? "task") === kind);
-          const label = factories ? "Factories" : "Tasks";
+        {ordered.map((task) => {
+          const count = needs.get(task.id) ?? 0;
+          const selected = task.id === current;
+          const toggle = () =>
+            setExpanded(expanded === task.id ? null : task.id);
           return (
-            <View key={kind} style={{ marginBottom: 10 }}>
-              <View style={layout.row}>
+            <View key={task.id} style={{ marginBottom: 2 }}>
+              <View
+                style={[
+                  layout.row,
+                  {
+                    gap: 0,
+                    borderRadius: 8,
+                    backgroundColor: selected ? colors.selected : "transparent",
+                    paddingLeft: selected ? 8 : 16,
+                  },
+                ]}
+              >
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityState={{ expanded: !collapse[kind] }}
-                  style={[
+                  accessibilityState={{ selected }}
+                  onPress={() => props.open(task, null)}
+                  onLongPress={toggle}
+                  style={({ pressed }) => [
                     layout.row,
-                    { flex: 1, minHeight: 44, paddingHorizontal: 6 },
+                    { flex: 1, minHeight: selected ? 34 : 42 },
+                    pressed && common.pressed,
                   ]}
-                  onPress={() =>
-                    setCollapse({ ...collapse, [kind]: !collapse[kind] })
-                  }
                 >
-                  <Text style={[layout.caption, { color: colors.text }]}>
-                    {label}
+                  {task.kind === "factory" && (
+                    <Feather name="box" size={14} color={colors.muted} />
+                  )}
+                  <Text
+                    numberOfLines={1}
+                    style={[layout.label, { flex: 1, color: colors.text }]}
+                  >
+                    {task.title}
                   </Text>
-                  <Text style={{ color: colors.muted, fontSize: 11 }}>
-                    {tasks.length}
-                  </Text>
-                  <Feather
-                    name={collapse[kind] ? "chevron-right" : "chevron-down"}
-                    color={colors.muted}
-                    size={13}
-                  />
                 </Pressable>
-                <Button
-                  icon="plus"
-                  label={"New " + kind}
-                  onPress={() => create(kind)}
-                />
-              </View>
-              {!collapse[kind] &&
-                (tasks.length ? (
-                  <View>
-                    <Text
-                      style={[layout.sub, { color: colors.muted, margin: 6 }]}
-                    >
-                      {environment}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={"Overview for " + task.title}
+                  onPress={toggle}
+                  style={({ pressed }) => [
+                    {
+                      minWidth: 34,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      alignSelf: "stretch",
+                    },
+                    pressed && common.pressed,
+                  ]}
+                >
+                  {count > 0 ? (
+                    <Text style={{ fontSize: 12, color: colors.notice }}>
+                      ● {count}
                     </Text>
-                    <View
-                      style={{
-                        marginLeft: 11,
-                        borderLeftWidth: StyleSheet.hairlineWidth,
-                        borderColor: colors.border,
-                        paddingLeft: 6,
-                      }}
-                    >
-                      {tasks.map((task) => {
-                        const count = needs.get(task.id) ?? 0;
-                        const toggle = () =>
-                          setExpanded(expanded === task.id ? null : task.id);
-                        return (
-                          <View key={task.id}>
-                            <View
-                              style={[
-                                layout.row,
-                                {
-                                  gap: 0,
-                                  borderRadius: 8,
-                                  backgroundColor:
-                                    task.id === current
-                                      ? colors.selected
-                                      : "transparent",
-                                },
-                              ]}
-                            >
-                              <Pressable
-                                accessibilityRole="button"
-                                accessibilityState={{
-                                  selected: task.id === current,
-                                }}
-                                onPress={() => props.open(task, null)}
-                                onLongPress={toggle}
-                                style={({ pressed }) => [
-                                  layout.row,
-                                  { flex: 1, minHeight: 44, paddingLeft: 8 },
-                                  pressed && common.pressed,
-                                ]}
-                              >
-                                {factories && (
-                                  <Feather
-                                    name="box"
-                                    color={colors.muted}
-                                    size={15}
-                                  />
-                                )}
-                                <Text
-                                  style={[
-                                    layout.label,
-                                    { color: colors.text, flex: 1 },
-                                  ]}
-                                  numberOfLines={1}
-                                >
-                                  {task.title}
-                                </Text>
-                                {count > 0 ? (
-                                  <Text
-                                    style={{
-                                      color: colors.notice,
-                                      fontSize: 11,
-                                    }}
-                                  >
-                                    ● {count} need{count === 1 ? "s" : ""} you
-                                  </Text>
-                                ) : (
-                                  <Text
-                                    style={[
-                                      layout.sub,
-                                      { color: colors.muted },
-                                    ]}
-                                  >
-                                    {age(task.updatedAt)}
-                                  </Text>
-                                )}
-                              </Pressable>
-                              <Button
-                                label={"Overview for " + task.title}
-                                icon={
-                                  expanded === task.id ? "chevron-up" : "list"
-                                }
-                                onPress={toggle}
-                              />
-                            </View>
-                            {expanded === task.id && (
-                              <Summary task={task} actions={props} />
-                            )}
-                          </View>
-                        );
-                      })}
-                    </View>
-                  </View>
-                ) : (
+                  ) : (
+                    <Feather
+                      name={
+                        expanded === task.id ? "chevron-up" : "more-horizontal"
+                      }
+                      color={colors.muted}
+                      size={14}
+                    />
+                  )}
+                </Pressable>
+                {selected && (
                   <Pressable
                     accessibilityRole="button"
-                    onPress={factories ? () => setChoice("info") : history}
-                    style={{
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: colors.border,
-                      borderRadius: 10,
-                      marginHorizontal: 6,
-                      padding: 12,
-                      gap: 9,
-                    }}
+                    accessibilityLabel="In this task"
+                    onPress={() => props.showPanels(task)}
+                    style={{ padding: 9 }}
                   >
-                    <Text
-                      style={{
-                        color: colors.muted,
-                        fontSize: 13,
-                        lineHeight: 18,
-                      }}
-                    >
-                      <Text style={{ fontWeight: "600", color: colors.text }}>
-                        {factories ? "No factories yet." : "No open tasks."}
-                      </Text>
-                      {factories
-                        ? " A factory is a task whose bots keep doing a job on their own."
-                        : ""}
-                    </Text>
-                    <Text style={{ color: colors.text, fontSize: 13 }}>
-                      {factories ? "What is a factory?" : "View history"}
-                    </Text>
+                    <Feather name="list" color={colors.muted} size={16} />
                   </Pressable>
-                ))}
+                )}
+              </View>
+              {expanded === task.id && <Summary task={task} actions={props} />}
             </View>
           );
         })}
+        {!ordered.length && <Action label="View history" onPress={history} />}
       </ScrollView>
       <Pressable
         onPress={() => setChoice("account")}
@@ -376,7 +299,7 @@ export function Sidebar(props: Props) {
             {name}
           </Text>
           <Text style={[layout.sub, { color: colors.muted }]}>
-            {environment}
+            {computer.name}
           </Text>
         </View>
         <Feather name="chevrons-down" color={colors.muted} size={15} />
@@ -413,7 +336,7 @@ export function Sidebar(props: Props) {
               ? name
               : choice === "scope"
                 ? "Environment"
-                : "Factories run recurring work with bots"
+                : "New in " + scope
           }
           options={
             choice === "scope"
@@ -442,11 +365,15 @@ export function Sidebar(props: Props) {
                   ]
                 : [
                     {
+                      title: "New task",
+                      icon: "plus",
+                      action: () => create("task"),
+                    },
+                    {
                       title: "New factory",
                       icon: "plus",
                       action: () => create("factory"),
                     },
-                    { title: "View history", icon: "clock", action: history },
                   ]
           }
         />

@@ -9,30 +9,18 @@ import {
   startDeviceAuthorization,
 } from "@traycer-clients/shared/auth/device-auth";
 import { validateAuthTokenIdentityAccessOnceAbortable } from "@traycer-clients/shared/auth/auth-validation";
-import { shippedConfig } from "../../mobile/scripts/shipped-config";
 import { accountFor } from "./account";
-import type { Client } from "./client";
+import type { Account, Client } from "./client";
+import {
+  approvedLinkToken,
+  pause,
+  SignInError,
+  stagingConfig,
+  stagingPage,
+} from "./link-login";
 
-const config = shippedConfig(
-  "staging",
-  { sentryDsn: "", sentryRelease: "", buildCommit: "" },
-  "",
-);
-const { authnBaseUrl, relayBaseUrl } = config;
+const { authnBaseUrl, relayBaseUrl } = stagingConfig;
 const key = "staging.access";
-
-function pause(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done);
-    if (signal.aborted) done();
-  });
-}
 
 async function identity(token: string, signal: AbortSignal | null) {
   const result = await validateAuthTokenIdentityAccessOnceAbortable({
@@ -41,7 +29,7 @@ async function identity(token: string, signal: AbortSignal | null) {
     signal,
   });
   if (result.kind === "network-error")
-    throw new Error(
+    throw new SignInError(
       "Couldn’t reach staging. Check your connection and try again.",
     );
   if (result.kind !== "valid") return null;
@@ -54,6 +42,31 @@ async function identity(token: string, signal: AbortSignal | null) {
   });
 }
 
+// A canceled native write must finish its cleanup before the next attempt
+// stores a token, otherwise it can delete the newer sign-in.
+let pendingWrite = Promise.resolve();
+async function finishSignIn(
+  token: string,
+  signal: AbortSignal,
+): Promise<Account> {
+  if (signal.aborted) throw new SignInError("Sign-in canceled.");
+  const account = await identity(token, signal);
+  if (!account) throw new SignInError("Couldn’t confirm sign-in.");
+  const write = pendingWrite.then(async () => {
+    if (signal.aborted) throw new SignInError("Sign-in canceled.");
+    await SecureStore.setItemAsync(key, token, {
+      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+    });
+    if (signal.aborted) {
+      await SecureStore.deleteItemAsync(key);
+      throw new SignInError("Sign-in canceled.");
+    }
+  });
+  pendingWrite = write.catch(() => undefined);
+  await write;
+  return account;
+}
+
 // The lab keeps only the short-lived access token. Expiry requires signing in again.
 export const staging: Client = {
   async restore() {
@@ -63,7 +76,12 @@ export const staging: Client = {
     if (account === null) await SecureStore.deleteItemAsync(key);
     return account;
   },
+  async signInWithLinkCode(code, signal, showMatchCode) {
+    const token = await approvedLinkToken(code, signal, showMatchCode);
+    return finishSignIn(token, signal);
+  },
   async signIn(showCode, signal) {
+    if (signal.aborted) throw new SignInError("Sign-in canceled.");
     const options = { signal, timeoutMs: DEFAULT_DEVICE_REQUEST_TIMEOUT_MS };
     const startedAtMs = Date.now();
     const start = await startDeviceAuthorization(
@@ -72,11 +90,17 @@ export const staging: Client = {
       options,
     );
     if (start.kind !== "started" || signal.aborted)
-      throw new Error("Couldn’t start sign-in. Try again.");
-    if (new URL(start.verificationUriComplete).protocol !== "https:")
-      throw new Error("Invalid approval link.");
-    showCode(start.userCode, start.verificationUriComplete);
+      throw new SignInError("Couldn’t start sign-in. Try again.");
+    if (
+      !stagingPage(start.verificationUriComplete) ||
+      !stagingPage(start.verificationUri)
+    )
+      throw new SignInError("Invalid approval link.");
     let schedule = createPollSchedule({ ...start, startedAtMs });
+    showCode(start.userCode, start.verificationUriComplete, {
+      expiresAtMs: schedule.expiresAtMs,
+      verificationUri: start.verificationUri,
+    });
     while (!signal.aborted) {
       await pause(schedule.intervalMs, signal);
       if (signal.aborted || isDeviceExpired(schedule, Date.now())) break;
@@ -88,19 +112,8 @@ export const staging: Client = {
       );
       if (signal.aborted) break;
       switch (poll.kind) {
-        case "authorized": {
-          const account = await identity(poll.token, signal);
-          if (signal.aborted || !account)
-            throw new Error("Couldn’t confirm sign-in.");
-          await SecureStore.setItemAsync(key, poll.token, {
-            keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-          });
-          if (signal.aborted) {
-            await account.signOut();
-            throw new Error("Sign-in canceled.");
-          }
-          return account;
-        }
+        case "authorized":
+          return finishSignIn(poll.token, signal);
         case "slow-down":
           schedule = applySlowDown(schedule, poll.retryAfterSeconds);
           break;
@@ -110,12 +123,12 @@ export const staging: Client = {
         case "network-error":
           break;
         case "access-denied":
-          throw new Error("Sign-in was declined.");
+          throw new SignInError("Sign-in was declined.");
         default:
-          throw new Error("Request a new code to sign in.");
+          throw new SignInError("Request a new code to sign in.");
       }
     }
-    throw new Error(
+    throw new SignInError(
       signal.aborted ? "Sign-in canceled." : "The sign-in code expired.",
     );
   },

@@ -106,7 +106,11 @@ export function History({
     <View style={common.fill}>
       <View style={layout.row}>
         <View style={common.fill}>
-          <Search placeholder="Search tasks…" value={query} change={setQuery} />
+          <Search
+            placeholder="Search by title, repo, branch, or PR"
+            value={query}
+            change={setQuery}
+          />
         </View>
         <Button
           icon="sliders"
@@ -145,7 +149,14 @@ export function History({
             accessibilityRole="button"
             style={({ pressed }) => [
               layout.line,
-              { minHeight: 54 },
+              {
+                minHeight: 60,
+                marginBottom: 8,
+                backgroundColor: colors.card,
+                borderRadius: 6,
+                gap: 8,
+                paddingVertical: 12,
+              },
               pressed && { backgroundColor: colors.selected },
             ]}
           >
@@ -160,18 +171,20 @@ export function History({
               size={16}
               color={colors.muted}
             />
-            <Text
-              numberOfLines={2}
-              style={[
-                layout.label,
-                { flex: 1, color: colors.text, fontSize: 15 },
-              ]}
-            >
-              {item.title}
-            </Text>
-            <Text style={[layout.sub, { color: colors.muted }]}>
-              {age(item.recentAt ?? item.updatedAt)}
-            </Text>
+            <View style={[common.fill, { gap: 2 }]}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  layout.label,
+                  { color: colors.text, fontFamily: "Figtree_500Medium" },
+                ]}
+              >
+                {item.title}
+              </Text>
+              <Text style={[layout.sub, { color: colors.muted }]}>
+                {age(item.recentAt ?? item.updatedAt)}
+              </Text>
+            </View>
           </Pressable>
         )}
         ListEmptyComponent={

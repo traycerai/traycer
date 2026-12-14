@@ -1,49 +1,100 @@
 import * as SecureStore from "expo-secure-store";
 import type { ComputerClient, Task } from "../client";
+import type { Page } from "./navigation";
+import { readSession, resumePage, type Saved } from "./startup";
 
-// Store IDs only. A task gets a label and reappears only after the account can still read it.
 const key = "lab.openTasks.v1";
-function savedIds(remote: NonNullable<ComputerClient["remote"]>): Set<string> {
+export function loadSession(userId: string | null) {
+  if (!userId) return null;
   try {
-    const raw = SecureStore.getItem(key);
-    if (!raw) return new Set();
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      !("account" in parsed) ||
-      parsed.account !== remote.userId ||
-      !("host" in parsed) ||
-      parsed.host !== remote.hostId ||
-      !("ids" in parsed) ||
-      !Array.isArray(parsed.ids)
-    )
-      return new Set();
-    return new Set(
-      parsed.ids.filter((id): id is string => typeof id === "string"),
-    );
+    return readSession(SecureStore.getItem(key), userId);
   } catch {
-    return new Set();
+    return null;
   }
 }
-export async function restoreOpenTasks(
-  computer: ComputerClient,
-): Promise<readonly Task[]> {
-  if (!computer.remote) return (await computer.tasks()).slice(0, 3);
-  const ids = savedIds(computer.remote);
-  if (!ids.size) return [];
-  return (await computer.tasks()).filter((task) => ids.has(task.id));
+
+export interface InitialWorkspace {
+  preserveUntilNavigation?: boolean;
+  tabs: readonly Task[];
+  page: Page;
 }
+
+export async function restoreWorkspace(
+  computer: ComputerClient,
+  saved: Saved | null,
+): Promise<InitialWorkspace> {
+  const { remote } = computer;
+  const fresh = resumePage([], null, []);
+  if (!remote)
+    return { tabs: (await computer.tasks()).slice(0, 3), page: fresh };
+  if (
+    !saved ||
+    remote.userId !== saved.account ||
+    saved.host !== remote.hostId ||
+    !saved.ids.length
+  )
+    return { tabs: [], page: fresh };
+  // Revalidate every tab, including older tasks beyond the first History page.
+  const result = await remote.session.sendUnary(
+    "epic.getTaskContexts",
+    { taskIds: saved.ids },
+    null,
+    remote.signal,
+    null,
+    undefined,
+    false,
+    null,
+  );
+  const tabs = saved.ids.flatMap((id): Task[] => {
+    const row = result.tasks[id];
+    const task = row?.status === "found" ? row.task.epic?.light : null;
+    if (!task || task.id !== id) return [];
+    return [
+      {
+        id,
+        title: task.title.trim() || "Untitled task",
+        kind: result.taskKindByTaskId?.[id]?.kind,
+        createdAt: task.createdAt,
+        updatedAt: task.updatedAt,
+        recentAt: result.recentAtByTaskId?.[id],
+      },
+    ];
+  });
+  const focus = saved.focus;
+  const chats =
+    focus?.chatId && tabs.some((t) => t.id === focus.taskId)
+      ? await computer.chats(focus.taskId)
+      : [];
+  return { tabs, page: resumePage(tabs, focus, chats) };
+}
+
+// Never persist chat content or run a creation action when resuming a tab.
+// Serialize writes so a slower, older keychain operation can't win a race.
+let pending = Promise.resolve();
 export function saveOpenTasks(
   computer: ComputerClient,
-  tasks: readonly Task[],
+  tabs: readonly Task[],
+  page: Page,
 ) {
   const { remote } = computer;
   if (!remote) return;
-  const value = JSON.stringify({
+  const focus =
+    page.type === "task"
+      ? {
+          taskId: page.task.id,
+          chatId: page.chat?.id ?? null,
+          panel: page.panel,
+        }
+      : null;
+  const ids = tabs.map((t) => t.id).filter((id) => id !== focus?.taskId);
+  if (focus) ids.push(focus.taskId);
+  const saved: Saved = {
     account: remote.userId,
     host: remote.hostId,
-    ids: tasks.slice(-20).map((t) => t.id),
-  });
-  void SecureStore.setItemAsync(key, value).catch(() => undefined);
+    ids: ids.slice(-20),
+    focus,
+  };
+  pending = pending
+    .then(() => SecureStore.setItemAsync(key, JSON.stringify(saved)))
+    .catch(() => undefined);
 }

@@ -1,3 +1,7 @@
+import { readFirstName } from "../../../../gui-app/src/components/home/read-first-name";
+import Svg, { Path } from "react-native-svg";
+import { DraftControl, type TaskDrafts } from "./taskDrafts";
+import { landingPrompt } from "../../../../gui-app/src/components/home/landing-prompt";
 import Feather from "@expo/vector-icons/Feather";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
@@ -14,7 +18,13 @@ import {
   View,
 } from "react-native";
 import type { Chat, ComputerClient, Task } from "../../client";
-import { Action, common, Loading, useAppearance } from "../appearance";
+import {
+  Action,
+  common,
+  Loading,
+  useAppearance,
+  useStartPage,
+} from "../appearance";
 import {
   addChat,
   CreateRefused,
@@ -30,6 +40,9 @@ import { Row, Section } from "./sheet";
 import { Workspaces } from "./workspaces";
 
 interface CreateProps {
+  draft: TaskDrafts;
+  changeDraft: (value: TaskDrafts) => void;
+  switchHost: () => void;
   computer: ComputerClient;
   kind: "task" | "factory" | "bot" | "worker";
   task: Task | null;
@@ -162,16 +175,6 @@ function NewChat({
   );
 }
 
-const prompts = [
-  "What should we work on?",
-  "What's on your mind?",
-  "Where shall we start?",
-  "What's next on the list?",
-  "Ready when you are.",
-  "Let's ship something.",
-];
-const prompt = prompts[Math.floor(Math.random() * prompts.length)];
-
 function greeting() {
   const hour = new Date().getHours();
   if (hour < 5 || hour >= 22) return "Burning the midnight oil";
@@ -180,6 +183,9 @@ function greeting() {
 }
 
 function Landing({
+  draft,
+  changeDraft,
+  switchHost,
   computer,
   kind,
   onCreated,
@@ -187,10 +193,12 @@ function Landing({
 }: CreateProps & { kind: "task" | "factory" }) {
   const { colors } = useAppearance();
   const { height, width } = useWindowDimensions();
+  const { greeting: showGreeting, history: showHistory } = useStartPage();
+  const centered = !showGreeting && !showHistory;
   const [salutation] = useState(greeting);
   const [viewport, setViewport] = useState(0);
   const [name, setName] = useState("");
-  const [text, setText] = useState("");
+  const [factoryText, setFactoryText] = useState("");
   const [folders, setFolders] = useState<Folder[]>([]);
   const [settings, setSettings] = useState<ChatRunSettings | null>(null);
   const [other, setOther] = useState(false);
@@ -203,6 +211,12 @@ function Landing({
   const active = useRef(false);
   const sending = useRef(false);
   const factory = kind === "factory";
+  const text = factory ? factoryText : draft.text;
+  function setText(next: string | ((old: string) => string)) {
+    const value = typeof next === "function" ? next(text) : next;
+    if (factory) setFactoryText(value);
+    else changeDraft({ ...draft, text: value });
+  }
   const short = width > height && height < 560;
   useEffect(() => {
     active.current = true;
@@ -210,12 +224,7 @@ function Landing({
     if (computer.remote !== null && computer.accountReads) {
       void computer.accountReads.user().then(
         ({ user }) => {
-          const first = user.name
-            ?.replace(/[._-]+/g, " ")
-            .trim()
-            .split(/\s+/)[0];
-          if (current && first && !user.name?.includes("@"))
-            setName(first[0].toUpperCase() + first.slice(1));
+          if (current) setName(readFirstName(user.name ?? "") ?? "");
         },
         () => undefined,
       );
@@ -330,9 +339,13 @@ function Landing({
           {!text && !busy && (
             <Pressable
               accessibilityRole="button"
+              hitSlop={{ top: 9, bottom: 7 }}
               style={({ pressed }) => [
                 styles.badge,
-                { borderColor: colors.border },
+                {
+                  borderColor: colors.border,
+                  backgroundColor: colors.selected,
+                },
                 pressed && common.pressed,
               ]}
               onPress={() => {
@@ -340,9 +353,22 @@ function Landing({
                 input.current?.focus();
               }}
             >
-              <Feather name="layers" size={15} color={colors.text} />
+              <Svg width={14} height={14} viewBox="0 0 24 24">
+                <Path
+                  d="M3 21V4Q3 3 4 3H7Q8 3 8 4V13L15 9V13L22 9V20Q22 21 21 21ZM7 17H8M12 17H13M17 17H18"
+                  stroke={colors.text}
+                  strokeWidth={2}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  fill="none"
+                />
+              </Svg>
               <Text
-                style={{ color: colors.text, fontSize: 14, fontWeight: "500" }}
+                style={{
+                  color: colors.text,
+                  fontSize: 12,
+                  fontFamily: "Figtree_500Medium",
+                }}
               >
                 Start a factory
               </Text>
@@ -376,7 +402,11 @@ function Landing({
           placeholderTextColor={colors.muted}
           style={[
             styles.input,
-            { color: colors.text, maxHeight: Math.min(height * 0.3, 240) },
+            {
+              color: colors.text,
+              fontFamily: "Figtree_400Regular",
+              maxHeight: Math.min(height * 0.3, 240),
+            },
           ]}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
@@ -434,8 +464,12 @@ function Landing({
             )}
           </Pressable>
         </View>
+        {!factory && (
+          <DraftControl draft={draft} update={changeDraft} disabled={busy} />
+        )}
       </View>
       <Workspaces
+        switchHost={switchHost}
         computer={computer}
         folders={folders}
         onChange={setFolders}
@@ -498,51 +532,65 @@ function Landing({
             { flexGrow: 1, paddingTop: 12 },
           ]}
         >
-          {!short && (
+          {!short && !centered && (
             <View
               style={[
                 styles.hero,
+                !showGreeting && { opacity: 0 },
                 { minHeight: Math.max(108, (viewport - 12) / 2.4) },
               ]}
             >
-              <Text
-                accessibilityRole="header"
-                style={[styles.greeting, { color: colors.text }]}
-              >
-                {salutation}
-                {name ? ", " + name : ""}
-              </Text>
-              <Text
-                style={{
-                  fontSize: 16,
-                  textAlign: "center",
-                  color: colors.muted,
-                }}
-              >
-                {prompt}
-                {folders[0] ? (
-                  <>
-                    {" "}
-                    in{" "}
-                    <Text style={{ color: colors.text }}>
-                      {folders[0].label}
-                    </Text>
-                  </>
-                ) : null}
-              </Text>
+              {showGreeting && (
+                <>
+                  <Text
+                    accessibilityRole="header"
+                    style={[styles.greeting, { color: colors.text }]}
+                  >
+                    {salutation}
+                    {name ? ", " + name : ""}
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 16,
+                      lineHeight: 24,
+                      fontFamily: "Figtree_400Regular",
+                      textAlign: "center",
+                      color: colors.muted,
+                    }}
+                  >
+                    {landingPrompt()}
+                    {folders[0] ? (
+                      <>
+                        {" "}
+                        in{" "}
+                        <Text style={{ color: colors.text }}>
+                          {folders[0].label}
+                        </Text>
+                      </>
+                    ) : null}
+                  </Text>
+                </>
+              )}
             </View>
           )}
-          <View style={{ flexGrow: 1 }}>
+          <View
+            style={{
+              flexGrow: 1,
+              justifyContent: centered ? "center" : "flex-start",
+            }}
+          >
             {composer}
-            <Pressable
-              accessibilityRole="button"
-              style={[common.action, { marginTop: "auto", paddingTop: 16 }]}
-              onPress={onCancel}
-            >
-              <Text style={{ fontSize: 13, color: colors.muted }}>
-                View history
-              </Text>
-            </Pressable>
+            {showHistory && (
+              <Pressable
+                accessibilityRole="button"
+                style={[common.action, { marginTop: "auto", paddingTop: 16 }]}
+                onPress={onCancel}
+              >
+                <Text style={{ fontSize: 13, color: colors.muted }}>
+                  View history
+                </Text>
+              </Pressable>
+            )}
           </View>
         </ScrollView>
       )}
@@ -652,10 +700,10 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
   },
   greeting: {
-    fontSize: 29,
-    lineHeight: 36,
+    fontSize: 40,
+    lineHeight: 44,
     textAlign: "center",
-    fontWeight: "500",
+    fontFamily: "Figtree_500Medium",
     letterSpacing: -0.7,
   },
   factory: { paddingTop: 22, gap: 18, paddingBottom: 24 },
@@ -666,8 +714,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     alignSelf: "flex-start",
     gap: 7,
-    paddingHorizontal: 12,
-    minHeight: 34,
+    paddingHorizontal: 10,
+    minHeight: 24,
   },
   bubble: {
     borderWidth: 1,
@@ -701,12 +749,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   composer: { gap: 6, paddingBottom: 4 },
-  ideaSlot: { height: 40 },
+  ideaSlot: { height: 30 },
   box: { borderWidth: 1, borderRadius: 10 },
   input: {
-    fontSize: 16,
-    lineHeight: 23,
-    minHeight: 60,
+    fontSize: 14,
+    lineHeight: 20,
+    minHeight: 54,
     paddingHorizontal: 16,
     paddingTop: 15,
     paddingBottom: 8,

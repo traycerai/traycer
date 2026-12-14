@@ -1,5 +1,13 @@
 import * as SecureStore from "expo-secure-store";
-import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  assert,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { HOST_LIST_ITEM_GOLDEN_FIXTURE as host } from "@traycer/protocol/host/__fixtures__/host-status-golden-fixture";
 import {
@@ -60,22 +68,106 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("desktop link sign-in", () => {
+  const signIn = staging.signInWithLinkCode;
+  assert.isDefined(signIn);
+  const link = "https://dev.traycer.ai/link?code=ABCDE-FGHJK";
+  const claim = {
+    status: "claimed",
+    secret: "poll",
+    interval: 1,
+    matchCode: "07",
+  };
+  const approval = {
+    token: "access",
+    refreshToken: "refresh",
+    familyId: "family",
+  };
+
+  it.each([
+    "https://traycer.ai/link?code=ABCDE-FGHJK",
+    link + "&code=12345-67890",
+    link + "#fragment",
+    "https://dev.traycer.ai/link?code=short",
+  ])("rejects %s before making a claim", async (raw) => {
+    await expect(
+      signIn(raw, new AbortController().signal, vi.fn()),
+    ).rejects.toThrow(/link code/);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it("shows both comparison digits while waiting and signs in after approval", async () => {
+    http
+      .mockResolvedValueOnce(Response.json(claim))
+      .mockResolvedValueOnce(new Response(null, { status: 428 }))
+      .mockResolvedValueOnce(Response.json(approval))
+      .mockResolvedValueOnce(identityResponse());
+    const show = vi.fn();
+    const pending = signIn(link, new AbortController().signal, show);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(show).toHaveBeenCalledExactlyOnceWith("07");
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+    const [[url, request], [, poll]] = http.mock.calls;
+    expect(url).toBe("https://authn.dev.traycer.ai/api/v3/auth/link/claim");
+    assert(typeof request?.body === "string");
+    expect(JSON.parse(request.body)).toMatchObject({
+      code: "ABCDEFGHJK",
+      acceptMatchCode: true,
+    });
+    assert(typeof poll?.body === "string");
+    expect(JSON.parse(poll.body)).toEqual({ secret: claim.secret });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(pending).resolves.toMatchObject({ userId: user.user.id });
+    expect(SecureStore.setItemAsync).toHaveBeenCalledExactlyOnceWith(
+      "staging.access",
+      approval.token,
+      expect.anything(),
+    );
+  });
+
+  it("abandons an in-flight poll and ignores approval after cancellation", async () => {
+    const late = Promise.withResolvers<Response>();
+    http
+      .mockResolvedValueOnce(Response.json(claim))
+      .mockReturnValueOnce(late.promise);
+    const attempt = new AbortController();
+    const pending = signIn("abcde fghjk", attempt.signal, vi.fn());
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(http).toHaveBeenLastCalledWith(
+      "https://authn.dev.traycer.ai/api/v3/auth/link/token",
+      expect.anything(),
+    );
+    attempt.abort();
+    await expect(pending).rejects.toThrow();
+    late.resolve(Response.json(approval));
+    await vi.runAllTimersAsync();
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+  });
+});
+
 it("polls staging until approved, saves only the access token and lists the user's online computers", async () => {
   http
     .mockResolvedValueOnce(Response.json(code))
     .mockResolvedValueOnce(new Response(null, { status: 428 }));
   queueApproval();
   const show = vi.fn();
+  const startedAt = Date.now();
   const pending = staging.signIn(show, new AbortController().signal);
   await vi.advanceTimersByTimeAsync(2000);
   const account = await pending;
   expect(show).toHaveBeenCalledWith(
     code.user_code,
     code.verification_uri_complete,
+    {
+      expiresAtMs: startedAt + code.expires_in * 1000,
+      verificationUri: code.verification_uri,
+    },
   );
   const [url, poll] = http.mock.calls[1];
   expect(url).toBe("https://authn.dev.traycer.ai/api/v3/auth/device/token");
-  expect(JSON.parse(String(poll?.body))).toEqual({
+  assert(typeof poll?.body === "string");
+  expect(JSON.parse(poll.body)).toEqual({
     device_code: code.device_code,
     client_id: "mobile",
   });
