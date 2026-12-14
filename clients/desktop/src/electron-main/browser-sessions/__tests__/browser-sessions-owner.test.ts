@@ -3412,6 +3412,292 @@ describe("desktop DevTools port reports", () => {
     registry.dispose();
   });
 
+  describe("identity signing and the preparation gate", () => {
+    const PROTOCOLS = [
+      {
+        name: "hybrid",
+        frame: "desktopIdentityHybridAttest",
+        challenge: emitHybridIdentityChallenge,
+      },
+      {
+        name: "classical",
+        frame: "desktopIdentityAttest",
+        challenge: emitLegacyIdentityChallenge,
+      },
+    ] as const;
+    const CASES = PROTOCOLS.flatMap((protocol) =>
+      (["returns null", "rejects"] as const).map(
+        (failure) => [protocol, failure] as const,
+      ),
+    );
+    const noop = (): void => undefined;
+
+    it.each(CASES)(
+      "re-enables new preparations when the same open %s stream attests after its signer %s",
+      async (protocol, failure) => {
+        const harness = createRegistryHarness();
+        let calls = 0;
+        const answer = <T>(fixture: T): Promise<T | null> => {
+          calls += 1;
+          if (calls > 1) return Promise.resolve(fixture);
+          return failure === "returns null"
+            ? Promise.resolve(null)
+            : Promise.reject(new Error("fixture signing failure"));
+        };
+        if (protocol.name === "hybrid")
+          harness.jar.port.attestHybridDesktopIdentity = () =>
+            answer(HYBRID_DESKTOP_IDENTITY_FIXTURE);
+        else
+          harness.jar.port.attestDesktopIdentity = () =>
+            answer(DESKTOP_IDENTITY_FIXTURE);
+        const registry = new BrowserSessionsRegistry(harness.deps);
+        const session = await openLiveStream(
+          harness,
+          registry,
+          "window-recover",
+        );
+        let unavailable = 0;
+        const held = registry.acquirePreparation(
+          "window-recover",
+          OPEN_REQUEST,
+          () => {
+            unavailable += 1;
+          },
+        );
+        if (held === null) throw new Error("expected a held preparation");
+
+        protocol.challenge(session, "fail");
+        await vi.waitFor(() => expect(unavailable).toBe(1));
+        expect(
+          registry.acquirePreparation("window-recover", OPEN_REQUEST, noop),
+        ).toBeNull();
+
+        protocol.challenge(session, "retry");
+        await vi.waitFor(() =>
+          expect(session.framesOfKind(protocol.frame)).toHaveLength(1),
+        );
+        const recovered = registry.acquirePreparation(
+          "window-recover",
+          OPEN_REQUEST,
+          noop,
+        );
+        expect(recovered).not.toBeNull();
+        recovered?.();
+        registry.dispose();
+      },
+    );
+
+    it("recovers after a held reconnect that continues the same connection", async () => {
+      const harness = createRegistryHarness();
+      let calls = 0;
+      harness.jar.port.attestHybridDesktopIdentity = () => {
+        calls += 1;
+        return Promise.resolve(
+          calls === 1 ? null : HYBRID_DESKTOP_IDENTITY_FIXTURE,
+        );
+      };
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      const session = await openLiveStream(
+        harness,
+        registry,
+        "window-continue",
+      );
+      let unavailable = 0;
+      const held = registry.acquirePreparation(
+        "window-continue",
+        OPEN_REQUEST,
+        () => {
+          unavailable += 1;
+        },
+      );
+      if (held === null) throw new Error("expected a held preparation");
+      emitHybridIdentityChallenge(session, "fail");
+      await vi.waitFor(() => expect(unavailable).toBe(1));
+
+      session.emitContinuityStatus("reconnecting", "held");
+      session.emitContinuityStatus("open", "continued");
+      expect(
+        registry.acquirePreparation("window-continue", OPEN_REQUEST, noop),
+      ).toBeNull();
+      emitHybridIdentityChallenge(session, "retry");
+      await vi.waitFor(() =>
+        expect(
+          session.framesOfKind("desktopIdentityHybridAttest"),
+        ).toHaveLength(1),
+      );
+      const recovered = registry.acquirePreparation(
+        "window-continue",
+        OPEN_REQUEST,
+        noop,
+      );
+      expect(recovered).not.toBeNull();
+      recovered?.();
+      registry.dispose();
+    });
+
+    it.each([
+      ["closes", (session: FakeStreamSession) => session.emitStatus("closed")],
+      [
+        "is refused",
+        (session: FakeStreamSession) => session.emitFatal("Unauthorized."),
+      ],
+      [
+        "is incompatible",
+        (session: FakeStreamSession) =>
+          session.emitIncompatible("browser.sessions", "Unsupported"),
+      ],
+    ] as const)(
+      "never lets an attestation revive a renderer-held stream that %s",
+      async (_name, end) => {
+        const harness = createRegistryHarness();
+        const pending = deferred<
+          typeof HYBRID_DESKTOP_IDENTITY_FIXTURE | null
+        >();
+        let calls = 0;
+        harness.jar.port.attestHybridDesktopIdentity = () => {
+          calls += 1;
+          return calls === 1
+            ? pending.promise
+            : Promise.resolve(HYBRID_DESKTOP_IDENTITY_FIXTURE);
+        };
+        const registry = new BrowserSessionsRegistry(harness.deps);
+        const session = await openLiveStream(harness, registry, "window-ended");
+        emitHybridIdentityChallenge(session, "in-flight");
+        end(session);
+        // A refusal invalidates the host's directory row, and a later frame
+        // would then evict this stream, so `acquirePreparation` would open a
+        // new one. Republish the row so every check below reads the same stream.
+        harness.publishDirectoryEntry(OPEN_REQUEST.hostId, LOCAL_HOST_ENTRY);
+        const streamsOpened = harness.clients.length;
+
+        pending.resolve(HYBRID_DESKTOP_IDENTITY_FIXTURE);
+        await pending.promise;
+        await settle();
+        expect(session.framesOfKind("desktopIdentityHybridAttest")).toEqual([]);
+        expect(
+          registry.acquirePreparation("window-ended", OPEN_REQUEST, noop),
+        ).toBeNull();
+
+        emitHybridIdentityChallenge(session, "after-end");
+        await settle();
+
+        expect(session.framesOfKind("desktopIdentityHybridAttest")).toEqual([]);
+        expect(
+          registry.acquirePreparation("window-ended", OPEN_REQUEST, noop),
+        ).toBeNull();
+        expect(harness.clients).toHaveLength(streamsOpened);
+        registry.dispose();
+      },
+    );
+
+    it("keeps an adopted demand-only 2.1 stream unavailable after it attests", async () => {
+      const harness = createRegistryHarness();
+      harness.jar.port.attestDesktopIdentity = () =>
+        Promise.resolve(DESKTOP_IDENTITY_FIXTURE);
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      let unavailable = 0;
+      const held = registry.acquirePreparation(
+        "window-legacy-21",
+        OPEN_REQUEST,
+        () => {
+          unavailable += 1;
+        },
+      );
+      if (held === null) throw new Error("expected a held preparation");
+      registry.open("window-legacy-21", OPEN_REQUEST);
+      await Promise.resolve();
+      await Promise.resolve();
+      const session = harness.clients[harness.clients.length - 1]?.sessions[0];
+      if (session === undefined) throw new Error("no stream was subscribed");
+      session.negotiatedSchemaVersion = { major: 2, minor: 1 };
+      session.emitStatus("open");
+      session.emit(snapshotFrame(), null);
+      await vi.waitFor(() => expect(unavailable).toBe(1));
+
+      session.emit(
+        {
+          kind: "desktopIdentityChallenge",
+          hasBinaryPayload: false,
+          requestId: "chal-21",
+          nonce: "bm9uY2U=",
+        },
+        null,
+      );
+      await vi.waitFor(() =>
+        expect(session.framesOfKind("desktopIdentityAttest")).toHaveLength(1),
+      );
+
+      expect(
+        registry.acquirePreparation("window-legacy-21", OPEN_REQUEST, noop),
+      ).toBeNull();
+      registry.dispose();
+    });
+
+    it("does not let a superseded connection's late attestation revive the new connection's refused preparations", async () => {
+      const harness = createRegistryHarness();
+      const stale = deferred<typeof HYBRID_DESKTOP_IDENTITY_FIXTURE | null>();
+      let calls = 0;
+      harness.jar.port.attestHybridDesktopIdentity = () => {
+        calls += 1;
+        return calls === 1 ? stale.promise : Promise.resolve(null);
+      };
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      const session = await openLiveStream(
+        harness,
+        registry,
+        "window-superseded",
+      );
+      emitHybridIdentityChallenge(session, "old");
+      session.emitStatus("reconnecting");
+      session.emitStatus("open");
+      session.emit(snapshotFrame(), null);
+      let unavailable = 0;
+      const held = registry.acquirePreparation(
+        "window-superseded",
+        OPEN_REQUEST,
+        () => {
+          unavailable += 1;
+        },
+      );
+      if (held === null) throw new Error("expected a held preparation");
+      emitHybridIdentityChallenge(session, "new");
+      await vi.waitFor(() => expect(unavailable).toBe(1));
+
+      stale.resolve(HYBRID_DESKTOP_IDENTITY_FIXTURE);
+      await stale.promise;
+      await settle();
+
+      expect(session.framesOfKind("desktopIdentityHybridAttest")).toEqual([]);
+      expect(
+        registry.acquirePreparation("window-superseded", OPEN_REQUEST, noop),
+      ).toBeNull();
+      registry.dispose();
+    });
+
+    it("drops an attestation that settles after the registry is disposed", async () => {
+      const harness = createRegistryHarness();
+      const pending = deferred<typeof HYBRID_DESKTOP_IDENTITY_FIXTURE | null>();
+      harness.jar.port.attestHybridDesktopIdentity = () => pending.promise;
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      const session = await openLiveStream(
+        harness,
+        registry,
+        "window-disposed",
+      );
+      emitHybridIdentityChallenge(session, "in-flight");
+
+      registry.dispose();
+      pending.resolve(HYBRID_DESKTOP_IDENTITY_FIXTURE);
+      await pending.promise;
+      await settle();
+
+      expect(session.framesOfKind("desktopIdentityHybridAttest")).toEqual([]);
+      expect(
+        registry.acquirePreparation("window-disposed", OPEN_REQUEST, noop),
+      ).toBeNull();
+    });
+  });
+
   it("does not report a local DevTools port on a remote connection", async () => {
     const harness = createRegistryHarness();
     let reads = 0;
