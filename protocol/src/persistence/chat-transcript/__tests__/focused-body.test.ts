@@ -706,7 +706,7 @@ describe("focusedTurnBody envelope copies", () => {
     }
   });
 
-  it("derives turn details across records, clears usage while running, and resolves profile label fallbacks", () => {
+  it("derives turn details across records, keeps the recorded cost while running, and resolves profile label fallbacks", () => {
     const rec1 = assistantTurnWith(
       [text({ blockId: "draft-1", text: "working", timestamp: 5 })],
       "t-multi",
@@ -801,7 +801,12 @@ describe("focusedTurnBody envelope copies", () => {
     const runningBody = buildTurnBody([rec1, rec2], [], "t-multi", true);
     for (const record of runningBody.records) {
       if (record.role === "assistant") {
-        expect(record.usage).toBeNull();
+        expect(record.usage).toEqual({
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          costUsd: 7.43,
+        });
       }
     }
 
@@ -1514,5 +1519,288 @@ describe("focusedTurnBody assembly", () => {
     const model = input.models.get(0);
     expect(model?.pendingInterviewIds).toEqual(["interview-1"]);
     expect(model?.pendingApprovalIds).toEqual(["approval-1"]);
+  });
+});
+
+describe("focusedTurnBody folded edits by the app's rules", () => {
+  const STEER_USER = userMessageWith("m-s", PERSON_SENDER, PLAIN_DOC, {});
+  const steerBlock = steer({
+    blockId: "s-1",
+    queueItemId: "q-1",
+    messageId: "m-s",
+    sender: PERSON_SENDER,
+  });
+  const asked = (blockId: string, filePath: string, requestId: string) =>
+    fileChange({
+      blockId,
+      filePath,
+      request: { ...PERMISSION_REQUEST_STAMP, requestId },
+    });
+
+  it("keeps the card a folded edit nests under, across a steer", () => {
+    const turn = assistantTurnWith(
+      [
+        subagent({ blockId: "B" }),
+        asked("ap:file-change:0", "first.ts", "r-0"),
+        steerBlock,
+        fileChange({
+          blockId: "ap:file-change:1",
+          filePath: "next.ts",
+          request: null,
+          parentBlockId: "B",
+        }),
+      ],
+      "t-b1",
+      {},
+    );
+    const body = buildTurnBody([STEER_USER, turn], [], "t-b1", false);
+    expect(body.foldedEditIds).toEqual(["ap:file-change:1"]);
+    const copies = assistantBlocksOf(body);
+    expect(copies.map((block) => block.blockId)).toContain("B");
+    expect(
+      copies.find((block) => block.blockId === "ap:file-change:1")
+        ?.parentBlockId,
+    ).toBe("B");
+  });
+
+  it("keeps every card of a folded edit's parent chain", () => {
+    const turn = assistantTurnWith(
+      [
+        subagent({ blockId: "A" }),
+        subagent({ blockId: "B", parentBlockId: "A" }),
+        asked("ap:file-change:0", "first.ts", "r-0"),
+        steerBlock,
+        fileChange({
+          blockId: "ap:file-change:1",
+          filePath: "next.ts",
+          request: null,
+          parentBlockId: "B",
+        }),
+      ],
+      "t-b1-deep",
+      {},
+    );
+    const body = buildTurnBody([STEER_USER, turn], [], "t-b1-deep", false);
+    expect(body.foldedEditIds).toEqual(["ap:file-change:1"]);
+    const ids = assistantBlocksOf(body).map((block) => block.blockId);
+    expect(ids).toContain("A");
+    expect(ids).toContain("B");
+  });
+
+  it("declines a slice holding two asking edits of one approval", () => {
+    const turn = assistantTurnWith(
+      [
+        subagent({ blockId: "B" }),
+        asked("ap:file-change:0", "first.ts", "r-0"),
+        fileChange({
+          blockId: "ap:file-change:1",
+          filePath: "next.ts",
+          request: null,
+        }),
+        fileChange({
+          ...asked("ap:file-change:2", "nested.ts", "r-2"),
+          parentBlockId: "B",
+        }),
+      ],
+      "t-b2",
+      {},
+    );
+    expect(declinedOf([turn], [], "t-b2", false)).toBe("folded-edits");
+  });
+
+  it("declines when a block a slice names is not in the records", () => {
+    const first = assistantTurnWith(
+      [asked("ap:file-change:0", "first.ts", "r-0")],
+      "t-sf3",
+      { messageId: "m-r1" },
+    );
+    const second = assistantTurnWith(
+      [
+        fileChange({
+          blockId: "ap:file-change:1",
+          filePath: "next.ts",
+          request: null,
+        }),
+      ],
+      "t-sf3",
+      { messageId: "m-r2" },
+    );
+    const whole = turnInputOf([first, second], [], "t-sf3", false);
+    expect(bodyOf(whole).foldedEditIds).toEqual(["ap:file-change:1"]);
+    const withheld = { ...whole, records: [first] };
+    expect(focusedTurnBody(withheld)).toEqual({ declined: "missing-input" });
+  });
+
+  it("does not fold an edit of another approval in the same slice", () => {
+    const turn = assistantTurnWith(
+      [
+        asked("ap:file-change:0", "first.ts", "r-0"),
+        fileChange({
+          blockId: "other:file-change:1",
+          filePath: "next.ts",
+          request: null,
+        }),
+      ],
+      "t-wrong-prefix",
+      {},
+    );
+    const body = buildTurnBody([turn], [], "t-wrong-prefix", false);
+    expect(body.foldedEditIds).toEqual([]);
+    expect(assistantBlocksOf(body).map((block) => block.blockId)).not.toContain(
+      "other:file-change:1",
+    );
+  });
+
+  it("folds by the last marker of a block id", () => {
+    const turn = assistantTurnWith(
+      [
+        asked("a:file-change:b:file-change:0", "first.ts", "r-0"),
+        fileChange({
+          blockId: "a:file-change:b:file-change:1",
+          filePath: "next.ts",
+          request: null,
+        }),
+        fileChange({
+          blockId: "a:file-change:c:file-change:1",
+          filePath: "decoy.ts",
+          request: null,
+        }),
+      ],
+      "t-marker",
+      {},
+    );
+    const body = buildTurnBody([turn], [], "t-marker", false);
+    expect(body.foldedEditIds).toEqual(["a:file-change:b:file-change:1"]);
+  });
+});
+
+describe("focusedTurnBody details", () => {
+  const usageOf = (costUsd: number | null) =>
+    costUsd === null
+      ? null
+      : { inputTokens: 1, outputTokens: 1, totalTokens: 2, costUsd };
+
+  function copiesOf(body: FocusedTurnBody) {
+    return body.records.flatMap((record) =>
+      record.role === "assistant" ? [record] : [],
+    );
+  }
+
+  it("carries a running turn's recorded cost, and its bytes and versions hold still when only its time moves", () => {
+    const at = (timestamp: number) =>
+      buildTurnBody(
+        [
+          assistantTurnWith([sendToPerson({ blockId: "send-1" })], "t-cost", {
+            startedAt: 1000,
+            timestamp,
+            usage: usageOf(3),
+          }),
+        ],
+        [],
+        "t-cost",
+        true,
+      );
+    const early = at(1800);
+    const late = at(2400);
+    for (const copy of copiesOf(early)) expect(copy.usage?.costUsd).toBe(3);
+    expect(late.bytes).toBe(early.bytes);
+    expect(late.slices.get(0)?.version).toBe(early.slices.get(0)?.version);
+  });
+
+  it("gives a turn whose only send carries a request no details, and a lifted send details", () => {
+    const extra = { reasoningEffort: "high", usage: usageOf(5) };
+    const asking = assistantTurnWith(
+      [sendToPerson({ blockId: "send-ask", request: INPUT_REQUEST_STAMP })],
+      "t-ask",
+      extra,
+    );
+    for (const copy of copiesOf(buildTurnBody([asking], [], "t-ask", false))) {
+      expect(copy.reasoningEffort).toBeNull();
+      expect(copy.usage).toBeNull();
+    }
+
+    const lifted = assistantTurnWith(
+      [
+        subagent({ blockId: "card-1" }),
+        sendToPerson({ blockId: "send-lifted", parentBlockId: "card-1" }),
+      ],
+      "t-lifted",
+      extra,
+    );
+    const copies = copiesOf(buildTurnBody([lifted], [], "t-lifted", false));
+    expect(copies.length).toBeGreaterThan(0);
+    for (const copy of copies) {
+      expect(copy.reasoningEffort).toBe("high");
+      expect(copy.usage?.costUsd).toBe(5);
+    }
+  });
+
+  it("takes the first present effort, tier and variable, the last profile and the latest cost", () => {
+    const rec1 = assistantTurnWith(
+      [text({ blockId: "draft", text: "working" })],
+      "t-latest",
+      {
+        messageId: "m-1",
+        reasoningEffort: "low",
+        serviceTier: "fast",
+        envCredentialVar: "A_VAR",
+        turnProfile: { profileId: "p1", labelSnapshot: "Old" },
+        usage: usageOf(1),
+      },
+    );
+    const rec2 = assistantTurnWith(
+      [sendToPerson({ blockId: "send-latest" })],
+      "t-latest",
+      {
+        messageId: "m-2",
+        reasoningEffort: "high",
+        serviceTier: "slow",
+        envCredentialVar: "B_VAR",
+        turnProfile: { profileId: "p2", labelSnapshot: "Work" },
+        usage: usageOf(4),
+      },
+    );
+    const rec3 = assistantTurnWith([text({ blockId: "tail" })], "t-latest", {
+      messageId: "m-3",
+      reasoningEffort: null,
+      serviceTier: null,
+      envCredentialVar: null,
+      usage: null,
+    });
+    const copies = copiesOf(
+      buildTurnBody([rec1, rec2, rec3], [], "t-latest", false),
+    );
+    expect(copies.length).toBeGreaterThan(0);
+    for (const copy of copies) {
+      expect(copy.reasoningEffort).toBe("low");
+      expect(copy.serviceTier).toBe("fast");
+      expect(copy.envCredentialVar).toBe("A_VAR");
+      expect(copy.turnProfile?.labelSnapshot).toBe("Work");
+      expect(copy.usage?.costUsd).toBe(4);
+    }
+  });
+
+  it("carries the cost of an interrupted, a stopped and an eventless turn", () => {
+    const cases: readonly (readonly [string, readonly OpenChatEvent[]])[] = [
+      [
+        "t-int",
+        [eventOf("turn.interrupted", { eventId: "e-i", turnId: "t-int" })],
+      ],
+      [
+        "t-stop",
+        [eventOf("turn.stopped", { eventId: "e-s", turnId: "t-stop" })],
+      ],
+      ["t-none", []],
+    ];
+    for (const [turnId, events] of cases) {
+      const turn = assistantTurnWith(
+        [sendToPerson({ blockId: `send-${turnId}` })],
+        turnId,
+        { usage: usageOf(2.5) },
+      );
+      const copies = copiesOf(buildTurnBody([turn], events, turnId, false));
+      expect(copies.length).toBeGreaterThan(0);
+      for (const copy of copies) expect(copy.usage?.costUsd).toBe(2.5);
+    }
   });
 });
