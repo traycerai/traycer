@@ -615,7 +615,11 @@ function settleLeftMarkedSend(input: {
       },
       sameAccount,
     ).then((returned) => {
-      logLandingSendStop("left-send", { pendingId: send.id, step: "return", returned });
+      logLandingSendStop("left-send", {
+        pendingId: send.id,
+        step: "return",
+        returned,
+      });
       if (!returned) {
         retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
         return;
@@ -629,7 +633,11 @@ function settleLeftMarkedSend(input: {
   };
   // A draft main proves another send took is not given back as a second copy.
   const giveBack = (reason: string): void => {
-    logLandingSendStop("left-send", { pendingId: send.id, step: "give-back", reason });
+    logLandingSendStop("left-send", {
+      pendingId: send.id,
+      step: "give-back",
+      reason,
+    });
     void dropTakenSourceMarkedSend(send.id, sameAccount).then((dropped) => {
       if (!dropped) returnToDrafts();
     });
@@ -658,7 +666,10 @@ function settleLeftMarkedSend(input: {
     if (verdict === "exists")
       void confirmExistingMarkedSend(send.id, sameAccount).then((confirmed) => {
         if (!confirmed) {
-          logLandingSendStop("left-send", { pendingId: send.id, step: "confirm-existing-held" });
+          logLandingSendStop("left-send", {
+            pendingId: send.id,
+            step: "confirm-existing-held",
+          });
           retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
         }
       });
@@ -3599,7 +3610,8 @@ function usePendingCaptureNeedsHostUpdate(input: {
   readonly initialMessage?:
     | {
         readonly browserAnnotations?:
-          readonly BrowserAnnotationRecord[] | undefined;
+          | readonly BrowserAnnotationRecord[]
+          | undefined;
       }
     | null
     | undefined;

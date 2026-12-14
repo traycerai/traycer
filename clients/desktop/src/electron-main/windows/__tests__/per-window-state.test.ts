@@ -948,7 +948,9 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         const kept = { ...pendingReturnDraft("kept"), closed: false };
         await owed.windows.update("writer", {
           landingAdmissionId: owed.accounts.current().admissionId,
-          landingDraftEdits: [{ kind: "create", draft: kept, clearRevision: 0 }],
+          landingDraftEdits: [
+            { kind: "create", draft: kept, clearRevision: 0 },
+          ],
         });
         owed.refuseLineageOnce();
         expect(await owed.retire()).toBe(false);
@@ -958,7 +960,9 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         }
         // The last window of the account keeps its drafts under its own id.
         expect(
-          owed.store.getWindowSnapshots().writer?.landingDrafts.map(({ id }) => id),
+          owed.store
+            .getWindowSnapshots()
+            .writer?.landingDrafts.map(({ id }) => id),
         ).toEqual([kept.id]);
         // A kept draft retired elsewhere brings that window's rows back to
         // reconcile; the moved source still has no writer.
@@ -1156,7 +1160,12 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       const { admissionId } = cold.accounts.current();
       const { windows, store } = cold;
       const absent = () =>
-        windows.stagedLandingSourceAbsent("reader", "alice", admissionId, source);
+        windows.stagedLandingSourceAbsent(
+          "reader",
+          "alice",
+          admissionId,
+          source,
+        );
       const before = store.changeCount();
       expect(absent()).toBe(true);
       expect(
@@ -1533,7 +1542,11 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       activeLandingDraftId: null,
       activeRoute: null,
     });
-    const shown = landingStagingShown(windows, () => true, () => null);
+    const shown = landingStagingShown(
+      windows,
+      () => true,
+      () => null,
+    );
     const slot = `landing:host-1:${draft.id}`;
     const pins = new Map<string, string>();
     expect(shown(slot, pins)).toBe(false);

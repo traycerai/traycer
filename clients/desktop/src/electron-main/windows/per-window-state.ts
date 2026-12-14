@@ -906,22 +906,24 @@ export class PerWindowState {
       isEligible: (windowId: string) => boolean,
     ) => void,
   ): () => void {
-    return this.store?.onDurableLandingClaim((owner) => {
-      for (const [windowId, binding] of this.landingBindings) {
-        if (credentialAccountHash(binding.accountId) !== owner) continue;
-        const isEligible = (candidate: string): boolean => {
-          const current = this.landingBindings.get(candidate);
-          return (
-            current?.accountId === binding.accountId &&
-            current.writeAdmissionId === binding.writeAdmissionId &&
-            this.isLandingBound(candidate)
-          );
-        };
-        if (!isEligible(windowId)) continue;
-        listener(binding.accountId, isEligible);
-        break;
-      }
-    }) ?? (() => undefined);
+    return (
+      this.store?.onDurableLandingClaim((owner) => {
+        for (const [windowId, binding] of this.landingBindings) {
+          if (credentialAccountHash(binding.accountId) !== owner) continue;
+          const isEligible = (candidate: string): boolean => {
+            const current = this.landingBindings.get(candidate);
+            return (
+              current?.accountId === binding.accountId &&
+              current.writeAdmissionId === binding.writeAdmissionId &&
+              this.isLandingBound(candidate)
+            );
+          };
+          if (!isEligible(windowId)) continue;
+          listener(binding.accountId, isEligible);
+          break;
+        }
+      }) ?? (() => undefined)
+    );
   }
 
   retiredLandingPickKeys(accountId: string | null): ReadonlySet<string> {
@@ -1331,7 +1333,11 @@ export class PerWindowState {
       // After restart a missing epoch cannot prove a previously moved source.
       const owner = removed ?? { windowId, ownershipEpoch: null };
       if (
-        !this.ownsLandingIncarnation(owner.windowId, draftId, owner.ownershipEpoch)
+        !this.ownsLandingIncarnation(
+          owner.windowId,
+          draftId,
+          owner.ownershipEpoch,
+        )
       )
         return { kind: "held" };
       for (const snapshot of this.snapshots.values()) {
@@ -1625,7 +1631,8 @@ export class PerWindowState {
     const current = () =>
       stillCurrent() &&
       bound() &&
-      this.landingBindings.get(windowId)?.writeAdmissionId === writeAdmissionId &&
+      this.landingBindings.get(windowId)?.writeAdmissionId ===
+        writeAdmissionId &&
       this.readAcceptedClear() === clearRevision;
     if (!current()) return false;
 
@@ -2803,7 +2810,10 @@ export class PerWindowState {
     survivors: readonly string[],
   ): boolean {
     const binding = this.landingBindings.get(windowId);
-    if (this.accounts !== null && (binding === undefined || !this.isLandingBound(windowId)))
+    if (
+      this.accounts !== null &&
+      (binding === undefined || !this.isLandingBound(windowId))
+    )
       return false;
     const moving = new Set(this.pendingLandingMoves.values());
     const held = this.reconcileLandingSnapshot(

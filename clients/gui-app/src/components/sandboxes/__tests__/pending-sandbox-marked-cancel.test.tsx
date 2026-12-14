@@ -170,9 +170,9 @@ describe("a claimed marked row whose sandbox ended", () => {
       expect(main.commits).toBe(1);
     });
     expect(main.returnReasons).toEqual(["sandbox-ended"]);
-    expect(
-      main.drafts.get(recoveryDraftIdOf(row.id)),
-    ).toMatchObject({ text: "fix the login bug" });
+    expect(main.drafts.get(recoveryDraftIdOf(row.id))).toMatchObject({
+      text: "fix the login bug",
+    });
     expect(main.raw(row.pendingKey)).toBe("null");
     expect(createChatCalls()).toEqual([]);
     expect(syncCount("refuse-driver")).toBe(0);

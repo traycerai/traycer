@@ -621,12 +621,9 @@ async function bootOneWindow(
 
 /** What the person ends up with once the quit has been decided. */
 async function quitOutcome(): Promise<"app quit" | "app stayed open"> {
-  await vi.waitFor(
-    () => {
-      expect(shell.quitCompleted + shell.quitStayedOpen).toBeGreaterThan(0);
-    },
-    UNTIL_SETTLED,
-  );
+  await vi.waitFor(() => {
+    expect(shell.quitCompleted + shell.quitStayedOpen).toBeGreaterThan(0);
+  }, UNTIL_SETTLED);
   return shell.quitCompleted > 0 ? "app quit" : "app stayed open";
 }
 
@@ -704,12 +701,9 @@ describe("quit with several windows", () => {
     // B is the most recently used window; it is asked and answers `proceed`
     // from its own empty registry. A's question is the only thing that may
     // decide the quit: wait until either A is asked or the quit has gone ahead.
-    await vi.waitFor(
-      () => {
-        expect(a.quitQuestions.length + shell.quitCompleted).toBeGreaterThan(0);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(a.quitQuestions.length + shell.quitCompleted).toBeGreaterThan(0);
+    }, UNTIL_SETTLED);
     expect(shell.quitCompleted).toBe(0);
     expect(a.quitQuestions).toHaveLength(1);
 
@@ -817,12 +811,9 @@ describe("closing a window", () => {
       a.window.close();
 
       expect(a.window.isDestroyed()).toBe(false);
-      await vi.waitFor(
-        () => {
-          expect(a.quitQuestions).toHaveLength(1);
-        },
-        UNTIL_SETTLED,
-      );
+      await vi.waitFor(() => {
+        expect(a.quitQuestions).toHaveLength(1);
+      }, UNTIL_SETTLED);
       expect(a.window.isDestroyed()).toBe(false);
     });
 
@@ -869,12 +860,9 @@ describe("a relaunch", () => {
     await acceptMoveToApplications();
     // The veto comes before Electron's move: no move has been started.
     expect(shell.relocationMoves).toBe(0);
-    await vi.waitFor(
-      () => {
-        expect(a.answers).toEqual(["userCancelled"]);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(a.answers).toEqual(["userCancelled"]);
+    }, UNTIL_SETTLED);
 
     expect(shell.relocationMoves).toBe(0);
     expect(shell.quitCompleted).toBe(0);
@@ -899,12 +887,9 @@ describe("a relaunch", () => {
     // Cancelled: nothing was handed to the updater and the app is still open.
     // The app-wide check below is a round trip through every window, so by the
     // time it answers the cancelled install has had its say.
-    await vi.waitFor(
-      () => {
-        expect(b.answers).toEqual(["userCancelled"]);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(b.answers).toEqual(["userCancelled"]);
+    }, UNTIL_SETTLED);
     expect(
       await invoke(RunnerHostInvoke.unsyncableWorkAcrossWindows, b.window),
     ).toEqual({ epics: [UNSYNCABLE_WORDS], otherWindowsUnknown: false });
@@ -947,26 +932,20 @@ describe("a renderer that acknowledges the close question and then wedges", () =
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
     a.window.close();
-    await vi.waitFor(
-      () => {
-        expect(a.heldCount).toBe(1);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(a.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
     // The renderer is alive but never answers. Give main five minutes.
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     const askedBefore = a.quitQuestions.length + shell.dialogCalls.length;
 
     a.window.close();
 
-    await vi.waitFor(
-      () => {
-        expect(
-          a.quitQuestions.length + shell.dialogCalls.length,
-        ).toBeGreaterThan(askedBefore);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(a.quitQuestions.length + shell.dialogCalls.length).toBeGreaterThan(
+        askedBefore,
+      );
+    }, UNTIL_SETTLED);
     expect(a.window.isDestroyed()).toBe(false);
   });
 });
@@ -982,24 +961,18 @@ describe("words that appear after the last unsynced check", () => {
     shell.quit();
     // Both windows were clean, so the gate passed, and the host question (main
     // asks it natively here: no window listens for the modal) is now open.
-    await vi.waitFor(
-      () => {
-        expect(shell.pendingDialogs).toHaveLength(1);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(1);
+    }, UNTIL_SETTLED);
     await b.push([WORDS]);
     // The person approves the host question: keep the host running and quit.
     shell.pendingDialogs[0].resolve({ response: 0 });
 
     // The last check finds words nobody was asked about, so the attempt shows
     // the one system box instead of quitting on the earlier clean answer.
-    await vi.waitFor(
-      () => {
-        expect(shell.pendingDialogs).toHaveLength(2);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(2);
+    }, UNTIL_SETTLED);
     expect(shell.dialogCalls.at(-1)).toMatchObject({
       type: "warning",
       message: "Traycer could not check for unsaved changes.",
@@ -1020,31 +993,22 @@ describe("words that appear after the last unsynced check", () => {
     b.typeAfterFreshReply = [WORDS];
 
     b.window.close();
-    await vi.waitFor(
-      () => {
-        expect(b.quitQuestions.length > 0 || b.window.isDestroyed()).toBe(true);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(b.quitQuestions.length > 0 || b.window.isDestroyed()).toBe(true);
+    }, UNTIL_SETTLED);
     // Teardown may only follow the last answer.
     expect(shell.captureStarted).toBe(0);
     expect(b.window.isDestroyed()).toBe(false);
-    await vi.waitFor(
-      () => {
-        expect(b.heldCount).toBe(1);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(b.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
     await b.answerHeld("userCancelled");
     // A close made while the refused one is still finishing only joins it, so
     // the person's question reaching them again is the settle point.
-    await vi.waitFor(
-      () => {
-        b.window.close();
-        expect(b.heldCount).toBe(1);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      b.window.close();
+      expect(b.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
 
     expect(shell.captureStarted).toBe(0);
     expect(b.window.isDestroyed()).toBe(false);

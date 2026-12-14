@@ -29,7 +29,10 @@ import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-muta
  * line offers Stop as legacy's does. Each stop verb records how many Stop
  * intents main had taken when it ran.
  */
-async function stoppableRow(): Promise<{ readonly row: MarkedRow; readonly intentsAtVerb: number[] }> {
+async function stoppableRow(): Promise<{
+  readonly row: MarkedRow;
+  readonly intentsAtVerb: number[];
+}> {
   const row = await seedRefusedMarkedRow();
   answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
   act(() => {
@@ -67,7 +70,10 @@ describe("a marked row's Stop, recorded by main and given back to its Start-page
       dispatch: null,
     });
     expect(intent?.stopRequestedAt).toBe(intent?.observationRequestedAt);
-    expect(readStagedSandbox(surface)?.failure).toEqual({ kind: "settings", code: "pending-send-stop" });
+    expect(readStagedSandbox(surface)?.failure).toEqual({
+      kind: "settings",
+      code: "pending-send-stop",
+    });
     expect(main.commits).toBe(0);
 
     await act(async () => {
@@ -117,13 +123,20 @@ describe("a marked row's Stop, recorded by main and given back to its Start-page
     });
 
     await waitFor(() => {
-      expect(readStagedSandbox(surface)?.failure).toEqual({ kind: "settings", code: "stop" });
+      expect(readStagedSandbox(surface)?.failure).toEqual({
+        kind: "settings",
+        code: "stop",
+      });
     });
     await waitFor(() => {
-      expect(screen.getByTestId("sandbox-setup-line").textContent).toContain("Couldn't stop");
+      expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
+        "Couldn't stop",
+      );
     });
     expect(servedPending(row)).toMatchObject({ stopRequested: true });
-    expect(screen.getByTestId("pending-sandbox-message").textContent).toBe("fix the login bug");
+    expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
+      "fix the login bug",
+    );
     expect(syncCount("return-driver")).toBe(0);
     expect(main.commits).toBe(0);
     expect(main.drafts.size).toBe(0);

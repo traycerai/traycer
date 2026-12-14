@@ -83,7 +83,14 @@ function heldReturn(pendingId: string, check: number): "held" {
 export async function finishRecordedPendingLandingReturn(
   request: RecordedPendingLandingReturn,
 ): Promise<"committed" | "held" | "initiator-ended"> {
-  const { id, reservationCurrent, priorCurrent, expectedRaw, expectedRevision, expectedSend } = request;
+  const {
+    id,
+    reservationCurrent,
+    priorCurrent,
+    expectedRaw,
+    expectedRevision,
+    expectedSend,
+  } = request;
   const port = desktopPendingLandingReturn();
   const send = readPendingSandboxSend(id);
   if (

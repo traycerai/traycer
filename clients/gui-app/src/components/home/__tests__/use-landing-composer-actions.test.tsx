@@ -98,14 +98,7 @@ import {
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { toast } from "sonner";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
-import {
-  afterEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {

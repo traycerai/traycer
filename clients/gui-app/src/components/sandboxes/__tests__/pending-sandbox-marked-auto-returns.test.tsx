@@ -25,7 +25,11 @@ function sandboxNow(state: "suspended" | "destroyed"): void {
 }
 
 /** Main recorded one return for `reason` and finished it into the recovery draft; nothing was sent again. */
-async function givenBack(row: MarkedRow, reason: string, creates: number): Promise<unknown> {
+async function givenBack(
+  row: MarkedRow,
+  reason: string,
+  creates: number,
+): Promise<unknown> {
   await waitFor(() => {
     expect(main.commits).toBe(1);
   });
@@ -46,7 +50,9 @@ describe("a marked row given back on its own, where legacy's watched return give
     sandboxNow("suspended");
 
     const destination = await givenBack(row, "cancel", 1);
-    expect(destination).toMatchObject({ target: { kind: "existing", sandboxId: SANDBOX_ID } });
+    expect(destination).toMatchObject({
+      target: { kind: "existing", sandboxId: SANDBOX_ID },
+    });
     await waitFor(() => {
       expect(receiptRecordedFor(row.id)).toMatchObject({
         kind: "rested",
@@ -62,9 +68,14 @@ describe("a marked row given back on its own, where legacy's watched return give
 
     sandboxNow("destroyed");
 
-    expect(await givenBack(row, "cancel", 1)).toMatchObject({ target: { kind: target?.kind } });
+    expect(await givenBack(row, "cancel", 1)).toMatchObject({
+      target: { kind: target?.kind },
+    });
     await waitFor(() => {
-      expect(receiptRecordedFor(row.id)).toMatchObject({ kind: "ended", sandboxId: SANDBOX_ID });
+      expect(receiptRecordedFor(row.id)).toMatchObject({
+        kind: "ended",
+        sandboxId: SANDBOX_ID,
+      });
     });
   });
 });
