@@ -1530,29 +1530,11 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     await page.mouse.move(bubble.left + 30, scroller.top + 2);
     await nextFrames(page, 6);
 
+    expect(await unreachableButtons(subject)).toEqual([]);
     // 13px of row cannot hold a 28px strip.
     expect(
       await subject.line.evaluate((el) => getComputedStyle(el).visibility),
     ).toBe("hidden");
-    const bubbleHandle = await subject.bubble.elementHandle();
-    if (bubbleHandle === null) throw new Error("the bubble is not drawn");
-    const strays = await subject.line.evaluate((line, bubbleElement) => {
-      const bubbleRow = bubbleElement.closest("[data-row-key]");
-      const found: string[] = [];
-      for (const button of line.querySelectorAll("button")) {
-        const box = button.getBoundingClientRect();
-        const hit = document.elementFromPoint(
-          box.left + box.width / 2,
-          box.top + box.height / 2,
-        );
-        if (hit === null || !line.contains(hit)) continue;
-        if (hit.closest("[data-row-key]") !== bubbleRow) {
-          found.push(button.getAttribute("aria-label") ?? "a button");
-        }
-      }
-      return found;
-    }, bubbleHandle);
-    expect(strays).toEqual([]);
   });
 
   test("30px of the bubble in view: the strip is shown, inside the bubble's row and the list", async ({
@@ -1580,10 +1562,34 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     });
     expect(line.top).toBeGreaterThanOrEqual(row.top - 0.5);
     expect(line.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
+    expect(await unreachableButtons(subject)).toEqual([]);
     expect(line.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
     expect(line.bottom).toBeLessThanOrEqual(scroller.bottom + 0.5);
   });
 });
+
+/**
+ * The labels of the strip's drawn buttons whose centre another element covers:
+ * a button that is shown must be clickable where it is drawn.
+ */
+async function unreachableButtons(subject: Subject): Promise<string[]> {
+  return subject.line.evaluate((line) => {
+    const found: string[] = [];
+    if (getComputedStyle(line).visibility === "hidden") return found;
+    for (const button of line.querySelectorAll("button")) {
+      const box = button.getBoundingClientRect();
+      if (box.height <= 0) continue;
+      const hit = document.elementFromPoint(
+        box.left + box.width / 2,
+        box.top + box.height / 2,
+      );
+      if (hit === null || !button.contains(hit)) {
+        found.push(button.getAttribute("aria-label") ?? "a button");
+      }
+    }
+    return found;
+  });
+}
 
 /** The column a bubble's width is a share of, and the bubble's own width. */
 async function capWidths(
