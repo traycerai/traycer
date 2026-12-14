@@ -396,11 +396,12 @@ function returnStoppedMarkedSend(
     () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
   ).then(
     (returned) => {
-      if (
-        !returned ||
-        Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
-      )
+      // A held return keeps the Stop's sandbox for the next attempt.
+      if (Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
         return;
+      if (attention !== undefined && stopAttention.get(send.id) === attention)
+        stopAttention.delete(send.id);
+      if (!returned) return;
       const attempt = stopsInFlight.get(send.id);
       if (attempt !== undefined) attempt.returned = true;
       if (stage !== undefined)
@@ -449,7 +450,6 @@ function returnStoppedPendingSend(
   const stage = readStagedSandbox(pendingSendSurfaceKey(id)) ?? send.stopStage;
   if (Object.hasOwn(send, "landingSource")) {
     returnStoppedMarkedSend(send, stage, attention, rowState);
-    stopAttention.delete(id);
     return;
   }
   if (send.request.kind === "message") {
