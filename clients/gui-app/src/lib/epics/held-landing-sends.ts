@@ -97,15 +97,13 @@ export interface HeldLandingSendsDeps {
   ) => VersionedHostRequester<HostRpcRegistry> | null;
 }
 
-/** The original deadline follows the Send from preparation through dispatch. */
+/** A Send's 90 s deadline, from the moment it is started. */
 export interface LandingSendDeadline {
   readonly startedAt: number;
   readonly signal: AbortSignal;
   readonly pastDeadline: () => boolean;
   readonly expire: () => void;
   readonly stop: () => void;
-  readonly transfer: () => void;
-  readonly stopIfUntransferred: () => void;
 }
 
 export function startLandingSendDeadline(
@@ -113,7 +111,6 @@ export function startLandingSendDeadline(
 ): LandingSendDeadline {
   const controller = new AbortController();
   const expire = (): void => controller.abort();
-  let transferred = false;
   const timer = setTimeout(
     expire,
     Math.max(0, startedAt + HELD_LANDING_SEND_DEADLINE_MS - Date.now()),
@@ -124,12 +121,6 @@ export function startLandingSendDeadline(
     pastDeadline: () => Date.now() >= startedAt + HELD_LANDING_SEND_DEADLINE_MS,
     expire,
     stop: () => clearTimeout(timer),
-    transfer: () => {
-      transferred = true;
-    },
-    stopIfUntransferred: () => {
-      if (!transferred) clearTimeout(timer);
-    },
   };
 }
 

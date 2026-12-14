@@ -15,7 +15,6 @@ import {
   imageStoreMocks,
   fixFileMocks,
   composerLiveImageRoots,
-  holdRecordingDraftBlobClient,
   useNamedTestPlacementTarget,
   foldedChatIdFromCreateEpicPayload,
   deferWorktreeProvisioningFromCreateEpicPayload,
@@ -102,7 +101,6 @@ import {
   it,
   onTestFinished,
   vi,
-  type MockInstance,
 } from "vitest";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -122,10 +120,6 @@ import { createOutcomeIsDecidable } from "@/lib/epics/epic-existence-poll";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import { z } from "zod";
 import {
-  startLandingSendDeadline,
-  type LandingSendDeadline,
-} from "@/lib/epics/held-landing-sends";
-import {
   applyDesktopClear,
   installedAccountPreferences,
   openDesktopPreferences,
@@ -140,8 +134,6 @@ import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test
 import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
-import * as mapConcurrency from "@/lib/map-with-concurrency";
-import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 
 import {
   applyLandingDraftDesktopProjection,
@@ -164,31 +156,6 @@ function foldedCreateIds(): {
     throw new Error("expected the folded epic and chat ids");
   }
   return { epicId, chatId };
-}
-
-/** The promise of the real image fallback fan-out over exactly `hashes`. */
-function fallbackFanOutFor(
-  spy: MockInstance<typeof mapConcurrency.mapWithConcurrency>,
-  hashes: readonly string[],
-): Promise<unknown> {
-  let fallbackResolution: Promise<unknown> | null = null;
-  for (let index = 0; index < spy.mock.calls.length; index++) {
-    const input = spy.mock.calls[index][0];
-    if (
-      Array.isArray(input) &&
-      input.length === hashes.length &&
-      hashes.every((hash, hashIndex) => input[hashIndex] === hash)
-    ) {
-      const mapped = spy.mock.results[index];
-      if (mapped.type === "return" && mapped.value instanceof Promise) {
-        fallbackResolution = mapped.value;
-      }
-    }
-  }
-  if (fallbackResolution === null) {
-    throw new Error("expected the real image fallback fan-out promise");
-  }
-  return fallbackResolution;
 }
 
 /** Resolves once `settled()` holds, on a store's own change notification. */
@@ -1584,11 +1551,8 @@ describe("useLandingComposerActions", () => {
     let cloudReadRestore: (() => void) | null = null;
     let queryClient: QueryClient | null = null;
     let unmountPreview: (() => void) | null = null;
-    let deadline: LandingSendDeadline | null = null;
     testCleanup.set(() => {
-      deadline?.expire();
       cloudReply.resolve(reply);
-      deadline?.stop();
       unmountPreview?.();
       cloudReadRestore?.();
       queryClient?.clear();
@@ -1667,8 +1631,6 @@ describe("useLandingComposerActions", () => {
         () => useLandingComposerActions(useTestPlacementTarget()),
         { wrapper: queryClientWrapper(activeQueryClient) },
       );
-      const activeDeadline = startLandingSendDeadline(Date.now());
-      deadline = activeDeadline;
       act(() => {
         result.current.submit({
           draftId: null,
@@ -1677,7 +1639,6 @@ describe("useLandingComposerActions", () => {
           owner: null,
           settled: (dispatched) => sendSettled.resolve(dispatched),
           toolbar: defaultToolbar(),
-          deadline: activeDeadline,
         });
       });
       const sendWait = waiterStarted.at(1);
@@ -1717,319 +1678,6 @@ describe("useLandingComposerActions", () => {
       expect(await untilAborted(sendSettled.promise, signal)).toBe(true);
       expect(imageAttrsFromEpicCreate().b64content).toBe(HELLO_BASE64);
       expect(cloudRequests).toBe(1);
-    } finally {
-      await testCleanup.run();
-    }
-  });
-
-  it("ends the expired Send waiter while a visible preview keeps its cloud flight", async ({
-    signal,
-  }) => {
-    const testCleanup = registerTestCleanup();
-    let images: readonly TestHashImage[] = [];
-    let localGates: Array<{
-      readonly promise: Promise<Uint8Array | undefined>;
-      resolve(value: Uint8Array | undefined): void;
-    }> = [];
-    const cloudGates = new Map<
-      string,
-      {
-        readonly promise: Promise<CloudImageReply>;
-        resolve(value: CloudImageReply): void;
-      }
-    >();
-    let deadline: LandingSendDeadline | null = null;
-    let fakeTimersInstalled = false;
-    let unmountPreview: (() => void) | null = null;
-    let releaseDraftBlobClient: (() => void) | null = null;
-    let cloudReadRestore: (() => void) | null = null;
-    let mapSpy: { mockRestore(): void } | null = null;
-    let queryClient: QueryClient | null = null;
-    testCleanup.set(() => {
-      deadline?.expire();
-      for (const gate of localGates) gate.resolve(undefined);
-      for (const image of images) {
-        const gate = cloudGates.get(image.hash);
-        gate?.resolve({
-          outcome: {
-            status: "ok",
-            bytesBase64: toBase64ForTest(image.bytes),
-            byteLength: image.bytes.byteLength,
-          },
-        });
-      }
-      deadline?.stop();
-      releaseDraftBlobClient?.();
-      unmountPreview?.();
-      cloudReadRestore?.();
-      mapSpy?.mockRestore();
-      queryClient?.clear();
-      cloudImageRecovery.resetCloudDraftImageRecoveryForTests();
-      if (fakeTimersInstalled) vi.useRealTimers();
-    });
-    setSingleWorkspace();
-    images = await untilAborted(makeTestImageSet(4), signal);
-    const hashes = images.map((image) => image.hash);
-    const bytesByHash = new Map(
-      images.map((image) => [image.hash, image.bytes]),
-    );
-    const draftId = useLandingDraftStore
-      .getState()
-      .createDraftWithId("draft-cloud-waiter-expiry", null);
-    const editor = editorHandleForManyHashImages(
-      images,
-      false,
-      "keep the prompt after timeout",
-    );
-    useLandingDraftStore
-      .getState()
-      .setDraftContent(draftId, editor.getJSON(), null);
-    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
-    const localReadCounts = new Map<string, number>();
-    localGates = images
-      .slice(0, 3)
-      .map(() => deferred<Uint8Array | undefined>());
-    const localReadsStarted = deferred<void>();
-    imageStoreMocks.getImageBytes.mockImplementation((hash: string) => {
-      const count = (localReadCounts.get(hash) ?? 0) + 1;
-      localReadCounts.set(hash, count);
-      const index = hashes.indexOf(hash);
-      if (count === 1 && index >= 0 && index < localGates.length) {
-        if (
-          [...localReadCounts.values()].filter((value) => value === 1)
-            .length === 3
-        ) {
-          localReadsStarted.resolve();
-        }
-        return localGates[index]?.promise ?? Promise.resolve(undefined);
-      }
-      return Promise.resolve(undefined);
-    });
-    for (const image of images) {
-      cloudGates.set(image.hash, deferred<CloudImageReply>());
-    }
-    const cloudRequestsByHash = new Map<string, number>();
-    const cloudRequestsStarted = deferred<void>();
-    // The first three hashes are read from the cloud once each; the fourth never is.
-    const oneCloudRequestEach = new Map(hashes.slice(0, 3).map((hash) => [hash, 1]));
-    const cloudRequest = ((
-      method: string,
-      params: { readonly ref: { readonly sha256: string } },
-    ) => {
-      if (method !== "epic.readCloudChatPayload")
-        throw new Error(`unexpected ${method}`);
-      const hash = params.ref.sha256;
-      cloudRequestsByHash.set(hash, (cloudRequestsByHash.get(hash) ?? 0) + 1);
-      if (cloudRequestsByHash.size === 3) cloudRequestsStarted.resolve();
-      const gate = cloudGates.get(hash);
-      if (gate === undefined) throw new Error("missing cloud transfer gate");
-      return gate.promise;
-    }) as HostRequester<HostRpcRegistry>["request"];
-    const sendCloudWaits: Promise<unknown>[] = [];
-    const sendCloudWaitsStarted = deferred<void>();
-    let captureSendWaits = true;
-    const sendCloudWaitStartedAt: number[] = [];
-    const previewCloudWaitStarted = deferred<{
-      readonly wait: Promise<unknown>;
-      readonly signal: AbortSignal | undefined;
-    }>();
-    const actualCloudRead = cloudImageRecovery.readCloudDraftImageBytes;
-    const cloudRead = vi
-      .spyOn(cloudImageRecovery, "readCloudDraftImageBytes")
-      .mockImplementation((hash, signal) => {
-        const reading = actualCloudRead(hash, signal);
-        if (captureSendWaits) {
-          sendCloudWaits.push(reading);
-          sendCloudWaitStartedAt.push(Date.now());
-          if (sendCloudWaits.length === 3) sendCloudWaitsStarted.resolve();
-        } else {
-          previewCloudWaitStarted.resolve({ wait: reading, signal });
-        }
-        return reading;
-      });
-    cloudReadRestore = () => cloudRead.mockRestore();
-    const activeQueryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    queryClient = activeQueryClient;
-    const settled = deferred<boolean>();
-    const activeMapSpy = vi.spyOn(mapConcurrency, "mapWithConcurrency");
-    mapSpy = activeMapSpy;
-    try {
-      const mirrorReady = deferred<void>();
-      releaseDraftBlobClient = holdRecordingDraftBlobClient({
-        hostId: TEST_HOST_ID,
-        streamClient: signallingDraftStreamClient(() => mirrorReady.resolve()),
-        timing: undefined,
-      });
-      await untilAborted(mirrorReady.promise, signal);
-      cloudImageRecovery.recordCloudDraftImageSources({
-        identity: {
-          taskId: "scp_landing",
-          chatId: draftId,
-          ownerUserId: "user-landing",
-        },
-        hostId: TEST_HOST_ID,
-        client: { request: cloudRequest, requestWithOptions: cloudRequest },
-        hashes,
-      });
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      fakeTimersInstalled = true;
-      const sendDeadline = startLandingSendDeadline(Date.now());
-      deadline = sendDeadline;
-      const rendered = renderHook(
-        () => useLandingComposerActions(useTestPlacementTarget()),
-        { wrapper: queryClientWrapper(activeQueryClient) },
-      );
-      act(() => {
-        rendered.result.current.submit({
-          draftId,
-          editor,
-          slashCatalog: null,
-          owner: null,
-          settled: (dispatched) => settled.resolve(dispatched),
-          toolbar: defaultToolbar(),
-          deadline: sendDeadline,
-        });
-      });
-      await untilAborted(localReadsStarted.promise, signal);
-      await untilAborted(
-        act(async () => {
-          await vi.advanceTimersByTimeAsync(82_000);
-        }),
-        signal,
-      );
-      await untilAborted(
-        act(async () => {
-          for (const gate of localGates) gate.resolve(undefined);
-          await untilAborted(sendCloudWaitsStarted.promise, signal);
-          await untilAborted(cloudRequestsStarted.promise, signal);
-        }),
-        signal,
-      );
-      expect(cloudRequestsByHash).toEqual(oneCloudRequestEach);
-
-      await untilAborted(
-        act(async () => {
-          await vi.advanceTimersByTimeAsync(1_000);
-        }),
-        signal,
-      );
-      captureSendWaits = false;
-      const preview = render(
-        <TabSurfaceActivityProvider activity={{ visible: true, focused: true }}>
-          <LandingComposerAttachmentStrip
-            content={jsonContentForHashImage(
-              hashes[0] ?? "",
-              "retained preview",
-            )}
-            onRemoveImage={() => undefined}
-            hostId={TEST_HOST_ID}
-          />
-        </TabSurfaceActivityProvider>,
-      );
-      unmountPreview = preview.unmount;
-      const previewWait = await untilAborted(
-        previewCloudWaitStarted.promise,
-        signal,
-      );
-      const previewCloudWait = previewWait.wait;
-      const previewSignal = previewWait.signal;
-      const sendSignal = cloudRead.mock.calls[0]?.[1];
-      if (previewSignal === undefined || sendSignal === undefined) {
-        throw new Error("expected the real Send and preview wait signals");
-      }
-      expect(previewSignal.aborted).toBe(false);
-      expect(sendSignal.aborted).toBe(false);
-      expect(cloudRequestsByHash).toEqual(oneCloudRequestEach);
-
-      await untilAborted(
-        act(async () => {
-          await vi.advanceTimersByTimeAsync(8_000);
-        }),
-        signal,
-      );
-      expect(sendDeadline.signal.aborted).toBe(true);
-      expect(await untilAborted(settled.promise, signal)).toBe(false);
-      expect(sendSignal.aborted).toBe(true);
-      expect(previewSignal.aborted).toBe(false);
-
-      const fallbackResolution = fallbackFanOutFor(activeMapSpy, hashes);
-      expect(sendCloudWaitStartedAt).toHaveLength(3);
-      expect(
-        sendCloudWaitStartedAt.every(
-          (startedAt) => Date.now() - startedAt < 10_000,
-        ),
-      ).toBe(true);
-      const sendWaitResults = await untilAborted(
-        Promise.all(sendCloudWaits),
-        signal,
-      );
-      expect(sendWaitResults).toEqual([null, null, null]);
-      await untilAborted(fallbackResolution, signal);
-      expect(localReadCounts.get(hashes[3] ?? "")).toBeUndefined();
-      expect(cloudRequestsByHash).toEqual(oneCloudRequestEach);
-      expect(
-        landingMocks.request.mock.calls.filter(
-          ([method]) => method === "epic.create",
-        ),
-      ).toHaveLength(0);
-      expect(
-        useLandingDraftStore
-          .getState()
-          .drafts.find((draft) => draft.id === draftId)?.content,
-      ).toEqual(editor.getJSON());
-
-      for (const image of images) {
-        const gate = cloudGates.get(image.hash);
-        if (gate === undefined) throw new Error("missing cloud transfer gate");
-        gate.resolve({
-          outcome: {
-            status: "ok",
-            bytesBase64: toBase64ForTest(image.bytes),
-            byteLength: image.bytes.byteLength,
-          },
-        });
-      }
-      const previewBytes = await untilAborted(previewCloudWait, signal);
-      expect(previewBytes).toEqual(images[0]?.bytes);
-
-      expect(cloudRequestsByHash).toEqual(oneCloudRequestEach);
-      expect(
-        landingMocks.request.mock.calls.filter(
-          ([method]) => method === "epic.create",
-        ),
-      ).toHaveLength(0);
-
-      imageStoreMocks.getImageBytes.mockImplementation((hash: string) =>
-        Promise.resolve(bytesByHash.get(hash)),
-      );
-      const retryCreateStarted = deferred<void>();
-      const retrySettled = deferred<boolean>();
-      landingMocks.request.mockImplementation((method) => {
-        if (method === "epic.create") {
-          retryCreateStarted.resolve();
-          return Promise.resolve({ roomInfo: null });
-        }
-        return Promise.resolve({});
-      });
-      act(() => {
-        rendered.result.current.submit({
-          draftId,
-          editor,
-          slashCatalog: null,
-          owner: null,
-          settled: (dispatched) => retrySettled.resolve(dispatched),
-          toolbar: defaultToolbar(),
-        });
-      });
-      await untilAborted(retryCreateStarted.promise, signal);
-      expect(await untilAborted(retrySettled.promise, signal)).toBe(true);
-      expect(
-        landingMocks.request.mock.calls.filter(
-          ([method]) => method === "epic.create",
-        ),
-      ).toHaveLength(1);
     } finally {
       await testCleanup.run();
     }
@@ -4180,75 +3828,6 @@ describe("useLandingComposerActions", () => {
       queryClient.clear();
     });
 
-    it("settles a positive existence lookup after expiry when the unstamped create was already sent", async () => {
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      const draftId = markedDraft(
-        "draft-lost-after-deadline",
-        TASK_INTRO,
-        "Plan it",
-      );
-      const deadline = startLandingSendDeadline(Date.now());
-      deadline.transfer();
-      const existence = deferred<"exists" | "unknown">();
-      landingMocks.request.mockImplementation((method) =>
-        method === "epic.create"
-          ? Promise.reject(ambiguousDrop())
-          : Promise.resolve({}),
-      );
-      pollMocks.pollEpicExistence.mockReturnValue(existence.promise);
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-      });
-      const { result } = renderActions(draftId, queryClient);
-
-      act(() => {
-        result.current.actions.submit({
-          draftId,
-          editor: editorHandleForPrompt("Plan it"),
-          slashCatalog: null,
-          owner: result.current.owner,
-          settled: null,
-          toolbar: defaultToolbar(),
-          deadline,
-        });
-      });
-
-      try {
-        await vi.waitFor(() => expect(createPayload()).toBeDefined());
-        const { epicId, chatId } = foldedCreateIds();
-        expect(deadline.pastDeadline()).toBe(false);
-        await vi.waitFor(() =>
-          expect(pollMocks.pollEpicExistence).toHaveBeenCalledOnce(),
-        );
-
-        await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
-        expect(deadline.pastDeadline()).toBe(true);
-        await act(async () => {
-          existence.resolve("exists");
-          await existence.promise;
-        });
-
-        await vi.waitFor(() => {
-          expect(
-            useEpicCanvasStore.getState().mostRecentTabIdByEpicId[epicId],
-          ).toBeDefined();
-          expect(hasDraft(draftId)).toBe(false);
-        });
-        expect(readChatGreeting(chatId)).toBeNull();
-        expect(epicIdFromCreateEpicPayload(createPayload())).toBe(epicId);
-        expect(
-          landingMocks.request.mock.calls.filter(
-            (call) => call[0] === "epic.create",
-          ),
-        ).toHaveLength(1);
-        expect(toast.error).not.toHaveBeenCalled();
-      } finally {
-        deadline.stop();
-        queryClient.clear();
-        vi.useRealTimers();
-      }
-    });
-
     it("lands a create whose reply was lost through the existence poll, and the marker goes", async () => {
       const draftId = markedDraft("draft-lost", TASK_INTRO, "Plan it");
       landingMocks.request.mockImplementation((method) =>
@@ -4948,234 +4527,6 @@ describe("useLandingComposerActions", () => {
   });
 
   describe("attachments by hash - the landing composer's gate", () => {
-    it.for([
-      { route: "inline fallback", byHashEligible: false, minor: 1 },
-      { route: "unconfirmed by-hash fallback", byHashEligible: true, minor: 2 },
-    ])(
-      "stops $route local reads at the stamped deadline and allows a later retry",
-      async ({ byHashEligible, minor }, { signal }) => {
-        const testCleanup = registerTestCleanup();
-        let fallbackGates: Array<{
-          readonly promise: Promise<Uint8Array | undefined>;
-          resolve(value: Uint8Array | undefined): void;
-        }> = [];
-        let deadline: LandingSendDeadline | null = null;
-        let fakeTimersInstalled = false;
-        let releaseDraftBlobClient: (() => void) | null = null;
-        let mapSpy: { mockRestore(): void } | null = null;
-        let queryClient: QueryClient | null = null;
-        testCleanup.set(() => {
-          deadline?.expire();
-          for (const gate of fallbackGates) gate.resolve(undefined);
-          deadline?.stop();
-          releaseDraftBlobClient?.();
-          mapSpy?.mockRestore();
-          queryClient?.clear();
-          cloudImageRecovery.resetCloudDraftImageRecoveryForTests();
-          if (fakeTimersInstalled) vi.useRealTimers();
-        });
-        setSingleWorkspace();
-        const images = await untilAborted(makeTestImageSet(4), signal);
-        const hashes = images.map((image) => image.hash);
-        const bytesByHash = new Map(
-          images.map((image) => [image.hash, image.bytes]),
-        );
-        const draftId = useLandingDraftStore
-          .getState()
-          .createDraftWithId(`draft-expired-image-${String(minor)}`, null);
-        const editor = editorHandleForManyHashImages(
-          images,
-          byHashEligible,
-          "preserve this text",
-        );
-        useLandingDraftStore
-          .getState()
-          .setDraftContent(draftId, editor.getJSON(), null);
-        recordNegotiatedHostManifest(TEST_HOST_ID, {
-          "epic.create": { major: 1, minor },
-        });
-        imageStoreMocks.sessionImageBytes.mockReturnValue(null);
-        const readCounts = new Map<string, number>();
-        fallbackGates = images
-          .slice(0, 3)
-          .map(() => deferred<Uint8Array | undefined>());
-        const fallbackHashesStarted: string[] = [];
-        const firstFallbackRead = deferred<void>();
-        imageStoreMocks.getImageBytes.mockImplementation((hash: string) => {
-          const count = (readCounts.get(hash) ?? 0) + 1;
-          readCounts.set(hash, count);
-          if (byHashEligible && count === 1) {
-            return Promise.resolve(bytesByHash.get(hash));
-          }
-          const index = hashes.indexOf(hash);
-          if (index >= 0 && index < fallbackGates.length) {
-            fallbackHashesStarted.push(hash);
-            firstFallbackRead.resolve();
-            return fallbackGates[index]?.promise ?? Promise.resolve(undefined);
-          }
-          if (index >= fallbackGates.length) {
-            fallbackHashesStarted.push(hash);
-          }
-          return Promise.resolve(undefined);
-        });
-        let retrying = false;
-        let cloudRequests = 0;
-        const cloudRequest = ((
-          method: string,
-          params: { readonly ref: { readonly sha256: string } },
-        ) => {
-          if (method !== "epic.readCloudChatPayload")
-            throw new Error(`unexpected ${method}`);
-          cloudRequests += 1;
-          const image = images.find(
-            (candidate) => candidate.hash === params.ref.sha256,
-          );
-          if (image === undefined) throw new Error("missing test image");
-          return Promise.resolve({
-            outcome: {
-              status: "ok" as const,
-              bytesBase64: toBase64ForTest(image.bytes),
-              byteLength: image.bytes.byteLength,
-            },
-          });
-        }) as HostRequester<HostRpcRegistry>["request"];
-        landingMocks.request.mockImplementation((method) => {
-          if (method === "drafts.putBlob")
-            return Promise.resolve({ ok: retrying });
-          if (method === "epic.create")
-            return Promise.resolve({ roomInfo: null });
-          return Promise.resolve({});
-        });
-        const settled = deferred<boolean>();
-        const activeMapSpy = vi.spyOn(mapConcurrency, "mapWithConcurrency");
-        mapSpy = activeMapSpy;
-        const activeQueryClient = new QueryClient({
-          defaultOptions: { queries: { retry: false, gcTime: 0 } },
-        });
-        queryClient = activeQueryClient;
-        const { result } = renderHook(
-          () => useLandingComposerActions(useTestPlacementTarget()),
-          { wrapper: queryClientWrapper(activeQueryClient) },
-        );
-        try {
-          const mirrorReady = deferred<void>();
-          releaseDraftBlobClient = holdRecordingDraftBlobClient({
-            hostId: TEST_HOST_ID,
-            streamClient: signallingDraftStreamClient(() =>
-              mirrorReady.resolve(),
-            ),
-            timing: undefined,
-          });
-          await untilAborted(mirrorReady.promise, signal);
-          cloudImageRecovery.recordCloudDraftImageSources({
-            identity: {
-              taskId: "scp_landing",
-              chatId: draftId,
-              ownerUserId: "user-landing",
-            },
-            hostId: TEST_HOST_ID,
-            client: { request: cloudRequest, requestWithOptions: cloudRequest },
-            hashes,
-          });
-          expect(
-            landingMocks.draftBlobRequests.filter(
-              (call) => call.method === "drafts.list",
-            ),
-          ).toHaveLength(1);
-          vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-          fakeTimersInstalled = true;
-          const sendDeadline = startLandingSendDeadline(Date.now());
-          deadline = sendDeadline;
-          act(() => {
-            result.current.submit({
-              draftId,
-              editor,
-              slashCatalog: null,
-              owner: null,
-              settled: (dispatched) => settled.resolve(dispatched),
-              toolbar: defaultToolbar(),
-              deadline: sendDeadline,
-            });
-          });
-          await untilAborted(firstFallbackRead.promise, signal);
-          expect(fallbackHashesStarted).toHaveLength(3);
-          const fallbackResolution = fallbackFanOutFor(activeMapSpy, hashes);
-          await untilAborted(
-            act(async () => {
-              await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
-            }),
-            signal,
-          );
-          expect(sendDeadline.signal.aborted).toBe(true);
-          expect(await untilAborted(settled.promise, signal)).toBe(false);
-          expect(
-            draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState()
-              .isSubmitting,
-          ).toBe(false);
-
-          await untilAborted(
-            act(async () => {
-              for (const gate of fallbackGates) gate.resolve(undefined);
-              await untilAborted(fallbackResolution, signal);
-            }),
-            signal,
-          );
-          expect(fallbackHashesStarted).toHaveLength(3);
-          expect(
-            landingMocks.draftBlobRequests.filter(
-              (call) => call.method === "drafts.readBlob",
-            ),
-          ).toHaveLength(0);
-          expect(cloudRequests).toBe(0);
-          expect(
-            landingMocks.request.mock.calls.filter(
-              ([method]) => method === "epic.create",
-            ),
-          ).toHaveLength(0);
-          expect(
-            useLandingDraftStore
-              .getState()
-              .drafts.find((draft) => draft.id === draftId)?.content,
-          ).toEqual(editor.getJSON());
-
-          retrying = true;
-          imageStoreMocks.getImageBytes.mockImplementation((hash: string) =>
-            Promise.resolve(bytesByHash.get(hash)),
-          );
-          const retryCreateStarted = deferred<void>();
-          const retrySettled = deferred<boolean>();
-          landingMocks.request.mockImplementation((method) => {
-            if (method === "drafts.putBlob")
-              return Promise.resolve({ ok: true });
-            if (method === "epic.create") {
-              retryCreateStarted.resolve();
-              return Promise.resolve({ roomInfo: null });
-            }
-            return Promise.resolve({});
-          });
-          act(() => {
-            result.current.submit({
-              draftId,
-              editor,
-              slashCatalog: null,
-              owner: null,
-              settled: (dispatched) => retrySettled.resolve(dispatched),
-              toolbar: defaultToolbar(),
-            });
-          });
-          await untilAborted(retryCreateStarted.promise, signal);
-          expect(await untilAborted(retrySettled.promise, signal)).toBe(true);
-          expect(
-            landingMocks.request.mock.calls.filter(
-              ([method]) => method === "epic.create",
-            ),
-          ).toHaveLength(1);
-        } finally {
-          await testCleanup.run();
-        }
-      },
-    );
-
     it("uploads an eligible hash then ships a hash-only create on a @1.2 host", async () => {
       setSingleWorkspace();
       recordNegotiatedHostManifest(TEST_HOST_ID, {
@@ -5513,7 +4864,6 @@ describe("useLandingComposerActions", () => {
     let stopAccountWatch: (() => void) | null = null;
     let stopAttemptWatch: (() => void) | null = null;
     let stopMutationWatch: (() => void) | null = null;
-    let deadline: LandingSendDeadline | null = null;
     let unmount: (() => void) | null = null;
     const accountInstalled = deferred<void>();
     let repairReadStarted = deferred<void>();
@@ -5552,7 +4902,6 @@ describe("useLandingComposerActions", () => {
     const cleanup = (): Promise<void> => {
       if (cleanupPromise !== null) return cleanupPromise;
       cleanupPromise = (async () => {
-        deadline?.expire();
         stopMutationWatch?.();
         releaseLookup.resolve();
         lateBytes.resolve(undefined);
@@ -5560,7 +4909,6 @@ describe("useLandingComposerActions", () => {
         stopAccountEdge?.();
         stopAccountWatch?.();
         unmount?.();
-        deadline?.stop();
         queryClient.clear();
         setLandingDraftDesktopProjectionBridge(null);
         vi.useRealTimers();
@@ -5632,9 +4980,6 @@ describe("useLandingComposerActions", () => {
       });
 
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      const pressedAt = Date.now() - HELD_LANDING_SEND_DEADLINE_MS + 1_000;
-      const sendDeadline = startLandingSendDeadline(pressedAt);
-      deadline = sendDeadline;
       let epicCreateCalls = 0;
       let imageReads = 0;
       const lookedUpEpicIds: string[] = [];
@@ -5690,7 +5035,6 @@ describe("useLandingComposerActions", () => {
           owner: null,
           settled: null,
           toolbar: defaultToolbar(),
-          deadline: sendDeadline,
         });
       });
       await untilAborted(repairReadStarted.promise, signal);
@@ -5698,11 +5042,14 @@ describe("useLandingComposerActions", () => {
       const mutationFinished = watchCreateError(epicId);
       expect(epicCreateCalls).toBe(1);
       expect(imageReads).toBeGreaterThan(1);
-      expect(sendDeadline.signal.aborted).toBe(false);
+      expect(lookedUpEpicIds).toEqual([]);
 
-      await untilAborted(vi.advanceTimersByTimeAsync(1_000), signal);
+      // The Send's deadline runs from its create.
+      await untilAborted(
+        vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS),
+        signal,
+      );
       await untilAborted(lookupStarted.promise, signal);
-      expect(sendDeadline.signal.aborted).toBe(true);
       expect(lookedUpEpicIds).toContain(epicId);
       await act(async () => {
         await untilAborted(mutationFinished, signal);
@@ -5749,7 +5096,6 @@ describe("useLandingComposerActions", () => {
           .drafts.some((draft) => draft.id === draftId),
       ).toBe(true);
 
-      sendDeadline.stop();
       const clearDraftId = useLandingDraftStore
         .getState()
         .createDraftWithId("draft-repair-clear-lifetime", null);
@@ -5766,8 +5112,6 @@ describe("useLandingComposerActions", () => {
         signal,
       );
 
-      const clearDeadline = startLandingSendDeadline(Date.now());
-      deadline = clearDeadline;
       repairReadStarted = deferred<void>();
       lateBytes = deferred<Uint8Array | undefined>();
       epicCreateCalls = 0;
@@ -5783,7 +5127,6 @@ describe("useLandingComposerActions", () => {
           owner: null,
           settled: null,
           toolbar: defaultToolbar(),
-          deadline: clearDeadline,
         });
       });
       await untilAborted(repairReadStarted.promise, signal);
@@ -5793,7 +5136,6 @@ describe("useLandingComposerActions", () => {
       const clearEpicId = epicIdFromCreateEpicPayload(clearCreateCall?.[1]);
       if (clearEpicId === null) throw new Error("expected Clear create id");
       const clearMutationFinished = watchCreateError(clearEpicId);
-      expect(clearDeadline.signal.aborted).toBe(false);
 
       const clearResult = await untilAborted(requestDesktopClear(), signal);
       if (clearResult === null)
@@ -5804,7 +5146,6 @@ describe("useLandingComposerActions", () => {
         await untilAborted(vi.advanceTimersByTimeAsync(1), signal);
       });
       expect(rendered.result.current.isPending).toBe(false);
-      expect(clearDeadline.signal.aborted).toBe(false);
       expect(clearResult.revision).toBeGreaterThan(0);
       expect(
         landingMocks.request.mock.calls.filter(
@@ -5985,19 +5326,6 @@ function editorHandleForManyByHashImages(
   };
 }
 
-interface TestHashImage {
-  readonly hash: string;
-  readonly bytes: Uint8Array<ArrayBuffer>;
-}
-
-interface CloudImageReply {
-  readonly outcome: {
-    readonly status: "ok";
-    readonly bytesBase64: string;
-    readonly byteLength: number;
-  };
-}
-
 function registerTestCleanup(): {
   set(cleanup: () => void | Promise<void>): void;
   run(): Promise<void>;
@@ -6018,22 +5346,6 @@ function registerTestCleanup(): {
   };
 }
 
-async function makeTestImageSet(
-  count: number,
-): Promise<readonly TestHashImage[]> {
-  const images: TestHashImage[] = [];
-  for (let index = 0; index < count; index++) {
-    const bytes = new Uint8Array([
-      31 + index,
-      73 + index * 3,
-      109 + index * 5,
-      151 + index * 7,
-    ]);
-    images.push({ hash: await sha256HexForTest(bytes), bytes });
-  }
-  return images;
-}
-
 async function sha256HexForTest(
   bytes: Uint8Array<ArrayBuffer>,
 ): Promise<string> {
@@ -6041,10 +5353,6 @@ async function sha256HexForTest(
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
     "",
   );
-}
-
-function toBase64ForTest(bytes: Uint8Array<ArrayBuffer>): string {
-  return btoa(String.fromCharCode(...bytes));
 }
 
 function jsonContentForHashImage(hash: string, prompt: string): JsonContent {
@@ -6069,37 +5377,6 @@ function jsonContentForHashImage(hash: string, prompt: string): JsonContent {
         ],
       },
     ],
-  };
-}
-
-function editorHandleForManyHashImages(
-  images: readonly TestHashImage[],
-  byHashEligible: boolean,
-  prompt: string,
-): ComposerPromptEditorHandle {
-  const imageNodes: JsonContent[] = images.map((image, index) => ({
-    type: "imageAttachment",
-    attrs: {
-      id: `img-expired-${String(index)}`,
-      fileName: `expired-${String(index)}.png`,
-      hash: image.hash,
-      mimeType: "image/png",
-      size: image.bytes.byteLength,
-      ...(byHashEligible ? { byHashEligible: true } : {}),
-    },
-  }));
-  const content: JsonContent = {
-    type: "doc",
-    content: [
-      {
-        type: "paragraph",
-        content: [...imageNodes, { type: "text", text: prompt }],
-      },
-    ],
-  };
-  return {
-    ...editorHandleForPrompt(prompt),
-    getJSON: () => content,
   };
 }
 

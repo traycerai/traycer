@@ -196,10 +196,7 @@ import {
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
-import {
-  startLandingSendDeadline,
-  type LandingSendDeadline,
-} from "@/lib/epics/held-landing-sends";
+import { startLandingSendDeadline } from "@/lib/epics/held-landing-sends";
 import { captureSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { prepareDesktopLandingSource } from "@/components/home/hooks/prepare-desktop-landing-source";
@@ -611,7 +608,6 @@ interface LandingDraftSubmitRequest {
   /** The resend's own toolbar; `null` sends with the composer's live one. */
   readonly capturedToolbar: LandingSubmitToolbar | null;
   readonly settled: ((dispatched: boolean) => void) | null;
-  readonly deadline: LandingSendDeadline | null;
   readonly current: () => boolean;
   readonly scope: ManualSendAuthority | null;
 }
@@ -2027,7 +2023,6 @@ function ComputerLandingComposer(
     ({
       capturedToolbar,
       settled,
-      deadline,
       current,
       scope,
     }: LandingDraftSubmitRequest) => {
@@ -2090,7 +2085,6 @@ function ComputerLandingComposer(
           toolbar,
           owner: introDraftOwnerNow(draftId, placementOwner),
           settled,
-          deadline,
         });
         // Nothing was created when a refusal comes back - the draft, its content
         // and its staged workspace are exactly as the user left them, and the
@@ -2439,15 +2433,24 @@ function ComputerLandingComposer(
       showTimeout: boolean,
       authority: ManualSendAuthority | null,
     ): Promise<boolean> => {
+      // The press's deadline covers only its admission. Once the submission
+      // begins, its upload is not timed: the create starts its own deadline
+      // when its content is final.
       const deadline = startLandingSendDeadline(Date.now());
       const pressedPlacement = noticePlacement.current;
       const noticePress = showTimeout
         ? (authority?.press ?? takeStagedWritePress())
         : null;
       const account = signedInUserId();
+      let submitting = false;
       return new Promise<boolean>((resolve) => {
+        const disarm = (): void => {
+          deadline.signal.removeEventListener("abort", expired);
+          deadline.stop();
+        };
         const finish = (accepted: boolean): void => {
           if (
+            !submitting &&
             !accepted &&
             !deadline.signal.aborted &&
             deadline.pastDeadline()
@@ -2455,8 +2458,7 @@ function ComputerLandingComposer(
             deadline.expire();
             return;
           }
-          deadline.signal.removeEventListener("abort", expired);
-          deadline.stopIfUntransferred();
+          disarm();
           resolve(accepted);
         };
         const expired = (): void => {
@@ -2482,13 +2484,11 @@ function ComputerLandingComposer(
           const outcome = admitThenSend(
             () =>
               new Promise<boolean>((settle, reject) => {
-                const stage = readStagedSandbox(composerSurfaceKey);
-                if (stage !== null && stage.phase !== "handoff")
-                  deadline.stopIfUntransferred();
+                submitting = true;
+                disarm();
                 const submitted = submitDraft({
                   capturedToolbar: toolbar,
                   settled: settle,
-                  deadline,
                   current: () => authority === null || authority.current(),
                   scope: authority,
                 });
@@ -2507,13 +2507,7 @@ function ComputerLandingComposer(
         }
       });
     },
-    [
-      admitThenSend,
-      composerSurfaceKey,
-      raiseHostNotice,
-      submitDraft,
-      takeStagedWritePress,
-    ],
+    [admitThenSend, raiseHostNotice, submitDraft, takeStagedWritePress],
   );
   /** Whether the submit went ahead. */
   const handleSubmit = useCallback((): boolean | Promise<boolean> => {
@@ -2529,7 +2523,6 @@ function ComputerLandingComposer(
               : submitDraft({
                   capturedToolbar: null,
                   settled: null,
-                  deadline: null,
                   current: authority.current,
                   scope: authority,
                 });

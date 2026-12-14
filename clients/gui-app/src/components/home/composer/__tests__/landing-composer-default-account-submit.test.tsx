@@ -55,7 +55,7 @@ import {
 const { host, createEpic } = sharedComposerMocks();
 
 describe("a signed-out Terminal login submitted from the landing composer", () => {
-  it("shows a not-sent notice when a real press expires waiting for the desktop draft projection", async () => {
+  it("does not time a desktop press out while main's copy of the draft catches up", async () => {
     const flushStarted = Promise.withResolvers<void>();
     const flushGate = Promise.withResolvers<void>();
     const desktopSends = vi
@@ -82,16 +82,8 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
       await act(async () => {
         await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
       });
-      expect(screen.getByTestId("composer-host-notice").textContent).toContain(
-        "Message not sent. Try again.",
-      );
-      expect(createEpic).not.toHaveBeenCalled();
-
-      await act(async () => {
-        flushGate.resolve();
-        await flushGate.promise;
-      });
-      expect(createEpic).not.toHaveBeenCalled();
+      // The Send's deadline starts at its create, after this wait.
+      expect(screen.queryByTestId("composer-host-notice")).toBeNull();
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
     } finally {
       flushGate.resolve();
@@ -101,7 +93,7 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
     }
   });
 
-  it("refuses an unstamped direct press whose wall clock passes its deadline before the timer fires", async () => {
+  it("creates a web task whose image read outlasts the Send deadline, which starts only once the content is final", async () => {
     const imageReadGate = Promise.withResolvers<void>();
     let imageReadStarted = false;
     const desktopSends = vi
@@ -173,15 +165,8 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
         imageReadGate.resolve();
         await imageReadCompleted.promise;
       });
-      await screen.findByTestId("composer-host-notice");
-      expect(screen.getByTestId("composer-host-notice").textContent).toContain(
-        "Message not sent. Try again.",
-      );
-      expect(createEpic).not.toHaveBeenCalled();
-      expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
-      expect(useLandingDraftStore.getState().drafts[0]?.content).toEqual(
-        imageContent,
-      );
+      await waitFor(() => expect(createEpic).toHaveBeenCalledOnce());
+      expect(screen.queryByTestId("composer-host-notice")).toBeNull();
     } finally {
       imageReadGate.resolve();
       readSpy.mockRestore();
