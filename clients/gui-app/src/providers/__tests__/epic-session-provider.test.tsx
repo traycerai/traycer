@@ -1,7 +1,13 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { use, useEffect } from "react";
 import * as Y from "yjs";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+  queryOptions,
+  type QueryKey,
+} from "@tanstack/react-query";
 import {
   afterEach,
   beforeEach,
@@ -15,6 +21,7 @@ import {
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { appLogger } from "@/lib/logger";
 import type {
+  GetTaskContextsResponse,
   ListTasksResponse,
   TaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -551,7 +558,10 @@ import {
   LIST_CLOUD_TASKS_REQUEST,
   cloudEpicTasksQueryKey,
 } from "@/lib/cloud-epic-tasks-query";
-import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import {
+  hostQueryKeys,
+  taskListReadKey,
+} from "@/lib/query-keys/host-query-keys";
 import { cloudQueryKeys } from "@/lib/query-keys";
 import { reconcileAuthoritativeEpicTitleInCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
 import type {
@@ -2933,7 +2943,7 @@ describe("<TestEpicSessionTab />", () => {
     expect(__getOpenEpicRegistryForTests().size()).toBe(1);
   });
 
-  it("clears a cached local home when a pre-1.6 peer omits the durability key, and keeps it when a 1.6 peer does", async () => {
+  it("spares only a complete disjoint context batch on a live home change", async () => {
     // Through `epic.subscribe@1.5` the durability enum has no `cloud`
     // member: a host that just finished promoting an epic reports the new
     // home by OMITTING the key. Reading that omission as silence left the
@@ -2960,11 +2970,300 @@ describe("<TestEpicSessionTab />", () => {
       cloudTasksUserId,
       LIST_CLOUD_TASKS_REQUEST,
     );
-    const otherHostContextsKey = [
-      ...hostQueryKeys.methodScope("host-b", "epic.getTaskContexts"),
-      { taskIds: ["epic-session-test"] },
-      cloudTasksUserId,
+    const epicId = "epic-session-test";
+    const foundContexts = (
+      ids: ReadonlyArray<string>,
+      title: string,
+    ): GetTaskContextsResponse => ({
+      tasks: Object.fromEntries(
+        ids.map((id) => [
+          id,
+          {
+            status: "found" as const,
+            task: makeHistoryTask(id, title, cloudTasksUserId),
+          },
+        ]),
+      ),
+      localHomedTaskIds: [],
+    });
+    const contextKey = (hostId: string, taskIds: string[]) =>
+      hostQueryKeys.epicTaskContexts(hostId, cloudTasksUserId, taskIds);
+    type MembershipCase = {
+      readonly label: string;
+      readonly key: QueryKey;
+      readonly answer: GetTaskContextsResponse;
+    };
+    const disjointRows = foundContexts(["other-a", "other-b"], "Task");
+    const disjointCompleteAnswer: GetTaskContextsResponse = {
+      ...disjointRows,
+      tasks: {
+        ...disjointRows.tasks,
+        "other-a": {
+          status: "found",
+          task: {
+            ...makeHistoryTask("other-a", "Task", cloudTasksUserId),
+            phase: null,
+          },
+        },
+      },
+      recentAtByTaskId: { "other-a": 1, "other-b": 2 },
+      taskKindByTaskId: {
+        "other-a": { kind: "task" },
+        "other-b": { kind: "task" },
+      },
+    };
+    const phaseDetails = {
+      light: {
+        id: "phase-only",
+        title: "Phase",
+        userQuery: "Do phase work",
+        phaseLength: 1,
+        status: "active",
+        createdAt: 1,
+        updatedAt: 1,
+        createdBy: cloudTasksUserId,
+        version: "1",
+      },
+      permission: null,
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    } satisfies NonNullable<TaskLight["phase"]>;
+    const mismatchedContexts = foundContexts(
+      ["requested-a", "requested-b"],
+      "Task",
+    );
+    const malformedIdentityAnswer: GetTaskContextsResponse = {
+      tasks: {
+        "missing-identity": { status: "found", task: {} },
+        "identity-neighbor": {
+          status: "found",
+          task: makeHistoryTask("identity-neighbor", "Task", cloudTasksUserId),
+        },
+      },
+      localHomedTaskIds: [],
+    };
+    const membershipCases: ReadonlyArray<MembershipCase> = [
+      {
+        label: "a direct hit with a disjoint id in the same request",
+        key: contextKey("host-l", [epicId, "direct-neighbor"]),
+        answer: foundContexts([epicId, "direct-neighbor"], "Task"),
+      },
+      {
+        label: "a blank request id",
+        key: contextKey("host-m", [" ", "blank-neighbor"]),
+        answer: foundContexts([" ", "blank-neighbor"], "Task"),
+      },
+      {
+        label: "duplicate requested ids with two found rows",
+        key: contextKey("host-n", ["duplicate-id", "duplicate-id"]),
+        answer: foundContexts(["duplicate-id", "duplicate-extra"], "Task"),
+      },
+      {
+        label: "a found row whose identity mismatches its requested key",
+        key: contextKey("host-o", ["requested-a", "requested-b"]),
+        answer: {
+          ...mismatchedContexts,
+          tasks: {
+            ...mismatchedContexts.tasks,
+            "requested-b": {
+              status: "found",
+              task: makeHistoryTask(
+                "different-identity",
+                "Task",
+                cloudTasksUserId,
+              ),
+            },
+          },
+        },
+      },
+      {
+        label: "an extra response row",
+        key: contextKey("host-p", ["extra-a", "extra-b"]),
+        answer: foundContexts(["extra-a", "extra-b", "extra-row"], "Task"),
+      },
+      {
+        label: "a found row without an epic identity",
+        key: contextKey("host-q", ["missing-identity", "identity-neighbor"]),
+        answer: malformedIdentityAnswer,
+      },
+      {
+        label: "a local-home sibling outside the request",
+        key: contextKey("host-r", ["home-a", "home-b"]),
+        answer: {
+          ...foundContexts(["home-a", "home-b"], "Task"),
+          localHomedTaskIds: ["outside-home"],
+        },
+      },
+      {
+        label: "a recency sibling outside the request",
+        key: contextKey("host-s", ["recent-a", "recent-b"]),
+        answer: {
+          ...foundContexts(["recent-a", "recent-b"], "Task"),
+          recentAtByTaskId: { "outside-recent": 1 },
+        },
+      },
+      {
+        label: "a kind sibling outside the request",
+        key: contextKey("host-t", ["kind-a", "kind-b"]),
+        answer: {
+          ...foundContexts(["kind-a", "kind-b"], "Task"),
+          taskKindByTaskId: { "outside-kind": { kind: "task" } },
+        },
+      },
+      {
+        label: "a matching epic row that also has a phase",
+        key: contextKey("host-u", ["epic-and-phase"]),
+        answer: {
+          tasks: {
+            "epic-and-phase": {
+              status: "found",
+              task: {
+                ...makeHistoryTask("epic-and-phase", "Task", cloudTasksUserId),
+                phase: {
+                  ...phaseDetails,
+                  light: { ...phaseDetails.light, id: "epic-and-phase" },
+                },
+              },
+            },
+          },
+          localHomedTaskIds: [],
+        },
+      },
     ];
+    const directHostAKey = contextKey("host-a", [epicId]);
+    const otherHostContextsKey = contextKey("host-b", [epicId]);
+    const disjointCompleteKey = contextKey("host-c", ["other-a", "other-b"]);
+    const missingKey = contextKey("host-d", ["omitted-result"]);
+    const phaseKey = contextKey("host-e", ["phase-only"]);
+    const unknownKey = contextKey("host-f", ["unknown-only"]);
+    const failedKey = contextKey("host-k", ["failed-result"]);
+    const malformedParamsKey = [
+      ...hostQueryKeys.methodScope("host-g", "epic.getTaskContexts"),
+      { taskIds: "not-an-id-list" },
+      cloudTasksUserId,
+    ] as const;
+    const malformedDataKey = contextKey("host-h", ["malformed-data"]);
+    const untrackedListKey = taskListReadKey("host-i", cloudTasksUserId);
+    const inFlightKey = contextKey("host-j", [epicId]);
+    queryClient.setQueryData(directHostAKey, foundContexts([epicId], "Task"));
+    queryClient.setQueryData(
+      otherHostContextsKey,
+      foundContexts([epicId], "Task"),
+    );
+    queryClient.setQueryData(disjointCompleteKey, disjointCompleteAnswer);
+    for (const { key, answer } of membershipCases) {
+      queryClient.setQueryData(key, answer);
+    }
+    queryClient.setQueryData<GetTaskContextsResponse>(missingKey, {
+      tasks: {},
+    });
+    queryClient.setQueryData<GetTaskContextsResponse>(phaseKey, {
+      tasks: {
+        "phase-only": {
+          status: "found",
+          task: { phase: phaseDetails },
+        },
+      },
+      localHomedTaskIds: [],
+    });
+    queryClient.setQueryData<GetTaskContextsResponse>(unknownKey, {
+      tasks: { "unknown-only": { status: "unknown", reason: "transport" } },
+    });
+    queryClient.setQueryData(
+      failedKey,
+      foundContexts(["failed-result"], "Task"),
+    );
+    await queryClient
+      .fetchQuery(
+        queryOptions<GetTaskContextsResponse>({
+          queryKey: failedKey,
+          queryFn: () => Promise.reject(new Error("background refresh failed")),
+          retry: false,
+        }),
+      )
+      .catch(() => undefined);
+    expect(queryClient.getQueryState(failedKey)?.status).toBe("error");
+    const failedRead = Promise.withResolvers<GetTaskContextsResponse>();
+    const failedReadStarted = Promise.withResolvers<void>();
+    let failedReadCount = 0;
+    const failedObserver = new QueryObserver<GetTaskContextsResponse>(
+      queryClient,
+      {
+        queryKey: failedKey,
+        refetchOnMount: false,
+        staleTime: Infinity,
+        queryFn: () => {
+          failedReadCount += 1;
+          failedReadStarted.resolve();
+          return failedRead.promise;
+        },
+      },
+    );
+    const stopFailedObserver = failedObserver.subscribe(() => undefined);
+    expect(failedReadCount).toBe(0);
+    queryClient.setQueryData(malformedParamsKey, { tasks: {} });
+    // A cache entry whose response cannot establish complete membership must
+    // be treated conservatively by the home invalidator.
+    queryClient.setQueryData(malformedDataKey, { tasks: null });
+    queryClient.setQueryData(
+      untrackedListKey,
+      foundContexts(["other-list-task"], "Task"),
+    );
+
+    const disjointRead = Promise.withResolvers<GetTaskContextsResponse>();
+    const disjointReadStarted = Promise.withResolvers<void>();
+    let disjointSignalAborted = false;
+    const disjointObserver = new QueryObserver<GetTaskContextsResponse>(
+      queryClient,
+      {
+        queryKey: disjointCompleteKey,
+        staleTime: Infinity,
+        queryFn: ({ signal }) => {
+          signal.addEventListener(
+            "abort",
+            () => {
+              disjointSignalAborted = true;
+            },
+            { once: true },
+          );
+          disjointReadStarted.resolve();
+          return disjointRead.promise;
+        },
+      },
+    );
+    const stopDisjointObserver = disjointObserver.subscribe(() => undefined);
+    const disjointRefresh = disjointObserver.refetch();
+    await disjointReadStarted.promise;
+
+    const firstRead = Promise.withResolvers<GetTaskContextsResponse>();
+    const nextRead = Promise.withResolvers<GetTaskContextsResponse>();
+    const firstReadStarted = Promise.withResolvers<void>();
+    const laterReadStarted = Promise.withResolvers<void>();
+    let readNumber = 0;
+    let firstSignalAborted = false;
+    const observer = new QueryObserver<GetTaskContextsResponse>(queryClient, {
+      queryKey: inFlightKey,
+      staleTime: Infinity,
+      queryFn: ({ signal }) => {
+        readNumber += 1;
+        if (readNumber === 1) {
+          signal.addEventListener(
+            "abort",
+            () => {
+              firstSignalAborted = true;
+            },
+            { once: true },
+          );
+          firstReadStarted.resolve();
+          return firstRead.promise;
+        }
+        laterReadStarted.resolve();
+        return nextRead.promise;
+      },
+    });
+    const stopObserver = observer.subscribe(() => undefined);
+    await firstReadStarted.promise;
     for (const key of [queryKey, otherHostQueryKey]) {
       queryClient.setQueryData<ListTasksResponse>(key, {
         tasks: [
@@ -2980,7 +3279,6 @@ describe("<TestEpicSessionTab />", () => {
         hasMore: false,
       });
     }
-    queryClient.setQueryData(otherHostContextsKey, { tasks: {} });
     const cachedHome = (): "local" | "cloud" | undefined =>
       queryClient.getQueryData<ListTasksResponse>(queryKey)?.tasks[0]?.home;
     const otherHostCachedHome = (): "local" | "cloud" | undefined =>
@@ -2998,10 +3296,7 @@ describe("<TestEpicSessionTab />", () => {
 
     render(
       <QueryClientProvider client={queryClient}>
-        <TestEpicSessionTab
-          epicId="epic-session-test"
-          tabId="epic-session-test"
-        >
+        <TestEpicSessionTab epicId={epicId} tabId={epicId}>
           <HandleProbe
             onHandle={(handle) => {
               seenHandles.push(handle);
@@ -3033,6 +3328,7 @@ describe("<TestEpicSessionTab />", () => {
     expect(queryClient.getQueryState(otherHostContextsKey)?.isInvalidated).toBe(
       false,
     );
+    expect(failedReadCount).toBe(0);
 
     // A `@1.4`/`@1.5` peer's omission is the cloud answer: the key is
     // dropped, which is the shape a normal cloud-backed row carries - on
@@ -3040,10 +3336,85 @@ describe("<TestEpicSessionTab />", () => {
     act(() => {
       store.setState({ durabilityLegsNegotiated: false });
     });
+    await failedReadStarted.promise;
+    expect(failedReadCount).toBe(1);
+    failedRead.resolve(foundContexts(["failed-result"], "Task"));
+    await waitFor(() => {
+      expect(queryClient.getQueryState(failedKey)?.status).toBe("success");
+    });
+    stopFailedObserver();
     expect(cachedHome()).toBeUndefined();
     expect(otherHostCachedHome()).toBeUndefined();
-    expect(queryClient.getQueryState(otherHostContextsKey)?.isInvalidated).toBe(
-      true,
+    for (const key of [
+      directHostAKey,
+      otherHostContextsKey,
+      missingKey,
+      phaseKey,
+      unknownKey,
+      malformedParamsKey,
+      malformedDataKey,
+      untrackedListKey,
+      inFlightKey,
+    ]) {
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    }
+    for (const { key, label } of membershipCases) {
+      expect(queryClient.getQueryState(key)?.isInvalidated, label).toBe(true);
+    }
+    expect(queryClient.getQueryState(inFlightKey)?.fetchStatus).toBe(
+      "fetching",
+    );
+    expect(firstSignalAborted).toBe(false);
+
+    // The old answer is disjoint, but its refresh is still running.
+    // Invalidation replaces a background fetch when data already exists.
+    expect(disjointSignalAborted).toBe(true);
+    disjointRead.resolve(disjointCompleteAnswer);
+    await disjointRefresh;
+    await waitFor(() => {
+      expect(queryClient.getQueryState(disjointCompleteKey)?.fetchStatus).toBe(
+        "idle",
+      );
+    });
+    stopDisjointObserver();
+
+    // Let the already-running request settle. The query remains an ordinary
+    // observer entry and a later real home transition still refreshes it.
+    firstRead.resolve(foundContexts([epicId], "Old local row"));
+    await waitFor(() => {
+      expect(queryClient.getQueryState(inFlightKey)?.fetchStatus).toBe("idle");
+    });
+    act(() => {
+      store.setState({
+        durabilityStatus: "local",
+        durabilityLegsNegotiated: true,
+      });
+    });
+    await laterReadStarted.promise;
+    nextRead.resolve({
+      ...foundContexts([epicId], "Row after later home change"),
+      localHomedTaskIds: [epicId],
+    });
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryData<GetTaskContextsResponse>(inFlightKey)?.tasks[
+          epicId
+        ],
+      ).toMatchObject({
+        status: "found",
+        task: {
+          epic: { light: { title: "Row after later home change" } },
+        },
+      });
+      expect(
+        queryClient.getQueryData<GetTaskContextsResponse>(inFlightKey)
+          ?.localHomedTaskIds,
+      ).toEqual([epicId]);
+    });
+    stopObserver();
+    // The second transition saw a complete, settled answer for other epics.
+    expect(queryClient.getQueryState(disjointCompleteKey)?.isInvalidated).toBe(
+      false,
     );
   });
 
