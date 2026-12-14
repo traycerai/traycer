@@ -1285,6 +1285,8 @@ type AgentPayload = Extract<UserPayload, { readonly kind: "agent" }>;
 type SlackPayload = Extract<UserPayload, { readonly kind: "slack" }>;
 type SlackAuthor = SlackPayload["author"];
 type SlackOmission = SlackPayload["omitted"][number];
+type ExternalPayload = Extract<UserPayload, { readonly kind: "external" }>;
+type ExternalSender = ExternalPayload["sender"];
 
 /**
  * Who sent a person row: a person by id; or an agent by its id alone, which
@@ -1323,8 +1325,8 @@ function noReply(): AgentReply {
 /**
  * A person row's message by its kind: a person's own (text, attachments and
  * annotations as the bubble draws them), a Slack one (with its author and
- * the files left behind), or an agent's, which the focused view draws
- * nothing of.
+ * the files left behind), one from a conversation outside Traycer (with its
+ * sender and time), or an agent's, which the focused view draws nothing of.
  */
 function payloadCopy(payload: UserPayload, senderAgentId: string): UserPayload {
   switch (payload.kind) {
@@ -1360,6 +1362,22 @@ function payloadCopy(payload: UserPayload, senderAgentId: string): UserPayload {
           };
           return omissionCopy;
         }),
+      };
+      return copy;
+    }
+    case "external": {
+      const sender: Every<ExternalSender> = {
+        displayName: payload.sender.displayName,
+        provider: payload.sender.provider,
+      };
+      const copy: Every<ExternalPayload> = {
+        kind: "external",
+        content: richTextCopy(payload.content),
+        // The bubble draws its sender, by name and provider, and its time.
+        sender,
+        replyable: false,
+        late: false,
+        occurredAt: payload.occurredAt,
       };
       return copy;
     }
@@ -1406,6 +1424,21 @@ function neutralPayload(
         trigger: "mention",
         followUp: false,
         omitted: [],
+      };
+      return copy;
+    }
+    case "external": {
+      const sender: Every<ExternalSender> = {
+        displayName: null,
+        provider: NEUTRAL_ID,
+      };
+      const copy: Every<ExternalPayload> = {
+        kind: "external",
+        content,
+        sender,
+        replyable: false,
+        late: false,
+        occurredAt: undefined,
       };
       return copy;
     }
