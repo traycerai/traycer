@@ -279,4 +279,35 @@ describe("the History search memory across links", () => {
 
     expect(useHistorySearchStore.getState().search.query).toBe("foo");
   });
+
+  it("keeps the query saved on leaving History when the window is widened and narrowed again over another page", async () => {
+    setWindowWidth(PHONE_WIDTH);
+    const epicPath = seedEpicTab();
+    const router = buildRouter(
+      createMemoryHistory({
+        initialEntries: [epicPath, "/epics?historyQuery=foo"],
+        initialIndex: 1,
+      }),
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/epics"));
+    await waitFor(() => expect(searchControl.current).not.toBeNull());
+    act(() => {
+      searchControl.current?.update({ query: "bar" });
+    });
+    act(() => {
+      router.history.push(epicPath);
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+    expect(useHistorySearchStore.getState().search.query).toBe("bar");
+
+    widen();
+    act(() => {
+      setWindowWidth(PHONE_WIDTH);
+      window.dispatchEvent(new Event("resize"));
+    });
+
+    expect(router.state.location.pathname).toBe(epicPath);
+    expect(useHistorySearchStore.getState().search.query).toBe("bar");
+  });
 });
