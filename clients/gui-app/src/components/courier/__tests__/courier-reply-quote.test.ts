@@ -11,6 +11,7 @@ import {
   type CourierReplyQuote,
   replyQuoteTargetOf,
 } from "@/components/courier/courier-reply-quote";
+import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
 import type { CourierQuotedMessage } from "@/stores/courier/courier-reply-store";
 
 /**
@@ -672,8 +673,36 @@ describe("courierReplyExcerpt and courierReplyQuoteFirstBlock", () => {
   ])(
     "formats $name as clean plain text",
     ({ markdown, excerpt, firstBlock }) => {
-      expect(courierReplyExcerpt(markdown)).toBe(excerpt);
+      expect(
+        courierReplyExcerpt({ author: BOT, text: markdown, quoted: SEND }),
+      ).toBe(excerpt);
       expect(courierReplyQuoteFirstBlock(quoteOf(markdown))).toBe(firstBlock);
+    },
+  );
+
+  it.each(["1. first", "src/*/foo/*.ts", "<T>"])(
+    "keeps a person's literal text %s as written through composer plain text, quote node, first block and excerpt",
+    (raw) => {
+      const plain = composerClipboardPlainText({
+        type: "doc",
+        content: [paragraphOf(raw)],
+      });
+      const reply = {
+        author: "You",
+        text: plain,
+        quoted: { kind: "message" as const, messageId: "person-message-1" },
+      };
+      const quote = courierReplyQuoteOf(
+        {
+          type: "doc",
+          content: [courierReplyQuoteNode(reply), paragraphOf("Noted.")],
+        },
+        BOT,
+      );
+      if (quote === null) throw new Error("not read as a reply");
+
+      expect(courierReplyQuoteFirstBlock(quote)).toBe(raw);
+      expect(courierReplyExcerpt(reply)).toBe(raw);
     },
   );
 

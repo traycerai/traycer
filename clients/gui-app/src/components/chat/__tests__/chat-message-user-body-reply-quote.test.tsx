@@ -252,6 +252,43 @@ describe("a person's reply in a bot's conversation", () => {
     expect(jumped).toEqual([{ kind: "block", blockId: "send-1" }]);
   });
 
+  it.each(["1. first", "# 5"])(
+    "shows a legacy You quote holding %s literally without stripping markdown syntax",
+    (raw) => {
+      renderMessage({
+        message: replyRow({
+          structuredContent: docOf(olderQuote("You", raw), paragraphOf(TYPED)),
+        }),
+        bubbles,
+        rows: HELD,
+      });
+
+      expect(strip().textContent).toBe(`You: ${raw}`);
+    },
+  );
+
+  it("keeps a literal middle dot intact on a bot reply strip", () => {
+    const text = "API · deploy failed";
+    renderMessage({
+      message: replyRow({
+        structuredContent: docOf(
+          courierReplyQuoteNode({
+            author: "Release helper",
+            text,
+            quoted: { kind: "block", blockId: "send-1" },
+          }),
+          paragraphOf(TYPED),
+        ),
+      }),
+      bubbles,
+      rows: [botTurn(text, 1_000)],
+    });
+
+    expect(strip().textContent).toBe(
+      "Release helper: API · deploy failed, go to message",
+    );
+  });
+
   it("is not a button when the message is gone from a chat held whole", () => {
     renderMessage({ message: replyRow({}), bubbles, rows: [] });
 
