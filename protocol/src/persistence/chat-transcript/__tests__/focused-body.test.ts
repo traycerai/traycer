@@ -1587,6 +1587,50 @@ describe("focusedTurnBody folded edits by the app's rules", () => {
     expect(ids).toContain("B");
   });
 
+  const foldedWithParents = (
+    turnId: string,
+    parentOfEdit: string,
+    cards: readonly Record<string, unknown>[],
+  ) =>
+    assistantTurnWith(
+      [
+        ...cards,
+        asked("ap:file-change:0", "first.ts", "r-0"),
+        fileChange({
+          blockId: "ap:file-change:1",
+          filePath: "next.ts",
+          request: null,
+          parentBlockId: parentOfEdit,
+        }),
+      ],
+      turnId,
+      {},
+    );
+
+  it("declines a folded edit that names itself as its parent, without hanging", () => {
+    const turn = foldedWithParents("t-self", "ap:file-change:1", []);
+    expect(declinedOf([turn], [], "t-self", false)).toBe("parent-cycle");
+  }, 2000);
+
+  it("declines a folded edit whose card names the edit as its parent", () => {
+    const turn = foldedWithParents("t-two", "X", [
+      subagent({ blockId: "X", parentBlockId: "ap:file-change:1" }),
+    ]);
+    expect(declinedOf([turn], [], "t-two", false)).toBe("parent-cycle");
+  }, 2000);
+
+  it("declines a folded edit whose parent is in no record", () => {
+    const turn = foldedWithParents("t-absent", "ghost", []);
+    expect(declinedOf([turn], [], "t-absent", false)).toBe("missing-input");
+  }, 2000);
+
+  it("declines a folded edit whose grandparent is in no record", () => {
+    const turn = foldedWithParents("t-grand", "B", [
+      subagent({ blockId: "B", parentBlockId: "ghost" }),
+    ]);
+    expect(declinedOf([turn], [], "t-grand", false)).toBe("missing-input");
+  }, 2000);
+
   it("declines a slice holding two asking edits of one approval", () => {
     const turn = assistantTurnWith(
       [
