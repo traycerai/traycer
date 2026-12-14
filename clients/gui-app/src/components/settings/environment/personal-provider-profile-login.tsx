@@ -224,6 +224,7 @@ function PersonalProfileLoginOnComputer(
         targetResult={null}
         state={state}
         client={client}
+        namedHostId={computer.hostId}
         isLocalHost={isLocalHost}
         admitDispatch={admitDispatch}
         validatedOutcomes={{ offersSignIns, reader }}

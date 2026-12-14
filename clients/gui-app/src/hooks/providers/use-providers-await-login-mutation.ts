@@ -14,8 +14,11 @@ import {
   PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
-import { type HostRpcRegistry } from "@/lib/host";
-import { useHostClient } from "@/lib/host";
+import {
+  useHostBinding,
+  useHostClient,
+  type HostRpcRegistry,
+} from "@/lib/host";
 import {
   hostClientUnavailableError,
   type HostDispatchAdmission,
@@ -532,9 +535,10 @@ export function useHostScopedProvidersAwaitLogin(
   AwaitLoginContext
 > {
   const client = useHostClient();
+  const namedHostId = useHostBinding()?.hostId;
   return useProvidersAwaitLoginForClient({
     client,
-    getCacheHostId: () => client.getActiveHostId(),
+    getCacheHostId: () => namedHostId ?? client.getActiveHostId(),
     admitDispatch,
   });
 }
@@ -543,9 +547,8 @@ export function useHostScopedProvidersAwaitLogin(
  *  caller outside `HostRuntimeContext` (e.g. the picker's tab-scoped
  *  "Add a profile" flow) target an explicit host instead of the
  *  app-wide default. `getCacheHostId` is a separate parameter (not derived
- *  from `client.getActiveHostId()`) so the cache write lands under the
- *  caller's KNOWN host id even while `client` itself is still resolving
- *  (mirrors `useProvidersAwaitLogin`'s tab-scoped `getCacheHostId`). */
+ *  from `client.getActiveHostId()`) so cache writes and reconnect polling use
+ *  the caller's known host even while its directory row is missing. */
 export function useProvidersAwaitLoginForClient(args: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly getCacheHostId: () => string | null;
