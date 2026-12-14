@@ -359,7 +359,7 @@ describe("what the press still does as before", () => {
     const id = useLandingDraftStore.getState().createDraft(null);
     useLandingDraftStore.getState().setResumeDraft(id);
 
-    press("task");
+    press();
 
     expect(rows().map((draft) => draft.id)).toEqual([id]);
     expect(rowOf(id)?.intro?.kind).toBe("task");
@@ -372,7 +372,7 @@ describe("what the press still does as before", () => {
       portable: { ...document.portable, content: TYPED },
     });
 
-    press("task");
+    press();
 
     expect(rows().map((draft) => draft.id)).toEqual([ADOPTED]);
     expect(rowOf(ADOPTED)?.intro).toBeUndefined();
@@ -383,7 +383,7 @@ describe("what the press still does as before", () => {
     setMobileApp(false);
     openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
 
-    press("task");
+    press();
 
     const marked = markedRows();
     expect(marked).toHaveLength(1);
