@@ -1,3 +1,5 @@
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { isRequestAnswerMessageId } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type {
   AgentFailure,
@@ -1235,17 +1237,39 @@ export function focusedEventCopy(event: OpenChatEvent): OpenChatEvent | null {
 // ---------------------------------------------------------------------------
 
 /**
- * A person's message, as the focused view draws it: what they wrote,
- * attached and annotated, by whom and when. Not the session anchor (its
- * session ids and working folders); the one profile fact a deleted-profile
- * footer reads rides with the row instead.
+ * A person row, as the focused view draws it, or `null` for one it sends
+ * whole:
+ *
+ * - a message a person wrote (their own, a Slack one, one from outside
+ *   Traycer), whatever its id: what they wrote, attached and annotated, by
+ *   whom and when;
+ * - Traycer's own message carrying a person's answer to a request (a
+ *   `request-answer:` id from `TRAYCER_SYSTEM_SENDER_AGENT_ID`): its identity
+ *   only. Its bubble is drawn from the request's settlement; its text is the
+ *   instruction Traycer wrote for the agent;
+ * - `null` for any other message from an agent, whose card draws its text,
+ *   its sender's title and its reply state: the row is sent whole.
+ *
+ * Never the session anchor (its session ids and working folders).
  */
-export function personRecordCopy(record: UserRecord): UserRecord {
+export function personRecordCopy(record: UserRecord): UserRecord | null {
+  const { sender, message } = record;
+  if (sender.type === "agent" || message.kind === "agent") {
+    return sender.type === "agent" &&
+      sender.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID &&
+      isRequestAnswerMessageId(record.messageId)
+      ? recordCopy(record, neutralPayload(message.kind, sender.agentId))
+      : null;
+  }
+  return recordCopy(record, payloadCopy(message));
+}
+
+function recordCopy(record: UserRecord, message: UserPayload): UserRecord {
   const copy: Every<UserRecord> = {
     role: "user",
     messageId: record.messageId,
     sender: senderCopy(record.sender),
-    message: payloadCopy(record.message, senderAgentIdOf(record.sender)),
+    message,
     timestamp: record.timestamp,
     sessionAnchor: null,
     providerHistory: undefined,
@@ -1259,22 +1283,6 @@ export function personRecordCopy(record: UserRecord): UserRecord {
   return copy;
 }
 
-/**
- * The message that carries a person's answer to a request back to the agent:
- * its identity and sender only. The answer bubble is drawn from the request's
- * settlement; the message's own text is the instruction Traycer wrote for the
- * agent and is not drawn.
- */
-export function requestAnswerRecordCopy(record: UserRecord): UserRecord {
-  return {
-    ...personRecordCopy(record),
-    message: neutralPayload(
-      record.message.kind,
-      senderAgentIdOf(record.sender),
-    ),
-  };
-}
-
 type UserMessageSender = UserRecord["sender"];
 type UserSender = Extract<UserMessageSender, { readonly type: "user" }>;
 type AgentSender = Extract<UserMessageSender, { readonly type: "agent" }>;
@@ -1282,6 +1290,7 @@ type AgentReply = AgentSender["reply"];
 type UserPayload = UserRecord["message"];
 type PersonPayload = Extract<UserPayload, { readonly kind: "user" }>;
 type AgentPayload = Extract<UserPayload, { readonly kind: "agent" }>;
+type PersonWrittenPayload = Exclude<UserPayload, AgentPayload>;
 type SlackPayload = Extract<UserPayload, { readonly kind: "slack" }>;
 type SlackAuthor = SlackPayload["author"];
 type SlackOmission = SlackPayload["omitted"][number];
@@ -1311,10 +1320,6 @@ function senderCopy(sender: UserMessageSender): UserMessageSender {
   return copy;
 }
 
-function senderAgentIdOf(sender: UserMessageSender): string {
-  return sender.type === "agent" ? sender.agentId : NEUTRAL_ID;
-}
-
 function noReply(): AgentReply {
   const copy: Every<Extract<AgentReply, { readonly expectsReply: false }>> = {
     expectsReply: false,
@@ -1323,12 +1328,12 @@ function noReply(): AgentReply {
 }
 
 /**
- * A person row's message by its kind: a person's own (text, attachments and
+ * A person's message by its kind: their own (text, attachments and
  * annotations as the bubble draws them), a Slack one (with its author and
- * the files left behind), one from a conversation outside Traycer (with its
- * sender and time), or an agent's, which the focused view draws nothing of.
+ * the files left behind), or one from a conversation outside Traycer (with
+ * its sender and time).
  */
-function payloadCopy(payload: UserPayload, senderAgentId: string): UserPayload {
+function payloadCopy(payload: PersonWrittenPayload): UserPayload {
   switch (payload.kind) {
     case "user": {
       const copy: Every<PersonPayload> = {
@@ -1381,8 +1386,6 @@ function payloadCopy(payload: UserPayload, senderAgentId: string): UserPayload {
       };
       return copy;
     }
-    case "agent":
-      return neutralPayload("agent", senderAgentId);
   }
 }
 
@@ -1471,14 +1474,25 @@ type CanvasElement = CanvasAnnotation["elements"][number];
  * them (`annotation-card-text.ts`).
  */
 function annotationCopy(annotation: AnnotationRecord): AnnotationRecord {
-  const counts: Every<AnnotationCounts> = {
-    elements: annotation.counts.elements,
-    regions: annotation.counts.regions,
-    strokes: annotation.counts.strokes,
-  };
   return "tabId" in annotation
-    ? browserAnnotationCopy(annotation, counts)
-    : canvasAnnotationCopy(annotation, counts);
+    ? browserAnnotationCopy(annotation)
+    : canvasAnnotationCopy(annotation);
+}
+
+/** An annotation's counts: what a browser card's line names. */
+function countsCopy(counts: AnnotationCounts): AnnotationCounts {
+  const copy: Every<AnnotationCounts> = {
+    elements: counts.elements,
+    regions: counts.regions,
+    strokes: counts.strokes,
+  };
+  return copy;
+}
+
+/** No counts: a canvas card names none. */
+function noCounts(): AnnotationCounts {
+  const copy: Every<AnnotationCounts> = { elements: 0, regions: 0, strokes: 0 };
+  return copy;
 }
 
 /**
@@ -1489,7 +1503,6 @@ function annotationCopy(annotation: AnnotationRecord): AnnotationRecord {
  */
 function browserAnnotationCopy(
   annotation: BrowserAnnotation,
-  counts: AnnotationCounts,
 ): BrowserAnnotation {
   const { tabId, sessionId } = annotation.source;
   const source: Every<BrowserAnnotation["source"]> = {
@@ -1510,7 +1523,7 @@ function browserAnnotationCopy(
     pageTitle: "",
     capturedAt: 0,
     comment: annotation.comment,
-    counts,
+    counts: countsCopy(annotation.counts),
     elements: [],
     imageFileName: NEUTRAL_ID,
     imageHash: annotation.imageHash,
@@ -1525,13 +1538,10 @@ function browserAnnotationCopy(
  * element's quote, else its accessible name, else its text preview, else the
  * comment; its title is the comment, else the board's file name and the
  * first element's tag. Each is kept where the card finds it and only when
- * the card reaches it; the board's folders, the artifact and the rest of the
- * capture are not.
+ * the card reaches it, and so is its image; the board's folders, the
+ * artifact, the counts and the rest of the capture are not.
  */
-function canvasAnnotationCopy(
-  annotation: CanvasAnnotation,
-  counts: AnnotationCounts,
-): CanvasAnnotation {
+function canvasAnnotationCopy(annotation: CanvasAnnotation): CanvasAnnotation {
   const titled = annotation.comment.trim() !== "";
   const leaf = annotation.source.boardPath.split("/").at(-1) ?? "";
   const source: Every<CanvasAnnotation["source"]> = {
@@ -1550,11 +1560,11 @@ function canvasAnnotationCopy(
     source,
     capturedAt: 0,
     comment: annotation.comment,
-    counts,
+    counts: noCounts(),
     elements: first === undefined ? [] : [canvasElementCopy(first, { titled })],
-    imageFileName: annotation.imageFileName === null ? null : NEUTRAL_ID,
+    imageFileName: null,
     imageHash: annotation.imageHash,
-    droppedElementCount: annotation.droppedElementCount,
+    droppedElementCount: 0,
   };
   return copy;
 }
