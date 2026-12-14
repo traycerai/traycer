@@ -10,14 +10,15 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 
 const validThread = { chatId: "chat-1", ownerUserId: "user-1" };
 
+const makeThreads = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({
+    chatId: `chat-${i}`,
+    ownerUserId: `user-${i}`,
+  }));
+
 describe("epic.readThreadStarts", () => {
   it("accepts 1 to THREAD_STARTS_READ_MAX_THREADS threads and refuses 0 or 101", () => {
     expect(THREAD_STARTS_READ_MAX_THREADS).toBe(100);
-    const makeThreads = (count: number) =>
-      Array.from({ length: count }, (_, i) => ({
-        chatId: `chat-${i}`,
-        ownerUserId: `user-${i}`,
-      }));
 
     expect(
       readThreadStartsRequestSchema.safeParse({
@@ -66,20 +67,84 @@ describe("epic.readThreadStarts", () => {
     ).toBe(false);
   });
 
-  it("accepts present, removed, unknown, and an empty threads list, and refuses other states", () => {
-    for (const start of ["present", "removed", "unknown"]) {
-      expect(
-        readThreadStartsResponseSchema.safeParse({
-          threads: [{ ...validThread, start }],
-        }).success,
-      ).toBe(true);
-    }
+  it("refuses a duplicate (ownerUserId, chatId) pair in a request, while keeping same chatId across owners distinct", () => {
     expect(
-      readThreadStartsResponseSchema.safeParse({ threads: [] }).success,
+      readThreadStartsRequestSchema.safeParse({
+        epicId: "epic-1",
+        threads: [validThread, { ...validThread }],
+      }).success,
+    ).toBe(false);
+    expect(
+      readThreadStartsRequestSchema.safeParse({
+        epicId: "epic-1",
+        threads: [
+          { chatId: "chat-1", ownerUserId: "user-1" },
+          { chatId: "chat-1", ownerUserId: "user-2" },
+        ],
+      }).success,
     ).toBe(true);
+  });
+
+  it("returns exact response entries with extra keys stripped, accepts unknown and empty, and refuses other states", () => {
+    const parsed = readThreadStartsResponseSchema.safeParse({
+      threads: [
+        {
+          chatId: "chat-1",
+          ownerUserId: "owner-a",
+          start: "present",
+          anchorText: "secret",
+        },
+        {
+          chatId: "chat-1",
+          ownerUserId: "owner-b",
+          start: "removed",
+          anchorText: "secret",
+        },
+      ],
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data).toEqual({
+        threads: [
+          { chatId: "chat-1", ownerUserId: "owner-a", start: "present" },
+          { chatId: "chat-1", ownerUserId: "owner-b", start: "removed" },
+        ],
+      });
+    }
+
+    expect(
+      readThreadStartsResponseSchema.safeParse({
+        threads: [{ ...validThread, start: "unknown" }],
+      }),
+    ).toEqual({
+      success: true,
+      data: { threads: [{ ...validThread, start: "unknown" }] },
+    });
+    expect(readThreadStartsResponseSchema.safeParse({ threads: [] })).toEqual({
+      success: true,
+      data: { threads: [] },
+    });
     expect(
       readThreadStartsResponseSchema.safeParse({
         threads: [{ ...validThread, start: "deleted" }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("refuses duplicate pairs and more than THREAD_STARTS_READ_MAX_THREADS results in a response", () => {
+    expect(
+      readThreadStartsResponseSchema.safeParse({
+        threads: [
+          { ...validThread, start: "present" },
+          { ...validThread, start: "removed" },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      readThreadStartsResponseSchema.safeParse({
+        threads: makeThreads(THREAD_STARTS_READ_MAX_THREADS + 1).map(
+          (thread) => ({ ...thread, start: "present" }),
+        ),
       }).success,
     ).toBe(false);
   });
