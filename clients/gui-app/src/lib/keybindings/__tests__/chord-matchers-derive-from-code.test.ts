@@ -149,6 +149,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Escape in the composer drops the message a bot reply is quoting. A named
   // key, not a registered chord.
   "gui-app/src/components/courier/courier-reply-bar.tsx": 1,
+  // A phone's message actions are a toolbar a key opens: Enter and Space on a
+  // message show them (a held key's repeats are ignored), and inside the bar
+  // the arrows, Home and End move along the buttons while Escape and Tab take
+  // it away. Named keys with no modifier, not registered chords.
+  "gui-app/src/components/courier/courier-touch-actions.tsx": 10,
   "gui-app/src/components/diff/use-diff-click-to-edit.ts": 1,
   // Arrow, Home, End, Page, Enter, Escape and Space name the same key on every
   // layout; Ctrl+N/J/P/K move the opener's list on the letters' labels, as

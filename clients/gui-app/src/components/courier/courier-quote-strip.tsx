@@ -193,5 +193,6 @@ function landedBubble(
       : scroller.querySelector(
           `[data-block-id="${CSS.escape(highlighted.blockId)}"]`,
         );
-  return root?.querySelector<HTMLElement>('[tabindex="-1"]') ?? null;
+  // The bubble's own box, a tab stop or not (it is one on a touch screen).
+  return root?.querySelector<HTMLElement>("[data-courier-bubble-box]") ?? null;
 }

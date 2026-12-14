@@ -34,10 +34,8 @@ import type {
 } from "@/lib/composer/types";
 import { basenameOfPath } from "@/lib/path";
 import { cn } from "@/lib/utils";
-import {
-  COURIER_PERSON_FILL,
-  COURIER_TAP_RING,
-} from "@/components/courier/courier-cards";
+import { COURIER_PERSON_FILL } from "@/components/courier/courier-cards";
+import { COURIER_TAP_RING } from "@/components/courier/use-courier-touch-line";
 import { CourierSendingBar } from "@/components/courier/courier-sending-bar";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
