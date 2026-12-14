@@ -172,6 +172,11 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/skill-store/skill-list-tab.tsx",
     texts: ["Frozen"],
   },
+  // This single-row badge identifies the physical computer, not an environment scope.
+  {
+    file: "components/settings/host-scope/host-choice-list.tsx",
+    texts: ["Local"],
+  },
 ];
 
 const ALL_MATCHES = [
@@ -678,6 +683,26 @@ describe("retired environment vocabulary", () => {
         context: "Inactive for",
       }),
     ).toBe(false);
+  });
+
+  it("allows the physical-computer Local badge only in the host list", () => {
+    const hostList = "components/settings/host-scope/host-choice-list.tsx";
+    const localBadgeAndRetiredLabel =
+      "<><span>Local</span><span>This computer</span></>";
+    const hostListHits = scanSourceText(
+      localBadgeAndRetiredLabel,
+      hostList,
+    ).filter((hit) => !hasExactAllowance(hit));
+
+    expect(hostListHits.map((hit) => hit.copy)).toEqual(["This computer"]);
+    expect(
+      scanSourceText(
+        "<span>Local</span>",
+        "components/settings/host-scope/host-switcher.tsx",
+      )
+        .filter((hit) => !hasExactAllowance(hit))
+        .map((hit) => hit.copy),
+    ).toEqual(["Local"]);
   });
 
   it("finds no retired person-facing copy in host chooser and sandbox surfaces", () => {

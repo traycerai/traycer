@@ -109,6 +109,13 @@ import { cn } from "@/lib/utils";
  */
 const MAX_SIDEBAR_DRAG_FRACTION = 0.5;
 const KEYBOARD_RESIZE_STEP_PX = 24;
+/**
+ * The collapsed strip's width, nominally: its `w-12` is 3rem, 45px at the
+ * default 15px root, so the collapse point it sets is approximate.
+ */
+const COLLAPSED_STRIP_WIDTH_PX = 48;
+/** The panel's look while a release there would collapse it. */
+const COLLAPSE_ARMED_OPACITY = "0.5";
 
 export interface EpicSidebarColumnProps {
   readonly epicId: string;
@@ -235,7 +242,11 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
   );
 
   const handle = (
-    <SidebarWidthResizeHandle side={side} hidden={mainCollapsed} />
+    <SidebarWidthResizeHandle
+      tabId={tabId}
+      side={side}
+      hidden={mainCollapsed}
+    />
   );
 
   return (
@@ -529,9 +540,33 @@ interface SidebarDragState {
   readonly minWidth: number;
   readonly maxWidth: number;
   readonly panelElement: HTMLElement;
-  /** Inline style string at drag start, restored on cancel. */
+  /** Inline style string at drag start, restored on cancel and on collapse. */
   readonly initialStyleWidth: string;
+  /** A pointer dragged below this width collapses the panel on release. */
+  readonly collapseBelowPx: number;
   latestWidth: number;
+  collapses: boolean;
+}
+
+/**
+ * One drag position, `growPx` already signed so toward the canvas is positive:
+ * the panel's width, never under its floor or over its cap, and the dim while
+ * the pointer is past the collapse point. Direct DOM mutation - zero React
+ * renders while the pointer moves.
+ */
+function applySidebarDrag(drag: SidebarDragState, growPx: number): void {
+  const draggedWidth = drag.startWidth + growPx;
+  const nextWidth = Math.min(
+    drag.maxWidth,
+    Math.max(drag.minWidth, draggedWidth),
+  );
+  drag.latestWidth = nextWidth;
+  drag.panelElement.style.width = `${nextWidth}px`;
+  const collapses = draggedWidth < drag.collapseBelowPx;
+  if (collapses !== drag.collapses) {
+    drag.collapses = collapses;
+    drag.panelElement.style.opacity = collapses ? COLLAPSE_ARMED_OPACITY : "";
+  }
 }
 
 function isSidebarPanelElement(
@@ -552,6 +587,12 @@ function isSidebarPanelElement(
  * inline width string captured at drag start (the canvas handle instead
  * recomputes from its committed fractions).
  *
+ * The panel never draws narrower than its floor. A pointer that goes on
+ * past it, below the midpoint of the floor and the collapsed strip (the task
+ * strip's snap rule), dims the panel, and a release there collapses it to
+ * the strip instead of storing a width: reopening it from the rail brings
+ * back the width it had before the drag.
+ *
  * `side` decides which sibling is the panel (previous for a left sidebar,
  * next for a right one, matching the fragment order `EpicSidebarColumnBody`
  * renders) and negates the drag delta and the arrow nudge for a right
@@ -559,13 +600,15 @@ function isSidebarPanelElement(
  * of which edge the canvas is on.
  */
 export function SidebarWidthResizeHandle(props: {
+  readonly tabId: string;
   readonly side: EdgeSide;
   readonly hidden: boolean;
 }) {
-  const { side, hidden } = props;
+  const { tabId, side, hidden } = props;
   const sidebarWidthPx = useSidebarWidthPx();
   const minWidthPx = useMinSidebarWidthPx();
   const setSidebarWidthPx = useLeftPanelStore((s) => s.setSidebarWidthPx);
+  const setMainCollapsed = useLeftPanelStore((s) => s.setMainCollapsed);
   const dragRef = useRef<SidebarDragState | null>(null);
   const sign = side === "right" ? -1 : 1;
 
@@ -593,31 +636,37 @@ export function SidebarWidthResizeHandle(props: {
         ),
         panelElement,
         initialStyleWidth: panelElement.style.width,
+        collapseBelowPx: (minWidthPx + COLLAPSED_STRIP_WIDTH_PX) / 2,
         latestWidth: startWidth,
+        collapses: false,
       };
       return true;
     },
     onDragFrame: (deltaPx) => {
       const drag = dragRef.current;
       if (drag === null) return;
-      const nextWidth = Math.min(
-        drag.maxWidth,
-        Math.max(drag.minWidth, drag.startWidth + deltaPx * sign),
-      );
-      drag.latestWidth = nextWidth;
-      // Direct DOM mutation - zero React renders while the pointer moves.
-      drag.panelElement.style.width = `${nextWidth}px`;
+      applySidebarDrag(drag, deltaPx * sign);
     },
-    onDragCommit: () => {
+    onDragCommit: (deltaPx) => {
       const drag = dragRef.current;
       dragRef.current = null;
       if (drag === null) return;
+      // Decided where the pointer was let go, which a release with no move
+      // before it can put on the other side of the collapse point.
+      applySidebarDrag(drag, deltaPx * sign);
+      if (drag.collapses) {
+        drag.panelElement.style.opacity = "";
+        drag.panelElement.style.width = drag.initialStyleWidth;
+        setMainCollapsed(tabId, true);
+        return;
+      }
       setSidebarWidthPx(drag.latestWidth);
     },
     onDragCancel: () => {
       const drag = dragRef.current;
       dragRef.current = null;
       if (drag === null) return;
+      drag.panelElement.style.opacity = "";
       drag.panelElement.style.width = drag.initialStyleWidth;
     },
     onReset: () => {

@@ -870,4 +870,59 @@ describe("<SplitResizeHandle />", () => {
       expect(onCommitSizes).not.toHaveBeenCalled();
     });
   });
+
+  it("cancels the drag on lostpointercapture for the drag's pointerId and ignores a later pointerup", () => {
+    const onCommitSizes =
+      vi.fn<(groupId: string, sizes: ReadonlyArray<number>) => void>();
+    const { handle, left, right } = renderHandle([0.5, 0.5], onCommitSizes);
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 93,
+        clientX: 500,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 93,
+        clientX: 600,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(flexGrowOf(left)).toBeCloseTo(0.6, 10);
+    expect(flexGrowOf(right)).toBeCloseTo(0.4, 10);
+
+    fireEvent(
+      handle,
+      pointerEvent("lostpointercapture", {
+        pointerId: 93,
+        clientX: 600,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(flexGrowOf(left)).toBeCloseTo(0.5, 10);
+    expect(flexGrowOf(right)).toBeCloseTo(0.5, 10);
+    expect(onCommitSizes).not.toHaveBeenCalled();
+    expect(
+      document.documentElement.classList.contains("traycer-panel-resizing"),
+    ).toBe(false);
+
+    fireEvent(
+      window,
+      pointerEvent("pointerup", {
+        pointerId: 93,
+        clientX: 600,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(onCommitSizes).not.toHaveBeenCalled();
+  });
 });
