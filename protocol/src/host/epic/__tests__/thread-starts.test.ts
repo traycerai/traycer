@@ -150,6 +150,25 @@ describe("epic.readThreadStarts", () => {
     ).toBe(false);
   });
 
+  it("keeps pairs distinct when an id contains a NUL byte", () => {
+    const first = { ownerUserId: "a", chatId: "b\u0000c" };
+    const second = { ownerUserId: "a\u0000b", chatId: "c" };
+    expect(
+      readThreadStartsRequestSchema.safeParse({
+        epicId: "epic-1",
+        threads: [first, second],
+      }).success,
+    ).toBe(true);
+    expect(
+      readThreadStartsResponseSchema.safeParse({
+        threads: [
+          { ...first, start: "present" },
+          { ...second, start: "removed" },
+        ],
+      }).success,
+    ).toBe(true);
+  });
+
   it("registers epic.readThreadStarts as an optional 1.0 method off the released floor", () => {
     const entry = hostRpcRegistry["epic.readThreadStarts"];
     expect(entry.degrade).toEqual({ kind: "unsupported" });
