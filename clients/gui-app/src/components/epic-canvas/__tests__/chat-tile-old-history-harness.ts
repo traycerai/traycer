@@ -52,7 +52,7 @@ const MANIFEST: TurnCheckpointManifest = {
   ],
 };
 
-function laneHostId(): string {
+export function laneHostId(): string {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
   if (handle === null) throw new Error("expected live epic handle");
   const host = getEpicSessionHandleHostId(handle);

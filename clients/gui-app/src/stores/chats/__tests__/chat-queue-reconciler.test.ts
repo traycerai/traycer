@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type {
   ChatQueuedManagedCommandItem,
   ChatQueuedPromptItem,
@@ -959,6 +960,73 @@ describe("chat-queue-reconciler", () => {
       expect(result.pendingActions).toEqual({ "action-1": pendingAction });
     });
 
+    describe("a person's reaction the snapshot does not show", () => {
+      const REACTION = personReactionContent({
+        onMessageId: "record-1",
+        onBlockId: "block-1",
+        emoji: "👍",
+      });
+
+      function reactionInput(
+        sentOnEpoch: number,
+        snapshotEpoch: number,
+      ): ReconcileSnapshotInput {
+        const pending: PendingChatAction = {
+          ...createPendingAction("action-reaction", "msg-reaction", "send"),
+          wireContent: REACTION,
+          restore: null,
+          connectionEpoch: sentOnEpoch,
+        };
+        return {
+          pendingActions: { "action-reaction": pending },
+          pendingUserMessages: [
+            {
+              ...createPendingUserMessage("action-reaction", "msg-reaction"),
+              content: REACTION,
+              restore: null,
+            },
+          ],
+          messages: [],
+          queue: { status: "idle", items: [] },
+          failedSendRestoration: null,
+          currentSettings: SETTINGS,
+          currentAccountContext: { type: "PERSONAL" as const },
+          connectionEpoch: snapshotEpoch,
+          worktreePartition: (intent) => ({ survivors: intent, swept: null }),
+          deliveryViewMessageId: null,
+          acceptedActions: {},
+          nowMs: 5000,
+        };
+      }
+
+      it("settles one sent on an earlier connection: its action and row go, it is said once, and nothing goes to the composer", () => {
+        const result = reconcileSnapshotChange(reactionInput(0, 1));
+
+        expect(result.pendingActions).toEqual({});
+        expect(result.pendingUserMessages).toEqual([]);
+        expect(result.appendedErrorNotices).toEqual([
+          {
+            code: "PERSON_REACTION_NOT_CONFIRMED",
+            message: "Couldn't send the reaction.",
+            severity: "warning",
+            clientActionId: "action-reaction",
+          },
+        ]);
+        expect(result.failedSendRestoration).toBeNull();
+        expect(result.appendedLastCopyPrompts).toEqual([]);
+      });
+
+      it("keeps one sent on this connection waiting for its echo", () => {
+        const input = reactionInput(1, 1);
+
+        const result = reconcileSnapshotChange(input);
+
+        expect(result.pendingActions).toEqual(input.pendingActions);
+        expect(result.pendingUserMessages).toHaveLength(1);
+        expect(result.appendedErrorNotices).toEqual([]);
+      });
+    });
+
     it("accepts send actions and builds acceptedActions patch", () => {
       const pendingAction = createPendingAction("action-1", "msg-1", "send");
       const confirmedMessage: Message = {
@@ -1381,6 +1449,48 @@ describe("chat-queue-reconciler", () => {
         reasonIsRemovedProfile: false,
         stated: false,
       });
+    });
+
+    it("drops a stranded send that has nothing to hand back, with no restoration, no last copy and no draft return, and still hands back an ordinary send beside it", () => {
+      const reaction: PendingUserMessage = {
+        ...createPendingUserMessage("action-reaction", "msg-reaction"),
+        restore: null,
+      };
+
+      const result = reconcileTurnSettled(
+        true,
+        settledInput({
+          pendingUserMessages: [
+            reaction,
+            createPendingUserMessage("action-1", "msg-1"),
+          ],
+        }),
+      );
+
+      expect(result.pendingUserMessages).toEqual([]);
+      expect(result.failedSendRestoration).toMatchObject({
+        clientActionId: "action-1",
+        messageId: "msg-1",
+        content: CONTENT,
+      });
+      expect(result.appendedLastCopyPrompts).toEqual([]);
+    });
+
+    it("drops a stranded send with nothing to hand back on its own, leaving no restoration at all", () => {
+      const reaction: PendingUserMessage = {
+        ...createPendingUserMessage("action-reaction", "msg-reaction"),
+        restore: null,
+      };
+
+      const result = reconcileTurnSettled(
+        true,
+        settledInput({ pendingUserMessages: [reaction] }),
+      );
+
+      expect(result.pendingUserMessages).toEqual([]);
+      expect(result.failedSendRestoration).toBeNull();
+      expect(result.appendedLastCopyPrompts).toEqual([]);
+      expect(result.appendedErrorNotices).toEqual([]);
     });
 
     it("does not strand/restore an unrecorded send while the delivery view names its message (WOULD fail without the gate: the default fixture above strands it)", () => {

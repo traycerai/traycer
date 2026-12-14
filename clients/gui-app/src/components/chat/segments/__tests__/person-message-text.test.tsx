@@ -443,6 +443,7 @@ describe("the people's reactions to a message to the person", () => {
         value={{
           reactions: pairCourierReactions([SEND_ROW, ...rows]),
           viewerUserId: "viewer",
+          react: null,
         }}
       >
         <ChatRowSendRecordContext value={() => RECORD_ID}>

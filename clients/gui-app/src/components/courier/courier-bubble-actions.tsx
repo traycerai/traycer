@@ -456,8 +456,8 @@ export interface CourierBubbleMoreEntry {
 /**
  * The actions on a bubble, the bot's or the person's, for the line under it:
  * reply with a quote that names `author` and carries `quoted`, so the reply's
- * quote leads back to this bubble, start a thread from it or open the one it
- * has, open the message's details as `details` draws them, and the entries
+ * quote leads back to this bubble, react to a bot's bubble (`react`), start a
+ * thread from it or open the one it has, open the message's details as `details` draws them, and the entries
  * of its More.
  */
 export function CourierBubbleActions(props: {
@@ -467,6 +467,8 @@ export function CourierBubbleActions(props: {
   readonly quoted: CourierQuotedMessage;
   readonly details: ReactNode;
   readonly more: ReadonlyArray<CourierBubbleMoreEntry>;
+  /** React, after Reply, on a bubble the person may react to; else `null`. */
+  readonly react: ReactNode;
 }): ReactNode {
   const { scope, anchor } = props;
   const hasThread = useEpicStore(
@@ -487,6 +489,7 @@ export function CourierBubbleActions(props: {
       >
         <Reply className="size-3.5" aria-hidden />
       </BubbleActionButton>
+      {props.react}
       {scope.canCreateThread ? (
         <BubbleActionButton
           label={hasThread ? "Open thread" : "Create thread"}
