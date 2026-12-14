@@ -161,7 +161,7 @@ export function mountPrestartHarness(
           settled,
           toolbar: {
             ...latest.toolbarStore.getState(),
-            profileIdForHistory: undefined,
+            historyOverride: undefined,
           },
         });
       });

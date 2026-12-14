@@ -9816,6 +9816,9 @@ describe("<ChatTile />", () => {
       }
       useComposerHarnessMemoryStore
         .getState()
+        .recordProfileSelection(HOST_ID, "codex", "profile-home");
+      useComposerHarnessMemoryStore
+        .getState()
         .recordExplicitProfilePick("codex", "profile-home");
 
       await openHydratedChat(BLANK_CHAT);
@@ -9828,6 +9831,23 @@ describe("<ChatTile />", () => {
       });
     },
   );
+
+  it("sends a blank chat with its saved Work account when Terminal is signed in", async () => {
+    installResolvedToolbarCatalog();
+    composerProvidersTestState.providers = [signedInTerminalCodex()];
+    const saved = {
+      ...QUEUED_SETTINGS,
+      reasoningEffort: "high",
+      profileId: "profile-work",
+    };
+    useComposerRunSettingsStore
+      .getState()
+      .setEpicRunSettings(EPIC_ID, HOST_ID, saved, 1);
+
+    await openHydratedChat(BLANK_CHAT);
+
+    expect(await sendDraft()).toMatchObject(saved);
+  });
 
   it("an unedited blank chat returns to Terminal when it signs in, saving nothing", async () => {
     installSignedOutCodexAccounts();

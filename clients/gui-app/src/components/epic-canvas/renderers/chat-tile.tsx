@@ -6342,15 +6342,11 @@ function useChatTileSessionViewModel(
     (
       settings: ChatRunSettings,
       _accountChosen: boolean,
-      displayedProfileId: string | null,
+      fallbackSettings: ChatRunSettings | null,
     ) => {
       // End the draft default even before the host echoes the explicit edit.
       if (defaultsSignedOutAccount) setEditedChatId(node.id);
-      const effectiveSettings =
-        settings.profileId === displayedProfileId
-          ? settings
-          : { ...settings, profileId: displayedProfileId };
-      handleComposerSettingsChange(effectiveSettings, settings);
+      handleComposerSettingsChange(fallbackSettings ?? settings, settings);
     },
     [defaultsSignedOutAccount, handleComposerSettingsChange, node.id],
   );

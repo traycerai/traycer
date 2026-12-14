@@ -1811,6 +1811,63 @@ describe('useGuiHarnessCatalogForClient modelsFetch: "cached-only"', () => {
     });
   });
 
+  it("uses each provider's named profile instead of a warm ambient catalog", async () => {
+    const fixture = createScopedFixture(
+      ["opencode", "claude"],
+      scopedModelsResponse,
+      {},
+    );
+    const ambient = renderHook(
+      () =>
+        useGuiHarnessModelsQueryForClient(fixture.client, "claude", null, {
+          profileId: null,
+          enabled: true,
+          subscribed: true,
+        }),
+      { wrapper: fixture.Wrapper },
+    );
+    await waitFor(() =>
+      expect(ambient.result.current.data?.models).toMatchObject([
+        { slug: "ambient-claude" },
+      ]),
+    );
+    ambient.unmount();
+
+    const { result, rerender } = renderHook(
+      (accountsLoaded: boolean) =>
+        useGuiHarnessCatalogForClient(fixture.client, null, {
+          enabled: true,
+          subscribed: true,
+          modelsFetch: "all-harnesses",
+          modelProfile: {
+            harnessId: "opencode",
+            profileId: "active-profile",
+            otherProfileIds: accountsLoaded ? { claude: "work-profile" } : null,
+          },
+        }),
+      { wrapper: fixture.Wrapper, initialProps: false },
+    );
+    await waitFor(() => {
+      expect(
+        result.current.harnesses.find((entry) => entry.id === "opencode")
+          ?.models,
+      ).toMatchObject([{ slug: "active-profile-opencode" }]);
+      expect(
+        result.current.harnesses.find((entry) => entry.id === "claude")?.models,
+      ).toEqual([]);
+    });
+    rerender(true);
+    await waitFor(() => {
+      expect(
+        result.current.harnesses.find((entry) => entry.id === "opencode")
+          ?.models,
+      ).toMatchObject([{ slug: "active-profile-opencode" }]);
+      expect(
+        result.current.harnesses.find((entry) => entry.id === "claude")?.models,
+      ).toMatchObject([{ slug: "work-profile-claude" }]);
+    });
+  });
+
   it("surfaces models a targeted per-harness query fetched into the shared slot, leaving every other harness unfetched", async () => {
     const fixture = createScopedFixture(["opencode", "claude"], null, {});
     const { result } = renderHook(

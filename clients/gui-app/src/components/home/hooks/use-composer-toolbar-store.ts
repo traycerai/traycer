@@ -25,6 +25,7 @@ import { useSurfaceActivity } from "@/components/home/composer/surface-activity-
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   createComposerToolbarStore,
+  settingsFromDerived,
   type ComposerToolbarStore,
   type ComposerToolbarStoreState,
   type ComposerToolbarValues,
@@ -54,6 +55,8 @@ import { returnedSandboxRestoredOn } from "@/lib/sandboxes/returned-sandbox";
 import { useSandboxHostConfiguration } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
+import { useOtherComposerProfiles } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
@@ -166,12 +169,12 @@ export interface ComposerToolbarCatalogScope {
 export function useComposerToolbarStore(
   registerAs: FocusedComposerKind | null,
   seedSource: ComposerSeedSource,
-  /** History receives the underlying profile. The chat can save the displayed one. */
+  /** History keeps the saved choice. A chat runs with the fallback account's own model options. */
   onSettingsChange:
     | ((
         settings: ChatRunSettings,
         accountChosen: boolean,
-        displayedProfileId: string | null,
+        fallbackSettings: ChatRunSettings | null,
       ) => void)
     | null,
   catalog: ComposerToolbarCatalogScope,
@@ -285,7 +288,9 @@ export function useComposerToolbarStore(
       onSettingsChange?.(
         settings,
         state.accountChosen,
-        state.selection.profileId,
+        settings.profileId === state.selection.profileId
+          ? null
+          : settingsFromDerived(state),
       );
     },
     [store, onSettingsChange, seedAccountId],
@@ -304,11 +309,11 @@ export function useComposerToolbarStore(
   // no-op on an unchanged account and host keep this synchronous timing
   // side-effect-free for every other render.
   const seeded = settingsSeed !== null;
-  const selectionOnList = useSelectionOnList(
-    store,
-    hostClient,
-    activityEnabled,
-  );
+  const list = useProvidersListForClient(hostClient, {
+    enabled: activityEnabled,
+    subscribed: activityEnabled,
+  }).data;
+  const selectionOnList = useSelectionOnList(store, list);
   useLayoutEffect(() => {
     const state = store.getState();
     state.applySeed(seedKey, seededValues);
@@ -430,12 +435,24 @@ export function useComposerToolbarStore(
   // The palette's composer subpages list the catalog of the SAME host this
   // store reads it through, so what they offer is what `switchHarness` /
   // `selectModel` can commit against.
+  const focusedKind = activityEnabled ? registerAs : null;
+  const otherProfileIds = useOtherComposerProfiles(
+    hostId,
+    harnessId,
+    list,
+    defaultsSignedOutAccount === true && focusedKind !== null,
+  );
   const catalogSelection = useMemo(
-    () => ({ harnessId, profileId }),
-    [harnessId, profileId],
+    () => ({
+      harnessId,
+      profileId,
+      ...((otherProfileIds === null ||
+        Object.keys(otherProfileIds).length > 0) && { otherProfileIds }),
+    }),
+    [harnessId, profileId, otherProfileIds],
   );
   useRegisterFocusedComposerControls(
-    activityEnabled ? registerAs : null,
+    focusedKind,
     registeredControls,
     hostClient,
     catalogSelection,
@@ -451,15 +468,10 @@ export function useComposerToolbarStore(
  */
 function useSelectionOnList(
   store: ComposerToolbarStore,
-  hostClient: HostClient<HostRpcRegistry> | null,
-  activityEnabled: boolean,
+  list: ProvidersListResponse | undefined,
 ): SelectionOnList {
   const harnessId = useStore(store, (s) => s.values.selection.harnessId);
   const profileId = useStore(store, (s) => s.values.selection.profileId);
-  const list = useProvidersListForClient(hostClient, {
-    enabled: activityEnabled,
-    subscribed: activityEnabled,
-  }).data;
   return useMemo(() => {
     const providerId = providerCliIdForHarness(harnessId);
     const profiles =

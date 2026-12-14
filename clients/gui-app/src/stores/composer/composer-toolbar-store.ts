@@ -217,8 +217,8 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
    */
   readonly keptPickUnwritten: boolean;
   /**
-   * A presentation layer: `values` keep the Terminal login, and no emit carries it
-   * (`withoutDefaultAccount`).
+   * An automatic fallback affects launch. The original account and its
+   * model options stay together in `values` for the next composer.
    */
   readonly defaultAccount: DefaultAccount | null;
   /** Set by an account commit; the surface restores it per draft. */
@@ -878,7 +878,7 @@ function sameDefaultAccount(
 }
 
 /** The underlying profile for history when an automatic account is shown. */
-export function profileIdForRunHistory(
+function profileIdForRunHistory(
   state: Pick<
     ComposerToolbarState,
     "values" | "selection" | "defaultAccount" | "accountChosen" | "catalog"
@@ -899,15 +899,37 @@ export function profileIdForRunHistory(
     : null;
 }
 
+export type RunHistoryOverride = Pick<ChatRunSettings, "profileId"> &
+  Partial<ChatRunSettings>;
+
+/**
+ * Capture at the same time as Send. A fallback account may list a different
+ * model or clamp effort and speed. Keep those substitutions out of history,
+ * including when the sandbox completes the send after the toolbar has moved.
+ */
+export function runHistoryOverride(
+  state: ComposerToolbarState,
+): RunHistoryOverride | undefined {
+  const { values } = state;
+  if (
+    values.selection.harnessId !== state.selection.harnessId ||
+    state.selectionHealedForDisplay
+  )
+    return buildChatRunSettings(values);
+  const profileId = profileIdForRunHistory(state);
+  if (profileId === undefined || profileId === state.selection.profileId)
+    return undefined;
+  if (values.selection.modelSlug.length === 0) return { profileId };
+  const { model, reasoningEffort, serviceTier } = buildChatRunSettings(values);
+  return { profileId, model, reasoningEffort, serviceTier };
+}
+
 export function withoutDefaultAccount(
   settings: ChatRunSettings,
-  state: Pick<
-    ComposerToolbarState,
-    "values" | "selection" | "defaultAccount" | "accountChosen" | "catalog"
-  >,
+  state: ComposerToolbarState,
 ): ChatRunSettings {
-  const profileId = profileIdForRunHistory(state);
-  return profileId === undefined ? settings : { ...settings, profileId };
+  const history = runHistoryOverride(state);
+  return history === undefined ? settings : { ...settings, ...history };
 }
 
 /** The model's name as the toolbar's chip shows it. */

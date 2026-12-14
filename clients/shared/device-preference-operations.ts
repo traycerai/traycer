@@ -1,3 +1,4 @@
+import { epicArtifactKindSchema } from "@traycer/protocol/common/registry";
 import { z } from "zod";
 import {
   COMPOSER_DRAFTS_KEY,
@@ -12,6 +13,9 @@ export const devicePreferenceListSchema = z.enum([
   "palette-pins",
   "update-banner-dismissed",
   "browser-dev-origins",
+  "worktree-tiers",
+  "folded-sections",
+  "notification-categories",
 ]);
 
 export type DevicePreferenceList = z.infer<typeof devicePreferenceListSchema>;
@@ -59,6 +63,42 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("list-clear"),
     list: devicePreferenceListSchema,
+  }),
+  z.strictObject({ kind: z.literal("notification-filters-reset") }),
+  z.strictObject({
+    kind: z.literal("environment-tick"),
+    id: z.string(),
+    ticked: z.boolean(),
+    visibleIds: z.array(z.string()).readonly(),
+  }),
+  z.strictObject({
+    kind: z.literal("artifact-read"),
+    epicId: z.string(),
+    seedAt: finite.nullable(),
+    artifacts: z
+      .array(z.strictObject({ id: z.string(), updatedAt: finite }))
+      .readonly(),
+  }),
+  z.strictObject({
+    kind: z.literal("artifact-filter"),
+    epicId: z.string(),
+    change: z.discriminatedUnion("field", [
+      z.strictObject({
+        field: z.literal("statuses"),
+        item: z.literal([0, 1, 2]),
+        included: z.boolean(),
+      }),
+      z.strictObject({
+        field: z.literal("kinds"),
+        item: epicArtifactKindSchema,
+        included: z.boolean(),
+      }),
+      z.strictObject({
+        field: z.literal("read"),
+        read: z.enum(["all", "read", "unread"]),
+      }),
+      z.strictObject({ field: z.literal("clear"), resetSort: z.boolean() }),
+    ]),
   }),
   z.strictObject({
     kind: z.literal("workspace-folders-add"),
@@ -143,6 +183,9 @@ const LIST_ROUTES: Readonly<Record<DevicePreferenceList, string>> = {
   "palette-pins": "traycer-gui-app:command-palette",
   "update-banner-dismissed": "traycer-gui-app:host-update-banner",
   "browser-dev-origins": "traycer-gui-app:settings",
+  "worktree-tiers": "traycer-gui-app:worktrees-settings-view",
+  "folded-sections": "traycer-gui-app:side-tab-strip",
+  "notification-categories": "traycer-gui-app:notifications-filter",
 };
 
 /** The routed key whose record the operation changes. */
@@ -154,6 +197,14 @@ export function devicePreferenceOperationKey(
     case "list-remove":
     case "list-clear":
       return LIST_ROUTES[operation.list];
+    case "artifact-read":
+      return "traycer-gui-app:artifact-read-state";
+    case "artifact-filter":
+      return "traycer-gui-app:left-panel";
+    case "environment-tick":
+      return "traycer-gui-app:side-tab-strip";
+    case "notification-filters-reset":
+      return "traycer-gui-app:notifications-filter";
     case "workspace-folders-add":
     case "workspace-folders-remove":
     case "workspace-folders-primary":
@@ -221,6 +272,17 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
     operations("landingDismissedAttemptIds"),
   ],
   "traycer-gui-app:settings": [operations("browserDevOrigins")],
+  "traycer-gui-app:side-tab-strip": [
+    operations("excludedEnvironmentIds"),
+    operations("foldedSectionKeys"),
+  ],
+  "traycer-gui-app:worktrees-settings-view": [operations("tierFilters")],
+  "traycer-gui-app:artifact-read-state": [
+    operations("seedAtByEpic"),
+    operations("lastSeenByArtifact"),
+  ],
+  "traycer-gui-app:left-panel": [operations("artifactFilterByEpicId")],
+  "traycer-gui-app:notifications-filter": [operations("categories")],
   // One pick each, whose fields describe each other: a field-by-field merge of
   // two windows' picks would store a value neither window chose (Personal with
   // a team, a repo path on another host, a memory size from another rung).

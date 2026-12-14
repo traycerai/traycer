@@ -1,16 +1,18 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { use, useCallback, useState, type ReactNode } from "react";
 import { FolderTree, List, MoreHorizontal } from "lucide-react";
 import type { LeftPanelHeaderSlotProps } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useRefreshSpinner } from "@/hooks/use-refresh-spinner";
+import {
+  GitDiffRefreshContext,
+  RegisterRefreshContext,
+  type GitDiffRefresh,
+} from "./git-diff-panel-refresh";
 import { RefreshIcon } from "@/components/refresh-icon";
 import {
   selectGitPanelEpicState,
   useGitPanelStore,
 } from "@/stores/epics/git-panel-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
-import { useGitSubmoduleSnapshotRefresh } from "@/hooks/git/use-git-submodule-snapshot-refresh";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,8 +24,20 @@ import {
   usePanelHeaderMenuStore,
 } from "@/stores/epics/panel-header-menu-store";
 
-// Safety cap so a hung host fetch can't wedge the spinning/disabled state.
-const GIT_REFRESH_TIMEOUT_MS = 10_000;
+// The header and body are siblings. Each section owns its own refresh action
+// because two tabs of one task may be looking at different hosts.
+export function GitDiffPanelRefreshProvider(props: {
+  readonly children: ReactNode;
+}) {
+  const [refresh, setRefresh] = useState<GitDiffRefresh | null>(null);
+  return (
+    <RegisterRefreshContext.Provider value={setRefresh}>
+      <GitDiffRefreshContext.Provider value={refresh}>
+        {props.children}
+      </GitDiffRefreshContext.Provider>
+    </RegisterRefreshContext.Provider>
+  );
+}
 
 /**
  * The Git Diff panel's overflow-menu items and the mutations behind them. Every
@@ -35,12 +49,7 @@ function GitDiffPanelMenuItems(props: { readonly epicId: string }): ReactNode {
   const listLayout = useGitPanelStore(
     (s) => selectGitPanelEpicState(props.epicId)(s).listLayout,
   );
-  const selectedRepo = useGitPanelStore(
-    (s) => selectGitPanelEpicState(props.epicId)(s).selectedRepo,
-  );
-  const ignoreWhitespace = useSettingsStore(
-    (s) => s.diffViewerPreferences.ignoreWhitespace,
-  );
+  const refresh = use(GitDiffRefreshContext);
   const layoutToggleLabel =
     listLayout === "sections" ? "Switch to tree view" : "Switch to list view";
 
@@ -48,24 +57,6 @@ function GitDiffPanelMenuItems(props: { readonly epicId: string }): ReactNode {
     const nextLayout = listLayout === "sections" ? "tree" : "sections";
     useGitPanelStore.getState().setListLayout(props.epicId, nextLayout);
   }, [listLayout, props.epicId]);
-
-  // Manual refresh is an explicit generation-aware unary fetch of the active
-  // root's nested snapshot slot (the panel's source of truth for parent files
-  // + submodules) - see `useGitSubmoduleSnapshotRefresh` for why it is not a
-  // plain invalidate. The worktree-scoped request hits the correct host; on
-  // an old host it still degrades to a parent-only snapshot.
-  const { refresh: handleRefresh, isRefreshing } =
-    useGitSubmoduleSnapshotRefresh({
-      hostId: selectedRepo?.hostId ?? null,
-      rootRunningDir: selectedRepo?.rootRunningDir ?? null,
-      ignoreWhitespace,
-    });
-
-  const refresh = useRefreshSpinner({
-    onRefresh: handleRefresh,
-    externalRefreshing: isRefreshing,
-    timeoutMs: GIT_REFRESH_TIMEOUT_MS,
-  });
 
   return (
     <>
@@ -81,11 +72,11 @@ function GitDiffPanelMenuItems(props: { readonly epicId: string }): ReactNode {
         {layoutToggleLabel}
       </DropdownMenuItem>
       <DropdownMenuItem
-        onSelect={refresh.trigger}
-        disabled={selectedRepo === null || refresh.refreshing}
+        onSelect={refresh?.trigger}
+        disabled={refresh === null || refresh.refreshing}
         data-testid="git-diff-panel-refresh"
       >
-        <RefreshIcon refreshing={refresh.refreshing} />
+        <RefreshIcon refreshing={refresh?.refreshing ?? false} />
         Refresh
       </DropdownMenuItem>
     </>

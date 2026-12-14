@@ -10,11 +10,16 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { ComposerControls } from "@/lib/commands/composer-controls-registry";
 import type { FocusedComposerKind } from "@/lib/commands/types";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import type { FocusedComposerEntry } from "@/lib/commands/composer-controls-registry";
 
 interface CapturedRegistration {
   controls: ComposerControls | null;
+  catalogSelection: FocusedComposerEntry["catalogSelection"] | null;
 }
-const captured: CapturedRegistration = vi.hoisted(() => ({ controls: null }));
+const captured: CapturedRegistration = vi.hoisted(() => ({
+  controls: null,
+  catalogSelection: null,
+}));
 
 const providerList = vi.hoisted(() => ({
   providers: null as ReadonlyArray<ProviderCliState> | null,
@@ -44,8 +49,13 @@ vi.mock("@/hooks/command-palette/use-register-composer-controls", () => ({
   useRegisterFocusedComposerControls: (
     kind: FocusedComposerKind | null,
     controls: ComposerControls,
+    _hostClient: unknown,
+    catalogSelection: FocusedComposerEntry["catalogSelection"],
   ) => {
-    if (kind !== null) captured.controls = controls;
+    if (kind !== null) {
+      captured.controls = controls;
+      captured.catalogSelection = catalogSelection;
+    }
   },
 }));
 
@@ -147,6 +157,7 @@ function latestControls(): ComposerControls {
 describe("palette controls registered by useComposerToolbarStore on a team sandbox", () => {
   beforeEach(() => {
     captured.controls = null;
+    captured.catalogSelection = null;
     useSettingsStore.setState({
       defaultServiceTier: "",
       defaultSelection: {
@@ -260,6 +271,7 @@ const PALETTE_COMMANDS = [
 describe("palette provider changes beside a signed-out Terminal login", () => {
   beforeEach(() => {
     captured.controls = null;
+    captured.catalogSelection = null;
     providerList.providers = [
       signedOutBesideTwoAccounts("claude-code"),
       signedOutBesideTwoAccounts("codex"),
@@ -310,7 +322,18 @@ describe("palette provider changes beside a signed-out Terminal login", () => {
       useComposerHarnessMemoryStore
         .getState()
         .recordProfileSelection("host-a", "claude", "claude-code-home");
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordProfileSelection("host-b", "claude", "claude-code-work");
       const { result } = renderComposer(true);
+
+      await waitFor(() => {
+        expect(captured.catalogSelection).toMatchObject({
+          harnessId: "codex",
+          profileId: "codex-work",
+          otherProfileIds: { claude: "claude-code-home" },
+        });
+      });
 
       act(() => run());
 

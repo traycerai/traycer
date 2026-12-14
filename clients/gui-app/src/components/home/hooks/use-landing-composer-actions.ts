@@ -26,7 +26,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { RunHistoryOverride } from "@/stores/composer/composer-toolbar-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import {
@@ -275,8 +275,7 @@ export interface LandingComposerSubmitArgs {
     readonly permission: PermissionMode;
     readonly ultracode: boolean;
     readonly accountChosen: boolean;
-    /** The underlying profile when Send uses a temporary default account. */
-    readonly profileIdForHistory: string | null | undefined;
+    readonly historyOverride: RunHistoryOverride | undefined;
   };
   /**
    * The owner known to the caller at submit; `null` is Personal. A pending
@@ -1475,7 +1474,7 @@ export function useLandingComposerActions(
             // until this exact runtime's create reports success. Last-run memory is
             // keyed by the host the chat is created on (`activeHostId`, resolved
             // and null-guarded above).
-            const lastRunSettings = lastRunSettingsOf(toolbar, settings);
+            const lastRunSettings = { ...settings, ...toolbar.historyOverride };
             applyAccountWrite(workspaceContext.lifetime, () => {
               const preferences = useComposerRunSettingsStore.getState();
               preferences.setGlobalRunSettings(
@@ -3413,16 +3412,6 @@ function reportMessageNotSaved(): void {
       source: "Task creation",
     },
   );
-}
-
-/** The run settings remembered for next time: the underlying profile when Send used a default account. */
-function lastRunSettingsOf(
-  toolbar: { readonly profileIdForHistory: string | null | undefined },
-  settings: ChatRunSettings,
-): ChatRunSettings {
-  return toolbar.profileIdForHistory === undefined
-    ? settings
-    : { ...settings, profileId: toolbar.profileIdForHistory };
 }
 
 function discardRetiredLandingEpic(input: {

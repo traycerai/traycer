@@ -106,7 +106,7 @@ import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-to
 import {
   catalogSettledFor,
   chipModelName,
-  profileIdForRunHistory,
+  runHistoryOverride,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
@@ -1762,7 +1762,7 @@ function ComputerLandingComposer(
         const launch: StagedChatLaunch = {
           settings,
           accountChosen: toolbar.accountChosen,
-          profileIdForHistory: profileIdForRunHistory(toolbar),
+          historyOverride: runHistoryOverride(toolbar),
         };
         if (scope !== null) {
           const { auth, signIn, accountId, lifetime } = scope;
@@ -2056,7 +2056,7 @@ function ComputerLandingComposer(
           permission: liveToolbar.permission,
           ultracode: liveToolbar.ultracode,
           accountChosen: liveToolbar.accountChosen,
-          profileIdForHistory: profileIdForRunHistory(liveToolbar),
+          historyOverride: runHistoryOverride(liveToolbar),
         };
         if (toolbar.selection.modelSlug.length === 0) return false;
         // Submit is "delete the draft here, create the chat". A draft this host
@@ -2565,7 +2565,7 @@ function ComputerLandingComposer(
               permission: permissionFromChatRunSettings(settings),
               ultracode: settings.ultracode,
               accountChosen: stagedChatLaunch.accountChosen,
-              profileIdForHistory: stagedChatLaunch.profileIdForHistory,
+              historyOverride: stagedChatLaunch.historyOverride,
             };
       const captured = retry ?? captureManualAuthority(false);
       const issueSignIn = captured.press.signIn;

@@ -48,6 +48,7 @@ import {
 } from "@/lib/comm-graph/office/office-view-vocabulary";
 import {
   DEFAULT_DIFF_VIEWER_PREFERENCES,
+  normalizeDiffViewerPreferences,
   type DiffViewerPreferences,
   type DiffViewerPreferencesPatch,
 } from "@/lib/diff/diff-viewer-preferences";
@@ -933,6 +934,12 @@ export const useSettingsStore = create<SettingsState>()(
                 (origin) => typeof origin === "string",
               )
             : [],
+          // Desktop writes individual fields. A first change to word wrap,
+          // for example, has no other diff options in the saved record.
+          diffViewerPreferences: normalizeDiffViewerPreferences(
+            persisted.diffViewerPreferences,
+            DEFAULT_DIFF_VIEWER_PREFERENCES,
+          ),
           workspaceFileWordWrap:
             typeof merged.workspaceFileWordWrap === "boolean"
               ? merged.workspaceFileWordWrap

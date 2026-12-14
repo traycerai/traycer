@@ -6,6 +6,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxSettingsSteps } from "@traycer/protocol/host/sandbox-settings";
 import type { PendingStageRetryAction } from "@/lib/sandboxes/pending-sandbox-send-transition";
+import type { RunHistoryOverride } from "./composer-toolbar-store";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -152,7 +153,7 @@ export function stagedSandboxProvedGone(
 export interface StagedChatLaunch {
   readonly settings: ChatRunSettings;
   readonly accountChosen: boolean;
-  readonly profileIdForHistory: string | null | undefined;
+  readonly historyOverride: RunHistoryOverride | undefined;
 }
 
 export interface StagedSandbox {

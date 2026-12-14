@@ -1548,6 +1548,114 @@ async function showDefaultOnDraft(): Promise<string> {
   return draftId;
 }
 
+describe("a landing composer with a named last run", () => {
+  const saved: ChatRunSettings = {
+    ...EMPTY_TERMINAL,
+    profileId: HOME_PROFILE,
+    model: "opus-4.8",
+    reasoningEffort: "high",
+  };
+  beforeEach(() => {
+    useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, saved, 2);
+  });
+
+  it("keeps the saved profile and model when Terminal signs in", async () => {
+    publishSignedOutTerminal([WORK_PROFILE, HOME_PROFILE], false);
+    const view = mount(null, null);
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe(HOME_PROFILE),
+    );
+    publishSignedOutTerminal([WORK_PROFILE, HOME_PROFILE], true);
+    view.rerender(composer(null, null));
+    const state = toolbar().getState();
+    expect(state.selection).toMatchObject({
+      profileId: HOME_PROFILE,
+      modelSlug: saved.model,
+    });
+    expect(state.reasoning).toBe("high");
+    expect(state.catalog.modelsProfileId).toBe(HOME_PROFILE);
+    typeFirstKeystroke();
+    expect(mintedDraft().settings).toMatchObject(saved);
+  });
+
+  it("uses the saved account before the first row if another computer's pick is unavailable", async () => {
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("claude", "unavailable-profile");
+    publishSignedOutTerminal([WORK_PROFILE, HOME_PROFILE], false);
+    mount(null, null);
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe(HOME_PROFILE),
+    );
+  });
+
+  it.each([
+    { pick: null, local: null, label: "Terminal" },
+    {
+      pick: WORK_PROFILE,
+      local: HOME_PROFILE,
+      label: "Work after an unrelated edit on Home",
+    },
+  ])(
+    "keeps an explicit $label pick over a named last run while typing",
+    async ({ pick, local }) => {
+      publishSignedOutTerminal([WORK_PROFILE, HOME_PROFILE], true);
+      const memory = useComposerHarnessMemoryStore.getState();
+      memory.recordProfileSelection(HOST_ID, "claude", pick);
+      memory.recordExplicitProfilePick("claude", pick);
+      if (local !== pick)
+        memory.recordProfileSelection(HOST_ID, "claude", local);
+      mount(null, null);
+
+      await waitFor(() =>
+        expect(toolbar().getState().selection).toMatchObject({
+          profileId: pick,
+          modelSlug: saved.model,
+        }),
+      );
+      typeFirstKeystroke();
+      // This draft still follows the default. An explicit pick made elsewhere
+      // changes the live choice without replacing its underlying seed.
+      expect(mintedDraft().accountFollowsDefault).toBe(true);
+      expect(mintedDraft().settings?.profileId).toBe(HOME_PROFILE);
+      expect(toolbar().getState().selection.profileId).toBe(pick);
+    },
+  );
+
+  it("keeps saved Work while provider status is non-definitive", async () => {
+    const work = { ...saved, profileId: WORK_PROFILE };
+    useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, work, 3);
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordProfileSelection(HOST_ID, "claude", HOME_PROFILE);
+    const listing = claudeListing({
+      terminalSignedIn: false,
+      signedInProfileIds: [WORK_PROFILE, HOME_PROFILE],
+    });
+    publishProviders([
+      {
+        ...listing,
+        auth: { ...listing.auth, status: "unknown" },
+        profiles: listing.profiles.map((profile) =>
+          profile.profileId === HOME_PROFILE
+            ? profile
+            : { ...profile, auth: { ...profile.auth, status: "unknown" } },
+        ),
+      },
+    ]);
+    mount(null, null);
+
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE),
+    );
+    expect(lastRunSettings()).toMatchObject(work);
+  });
+});
+
 describe("a signed-out Terminal login on the landing composer", () => {
   it("shows the one signed-in profile, and the first keystroke mints Terminal with the default bit", async () => {
     publishSignedOutTerminal([WORK_PROFILE], false);
@@ -1710,6 +1818,31 @@ describe("a signed-out Terminal login on the landing composer", () => {
     expect(mintedDraft().settings?.profileId).toBeNull();
     expect(lastRunSettings()).toBe(stored);
     expect(toolbar().getState().selection.profileId).toBeNull();
+  });
+
+  it("keeps an explicit signed-in Terminal pick when a model edit records Work on the host", async () => {
+    publishSignedOutTerminal([WORK_PROFILE], true);
+    seedSignedOutTerminal();
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("claude", null);
+    mount(null, null);
+
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBeNull(),
+    );
+    act(() => {
+      commitSelection(toolbar(), "claude", "opus-4.8", null);
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordProfileSelection(HOST_ID, "claude", WORK_PROFILE);
+    });
+    expect(toolbar().getState().selection).toMatchObject({
+      profileId: null,
+      modelSlug: "opus-4.8",
+    });
+    typeFirstKeystroke();
+    expect(mintedDraft().settings?.profileId).toBeNull();
   });
 
   it("stores the Terminal login when an edit lands while the default account is shown", async () => {

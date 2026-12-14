@@ -41,12 +41,24 @@ import {
 } from "@/stores/epics/git-panel-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { GitDiffPanelBodyLive } from "../git-diff-panel-body-live";
+import {
+  GitDiffPanelActions,
+  GitDiffPanelRefreshProvider,
+} from "../git-diff-panel-actions";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { gitDiffPanelSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { expectModuleHeaderPreview } from "./git-module-header-test-utils";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+
+interface RefreshTarget {
+  readonly hostId: string | null;
+  readonly rootRunningDir: string | null;
+  readonly ignoreWhitespace: boolean;
+}
 
 const testState = vi.hoisted(() => ({
   rows: [] as WorktreeBindingSelectorRowV12[],
@@ -65,7 +77,13 @@ const testState = vi.hoisted(() => ({
     reason: null,
   },
   prefetch: vi.fn(),
-  refresh: vi.fn<() => Promise<void>>(),
+  refresh: vi.fn<(args: RefreshTarget) => Promise<void>>(),
+  mobile: false,
+}));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => testState.mobile,
 }));
 
 // The panel re-provides its own `StreamRuntimeContext` for the host its pin
@@ -297,8 +315,8 @@ vi.mock("@/hooks/git/use-git-list-changed-files-with-submodules", () => ({
 }));
 
 vi.mock("@/hooks/git/use-git-submodule-snapshot-refresh", () => ({
-  useGitSubmoduleSnapshotRefresh: () => ({
-    refresh: testState.refresh,
+  useGitSubmoduleSnapshotRefresh: (args: RefreshTarget) => ({
+    refresh: () => testState.refresh(args),
     isRefreshing: false,
   }),
 }));
@@ -488,7 +506,7 @@ function streamClientFixture(): WsStreamClient<HostStreamRpcRegistry> {
   });
 }
 
-function renderPanel(selected: GitPanelSelectedRepo): QueryClient {
+function renderPanel(selected: GitPanelSelectedRepo | null): QueryClient {
   useGitPanelStore.setState({
     stateByEpicId: {
       [EPIC_ID]: {
@@ -525,7 +543,7 @@ function renderPanel(selected: GitPanelSelectedRepo): QueryClient {
  * Same as {@link renderPanel}, but exposes `rerender` so a test can mutate a
  * hoisted mock ref and force a fresh render off it.
  */
-function renderPanelWithControls(selected: GitPanelSelectedRepo): {
+function renderPanelWithControls(selected: GitPanelSelectedRepo | null): {
   readonly queryClient: QueryClient;
   readonly rerender: () => void;
 } {
@@ -555,7 +573,14 @@ function renderPanelWithControls(selected: GitPanelSelectedRepo): {
     return (
       <QueryClientProvider client={queryClient}>
         <TooltipProvider delayDuration={0}>
-          <GitDiffPanelBodyLive epicId={EPIC_ID} tabId={TAB_ID} />
+          <GitDiffPanelRefreshProvider>
+            <GitDiffPanelActions
+              epicId={EPIC_ID}
+              tabId={TAB_ID}
+              mode="normal"
+            />
+            <GitDiffPanelBodyLive epicId={EPIC_ID} tabId={TAB_ID} />
+          </GitDiffPanelRefreshProvider>
         </TooltipProvider>
       </QueryClientProvider>
     );
@@ -574,6 +599,8 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     testState.prefetch.mockClear();
     testState.refresh.mockReset();
     testState.refresh.mockResolvedValue(undefined);
+    testState.mobile = false;
+    usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
     testState.rows = [
       row({}),
       row({
@@ -759,7 +786,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     ).toBe("/repo");
   });
 
-  it("normalizes a persisted submodule selection back to the workspace root", async () => {
+  it("opens a legacy submodule selection at the workspace root without rewriting it", () => {
     testState.snapshots.set(
       "/repo",
       response({
@@ -781,11 +808,9 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
         .getByTestId("mock-open-in-editor")
         .getAttribute("data-workspace-path"),
     ).toBe("/repo");
-    await waitFor(() =>
-      expect(
-        useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
-      ).toEqual(rootSelected),
-    );
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toEqual({ ...rootSelected, repoRoot: "/repo/traycer" });
     expect(screen.getByTestId("git-module-group-root")).toBeDefined();
     expect(screen.getByTestId("git-module-no-changes-root")).toBeDefined();
   });
@@ -857,7 +882,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     expect(screen.queryByText("Submodule reference:")).toBeNull();
   });
 
-  it("keeps unavailable submodule state on the parent workspace view", async () => {
+  it("keeps unavailable submodule state on the parent workspace view", () => {
     testState.snapshots.set(
       "/repo",
       response({
@@ -890,11 +915,9 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
         .getByTestId("git-diff-repo-switcher-trigger")
         .getAttribute("aria-invalid"),
     ).toBeNull();
-    await waitFor(() =>
-      expect(
-        useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
-      ).toEqual(rootSelected),
-    );
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toEqual({ ...rootSelected, repoRoot: "/repo/traycer" });
   });
 
   it("does not let module headers change the selected workspace", () => {
@@ -915,6 +938,130 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     expect(
       screen.getByTestId("git-module-group-submodule-traycer"),
     ).toBeDefined();
+  });
+
+  it("returns to the saved root when it reappears after a temporary fallback", async () => {
+    const [repo, other] = testState.rows;
+    testState.rows = [other];
+    const { rerender } = renderPanelWithControls(rootSelected);
+
+    await waitFor(() => {
+      expect(
+        useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+      ).toEqual(rootSelected);
+      expect(screen.getByTestId("file-list-/other")).toBeDefined();
+    });
+
+    testState.rows = [other, repo];
+    rerender();
+
+    await waitFor(() => {
+      expect(
+        useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+      ).toEqual(rootSelected);
+      expect(
+        screen
+          .getByTestId("mock-open-in-editor")
+          .getAttribute("data-workspace-path"),
+      ).toBe("/repo");
+    });
+  });
+
+  it("refreshes the displayed fallback from the header without changing the saved root", async () => {
+    const preferences = useSettingsStore.getState().diffViewerPreferences;
+    try {
+      useSettingsStore
+        .getState()
+        .patchDiffViewerPreferences({ ignoreWhitespace: true });
+      testState.rows = [testState.rows[1]];
+      renderPanelWithControls(rootSelected);
+      await screen.findByTestId("file-list-/other");
+
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "More Git Diff actions" }),
+        { button: 0 },
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
+
+      expect(testState.refresh).toHaveBeenCalledExactlyOnceWith({
+        hostId: "host-1",
+        rootRunningDir: "/other",
+        ignoreWhitespace: true,
+      });
+      expect(
+        useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+      ).toEqual(rootSelected);
+    } finally {
+      useSettingsStore.setState({ diffViewerPreferences: preferences });
+    }
+  });
+
+  it("refreshes the displayed default from the mobile menu without saving it", async () => {
+    testState.mobile = true;
+    testState.rows = [testState.rows[1]];
+    renderPanel(null);
+    await screen.findByTestId("file-list-/other");
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "More Git Diff actions" }),
+      { button: 0 },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
+
+    expect(testState.refresh).toHaveBeenCalledExactlyOnceWith({
+      hostId: "host-1",
+      rootRunningDir: "/other",
+      ignoreWhitespace:
+        useSettingsStore.getState().diffViewerPreferences.ignoreWhitespace,
+    });
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toBeNull();
+  });
+
+  it("displays the root with changes without saving a selection", () => {
+    renderPanelWithControls(null);
+    expect(
+      screen
+        .getByTestId("mock-open-in-editor")
+        .getAttribute("data-workspace-path"),
+    ).toBe("/other");
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toBeNull();
+  });
+
+  it("keeps an explicitly selected fallback when the saved root returns", async () => {
+    const [repo, other] = testState.rows;
+    testState.rows = [other];
+    const { rerender } = renderPanelWithControls(rootSelected);
+    const fallback = {
+      hostId: "host-1",
+      rootRunningDir: "/other",
+      repoRoot: "/other",
+    };
+
+    await waitFor(() => {
+      expect(
+        useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+      ).toEqual(rootSelected);
+      expect(screen.getByTestId("file-list-/other")).toBeDefined();
+    });
+    openSwitcher();
+    fireEvent.click(
+      screen.getByTestId("git-diff-repo-switcher-root-other-repo"),
+    );
+
+    testState.rows = [other, repo];
+    rerender();
+    await act(async () => {
+      await useGitPanelStore.persist.rehydrate();
+    });
+
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toEqual(fallback);
+    expect(screen.getByTestId("file-list-/other")).toBeDefined();
   });
 
   it("falls back to the best available root when the selected root disappears", async () => {
@@ -941,14 +1088,11 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     renderPanel(rootSelected);
 
     await waitFor(() =>
-      expect(
-        useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
-      ).toEqual({
-        hostId: "host-1",
-        rootRunningDir: "/other",
-        repoRoot: "/other",
-      }),
+      expect(screen.getByTestId("file-list-/other")).toBeDefined(),
     );
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toEqual(rootSelected);
     expect(
       screen.getByTestId("file-list-/other").getAttribute("data-running-dir"),
     ).toBe("/other");
@@ -964,20 +1108,49 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     renderPanel(rootSelected);
 
     await waitFor(() =>
-      expect(
-        useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
-      ).toEqual({
-        hostId: "host-1",
-        rootRunningDir: "/other",
-        repoRoot: "/other",
-      }),
+      expect(screen.getByTestId("file-list-/other")).toBeDefined(),
     );
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toEqual(rootSelected);
     expect(
       screen.getByTestId("file-list-/other").getAttribute("data-running-dir"),
     ).toBe("/other");
   });
 
-  it("renders the degraded state when the only Git root becomes unavailable", async () => {
+  it("restores an unavailable root after it disappears and returns healthy", async () => {
+    const [repo, other] = testState.rows;
+    testState.capabilities.set("/repo", {
+      available: false,
+      gitVersion: null,
+      reason: "git unavailable",
+    });
+    const { rerender } = renderPanelWithControls(rootSelected);
+    await waitFor(() =>
+      expect(screen.getByTestId("file-list-/other")).toBeDefined(),
+    );
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toEqual(rootSelected);
+    testState.rows = [other];
+    rerender();
+    expect(screen.getByTestId("file-list-/other")).toBeDefined();
+    testState.capabilities.set("/repo", testState.availableCapability);
+    testState.rows = [other, repo];
+    rerender();
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId("mock-open-in-editor")
+          .getAttribute("data-workspace-path"),
+      ).toBe("/repo"),
+    );
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toEqual(rootSelected);
+  });
+
+  it("renders the degraded state when the only Git root becomes unavailable", () => {
     testState.rows = [row({})];
     testState.snapshots = new Map([["/repo", response({})]]);
     testState.capabilities.set("/repo", {
@@ -988,11 +1161,9 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
 
     renderPanel(rootSelected);
 
-    await waitFor(() =>
-      expect(
-        useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
-      ).toBeNull(),
-    );
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toEqual(rootSelected);
     // A broken worktree is a degrade, not "no folders" - the panel must not
     // reuse the empty "add folders" nudge, and must not hang on the skeleton.
     expect(screen.getByTestId("git-roots-unavailable")).toBeDefined();
@@ -1006,7 +1177,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     expect(screen.queryByText("No changes")).toBeNull();
   });
 
-  it("renders the degraded empty state when EVERY Git root probes unavailable", async () => {
+  it("renders the degraded empty state when EVERY Git root probes unavailable", () => {
     testState.capabilities.set("/repo", {
       available: false,
       gitVersion: null,
@@ -1020,11 +1191,9 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
 
     renderPanel(rootSelected);
 
-    await waitFor(() =>
-      expect(
-        useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
-      ).toBeNull(),
-    );
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toEqual(rootSelected);
     // Degraded, never an indefinite skeleton: with zero available roots the
     // default-pick settles to null and the panel must surface an explicit state.
     expect(screen.getByTestId("git-roots-unavailable")).toBeDefined();
@@ -1062,6 +1231,9 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       ).toBeDefined(),
     );
     expect(screen.queryByTestId("git-roots-unavailable")).toBeNull();
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toEqual(rootSelected);
   });
 
   it("retry invalidates host-scoped git capability queries", async () => {
@@ -1274,10 +1446,15 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       expect(
         useGitPanelStore.getState().stateByEpicId[EPIC_ID]?.selectedRepo,
       ).toEqual({
-        hostId: "host-a",
-        rootRunningDir: "/repo-a",
-        repoRoot: "/repo-a",
+        hostId: "unresolved",
+        rootRunningDir: "/none",
+        repoRoot: "/none",
       });
+      expect(
+        screen
+          .getByTestId("mock-open-in-editor")
+          .getAttribute("data-workspace-path"),
+      ).toBe("/repo-a");
       expect(
         useSurfaceHostSelectionStore.getState().selections[
           gitDiffPanelSurfaceKey(TAB_ID)
@@ -1299,10 +1476,15 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       expect(
         useGitPanelStore.getState().stateByEpicId[EPIC_ID]?.selectedRepo,
       ).toEqual({
-        hostId: "host-b",
-        rootRunningDir: "/repo-b",
-        repoRoot: "/repo-b",
+        hostId: "unresolved",
+        rootRunningDir: "/none",
+        repoRoot: "/none",
       });
+      expect(
+        screen
+          .getByTestId("mock-open-in-editor")
+          .getAttribute("data-workspace-path"),
+      ).toBe("/repo-b");
       // Two resolutions, neither one a write.
       expect(
         useSurfaceHostSelectionStore.getState().selections[
@@ -1404,10 +1586,15 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       expect(
         useGitPanelStore.getState().stateByEpicId[EPIC_ID]?.selectedRepo,
       ).toEqual({
-        hostId: "host-b",
-        rootRunningDir: "/repo-b",
-        repoRoot: "/repo-b",
+        hostId: "unresolved",
+        rootRunningDir: "/none",
+        repoRoot: "/none",
       });
+      expect(
+        screen
+          .getByTestId("mock-open-in-editor")
+          .getAttribute("data-workspace-path"),
+      ).toBe("/repo-b");
       expect(
         useSurfaceHostSelectionStore.getState().selections[
           gitDiffPanelSurfaceKey(TAB_ID)

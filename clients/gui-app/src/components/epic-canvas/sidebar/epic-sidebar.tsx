@@ -223,7 +223,10 @@ import {
   X,
 } from "lucide-react";
 import { GitDiffPanelBodyLive } from "@/components/epic-canvas/git-diff/git-diff-panel-body-live";
-import { GitDiffPanelActions } from "@/components/epic-canvas/git-diff/git-diff-panel-actions";
+import {
+  GitDiffPanelActions,
+  GitDiffPanelRefreshProvider,
+} from "@/components/epic-canvas/git-diff/git-diff-panel-actions";
 import { PrPanelBody } from "@/components/epic-canvas/pr/pr-panel-body";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -1201,7 +1204,7 @@ function LeftPanelSection(props: {
       </SidebarBulkSelectionProvider>
     );
   }
-  return (
+  const section = (
     <LeftPanelSectionContent
       epicId={props.epicId}
       tabId={props.tabId}
@@ -1209,6 +1212,11 @@ function LeftPanelSection(props: {
       collapsible={props.collapsible}
       collapsed={props.collapsed}
     />
+  );
+  return props.panel.id === "git-diff" ? (
+    <GitDiffPanelRefreshProvider>{section}</GitDiffPanelRefreshProvider>
+  ) : (
+    section
   );
 }
 

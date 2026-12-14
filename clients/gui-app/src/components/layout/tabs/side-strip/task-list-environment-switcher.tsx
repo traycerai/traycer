@@ -62,14 +62,15 @@ export function TaskListEnvironmentSwitcher(props: {
   const toggle = (environment: TaskListEnvironmentOption, checked: boolean) => {
     if (!checked && ticked.size === 1) return;
     const store = useSideTabStripStore.getState();
+    const visibleIds = environments.map((option) => option.id);
     // With every shown one unticked in storage, all show ticked: storage
     // takes what is shown first, so the click changes it.
     for (const option of environments) {
       if (ticked.has(option.id) && excluded.includes(option.id)) {
-        store.setEnvironmentTicked(option.id, true);
+        store.setEnvironmentTicked(option.id, true, visibleIds);
       }
     }
-    store.setEnvironmentTicked(environment.id, checked);
+    store.setEnvironmentTicked(environment.id, checked, visibleIds);
   };
   return (
     <DropdownMenu open={open} onOpenChange={changeOpen}>

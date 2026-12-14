@@ -7,8 +7,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 const preferenceSchema = z.object({
-  showOffline: z.boolean(),
-  collapsed: z.record(z.string(), z.boolean()),
+  showOffline: z.boolean().catch(false),
+  collapsed: z.record(z.string(), z.boolean()).catch({}),
 });
 type BrowserPanelPreference = z.infer<typeof preferenceSchema>;
 const EMPTY_PREFERENCE: BrowserPanelPreference = {
@@ -57,10 +57,24 @@ export const useBrowserPanelStore = create<BrowserPanelStore>()(
     {
       ...basePersistOptions(persistKey("browser-panel")),
       storage: createJSONStorage(() => preferenceStorage),
-      partialize: (state) => ({ preferences: state.preferences }),
+      // A window collapsing the first host in a task hasn't made a
+      // Show offline choice. Let another window's edit to it stand.
+      partialize: (state) => ({
+        preferences: Object.fromEntries(
+          Object.entries(state.preferences).map(([scope, value]) => [
+            scope,
+            value.showOffline ? value : { collapsed: value.collapsed },
+          ]),
+        ),
+      }),
       merge: (value, current) => {
         const parsed = z
-          .object({ preferences: z.record(z.string(), preferenceSchema) })
+          .object({
+            preferences: z.record(
+              z.string(),
+              preferenceSchema.catch(EMPTY_PREFERENCE),
+            ),
+          })
           .safeParse(value);
         return parsed.success
           ? { ...current, preferences: parsed.data.preferences }
