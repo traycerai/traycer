@@ -19,7 +19,7 @@ import {
   within,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   chatProjection,
@@ -509,6 +509,23 @@ export function pressGearUnfocused(row: HTMLElement): HTMLElement {
   expect(document.activeElement).not.toBe(gear);
   fireEvent.click(gear);
   return gear;
+}
+
+export function listenForFocus(element: HTMLElement) {
+  let resolveFocused!: () => void;
+  const whenFocused = new Promise<void>((resolve) => {
+    resolveFocused = resolve;
+  });
+  const onFocus = () => {
+    resolveFocused();
+  };
+  element.addEventListener("focus", onFocus, { once: true });
+  const dispose = () => element.removeEventListener("focus", onFocus);
+  onTestFinished(dispose);
+  return {
+    whenFocused,
+    dispose,
+  };
 }
 
 export function failedChipsOn(row: HTMLElement): number {

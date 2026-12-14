@@ -29,9 +29,15 @@ describe("closing Bot settings opened from a row's gear", () => {
           screen.getAllByTestId("task-panel-bot-row")[0],
         );
         await screen.findByRole("dialog");
-        await close(userEvent.setup());
-        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-        await waitFor(() => expect(document.activeElement).toBe(gear));
+        const focusReturn = fixture.listenForFocus(gear);
+        try {
+          await close(userEvent.setup());
+          await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+          await focusReturn.whenFocused;
+          expect(document.activeElement).toBe(gear);
+        } finally {
+          focusReturn.dispose();
+        }
       },
     );
   });
