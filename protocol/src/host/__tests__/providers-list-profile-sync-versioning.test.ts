@@ -292,6 +292,28 @@ describe("providers.list@10.12 offersSignIns", () => {
 });
 
 describe("providers.list downgrade from major 10", () => {
+  it("strips localSignIn and usageReporting from Claude for a 1.0 peer", () => {
+    expect(listLine.latestMinor).toBe(20);
+    expect(listRegistry[1].latestMinor).toBe(0);
+    const canonical = headResponse.parse({
+      ...host1012Answer,
+      providers: host1012Answer.providers.map((provider) => ({
+        ...provider,
+        localSignIn: { status: "signed-out", needsSignIn: true },
+        usageReporting: true,
+      })),
+    });
+
+    const result = downgradeResponseAcrossMajors(listRegistry, 10, 1, canonical);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(stringValuesAtKey(result.value, "providerId")).toContain(
+      "claude-code",
+    );
+    expect(keysAtAnyDepth(result.value)).not.toContain("localSignIn");
+    expect(keysAtAnyDepth(result.value)).not.toContain("usageReporting");
+  });
+
   it("strips the profile-sync keys and offersSignIns for every older major", () => {
     const canonical = headResponse.parse(host1012Answer);
     expect(canonical.offersSignIns).toBe(true);
