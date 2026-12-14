@@ -191,3 +191,140 @@ test.describe("Bots panel task search in the phone drawer", () => {
     expect(hitIsTarget).toBe(true);
   });
 });
+
+const CONDUCTORS = 400;
+
+/** The mounted results' boxes, top to bottom, with their buttons' boxes. */
+async function resultBoxes(page: Page) {
+  return page.getByTestId("task-panel-bots-search-result").evaluateAll((rows) =>
+    rows.map((row) => {
+      const rect = row.getBoundingClientRect();
+      const button = row.querySelector(":scope > button");
+      const buttonRect = button?.getBoundingClientRect();
+      return {
+        top: rect.top,
+        bottom: rect.bottom,
+        buttonTop: buttonRect?.top ?? Number.NaN,
+        buttonBottom: buttonRect?.bottom ?? Number.NaN,
+        position: Number(row.getAttribute("aria-posinset")),
+      };
+    }),
+  );
+}
+
+async function searchConductors(page: Page, drawer: boolean): Promise<void> {
+  await openBots(page, drawer, `&conductors=${String(CONDUCTORS)}`);
+  await page.getByTestId("task-panel-bots-search-input").focus();
+  await page.keyboard.type("Conductor");
+  await expect(
+    page
+      .getByRole("region", { name: "Results" })
+      .getByText(String(CONDUCTORS), {
+        exact: true,
+      }),
+  ).toBeVisible();
+}
+
+async function expectResultsSpacedOneApart(page: Page): Promise<void> {
+  // The list also keeps the last result mounted, far below the window.
+  const boxes = (await resultBoxes(page)).filter(
+    (box) => box.position !== CONDUCTORS,
+  );
+  expect(boxes.length).toBeGreaterThan(3);
+  for (let index = 1; index < boxes.length; index += 1) {
+    const above = boxes[index - 1];
+    const below = boxes[index];
+    // Consecutive mounted results: no overlap, and the buttons 1px apart.
+    expect(below.position).toBe(above.position + 1);
+    expect(below.top).toBeGreaterThanOrEqual(above.bottom - 0.5);
+    expect(below.buttonTop - above.buttonBottom).toBeCloseTo(1, 0);
+  }
+}
+
+test.describe("Bots panel search over hundreds of matches in the phone drawer", () => {
+  test.use({
+    viewport: { width: 390, height: 740 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("draws a window of results laid out as the unvirtualised list was, and reaches the last", async ({
+    page,
+  }) => {
+    await searchConductors(page, true);
+    const results = page.getByTestId("task-panel-bots-search-result");
+    const mounted = await results.count();
+    expect(mounted).toBeGreaterThan(3);
+    expect(mounted).toBeLessThan(CONDUCTORS / 4);
+    await expectResultsSpacedOneApart(page);
+
+    const heading = await page
+      .getByRole("region", { name: "Results" })
+      .getByText("Results", { exact: true })
+      .boundingBox();
+    const first = await results.first().boundingBox();
+    if (heading === null || first === null) throw new Error("no layout box");
+    expect(heading.y + heading.height).toBeLessThanOrEqual(first.y + 0.5);
+
+    // Tab from a result lands on the next one, which the list mounts for it.
+    const firstButton = results.first().locator(":scope > button");
+    await firstButton.focus();
+    await page.keyboard.press("Tab");
+    const focused = await page.evaluate(() => {
+      const row = document.activeElement?.closest(
+        '[data-testid="task-panel-bots-search-result"]',
+      );
+      return row === null || row === undefined
+        ? null
+        : Number(row.getAttribute("aria-posinset"));
+    });
+    expect(focused).toBe(2);
+    await expect(results.nth(1).locator(":scope > button")).toBeInViewport();
+
+    // Rows measure as they mount and the end moves under the scroll, so a
+    // person keeps scrolling until the last result is whole.
+    const scroller = page.getByTestId("task-panel-view-bots");
+    const lastName = `Conductor ${String(CONDUCTORS - 1).padStart(4, "0")}`;
+    let previousHeight = -1;
+    await expect
+      .poll(async () => {
+        const state = await scroller.evaluate((node, name) => {
+          node.scrollTop = node.scrollHeight;
+          const row = [
+            ...node.querySelectorAll(
+              '[data-testid="task-panel-bots-search-result"]',
+            ),
+          ].find((candidate) => candidate.textContent.includes(name));
+          return {
+            height: node.scrollHeight,
+            whole:
+              row !== undefined &&
+              row.getBoundingClientRect().bottom <=
+                node.getBoundingClientRect().bottom,
+          };
+        }, lastName);
+        // Whole, and the list's length did not move since the last look.
+        const settled = state.whole && state.height === previousHeight;
+        previousHeight = state.height;
+        return settled;
+      })
+      .toBe(true);
+    const last = results.filter({ hasText: lastName });
+    await expect(last).toHaveCount(1);
+    await expect(last).toBeInViewport({ ratio: 1 });
+    expect(await results.count()).toBeLessThan(CONDUCTORS / 4);
+  });
+});
+
+test.describe("Bots panel search over hundreds of matches on desktop", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("spaces results one pixel apart without overlap", async ({ page }) => {
+    await searchConductors(page, false);
+    expect(
+      await page.getByTestId("task-panel-bots-search-result").count(),
+    ).toBeLessThan(CONDUCTORS / 4);
+    await expectResultsSpacedOneApart(page);
+  });
+});

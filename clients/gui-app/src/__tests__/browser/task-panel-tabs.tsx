@@ -460,6 +460,28 @@ const ARCHIVED_CHATS = {
   ),
 };
 
+// `?conductors=N` adds N bots titled "Conductor 0000", "Conductor 0001", ... for
+// a search with hundreds of title matches.
+const CONDUCTOR_COUNT = Number(
+  new URLSearchParams(window.location.search).get("conductors") ?? "0",
+);
+const CONDUCTOR_CHATS = Object.fromEntries(
+  Array.from({ length: CONDUCTOR_COUNT }, (_, index) => {
+    const id = `task-panel-tabs-conductor-${String(index).padStart(4, "0")}`;
+    return [
+      id,
+      chatProjection(id, {
+        title: `Conductor ${String(index).padStart(4, "0")}`,
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        chatKind: "bot",
+        createdAt: NOW - 200_000 - index,
+        updatedAt: NOW - 200_000 - index,
+      }),
+    ];
+  }),
+);
+
 const SEEDED_ARTIFACTS = WITH_TREE
   ? [...ARTIFACTS, ...TREE_ARTIFACTS]
   : ARTIFACTS;
@@ -475,6 +497,7 @@ const SEEDED_CHATS = {
   ...(WITH_TREE ? TREE_CHATS : {}),
   ...(WITH_THREAD ? THREAD_CHATS : {}),
   ...(WITH_ARCHIVED ? ARCHIVED_CHATS : {}),
+  ...CONDUCTOR_CHATS,
 };
 
 const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [

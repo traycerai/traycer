@@ -76,7 +76,7 @@ import type {
 } from "./task-bots-model";
 import {
   TaskBotsSearchField,
-  TaskBotsSearchResults,
+  TaskBotsSearchList,
 } from "./task-panel-bots-search";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openBotTab } from "./task-panel-open";
@@ -182,11 +182,16 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
       {searching ? null : (
         <TaskBotsHeading epicId={props.epicId} count={props.bots.length} />
       )}
-      <TaskBotsList
-        {...props}
-        query={query}
-        revealActive={activePanel === "bots"}
-      />
+      {searching ? (
+        <TaskBotsSearchList
+          epicId={props.epicId}
+          sessionHostId={props.sessionHostId}
+          query={query}
+          bots={props.bots}
+        />
+      ) : (
+        <TaskBotsList {...props} revealActive={activePanel === "bots"} />
+      )}
     </>
   );
 }
@@ -205,7 +210,6 @@ function useReportSearching(searching: boolean): void {
 
 function TaskBotsList(
   props: TaskPanelBotsTabProps & {
-    readonly query: string;
     readonly revealActive: boolean;
   },
 ): ReactNode {
@@ -217,27 +221,22 @@ function TaskBotsList(
   const pendingRestores = usePendingRestores(epicId);
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const { query } = props;
-  const searching = query.trim().length > 0;
-  const listsArchived = showArchived && !searching;
-  const archived = useArchivedTaskBots(listsArchived);
+  const archived = useArchivedTaskBots(showArchived);
   const teammateBots = use(TeammateTaskBotsContext);
   const open = useOpenCloudTaskChat(epicId);
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const loaded = useEpicSnapshotLoaded();
   const canEdit = isEditableRole(useEpicPermissionRole());
   const sessionHostId = useEpicSessionHostId();
-  const live = searching
-    ? NO_SECTION
-    : liveBotSection({
-        epicId,
-        tabId,
-        sessionHostId: props.sessionHostId,
-        bots: props.bots,
-        viewerId,
-        showArchived,
-      });
-  const removed = listsArchived
+  const live = liveBotSection({
+    epicId,
+    tabId,
+    sessionHostId: props.sessionHostId,
+    bots: props.bots,
+    viewerId,
+    showArchived,
+  });
+  const removed = showArchived
     ? archivedBotSection({
         epicId,
         tabId,
@@ -272,42 +271,13 @@ function TaskBotsList(
     [epicId, open, teammateBots],
   );
   const rows = useMemo(
-    () =>
-      searching
-        ? [
-            {
-              key: "search-results",
-              nodeId: null,
-              estimate: 80,
-              content: (
-                <TaskBotsSearchResults
-                  epicId={epicId}
-                  sessionHostId={props.sessionHostId}
-                  query={query}
-                  bots={props.bots}
-                  showArchived={showArchived}
-                />
-              ),
-            },
-          ]
-        : [
-            ...(empty ? [EMPTY_BOTS_ROW] : []),
-            ...live.rows,
-            ...teammateRows,
-            ...removed.rows,
-          ],
-    [
-      empty,
-      epicId,
-      live,
-      props.bots,
-      props.sessionHostId,
-      query,
-      removed,
-      searching,
-      showArchived,
-      teammateRows,
+    () => [
+      ...(empty ? [EMPTY_BOTS_ROW] : []),
+      ...live.rows,
+      ...teammateRows,
+      ...removed.rows,
     ],
+    [empty, live, removed, teammateRows],
   );
   const canFocusRow = useCallback(
     (key: string) =>
@@ -336,6 +306,7 @@ function TaskBotsList(
         testId="task-panel-bots"
         revealActive={props.revealActive}
         canFocusRow={canFocusRow}
+        arrange={null}
       />
     </PendingRestoresContext>
   );
