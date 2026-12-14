@@ -714,7 +714,7 @@ test.describe("working list on a phone, touch", () => {
     });
     await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
     await page.waitForFunction("window.__lowerDock?.ready === true");
-    const group = page.getByRole("group", { name: "Workers working" });
+    const group = page.locator('[data-worker-list="working"][role="tabpanel"]');
     await expect(group).toBeVisible();
     await expect(page.locator("[data-composer-shell]")).toBeVisible();
     await nextFrames(page, 4);
