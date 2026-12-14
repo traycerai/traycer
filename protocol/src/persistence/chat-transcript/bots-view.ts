@@ -40,7 +40,7 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting, the old-history cut) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 3;
+export const BOTS_VIEW_RULE_VERSION = 4;
 
 export type FocusedRowClass =
   | "none"
