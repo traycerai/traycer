@@ -111,7 +111,7 @@ describe("undelivered sends on the desktop", () => {
     }
   });
 
-  it("accepts a Send after main can list stages again", async () => {
+  it("says a Send was not saved while main cannot list stages, keeps it, and accepts it once main can", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const renderer = await openWindow(main, "w1");
     const port = await import("@/lib/persist/undelivered-sends-port");
@@ -128,6 +128,21 @@ describe("undelivered sends on the desktop", () => {
     const stages = renderer.staged.useStagedSandboxStore;
     await stages.persist.rehydrate();
     expect(stages.persist.hasHydrated()).toBe(false);
+    const { toast } = await import("sonner");
+    const notices = toast.getHistory().length;
+
+    expect(handSend(renderer, MESSAGE_CONTENT, true, 1_000)).toBeNull();
+
+    expect(toast.getHistory().slice(notices)).toMatchObject([
+      { title: "Your message couldn't be saved. Try again." },
+    ]);
+    // The composer keeps its stage, and nothing was half published.
+    expect(renderer.staged.readStagedSandbox(COMPOSER_SURFACE)?.phase).toBe(
+      "staged",
+    );
+    expect(
+      renderer.pending.usePendingSandboxSendStore.getState().sends,
+    ).toEqual({});
     unavailable = false;
     const id = handSend(renderer, MESSAGE_CONTENT, true, 1_000);
     if (id === null) throw new Error("The recovered store refused the send");

@@ -161,6 +161,7 @@ import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcin
 import * as epicChatMutations from "@/hooks/epic/use-epic-chat-mutations";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
+  handoffOwnerLive,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandboxFailure,
@@ -2685,15 +2686,19 @@ describe("a send whose task may not exist yet", () => {
     try {
       await useStagedSandboxStore.persist.rehydrate();
       expect(useStagedSandboxStore.persist.hasHydrated()).toBe(false);
-      usePendingSandboxSendStore.getState().add(pendingSend({ id: SEND_ID }));
+      // A send no earlier driver held, so its surface's hold is this mount's.
+      const id = "send-after-late-load";
+      usePendingSandboxSendStore.getState().add(pendingSend({ id }));
+      const surfaceKey = pendingSendSurfaceKey(id);
+      expect(handoffOwnerLive(surfaceKey, null)).toBe(false);
       mount();
-      await act(async () => {
-        await Promise.resolve();
+      // The driver mounts once its ownership's own load attempt has failed,
+      // and holds the send's surface in the same commit as its recovery.
+      await waitFor(() => {
+        expect(handoffOwnerLive(surfaceKey, null)).toBe(true);
       });
       // An unfinished load cannot prove the stage lost.
-      expect(
-        usePendingSandboxSendStore.getState().sends[SEND_ID],
-      ).toBeDefined();
+      expect(usePendingSandboxSendStore.getState().sends[id]).toBeDefined();
 
       full.mockRestore();
       await act(async () => {

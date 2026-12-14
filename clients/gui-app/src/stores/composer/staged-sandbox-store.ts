@@ -330,8 +330,6 @@ interface StagedSandboxStoreState {
     toSurfaceKey: string,
     userId: string | null,
   ) => void;
-  /** Rewrites the staged target in place (the shape sheet's Use this shape). */
-  readonly setTarget: (surfaceKey: string, target: StagedSandboxTarget) => void;
   /**
    * Starts an action: a new `clientRequestId` when `fresh`
    * ({@link stagedCreateNeedsFreshKey}, or Retry creation after a terminal
@@ -1059,13 +1057,6 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           delete next[fromSurfaceKey];
           return { bySurface: next };
         }),
-      setTarget: (surfaceKey, target) =>
-        set((state) => ({
-          bySurface: withStage(state.bySurface, surfaceKey, (stage) => ({
-            ...stage,
-            target,
-          })),
-        })),
       begin: (surfaceKey, fresh, now, resume) => {
         if (!stageStorageReady(surfaceKey)) return null;
         const stage = get().bySurface[surfaceKey];

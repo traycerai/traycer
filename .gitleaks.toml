@@ -231,7 +231,5 @@ regexes = ['''^7f0c1e2d-3b4a-4c5d-8e6f-708192a3b4c5$''']
 description = "Request key in the sandbox Give/Return wire-shape suite: `2b1f6c0e-5a47-4d0e-8c1a-6f3b9d2e7a41` is a made-up UUID fixture for `requestKey`, which the schema types as `z.uuid()` (the idempotency key of one Give or Return request), never a credential. The suite only parses it through the wire schemas. The generic-api-key rule fires on the constant's name, `REQUEST_KEY`. Scoped to the exact value and the one suite so any other value there still reports. It is already on main (#5885), so the push scan of main stays red until this lands."
 condition = "AND"
 regexTarget = "secret"
-paths = [
-  '''^protocol/src/host/__tests__/sandbox-handoff\.test\.ts$''',
-]
+paths = ['''^protocol/src/host/__tests__/sandbox-handoff\.test\.ts$''']
 regexes = ['''^2b1f6c0e-5a47-4d0e-8c1a-6f3b9d2e7a41$''']

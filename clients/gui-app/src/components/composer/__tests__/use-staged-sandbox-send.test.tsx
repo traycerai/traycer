@@ -326,26 +326,37 @@ const NEW_HOST = "sbx-host";
 // A stable callback, as the surfaces pass one.
 const noPrepare = (): void => undefined;
 
+/** The new sandbox {@link stageCreated} stages. */
+const CREATED_TARGET: Extract<StagedSandboxTarget, { kind: "new" }> = {
+  kind: "new",
+  configuration: { kind: "personal" },
+  shape: {
+    os: "linux",
+    cpus: 2,
+    memoryMb: 4096,
+    diskMb: null,
+    region: "us-east",
+    idleMinutes: 30,
+    destroyAfterRestingMinutes: 10_080,
+  },
+  name: "api-refactor",
+  wakeString: null,
+};
+
 function stageCreated(
   step: StagedSandboxStep,
   failure: StagedSandboxFailure | null,
 ): void {
+  stageCreatedOn(CREATED_TARGET, step, failure);
+}
+
+function stageCreatedOn(
+  target: StagedSandboxTarget,
+  step: StagedSandboxStep,
+  failure: StagedSandboxFailure | null,
+): void {
   const store = useStagedSandboxStore.getState();
-  store.stage(SURFACE, {
-    kind: "new",
-    configuration: { kind: "personal" },
-    shape: {
-      os: "linux",
-      cpus: 2,
-      memoryMb: 4096,
-      diskMb: null,
-      region: "us-east",
-      idleMinutes: 30,
-      destroyAfterRestingMinutes: 10_080,
-    },
-    name: "api-refactor",
-    wakeString: null,
-  });
+  store.stage(SURFACE, target);
   store.begin(SURFACE, false, Date.now(), false);
   store.report(SURFACE, {
     createdSandboxId: "sbx-1",
@@ -900,7 +911,14 @@ describe("useStagedSandboxSend's setup line", () => {
 describe("useStagedSandboxSend's line after a refusal", () => {
   /** A create the server refused before making anything. */
   function stageRefused(failure: StagedSandboxFailure): void {
-    stageCreated("creating", failure);
+    stageRefusedOn(CREATED_TARGET, failure);
+  }
+
+  function stageRefusedOn(
+    target: StagedSandboxTarget,
+    failure: StagedSandboxFailure,
+  ): void {
+    stageCreatedOn(target, "creating", failure);
     useStagedSandboxStore.getState().report(SURFACE, {
       createdSandboxId: null,
       createdHostId: null,
@@ -958,15 +976,13 @@ describe("useStagedSandboxSend's line after a refusal", () => {
     it("hides Choose a smaller shape on a 2/4 start with a nondefault disk", () => {
       mocks.catalogue = autoSizingCatalogue();
       mocks.user = viewerWithCredits(0.2);
-      stageRefused({ kind: "credits", shortfallMc: 100 });
-      const current = readStagedSandbox(SURFACE);
-      if (current === null || current.target.kind !== "new") {
-        throw new Error("Expected the refused new stage");
-      }
-      useStagedSandboxStore.getState().setTarget(SURFACE, {
-        ...current.target,
-        shape: { ...current.target.shape, diskMb: 30_720 },
-      });
+      stageRefusedOn(
+        {
+          ...CREATED_TARGET,
+          shape: { ...CREATED_TARGET.shape, diskMb: 30_720 },
+        },
+        { kind: "credits", shortfallMc: 100 },
+      );
       mount(vi.fn());
 
       expect(refusalButtons()).toEqual([
@@ -979,20 +995,18 @@ describe("useStagedSandboxSend's line after a refusal", () => {
     it("offers Choose a smaller shape on a 4/8 start when the balance covers 2/4", () => {
       mocks.catalogue = autoSizingCatalogue();
       mocks.user = viewerWithCredits(0.2);
-      stageRefused({ kind: "credits", shortfallMc: 100 });
-      const current = readStagedSandbox(SURFACE);
-      if (current === null || current.target.kind !== "new") {
-        throw new Error("Expected the refused new stage");
-      }
-      useStagedSandboxStore.getState().setTarget(SURFACE, {
-        ...current.target,
-        shape: {
-          ...current.target.shape,
-          cpus: 4,
-          memoryMb: 8_192,
-          diskMb: 51_200,
+      stageRefusedOn(
+        {
+          ...CREATED_TARGET,
+          shape: {
+            ...CREATED_TARGET.shape,
+            cpus: 4,
+            memoryMb: 8_192,
+            diskMb: 51_200,
+          },
         },
-      });
+        { kind: "credits", shortfallMc: 100 },
+      );
       mount(vi.fn());
 
       expect(refusalButtons()).toEqual([
@@ -1131,21 +1145,20 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
 
   it("shows the 200 GB range on a staged create's setup line", () => {
     mocks.catalogue = autoSizingCatalogue();
-    stageCreated("booting", null);
-    const current = readStagedSandbox(SURFACE);
-    if (current === null || current.target.kind !== "new") {
-      throw new Error("Expected the staged new sandbox");
-    }
-    useStagedSandboxStore.getState().setTarget(SURFACE, {
-      ...current.target,
-      shape: {
-        ...current.target.shape,
-        cpus: 4,
-        memoryMb: 8_192,
-        diskMb: 204_800,
-        region: "us-east",
+    stageCreatedOn(
+      {
+        ...CREATED_TARGET,
+        shape: {
+          ...CREATED_TARGET.shape,
+          cpus: 4,
+          memoryMb: 8_192,
+          diskMb: 204_800,
+          region: "us-east",
+        },
       },
-    });
+      "booting",
+      null,
+    );
     mount(vi.fn());
 
     expect(detail()).toContain(
@@ -1160,21 +1173,20 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
       east,
       autoSizingAlternateRegion(),
     ]);
-    stageCreated("booting", null);
-    const current = readStagedSandbox(SURFACE);
-    if (current === null || current.target.kind !== "new") {
-      throw new Error("Expected the staged new sandbox");
-    }
-    useStagedSandboxStore.getState().setTarget(SURFACE, {
-      ...current.target,
-      shape: {
-        ...current.target.shape,
-        cpus: 4,
-        memoryMb: 8_192,
-        diskMb: 204_800,
-        region: "us-west",
+    stageCreatedOn(
+      {
+        ...CREATED_TARGET,
+        shape: {
+          ...CREATED_TARGET.shape,
+          cpus: 4,
+          memoryMb: 8_192,
+          diskMb: 204_800,
+          region: "us-west",
+        },
       },
-    });
+      "booting",
+      null,
+    );
     mount(vi.fn());
 
     expect(detail()).toContain(
@@ -1274,22 +1286,14 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
 
   it("never prints the id of a region the catalogue does not list in the shape refusal", () => {
     mocks.catalogue = LADDER;
-    stageCreated("creating", { kind: "shape" });
-    useStagedSandboxStore.getState().setTarget(SURFACE, {
-      kind: "new",
-      configuration: { kind: "personal" },
-      shape: {
-        os: "linux",
-        cpus: 2,
-        memoryMb: 4096,
-        diskMb: null,
-        region: "mars-central-9",
-        idleMinutes: 30,
-        destroyAfterRestingMinutes: 10_080,
+    stageCreatedOn(
+      {
+        ...CREATED_TARGET,
+        shape: { ...CREATED_TARGET.shape, region: "mars-central-9" },
       },
-      name: "api-refactor",
-      wakeString: null,
-    });
+      "creating",
+      { kind: "shape" },
+    );
     mount(vi.fn());
 
     const line = screen.getByTestId("sandbox-refusal-line").textContent;
