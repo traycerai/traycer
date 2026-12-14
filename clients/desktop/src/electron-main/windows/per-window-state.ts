@@ -66,6 +66,8 @@ export interface PerWindowStateChange {
 export interface DeliveredLandingDrafts {
   retireStagedSource?: LandingSendStore["retireStagedSource"];
   stagedRetirementCommitted?: LandingSendStore["stagedRetirementCommitted"];
+  committedStagedRetirements?: LandingSendStore["committedStagedRetirements"];
+  retryStagedLineage?: LandingSendStore["retryStagedLineage"];
   retiredState(draftId: string): LandingDraftRetiredState;
   hasPendingRetirement?(draftId: string): boolean;
   retirementReady(): boolean;
@@ -532,6 +534,7 @@ export class PerWindowState {
       },
       origin: "landing-restore",
     });
+    this.completeStagedLineage(windowId, accountId);
     return true;
   }
 
@@ -1429,7 +1432,6 @@ export class PerWindowState {
     const bound = this.landingMoveLifetime(windowId, writeAdmissionId);
     const staged = this.stagedRetirement(
       accountId,
-      writeAdmissionId,
       stagedScopeHash(accountId, pendingId, source),
       { ...source },
       bound,
@@ -1469,14 +1471,14 @@ export class PerWindowState {
   // the bound source metadata. It cannot complete the renderer's operation.
   private stagedRetirement(
     accountId: string,
-    writeAdmissionId: number,
     scopeHash: string,
     source: PendingLandingSourceRef,
     bound: () => boolean,
   ): StagedLandingRetirement {
     const { windowId, draftId, clearRevision, ownershipEpoch } = source;
-    const current = () =>
-      bound() &&
+    // An unsaved retirement stays its admission's; a committed one owes its
+    // lineage to the account under whatever binding its window holds now.
+    const owned = () =>
       this.landingBindings.get(windowId)?.accountId === accountId &&
       this.readAcceptedClear() === clearRevision &&
       this.landingClearRevision === clearRevision &&
@@ -1486,6 +1488,7 @@ export class PerWindowState {
       ![...this.snapshots.values()].some((snapshot) =>
         snapshot.landingDrafts.some((draft) => draft.id === draftId),
       );
+    const current = () => bound() && owned();
     return {
       scopeHash,
       retryState: () => {
@@ -1500,25 +1503,83 @@ export class PerWindowState {
         if (row.kind === "saved") return "stale";
         return row.kind === "absent" ? "ready" : "held";
       },
-      onCommitted: async () => {
-        if (
-          !current() ||
-          this.delivered?.stagedRetirementCommitted?.(draftId, scopeHash) !==
-            true
-        )
-          return;
-        const writes = await Promise.allSettled([
-          this.update(windowId, {
-            landingAdmissionId: writeAdmissionId,
-            landingLineageEdits: [{ kind: "retire", draftId, ownershipEpoch }],
-          }),
-          this.removeDeliveredLandingDraft(draftId, windowId),
-        ]);
-        for (const write of writes) {
-          if (write.status === "rejected") throw write.reason;
-        }
-      },
+      onCommitted: async () =>
+        owned() &&
+        this.delivered?.stagedRetirementCommitted?.(draftId, scopeHash) ===
+          true &&
+        (await this.writeStagedLineage(
+          windowId,
+          accountId,
+          draftId,
+          ownershipEpoch,
+        )),
     };
+  }
+
+  /**
+   * Record a committed staged retirement's lineage through `windowId`'s
+   * current binding. Done only once the window store and its durable copy
+   * both hold the draft retired; a refused or failed write is not done.
+   */
+  private async writeStagedLineage(
+    windowId: string,
+    accountId: string,
+    draftId: string,
+    ownershipEpoch: string | null,
+  ): Promise<boolean> {
+    const binding = this.landingBindings.get(windowId);
+    if (
+      binding === undefined ||
+      binding.accountId !== accountId ||
+      !this.isLandingBound(windowId)
+    )
+      return false;
+    const [lineage, delivered] = await Promise.allSettled([
+      this.update(windowId, {
+        landingAdmissionId: binding.writeAdmissionId,
+        landingLineageEdits: [{ kind: "retire", draftId, ownershipEpoch }],
+      }),
+      this.removeDeliveredLandingDraft(draftId, windowId),
+    ]);
+    return (
+      lineage.status === "fulfilled" &&
+      lineage.value.landingRejected !== true &&
+      delivered.status === "fulfilled" &&
+      this.stagedLineageRetired(accountId, draftId)
+    );
+  }
+
+  private stagedLineageRetired(accountId: string, draftId: string): boolean {
+    return (
+      this.store?.getLandingDraftLineage()[draftId]?.status === "retired" &&
+      this.store.getDurableLandingDraftLineage(accountId)[draftId]?.status ===
+        "retired"
+    );
+  }
+
+  /**
+   * Once `windowId` is bound, record every staged retirement its account's
+   * ledger committed without a lineage, and write the owed ones again. A
+   * write skipped or lost before a restart must not leave its source
+   * unretired for good.
+   */
+  private completeStagedLineage(windowId: string, accountId: string): void {
+    const lineage = this.store?.getLandingDraftLineage() ?? {};
+    for (const draftId of this.delivered?.committedStagedRetirements?.(
+      accountId,
+    ) ?? []) {
+      if (lineage[draftId]?.status === "retired") continue;
+      // A moved source is recorded by the window holding its incarnation.
+      const owner = this.transferredDrafts.get(draftId);
+      if (owner !== undefined && owner.windowId !== windowId) continue;
+      void this.writeStagedLineage(
+        windowId,
+        accountId,
+        draftId,
+        owner?.epoch ?? null,
+      );
+    }
+    this.delivered?.retryStagedLineage?.();
   }
 
   /**

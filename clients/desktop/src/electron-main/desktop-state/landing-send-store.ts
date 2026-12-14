@@ -111,7 +111,8 @@ interface TakenDraftReceipt {
 export interface StagedLandingRetirement {
   readonly scopeHash: string;
   readonly retryState: () => "ready" | "held" | "stale";
-  readonly onCommitted: () => Promise<void>;
+  /** Write the committed retirement's lineage; whether it is recorded now. */
+  readonly onCommitted: () => Promise<boolean>;
 }
 
 interface PendingRetirement {
@@ -314,6 +315,16 @@ export class LandingSendStore {
     }
   >();
   private readonly stagedWrites = new Set<Promise<void>>();
+  /**
+   * Committed staged retirements whose lineage is not recorded yet. Each
+   * stays owed until its write lands: the driver proves a retired source
+   * only by that lineage, and nothing else can retire it again.
+   */
+  private readonly owedStagedLineage = new Map<
+    string,
+    StagedLandingRetirement
+  >();
+  private readonly stagedLineageInFlight = new Set<string>();
   private retirementRetry: DesktopStateTimer | null = null;
   private retirementRetryAttempt = 0;
   private retryCommitted:
@@ -567,16 +578,58 @@ export class LandingSendStore {
   }
 
   private async saveStagedLineage(
+    draftId: string,
     staged: StagedLandingRetirement,
   ): Promise<void> {
+    this.owedStagedLineage.set(draftId, staged);
+    if (this.stagedLineageInFlight.has(draftId)) return;
+    this.stagedLineageInFlight.add(draftId);
     const done = Promise.withResolvers<void>();
     this.stagedWrites.add(done.promise);
+    let recorded = false;
     try {
-      await staged.onCommitted();
+      recorded = await staged.onCommitted();
+    } catch {
+      // An unproved lineage write stays owed.
     } finally {
+      this.stagedLineageInFlight.delete(draftId);
       this.stagedWrites.delete(done.promise);
       done.resolve();
     }
+    if (recorded && this.owedStagedLineage.get(draftId) === staged)
+      this.owedStagedLineage.delete(draftId);
+    else if (this.owedStagedLineage.has(draftId))
+      this.scheduleRetirementRetry();
+  }
+
+  /** Write again every staged lineage still owed, under the current bindings. */
+  retryStagedLineage(): void {
+    for (const [draftId, staged] of this.owedStagedLineage)
+      void this.saveStagedLineage(draftId, staged);
+  }
+
+  /**
+   * The drafts whose staged retirement `accountId`'s ledger committed and
+   * whose lineage this process does not already owe.
+   */
+  committedStagedRetirements(accountId: string): readonly string[] {
+    if (
+      !this.retirementReady() ||
+      !this.accountEvidenceReady() ||
+      !this.isCurrentDraftAccount(accountId)
+    )
+      return [];
+    const ids: string[] = [];
+    for (const [draftId, entry] of this.readyState().retirements.entries) {
+      if (
+        entry.stagedScopeHash !== undefined &&
+        entry.taken === undefined &&
+        !this.pendingRetirements.has(draftId) &&
+        !this.owedStagedLineage.has(draftId)
+      )
+        ids.push(draftId);
+    }
+    return ids;
   }
 
   /** A change not made by a window's call: a load or a clear. */
@@ -2630,7 +2683,7 @@ export class LandingSendStore {
     });
     if (answer.response.kind !== "draft-retired") return false;
     try {
-      await this.saveStagedLineage(staged);
+      await this.saveStagedLineage(draftId, staged);
     } finally {
       if (answer.changed) this.emit();
     }
@@ -2829,9 +2882,7 @@ export class LandingSendStore {
       }
       if (!this.persistRetirement(id, intent)) continue;
       if (intent.staged !== undefined) {
-        this.saveStagedLineage(intent.staged).catch(() => {
-          // An unproved lineage write cannot release the pending send.
-        });
+        void this.saveStagedLineage(id, intent.staged);
       } else if (!before.retirements.entries.has(id))
         this.retryCommitted?.(id, intent.windowId);
       if (this.readyState() !== before) this.emit();
@@ -2851,11 +2902,13 @@ export class LandingSendStore {
       this.flushTakenDraftReceipts();
       if (this.replayHeldChatSends()) this.emit();
       this.flushPendingRetirements();
+      this.retryStagedLineage();
       if (this.replayChatDeliveries()) this.emit();
       if (this.settleLandingRecoveryWrites()) this.emit();
       if (this.settleReturnedChatDrafts()) this.emit();
       if (
         this.pendingRetirements.size > 0 ||
+        this.owedStagedLineage.size > 0 ||
         this.takenDraftReceipts.size > 0 ||
         [...this.heldChatSends.values()].some(
           ({ send }) => !this.isRetiredAccount(send.accountId),
