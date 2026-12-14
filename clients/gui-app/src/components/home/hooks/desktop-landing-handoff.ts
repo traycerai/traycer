@@ -600,14 +600,14 @@ export function createDesktopLandingHandoff(
     recoverUnissued: () =>
       state !== "consumed" || !stable()
         ? Promise.resolve(false)
-        : returnUnissuedLandingSandboxSend(
+        : returnUnissuedLandingSandboxSend({
             id,
             epicId,
-            source.accountId,
-            input.raw,
-            revision,
-            () => stable() && reservationCurrent(),
-          ),
+            accountId: source.accountId,
+            originalText: input.raw,
+            originalRevision: revision,
+            current: () => stable() && reservationCurrent(),
+          }),
     confirmAccepted,
     finishConfirmation: () => {
       finished = true;
