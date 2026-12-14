@@ -31,6 +31,7 @@ import {
 import {
   chatProjection,
   coolAllEpics,
+  titleWarmEpic,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -63,6 +64,10 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  recordTaskLoss,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
 
 type PlainTerminalCoverage = "complete-fleet" | "partial-serving-host";
 
@@ -254,6 +259,8 @@ beforeEach(() => {
   authority.collection = undefined;
 
   warmEpic(OPEN_TASK, [chatProjection("bot", { chatKind: "bot" })]);
+  // The person can open the task they are in: its live title says so.
+  titleWarmEpic(OPEN_TASK, "The open task");
   const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
   if (handle === null) throw new Error("the task is not warm");
   handleHostIds.set(handle, HOST_A);
@@ -269,6 +276,7 @@ afterEach(() => {
   cleanup();
   for (const release of releasers.splice(0)) release();
   coolAllEpics();
+  useTaskLossRegister.setState({ byUserId: {} });
   resetNegotiatedManifests();
   useAuthStore.getState().setSignedOut();
   harness.windowClient = null;
@@ -503,51 +511,38 @@ describe.each(RENDERERS)("a sent mention, %s", (_name, draw) => {
     expect(spies.openTaskArtifact).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["an artifact", artifact(OTHER_TASK, "art-7"), "art-7"],
-    ["a chat", chat(OTHER_TASK, "chat-9"), "chat-9"],
-  ])(
-    "opens the other task on %s, in a tab named by the task's own title",
-    async (_kind, attrs, focusId) => {
-      drawn(draw, attrs, true);
-      await readsAnswered("epic.getTaskContexts");
-
-      await userEvent.click(chip());
-
-      expect(spies.toastError).not.toHaveBeenCalled();
-      expect(spies.openEpicFromList).not.toHaveBeenCalled();
-      expect(spies.activateTabIntent).toHaveBeenCalledExactlyOnceWith(
-        spies.navigate,
-        expect.objectContaining({
-          kind: "open-epic",
-          epicId: OTHER_TASK,
-          name: OTHER_TITLE,
-          focus: expect.objectContaining({ focusArtifactId: focusId }),
-        }),
-        undefined,
-      );
-    },
-  );
-
-  it("opens an agent's terminal chip as a chat", async () => {
-    drawn(
-      draw,
-      {
-        contextType: "terminal-agent",
-        epicId: OPEN_TASK,
-        id: "bot",
-        terminalAgentId: "bot",
-        label: "An agent",
-      },
-      true,
-    );
+  it("opens the other task on an artifact, in a tab named by the task's own title", async () => {
+    drawn(draw, artifact(OTHER_TASK, "art-7"), true);
+    await readsAnswered("epic.getTaskContexts");
 
     await userEvent.click(chip());
 
-    expect(spies.openTaskChat).toHaveBeenCalledExactlyOnceWith(
-      OPEN_TASK,
-      "bot",
-      null,
+    expect(spies.toastError).not.toHaveBeenCalled();
+    expect(spies.openEpicFromList).not.toHaveBeenCalled();
+    expect(spies.activateTabIntent).toHaveBeenCalledExactlyOnceWith(
+      spies.navigate,
+      expect.objectContaining({
+        kind: "open-epic",
+        epicId: OTHER_TASK,
+        name: OTHER_TITLE,
+        focus: expect.objectContaining({ focusArtifactId: "art-7" }),
+      }),
+      undefined,
+    );
+  });
+
+  it("opens the other task, not a chat in it, for a chat of another task", async () => {
+    drawn(draw, chat(OTHER_TASK, "chat-9"), true);
+    await readsAnswered("epic.getTaskContexts");
+
+    await userEvent.click(chip());
+
+    expect(spies.toastError).not.toHaveBeenCalled();
+    expect(spies.openEpicFromList).toHaveBeenCalledExactlyOnceWith(
+      spies.navigate,
+      OTHER_TASK,
+      "/somewhere",
+      expect.objectContaining({ title: OTHER_TITLE }),
     );
   });
 
@@ -691,6 +686,21 @@ describe.each(RENDERERS)("a sent mention of a terminal, %s", (_name, draw) => {
     },
   );
 
+  it("refuses a terminal id on two computers when only one has listed, and opens nothing", async () => {
+    authority.collection = listing("partial-serving-host", [
+      terminalOn(HOST_A, "term-1"),
+    ]);
+    drawn(draw, terminal(OPEN_TASK), true);
+    await readsAnswered("terminal.list");
+
+    await userEvent.click(chip());
+
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "The task's terminals aren't loaded yet",
+    );
+    expect(spies.openTile).not.toHaveBeenCalled();
+  });
+
   it("says the terminal is no longer open once every computer has listed and it is not among them", async () => {
     authority.collection = listing("complete-fleet", [
       terminalOn(HOST_B, "another"),
@@ -749,6 +759,12 @@ function openCoordinator(epicId: string, hostId: string) {
   if (stream === undefined)
     throw new Error("the coordinator did not subscribe");
   return {
+    /** The stream drops and its subscription is held: the list is kept, not live. */
+    reconnectsHeld: (): void => {
+      act(() => {
+        stream.emitContinuityStatus("reconnecting", "held");
+      });
+    },
     lists: (sessions: BrowserSessionInfo[]): void => {
       act(() => {
         stream.emit(
@@ -841,6 +857,36 @@ describe.each(RENDERERS)(
       expect(spies.openTile).not.toHaveBeenCalled();
     });
 
+    it("does not open a tab on the computer that lists it while another computer of the task has not listed", async () => {
+      openCoordinator(OPEN_TASK, HOST_A).lists([
+        sessionWithTab(HOST_A, OPEN_TASK, "tab-1"),
+      ]);
+      openCoordinator(OPEN_TASK, HOST_B);
+      drawn(draw, TAB, true);
+
+      await userEvent.click(chip());
+
+      expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+        "The task's browser tabs aren't loaded yet",
+      );
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+
+    it("does not open a tab on a computer whose stream is reconnecting, though its list is kept", async () => {
+      openCoordinator(OPEN_TASK, HOST_A).lists([]);
+      const held = openCoordinator(OPEN_TASK, HOST_B);
+      held.lists([sessionWithTab(HOST_B, OPEN_TASK, "tab-1")]);
+      held.reconnectsHeld();
+      drawn(draw, TAB, true);
+
+      await userEvent.click(chip());
+
+      expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+        "The task's browser tabs aren't loaded yet",
+      );
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+
     it("does not use a coordinator of another task", async () => {
       openCoordinator(OPEN_TASK, HOST_A).lists([]);
       openCoordinator(OTHER_TASK, HOST_B).lists([
@@ -885,6 +931,41 @@ describe.each(RENDERERS)(
         "This browser tab is no longer open",
       );
       expect(spies.openTile).not.toHaveBeenCalled();
+    });
+  },
+);
+
+describe.each(RENDERERS)(
+  "a sent mention of the open task the person then loses, %s",
+  (_name, draw) => {
+    it.each([
+      ["an artifact", artifact(OPEN_TASK, "art-1"), null],
+      ["a terminal", terminal(OPEN_TASK), "terminal.list"],
+      ["a browser tab", TAB, null],
+    ])("refuses %s and opens nothing", async (_kind, attrs, read) => {
+      authority.collection = listing("complete-fleet", [
+        terminalOn(HOST_A, "term-1"),
+      ]);
+      openCoordinator(OPEN_TASK, HOST_A).lists([
+        sessionWithTab(HOST_A, OPEN_TASK, "tab-1"),
+      ]);
+      drawn(draw, attrs, true);
+      if (read !== null) await readsAnswered(read);
+      act(() => {
+        recordTaskLoss(
+          { hostId: HOST_A, userId: "user-1" },
+          [OPEN_TASK],
+          "denied",
+        );
+      });
+
+      await userEvent.click(chip());
+
+      expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+        "This task isn't available",
+      );
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.openTaskArtifact).not.toHaveBeenCalled();
     });
   },
 );
