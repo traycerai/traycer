@@ -1102,9 +1102,9 @@ describe("FallbackTestModelPanel - account default with nothing remembered (D1)"
     resetMocks();
   });
 
-  it("defaults to the first listed enabled account, never a Terminal account the provider does not offer", () => {
+  it("defaults to the first listed enabled account, never a local sign-in the provider does not offer", () => {
     resetMocks();
-    // Codex lists two managed accounts and no ambient (Terminal) row, and this
+    // Codex lists two managed accounts and no ambient local sign-in row, and this
     // host has no last-used Codex account.
     mocks.lastProfileByHarness = {};
     const captured: FallbackPolicyTestTierGroupsRequest[] = [];
@@ -1263,12 +1263,12 @@ describe("FallbackTestModelPanel - a failed catalog read (D2)", () => {
   });
 });
 
-describe("FallbackTestModelPanel - Terminal account on a winning codex match (D3)", () => {
+describe("FallbackTestModelPanel - Local sign-in on a winning codex match (D3)", () => {
   afterEach(() => {
     resetMocks();
   });
 
-  it('shows "Terminal account" for a winning match with profileId null on a codex row', () => {
+  it('shows "Local sign-in" for a winning match with profileId null on a codex row', () => {
     resetMocks();
     mocks.testQueryData = [
       {
@@ -1296,7 +1296,7 @@ describe("FallbackTestModelPanel - Terminal account on a winning codex match (D3
 
     const rows = screen.getAllByTestId("fallback-test-model-row");
     // row index 1 is the Codex *sol* row (candidateIndex 1).
-    expect(rows[1].textContent).toContain("Terminal account");
+    expect(rows[1].textContent).toContain("Local sign-in");
   });
 });
 

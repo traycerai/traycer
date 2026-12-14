@@ -566,7 +566,7 @@ describe("Add a profile around one sign-in", () => {
     await pressAccount();
     expect(
       await screen.findByText(
-        "Terminal account already uses this email. Name this profile so you can tell them apart.",
+        "Local sign-in already uses this email. Name this profile so you can tell them apart.",
       ),
     ).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Profile name"), {

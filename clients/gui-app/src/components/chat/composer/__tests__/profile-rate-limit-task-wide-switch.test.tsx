@@ -461,7 +461,7 @@ describe("rate-limit banner task-wide switch", () => {
     });
 
     expect(
-      screen.getByRole("button", { name: "Switch to Terminal account" }),
+      screen.getByRole("button", { name: "Switch to Local sign-in" }),
     ).toBeDefined();
 
     fireEvent.pointerDown(
@@ -474,14 +474,14 @@ describe("rate-limit banner task-wide switch", () => {
     expect(blockedRefresh).not.toHaveBeenCalled();
 
     const ambientRow = screen.getByRole("menuitem", {
-      name: /Terminal account/,
+      name: /Local sign-in/,
     });
     expect(ambientRow.getAttribute("aria-label")).toMatch(/Main action target/);
     expect(screen.queryByText("Main action")).toBeNull();
     expect(screen.getByTestId("profile-usage-bar-null")).toBeDefined();
     expect(
       screen.queryByRole("complementary", {
-        name: "Usage details for Terminal account",
+        name: "Usage details for Local sign-in",
       }),
     ).toBeNull();
 
@@ -491,12 +491,12 @@ describe("rate-limit banner task-wide switch", () => {
 
     fireEvent.pointerMove(ambientRow);
     const sidecar = screen.getByRole("complementary", {
-      name: "Usage details for Terminal account",
+      name: "Usage details for Local sign-in",
     });
     expect(sidecar.getAttribute("data-profile-usage-sidecar")).toBe("");
     expect(
       screen.getByRole("button", {
-        name: "Refresh usage for Terminal account",
+        name: "Refresh usage for Local sign-in",
       }),
     ).toBeDefined();
 

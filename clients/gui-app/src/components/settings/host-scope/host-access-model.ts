@@ -93,13 +93,12 @@ export function teamOwnedText(teamName: string): string {
 
 /**
  * What a terminal sign-in is, named for the host it lives on: `null` for
- * this computer, else the host's name (`e2e-sbx-p1's own sign-in, which
- * stays on e2e-sbx-p1. …`).
+ * this computer, else the host's name.
  */
 export function terminalAccountSentence(hostName: string | null): string {
   return hostName === null
-    ? "This computer's own sign-in, which stays on this computer. Sign in on Providers to use one everywhere."
-    : `${hostName}'s own sign-in, which stays on ${hostName}. Sign in on Providers to use one everywhere.`;
+    ? "This local sign-in works on this computer. Add a profile in Providers to use the account everywhere."
+    : `This local sign-in works on ${hostName}. Add a profile in Providers to use the account everywhere.`;
 }
 
 // ── Notices ──────────────────────────────────────────────────────────────────

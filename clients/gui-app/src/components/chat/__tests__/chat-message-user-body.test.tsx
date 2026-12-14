@@ -3389,7 +3389,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       personBubbleTime: new Map([
         ["message-1", { at: SENT_AT, label: courierClockLabel(SENT_AT) }],
       ]),
-      runEnd: new Set(),
+      afterRunEnd: new Set(),
       cardRunTime: new Map(),
       group: false,
       authorStart: new Set(),
@@ -3985,7 +3985,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       personBubbleTime: new Map([
         ["message-1", { at: SENT_AT, label: courierClockLabel(SENT_AT) }],
       ]),
-      runEnd: new Set(),
+      afterRunEnd: new Set(),
       cardRunTime: new Map(),
       group: false,
       authorStart: new Set(),

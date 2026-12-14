@@ -104,7 +104,8 @@ public class PushBindingPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func transition(_ call: CAPPluginCall) {
-        guard let bootId = call.getString("bootId"), let commitSeq = call.getDouble("commitSeq"),
+        guard let bootId = call.getString("bootId"),
+              let commitSeq = Self.exactInt64(call.getValue("commitSeq")),
               let present = call.getBool("present")
         else {
             call.reject("bootId, commitSeq and present are required")
@@ -114,7 +115,7 @@ public class PushBindingPlugin: CAPPlugin, CAPBridgedPlugin {
         let familyId = call.getString("familyId")
         store.run(call) {
             try $0.transition(
-                bootId: bootId, commitSeq: Int64(commitSeq), present: present, userId: userId, familyId: familyId)
+                bootId: bootId, commitSeq: commitSeq, present: present, userId: userId, familyId: familyId)
         }
     }
 
@@ -143,22 +144,33 @@ public class PushBindingPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func edit(_ call: CAPPluginCall) {
-        guard let incarnation = call.getDouble("incarnation"), let userId = call.getString("userId"),
+        guard let incarnation = Self.exactInt64(call.getValue("incarnation")),
+              let userId = call.getString("userId"),
               let set = Self.severities(call.getArray("set"))
         else {
             call.reject("incarnation, userId and set are required")
             return
         }
-        store.run(call) { try $0.edit(incarnation: Int64(incarnation), userId: userId, set: set) }
+        store.run(call) { try $0.edit(incarnation: incarnation, userId: userId, set: set) }
     }
 
     @objc func register(_ call: CAPPluginCall) {
-        guard let incarnation = call.getDouble("incarnation"), let generation = call.getDouble("generation"),
+        guard let incarnation = Self.exactInt64(call.getValue("incarnation")),
+              let generation = Self.exactInt64(call.getValue("generation")),
               let bearer = call.getString("bearer"), !bearer.isEmpty else {
             call.reject("incarnation, generation and bearer are required")
             return
         }
-        store.register(call, incarnation: Int64(incarnation), generation: Int64(generation), bearer: bearer)
+        store.register(call, incarnation: incarnation, generation: generation, bearer: bearer)
+    }
+
+    static func exactInt64(_ value: Any?) -> Int64? {
+        // Capacitor bridges both numbers and booleans as NSNumber.
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let value = number.doubleValue
+        // The bridge carries JavaScript numbers, which lose integer precision above 2^53 - 1.
+        guard abs(value) <= 9_007_199_254_740_991 else { return nil }
+        return Int64(exactly: value)
     }
 
     private static func severities(_ array: JSArray?) -> [String]? {

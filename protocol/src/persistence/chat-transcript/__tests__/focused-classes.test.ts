@@ -20,6 +20,7 @@ import {
   AGENT_SENDER,
   approval,
   assistantTurn,
+  assistantTurnWith,
   chat,
   errorBlock,
   eventOf,
@@ -100,6 +101,121 @@ describe("focusedRowClasses", () => {
     expect(byId.get("request-answer:r1")).toBe("drawn");
     expect(byId.get("m-react")).toBe("decoration");
     expect(byId.get("m-missing")).toBe("full");
+  });
+
+  it("classes a person's reaction as a decoration even under a request-answer id", () => {
+    const reaction = userMessage(
+      "request-answer:abc",
+      PERSON_SENDER,
+      REACTION_CONTENT,
+    );
+    const plain = userMessage(
+      "request-answer:p",
+      PERSON_SENDER,
+      PLAIN_TEXT_CONTENT,
+    );
+    const delivered = userMessage(
+      "request-answer:x",
+      AGENT_SENDER,
+      PLAIN_TEXT_CONTENT,
+    );
+    const messages = [reaction, plain, delivered];
+    const byId = classesByRowId(
+      projectTranscriptRows(chat(messages, [])),
+      messages,
+      [],
+    );
+    expect(byId.get("request-answer:abc")).toBe("decoration");
+    expect(byId.get("request-answer:p")).toBe("drawn");
+    expect(byId.get("request-answer:x")).toBe("drawn");
+  });
+
+  describe("checked turns", () => {
+    function simpleTurn() {
+      const turn = assistantTurnWith(
+        [sendToPerson({ blockId: "send-1" }), approval({ blockId: "ap-1" })],
+        "t-checked",
+        {},
+      );
+      const messages = [turn];
+      const rows = projectTranscriptRows(chat(messages, []));
+      return { turn, messages, rows };
+    }
+
+    function checkedOf(
+      rows: readonly TranscriptRowDescriptor[],
+      messages: readonly OpenMessage[],
+      events: readonly OpenChatEvent[],
+      turnKey: string,
+    ) {
+      const checked = focusedRowClasses(rows, messages, events).checked.get(
+        turnKey,
+      );
+      if (checked === undefined || checked === "unknown") {
+        throw new Error(`expected a checked turn for ${turnKey}`);
+      }
+      return checked;
+    }
+
+    it("shares no record with the records given, and keeps its own copy when they change", () => {
+      const { turn, messages, rows } = simpleTurn();
+      const checked = checkedOf(rows, messages, [], "t-checked");
+      const record = checked.records[0];
+      expect(record).not.toBe(turn);
+      expect(record).toEqual(turn);
+
+      const send = turn.blocks.find((block) => block.blockId === "send-1");
+      if (send === undefined || send.type !== "tool_call") {
+        throw new Error("expected the send block");
+      }
+      const before = JSON.stringify(checked.records);
+      if (
+        send.agentMessageSend === undefined ||
+        send.agentMessageSend === null
+      ) {
+        throw new Error("expected a send");
+      }
+      send.agentMessageSend.message = "changed after the call";
+      expect(JSON.stringify(checked.records)).toBe(before);
+    });
+
+    it("hands each call its own models", () => {
+      const { messages, rows } = simpleTurn();
+      const first = checkedOf(rows, messages, [], "t-checked");
+      const slice = first.models.get(0);
+      if (slice === undefined) throw new Error("expected a slice model");
+      Array.prototype.push.call(slice.drawnIds, "intruder");
+      Array.prototype.push.call(slice.pendingApprovalIds, "intruder");
+
+      const second = checkedOf(rows, messages, [], "t-checked").models.get(0);
+      expect(second?.drawnIds).not.toContain("intruder");
+      expect(second?.pendingApprovalIds).not.toContain("intruder");
+    });
+
+    it("carries the turn's slices, steered users and events", () => {
+      const steered = userMessage("m-s", PERSON_SENDER, PLAIN_TEXT_CONTENT);
+      const turn = assistantTurn(
+        [
+          sendToPerson({ blockId: "send-0" }),
+          steer({ blockId: "s-1", queueItemId: "q-1", messageId: "m-s" }),
+          sendToPerson({ blockId: "send-1" }),
+        ],
+        "t-full-checked",
+      );
+      const completed = eventOf("turn.completed", {
+        eventId: "e-complete",
+        turnId: "t-full-checked",
+        timestamp: 20,
+      });
+      const messages = [steered, turn];
+      const rows = projectTranscriptRows(chat(messages, [completed]));
+      const checked = checkedOf(rows, messages, [completed], "t-full-checked");
+      expect(checked.slices.length).toBeGreaterThan(0);
+      expect(checked.steeredUsers.has("m-s")).toBe(true);
+      expect(checked.events.map((event) => event.eventId)).toEqual([
+        "e-complete",
+      ]);
+    });
   });
 
   it("classes person steer, agent steer, and steered request answer when all records are present", () => {
