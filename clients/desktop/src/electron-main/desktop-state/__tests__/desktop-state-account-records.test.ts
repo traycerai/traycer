@@ -2727,6 +2727,16 @@ describe("worktree staging records", () => {
           value: stagingRecord("feat/b", 0),
         }),
       ).resolves.toMatchObject({ outcome: "applied" });
+      const draftBId = "draft-b-retired";
+      await windows.update(windowId, {
+        landingAdmissionId: bAdmission.writeAdmissionId ?? bAdmission.admissionId,
+        landingDrafts: [{ ...draftA, id: draftBId }],
+        activeLandingDraftId: draftBId,
+        activeRoute: `/draft/${draftBId}`,
+      });
+      await windowsStore.flush();
+      const windowsPath = join(dir, "desktop-windows.json");
+      expect(await readFile(windowsPath, "utf8")).toContain(draftBId);
       await service.flush();
       await fs.settled();
 
@@ -2864,6 +2874,10 @@ describe("worktree staging records", () => {
       expect(await fileExists(accountPath(dir, STAGING_FILE, ACCOUNT_B))).toBe(
         false,
       );
+      await windowsStore.flush();
+      const retiredWindows = await readFile(windowsPath, "utf8");
+      expect(retiredWindows).not.toContain(draftBId);
+      expect(retiredWindows).toContain(draftId);
 
       const reopenedWindowsStore = new DesktopStateStore({
         filePath: join(dir, "desktop-windows.json"),
