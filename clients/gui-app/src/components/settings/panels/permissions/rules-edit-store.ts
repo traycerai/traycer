@@ -48,9 +48,9 @@ export interface RulesEditHandle {
 export interface RulesEditStoreState {
   readonly edit: RulesEdit;
   /**
-   * A promotion is carrying the edit from the modal into the Settings tab.
-   * While set, Settings reading as closed is the gap between the modal going
-   * and the tab arriving, not a close.
+   * The phone's Settings page is becoming the modal on a widened window
+   * (`useSettingsPageBecomesModal`). While set, Settings reading as closed is
+   * the gap between the page going and the modal arriving, not a close.
    */
   readonly handoffPending: boolean;
 }
@@ -66,14 +66,12 @@ const EMPTY_EDIT: RulesEdit = {
 /**
  * The Rules edit of THIS window's Settings, whichever way Settings is shown.
  *
- * Settings is one instance per window - the modal, or the Settings tab, never
- * both: `openSettings` focuses an existing tab rather than opening the modal
- * over it, and "Open as tab" closes the modal it promotes. No component lives
- * as long as that instance does. The modal's content remounts when its
- * modality changes (the theme editor releases it), a promotion replaces the
- * modal's body with the tab's, and a hidden Settings tab is unmounted by the
- * strip's MRU window and rebuilt from the tabs store (`durableState:
- * reconstruct`). So the edit lives here, and only an actual close resets it
+ * Settings is one instance per window - the modal on a wide window, the
+ * phone's Settings page on a narrow one, never both. No component lives as
+ * long as that instance does. The modal's content remounts when its modality
+ * changes (the theme editor releases it), widening the window replaces the
+ * page with the modal, and a hidden Settings page is unmounted by the strip's
+ * MRU window and rebuilt from the tabs store (`durableState: reconstruct`). So the edit lives here, and only an actual close resets it
  * (`useRulesEditLifetime`), with Discard and a switch of account.
  *
  * Module-private: Settings reads it through `useRulesEdit`, and nothing
@@ -181,33 +179,23 @@ export function useRulesEdit(): RulesEditHandle {
 }
 
 /**
- * Marks a promotion: the modal is about to close so the Settings tab can open
- * with the same edit. Called from the Settings overlay's
- * `prepareForPromotion`, while the modal's body is still mounted.
+ * Marks a hand-over: the phone's Settings page is about to go so the modal can
+ * open on a widened window with the same edit. Called while the page is still
+ * mounted.
  */
 export function beginRulesEditHandoff(): void {
   useRulesEditStore.setState({ handoffPending: true });
 }
 
 /**
- * Ends a handoff whose promotion was refused: the modal stays open and no tab
- * arrives, so its later close is a close again.
- */
-export function cancelRulesEditHandoff(): void {
-  useRulesEditStore.setState({ handoffPending: false });
-}
-
-/**
  * Ties the edit to the life of this window's Settings: reset on the
- * transition from open to closed, and never while a promotion is between the
- * modal and the tab. Mounted once, in the always-mounted `SystemTabModalHost`,
- * which WRITES the store and reads nothing from it.
+ * transition from open to closed, and never while the page is handing over
+ * to the modal. Mounted once, in `SystemTabModalHost`, which WRITES the store
+ * and reads nothing from it.
  *
- * `settingsOpen` is "the modal shows Settings, or the Settings tab exists";
+ * `settingsOpen` is "the modal shows Settings, or the Settings page exists";
  * `settingsTabOpen` is the second half alone. The handoff ends when Settings
- * next reads as open, and in particular when the tab appears: a promotion
- * whose modal close and tab creation land in one commit never reads as
- * closed, so the tab's arrival is what settles it.
+ * next reads as open, which is when the modal arrives.
  */
 export function useRulesEditLifetime(
   settingsOpen: boolean,
@@ -221,7 +209,7 @@ export function useRulesEditLifetime(
   }, [settingsOpen, settingsTabOpen]);
   useEffect(() => {
     if (settingsOpen) return;
-    // A promotion in flight: the modal has gone and the tab has not arrived.
+    // A hand-over in flight: the page has gone and the modal has not arrived.
     if (useRulesEditStore.getState().handoffPending) return;
     useRulesEditStore.setState({ edit: EMPTY_EDIT });
   }, [settingsOpen]);

@@ -10,14 +10,18 @@ import "@/components/home/home-touch-targets.css";
 import {
   useSystemTabModalController,
   useSystemTabModalRefreshGuard,
+  useSettingsPageBecomesModal,
   type SystemModalActive,
 } from "@/stores/tabs/use-system-tab-modal";
-import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import {
-  abandonOverlayPromotion,
+  setSettingsModalAvailable,
+  setSystemTabModalApi,
+} from "@/stores/tabs/system-tab-modal-bridge";
+import { useDefaultHostGateOpen } from "@/components/layout/use-default-host-gate-open";
+import {
   overlayConsumesEscape,
   overlayMeta,
-  prepareOverlayForPromotion,
+  overlayPromotion,
   renderOverlayBody,
 } from "@/stores/tabs/system-overlay-registry";
 import { LEADER_SCOPE_SETTINGS } from "@/lib/keybindings/leader-scope";
@@ -31,22 +35,30 @@ import { useRulesEditLifetime } from "@/components/settings/panels/permissions/r
  * hook, drives a single `<Dialog>`, and renders the kind-specific
  * content. Mounted in `__root.tsx` next to `<DesktopDialogHost />`.
  *
- * The modal's content shell is intentionally identical to the
- * tab-mounted variant (same `bg-background`, same sidebar/panel
- * chrome) - the only thing the modal adds is a thin title bar with
- * Pop-out + Close, plus the centered floating frame. Switching
- * between the modal and the tab presentation should feel like the
- * same surface, just framed differently.
+ * The modal adds a thin title bar (Close, and History's "Open as tab")
+ * and the centered floating frame around the kind's body. Settings has
+ * no "Open as tab": on a wide window it is only ever this modal.
  */
 export function SystemTabModalHost(): ReactNode {
   const modal = useSystemTabModalController();
   useSystemTabModalRefreshGuard();
+  // Mounted on Settings' routed page too, which the readiness gate lets
+  // through while it holds the rest of the app: Settings becomes the modal
+  // only once the gate would let an ordinary route through.
+  const gateOpen = useDefaultHostGateOpen();
+  useEffect(() => {
+    setSettingsModalAvailable(gateOpen);
+    return () => {
+      setSettingsModalAvailable(false);
+    };
+  }, [gateOpen]);
+  useSettingsPageBecomesModal();
   const open = modal.active !== null;
   const editingTheme = useThemeLibraryStore((state) => state.draft !== null);
   // The one observer of this window's Settings opening and closing, which is
   // what ends Settings ▸ Rules' unsaved edit: always mounted, so it sees the
-  // modal and the Settings tab alike, and outlives the modal's content, which
-  // Radix remounts when `modal` flips below.
+  // modal and the phone's Settings page alike, and outlives the modal's
+  // content, which Radix remounts when `modal` flips below.
   const settingsTabOpen = useTabsStore(
     (state) => state.systemTabs.settings !== null,
   );
@@ -117,6 +129,7 @@ export function SystemTabModalSurface(
   const { active, editingTheme, onClose, onPromote } = props;
   const meta = useMemo(() => overlayMeta(active), [active]);
   const Icon = meta.Icon;
+  const promotion = overlayPromotion(active);
   return (
     <PromotableModalFrame
       icon={<Icon className="size-4 text-muted-foreground" />}
@@ -139,17 +152,23 @@ export function SystemTabModalSurface(
           <SoundtrackPlaybackControls placement="settings-modal" />
         ) : null
       }
-      promoteAriaLabel={`Open ${meta.label} as a tab`}
-      promoteTestId={`system-tab-modal-promote-${active.kind}`}
+      promote={
+        promotion === null
+          ? null
+          : {
+              ariaLabel: `Open ${meta.label} as a tab`,
+              testId: `system-tab-modal-promote-${active.kind}`,
+              // The body gets its say while it is still mounted: promotion
+              // unmounts it, and the tab's body mounts only afterwards. A
+              // refused promotion leaves the modal open with no tab to take
+              // what was handed over, so the body takes it back.
+              onPromote: () => {
+                promotion.prepare();
+                onPromote(promotion.abandon);
+              },
+            }
+      }
       closeTestId={`system-tab-modal-close-${active.kind}`}
-      // The body gets its say while it is still mounted: promotion unmounts
-      // it, and the tab's body mounts only afterwards. A refused promotion
-      // leaves the modal open with no tab to take what was handed over, so the
-      // body takes it back.
-      onPromote={() => {
-        prepareOverlayForPromotion(active);
-        onPromote(() => abandonOverlayPromotion(active));
-      }}
       onClose={onClose}
       onEscapeKeyDown={(event) => {
         if (overlayConsumesEscape(active)) event.preventDefault();

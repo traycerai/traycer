@@ -1,0 +1,253 @@
+/**
+ * Settings on a window wider than a phone, once the app is up (the modal's
+ * host has published its API), is only the modal, whichever way the controller
+ * reaches it: a Settings intent, or an external `/settings/<section>` location
+ * (a deep link or a restored route). Opening it adds no history entry. Driven
+ * through the real router, the real tab navigation controller and its route
+ * bridge; the resize-driven hook is covered in `settings-page-becomes-modal`.
+ */
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  Outlet,
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import {
+  __resetTabNavigationControllerForTesting,
+  activateTabIntent,
+  settingsTabIntent,
+} from "@/lib/tab-navigation";
+import { epicPathname } from "@/lib/routes";
+import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
+import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tabItemId } from "@/stores/tabs/layout";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import { useTabsStore } from "@/stores/tabs/store";
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
+import {
+  DESKTOP_WIDTH,
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
+
+function buildRouter(initialEntries: ReadonlyArray<string>) {
+  const rootRoute = createRootRoute({
+    validateSearch: (raw) => systemTabOverlaySearchSchema.parse(raw),
+    component: () => (
+      <>
+        <TabNavigationRouteBridge />
+        <Outlet />
+      </>
+    ),
+  });
+  const epicRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics/$epicId/$tabId",
+    component: () => <div data-testid="epic-route" />,
+  });
+  const settingsRoutes = ["providers", "host", "general"].map((section) =>
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: `/settings/${section}`,
+      component: () => <div data-testid="settings-route" />,
+    }),
+  );
+  return createRouter({
+    routeTree: rootRoute.addChildren([epicRoute, ...settingsRoutes]),
+    history: createMemoryHistory({
+      initialEntries: [...initialEntries],
+    }),
+  });
+}
+
+/** An epic tab in the strip, and the route that shows it. */
+function seedEpicTab(): string {
+  const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "A");
+  const ref = { kind: "epic" as const, id: tabId };
+  useTabsStore.setState({
+    version: 2,
+    items: [{ kind: "tab", id: tabItemId(ref), ref }],
+    activeItemId: tabItemId(ref),
+    stripOrder: [ref],
+    systemTabs: { history: null, settings: null },
+  });
+  return epicPathname({ epicId: "epic-a", tabId });
+}
+
+function seedSettingsTab(): void {
+  const ref = { kind: "settings" as const, id: "settings" };
+  useTabsStore.setState((state) => ({
+    ...state,
+    items: [...state.items, { kind: "tab", id: tabItemId(ref), ref }],
+    stripOrder: [...state.stripOrder, ref],
+    systemTabs: {
+      ...state.systemTabs,
+      settings: {
+        id: "settings",
+        kind: "settings",
+        name: "Settings",
+        lastPath: "/settings/general",
+      },
+    },
+  }));
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  setWindowWidth(DESKTOP_WIDTH);
+  publishModalApi();
+  vi.spyOn(
+    DesktopTabsPersistence,
+    "consumeDesktopRestoredRoute",
+  ).mockReturnValue(null);
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  useSettingsSectionStore.setState({ section: null });
+  __resetTabNavigationControllerForTesting();
+});
+
+afterEach(() => {
+  cleanup();
+  clearModalApi();
+  restoreWindowWidth();
+  vi.restoreAllMocks();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  useSettingsSectionStore.setState({ section: null });
+  __resetTabNavigationControllerForTesting();
+});
+
+describe("a Settings intent on a wide window", () => {
+  it("opens the modal over the current page and opens no Settings tab", async () => {
+    const epicPath = seedEpicTab();
+    const router = buildRouter([epicPath]);
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+
+    act(() => {
+      activateTabIntent(
+        router.navigate,
+        settingsTabIntent("worktrees"),
+        undefined,
+      );
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    });
+    expect(router.state.location.pathname).toBe(epicPath);
+    expect(useSettingsSectionStore.getState().section).toBe("worktrees");
+    expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+    // Opening Settings adds no history entry, so Back never reopens it.
+    expect(router.history.canGoBack()).toBe(false);
+  });
+
+  it("closes a Settings tab that was restored into the strip", async () => {
+    const epicPath = seedEpicTab();
+    seedSettingsTab();
+    const router = buildRouter([epicPath]);
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+
+    act(() => {
+      activateTabIntent(
+        router.navigate,
+        settingsTabIntent("general"),
+        undefined,
+      );
+    });
+
+    await waitFor(() => {
+      expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+    });
+    expect(
+      useTabsStore.getState().stripOrder.some((ref) => ref.kind === "settings"),
+    ).toBe(false);
+  });
+});
+
+describe("a /settings/<section> location on a wide window", () => {
+  it("is replaced on a cold boot by the page beneath with the modal on that section", async () => {
+    const epicPath = seedEpicTab();
+    const router = buildRouter(["/settings/providers"]);
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(epicPath);
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    });
+    expect(useSettingsSectionStore.getState().section).toBe("providers");
+    expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+    expect(router.history.canGoBack()).toBe(false);
+  });
+
+  it("is replaced after hydration in place, so one Back step does not land on a Settings path", async () => {
+    const epicPath = seedEpicTab();
+    const router = buildRouter([epicPath]);
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+
+    await act(async () => {
+      await router.navigate({
+        to: "/settings/providers",
+      });
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(epicPath);
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    });
+    expect(useSettingsSectionStore.getState().section).toBe("providers");
+    expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+
+    act(() => {
+      router.history.back();
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).not.toHaveProperty(
+        "settingsOverlay",
+      );
+    });
+    expect(router.state.location.pathname).toBe(epicPath);
+  });
+});
+
+describe("the phone", () => {
+  it("still materializes the Settings tab at /settings/providers for a Settings intent", async () => {
+    setWindowWidth(PHONE_WIDTH);
+    const epicPath = seedEpicTab();
+    const router = buildRouter([epicPath]);
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+
+    act(() => {
+      activateTabIntent(
+        router.navigate,
+        settingsTabIntent("providers"),
+        undefined,
+      );
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/settings/providers");
+    });
+    expect(useTabsStore.getState().systemTabs.settings).not.toBeNull();
+    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
+  });
+});

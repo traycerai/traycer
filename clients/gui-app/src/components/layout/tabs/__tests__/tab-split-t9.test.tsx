@@ -238,7 +238,6 @@ describe("T9 split interactions", () => {
 
     expect(choices.map((choice) => choice.label)).toEqual([
       "History",
-      "Settings",
       "Partner",
       "New Task",
     ]);

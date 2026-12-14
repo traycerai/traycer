@@ -29,8 +29,8 @@ import {
 import {
   draftTabIntent,
   existingEpicTabIntent,
+  historyTabIntent,
   openEpicFromListIntent,
-  settingsTabIntent,
 } from "@/lib/tab-navigation/intents";
 import { epicPathname } from "@/lib/routes";
 import {
@@ -411,7 +411,7 @@ describe("compat projection: activeTabId / activeDraftId mirror the focused ref"
     resetStores();
   });
 
-  it("clears activeTabId when focus leaves an Epic for Settings, then sets activeDraftId (and keeps activeTabId cleared) for a Draft", () => {
+  it("clears activeTabId when focus leaves an Epic for History, then sets activeDraftId (and keeps activeTabId cleared) for a Draft", () => {
     const a = openEpic("epic-a", "A");
     const nav = makeDeferredNavigate();
 
@@ -426,7 +426,7 @@ describe("compat projection: activeTabId / activeDraftId mirror the focused ref"
     );
     expect(useEpicCanvasStore.getState().activeTabId).toBe(a.tabId);
 
-    activateTabIntent(nav.asNavigate, settingsTabIntent("general"), undefined);
+    activateTabIntent(nav.asNavigate, historyTabIntent(), undefined);
     // The projection clears activeTabId once the focused ref is not an epic.
     expect(useEpicCanvasStore.getState().activeTabId).toBeNull();
 

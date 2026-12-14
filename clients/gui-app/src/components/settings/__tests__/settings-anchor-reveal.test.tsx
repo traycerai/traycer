@@ -337,6 +337,32 @@ describe("useSettingsAnchorReveal", () => {
     expect(pending()).toBeNull();
   });
 
+  // The page and the modal can both be mounted for a commit when one becomes
+  // the other: the watcher that goes must leave the request to the one that
+  // stays, whichever of the two was mounted first.
+  it("leaves its request to another mounted watcher when the surface closes", () => {
+    const closing = render(<AnchorHarness anchor="elsewhere" />);
+    armReveal(ANCHOR);
+    flushFrame();
+    const staying = render(<AnchorHarness anchor="elsewhere" />);
+    act(() => {
+      closing.unmount();
+    });
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(pending()).not.toBeNull();
+
+    // The staying watcher is the one left to look, and it takes the request
+    // once the row it is after arrives.
+    staying.rerender(<AnchorHarness anchor={ANCHOR} />);
+    scrollSpies();
+    for (let tick = 0; tick < 10; tick += 1) flushFrame();
+
+    expect(flashedElement()).not.toBeNull();
+    expect(pending()).toBeNull();
+  });
+
   // Promoting the modal into the settings tab unmounts the modal's watcher, and
   // the tab mounts its own only later. The request is changing surfaces, not
   // being abandoned — so it must still be there when the tab arrives.
