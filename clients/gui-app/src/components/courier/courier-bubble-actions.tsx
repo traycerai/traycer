@@ -107,6 +107,9 @@ const BUBBLE_BOX = "[data-courier-bubble-box]";
  */
 const ROW_BOX = "[data-courier-row-box]";
 
+/** The row itself, which paints nothing outside its own box. */
+const ROW = "[data-row-key]";
+
 /**
  * Set on the pane while a menu opened from a bubble's actions is open there:
  * that bubble's actions stay shown, and no other bubble's show from the
@@ -228,12 +231,15 @@ function CourierBubbleEdgeLine(props: {
       if (showing(group, strip)) placeNow();
       else stop();
     }
+    // Hidden only while it shows for a row too short in view to hold it: a
+    // strip left hidden would also leave the key's order.
     function stop(): void {
       scroller?.removeEventListener("scroll", follow);
       view?.disconnect();
       inset?.disconnect();
       view = null;
       inset = null;
+      strip.style.visibility = "";
     }
     const begin = (): void => {
       scroller ??= scrollParent(line);
@@ -248,7 +254,18 @@ function CourierBubbleEdgeLine(props: {
     // The pointer shows them from anywhere on the row, which it enters before
     // the bubble.
     const rowBox = line.closest(ROW_BOX);
+    // Once the pointer has left and the strip has faded out, so a strip
+    // hidden for a sliver of a row is not drawn again mid-fade.
+    const leave = (): void => {
+      Promise.all(strip.getAnimations().map((fade) => fade.finished)).then(
+        () => {
+          if (!showing(group, strip)) stop();
+        },
+        () => undefined,
+      );
+    };
     rowBox?.addEventListener("pointerenter", begin);
+    rowBox?.addEventListener("pointerleave", leave);
     box?.addEventListener("pointerenter", begin);
     box?.addEventListener("focusin", begin);
     line.addEventListener("focusin", begin);
@@ -273,6 +290,7 @@ function CourierBubbleEdgeLine(props: {
       // A line removed with its menu open hands the pane back once it is gone.
       queueMicrotask(markMenuOpen);
       rowBox?.removeEventListener("pointerenter", begin);
+      rowBox?.removeEventListener("pointerleave", leave);
       box?.removeEventListener("pointerenter", begin);
       box?.removeEventListener("focusin", begin);
       line.removeEventListener("focusin", begin);
@@ -346,7 +364,10 @@ function stripWidthBeside(line: HTMLElement): number {
 
 /**
  * Stands the strip 8px beside the bubble and centred on it, or, for a bubble
- * taller than the part of it in view, centred on that part.
+ * taller than the part of it in view, centred on that part. It stays wholly
+ * inside its own row, which paints nothing outside its box, so a click on a
+ * button shown here never lands on the next row; where the part of the row
+ * in view is shorter than the strip, the strip is not shown.
  */
 function placeBeside(
   line: HTMLElement,
@@ -369,9 +390,14 @@ function placeBeside(
     line.style.right = "";
   }
   let centre = (b.top + b.bottom) / 2;
+  const half = (rem * 1.75 * scale) / 2;
+  const row = line.closest(ROW)?.getBoundingClientRect() ?? null;
+  let room = {
+    top: row?.top ?? Number.NEGATIVE_INFINITY,
+    bottom: row?.bottom ?? Number.POSITIVE_INFINITY,
+  };
   if (scroller !== null) {
     const view = visibleTranscript(scroller);
-    const half = (rem * 1.75 * scale) / 2;
     const top = Math.max(b.top, view.top);
     const bottom = Math.min(b.bottom, view.bottom);
     if (bottom > top) {
@@ -383,7 +409,16 @@ function placeBeside(
           : (top + bottom) / 2;
       centre = Math.min(Math.max(centre, view.top + half), view.bottom - half);
     }
+    room = {
+      top: Math.max(room.top, view.top),
+      bottom: Math.min(room.bottom, view.bottom),
+    };
   }
+  const fits = room.bottom - room.top >= 2 * half;
+  if (fits) {
+    centre = Math.min(Math.max(centre, room.top + half), room.bottom - half);
+  }
+  line.style.visibility = fits ? "" : "hidden";
   line.style.top = `${(centre - h.top) / scale}px`;
 }
 
@@ -391,6 +426,7 @@ function clearPlace(line: HTMLElement): void {
   line.style.left = "";
   line.style.right = "";
   line.style.top = "";
+  line.style.visibility = "";
 }
 
 /** The part of the list in view: above the message box over its foot. */
