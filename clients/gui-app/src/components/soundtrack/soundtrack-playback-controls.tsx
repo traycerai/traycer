@@ -1,5 +1,6 @@
 import { use, useId, type ReactNode } from "react";
 import {
+  MoreHorizontal,
   Pause,
   Play,
   SkipBack,
@@ -8,10 +9,13 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
@@ -110,19 +114,70 @@ function SoundtrackMenuItemsBody(): ReactNode {
   );
 }
 
+/**
+ * The playback actions behind a "…" of their own, for a row whose other
+ * entries stand on their own: drawn only while {@link SoundtrackMenuItems}
+ * would offer them, and its menu opens `side` of it, aligned `align`.
+ */
+export function SoundtrackMenuButton(props: {
+  readonly side: "top" | "right" | "bottom" | "left";
+  readonly align: "start" | "center" | "end";
+}): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="playback menu button">
+      <SoundtrackMenuButtonBody side={props.side} align={props.align} />
+    </StatusRowChromeBoundary>
+  );
+}
+
+function SoundtrackMenuButtonBody(props: {
+  readonly side: "top" | "right" | "bottom" | "left";
+  readonly align: "start" | "center" | "end";
+}): ReactNode {
+  if (!useSoundtrackMenuOffered()) return null;
+  return (
+    <DropdownMenu>
+      <TooltipWrapper
+        label="Music"
+        side="bottom"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="muted"
+            size="icon-sm"
+            aria-label="Music"
+            data-testid="soundtrack-menu-button"
+          >
+            <MoreHorizontal />
+          </Button>
+        </DropdownMenuTrigger>
+      </TooltipWrapper>
+      <DropdownMenuContent
+        side={props.side}
+        align={props.align}
+        sideOffset={8}
+        className="w-max max-w-64"
+      >
+        <DropdownMenuGroup data-testid="soundtrack-menu-items">
+          <SoundtrackMenuRows />
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /** Whether {@link SoundtrackMenuItems} offers anything. */
-export function useSoundtrackMenuOffered(): boolean {
+function useSoundtrackMenuOffered(): boolean {
   const pageControlsVisible = use(SoundtrackPageControlsContext);
   const asked = usePlaybackControlsAsked();
   return asked && pageControlsVisible;
 }
 
-/**
- * The rows of {@link SoundtrackMenuItems} with no separator over them, for a
- * menu that holds the music alone. Its caller offers them on the same terms
- * ({@link useSoundtrackMenuOffered}).
- */
-export function SoundtrackMenuRows(): ReactNode {
+/** The music's label and its actions, as rows of a menu. */
+function SoundtrackMenuRows(): ReactNode {
   const paused = useSettingsStore((state) => state.soundtrackPaused);
   return (
     <>

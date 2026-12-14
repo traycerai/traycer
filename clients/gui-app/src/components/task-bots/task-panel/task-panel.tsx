@@ -39,7 +39,6 @@ import {
   EpicWriteCommandsLabelledButton,
   EpicWriteCommandsMenuItem,
 } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
-import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
 import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
 import {
   shownCategory,
@@ -56,7 +55,6 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -69,9 +67,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
+  SoundtrackMenuButton,
   SoundtrackMenuItems,
-  SoundtrackMenuRows,
-  useSoundtrackMenuOffered,
 } from "@/components/soundtrack/soundtrack-playback-controls";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
@@ -603,6 +600,7 @@ function TaskColumnHeaderIcons(props: {
   readonly onDialog: (dialog: TaskPanelDialog) => void;
 }): ReactNode {
   const { epicId, tabId, snapshotLoaded, onDialog } = props;
+  const placement = useColumnOverlayPlacement("top");
   return (
     <div
       data-testid="task-column-header-icons"
@@ -627,7 +625,10 @@ function TaskColumnHeaderIcons(props: {
           />
         </>
       ) : null}
-      <TaskColumnMusicMenu />
+      <SoundtrackMenuButton
+        side={placement?.side ?? "bottom"}
+        align={placement?.align ?? "end"}
+      />
     </div>
   );
 }
@@ -684,68 +685,23 @@ function TaskColumnStatusDot(props: {
         align={placement?.align ?? "end"}
         sideOffset={8}
         layout="bare"
-        className="w-max max-w-64 p-1"
+        className="w-max max-w-64"
         data-testid="task-column-status-popover"
       >
-        <EpicConnectionStatusLine status={status} />
-        <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1 empty:hidden">
-          <EpicWriteCommandsLabelledButton
-            onSelect={() => {
-              setOpen(false);
-              props.onPendingChanges();
-            }}
-          />
-          {props.snapshotLoaded ? <EpicDurabilityRemedies /> : null}
+        <div className="flex flex-col p-1">
+          <EpicConnectionStatusLine status={status} />
+          <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1 empty:hidden">
+            <EpicWriteCommandsLabelledButton
+              onSelect={() => {
+                setOpen(false);
+                props.onPendingChanges();
+              }}
+            />
+            {props.snapshotLoaded ? <EpicDurabilityRemedies /> : null}
+          </div>
         </div>
       </PopoverContent>
     </Popover>
-  );
-}
-
-/** The music's own "…" in the column's header, drawn only while it offers the music. */
-function TaskColumnMusicMenu(): ReactNode {
-  return (
-    <StatusRowChromeBoundary label="music menu">
-      <TaskColumnMusicMenuBody />
-    </StatusRowChromeBoundary>
-  );
-}
-
-function TaskColumnMusicMenuBody(): ReactNode {
-  const offered = useSoundtrackMenuOffered();
-  const placement = useColumnOverlayPlacement("top");
-  if (!offered) return null;
-  return (
-    <DropdownMenu>
-      <TooltipWrapper
-        label="Music"
-        side="bottom"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="muted"
-            size="icon-sm"
-            aria-label="Music"
-            data-testid="task-column-music-more"
-          >
-            <MoreHorizontal />
-          </Button>
-        </DropdownMenuTrigger>
-      </TooltipWrapper>
-      <DropdownMenuContent
-        side={placement?.side ?? "bottom"}
-        align={placement?.align ?? "end"}
-        sideOffset={8}
-        className="w-max max-w-64"
-      >
-        <DropdownMenuGroup data-testid="soundtrack-menu-items">
-          <SoundtrackMenuRows />
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 
