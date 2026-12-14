@@ -86,7 +86,7 @@ export interface CreatePlan {
 
 export interface MoveAttempt {
   readonly window: string;
-  /** The destination exists and holds the forwarded row. */
+  /** The destination exists and main has transferred the draft or begun waiting for admission. */
   readonly accepted: Promise<void>;
   /** Main has answered the request; the renderer has not yet received the answer. */
   readonly replied: Promise<void>;
@@ -113,6 +113,36 @@ export function ownedBy(bound: BoundLandingWindow, signal: AbortSignal): Owned {
   return <T,>(work: Promise<T>): Promise<T> => {
     bound.track(work.then(() => undefined));
     return untilAborted(work, signal);
+  };
+}
+
+/** Hold one draft's move admission until the test releases the recovered ledger. */
+export function holdMoveAdmission(
+  bound: BoundLandingWindow,
+  draftId: string,
+): () => void {
+  const listeners = new Set<() => void>();
+  const store = bound.desktop.store;
+  const readRetiredState = store.retiredState.bind(store);
+  const retiredState = vi
+    .spyOn(store, "retiredState")
+    .mockImplementation((id) =>
+      id === draftId ? "unknown" : readRetiredState(id),
+    );
+  const onRetirementChange = vi
+    .spyOn(store, "onRetirementChange")
+    .mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    });
+  const restore = () => {
+    retiredState.mockRestore();
+    onRetirementChange.mockRestore();
+  };
+  onTestFinished(restore);
+  return () => {
+    restore();
+    for (const listener of [...listeners]) listener();
   };
 }
 
@@ -185,6 +215,7 @@ export function attachMoves(
       ...desktop.windowRegistry,
       list: () => desktop.windowRegistry.records(),
       focusById: vi.fn(),
+      mostRecentlyFocusedId: () => null,
       async create(options: { beforeLoad: (id: string) => Promise<void> }) {
         // Each request creates at most one window: a refused one creates none.
         const control = controls.at(requests.length - 1);

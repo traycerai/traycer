@@ -43,7 +43,7 @@ export function dismissNewTerminalSandboxStage(surfaceKey: string): void {
 }
 
 export interface LandingDraftSandboxMove {
-  readonly releaseRollback: (ownershipEpoch: string) => void;
+  readonly releaseReturned: (ownershipEpoch: string) => void;
   readonly current: () => boolean;
   readonly finish: (moved: boolean) => void;
 }
@@ -105,7 +105,7 @@ export function prepareLandingDraftSandboxMove(
     current: () => hold.current() && destinationStillCurrent(),
     // Main restored the draft under `ownershipEpoch`; its notice may still be
     // on the way. Any other local incarnation keeps the hold.
-    releaseRollback: (ownershipEpoch) => {
+    releaseReturned: (ownershipEpoch) => {
       const rows = useLandingDraftStore
         .getState()
         .drafts.filter((entry) => entry.id === draftId);
@@ -113,7 +113,7 @@ export function prepareLandingDraftSandboxMove(
         rows.length === 0 ||
         (rows.length === 1 && rows[0].ownershipEpoch === ownershipEpoch)
       )
-        hold.releaseRollback();
+        hold.releaseReturned();
     },
     finish,
   };

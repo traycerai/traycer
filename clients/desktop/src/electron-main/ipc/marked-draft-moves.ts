@@ -8,6 +8,7 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import type { MarkedDraftMoveRequest } from "../../ipc-contracts/window-types";
 import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import type { DesktopStateService } from "../desktop-state/desktop-state-service";
+import type { MarkedMoveWitnessSource } from "../windows/per-window-state";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 
 // A lost disposition can occupy a slot until document teardown. Refuse
@@ -72,7 +73,7 @@ export type BeginMarkedDraftMove = (
 ) =>
   | {
       readonly current: () => boolean;
-      readonly witness: (source: "notice" | "reply") => string | null;
+      readonly witness: (source: MarkedMoveWitnessSource) => string | null;
       readonly returned: () => void;
     }
   | "declined"
@@ -272,9 +273,12 @@ export function registerMarkedDraftMoves(
         current() && (attempt.finish === "open" || attempt.witnessId !== null),
       witness: (source) => {
         if (!current()) return null;
-        // A finish can claim the notice before create returns. The reply may
-        // repeat that witness, but must never issue a new one or reopen it.
-        if (source === "notice") {
+        // The destination can return the row before the forward write publishes.
+        // An already issued witness can be repeated but never reopened.
+        if (
+          source === "notice" ||
+          (source === "return" && attempt.witnessId === null)
+        ) {
           if (attempt.finish !== "open") return null;
           attempt.witnessId ??= randomUUID();
         }

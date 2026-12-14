@@ -386,9 +386,9 @@ async function settleForwardMove(
   return saved && exactRecovery();
 }
 
-type RolledBackAnswer = Extract<
+type ReturnedAnswer = Extract<
   DesktopOpenDraftInNewWindowResult,
-  { readonly result: "rolled-back" }
+  { readonly result: "rolled-back" | "returned" }
 >;
 
 /** What one marked move has observed. Its notices and answer arrive in either order. */
@@ -429,13 +429,13 @@ function applyDelayedRestore(
   return true;
 }
 
-/** Main undid the forward transfer under a fresh epoch: the forward move must settle first. */
-async function rolledBackOutcome(
+/** Both rollback and a return on close retire the old writer before restoring the row. */
+async function settleReturnedMove(
   scope: MarkedDraftMoveScope,
   progress: MarkedMoveProgress,
-  answer: RolledBackAnswer,
+  answer: ReturnedAnswer,
   receive: (receipt: DesktopMarkedDraftMove) => void,
-): Promise<"held" | "rolled-back"> {
+): Promise<boolean> {
   const { request, runtime } = scope;
   if (
     answer.windowId !== scope.windowId ||
@@ -444,20 +444,18 @@ async function rolledBackOutcome(
     answer.landingDraftMove.attemptId !== request.attemptId ||
     !scope.accountCurrent()
   )
-    return "held";
+    return false;
   receive(answer.landingDraftMove);
   if (
     progress.witnessed !== answer.landingDraftMove.witnessId ||
     !runtime.sourceWasTransferred() ||
     !applyDelayedRestore(progress, runtime.draftId, answer.ownershipEpoch)
   )
-    return "held";
+    return false;
   const restored = uniqueDraft(runtime.draftId);
   if (restored !== null && restored.ownershipEpoch !== answer.ownershipEpoch)
-    return "held";
-  return (await untilAborted(progress.settled.promise, scope.signal))
-    ? "rolled-back"
-    : "held";
+    return false;
+  return untilAborted(progress.settled.promise, scope.signal);
 }
 
 /** Dispose an unused proof once the request may have reached main. */
@@ -479,13 +477,13 @@ async function releaseMoveProof(
   }
 }
 
-/** `rolledBack` receives the restored epoch only on main's affirmative rollback. */
+/** Only main can attest which incarnation returned to the source. */
 export async function requestMarkedDraftMove(
   scope: MarkedDraftMoveScope,
   requestMove: RequestMove,
   finish: FinishMove,
-  rolledBack: ((ownershipEpoch: string) => void) | null,
-): Promise<"moved" | "refused" | "held" | "rolled-back"> {
+  returned: ((ownershipEpoch: string) => void) | null,
+): Promise<"moved" | "refused" | "held" | "rolled-back" | "returned"> {
   const { request, runtime } = scope;
   const progress: MarkedMoveProgress = {
     witnessed: null,
@@ -535,15 +533,14 @@ export async function requestMarkedDraftMove(
         progress,
         answer.notTransferredAttemptId,
       );
-    if (answer.result === "rolled-back") {
+    if (answer.result === "rolled-back" || answer.result === "returned") {
       if (
-        (await rolledBackOutcome(scope, progress, answer, receive)) ===
-          "held" ||
+        !(await settleReturnedMove(scope, progress, answer, receive)) ||
         !scope.accountCurrent()
       )
         return "held";
-      rolledBack?.(answer.ownershipEpoch);
-      return "rolled-back";
+      returned?.(answer.ownershipEpoch);
+      return answer.result;
     }
     if (answer.landingDraftMove !== undefined) receive(answer.landingDraftMove);
     return progress.witnessed !== null &&

@@ -257,7 +257,7 @@ async function moveMarkedDraft(
     requestMove,
     marked.finish,
     (ownershipEpoch) => {
-      state.sandbox?.releaseRollback(ownershipEpoch);
+      state.sandbox?.releaseReturned(ownershipEpoch);
     },
   );
   switch (outcome) {
@@ -265,6 +265,8 @@ async function moveMarkedDraft(
       if (!move.sourceCurrent()) return;
       state.uncertain = false;
       await discardDraftImageHandoff(draftId);
+      return;
+    case "returned":
       return;
     case "rolled-back":
       if (marked.scope.accountCurrent())

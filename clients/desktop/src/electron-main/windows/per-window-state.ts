@@ -200,12 +200,14 @@ export const PER_WINDOW_STATE_CAPABILITIES: PerWindowStateCapabilities = {
   features: ["tab-strip-layout-v2", "active-route-v1"],
 };
 
+export type MarkedMoveWitnessSource = "notice" | "reply" | "return";
+
 interface LandingMoveRequest {
   readonly draftId: string;
   readonly current: () => boolean;
   readonly marked:
     | (MarkedDraftMoveRequest & {
-        readonly witness: (source: "notice" | "reply") => string | null;
+        readonly witness: (source: MarkedMoveWitnessSource) => string | null;
       })
     | undefined;
 }
@@ -217,6 +219,11 @@ type ReadSourceMove = (
 
 export interface LandingDraftTransfer {
   readonly readSourceMove?: ReadSourceMove;
+  readonly readAfterClose?: () => {
+    readonly windowId: string;
+    readonly ownershipEpoch: string;
+    readonly landingDraftMove: MarkedDraftMove;
+  } | null;
   readonly sourceWindowId: string;
   readonly destinationWindowId: string;
   readonly draft: PerWindowLandingDraft;
@@ -2504,6 +2511,7 @@ export class PerWindowState {
       epoch: draft.ownershipEpoch,
     };
     let readSourceMove: ReadSourceMove | undefined;
+    let readAfterClose: LandingDraftTransfer["readAfterClose"];
     if (typeof request !== "string" && request.marked !== undefined) {
       const {
         attemptId,
@@ -2513,11 +2521,11 @@ export class PerWindowState {
         witness,
       } = request.marked;
       const { deviceOnly } = original;
-      const stillBound = (): boolean =>
-        request.current() &&
+      const clearCurrent = (): boolean =>
         this.landingClearRevision === clearRevision &&
         this.readAcceptedClear() === clearRevision &&
         (this.accounts?.current().clearRevision ?? 0) === clearRevision;
+      const stillBound = (): boolean => request.current() && clearCurrent();
       if (
         this.accounts === null ||
         binding === undefined ||
@@ -2548,15 +2556,9 @@ export class PerWindowState {
         !stillBound()
       )
         return null;
-      readSourceMove = (windowId, source) => {
-        const live = this.transferredDrafts.get(draftId);
-        if (
-          windowId !== sourceWindowId ||
-          live?.windowId !== owner.windowId ||
-          live.epoch !== owner.epoch ||
-          !stillBound()
-        )
-          return undefined;
+      const receipt = (
+        source: MarkedMoveWitnessSource,
+      ): MarkedDraftMove | undefined => {
         const witnessId = witness(source);
         if (witnessId === null) return undefined;
         return {
@@ -2566,6 +2568,41 @@ export class PerWindowState {
           selection: original.selection,
           runSettingsKey: original.runSettingsKey ?? draftId,
         };
+      };
+      readSourceMove = (windowId, source) =>
+        windowId === sourceWindowId &&
+        this.ownsLandingIncarnation(
+          destinationWindowId,
+          draftId,
+          owner.epoch,
+        ) &&
+        stillBound()
+          ? receipt(source)
+          : undefined;
+      // A close ends the destination lifetime. The source document can still
+      // prove the move if a survivor holds that exact epoch on the same account.
+      readAfterClose = () => {
+        const live = this.transferredDrafts.get(draftId);
+        if (
+          live?.epoch !== owner.epoch ||
+          live.windowId === destinationWindowId ||
+          this.landingBindings.get(live.windowId)?.accountId !==
+            binding.accountId ||
+          !clearCurrent() ||
+          !this.handsOff(live.windowId, draftId) ||
+          !this.storedSnapshot(live.windowId).landingDrafts.some(
+            (row) => row.id === draftId && row.ownershipEpoch === live.epoch,
+          )
+        )
+          return null;
+        const landingDraftMove = receipt("return");
+        return landingDraftMove === undefined
+          ? null
+          : {
+              windowId: live.windowId,
+              ownershipEpoch: live.epoch,
+              landingDraftMove,
+            };
       };
     }
     this.transferredDrafts.set(draftId, owner);
@@ -2599,6 +2636,7 @@ export class PerWindowState {
     );
     return {
       ...(readSourceMove === undefined ? {} : { readSourceMove }),
+      ...(readAfterClose === undefined ? {} : { readAfterClose }),
       sourceWindowId,
       destinationWindowId,
       draft,
@@ -2712,11 +2750,14 @@ export class PerWindowState {
 
   private async commitSnapshots(
     proposed: Readonly<Record<string, PerWindowSnapshot>>,
-    transfer: {
-      readonly draftId: string;
-      readonly owner: TransferredDraftOwner;
-      readonly readSourceMove?: ReadSourceMove | undefined;
-    } | null,
+    transfer:
+      | {
+          readonly draftId: string;
+          readonly owner: TransferredDraftOwner;
+          readonly readSourceMove?: ReadSourceMove | undefined;
+        }
+      | { readonly restored: readonly string[] }
+      | null,
   ): Promise<void> {
     const entries = Object.fromEntries(
       Object.entries(proposed).map(
@@ -2730,7 +2771,7 @@ export class PerWindowState {
       this.snapshots.set(windowId, snapshot);
     const windowIds = Object.keys(entries);
     const publication =
-      transfer === null
+      transfer === null || "restored" in transfer
         ? null
         : {
             draftId: transfer.draftId,
@@ -2746,14 +2787,10 @@ export class PerWindowState {
     // the first write attempt answers IPC and a successful write publishes.
     if (this.store === null) publication?.publish();
     else await this.store.setWindowSnapshots(entries, [], publication);
-    if (publication !== null) return;
+    if (transfer !== null && !("restored" in transfer)) return;
     for (const [windowId, snapshot] of Object.entries(entries)) {
       if (this.snapshots.get(windowId) === snapshot)
-        this.events.emit("change", {
-          windowId,
-          snapshot: this.landingProjection(windowId),
-          origin: "update",
-        });
+        this.publishWindowUpdate(windowId, transfer?.restored ?? []);
     }
   }
 
@@ -2856,6 +2893,11 @@ export class PerWindowState {
           windowId: target,
           epoch: ownershipEpoch,
         });
+    // A marked source can still be settling its last edits. Send the rows
+    // that returned without hydrating over that writer or its recovery copy.
+    const returnsMarkedDraft = handed.some(
+      (row) => row.ownershipEpoch !== undefined && row.deviceOnly !== undefined,
+    );
     void this.commitSnapshots(
       {
         [target]: {
@@ -2864,7 +2906,7 @@ export class PerWindowState {
           landingDrafts: [...destination.landingDrafts, ...handed],
         },
       },
-      null,
+      returnsMarkedDraft ? { restored: handed.map(({ id }) => id) } : null,
     ).catch(() => undefined);
     return true;
   }

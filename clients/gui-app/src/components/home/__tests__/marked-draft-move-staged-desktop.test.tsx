@@ -9,6 +9,8 @@ import {
   attachMoves,
   DESTINATION,
   guardPhases,
+  holdMoveAdmission,
+  INITIAL,
   ownedBy,
   seedMarkedDraft,
   SOURCE,
@@ -71,6 +73,26 @@ function rowsOf(id: string) {
     .drafts.filter((draft) => draft.id === id);
 }
 
+function stageForMove(id: string) {
+  const surfaceKey = landingDraftOwnSurfaceKey(id);
+  onTestFinished(() => useStagedSandboxStore.getState().clear(surfaceKey));
+  // Mint a real request key without dispatching a create.
+  useStagedSandboxStore.getState().stage(surfaceKey, STAGED_NEW_TARGET);
+  const clientRequestId = useStagedSandboxStore
+    .getState()
+    .begin(surfaceKey, true, 1, false);
+  if (clientRequestId === null) throw new Error("the stage has no create key");
+  // The hold belongs to this exact stage. A replacement would also look unlocked.
+  const staged = readStagedSandbox(surfaceKey);
+  expect(staged).toMatchObject({ target: STAGED_NEW_TARGET, clientRequestId });
+  expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
+  const destination = storeReturnedSandbox({
+    target: STAGED_NEW_TARGET,
+    clientRequestId,
+  });
+  return { surfaceKey, staged, destination, clientRequestId };
+}
+
 describe("a marked draft move through the hook", () => {
   setupLandingComposerActions();
 
@@ -99,30 +121,7 @@ describe("a marked draft move through the hook", () => {
       try {
         at("stage");
         const { id } = await seedMarkedDraft(bound, owned);
-        // Real store actions: `stage` picks the target and `begin` mints the
-        // create key. No create runs, so no tracked create is attached.
-        const surfaceKey = landingDraftOwnSurfaceKey(id);
-        onTestFinished(() =>
-          useStagedSandboxStore.getState().clear(surfaceKey),
-        );
-        useStagedSandboxStore.getState().stage(surfaceKey, STAGED_NEW_TARGET);
-        const clientRequestId = useStagedSandboxStore
-          .getState()
-          .begin(surfaceKey, true, 1, false);
-        if (clientRequestId === null)
-          throw new Error("the stage has no create key");
-        // The hold lives on this exact stage, so the stage must come back as the
-        // same object for "not in flight" to mean the hold was released.
-        const staged = readStagedSandbox(surfaceKey);
-        expect(staged).toMatchObject({
-          target: STAGED_NEW_TARGET,
-          clientRequestId,
-        });
-        expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
-        const destination = storeReturnedSandbox({
-          target: STAGED_NEW_TARGET,
-          clientRequestId,
-        });
+        const { surfaceKey, staged, destination } = stageForMove(id);
 
         const transport = attachMoves(bound, [
           {
@@ -221,6 +220,145 @@ describe("a marked draft move through the hook", () => {
         ).toMatchObject({
           returnedSandbox: returnedSandboxToJson(destination),
         });
+        at("done");
+      } finally {
+        await bound.close(true);
+      }
+    },
+  );
+
+  it.for([
+    "forward notice received",
+    "deferred transfer",
+    "unbound destination",
+  ] as const)(
+    "releases the sandbox only for a proven return when the destination closes before the reply (%s)",
+    async (order, { signal }) => {
+      const at = guardPhases(signal);
+      landingMocks.imagePartition = SOURCE;
+      const bound = await openBoundLandingWindow(signal, {
+        accountId: ACCOUNT,
+        windowId: SOURCE,
+        directory: null,
+        bindSends: true,
+      });
+      const { desktop } = bound;
+      const owned = ownedBy(bound, signal);
+      try {
+        at("stage");
+        const { id } = await seedMarkedDraft(bound, owned);
+        const { surfaceKey, staged, destination, clientRequestId } =
+          stageForMove(id);
+        const transport = attachMoves(bound, [
+          {
+            window: DESTINATION,
+            fails: false,
+            holdAnswer: true,
+            failsBeforeLoad: false,
+          },
+        ]);
+        const attempt = transport.attempts.at(0);
+        if (attempt === undefined) throw new Error("missing planned move");
+        const admission = Promise.withResolvers<() => void>();
+        const bridge = windowsBridge(SOURCE, {
+          request: (draftId, admissionId, marked) => {
+            // The stage and its returned choice must reach main before the ledger is held.
+            if (order === "deferred transfer")
+              admission.resolve(holdMoveAdmission(bound, id));
+            return transport.request(draftId, admissionId, marked);
+          },
+          finish: transport.finish,
+        });
+        const hook = renderHook(() => useDraftOpenInNewWindowFlow(bridge));
+        bound.beforeClose(() => hook.unmount());
+        const [moveEnd] = watchMoveEnds();
+        at("destination loads");
+        if (order === "unbound destination") desktop.hold(SOURCE);
+        hook.result.current.requestOpenInNewWindow({ draftId: id });
+        await owned(
+          Promise.race([
+            attempt.accepted,
+            moveEnd.then(() => {
+              throw new Error("move ended before destination load");
+            }),
+          ]),
+        );
+        expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(true);
+
+        if (order !== "unbound destination") {
+          const accounts = bound.preferences.admissions;
+          const { admissionId, clearRevision } = accounts.current();
+          expect(
+            accounts.bind(
+              DESTINATION,
+              admissionId,
+              ACCOUNT,
+              clearRevision ?? 0,
+            ),
+          ).toBe(true);
+          expect(
+            await owned(
+              desktop.windows.bindLandingAccount(
+                DESTINATION,
+                ACCOUNT,
+                admissionId,
+              ),
+            ),
+          ).toBe(true);
+        }
+        if (order === "deferred transfer") {
+          expect(desktop.windows.landingProjection(DESTINATION)).toMatchObject({
+            pendingLandingDraftId: id,
+            landingDrafts: [],
+          });
+          attempt.release();
+          const resume = await owned(admission.promise);
+          // Ownership changes synchronously. Close before the write can publish it.
+          resume();
+        } else if (order === "forward notice received") {
+          expect(rowsOf(id)).toHaveLength(0);
+        }
+        const forwardEpoch = desktop.disk
+          .getWindowSnapshots()
+          [DESTINATION]?.landingDrafts.find(
+            (draft) => draft.id === id,
+          )?.ownershipEpoch;
+        expect(typeof forwardEpoch).toBe("string");
+
+        at("destination closes after ownership changes");
+        desktop.closeWindow(DESTINATION);
+        await owned(desktop.disk.flush());
+        if (order === "deferred transfer") {
+          expect(rowsOf(id)).toHaveLength(1);
+          expect(rowsOf(id)[0]?.ownershipEpoch).not.toBe(forwardEpoch);
+        } else attempt.release();
+        await owned(attempt.replied);
+        expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(true);
+
+        at("invoke settles from final ownership");
+        attempt.answer();
+        await owned(moveEnd);
+        expect(readStagedSandbox(surfaceKey)).toBe(staged);
+        if (order === "unbound destination") {
+          // Neither a forward notice nor a handback to an admitted owner reached the source.
+          expect(toast.error).toHaveBeenCalledWith(HELD_TOAST);
+          expect(
+            useStagedSandboxStore.getState().begin(surfaceKey, false, 2, false),
+          ).toBeNull();
+        } else {
+          expect(toast.error).not.toHaveBeenCalled();
+          expect(rowsOf(id)).toMatchObject([
+            {
+              ownershipEpoch: forwardEpoch,
+              content: INITIAL,
+              closedOnThisDevice: true,
+              returnedSandbox: destination,
+            },
+          ]);
+          expect(
+            useStagedSandboxStore.getState().begin(surfaceKey, false, 2, false),
+          ).toBe(clientRequestId);
+        }
         at("done");
       } finally {
         await bound.close(true);

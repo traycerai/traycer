@@ -826,7 +826,7 @@ export function trackStagedCreate(
 }
 
 interface StagedSandboxMove {
-  readonly releaseRollback: () => void;
+  readonly releaseReturned: () => void;
   readonly current: () => boolean;
   readonly finish: (moved: boolean) => void;
 }
@@ -862,7 +862,7 @@ export function holdStagedSandboxMove(
     current,
     // Only the stage this hold took gets it back. A stage picked or closed
     // meanwhile is no longer this hold's to return.
-    releaseRollback: () => {
+    releaseReturned: () => {
       if (creates.move === move && current()) delete creates.move;
     },
     finish: (transferred) => {
