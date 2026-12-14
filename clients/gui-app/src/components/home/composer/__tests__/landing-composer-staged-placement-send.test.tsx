@@ -87,6 +87,11 @@ function repeatedEpicCreate(requester: QueuedEpicRequester): boolean {
   );
 }
 
+// Each case loads the composer harness's module graph inside itself, after the
+// real undelivered-sends bridge is installed, the load that took 14 s of the
+// staged main-clear case on a loaded machine. The budget covers it, not a wait.
+vi.setConfig({ testTimeout: 60_000 });
+
 describe("desktop staged placement", () => {
   const stagedSend = async (
     outcome: keyof typeof CREATE_ANSWERS,
