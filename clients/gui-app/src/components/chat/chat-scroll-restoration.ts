@@ -40,13 +40,18 @@ function openingLocatorOf(
   }
 }
 
-/** Keep the checked reading position when the next attempt changes peer. */
+/** Keep the exact row for this peer and a portable locator for a new peer. */
 export function saveOpeningChatPosition(
   identity: ChatTabPersistenceIdentity,
   row: PreviewRow,
-  follow: boolean,
-  offset: number,
+  position: {
+    readonly follow: boolean;
+    readonly offset: number;
+    readonly hostId: string | null;
+    readonly generation: string;
+  },
 ): void {
+  const { follow, offset, hostId, generation } = position;
   const openingLocator = follow ? undefined : openingLocatorOf(row.locator);
   saveChatTabState({
     identity,
@@ -56,6 +61,19 @@ export function saveOpeningChatPosition(
     anchorIndex: null,
     offset: follow ? 0 : offset,
     ...(openingLocator === undefined ? {} : { openingLocator }),
+    ...(follow
+      ? {}
+      : {
+          openingOccurrence: {
+            hostId,
+            target: {
+              kind: "occurrence",
+              generation,
+              orderKey: row.orderKey,
+              rowId: row.rowId,
+            },
+          },
+        }),
   });
 }
 

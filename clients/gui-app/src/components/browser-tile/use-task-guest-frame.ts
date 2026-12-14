@@ -30,7 +30,14 @@ export function useGuestAttempt(location: string) {
             task?.task.opening.binding?.attemptId,
             visit,
           ]),
-    retry: () => setVisit(crypto.randomUUID()),
+    retry: () => {
+      if (
+        task?.ready &&
+        !task.task.signal.aborted &&
+        task.task.opening.permits()
+      )
+        setVisit(crypto.randomUUID());
+    },
   };
 }
 
@@ -95,38 +102,47 @@ export function useTaskGuestFrame(input: Input) {
   const sessions = useMaybeBrowserSessionsContext();
   const viewerId = useBrowserViewerId(instanceId, undefined);
   const { watchOnly } = viewportOwnership(sessions, sessionId, tabId, viewerId);
-  const ready = attached && status === "ready";
+  // Preserve the visible placement through loading → ready. Chromium can
+  // present the new document before React receives the commit notification.
+  const placement = useMemo(
+    () =>
+      attached
+        ? {
+            request: {
+              hostId,
+              sessionId,
+              tabId,
+              registrationId,
+              bindingId,
+              surface,
+              navigationAttempt,
+            },
+            loading: { since: null },
+          }
+        : null,
+    [
+      attached,
+      hostId,
+      sessionId,
+      tabId,
+      registrationId,
+      bindingId,
+      surface,
+      navigationAttempt,
+    ],
+  );
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const opening = useMemo<GuestFrameOpening | undefined>(() => {
     if (task === undefined) return undefined;
     const value: GuestFrameOpening = {
       signal: task?.task.signal ?? AbortSignal.abort(),
       permitted: () => task?.ready === true && task.task.opening.permits(),
-      request: ready
-        ? {
-            hostId,
-            sessionId,
-            tabId,
-            registrationId,
-            bindingId,
-            surface,
-            navigationAttempt,
-          }
-        : null,
+      request: status === "ready" ? (placement?.request ?? null) : null,
+      loading: placement?.loading,
       report: (status) => setReceipt({ opening: value, status }),
     };
     return value;
-  }, [
-    task,
-    hostId,
-    sessionId,
-    tabId,
-    registrationId,
-    bindingId,
-    surface,
-    navigationAttempt,
-    ready,
-  ]);
+  }, [task, placement, status]);
   const current = currentStatus(opening, receipt);
   const painted = current === "painted" || current === "ready";
   const readOnly = !taskAllowsAction(task);
@@ -148,10 +164,35 @@ export function useTaskGuestFrame(input: Input) {
   }, [painted, current, task, epicId, surface, watchOnly, readOnly]);
   const blocked =
     !showStartPage && opening !== undefined && current !== "ready";
+  // Browser chrome can request a new document even when the retained page
+  // has no fresh paint. This never forwards input into that page.
+  function canNavigate() {
+    return (
+      input.visible &&
+      !watchOnly &&
+      (!blocked || attached) &&
+      taskAllowsAction(task)
+    );
+  }
+  const control: ElectronTabBinding["control"] = (action, origin) => {
+    if (task !== undefined && !canNavigate())
+      return Promise.reject(new Error("Browser controls unavailable"));
+    if (
+      blocked &&
+      !["navigate", "reload", "stop", "goBack", "goForward"].includes(
+        action.kind,
+      )
+    )
+      return Promise.reject(new Error("Waiting for a new tab frame"));
+    return binding.control(action, origin);
+  };
   return {
     opening,
     blocked,
     locked: blocked || readOnly,
+    control,
+    canNavigate,
+    navigationDisabled: task === undefined ? watchOnly : !canNavigate(),
     canAct: () => !blocked && taskAllowsAction(task),
     shortcuts: input.visible && !blocked && !readOnly,
     hold: watchOnly || readOnly,

@@ -24,9 +24,13 @@ import {
   legacyEpicTerminalEvidence,
 } from "@/stores/epics/canvas/types";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { useProviderTerminalLogin } from "@/hooks/providers/use-provider-terminal-login";
 import { useOpenEpicId } from "@/lib/epic-selectors";
-import { TaskPresentationContext } from "@/lib/registries/task-presentation";
+import {
+  TaskPresentationContext,
+  type TaskAdmission,
+} from "@/lib/registries/task-presentation";
 import { beginTerminalLoad } from "@/lib/perf/terminal-load-perf";
 import {
   MEASURE_GRID_TIMEOUT_MS,
@@ -79,6 +83,8 @@ import { useTerminalFindSessionRow } from "@/hooks/terminal/use-terminal-display
 import { terminalSessionTitle } from "@/lib/terminals/terminal-title";
 import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
 import { useEpicTerminalAuthority } from "@/hooks/terminal/use-epic-terminal-authority";
+import { useTabPlainTerminalAuthority } from "@/hooks/terminal/use-plain-terminal-authority";
+import { useTabPlainTerminalMutations } from "@/hooks/terminal/use-plain-terminal-mutations";
 import type { EpicTerminalAuthorityController } from "@/hooks/terminal/use-epic-terminal-authority";
 import { useLandingTerminalDurableLifecycle } from "@/components/home/terminal-panel/landing-terminal-durable-bootstrap";
 import { useTerminalSessionHandle } from "@/lib/registries/terminal-session-registry";
@@ -86,7 +92,10 @@ import {
   adoptWarmSessionInstance,
   peekKeptAliveXtermHostGrid,
 } from "@/components/epic-canvas/renderers/xterm-host-registry";
-import type { PlainTerminalViewModel } from "@/lib/terminals/plain-terminal-authority";
+import {
+  getPlainTerminal,
+  type PlainTerminalViewModel,
+} from "@/lib/terminals/plain-terminal-authority";
 import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/plain-schemas";
 import { retryEpicTerminalDurableCreate } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { hasTerminalPendingCreate } from "@/lib/terminals/pending-create-identity";
@@ -1043,6 +1052,93 @@ function TerminalLive(props: TerminalLiveProps) {
         ) : null}
       </div>
     </div>
+  );
+}
+
+interface RestartPlainTerminalProps {
+  readonly node: EpicTerminalRef;
+  readonly epicId: string;
+  readonly retry: () => void;
+}
+
+/** An admitted exit alone does not establish that a durable row survives. */
+export function RestartPlainTerminal(props: RestartPlainTerminalProps) {
+  const hostId = useTabHostId();
+  const presentation = use(TaskPresentationContext);
+  const { node } = props;
+  if (
+    hostId !== node.hostId ||
+    isUnsupportedEpicTerminalRef(node) ||
+    isImportExemptEpicTerminalRef(node) ||
+    !presentation?.ready ||
+    !presentation.task.opening.canAct()
+  )
+    return null;
+  return <PlainTerminalRestartButton {...props} task={presentation.task} />;
+}
+
+function PlainTerminalRestartButton(
+  props: RestartPlainTerminalProps & { readonly task: TaskAdmission },
+) {
+  const { node, epicId, task, retry } = props;
+  const authority = useTabPlainTerminalAuthority({ kind: "epic", epicId });
+  const { ensureRunning } = useTabPlainTerminalMutations(authority);
+  const terminal = getPlainTerminal(authority.collection, node.hostId, node.id);
+  const pending = useRef(false);
+  useLayoutEffect(
+    () => () => {
+      pending.current = false;
+    },
+    [],
+  );
+  if (
+    !authority.canMutate ||
+    terminal?.runtime.status !== "dormant" ||
+    terminal.record.scope.kind !== "epic" ||
+    terminal.record.scope.epicId !== epicId
+  )
+    return null;
+
+  const restart = async (button: HTMLButtonElement) => {
+    const current = () => !task.signal.aborted && task.opening.canAct();
+    if (
+      pending.current ||
+      !current() ||
+      showHostUpdateNeededForGesture(node.hostId)
+    )
+      return;
+    pending.current = true;
+    const stillPending = () => pending.current && current();
+    try {
+      await ensureRunning.mutateAsync({
+        hostId: node.hostId,
+        terminalId: node.id,
+        cols: DEFAULT_COLS,
+        rows: DEFAULT_ROWS,
+        dispatchSignal: guardHostDispatch(
+          AbortSignal.any([task.signal]),
+          () => stillPending() && button.isConnected,
+        ),
+      });
+    } catch {
+      // The mutation reports the host error. A new press may try again.
+      pending.current = false;
+      return;
+    }
+    // The list can already show "running" before the RPC replies.
+    if (stillPending()) retry();
+  };
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      disabled={ensureRunning.isPending}
+      onClick={(event) => void restart(event.currentTarget)}
+    >
+      Restart terminal
+      {ensureRunning.isPending ? <MutedAgentSpinner /> : null}
+    </Button>
   );
 }
 

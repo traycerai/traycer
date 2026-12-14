@@ -305,6 +305,7 @@ function ConfirmedChat(props: {
     ownerTag: node.ownerUserId,
     handle: active ? handle : null,
     address,
+    opening: applied.opening,
   });
   useTakeServingHandoff(node.instanceId);
   useEffect(() => {

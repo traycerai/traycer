@@ -40,6 +40,11 @@ export interface SavedChatTabScrollState {
   readonly readerAnchorReading?: SavedChatReaderAnchorReading;
   /** Record identity from a verified preview, portable across serving peers. */
   readonly openingLocator?: SemanticChatLocator;
+  /** The order and generation belong only to this reader. A null host names the pool. */
+  readonly openingOccurrence?: {
+    readonly hostId: string | null;
+    readonly target: Extract<ChatWindowTarget, { kind: "occurrence" }>;
+  };
 }
 
 /** A block's element in row `key`, named by what another width keeps: its
@@ -117,7 +122,8 @@ function isSavedChatTabScrollState(
     Number.isFinite(value.offset) &&
     validReaderAnchorFallbacks(value.readerAnchorFallbacks) &&
     validReaderAnchorReading(value.readerAnchorReading) &&
-    validOpeningLocator(value.openingLocator)
+    validOpeningLocator(value.openingLocator) &&
+    validOpeningOccurrence(value.openingOccurrence, value.anchorRowKey)
   );
 }
 
@@ -134,6 +140,21 @@ function validOpeningLocator(value: unknown): boolean {
     locator.success &&
     locator.data.kind !== "tail" &&
     locator.data.kind !== "occurrence"
+  );
+}
+
+function validOpeningOccurrence(value: unknown, rowKey: unknown): boolean {
+  if (value === undefined) return true;
+  if (
+    !isRecord(value) ||
+    !(value.hostId === null || typeof value.hostId === "string")
+  )
+    return false;
+  const target = chatWindowTargetSchema.safeParse(value.target);
+  return (
+    target.success &&
+    target.data.kind === "occurrence" &&
+    target.data.rowId === rowKey
   );
 }
 

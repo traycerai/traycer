@@ -18,11 +18,12 @@ import {
   selectPane,
   withTaskInput,
 } from "../task-open";
-import { rememberReading } from "../task-open-paint";
+import { rememberChatPreview, rememberReading } from "../task-open-paint";
 import {
   chatTranscriptJumpKey,
   openWithTranscriptJump,
   useChatTranscriptJumpStore,
+  type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
 
 let warn: MockInstance;
@@ -317,4 +318,98 @@ it("holds a receipt jump over saved text until its projected sender card lands",
   );
   focusedPane();
   sibling.remove();
+});
+
+it("credits only the current same-tile chat jump, not an earlier inert preview", () => {
+  root.dataset.openBound = "true";
+  let visible = false;
+  let hit: Element | null = null;
+  vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(20, 20, 120, 16),
+  );
+  vi.spyOn(document, "elementFromPoint").mockImplementation(() => hit);
+  vi.spyOn(root, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 600, 600),
+  );
+
+  let dispose: (() => void) | undefined;
+  try {
+    const open = (target: ChatTranscriptJumpTarget): void =>
+      openWithTranscriptJump(
+        { hostId: "owner", chatId: "chat", tileId: "chat" },
+        target,
+        () =>
+          selectPane(
+            { epicId: "epic", tabId: "tab", instance: "right" },
+            performance.now(),
+            "selection",
+          ),
+      );
+    const jumpKey = chatTranscriptJumpKey("owner", "chat");
+    const latestParkedRequestId = () =>
+      useChatTranscriptJumpStore.getState().requestsByChatId[jumpKey]
+        ?.requestId;
+    open({ kind: "message", messageId: "first-message" });
+    const firstRequest =
+      useChatTranscriptJumpStore.getState().requestsByChatId[jumpKey];
+    if (!firstRequest) throw new Error("expected the first parked jump");
+    transcript.innerHTML =
+      '<div data-row-key="first-row"><span data-open-inert>First selected preview</span></div>';
+    const firstPreview =
+      transcript.querySelector<HTMLElement>("[data-open-inert]");
+    if (!firstPreview) throw new Error("expected the inert chat preview");
+    Object.defineProperty(firstPreview, "checkVisibility", {
+      configurable: true,
+      value: () => visible,
+    });
+    hit = firstPreview;
+    rememberChatPreview(
+      firstPreview,
+      firstRequest.requestId,
+      latestParkedRequestId,
+    );
+    dispose = mount("owner", "right");
+    frames();
+    expect(lines()).not.toContain('"stage":"useful-paint"');
+    visible = true;
+    root.dispatchEvent(new Event("scroll"));
+    frames();
+    expect(lines()).toContain('"stage":"useful-paint"');
+
+    warn.mockClear();
+    open({ kind: "message", messageId: "second-message" });
+    const secondRequest =
+      useChatTranscriptJumpStore.getState().requestsByChatId[jumpKey];
+    if (!secondRequest) throw new Error("expected the second parked jump");
+    frames();
+    expect(lines()).not.toContain('"stage":"useful-paint"');
+
+    firstPreview.remove();
+    transcript.dataset.openConfirmed = "";
+    transcript.insertAdjacentHTML(
+      "beforeend",
+      '<div data-row-key="second-row"><span data-chat-find-unit>Second selected message</span></div>',
+    );
+    const secondText = transcript.querySelector<HTMLElement>(
+      '[data-row-key="second-row"] [data-chat-find-unit]',
+    );
+    if (!secondText) throw new Error("expected the second selected text");
+    Object.defineProperty(secondText, "checkVisibility", {
+      configurable: true,
+      value: () => visible,
+    });
+    resolveOpeningJump(
+      "right",
+      secondRequest.requestId,
+      "second-message",
+      null,
+    );
+    openingRowLanded(transcript, "second-message", null, () => "second-row");
+    hit = secondText;
+    frames();
+    expect(lines().match(/"stage":"useful-paint"/g)).toHaveLength(1);
+    expect(lines()).not.toContain("First selected preview");
+  } finally {
+    dispose?.();
+  }
 });

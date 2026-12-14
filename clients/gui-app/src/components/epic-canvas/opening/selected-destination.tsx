@@ -131,6 +131,7 @@ function Waiting(props: Destination & { readonly status?: PaneStatus }) {
 function readChatPosition(
   props: Destination,
   chatId: string,
+  peer: string | null,
 ): ChatWindowTarget | null {
   const { node, epicId } = props;
   const { hostId, instanceId } = node;
@@ -150,6 +151,8 @@ function readChatPosition(
     tileInstanceId: instanceId,
   });
   if (saved?.mode === "free-scrolling") {
+    const exact = saved.openingOccurrence;
+    if (exact && (exact.hostId ?? POOL_HOST_ID) === peer) return exact.target;
     if (saved.openingLocator) return saved.openingLocator;
     const blockId = saved.readerAnchorReading?.blockId;
     if (blockId) return { kind: "block" as const, blockId };
@@ -233,6 +236,7 @@ function ChatDestination(
         node.instanceId,
         ownerUserId,
         publicId,
+        member?.token,
       ])}
     />
   );
@@ -287,19 +291,19 @@ function ChatRoute(
     activeServingHostId: peer ?? node.hostId,
   });
   const send = useEvictedChatSend({ ...address, ...eviction });
-  // Snapshot the semantic position only when choosing a source. The parked
+  // Snapshot the reading position only when choosing a source. The parked
   // send stays with this tile when its checked reader moves back to the owner.
   const [source, setSource] = useState(() => ({
     peer,
     generation: props.generation,
-    target: readChatPosition(props, chatId),
+    target: readChatPosition(props, chatId, peer),
     start: props.taskStart,
   }));
   const replace = (start: number) =>
     setSource({
       peer,
       generation: nextOpeningGeneration(),
-      target: readChatPosition(props, chatId),
+      target: readChatPosition(props, chatId, peer),
       start,
     });
   if (source.peer !== peer) replace(props.taskStart);
@@ -340,6 +344,7 @@ function PublishedDestination(props: Destination) {
     readChatPosition(
       props,
       node.type === "published-chat" ? node.chatId : node.id,
+      null,
     ),
   );
   if (node.type !== "published-chat" || node.taskId !== epicId)
@@ -407,7 +412,9 @@ function PoolCopy(
 
 function PoolCopyReader(props: Destination & { readonly owner: string }) {
   const { node, owner } = props;
-  const [target] = useState(() => readChatPosition(props, node.id));
+  const [target] = useState(() =>
+    readChatPosition(props, node.id, POOL_HOST_ID),
+  );
   const stamped =
     node.hostId === POOL_HOST_ID ? {} : { ownerHostId: node.hostId };
   return (
@@ -650,6 +657,12 @@ interface ResourceProps extends Destination {
   readonly retryDestination?: () => void;
 }
 
+// A pool reader changes the transport, but jumps and tile-local actions are
+// still addressed to the computer stamped on the chat.
+function tabHostId(node: EpicCanvasTileRef, peer: string) {
+  return node.type === "chat" ? node.hostId : peer;
+}
+
 function DestinationRequest(props: ResourceProps) {
   const opening = use(TaskPresentationContext);
   if (!opening?.grant || (props.resource?.kind === "blank" && !props.taskReady))
@@ -661,7 +674,7 @@ function DestinationRequest(props: ResourceProps) {
     task: opening.task,
     grant: opening.grant,
   };
-  const hostId = resourcePeer(bound);
+  const hostId = tabHostId(props.node, resourcePeer(bound));
   const chat =
     props.node.type === "chat"
       ? { epicId: props.epicId, chatId: props.node.id }
@@ -810,7 +823,7 @@ function BoundDestination(props: BoundProps) {
         }}
         startedAt={start}
         journey={props.journey}
-        hostId={hostId}
+        hostId={tabHostId(node, hostId)}
         prepare={prepareSelectedPane}
         render={SelectedPane}
         retry={retry}

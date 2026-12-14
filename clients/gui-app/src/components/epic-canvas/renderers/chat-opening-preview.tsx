@@ -10,6 +10,7 @@ import { z } from "zod";
 import type { OpenViewPage } from "@traycer/protocol/host/open-view";
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import { saveOpeningChatPosition } from "@/components/chat/chat-scroll-restoration";
+import { rememberChatPreview } from "@/lib/perf/task-open-paint";
 import { peekSavedChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
@@ -36,10 +37,28 @@ export interface PreviewPosition {
   readonly offset: number;
 }
 
-function selectedRow(page: OpenViewPage, content: ChatContent) {
+function selectedRow(
+  page: OpenViewPage,
+  content: ChatContent,
+  resource: SelectedPaneProps["request"]["resource"],
+) {
   try {
     const selected = occurrence.parse(JSON.parse(page.cut.anchor));
     if (selected.generation !== content.generation) return -1;
+    // Only the first window answers the saved request. Paging selects a new row.
+    if (
+      page.cut.window === 0 &&
+      resource.kind === "chat" &&
+      resource.target.kind === "occurrence"
+    ) {
+      const { generation, orderKey, rowId } = resource.target;
+      if (
+        selected.generation !== generation ||
+        selected.orderKey !== orderKey ||
+        selected.rowId !== rowId
+      )
+        return -1;
+    }
     return content.rows.findIndex(
       (row) =>
         row.orderKey === selected.orderKey && row.rowId === selected.rowId,
@@ -61,22 +80,26 @@ function savedPreviewOffset(
     : 0;
 }
 
+function pendingJump(node: SelectedPaneProps["node"]) {
+  const { hostId, id, instanceId } = node;
+  const store = useChatTranscriptJumpStore.getState();
+  return chatTranscriptJumpForTile(
+    store.requestsByChatId[chatTranscriptJumpKey(hostId, id)],
+    instanceId,
+  );
+}
+
 // A later jump must still reach the live tile. Only deliberate movement
 // supersedes the exact request this preview was opened to answer.
 function initialJump(pane: SelectedPaneProps) {
   const { node, request } = pane;
   const { resource } = request;
   if (node.type !== "chat" || resource.kind !== "chat") return null;
-  const { hostId, id, instanceId } = node;
-  const store = useChatTranscriptJumpStore.getState();
-  const jump = chatTranscriptJumpForTile(
-    store.requestsByChatId[chatTranscriptJumpKey(hostId, id)],
-    instanceId,
-  );
+  const jump = pendingJump(node);
   if (!jump) return null;
   const target = jump.target.kind === "end" ? { kind: "tail" } : jump.target;
   if (JSON.stringify(target) !== JSON.stringify(resource.target)) return null;
-  return { hostId, id, requestId: jump.requestId };
+  return { hostId: node.hostId, id: node.id, requestId: jump.requestId };
 }
 
 export function ChatOpeningPreview(props: {
@@ -139,7 +162,8 @@ export function ChatOpeningPreview(props: {
       root.style.marginBottom = "";
     };
   }, [dock, positionRef]);
-  const selected = content.kind === "chat" ? selectedRow(page, content) : -1;
+  const selected =
+    content.kind === "chat" ? selectedRow(page, content, request.resource) : -1;
   const installed = useRef<OpenViewPage | null>(null);
   const valid =
     content.kind === "chat" &&
@@ -191,12 +215,12 @@ export function ChatOpeningPreview(props: {
           target.getBoundingClientRect().top - root.getBoundingClientRect().top,
       };
       if (movedByUser.current)
-        saveOpeningChatPosition(
-          identity,
-          row,
+        saveOpeningChatPosition(identity, row, {
           follow,
-          positionRef.current.offset,
-        );
+          offset: positionRef.current.offset,
+          hostId: request.hostId,
+          generation: content.generation,
+        });
       if (key !== page.cut.anchor) anchor(key);
     }
     if (phase === "preview") onPaint();
@@ -260,7 +284,12 @@ export function ChatOpeningPreview(props: {
       offset: element.getBoundingClientRect().top - top,
       follow,
     };
-    saveOpeningChatPosition(identity, row, follow, positionRef.current.offset);
+    saveOpeningChatPosition(identity, row, {
+      follow,
+      offset: positionRef.current.offset,
+      hostId: request.hostId,
+      generation: window.generation,
+    });
     if (key !== previous?.anchor) anchor(key);
   }
   const { before, after } = page;
@@ -290,12 +319,27 @@ export function ChatOpeningPreview(props: {
         aria-label="Messages"
         onScroll={(event) => moved(event.currentTarget, content)}
       >
-        {content.rows.map((row) => (
+        {content.rows.map((row, index) => (
           <p
             key={row.orderKey}
             className="py-2 whitespace-pre-wrap break-words"
           >
-            {row.text}
+            {index === selected && page.cut.window === 0 ? (
+              <span
+                data-open-inert=""
+                ref={(text) =>
+                  rememberChatPreview(
+                    text,
+                    jump?.requestId,
+                    () => pendingJump(node)?.requestId,
+                  )
+                }
+              >
+                {row.text}
+              </span>
+            ) : (
+              row.text
+            )}
             {row.truncated ? (
               <span className="text-xs text-muted-foreground">
                 {" "}

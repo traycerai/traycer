@@ -6,6 +6,10 @@ import type {
   ChatProjection,
   ChatsSlice,
 } from "@/stores/epics/open-epic/types";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import { readBoundChatSessions } from "@/lib/chats/chat-tile-surface-owner";
+import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
 import { useTaskProfileRateLimitSwitch } from "../use-task-profile-rate-limit-switch";
 
 const TAB_HOST_ID = "host-a";
@@ -137,7 +141,10 @@ describe("useTaskProfileRateLimitSwitch", () => {
     updateProfile.mockReset();
   });
 
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    useAuthStore.setState({ profile: null, status: "signed-out" });
+  });
 
   it("switches matching registry chats on the tab host without reading legacy or cross-host chats", () => {
     const sameHostMatch = chat("chat-same-match", TAB_HOST_ID);
@@ -197,5 +204,79 @@ describe("useTaskProfileRateLimitSwitch", () => {
       chatId: sameHostMatch.id,
       profileId: "fresh",
     });
+  });
+
+  it("re-seeds an authorized mounted sibling even when it has no registry entry", () => {
+    const current = chat(CURRENT_CHAT_ID, TAB_HOST_ID);
+    const sibling = chat("chat-mounted-sibling", TAB_HOST_ID);
+    epicRecords.setState({
+      chatRecords: slice([current, sibling]),
+      chats: slice([current, sibling]),
+    });
+    batch.settingsByChatId.set(sibling.id, settings(undefined));
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "viewer",
+        userName: "viewer",
+        email: "viewer@example.com",
+      },
+    });
+    const opening = {
+      hostId: TAB_HOST_ID,
+      instanceId: "mounted-sibling-tile",
+      ownerUserId: "viewer",
+      expectationToken: null,
+      permits: () => true,
+      canAct: () => true,
+    };
+    const mounted = mountLiveSurface({
+      epicId: EPIC_ID,
+      chatId: sibling.id,
+      hostId: TAB_HOST_ID,
+      instanceId: opening.instanceId,
+      ownerTag: "viewer",
+      shownOwnerUserId: "viewer",
+      viewerUserId: "viewer",
+      opening,
+    });
+    const [bound] = readBoundChatSessions({
+      epicId: EPIC_ID,
+      chatId: sibling.id,
+      hostId: TAB_HOST_ID,
+      ownerUserId: "viewer",
+    });
+    act(() => {
+      bound.handle.store.setState({
+        access: { role: "owner", ownerUserId: "viewer", canAct: true },
+        currentComposerSettings: settings(undefined),
+      });
+    });
+
+    const { result } = renderHook(() =>
+      useTaskProfileRateLimitSwitch({
+        enabled: true,
+        harnessId: "claude",
+        profileId: "limited",
+        selectedModel: SELECTED_MODEL,
+        epicId: EPIC_ID,
+        chatId: CURRENT_CHAT_ID,
+      }),
+    );
+    expect(
+      getChatSessionRegistry().peek(EPIC_ID, sibling.id, TAB_HOST_ID),
+    ).toBeNull();
+
+    act(() => result.current.switchOtherTaskChats("fresh"));
+
+    expect(
+      bound.handle.store.getState().currentComposerSettings?.profileId,
+    ).toBe("fresh");
+    expect(updateProfile).toHaveBeenCalledWith({
+      epicId: EPIC_ID,
+      chatId: sibling.id,
+      profileId: "fresh",
+    });
+    mounted.unmount();
   });
 });

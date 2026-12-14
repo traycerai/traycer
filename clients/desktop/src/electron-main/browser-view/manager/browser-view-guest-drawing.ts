@@ -35,12 +35,17 @@ const GUEST_READ_ABANDON_MS = GUEST_DRAWING_DEADLINE_MS + 5_000;
  */
 const FRAME_FENCE_WORLD_ID = 1_011;
 
-/** A visible guest already draws. Fence its document without a drawing lease,
- * background throttling change or pixel read. A first paint belongs to this
- * document, but only the frames requested here belong to this attachment. */
+/**
+ * A retained guest can run animation callbacks without presenting new pixels.
+ * Require Chromium's own guest paint AND presentation after this placement.
+ * Compare the two renderer clocks via timeOrigin, leaving a millisecond for
+ * timestamp coarsening. An old document with no new paint stays masked.
+ */
 export async function waitForVisibleGuestFrame(
   entry: BrowserViewEntry,
+  visibleSince: number,
 ): Promise<boolean> {
+  if (!Number.isFinite(visibleSince) || visibleSince <= 0) return false;
   const result = await entry.webContents.executeJavaScriptInIsolatedWorld(
     FRAME_FENCE_WORLD_ID,
     [
@@ -48,9 +53,13 @@ export async function waitForVisibleGuestFrame(
         code: `(async () => {
       await ${FRAME_FENCE_SCRIPT};
       if (document.hidden) return false;
-      const painted = entries => entries.some(entry =>
-        entry.name === "first-paint" && entry.presentationTime > 0);
-      if (painted(performance.getEntriesByType("paint"))) return true;
+      const since = ${visibleSince} - performance.timeOrigin + 1;
+      const fresh = entries => entries.some(entry =>
+        (entry.name === "first-paint" || entry.name === "first-contentful-paint") &&
+        entry.paintTime > 0 && entry.paintTime > since &&
+        entry.presentationTime >= entry.paintTime);
+      const paints = performance.getEntriesByType("paint");
+      if (paints.length) return fresh(paints);
       return new Promise(resolve => {
         const finish = value => {
           observer.disconnect();
@@ -58,7 +67,7 @@ export async function waitForVisibleGuestFrame(
           resolve(value);
         };
         const observer = new PerformanceObserver(list => {
-          if (painted(list.getEntries())) finish(!document.hidden);
+          finish(!document.hidden && fresh(list.getEntries()));
         });
         const deadline = setTimeout(() => finish(false), ${GUEST_DRAWING_DEADLINE_MS});
         observer.observe({ type: "paint", buffered: true });

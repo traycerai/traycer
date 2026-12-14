@@ -10,7 +10,8 @@ import {
 export type GuestFrameStatus = "waiting" | "painted" | "ready" | "failed";
 
 export interface GuestFrameOpening {
-  readonly request: BrowserViewGuestFrameRequest | null;
+  readonly request: Omit<BrowserViewGuestFrameRequest, "visibleSince"> | null;
+  readonly loading?: { since: number | null } | undefined;
   readonly signal: AbortSignal;
   readonly permitted: () => boolean;
   readonly report: (status: GuestFrameStatus) => void;
@@ -49,23 +50,63 @@ function presented(
 // the boundary, including presses held across a change of task or attempt.
 const pressed = new Set<number | string>();
 const releases = new Set<() => void>();
+let away = false;
 
 export function trackGuestPresses(): () => void {
   const listeners = new AbortController();
   const options = { capture: true, signal: listeners.signal };
+  const uncertain = new Map<string, string>();
+  function resumeIfReleased() {
+    if (away || pressed.size) return;
+    for (const resume of releases) resume();
+  }
   function release(id: string | number) {
-    if (pressed.delete(id) && !pressed.size) {
-      for (const resume of releases) resume();
+    if (typeof id === "string") uncertain.delete(id);
+    if (pressed.delete(id)) resumeIfReleased();
+  }
+  // A release in another window never reaches us. Cancel ordinary keys on
+  // blur (main drops unpaired repeats and ups). A modifier can also change
+  // the next click, so require its release or a fresh modifier-state reading.
+  window.addEventListener(
+    "blur",
+    () => {
+      away = true;
+      for (const id of pressed) {
+        if (typeof id !== "string") continue;
+        const modifier = id.replace(/(Left|Right)$/, "");
+        if (["Shift", "Control", "Meta", "Alt"].includes(modifier))
+          uncertain.set(id, modifier);
+        else pressed.delete(id);
+      }
+    },
+    { signal: listeners.signal },
+  );
+  window.addEventListener(
+    "focus",
+    () => {
+      away = false;
+      resumeIfReleased();
+    },
+    { signal: listeners.signal },
+  );
+  function reconcile(event: KeyboardEvent | PointerEvent) {
+    if (away) return;
+    for (const [id, modifier] of uncertain) {
+      if (!event.getModifierState(modifier)) release(id);
     }
   }
   window.addEventListener(
     "pointerdown",
-    (event) => pressed.add(event.pointerId),
+    (event) => {
+      pressed.add(event.pointerId);
+      reconcile(event);
+    },
     options,
   );
   window.addEventListener(
     "pointermove",
     (event) => {
+      reconcile(event);
       if (event.pointerType === "mouse" && event.buttons === 0)
         release(event.pointerId);
     },
@@ -83,12 +124,16 @@ export function trackGuestPresses(): () => void {
   );
   window.addEventListener(
     "keydown",
-    (event) => pressed.add(event.code),
+    (event) => {
+      pressed.add(event.code);
+      reconcile(event);
+    },
     options,
   );
   window.addEventListener("keyup", (event) => release(event.code), options);
   return () => {
     listeners.abort();
+    away = false;
     pressed.clear();
     releases.clear();
   };
@@ -106,7 +151,13 @@ export function watchGuestFrame(
   let observer: PerformanceObserver | null = null;
   let deadline: number | undefined;
   let navigating = false;
-  let visible = false;
+  let visible: boolean | undefined;
+  // Start at placement, before the initial intersection callback. A new
+  // document may have already drawn by the time the IPC request arrives.
+  const loading = opening.loading;
+  let visibleSince =
+    loading?.since ?? performance.timeOrigin + performance.now();
+  if (loading) loading.since = null;
   const listeners = new AbortController();
 
   function ready() {
@@ -152,7 +203,7 @@ export function watchGuestFrame(
         return;
       reset();
       webview.style.removeProperty("filter");
-      if (!pressed.size) return ready();
+      if (!away && !pressed.size) return ready();
       releases.add(ready);
       change("painted");
     });
@@ -164,12 +215,16 @@ export function watchGuestFrame(
   function start() {
     hide("waiting");
     const token = generation;
-    if (!opening.request || navigating || !current(token)) return;
+    if (navigating || !current(token)) return;
+    if (!opening.request) {
+      if (loading) loading.since = visibleSince;
+      return;
+    }
     // A deadline can only fail this attempt, never acknowledge it.
     deadline = window.setTimeout(() => hide("failed"), 15_000);
     if (typeof bridge.waitForGuestFrame !== "function") return hide("failed");
     void bridge
-      .waitForGuestFrame(opening.request)
+      .waitForGuestFrame({ ...opening.request, visibleSince })
       .then((drawn) => {
         if (!current(token)) return;
         if (!drawn) return hide("failed");
@@ -186,6 +241,8 @@ export function watchGuestFrame(
     (event) => {
       if (!("isMainFrame" in event) || !event.isMainFrame) return;
       navigating = true;
+      if (loading) loading.since = null;
+      visibleSince = performance.timeOrigin + performance.now();
       hide("waiting");
     },
     options,
@@ -199,12 +256,23 @@ export function watchGuestFrame(
   webview.addEventListener("did-navigate-in-page", committed, options);
   webview.addEventListener("did-stop-loading", committed, options);
   opening.signal.addEventListener("abort", () => hide("waiting"), options);
-  const stopVisibility = subscribeDocumentVisibility(start);
+  const stopVisibility = subscribeDocumentVisibility(() => {
+    if (loading) loading.since = null;
+    visibleSince = performance.timeOrigin + performance.now();
+    start();
+  });
   const intersection = new IntersectionObserver(([entry]) => {
+    if (listeners.signal.aborted) return;
+    if (visible === false)
+      visibleSince = Math.max(
+        visibleSince,
+        performance.timeOrigin + entry.time,
+      );
     visible =
       entry.isIntersecting &&
       entry.intersectionRect.width > 0 &&
       entry.intersectionRect.height > 0;
+    if (loading && !visible) loading.since = null;
     start();
   });
   hide("waiting");

@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import {
   act,
   cleanup,
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -78,6 +79,8 @@ const mocks = vi.hoisted(() => ({
   download: vi.fn<(...args: unknown[]) => Promise<null>>(),
   writeGestures: [] as Array<symbol | null>,
   pickedVersions: [] as Array<FileArtifactVersion | null>,
+  externalDropFileCounts: [] as number[],
+  externalPointerDowns: 0,
   readBlob: vi.fn(() =>
     Promise.reject(new Error("Unexpected ordinary file read")),
   ),
@@ -357,6 +360,35 @@ function ReaderFileSurface(
   );
 }
 
+function ExternalDropSurface(props: SelectedPaneProps) {
+  const { phase, onPaint } = props;
+  useLayoutEffect(() => {
+    if (phase !== "confirmed") return;
+    const root = document.querySelector("[data-open-confirmed]");
+    if (root) {
+      Object.defineProperty(root, "getClientRects", {
+        configurable: true,
+        value: () => ({ length: 1, item: () => new DOMRect() }),
+      });
+    }
+    onPaint();
+  }, [phase, onPaint]);
+  return (
+    <div
+      data-testid="external-drop-target"
+      data-phase={phase}
+      onPointerDown={() => {
+        mocks.externalPointerDowns++;
+      }}
+      onDragEnter={() => undefined}
+      onDragLeave={() => undefined}
+      onDrop={(event) => {
+        mocks.externalDropFileCounts.push(event.dataTransfer.files.length);
+      }}
+    />
+  );
+}
+
 function PaintWhenFileSurface(props: SelectedPaneProps) {
   const { onPaintWhen, phase } = props;
   const transcript = useRef<HTMLDivElement | null>(null);
@@ -505,6 +537,8 @@ describe("OpeningSlot reader actions", () => {
     mocks.download.mockReset();
     mocks.writeGestures.length = 0;
     mocks.pickedVersions.length = 0;
+    mocks.externalDropFileCounts.length = 0;
+    mocks.externalPointerDowns = 0;
     mocks.readBlob.mockClear();
     mocks.readPrefix.mockClear();
     paintWhenFixture.occluded = true;
@@ -611,6 +645,187 @@ describe("OpeningSlot reader actions", () => {
     await waitFor(() => expect(mocks.download).toHaveBeenCalledOnce());
     expect(mocks.readBlob).not.toHaveBeenCalled();
     expect(mocks.readPrefix).not.toHaveBeenCalled();
+  });
+
+  it("binds an external file drop to one live drag entry and refuses entries from prior attempts", async () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      queueMicrotask(() => callback(performance.now()));
+      return 1;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    const externalFile = new File(["external content"], "external.txt", {
+      type: "text/plain",
+    });
+    const dataTransfer = { files: [externalFile], types: ["Files"] };
+    const firstClient = new FakeStreamClient(true);
+    const firstPreparations: PanePreparation[] = [];
+    const firstView = render(
+      <FileSlot
+        client={firstClient}
+        prepare={(pane) => firstPreparations.push(pane)}
+        startedAt={performance.now()}
+        render={ExternalDropSurface}
+      />,
+    );
+    const firstSession = firstClient.sessions[0];
+    firstSession.negotiatedSchemaVersion = { major: 1, minor: 0 };
+    firstSession.emit(
+      {
+        kind: "reserved",
+        hasBinaryPayload: false,
+        binding: BINDING,
+        subscriberId: SUBSCRIBER_ID,
+        readId: null,
+        preview: null,
+      },
+      null,
+    );
+    firstSession.emit(
+      {
+        kind: "granted",
+        hasBinaryPayload: false,
+        binding: BINDING,
+        sequence: 0,
+        remainingMs: 10_000,
+        canDraft: false,
+        home: { kind: "local", hostId: HOST_ID, generation: 1 },
+        environmentId: null,
+      },
+      null,
+    );
+    const firstPreparation = firstPreparations[0];
+    firstPreparation.apply(SUBSCRIBER_ID, cut(), { fileBody: "preview" });
+    firstPreparation.opening.confirm(confirmation());
+    const firstTarget = await screen.findByTestId("external-drop-target");
+    await waitFor(() =>
+      expect(firstSession.framesOfKind("painted")).toHaveLength(1),
+    );
+
+    // An OS file drag starts in the confirmed preview without a local
+    // pointerdown. Its drop remains refused after that preview promotes.
+    fireEvent(
+      firstTarget,
+      createEvent.dragEnter(firstTarget, { dataTransfer }),
+    );
+    act(() => {
+      firstSession.emit(
+        {
+          kind: "ready",
+          hasBinaryPayload: false,
+          binding: BINDING,
+          confirmationId: "confirmation-reader-actions",
+          canWrite: false,
+        },
+        null,
+      );
+    });
+    const promotedTarget = await screen.findByTestId("external-drop-target");
+    await waitFor(() => expect(promotedTarget.dataset.phase).toBe("live"));
+    const promotedDrop = createEvent.drop(promotedTarget, { dataTransfer });
+    fireEvent(promotedTarget, promotedDrop);
+    expect(promotedDrop.defaultPrevented).toBe(true);
+    expect(mocks.externalDropFileCounts).toEqual([]);
+    expect(mocks.externalPointerDowns).toBe(0);
+
+    firstView.unmount();
+    const secondClient = new FakeStreamClient(true);
+    const secondPreparations: PanePreparation[] = [];
+    render(
+      <FileSlot
+        client={secondClient}
+        prepare={(pane) => secondPreparations.push(pane)}
+        startedAt={performance.now()}
+        render={ExternalDropSurface}
+      />,
+    );
+    const secondSession = secondClient.sessions[0];
+    secondSession.negotiatedSchemaVersion = { major: 1, minor: 0 };
+    secondSession.emit(
+      {
+        kind: "reserved",
+        hasBinaryPayload: false,
+        binding: BINDING,
+        subscriberId: SUBSCRIBER_ID,
+        readId: null,
+        preview: null,
+      },
+      null,
+    );
+    secondSession.emit(
+      {
+        kind: "granted",
+        hasBinaryPayload: false,
+        binding: BINDING,
+        sequence: 0,
+        remainingMs: 10_000,
+        canDraft: false,
+        home: { kind: "local", hostId: HOST_ID, generation: 1 },
+        environmentId: null,
+      },
+      null,
+    );
+    const secondPreparation = secondPreparations[0];
+    secondPreparation.apply(SUBSCRIBER_ID, cut(), { fileBody: "preview" });
+    secondPreparation.opening.confirm(confirmation());
+    const secondTarget = await screen.findByTestId("external-drop-target");
+    await waitFor(() =>
+      expect(secondSession.framesOfKind("painted")).toHaveLength(1),
+    );
+    act(() => {
+      secondSession.emit(
+        {
+          kind: "ready",
+          hasBinaryPayload: false,
+          binding: BINDING,
+          confirmationId: "confirmation-reader-actions",
+          canWrite: true,
+        },
+        null,
+      );
+    });
+    await waitFor(() => expect(secondTarget.dataset.phase).toBe("live"));
+
+    const latePriorAttemptDrop = createEvent.drop(secondTarget, {
+      dataTransfer,
+    });
+    fireEvent(secondTarget, latePriorAttemptDrop);
+    expect(latePriorAttemptDrop.defaultPrevented).toBe(true);
+    expect(mocks.externalDropFileCounts).toEqual([]);
+
+    fireEvent(
+      secondTarget,
+      createEvent.dragEnter(secondTarget, { dataTransfer }),
+    );
+    const acceptedDrop = createEvent.drop(secondTarget, { dataTransfer });
+    fireEvent(secondTarget, acceptedDrop);
+    expect(mocks.externalDropFileCounts).toEqual([1]);
+
+    const duplicateDrop = createEvent.drop(secondTarget, { dataTransfer });
+    fireEvent(secondTarget, duplicateDrop);
+    expect(duplicateDrop.defaultPrevented).toBe(true);
+    expect(mocks.externalDropFileCounts).toEqual([1]);
+
+    fireEvent(
+      secondTarget,
+      createEvent.dragEnter(secondTarget, { dataTransfer }),
+    );
+    fireEvent(
+      secondTarget,
+      createEvent.dragLeave(secondTarget, { dataTransfer }),
+    );
+    const leftDragDrop = createEvent.drop(secondTarget, { dataTransfer });
+    fireEvent(secondTarget, leftDragDrop);
+    expect(leftDragDrop.defaultPrevented).toBe(true);
+    expect(mocks.externalDropFileCounts).toEqual([1]);
+
+    fireEvent(
+      secondTarget,
+      createEvent.dragEnter(secondTarget, { dataTransfer }),
+    );
+    const reenteredDrop = createEvent.drop(secondTarget, { dataTransfer });
+    fireEvent(secondTarget, reenteredDrop);
+    expect(mocks.externalDropFileCounts).toEqual([1, 1]);
+    expect(mocks.externalPointerDowns).toBe(0);
   });
 
   it("rechecks an occluded row and waits for the same replacement row across frames", async () => {

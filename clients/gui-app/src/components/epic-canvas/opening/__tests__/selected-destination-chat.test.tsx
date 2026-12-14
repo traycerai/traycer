@@ -46,6 +46,8 @@ import {
   peekSavedChatTabState,
 } from "@/stores/chats/chat-tab-state-cache";
 import { ChatOpeningEvictedSendContext } from "@/components/chat/chat-tile-session-context";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { saveOpeningChatPosition } from "@/components/chat/chat-scroll-restoration";
 import { SelectedDestination } from "../selected-destination";
 
 const EPIC_ID = "selected-chat-peer-epic";
@@ -54,8 +56,6 @@ const OWNER_HOST_ID = "selected-chat-owner-host";
 const USER_ID = "selected-chat-user";
 const CHAT_ID = "selected-chat-id";
 const INSTANCE_ID = "selected-chat-instance";
-const poolTarget = poolHostDirectoryEntry("wss://pool.test/rpc");
-if (poolTarget === null) throw new Error("expected pool target fixture");
 
 const fixture = vi.hoisted(() => ({
   servingHostId: "pool",
@@ -73,6 +73,7 @@ const fixture = vi.hoisted(() => ({
   liveConversion: vi.fn(),
   sendOwners: [] as object[],
   exposedSendOwners: [] as (object | null)[],
+  stampedTabHosts: [] as string[],
 }));
 
 vi.mock("@/lib/chats/chat-serving-witness", async (importOriginal) => ({
@@ -200,6 +201,7 @@ vi.mock("@/components/chat/composer/restored-chat-composer", () => ({
 
 function EvictedContextProbe() {
   const send = use(ChatOpeningEvictedSendContext);
+  fixture.stampedTabHosts.push(useTabHostId());
   fixture.exposedSendOwners.push(send);
   return (
     <output data-testid="evicted-send-context">
@@ -299,16 +301,16 @@ function resourceFrame(
       };
 }
 
-function chatOffer(binding: {
-  attemptId: string;
-  viewId: string;
-}): OpenViewServerFrame {
+function chatOffer(
+  binding: { attemptId: string; viewId: string },
+  generation: string,
+): OpenViewServerFrame {
   const page: OpenViewPage = {
     cut: {
       revision: "chat-index-revision-1",
       anchor: JSON.stringify({
         kind: "occurrence",
-        generation: "chat-index-generation-1",
+        generation,
         orderKey: "order-2",
         rowId: "message-row-2",
       }),
@@ -318,21 +320,21 @@ function chatOffer(binding: {
     },
     content: {
       kind: "chat",
-      generation: "chat-index-generation-1",
+      generation,
       atStart: false,
       atEnd: true,
       rows: [
         {
           orderKey: "order-1",
           rowId: "message-row-1",
-          locator: { kind: "block", id: "saved-block-1" },
+          locator: { kind: "block", id: "saved-block-duplicate" },
           text: "Earlier message block",
           truncated: false,
         },
         {
           orderKey: "order-2",
           rowId: "message-row-2",
-          locator: { kind: "block", id: "saved-block-2" },
+          locator: { kind: "block", id: "saved-block-duplicate" },
           text: "Latest message block",
           truncated: false,
         },
@@ -378,101 +380,139 @@ afterEach(() => {
   fixture.liveConversion.mockClear();
   fixture.sendOwners.length = 0;
   fixture.exposedSendOwners.length = 0;
+  fixture.stampedTabHosts.length = 0;
   vi.useRealTimers();
 });
+
+function savePoolOccurrence(generation: string): void {
+  const row = {
+    orderKey: "order-2",
+    rowId: "message-row-2",
+    locator: { kind: "block", id: "saved-block-duplicate" },
+    text: "Latest message block",
+    truncated: false,
+  } satisfies Extract<
+    OpenViewPage["content"],
+    { kind: "chat" }
+  >["rows"][number];
+  saveOpeningChatPosition(
+    {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: OWNER_HOST_ID,
+      tileInstanceId: INSTANCE_ID,
+    },
+    row,
+    {
+      follow: false,
+      offset: -23,
+      hostId: null,
+      generation,
+    },
+  );
+}
+
+function mountPoolSelectedChat() {
+  fixture.userId = USER_ID;
+  fixture.servingHostId = POOL_HOST_ID;
+  fixture.servingSettled = false;
+  const poolSession = new ReadyPoolSession();
+  poolSession.setPoolMethodsSupported();
+  const poolIdentity: RemoteSessionIdentity = {
+    ...keylessSessionPq,
+    hostId: POOL_HOST_ID,
+    userId: USER_ID,
+    hostPublicKey: "pool-key",
+    relayAttachUrl: "wss://pool.test/rpc",
+    authRecovery: "revalidate",
+    authEpoch: "chat-test-auth-epoch",
+    openAuth: "pool-bearer",
+    localGeneration: "",
+  };
+  poolLease = acquireRemoteSession(
+    poolIdentity,
+    { proactiveWakeEligible: true },
+    () => poolSession,
+  );
+  expect(
+    readyRemoteSessionServes(POOL_HOST_ID, USER_ID, [
+      "epic.openView",
+      "chat.boundAtRest",
+    ]),
+  ).toBe(true);
+
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: USER_ID,
+      userName: "Chat reader",
+      email: "reader@example.test",
+    },
+    contextMetadata: { userId: USER_ID, username: "chat-reader" },
+  });
+  const ownerTarget: HostDirectoryEntry = {
+    ...mockLocalHostEntry,
+    hostId: OWNER_HOST_ID,
+  };
+  const poolTarget = poolHostDirectoryEntry("wss://pool.test/rpc");
+  if (poolTarget === null) throw new Error("expected pool target fixture");
+  fixture.targets.set(POOL_HOST_ID, poolTarget);
+  fixture.targets.set(OWNER_HOST_ID, ownerTarget);
+  const taskClient = new FakeStreamClient(true);
+  const poolClient = new FakeStreamClient(true);
+  const ownerClient = new FakeStreamClient(true);
+  fixture.clients.set(POOL_HOST_ID, poolClient);
+  fixture.clients.set(OWNER_HOST_ID, ownerClient);
+  const task = new TaskAdmission({
+    epicId: EPIC_ID,
+    hostId: TASK_HOST_ID,
+    userId: USER_ID,
+    transport: null,
+    retained: taskClient,
+    changed: () => undefined,
+  });
+  activeTask = task;
+  const taskSession = taskClient.sessions[0];
+  taskSession.negotiatedSchemaVersion = { major: 1, minor: 0 };
+  taskSession.emit(taskFrame("reserved"), null);
+  taskSession.emit(taskFrame("granted"), null);
+
+  const node = {
+    ...makeOpenableNodeRef({
+      id: CHAT_ID,
+      instanceId: INSTANCE_ID,
+      type: "chat",
+      name: "Named conversation",
+      hostId: OWNER_HOST_ID,
+    }),
+    ownerUserId: USER_ID,
+  };
+  const selection = {
+    epicId: EPIC_ID,
+    viewTabId: "chat-reader-tab",
+    tileId: "chat-reader-pane",
+    node,
+    isActive: true,
+    taskStatus: "granted" as const,
+    taskReady: false,
+    taskRetry: vi.fn(),
+    taskStart: performance.now(),
+    journey: 1,
+  };
+  const view = render(
+    <TaskPresentationContext value={task.presentation}>
+      <SelectedDestination {...selection} />
+    </TaskPresentationContext>,
+  );
+  return { poolSession, poolClient, ownerClient, task, selection, view };
+}
 
 describe("SelectedDestination chat source changes", () => {
   it("carries a deliberately saved block from the warm pool preview to the owner under a fresh control generation", () => {
     vi.useFakeTimers();
-    fixture.userId = USER_ID;
-    fixture.servingHostId = POOL_HOST_ID;
-    fixture.servingSettled = false;
-    const poolSession = new ReadyPoolSession();
-    poolSession.setPoolMethodsSupported();
-    const poolIdentity: RemoteSessionIdentity = {
-      ...keylessSessionPq,
-      hostId: POOL_HOST_ID,
-      userId: USER_ID,
-      hostPublicKey: "pool-key",
-      relayAttachUrl: "wss://pool.test/rpc",
-      authRecovery: "revalidate",
-      authEpoch: "chat-test-auth-epoch",
-      openAuth: "pool-bearer",
-      localGeneration: "",
-    };
-    poolLease = acquireRemoteSession(
-      poolIdentity,
-      { proactiveWakeEligible: true },
-      () => poolSession,
-    );
-    expect(
-      readyRemoteSessionServes(POOL_HOST_ID, USER_ID, [
-        "epic.openView",
-        "chat.boundAtRest",
-      ]),
-    ).toBe(true);
-
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: {
-        userId: USER_ID,
-        userName: "Chat reader",
-        email: "reader@example.test",
-      },
-      contextMetadata: { userId: USER_ID, username: "chat-reader" },
-    });
-    const ownerTarget: HostDirectoryEntry = {
-      ...mockLocalHostEntry,
-      hostId: OWNER_HOST_ID,
-    };
-    fixture.targets.set(POOL_HOST_ID, poolTarget);
-    fixture.targets.set(OWNER_HOST_ID, ownerTarget);
-    const taskClient = new FakeStreamClient(true);
-    const poolClient = new FakeStreamClient(true);
-    const ownerClient = new FakeStreamClient(true);
-    fixture.clients.set(POOL_HOST_ID, poolClient);
-    fixture.clients.set(OWNER_HOST_ID, ownerClient);
-    const task = new TaskAdmission({
-      epicId: EPIC_ID,
-      hostId: TASK_HOST_ID,
-      userId: USER_ID,
-      transport: null,
-      retained: taskClient,
-      changed: () => undefined,
-    });
-    activeTask = task;
-    const taskSession = taskClient.sessions[0];
-    taskSession.negotiatedSchemaVersion = { major: 1, minor: 0 };
-    taskSession.emit(taskFrame("reserved"), null);
-    taskSession.emit(taskFrame("granted"), null);
-
-    const node = {
-      ...makeOpenableNodeRef({
-        id: CHAT_ID,
-        instanceId: INSTANCE_ID,
-        type: "chat",
-        name: "Named conversation",
-        hostId: OWNER_HOST_ID,
-      }),
-      ownerUserId: USER_ID,
-    };
-    const selection = {
-      epicId: EPIC_ID,
-      viewTabId: "chat-reader-tab",
-      tileId: "chat-reader-pane",
-      node,
-      isActive: true,
-      taskStatus: "granted" as const,
-      taskReady: false,
-      taskRetry: vi.fn(),
-      taskStart: performance.now(),
-      journey: 1,
-    };
-    const view = render(
-      <TaskPresentationContext value={task.presentation}>
-        <SelectedDestination {...selection} />
-      </TaskPresentationContext>,
-    );
+    savePoolOccurrence("chat-index-generation-1");
+    const { poolClient, ownerClient, task, selection, view } =
+      mountPoolSelectedChat();
 
     expect(poolClient.sessions).toHaveLength(1);
     const poolParams = poolClient.subscribesAtVersion[0]?.params;
@@ -483,7 +523,12 @@ describe("SelectedDestination chat source changes", () => {
         ownerUserId: USER_ID,
         chatId: CHAT_ID,
         ownerHostId: OWNER_HOST_ID,
-        target: { kind: "tail" },
+        target: {
+          kind: "occurrence",
+          generation: "chat-index-generation-1",
+          orderKey: "order-2",
+          rowId: "message-row-2",
+        },
       },
       preview: 1,
     });
@@ -498,7 +543,7 @@ describe("SelectedDestination chat source changes", () => {
     act(() => {
       poolPane.emit(resourceFrame("reserved", poolBinding), null);
       poolPane.emit(resourceFrame("granted", poolBinding), null);
-      poolPane.emit(chatOffer(poolBinding), null);
+      poolPane.emit(chatOffer(poolBinding, "chat-index-generation-1"), null);
     });
     expect(screen.getByText("Latest message block")).toBeTruthy();
     expect(screen.getByTestId("evicted-send-context").textContent).toBe(
@@ -539,7 +584,7 @@ describe("SelectedDestination chat source changes", () => {
     const rows = Array.from(scroller.children);
     Object.defineProperty(rows[0], "getBoundingClientRect", {
       configurable: true,
-      value: () => rect(100, 140),
+      value: () => rect(90, 99),
     });
     Object.defineProperty(rows[1], "getBoundingClientRect", {
       configurable: true,
@@ -558,8 +603,18 @@ describe("SelectedDestination chat source changes", () => {
       }),
     ).toMatchObject({
       mode: "free-scrolling",
-      openingLocator: { kind: "block", blockId: "saved-block-1" },
+      openingLocator: { kind: "block", blockId: "saved-block-duplicate" },
+      openingOccurrence: {
+        hostId: null,
+        target: {
+          kind: "occurrence",
+          generation: "chat-index-generation-1",
+          orderKey: "order-2",
+          rowId: "message-row-2",
+        },
+      },
     });
+    expect(fixture.stampedTabHosts.at(-1)).toBe(OWNER_HOST_ID);
 
     fixture.servingHostId = OWNER_HOST_ID;
     fixture.servingSettled = true;
@@ -579,7 +634,7 @@ describe("SelectedDestination chat source changes", () => {
         kind: "chat",
         ownerUserId: USER_ID,
         chatId: CHAT_ID,
-        target: { kind: "block", blockId: "saved-block-1" },
+        target: { kind: "block", blockId: "saved-block-duplicate" },
       },
       preview: 1,
     });
@@ -608,6 +663,34 @@ describe("SelectedDestination chat source changes", () => {
     expect(fixture.exposedSendOwners.at(-1)).toBe(firstExposedSendOwner);
     expect(ownerRequest.generation).not.toBe(poolRequest.generation);
     expect(task.presentation.ready).toBe(false);
+  });
+
+  it("withholds a saved occurrence when the offered row has a different generation", () => {
+    vi.useFakeTimers();
+    savePoolOccurrence("requested-generation");
+    const { poolClient } = mountPoolSelectedChat();
+    const params = poolClient.subscribesAtVersion[0]?.params;
+    expect(openViewRequestSchema.parse(params).resource).toMatchObject({
+      kind: "chat",
+      target: {
+        kind: "occurrence",
+        generation: "requested-generation",
+        orderKey: "order-2",
+        rowId: "message-row-2",
+      },
+    });
+
+    const pane = poolClient.sessions[0];
+    pane.negotiatedSchemaVersion = { major: 1, minor: 0 };
+    const binding = { attemptId: "stale-occurrence", viewId: "stale-view" };
+    act(() => {
+      pane.emit(resourceFrame("reserved", binding), null);
+      pane.emit(resourceFrame("granted", binding), null);
+      pane.emit(chatOffer(binding, "different-generation"), null);
+    });
+    expect(screen.queryByText("Latest message block")).toBeNull();
+    expect(screen.queryByText("Earlier message block")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Messages" })).toBeNull();
   });
 
   it("opens a pool-hosted published copy as an exact-owner chat read", () => {

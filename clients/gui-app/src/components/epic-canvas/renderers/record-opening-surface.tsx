@@ -13,6 +13,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { OpenViewContent } from "@traycer/protocol/host/open-view";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useHostRecordsHubQuery } from "@/hooks/host/use-host-records-hub";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
 import { withEnvironmentArmGraphEvents } from "@/lib/comm-graph/compose-comm-graph-events";
 import { CommGraphCloudSubscriptionManager } from "@/lib/comm-graph/comm-graph-cloud-subscription";
@@ -25,7 +26,9 @@ import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { reconcileCommGraphCloudAuthorityCursor } from "@/stores/epics/comm-graph-timeline-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useCanvasLayoutDocument } from "@/components/canvas-artifact/use-canvas-layout";
+import { RecordsCanvasLayoutStore } from "@/components/canvas-artifact/records-canvas-layout-store";
 import { canvasPageItems } from "@/components/canvas-artifact/canvas-model";
+import { useTabHostId } from "../hooks/use-tab-host-id";
 import type { SelectedPaneProps } from "../opening/selected-pane";
 import { PaneOpener } from "../canvas/pane-opener";
 import { useCommGraphAgents } from "../comm-graph/use-comm-graph-agents";
@@ -36,7 +39,7 @@ import { SpecTile } from "./spec-tile";
 import { ReviewTile } from "./review-tile";
 import { StoryTile } from "./story-tile";
 import { TicketTile } from "./ticket-tile";
-import { openRecordBody } from "./record-opening-prepare";
+import { openRecordBody, openRecordsCanvas } from "./record-opening-prepare";
 import {
   RecordOpeningContext,
   rememberPreviewScroll,
@@ -596,6 +599,62 @@ function Body({
   );
 }
 
+function CanvasOpening({
+  pane,
+  handle,
+}: {
+  pane: SelectedPaneProps;
+  handle: OpenEpicStoreHandle | null;
+}) {
+  const status = useHostRecordsHubQuery(useTabHostId());
+  const recordsHub = status.data?.recordsHub ?? null;
+  const { fail, discard, phase, node, authoritative, cut, onPaint } = pane;
+  // A canvas created on records can have no Yjs room at all.
+  useLayoutEffect(() => {
+    if (recordsHub === null && status.isError) fail();
+    if (!recordsHub) return;
+    if (phase === "preview") discard();
+    if (handle) openRecordsCanvas(pane, handle);
+  }, [recordsHub, status.isError, fail, handle, phase, discard, pane]);
+  if (recordsHub === null) return null;
+  if (!handle)
+    return !recordsHub && phase === "preview" ? (
+      <BeforeTaskSnapshot pane={pane} />
+    ) : null;
+  if (!recordsHub) return <Body pane={pane} handle={handle} id={node.id} />;
+  if (
+    node.type !== "canvas" ||
+    !cut ||
+    !(authoritative instanceof RecordsCanvasLayoutStore) ||
+    !authoritative.isActive()
+  )
+    return null;
+  const address = positionKey(node.instanceId);
+  const live = phase === "live";
+  return (
+    <RecordOpeningContext
+      value={{ key: address, anchor: cut.anchor, live, paint: onPaint }}
+    >
+      <div inert={!live} className="h-full min-h-0 flex-1">
+        {live ? (
+          <ObjectArtifactTile
+            node={node}
+            epicId={pane.epicId}
+            openingLayout={authoritative}
+          />
+        ) : (
+          <ReadPaint paint={onPaint}>
+            <CanvasPage
+              layout={authoritative.getSnapshot().layout}
+              address={address}
+            />
+          </ReadPaint>
+        )}
+      </div>
+    </RecordOpeningContext>
+  );
+}
+
 function BeforeTaskSnapshot({ pane }: { pane: SelectedPaneProps }) {
   const { resource } = pane.request;
   const { epicId, preview, node, discard } = pane;
@@ -671,6 +730,8 @@ function RecordContent({
   handle: OpenEpicStoreHandle | null;
 }) {
   const { node, phase, authoritative, request } = pane;
+  if (node.type === "canvas")
+    return <CanvasOpening pane={pane} handle={handle} />;
   if (
     node.type === "comm-graph" &&
     authoritative instanceof CommGraphCloudSubscriptionManager

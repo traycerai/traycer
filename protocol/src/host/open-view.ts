@@ -85,6 +85,7 @@ export const openViewResourceSchema = lazySchema(() =>
       artifactId: key,
       target: token.nullable(),
       read: z.literal(true).optional(),
+      canvas: z.literal(true).optional(),
     }),
     z.strictObject({
       kind: z.literal("terminal"),
@@ -390,6 +391,11 @@ export const openViewClientFrameSchema = lazySchema(() =>
       ...bound,
       kind: z.literal("installed"),
       read: openViewReadSchema,
+    }),
+    z.strictObject({
+      ...bound,
+      kind: z.literal("received"),
+      confirmation: openViewConfirmationSchema,
     }),
     z.strictObject({
       ...bound,

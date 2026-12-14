@@ -228,6 +228,7 @@ const guestFrameSchema: z.ZodType<BrowserViewGuestFrameRequest> =
   attachSurfaceSchema
     .extend({
       navigationAttempt: z.number().int().nonnegative(),
+      visibleSince: z.number().positive(),
     })
     .strict();
 const detachSurfaceSchema: z.ZodType<BrowserViewDetachSurface> =

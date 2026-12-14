@@ -150,7 +150,12 @@ describe("saveOpeningChatPosition", () => {
         truncated: false,
       } satisfies PreviewChatRow;
 
-      saveOpeningChatPosition(identity, row, false, -23);
+      saveOpeningChatPosition(identity, row, {
+        follow: false,
+        offset: -23,
+        hostId: null,
+        generation: "opening-position-generation",
+      });
       expect(peekSavedChatTabState(identity)).toEqual({
         mode: "free-scrolling",
         anchorMessageId: "owner-row-1",
@@ -158,9 +163,23 @@ describe("saveOpeningChatPosition", () => {
         anchorIndex: null,
         offset: -23,
         openingLocator,
+        openingOccurrence: {
+          hostId: null,
+          target: {
+            kind: "occurrence",
+            generation: "opening-position-generation",
+            orderKey: "unstable-serving-order",
+            rowId: "owner-row-1",
+          },
+        },
       });
 
-      saveOpeningChatPosition(identity, row, true, 91);
+      saveOpeningChatPosition(identity, row, {
+        follow: true,
+        offset: 91,
+        hostId: null,
+        generation: "opening-position-generation",
+      });
       expect(peekSavedChatTabState(identity)).toEqual({
         mode: "following-end",
         anchorMessageId: null,

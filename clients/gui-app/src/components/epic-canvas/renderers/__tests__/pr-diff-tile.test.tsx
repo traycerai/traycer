@@ -985,7 +985,8 @@ describe("PrDiffTile ReviewOpeningContext", () => {
         Promise.resolve(summaryOk()),
       monolith: null,
       fileDiff: null,
-      expectedText: /Fetching the base branch/u,
+      expectedText:
+        /Your local base branch is at bbbbbbb, but this pull request uses fffffff\..*refresh the diff/u,
       expectFileCall: false,
     },
     {
@@ -995,7 +996,24 @@ describe("PrDiffTile ReviewOpeningContext", () => {
         Promise.resolve({ ...summaryOk(), localHeadOid: "f".repeat(40) }),
       monolith: null,
       fileDiff: null,
-      expectedText: /Fetching the base branch/u,
+      expectedText:
+        /Your local branch is at fffffff, but this pull request is at aaaaaaa\..*refresh the diff/u,
+      expectFileCall: false,
+    },
+    {
+      name: "stale monolith fallback with local head mismatch",
+      baseOid: "b".repeat(40),
+      summary: (): Promise<PrGetLocalDiffSummaryResponse> =>
+        Promise.reject(unsupportedError()),
+      monolith: (): Promise<PrGetLocalDiffResponse> =>
+        Promise.resolve({
+          ...monolithOk(),
+          isStale: true,
+          localHeadOid: "f".repeat(40),
+        }),
+      fileDiff: null,
+      expectedText:
+        /Your local branch is at fffffff, but this pull request is at aaaaaaa\..*refresh the diff/u,
       expectFileCall: false,
     },
     {
@@ -1081,6 +1099,12 @@ describe("PrDiffTile ReviewOpeningContext", () => {
         expect(onUnavailable).toHaveBeenCalled();
       });
       expect(onPaint).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("diff-content")).toBeNull();
+      expect(
+        screen.queryByText(
+          /missing one end of the range|fetching the base branch/iu,
+        ),
+      ).toBeNull();
       expect(methodCalls("pr.getLocalFileDiff").length > 0).toBe(
         scenario.expectFileCall,
       );

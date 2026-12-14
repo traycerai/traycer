@@ -1,4 +1,7 @@
-import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
+import {
+  peekChatSessionForTile,
+  useChatTileSession,
+} from "@/components/chat/chat-tile-session-context";
 import { useShallow } from "zustand/react/shallow";
 import {
   useCallback,
@@ -1800,7 +1803,6 @@ export function useExistingChatSessionHandle(
 ): ChatSessionStoreHandle | null {
   const scope = useChatTileSession();
   const bound = scope?.boundHandle;
-  const chatId = typeof chat === "string" ? chat : chat.chatId;
   const subscribe = useCallback(
     (listener: () => void) =>
       hostId === null || bound !== undefined
@@ -1808,21 +1810,10 @@ export function useExistingChatSessionHandle(
         : registry.subscribe(listener),
     [hostId, bound],
   );
-  const getSnapshot = useCallback(() => {
-    if (hostId === null) return null;
-    if (scope?.boundHandle === undefined)
-      return registry.peek(epicId, chat, hostId);
-    if (!bound || bound.epicId !== epicId || bound.chatId !== chatId)
-      return null;
-    if (hostId !== scope.hostId && hostId !== bound.servingHostId) return null;
-    if (
-      typeof chat !== "string" &&
-      (typeof scope.address === "string" ||
-        scope.address.tileInstanceId !== chat.tileInstanceId)
-    )
-      return null;
-    return bound;
-  }, [bound, scope, chat, chatId, epicId, hostId]);
+  const getSnapshot = useCallback(
+    () => peekChatSessionForTile(registry, scope, { epicId, chat, hostId }),
+    [scope, chat, epicId, hostId],
+  );
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }
 

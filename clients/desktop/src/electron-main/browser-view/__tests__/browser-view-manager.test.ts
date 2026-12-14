@@ -7201,6 +7201,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       bindingId,
       surface: { ...BASE_KEY, tileInstanceId: "tile-task-attempt-1" },
       navigationAttempt: status.navigationAttempt,
+      visibleSince: performance.timeOrigin + performance.now(),
     };
     return { capability, bindingId, input, view };
   }

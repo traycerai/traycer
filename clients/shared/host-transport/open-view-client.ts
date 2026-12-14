@@ -1,4 +1,6 @@
 import type { TimerHandle } from "@traycer/protocol/host-transport/timers";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
 import {
   epicOpenViewV10,
   openViewConfirmationSchema,
@@ -31,7 +33,10 @@ interface Options {
   readonly client: IStreamClient<HostStreamRpcRegistry>;
   readonly request: OpenViewRequest;
   readonly onEvent: (event: OpenViewEvent) => void;
-  readonly onClose: (reason: Reason) => void;
+  readonly onClose: (
+    reason: Reason,
+    hostUpdate: FatalErrorDetails | null,
+  ) => void;
 }
 
 /** A transport reconnect is a new decision. Never replay an old binding. */
@@ -49,6 +54,8 @@ export class OpenViewClient {
   private pendingRead: OpenViewRead | null = null;
   private staged = false;
   private confirmation: OpenViewConfirmation | null = null;
+  private pendingResync: Extract<OpenViewEvent, { kind: "resync" }> | null =
+    null;
   private paintedId: string | null = null;
   private ready = false;
   private writable = false;
@@ -58,7 +65,7 @@ export class OpenViewClient {
   constructor(private readonly options: Options) {
     const { client, request } = options;
     if (!client.subscribeAtVersion) {
-      queueMicrotask(() => this.end("unsupported"));
+      queueMicrotask(() => this.end("unsupported", null));
       return;
     }
     try {
@@ -132,7 +139,7 @@ export class OpenViewClient {
     );
   }
   private receive(frame: OpenViewServerFrame): void {
-    if (frame.kind === "closed") return this.end(frame.reason);
+    if (frame.kind === "closed") return this.end(frame.reason, null);
     if (frame.kind === "reserved") {
       if (
         this.reservation ||
@@ -282,19 +289,12 @@ export class OpenViewClient {
             this.pendingRead = null;
             break;
           case "resync":
-            if (frame.confirmationId !== undefined) {
-              const confirmation = this.confirmation;
-              if (
-                !this.ready &&
-                confirmation?.confirmationId === frame.confirmationId &&
-                this.paintedId === frame.confirmationId
-              )
-                this.sendPainted(confirmation);
-              return;
-            }
-            if (this.confirmation) return;
+            this.pendingResync = frame;
+            if (this.confirmation) return this.answerResync(this.confirmation);
+            if (frame.confirmationId !== undefined) return;
             this.pendingRead = null;
             this.staged = false;
+            break;
         }
       }
     }
@@ -337,6 +337,27 @@ export class OpenViewClient {
       hasBinaryPayload: false,
       confirmation: frame,
     });
+    // The control request can overtake the ordinary stream's barrier.
+    if (this.confirmation === frame) this.answerResync(frame);
+  }
+  private answerResync(confirmation: OpenViewConfirmation): void {
+    const request = this.pendingResync;
+    this.pendingResync = null;
+    if (
+      !request ||
+      this.ready ||
+      (request.confirmationId !== undefined &&
+        request.confirmationId !== confirmation.confirmationId)
+    )
+      return;
+    if (this.paintedId === confirmation.confirmationId)
+      return this.sendPainted(confirmation);
+    this.send({
+      kind: "received",
+      binding: confirmation.binding,
+      hasBinaryPayload: false,
+      confirmation,
+    });
   }
   receipt(offerId: string, installed: boolean): void {
     if (!this.binding || this.offer !== offerId) return;
@@ -352,6 +373,9 @@ export class OpenViewClient {
   page(cursor: string): void {
     if (!this.binding || this.offer || this.paintedId) return;
     this.confirmation = null;
+    // A material request still needs the next accepted window's receipt.
+    if (this.pendingResync?.confirmationId !== undefined)
+      this.pendingResync = null;
     this.send({
       kind: "page",
       binding: this.binding,
@@ -363,6 +387,8 @@ export class OpenViewClient {
   anchor(anchor: string): void {
     if (!this.binding || this.offer || this.paintedId) return;
     this.confirmation = null;
+    if (this.pendingResync?.confirmationId !== undefined)
+      this.pendingResync = null;
     this.send({
       kind: "anchor",
       binding: this.binding,
@@ -390,6 +416,7 @@ export class OpenViewClient {
   painted(confirmation: OpenViewConfirmation): void {
     if (!this.binding || confirmation !== this.confirmation || this.paintedId)
       return;
+    this.pendingResync = null;
     this.paintedId = confirmation.confirmationId;
     this.sendPainted(confirmation);
   }
@@ -403,7 +430,20 @@ export class OpenViewClient {
     });
   }
   disconnected(reason: StreamCloseReason | null, method: string): void {
-    const code = reason?.kind === "fatalError" ? reason.details.code : null;
+    const details = reason?.kind === "fatalError" ? reason.details : null;
+    const code = details?.code;
+    // A public-ID open can hit the store format check before its first
+    // grant. Teardown disposes the ordinary chat store synchronously.
+    if (
+      details?.code === HOST_OLDER_THAN_DATA_FATAL_CODE &&
+      details.retryable !== true &&
+      (method === "chat.subscribe" || method === epicOpenViewV10.method) &&
+      this.reservation &&
+      this.options.request.resource.kind === "chat" &&
+      this.options.request.hostId !== null &&
+      (!this.grant || this.permits())
+    )
+      return this.end("unavailable", details);
     this.end(
       code === "OPEN_VIEW_withdrawn"
         ? "withdrawn"
@@ -415,12 +455,13 @@ export class OpenViewClient {
               isIncompatibleCloseForMethod(reason, method)
             ? "unsupported"
             : "unavailable",
+      null,
     );
   }
   close(): void {
-    this.end("unavailable");
+    this.end("unavailable", null);
   }
-  private end(reason: Reason): void {
+  private end(reason: Reason, hostUpdate: FatalErrorDetails | null): void {
     if (this.closed) return;
     if (
       reason === "terminalEnded" &&
@@ -434,7 +475,8 @@ export class OpenViewClient {
     this.grant = null;
     this.pendingRead = null;
     this.confirmation = null;
+    this.pendingResync = null;
     this.session?.close();
-    this.options.onClose(reason);
+    this.options.onClose(reason, hostUpdate);
   }
 }

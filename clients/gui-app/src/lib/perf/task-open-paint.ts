@@ -29,6 +29,27 @@ export function rememberReading(
   );
 }
 
+// The preview owns the resolved occurrence. Recheck the parked request on
+// both sides of paint, including a jump that arrived after the DOM commit.
+const chatPreviews = new WeakMap<
+  Element,
+  (anchor: ChatAnchor | undefined) => boolean
+>();
+export function rememberChatPreview(
+  text: HTMLElement | null,
+  requestId: number | undefined,
+  current: () => number | undefined,
+): void {
+  if (!text || !telemetryEnabled()) return;
+  chatPreviews.set(
+    text,
+    (anchor) =>
+      (!anchor ||
+        (requestId !== undefined && requestId === anchor.requestId)) &&
+      current() === requestId,
+  );
+}
+
 function targetKey(
   transcript: HTMLElement,
   anchor: ChatAnchor | undefined,
@@ -426,6 +447,19 @@ export function observeContent(
     if (liveTarget) ready.set("live-paint", target);
   }
 
+  function paintTarget(): Element | null {
+    if (bound) {
+      const preview = chat ? root.querySelector("[data-open-inert]") : null;
+      if (preview)
+        return !painted && chatPreviews.get(preview)?.(anchor) ? preview : null;
+      if (!root.querySelector("[data-open-confirmed]")) return null;
+    }
+    return (
+      terminal ??
+      content(root, kind, anchor, fileKinds.has(kind) ? fileSurface() : null)
+    );
+  }
+
   function sample(): Map<PaintStage, Element> {
     const ready = new Map<PaintStage, Element>();
     if (
@@ -437,13 +471,8 @@ export function observeContent(
     if (!bound && chat && root.querySelector("[data-open-access]"))
       mark("resource-role");
     if (streaming) media(ready);
-    else if (
-      (!bound || root.querySelector("[data-open-confirmed]")) &&
-      (!painted || (awaitsLive && !live))
-    ) {
-      const target =
-        terminal ??
-        content(root, kind, anchor, fileKinds.has(kind) ? fileSurface() : null);
+    else if (!painted || (awaitsLive && !live)) {
+      const target = paintTarget();
       if (target) probeTarget(ready, target);
     }
     return ready;

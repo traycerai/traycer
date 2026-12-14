@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const preferenceState = vi.hoisted(() => ({
   desktop: false,
   current: true,
+  listeners: new Set<() => void>(),
 }));
 
 vi.mock("../preference-storage", () => ({
@@ -11,6 +12,10 @@ vi.mock("../preference-storage", () => ({
   captureAccountWriteLifetime: () => ({ accountId: "account-a" }),
   desktopOpeningDraft: vi.fn(),
   desktopPreferencesBridged: () => preferenceState.desktop,
+  subscribeAccountPreferences: (listener: () => void) => {
+    preferenceState.listeners.add(listener);
+    return () => preferenceState.listeners.delete(listener);
+  },
 }));
 
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
@@ -24,6 +29,7 @@ import {
 import {
   OPENING_DRAFT_DB_NAME,
   openDraftWriter,
+  purgeOpeningDrafts,
   purgeTaskOpeningDrafts,
 } from "../opening-chat-drafts";
 
@@ -80,6 +86,7 @@ describe("private opening chat drafts", () => {
   beforeEach(async () => {
     preferenceState.desktop = false;
     preferenceState.current = true;
+    for (const listener of preferenceState.listeners) listener();
     await Promise.resolve();
     await purgeTaskOpeningDrafts("cleanup");
     window.localStorage.clear();
@@ -361,6 +368,125 @@ describe("private opening chat drafts", () => {
     });
     expect(Object.keys(partition[destination] ?? {})).toHaveLength(1);
     secondSignal.abort();
+  });
+
+  it("keeps a failed browser save only for its exact pane until sign-out", async () => {
+    const open = vi.spyOn(indexedDB, "open").mockImplementation(() => {
+      throw new Error("IndexedDB unavailable");
+    });
+    const signal = new AbortController();
+    const againSignal = new AbortController();
+    const otherSignal = new AbortController();
+    const signedOutSignal = new AbortController();
+    try {
+      const failed = await openDraftWriter(
+        scope,
+        "pane-reopened",
+        signal.signal,
+      );
+      if (failed === null) throw new Error("opening writer was not admitted");
+      expect(open).toHaveBeenCalled();
+      expect(failed.unsaved).toBe(true);
+      const note = {
+        ...failed.initial,
+        text: "private memory note",
+        selection: { from: 19, to: 19 },
+        sequence: 1,
+        edited: true,
+      };
+      expect(await failed.save(note)).toBe(false);
+      signal.abort();
+
+      const reopened = await openDraftWriter(
+        scope,
+        "pane-reopened",
+        againSignal.signal,
+      );
+      if (reopened === null)
+        throw new Error("reopened writer was not admitted");
+      expect(reopened.initial).toMatchObject({
+        text: note.text,
+        selection: note.selection,
+        sequence: note.sequence,
+        separate: true,
+        edited: true,
+      });
+      expect(reopened.initial.epoch).not.toBe(note.epoch);
+      expect(await failed.save({ ...note, text: "late", sequence: 2 })).toBe(
+        false,
+      );
+
+      const sibling = await openDraftWriter(
+        scope,
+        "pane-sibling",
+        otherSignal.signal,
+      );
+      if (sibling === null) throw new Error("sibling writer was not admitted");
+      expect(sibling.initial.text).toBe("");
+      expect(sibling.initial.edited).toBe(false);
+      const differentHost = await openDraftWriter(
+        { ...scope, hostId: "host-b" },
+        "pane-reopened",
+        otherSignal.signal,
+      );
+      expect(differentHost?.initial.text).toBe("");
+      expect(await differentHost?.recover?.()).toEqual([]);
+
+      preferenceState.current = false;
+      for (const listener of preferenceState.listeners) listener();
+      preferenceState.current = true;
+      const signedOutReopen = await openDraftWriter(
+        scope,
+        "pane-reopened",
+        signedOutSignal.signal,
+      );
+      if (signedOutReopen === null)
+        throw new Error("writer after sign-out was not admitted");
+      expect(signedOutReopen.initial.text).toBe("");
+      expect(signedOutReopen.initial.edited).toBe(false);
+    } finally {
+      signal.abort();
+      againSignal.abort();
+      otherSignal.abort();
+      signedOutSignal.abort();
+      open.mockRestore();
+    }
+  });
+
+  it("purges the targeted note even when storage fails after opening", async () => {
+    const first = new AbortController();
+    const returned = new AbortController();
+    const probe = new AbortController();
+    const writer = await openDraftWriter(scope, "pane", first.signal);
+    if (!writer) throw new Error("Opening writer was not admitted");
+    expect(writer.unsaved).toBe(false);
+    const open = vi.spyOn(indexedDB, "open").mockImplementation(() => {
+      throw new Error("Storage disabled");
+    });
+    try {
+      const save = writer.save({
+        ...writer.initial,
+        edited: true,
+        sequence: 1,
+        text: "unsaved",
+      });
+      first.abort("left");
+      const reopened = await openDraftWriter(scope, "pane", returned.signal);
+      expect(await save).toBe(false);
+      expect(reopened?.initial.text).toBe("unsaved");
+      returned.abort("left");
+      const target = { hostId: scope.hostId, chatId: scope.chatId };
+      await expect(purgeOpeningDrafts(scope.epicId, target)).rejects.toThrow(
+        "Storage disabled",
+      );
+      const after = await openDraftWriter(scope, "pane", probe.signal);
+      expect(after?.initial.text).toBe("");
+    } finally {
+      first.abort();
+      returned.abort();
+      probe.abort();
+      open.mockRestore();
+    }
   });
 
   it("excludes active writers, empty edits, and other scopes while keeping browser recovery read-only", async () => {

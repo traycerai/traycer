@@ -16,6 +16,7 @@ import {
   captureAccountWriteLifetime,
   desktopOpeningDraft,
   desktopPreferencesBridged,
+  subscribeAccountPreferences,
   type AccountWriteLifetime,
 } from "./preference-storage";
 import { withAccountStorageLock } from "./account-storage-lock";
@@ -24,6 +25,48 @@ export const OPENING_DRAFT_DB_NAME = COMPOSER_DRAFTS_KEY + ":private";
 const STORE = "notes";
 
 const pageId = uuid();
+
+// Only the original pane on this page can resume an unsaved edit. A fresh
+// epoch fences late edits from the previous editor.
+interface PageWriter {
+  epoch: string;
+  note: OpeningNote | undefined;
+  pending?: Promise<OpeningDraftResult | null>;
+}
+const pageWriters = new Map<string, Map<string, PageWriter>>();
+let stopWatchingAccount: (() => void) | undefined;
+
+function claimPageWriter(key: string, writer: string, epoch: string) {
+  stopWatchingAccount ??= subscribeAccountPreferences(() => {
+    pageWriters.clear();
+    stopWatchingAccount?.();
+    stopWatchingAccount = undefined;
+  });
+  const writers = pageWriters.get(key) ?? new Map<string, PageWriter>();
+  const slot: PageWriter = writers.get(writer) ?? { epoch, note: undefined };
+  slot.epoch = epoch;
+  writers.set(writer, slot);
+  pageWriters.set(key, writers);
+  let released = false;
+  const ownsSlot = () => pageWriters.get(key)?.get(writer)?.epoch === epoch;
+  const current = () => !released && ownsSlot();
+  async function resume(signal: AbortSignal) {
+    // A fast return can overlap the last IndexedDB transaction. Prefer its
+    // durable result and only carry the note forward if that write failed.
+    if (slot.pending) await slot.pending;
+    if (!current()) return;
+    if (slot.note) slot.note = { ...slot.note, epoch };
+    else await holdWriter(epoch, signal);
+  }
+  function release() {
+    released = true;
+    if (!ownsSlot() || slot.note) return;
+    writers.delete(writer);
+    if (writers.size === 0) pageWriters.delete(key);
+  }
+  return { slot, current, resume, release };
+}
+
 const writerLock = (epoch: string) => OPENING_DRAFT_DB_NAME + ":" + epoch;
 let browserQueue: Promise<unknown> = Promise.resolve();
 
@@ -168,16 +211,21 @@ export async function purgeOpeningDrafts(
     chat,
   };
   if (desktopPreferencesBridged()) await desktopOpeningDraft(request, lifetime);
-  else
+  else {
+    for (const key of pageWriters.keys()) {
+      if (purgesOpeningKey(request, key)) pageWriters.delete(key);
+    }
     await inBrowserQueue(() =>
       withAccountStorageLock(() => purgeBrowserDrafts(request, lifetime)),
     );
+  }
 }
 
 export interface OpeningDraftWriter {
   readonly scope: DraftDestination;
   readonly initial: OpeningNote;
   readonly unsaved: boolean;
+  readonly retained?: (note: OpeningNote) => boolean;
   readonly recover?: (() => Promise<readonly string[]>) | undefined;
   readonly otherNotes?: boolean;
   readonly keep?: (note: OpeningNote) => Promise<boolean>;
@@ -191,11 +239,9 @@ export async function openDraftWriter(
   signal: AbortSignal,
 ): Promise<OpeningDraftWriter | null> {
   const lifetime = captureAccountWriteLifetime();
-  const expired = () =>
-    signal.aborted || !accountWriteLifetimeCurrent(lifetime);
   if (
     lifetime.accountId !== scope.accountId ||
-    expired() ||
+    signal.aborted ||
     scope.ownerUserId !== scope.accountId
   )
     return null;
@@ -203,6 +249,12 @@ export async function openDraftWriter(
   const writer = desktop ? pane : JSON.stringify([pageId, pane]);
   const epoch = uuid();
   const draftId = uuid();
+  const page = desktop
+    ? null
+    : claimPageWriter(destinationKey(scope), writer, epoch);
+  const current = () =>
+    accountWriteLifetimeCurrent(lifetime) && page?.current() !== false;
+  const expired = () => signal.aborted || !current();
   let untouched: OpeningNote | undefined;
   const run = async (
     action: OpeningDraftRequest["action"],
@@ -210,15 +262,21 @@ export async function openDraftWriter(
     const request = { scope, writer, epoch, action };
     if (!accountWriteLifetimeCurrent(lifetime)) return { kind: "stale" };
     if (desktop) return desktopOpeningDraft(request, lifetime);
-    return inBrowserQueue(() =>
+    const result = await inBrowserQueue(() =>
       withAccountStorageLock(() => browserDraft(request, lifetime, untouched)),
     );
+    if (result.kind === "opened" && !result.note.edited)
+      untouched = result.note;
+    return result;
   };
   signal.addEventListener(
     "abort",
     () => {
+      if (page && signal.reason === "withdrawn" && current())
+        pageWriters.delete(destinationKey(scope));
       // Let layout cleanup submit the final IME edit before dropping its fence.
       queueMicrotask(() => {
+        page?.release();
         void run({
           kind: signal.reason === "withdrawn" ? "withdraw" : "release",
         }).catch(() => undefined);
@@ -226,23 +284,26 @@ export async function openDraftWriter(
     },
     { once: true },
   );
-  const opened = await (desktop ? Promise.resolve() : holdWriter(epoch, signal))
-    .then(() => (expired() ? null : run({ kind: "begin", draftId })))
+  const opened = await (page ? page.resume(signal) : Promise.resolve())
+    .then(() =>
+      expired() || page?.slot.note ? null : run({ kind: "begin", draftId }),
+    )
     .catch(() => null);
   if (expired() || (opened !== null && opened.kind !== "opened")) return null;
-  const initial: OpeningNote = opened?.note ?? {
-    epoch,
-    draftId,
-    sequence: 0,
-    edited: false,
-    baseDraftId: null,
-    baseToken: null,
-    text: "",
-    selection: null,
-    separate: true,
-    unverified: true,
-  };
-  if (!desktop && opened && !initial.edited) untouched = initial;
+  const initial: OpeningNote = page?.slot.note ??
+    opened?.note ?? {
+      epoch,
+      draftId,
+      sequence: 0,
+      edited: false,
+      baseDraftId: null,
+      baseToken: null,
+      text: "",
+      selection: null,
+      separate: true,
+      unverified: true,
+    };
+  let latestSequence = initial.sequence;
   return {
     scope,
     initial,
@@ -253,6 +314,7 @@ export async function openDraftWriter(
     },
     otherNotes: opened?.otherNotes === true,
     unsaved: opened === null,
+    retained: (note) => !expired() && page?.slot.note === note,
     async keep(note) {
       if (expired() || note.epoch !== epoch) return false;
       const kept = await run({
@@ -267,20 +329,34 @@ export async function openDraftWriter(
       // epoch and account lifetime still fence it from a later opening.
       if (
         (signal.aborted && signal.reason === "withdrawn") ||
-        note.epoch !== epoch
+        note.epoch !== epoch ||
+        !current()
       )
         return false;
+      if (page) {
+        if (note.sequence <= latestSequence || note.draftId !== initial.draftId)
+          return false;
+        latestSequence = note.sequence;
+        page.slot.note = note;
+        if (opened === null) return false;
+      }
       const { text, selection, sequence, edited } = note;
-      const result = await run({
+      const pending = run({
         kind: "save",
         edit: { text, selection, sequence, edited },
       }).catch(() => null);
+      if (page) page.slot.pending = pending;
+      const result = await pending;
       if (result?.kind !== "saved") return false;
+      if (page?.slot.note === note) {
+        page.slot.note = undefined;
+        if (signal.aborted) page.release();
+      }
       untouched = undefined;
       return true;
     },
     async finish(note) {
-      if (signal.aborted || note.epoch !== epoch) return { kind: "stale" };
+      if (expired() || note.epoch !== epoch) return { kind: "stale" };
       if (opened === null)
         return { kind: note.edited ? "conflict" : "unchanged" };
       return run({

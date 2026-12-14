@@ -56,12 +56,13 @@ export type ChatAnchor =
   | {
       kind: "message" | "block" | "event";
       id: string;
+      requestId?: number;
       resolved?: string;
       messageId?: string;
       dock?: HTMLElement;
       row?: string;
     }
-  | { kind: "end"; landed?: boolean }
+  | { kind: "end"; landed?: boolean; requestId?: number }
   | { kind: "jump"; chatId: string; hostId: string; requestId: number | null };
 interface Target {
   epicId: string;
@@ -436,12 +437,12 @@ export function noteParkedTranscriptJump(
   requestId: number,
 ): void {
   const anchor = input?.anchor;
-  if (
-    anchor?.kind === "jump" &&
-    anchor.hostId === hostId &&
-    anchor.chatId === chatId
-  )
-    anchor.requestId = requestId;
+  if (!anchor) return;
+  const matchesDestination =
+    anchor.kind === "jump"
+      ? anchor.hostId === hostId && anchor.chatId === chatId
+      : input?.resource?.hostId === hostId && input.resource.id === chatId;
+  if (matchesDestination) anchor.requestId = requestId;
 }
 
 function requestedInstance(
@@ -629,7 +630,7 @@ export function retryTaskOpen(epicId: string, instance: string | null): void {
   )
     return;
   const anchor = journey.target.anchor;
-  if (anchor?.kind === "end") journey.target.anchor = { kind: "end" };
+  if (anchor?.kind === "end") delete anchor.landed;
   else if (anchor && anchor.kind !== "jump") {
     delete anchor.row;
     delete anchor.resolved;

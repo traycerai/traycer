@@ -327,6 +327,10 @@ export class OpeningDraftEditor {
     return this.note;
   }
 
+  get canKeepBoth(): boolean {
+    return !this.state.unsaved || this.writer.retained?.(this.note) === true;
+  }
+
   /** Recheck the actual projection at handoff. Browser rows and desktop
    * projections can both change independently of the opening snapshot. */
   addressFor(drafts: Partial<Record<string, DraftState>>): ChatDraftAddress {
@@ -386,7 +390,10 @@ export class OpeningDraftEditor {
   }
 
   async keepBoth(eligible: () => boolean): Promise<boolean> {
-    if (!this.state.conflict || this.state.unsaved || !eligible()) return false;
+    if (!this.state.conflict || !eligible()) return false;
+    // An unsaved note can only be left behind if this exact edit survives
+    // the private editor. It must never enter the adoption path.
+    if (this.state.unsaved) return this.canKeepBoth;
     const saved = await this.latestSaved(eligible);
     if (saved !== this.note || !eligible()) return false;
     if (saved.edited && !saved.separate && !(await this.writer.keep?.(saved))) {

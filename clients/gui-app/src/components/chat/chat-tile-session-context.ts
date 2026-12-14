@@ -1,6 +1,9 @@
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { createContext, use } from "react";
-import type { ChatSessionAddress } from "@/stores/chats/session-registry";
+import type {
+  ChatSessionAddress,
+  ChatSessionRegistry,
+} from "@/stores/chats/session-registry";
 import type { EvictedChatSend } from "@/hooks/chats/use-evicted-chat-send";
 
 /**
@@ -33,4 +36,39 @@ export const ChatOpeningEvictedSendContext =
 
 export function useChatTileSession(): ChatTileSessionValue | null {
   return use(ChatTileSessionContext);
+}
+
+/** A bound pane owns its session exclusively. Even a temporarily empty
+ * binding must not borrow another tile's warm session at the same address. */
+export function peekChatSessionForTile(
+  registry: ChatSessionRegistry,
+  scope: ChatTileSessionValue | null,
+  target: {
+    readonly epicId: string;
+    readonly chat: ChatSessionAddress;
+    readonly hostId: string | null;
+  },
+): ChatSessionStoreHandle | null {
+  const { epicId, chat, hostId } = target;
+  if (hostId === null) return null;
+  if (scope?.boundHandle === undefined)
+    return registry.peek(epicId, chat, hostId);
+  const { boundHandle, address } = scope;
+  const chatId = typeof chat === "string" ? chat : chat.chatId;
+  if (
+    boundHandle === null ||
+    scope.epicId !== epicId ||
+    boundHandle.epicId !== epicId ||
+    boundHandle.chatId !== chatId ||
+    (typeof address === "string" ? address : address.chatId) !== chatId ||
+    (hostId !== scope.hostId && hostId !== boundHandle.servingHostId)
+  )
+    return null;
+  if (
+    typeof chat !== "string" &&
+    (typeof address === "string" ||
+      address.tileInstanceId !== chat.tileInstanceId)
+  )
+    return null;
+  return boundHandle;
 }

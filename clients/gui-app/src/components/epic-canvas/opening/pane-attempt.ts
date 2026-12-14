@@ -1,4 +1,5 @@
 import { purgeOpeningDrafts } from "@/lib/persist/opening-chat-drafts";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   OpenViewClient,
   type OpenViewEvent,
@@ -32,6 +33,7 @@ export type PaneStatus =
 export interface PaneSnapshot {
   readonly status: PaneStatus;
   readonly surface: Omit<SelectedPaneProps, "retry"> | null;
+  readonly hostUpdate?: FatalErrorDetails;
 }
 
 interface Applied {
@@ -106,7 +108,10 @@ export function openPaneAttempt(
     allows: (gesture: symbol | null) => gesture === token && canAct(),
   };
 
-  function close(reason: Exclude<PaneStatus, "checking" | "granted"> | "left") {
+  function close(
+    reason: Exclude<PaneStatus, "checking" | "granted"> | "left",
+    hostUpdate: FatalErrorDetails | null,
+  ) {
     if (disposed) return;
     disposed = true;
     if (
@@ -130,7 +135,12 @@ export function openPaneAttempt(
     grant = null;
     abort.abort(reason);
     opening.close();
-    if (reason !== "left") publish({ status: reason, surface: null });
+    if (reason !== "left")
+      publish({
+        status: reason,
+        surface: null,
+        ...(hostUpdate && { hostUpdate }),
+      });
   }
 
   function acceptsPosition(cut: OpenViewCut) {
@@ -214,7 +224,10 @@ export function openPaneAttempt(
       installed = true;
       if (shown.page.content.kind === "lastView")
         openingPaneStage(input, "still-b");
-      if (!shown.page.cut.empty) openingPaneStage(input, "useful-paint");
+      // A chat receipt installs the window even if a newer jump is pending.
+      // Only the focused text observer can credit its selected occurrence.
+      if (!shown.page.cut.empty && shown.page.content.kind !== "chat")
+        openingPaneStage(input, "useful-paint");
       const anchor = pendingAnchor;
       if (anchor !== null) advanceWindow();
       opening.receipt(shown.offerId, true);
@@ -376,7 +389,7 @@ export function openPaneAttempt(
         grant.environmentId !== event.environmentId ||
         JSON.stringify(grant.home) !== JSON.stringify(event.home)
       )
-        close("unavailable");
+        close("unavailable", null);
       return;
     }
     grant = event;
@@ -402,12 +415,12 @@ export function openPaneAttempt(
         readId: event.readId,
         apply,
         stage,
-        fail: () => close("unavailable"),
+        fail: () => close("unavailable", null),
       };
       try {
         prepare(preparation);
       } catch {
-        close("unavailable");
+        close("unavailable", null);
       }
       return;
     }
@@ -473,9 +486,12 @@ export function openPaneAttempt(
   });
   function leave() {
     const reason: unknown = task?.signal.reason;
-    close(reason === "withdrawn" || reason === "unavailable" ? reason : "left");
+    close(
+      reason === "withdrawn" || reason === "unavailable" ? reason : "left",
+      null,
+    );
   }
   if (task?.signal.aborted) leave();
   else task?.signal.addEventListener("abort", leave, { once: true });
-  return () => close("left");
+  return () => close("left", null);
 }

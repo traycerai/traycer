@@ -797,6 +797,7 @@ export class BrowserViewManager {
       });
       return false;
     }
+    delete entry.frameKeys;
     entry.surfaceBindingId = input.bindingId;
     this.shownGuests.add(entry);
     if (
@@ -835,7 +836,13 @@ export class BrowserViewManager {
       this.isEntryOnScreen(entry);
     if (!current()) return false;
     try {
-      return (await waitForVisibleGuestFrame(entry)) && current();
+      if (
+        !(await waitForVisibleGuestFrame(entry, input.visibleSince)) ||
+        !current()
+      )
+        return false;
+      entry.frameKeys = new Set();
+      return true;
     } catch {
       // A navigation can destroy the isolated world before either frame.
       return false;
@@ -1505,6 +1512,7 @@ export class BrowserViewManager {
     this.annotations.end(entry, "tile-close");
     entry.desiredVisible = false;
     this.entries.detachSurface(entry);
+    delete entry.frameKeys;
     entry.surfaceBindingId = null;
     entry.rendererResetPending = false;
     // LAST, once every field the reading depends on has moved: `viewed` is

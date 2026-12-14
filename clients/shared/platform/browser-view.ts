@@ -310,6 +310,8 @@ export interface BrowserViewAttachSurface extends BrowserViewNativeTabCapability
 /** One live task placement. Its binding id is unique to the opening attempt. */
 export interface BrowserViewGuestFrameRequest extends BrowserViewAttachSurface {
   readonly navigationAttempt: number;
+  /** Chromium timeOrigin + now at placement or its most recent invalidation. */
+  readonly visibleSince: number;
 }
 
 export interface BrowserViewDetachSurface extends BrowserViewNativeTabCapability {

@@ -12,6 +12,10 @@ import type {
   OpenViewRead,
   OpenViewRequest,
 } from "@traycer/protocol/host/open-view";
+import {
+  canvasOpeningCut,
+  type CanvasSubscribeServerFrameV10,
+} from "@traycer/protocol/host/epic/canvas-subscribe";
 import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
 import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
@@ -20,6 +24,7 @@ import { OpenViewClient } from "@traycer-clients/shared/host-transport/open-view
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { CommGraphCloudSubscriptionManager } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import type { CommGraphCloudSubscriptionHandlers } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -31,6 +36,7 @@ import {
 import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { RecordOpeningSurface } from "../record-opening-surface";
+import * as recordOpeningPrepare from "../record-opening-prepare";
 import { InstalledRecord, stageRecordRead } from "../record-opening-read";
 import {
   positionKey,
@@ -46,6 +52,8 @@ import type {
 } from "../../opening/selected-pane";
 
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const EPIC_ID = "task-record-opening";
@@ -58,6 +66,9 @@ const state = vi.hoisted(() => ({
   handle: null as OpenEpicStoreHandle | null,
   deletedLoading: false,
   graphMode: "graph" as "graph" | "office" | "empty",
+  recordsHub: false,
+  recordsHubHosts: [] as string[],
+  yjsLayoutReads: 0,
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -72,6 +83,12 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (value: unknown) => unknown) =>
     selector({ isDirty: false, unsyncedQueueSize: 0 }),
+}));
+vi.mock("@/hooks/host/use-host-records-hub", () => ({
+  useHostRecordsHubQuery: (hostId: string | null) => {
+    state.recordsHubHosts.push(hostId ?? "");
+    return { data: { recordsHub: state.recordsHub }, isError: false };
+  },
 }));
 vi.mock("@/lib/epic-selectors", () => ({
   useHeldEpicArtifactBody: () => null,
@@ -91,7 +108,16 @@ vi.mock("../deleted-artifacts-tile", () => ({
   ),
 }));
 vi.mock("../object-artifact-tile", () => ({
-  ObjectArtifactTile: () => <div data-testid="ordinary-object-tile" />,
+  ObjectArtifactTile: ({
+    openingLayout,
+  }: {
+    openingLayout?: { getSnapshot: () => { layout: { title: string } } };
+  }) => (
+    <div
+      data-testid="ordinary-object-tile"
+      data-layout-title={openingLayout?.getSnapshot().layout.title}
+    />
+  ),
 }));
 vi.mock("../spec-tile", () => ({
   SpecTile: () => <div data-testid="ordinary-spec-content" />,
@@ -99,9 +125,18 @@ vi.mock("../spec-tile", () => ({
 vi.mock("../review-tile", () => ({ ReviewTile: () => null }));
 vi.mock("../story-tile", () => ({ StoryTile: () => null }));
 vi.mock("../ticket-tile", () => ({ TicketTile: () => null }));
-vi.mock("@/components/canvas-artifact/use-canvas-layout", () => ({
-  useCanvasLayoutDocument: () => null,
-}));
+vi.mock(
+  "@/components/canvas-artifact/use-canvas-layout",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/canvas-artifact/use-canvas-layout")
+    >()),
+    useCanvasLayoutDocument: () => {
+      state.yjsLayoutReads += 1;
+      return null;
+    },
+  }),
+);
 vi.mock(
   "@traycer-clients/shared/replica-runtime/worker/artifact-opening",
   () => ({
@@ -179,8 +214,8 @@ function createTaskHandle(): OpenEpicStoreHandle {
 function createPane<R extends EpicCanvasTileRef>(
   node: R,
   request: OpenViewRequest,
+  client: FakeStreamClient,
 ): SelectedPaneProps<R> {
-  const client = new FakeStreamClient(true);
   const opening = new OpenViewClient({
     client,
     request,
@@ -264,6 +299,9 @@ function cloudEvent(): HostCommunicationGraphCloudFeedEvent {
 }
 
 beforeEach(() => {
+  state.recordsHub = false;
+  state.recordsHubHosts.length = 0;
+  state.yjsLayoutReads = 0;
   useAuthStore.setState({
     status: "signed-in",
     profile: { userId: USER_ID, userName: "Record viewer", email: "" },
@@ -277,6 +315,9 @@ afterEach(() => {
   state.handle = null;
   state.deletedLoading = false;
   state.graphMode = "graph";
+  state.recordsHub = false;
+  state.recordsHubHosts.length = 0;
+  state.yjsLayoutReads = 0;
   __getOpenEpicRegistryForTests().disposeAll();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
@@ -354,6 +395,198 @@ function readPerfStages(calls: ReadonlyArray<ReadonlyArray<unknown>>) {
 }
 
 describe("RecordOpeningSurface", () => {
+  it("holds Yjs canvas preview paint on records hosts until the records snapshot arrives", async () => {
+    state.recordsHub = true;
+    const node: EpicArtifactRef = {
+      id: "records-canvas",
+      instanceId: "records-canvas-pane",
+      type: "canvas",
+      name: "Canvas",
+      hostId: HOST_ID,
+    };
+    const resource = recordOpeningResource(node);
+    if (!resource) throw new Error("Expected a canvas opening destination");
+    expect(resource).toMatchObject({ kind: "artifact", canvas: true });
+    const request = createRequest(resource);
+    const client = new FakeStreamClient(true);
+    const openRecordBody = vi.spyOn(recordOpeningPrepare, "openRecordBody");
+    const apply = vi.fn<SelectedPaneProps["apply"]>();
+    const pane = { ...createPane(node, request, client), apply };
+    const preview = {
+      cut: {
+        revision: "1".repeat(64),
+        anchor: "1".repeat(64) + "/board:stale",
+        empty: false,
+        window: 0,
+      },
+      content: {
+        kind: "artifact" as const,
+        text: "Stale Yjs canvas",
+        rows: [
+          {
+            id: "board:stale",
+            text: "Stale Yjs canvas",
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 80,
+          },
+        ],
+        truncated: false,
+      },
+      before: null,
+      after: null,
+    };
+    const view = render(
+      <TabHostContext.Provider value={HOST_ID}>
+        <RecordOpeningSurface {...pane} phase="preview" preview={preview} />
+      </TabHostContext.Provider>,
+    );
+
+    expect(screen.queryByText("Stale Yjs canvas")).toBeNull();
+    expect(pane.onPaint).not.toHaveBeenCalled();
+    expect(
+      client.subscribes.filter(({ method }) => method === "canvas.subscribe"),
+    ).toHaveLength(0);
+    expect(state.recordsHubHosts).toContain(HOST_ID);
+
+    const handle = createTaskHandle();
+    state.handle = handle;
+    const canvasProjection: ArtifactProjection = {
+      id: node.id,
+      kind: "canvas",
+      title: node.name,
+      folderName: node.id,
+      parentId: null,
+      artifactRoomId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      status: null,
+      createdManually: true,
+    };
+    handle.store.setState((current) => ({
+      ...current,
+      artifacts: {
+        allIds: [...current.artifacts.allIds, node.id],
+        byId: { ...current.artifacts.byId, [node.id]: canvasProjection },
+      },
+    }));
+    view.rerender(
+      <TabHostContext.Provider value={HOST_ID}>
+        <RecordOpeningSurface {...pane} phase="waiting" />
+      </TabHostContext.Provider>,
+    );
+    const canvasOpen = client.subscribesAtVersion.find(
+      ({ method }) => method === "canvas.subscribe",
+    );
+    expect(canvasOpen).toMatchObject({
+      method: "canvas.subscribe",
+      schemaVersion: { major: 1, minor: 1 },
+      params: {
+        epicId: EPIC_ID,
+        artifactId: node.id,
+        opening: pane.binding,
+      },
+    });
+    expect(screen.queryByText("Stale Yjs canvas")).toBeNull();
+    expect(pane.onPaint).not.toHaveBeenCalled();
+    expect(state.yjsLayoutReads).toBe(0);
+    expect(openRecordBody).not.toHaveBeenCalled();
+    expect(pane.apply).not.toHaveBeenCalled();
+    expect(
+      client.subscribes.filter(({ method }) => method === "artifact.subscribe"),
+    ).toHaveLength(0);
+
+    const snapshot: CanvasSubscribeServerFrameV10 = {
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      artifactId: node.id,
+      snapshot: {
+        v: 1,
+        title: "Records canvas",
+        pages: [{ id: "page-1", name: "Records page", pos: "a0" }],
+        boards: {},
+        order: [],
+        notes: {},
+        extra: {},
+      },
+      canUndo: false,
+      canRedo: false,
+      revision: 1,
+      byteLength: 128,
+      tooLarge: false,
+      readOnly: false,
+    };
+    const canvasSession = client.sessions.find(
+      (_session, index) =>
+        client.subscribes[index]?.method === "canvas.subscribe",
+    );
+    if (!canvasSession)
+      throw new Error("expected the records canvas subscription");
+    const controlSession = client.sessions.find(
+      (_session, index) => client.subscribes[index]?.method === "epic.openView",
+    );
+    if (!controlSession)
+      throw new Error("expected the open-view control session");
+    controlSession.negotiatedSchemaVersion = { major: 1, minor: 0 };
+    await act(async () => {
+      canvasSession.emit(snapshot, null);
+      await Promise.resolve();
+    });
+    expect(pane.apply).not.toHaveBeenCalled();
+    expect(pane.onPaint).not.toHaveBeenCalled();
+    expect(screen.queryByText("Records page")).toBeNull();
+
+    const cut = canvasOpeningCut(snapshot);
+    const confirmation: OpenViewConfirmation = {
+      kind: "openViewConfirmed",
+      hasBinaryPayload: false,
+      binding: pane.binding,
+      subscriberId: pane.subscriberId,
+      cut,
+      confirmationId: "records-canvas-confirmation",
+      readId: null,
+    };
+    await act(async () => {
+      canvasSession.emit(confirmation, null);
+      await Promise.resolve();
+    });
+    expect(pane.apply).toHaveBeenCalledOnce();
+    expect(pane.onPaint).not.toHaveBeenCalled();
+    const applied = apply.mock.calls.at(0);
+    if (!applied) throw new Error("Expected the confirmed records layout");
+    const admitted = { cut: applied[1], payload: applied[2] };
+    view.rerender(
+      <TabHostContext.Provider value={HOST_ID}>
+        <RecordOpeningSurface
+          {...pane}
+          phase="confirmed"
+          authoritative={admitted.payload}
+          cut={admitted.cut}
+        />
+      </TabHostContext.Provider>,
+    );
+    expect(screen.getByText("Records page")).toBeTruthy();
+    expect(pane.onPaint).toHaveBeenCalledOnce();
+    expect(state.yjsLayoutReads).toBe(0);
+
+    view.rerender(
+      <TabHostContext.Provider value={HOST_ID}>
+        <RecordOpeningSurface
+          {...pane}
+          phase="live"
+          authoritative={admitted.payload}
+          cut={admitted.cut}
+        />
+      </TabHostContext.Provider>,
+    );
+    expect(
+      screen
+        .getByTestId("ordinary-object-tile")
+        .getAttribute("data-layout-title"),
+    ).toBe("Records canvas");
+  });
+
   it("acknowledges an undecodable preview without losing the ordinary file viewer", () => {
     state.handle = createTaskHandle();
     const node = {
@@ -365,7 +598,11 @@ describe("RecordOpeningSurface", () => {
     } as const;
     const resource = recordOpeningResource(node);
     if (!resource) throw new Error("Expected an artifact destination");
-    const pane = createPane(node, createRequest(resource));
+    const pane = createPane(
+      node,
+      createRequest(resource),
+      new FakeStreamClient(true),
+    );
     const onUnavailable = vi.fn();
     const authoritative = new InstalledRecord({
       kind: "artifact",
@@ -407,7 +644,11 @@ describe("RecordOpeningSurface", () => {
     rememberPosition(positionKey(node.instanceId), { anchor, offset: 0 });
     const resource = recordOpeningResource(node);
     if (!resource) throw new Error("Expected the saved spec destination");
-    const pane = createPane(node, createRequest(resource));
+    const pane = createPane(
+      node,
+      createRequest(resource),
+      new FakeStreamClient(true),
+    );
     const text = "Saved block thirty";
     render(
       <RecordOpeningSurface
@@ -578,6 +819,7 @@ describe("RecordOpeningSurface", () => {
       ...createPane(
         makeCommGraphTileRef(EPIC_ID),
         createRequest({ kind: "graph" }),
+        new FakeStreamClient(true),
       ),
       authoritative: manager,
     };
@@ -597,6 +839,7 @@ describe("RecordOpeningSurface", () => {
       ...createPane(
         makeDeletedArtifactsTileRef(EPIC_ID, HOST_ID),
         createRequest({ kind: "deleted" }),
+        new FakeStreamClient(true),
       ),
       authoritative: new InstalledRecord({
         kind: "deleted",
@@ -617,7 +860,7 @@ describe("RecordOpeningSurface", () => {
       ...createRequest({ kind: "blank" }),
       paneId: node.instanceId,
     };
-    const pane = createPane(node, request);
+    const pane = createPane(node, request, new FakeStreamClient(true));
     const read: OpenViewRead = {
       readId: "blank-read",
       manifestId: null,
@@ -684,6 +927,10 @@ describe("RecordOpeningSurface", () => {
     const node = makeCommGraphTileRef(EPIC_ID);
     const request = createRequest({ kind: "graph" });
     const preparations: PanePreparation[] = [];
+    const prepare = (pane: PanePreparation) => {
+      preparations.push(pane);
+    };
+    const retry = vi.fn();
     const input = {
       request,
       client,
@@ -704,6 +951,7 @@ describe("RecordOpeningSurface", () => {
         },
         "link",
       );
+      const startedAt = performance.now();
       const renderSlot = () => (
         <div
           data-testid="bound-graph-pane"
@@ -711,13 +959,13 @@ describe("RecordOpeningSurface", () => {
           data-active="true"
         >
           <OpeningSlot
-            startedAt={performance.now()}
+            startedAt={startedAt}
             journey={1}
             input={input}
             hostId={HOST_ID}
-            prepare={(pane) => preparations.push(pane)}
+            prepare={prepare}
             render={RecordOpeningSurface}
-            retry={vi.fn()}
+            retry={retry}
           />
         </div>
       );
@@ -812,7 +1060,6 @@ describe("RecordOpeningSurface", () => {
         state.handle = createTaskHandle();
         view.rerender(renderSlot());
       });
-      expect(screen.getByTestId("ordinary-graph-content")).toBeTruthy();
       await act(async () => {
         await Promise.resolve();
         vi.advanceTimersByTime(50);
@@ -843,6 +1090,10 @@ describe("RecordOpeningSurface", () => {
     const node = makeDeletedArtifactsTileRef(EPIC_ID, HOST_ID);
     const request = createRequest({ kind: "deleted" });
     const preparations: PanePreparation[] = [];
+    const prepare = (pane: PanePreparation) => {
+      preparations.push(pane);
+    };
+    const retry = vi.fn();
     const input = {
       request,
       client,
@@ -863,6 +1114,7 @@ describe("RecordOpeningSurface", () => {
         },
         "link",
       );
+      const startedAt = performance.now();
       const renderSlot = () => (
         <div
           data-testid="bound-deleted-pane"
@@ -870,13 +1122,13 @@ describe("RecordOpeningSurface", () => {
           data-active="true"
         >
           <OpeningSlot
-            startedAt={performance.now()}
+            startedAt={startedAt}
             journey={1}
             input={input}
             hostId={HOST_ID}
-            prepare={(pane) => preparations.push(pane)}
+            prepare={prepare}
             render={RecordOpeningSurface}
-            retry={vi.fn()}
+            retry={retry}
           />
         </div>
       );

@@ -12,6 +12,7 @@ import {
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import type { ChatTileOpening } from "@/lib/chats/chat-tile-surface-owner";
 import { STREAM_FLUSH_COORDINATOR } from "@/lib/registries/chat-session-registry";
 import { purgeOpeningDrafts } from "@/lib/persist/opening-chat-drafts";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -42,6 +43,7 @@ export class AppliedChat {
   constructor(
     readonly handle: ChatSessionStoreHandle,
     readonly pool: ChatBoundAtRestClient | null,
+    readonly opening: ChatTileOpening,
   ) {}
 
   covers(cut: OpenViewCut, owner: string): boolean {
@@ -173,6 +175,7 @@ export function prepareChatOpening(
     !signal.aborted &&
     opening.permits() &&
     useAuthStore.getState().profile?.userId === userId;
+  const canAct = () => current() && opening.canAct();
   const apply = (cut: OpenViewCut) => {
     if (!current() || !applied.covers(cut, ownerUserId)) return false;
     props.apply(subscriberId, cut, applied);
@@ -191,7 +194,7 @@ export function prepareChatOpening(
     onProviderAuthError: null,
     wakeTransport: null,
     backgroundRecovery: true,
-    opening: { canAct: () => current() && opening.canAct() },
+    opening: { canAct },
     streamClientFactory: (_epic, _chat, callbacks) => {
       // A replacement always needs a new reservation and proof.
       if (attached || signal.aborted)
@@ -250,7 +253,14 @@ export function prepareChatOpening(
       });
     },
   });
-  const applied = new AppliedChat(handle, reader);
+  const applied = new AppliedChat(handle, reader, {
+    hostId: node.hostId,
+    instanceId: node.instanceId,
+    ownerUserId,
+    expectationToken: held === null ? null : held.token,
+    permits: current,
+    canAct,
+  });
   let matched = false;
   const stop = handle.store.subscribe((state) => {
     if (!state.snapshotLoaded || signal.aborted) return;

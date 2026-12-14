@@ -125,16 +125,13 @@ function pane(
   rig: RecordingClient,
   attemptId: string,
   authorize: boolean,
+  paneId: string,
+  generation: number,
 ): {
   value: Parameters<typeof bindOpeningArtifact>[1];
   controller: AbortController;
   fail: Mock<() => void>;
-  seed: Mock<
-    (
-      guid: string,
-      cut: Parameters<Parameters<typeof bindOpeningArtifact>[1]["seed"]>[1],
-    ) => void
-  >;
+  seed: Mock<Parameters<typeof bindOpeningArtifact>[1]["seed"]>;
 } {
   const control = new AbortController();
   const opening = new OpenViewClient({
@@ -145,8 +142,8 @@ function pane(
       hostId: "host-1",
       home: { kind: "local", hostId: "host-1", generation: 4 },
       windowId: "window-1",
-      paneId: "pane-1",
-      generation: 2,
+      paneId,
+      generation,
       resource: { kind: "artifact", artifactId: "artifact-1", target: null },
       preview: null,
     },
@@ -183,19 +180,14 @@ function pane(
     );
   }
   const fail = vi.fn<() => void>();
-  const seed =
-    vi.fn<
-      (
-        guid: string,
-        cut: Parameters<Parameters<typeof bindOpeningArtifact>[1]["seed"]>[1],
-      ) => void
-    >();
+  const seed = vi.fn<Parameters<typeof bindOpeningArtifact>[1]["seed"]>();
   return {
     value: {
       epicId: "epic-1",
       artifactId: "artifact-1",
       opening,
       signal: control.signal,
+      generation: () => undefined,
       seed,
       confirm: vi.fn(),
       fail,
@@ -207,9 +199,9 @@ function pane(
 }
 
 describe("artifact opening worker lane", () => {
-  it("retains one ordinary body lane, rejects duplicate leases, and ignores a replaced session", () => {
+  it("retains one body lane across an aborted pane and ignores stale frames", () => {
     const rig = recordingClient(true);
-    const first = pane(rig, "attempt-1", true);
+    const first = pane(rig, "attempt-1", true, "pane-1", 1);
     bindOpeningArtifact(rig.client, first.value);
     const lane = subscribeOpeningArtifact(rig.client, () => ({
       epicId: "epic-1",
@@ -237,12 +229,16 @@ describe("artifact opening worker lane", () => {
       },
     } satisfies StreamFrameEnvelope;
     firstBody?.emit(seed, new Uint8Array([1]));
-    expect(first.seed).toHaveBeenCalledWith("doc-guid-1", seed.openingCut);
+    expect(first.seed).toHaveBeenCalledWith(
+      "doc-guid-1",
+      seed.openingCut,
+      undefined,
+    );
     expect(events).toEqual([seed]);
 
     first.controller.abort();
     expect(firstBody?.close).toHaveBeenCalledTimes(1);
-    const second = pane(rig, "attempt-2", true);
+    const second = pane(rig, "attempt-2", true, "pane-2", 2);
     bindOpeningArtifact(rig.client, second.value);
     const bodySessions = rig.sessions("artifact.subscribe");
     expect(bodySessions).toHaveLength(2);
@@ -251,25 +247,160 @@ describe("artifact opening worker lane", () => {
     expect(second.seed).toHaveBeenCalledTimes(1);
     expect(events).toEqual([seed, seed]);
 
-    const duplicate = pane(rig, "attempt-3", true);
-    bindOpeningArtifact(rig.client, duplicate.value);
-    expect(duplicate.fail).toHaveBeenCalledTimes(1);
+    expect(second.fail).not.toHaveBeenCalled();
     expect(rig.sessions("artifact.subscribe")).toHaveLength(2);
     lane.close();
     first.value.opening.close();
     second.value.opening.close();
-    duplicate.value.opening.close();
   });
+
+  it.each(["non-writer", "writer"] as const)(
+    "keeps two confirmed panes on one body lane when the %s aborts",
+    (abortedPane) => {
+      const rig = recordingClient(true);
+      const first = pane(rig, "attempt-writer", true, "pane-writer", 1);
+      const second = pane(rig, "attempt-survivor", true, "pane-survivor", 1);
+      bindOpeningArtifact(rig.client, first.value);
+      const lane = subscribeOpeningArtifact(rig.client, () => ({
+        epicId: "epic-1",
+        artifactId: "artifact-1",
+        authorityEpoch: "epoch-1",
+      }));
+      if (!lane)
+        throw new Error("expected the registered artifact subscription");
+      const events: StreamFrameEnvelope[] = [];
+      lane.onServerFrame((frame) => events.push(frame));
+
+      bindOpeningArtifact(rig.client, second.value);
+      const bodies = rig.sessions("artifact.subscribe");
+      expect(first.fail).not.toHaveBeenCalled();
+      expect(second.fail).not.toHaveBeenCalled();
+      expect(bodies).toHaveLength(2);
+
+      const cut = {
+        revision: "same-revision",
+        anchor: "block:1",
+        window: 0,
+        empty: false,
+      } as const;
+      const seed = {
+        kind: "doc",
+        hasBinaryPayload: true,
+        authorityEpoch: "epoch-1",
+        artifactId: "artifact-1",
+        docGuid: "shared-doc-guid",
+        stateVectorBase64: "",
+        openingCut: cut,
+      } satisfies StreamFrameEnvelope;
+      const confirmations = [first, second].map((entry, index) => {
+        const binding = entry.value.opening.binding;
+        if (!binding) throw new Error("expected each pane's bound attempt");
+        const confirmation: OpenViewConfirmation = {
+          kind: "openViewConfirmed",
+          hasBinaryPayload: false,
+          binding,
+          subscriberId: `subscriber-${binding.attemptId}`,
+          cut,
+          confirmationId: `confirmation-${index}`,
+          readId: null,
+        };
+        return { entry, binding, confirmation };
+      });
+      for (const [index, body] of bodies.entries()) {
+        const confirmed = confirmations[index];
+        if (!confirmed)
+          throw new Error("expected the matching pane confirmation");
+        body.emitStatus("open");
+        body.emit(seed, new Uint8Array([1]));
+        body.emit(confirmed.confirmation, null);
+        expect(confirmed.entry.seed).toHaveBeenCalledWith(
+          "shared-doc-guid",
+          cut,
+          undefined,
+        );
+        expect(confirmed.entry.value.confirm).toHaveBeenCalledWith(
+          confirmed.confirmation,
+        );
+        confirmed.entry.value.opening.confirmApplied(
+          confirmed.confirmation,
+          (accepted) => confirmed.entry.value.opening.painted(accepted),
+        );
+        rig.sessions("epic.openView")[index]?.emit(
+          {
+            kind: "ready",
+            hasBinaryPayload: false,
+            binding: confirmed.binding,
+            confirmationId: confirmed.confirmation.confirmationId,
+            canWrite: true,
+          },
+          null,
+        );
+        activateOpeningArtifact(
+          rig.client,
+          "epic-1",
+          "artifact-1",
+          confirmed.entry.controller.signal,
+        );
+      }
+      expect(events.filter((frame) => frame.kind === "doc")).toEqual([seed]);
+      expect(first.seed).toHaveBeenCalledTimes(1);
+      expect(second.seed).toHaveBeenCalledTimes(1);
+
+      lane.sendClientFrame(
+        {
+          kind: "applyUpdate",
+          artifactId: "artifact-1",
+          docGuid: "shared-doc-guid",
+          hasBinaryPayload: true,
+        },
+        new Uint8Array([2]),
+      );
+      expect(bodies[0]?.sent).toHaveLength(1);
+      expect(bodies[1]?.sent).toHaveLength(0);
+      bodies[0]?.emit(
+        {
+          kind: "docAck",
+          hasBinaryPayload: false,
+          authorityEpoch: "epoch-1",
+          artifactId: "artifact-1",
+          docGuid: "shared-doc-guid",
+          coverageStateVectorBase64: "",
+        },
+        null,
+      );
+
+      const writerAborted = abortedPane === "writer";
+      const departed = writerAborted ? first : second;
+      const departedBody = writerAborted ? bodies[0] : bodies[1];
+      const survivorBody = writerAborted ? bodies[1] : bodies[0];
+      departed.controller.abort();
+      lane.sendClientFrame(
+        {
+          kind: "applyUpdate",
+          artifactId: "artifact-1",
+          docGuid: "shared-doc-guid",
+          hasBinaryPayload: true,
+        },
+        new Uint8Array([3]),
+      );
+      expect(survivorBody?.sent).toHaveLength(writerAborted ? 1 : 2);
+      expect(departedBody?.sent).toHaveLength(writerAborted ? 1 : 0);
+
+      lane.close();
+      first.value.opening.close();
+      second.value.opening.close();
+    },
+  );
 
   it("does not open without permission and drops writes after permission is lost", () => {
     const rig = recordingClient(true);
-    const denied = pane(rig, "attempt-denied", false);
+    const denied = pane(rig, "attempt-denied", false, "pane-denied", 1);
     bindOpeningArtifact(rig.client, denied.value);
     expect(denied.fail).toHaveBeenCalledTimes(1);
     expect(rig.sessions("artifact.subscribe")).toHaveLength(0);
     denied.value.opening.close();
 
-    const admitted = pane(rig, "attempt-admitted", true);
+    const admitted = pane(rig, "attempt-admitted", true, "pane-admitted", 1);
     bindOpeningArtifact(rig.client, admitted.value);
     const lane = subscribeOpeningArtifact(rig.client, () => ({
       epicId: "epic-1",
@@ -322,7 +453,7 @@ describe("artifact opening worker lane", () => {
       ordinary?.emit(ordinarySeed, new Uint8Array([1]));
       expect(events).toEqual([ordinarySeed]);
 
-      const selected = pane(rig, "attempt-selected", true);
+      const selected = pane(rig, "attempt-selected", true, "pane-selected", 1);
       bindOpeningArtifact(rig.client, selected.value);
       expect(ordinary?.close).toHaveBeenCalledTimes(1);
       expect(rig.sessions("artifact.subscribe")).toHaveLength(2);

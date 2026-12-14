@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { render } from "@testing-library/react";
 import type {
   OpenViewConfirmation,
   OpenViewCut,
@@ -12,11 +14,19 @@ import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testi
 import {
   abandonTaskOpen,
   commitOpeningPane,
+  selectPane,
   selectRoute,
+  withTaskInput,
 } from "@/lib/perf/task-open";
 import { TaskAdmission } from "@/lib/registries/task-presentation";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { ChatOpeningPreview } from "../../renderers/chat-opening-preview";
 import type { PanePreparation } from "../selected-pane";
-import { openPaneAttempt, type PaneSnapshot } from "../pane-attempt";
+import {
+  openPaneAttempt,
+  type PaneInputs,
+  type PaneSnapshot,
+} from "../pane-attempt";
 
 const binding = { attemptId: "attempt-a", viewId: "view-a" };
 const subscriberId = "subscriber-a";
@@ -81,6 +91,7 @@ function confirmation(options: {
 }
 
 function harness(options: {
+  readonly destination?: Pick<PaneInputs, "node" | "request">;
   readonly preview?: OpenViewRequest["preview"];
   readonly read?: string | null;
   readonly generation?: number;
@@ -90,12 +101,12 @@ function harness(options: {
   const client = options.client ?? new FakeStreamClient(true);
   const snapshots: PaneSnapshot[] = [];
   let preparation: PanePreparation | null = null;
-  const paneRequest = request(options.preview);
+  const paneRequest = options.destination?.request ?? request(options.preview);
   const leave = openPaneAttempt(
     {
       request: { ...paneRequest, generation: options.generation ?? 1 },
       client,
-      node: {
+      node: options.destination?.node ?? {
         type: "blank",
         id: "blank-a",
         instanceId: "tile-a",
@@ -666,16 +677,13 @@ describe("openPaneAttempt", () => {
   });
 });
 
-it("measures covered preview through read-only live-ready", () => {
+function recordOpening() {
   const key = "traycer:perf:telemetry";
   const previous = localStorage.getItem(key);
   localStorage.setItem(key, "1");
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const element = document.createElement("div");
   document.body.append(element);
-  let dispose: (() => void) | undefined;
-  let task: TaskAdmission | undefined;
-  let leave: (() => void) | undefined;
   const prefix = "[traycer-perf] ";
   const stages = () =>
     warn.mock.calls.flatMap(([line]) => {
@@ -687,6 +695,148 @@ it("measures covered preview through read-only live-ready", () => {
       return event.name === "task.open" ? [event.fields.stage] : [];
     });
 
+  function close() {
+    abandonTaskOpen();
+    element.remove();
+    if (previous === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, previous);
+    warn.mockRestore();
+  }
+  return { element, stages, close };
+}
+
+it.each([
+  {
+    selection: "matching",
+    expected: ["content-ready", "dom-ready", "useful-paint"],
+  },
+  {
+    selection: "superseded",
+    expected: ["superseded", "intent", "shell", "content-ready"],
+  },
+])(
+  "acknowledges a $selection chat preview and measures only the current jump",
+  ({ selection, expected }) => {
+    const node = {
+      type: "chat" as const,
+      id: "chat-a",
+      instanceId: "pane-a",
+      hostId: "host-a",
+      name: "Chat",
+    };
+    const { hostId, id: chatId, instanceId: instance } = node;
+    const tab = { epicId: "epic-a", tabId: "tab-a" };
+    const jump = (messageId: string) =>
+      withTaskInput(
+        "notification",
+        { hostId, id: chatId },
+        { kind: "message", id: messageId },
+        () => {
+          selectPane({ ...tab, instance }, performance.now(), "selection");
+          useChatTranscriptJumpStore
+            .getState()
+            .requestJump(hostId, chatId, { kind: "message", messageId });
+        },
+      );
+    const { element, stages, close } = recordOpening();
+    element.dataset.openBound = "";
+    element.dataset.active = "true";
+    const dispose = commitOpeningPane({ ...tab, hostId, node, element });
+    jump("first");
+    const rig = harness({
+      destination: {
+        node,
+        request: {
+          ...request(1),
+          resource: {
+            kind: "chat",
+            chatId,
+            ownerUserId: "owner",
+            publicId: null,
+            target: { kind: "message", messageId: "first" },
+          },
+        },
+      },
+    });
+    let unmount: (() => void) | undefined;
+    try {
+      rig.reserve();
+      rig.grant();
+      const row = { orderKey: "1", rowId: "first" };
+      const first: OpenViewPage = {
+        cut: {
+          ...cut(
+            0,
+            JSON.stringify({ kind: "occurrence", generation: "g", ...row }),
+          ),
+          anchorOrdinal: 1,
+        },
+        content: {
+          kind: "chat",
+          generation: "g",
+          atStart: true,
+          atEnd: true,
+          rows: [
+            {
+              ...row,
+              orderKey: "0",
+              text: "Same ID, earlier occurrence",
+              truncated: false,
+            },
+            { ...row, text: "First target", truncated: false },
+          ],
+        },
+        before: null,
+        after: null,
+      };
+      const beforeJump = stages().length;
+      if (selection === "superseded") jump("held");
+      rig.emit({
+        kind: "offer",
+        hasBinaryPayload: false,
+        binding,
+        offerId: "old",
+        page: first,
+      });
+      const view = render(
+        createElement(ChatOpeningPreview, {
+          pane: { ...rig.surface(), retry: vi.fn() },
+          page: first,
+          positionRef: { current: null },
+        }),
+        { container: element },
+      );
+      unmount = view.unmount;
+      const text = view.getByText("First target");
+      Object.defineProperty(text, "checkVisibility", { value: () => true });
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(text);
+      vi.spyOn(element, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 600, 600),
+      );
+      vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(20, 20, 120, 16),
+      );
+      vi.advanceTimersByTime(50);
+      expect(rig.session.framesOfKind("receipt")).toMatchObject([
+        { offerId: "old", installed: true },
+      ]);
+      expect(stages().slice(beforeJump)).toEqual(expected);
+    } finally {
+      unmount?.();
+      rig.leave();
+      dispose?.();
+      useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+      close();
+      vi.restoreAllMocks();
+    }
+  },
+);
+
+it("measures covered preview through read-only live-ready", () => {
+  const { element, stages, close } = recordOpening();
+  let dispose: (() => void) | undefined;
+  let task: TaskAdmission | undefined;
+  let leave: (() => void) | undefined;
   try {
     selectRoute({ epicId: "epic-a", tabId: "tab-a" }, "link");
     dispose = commitOpeningPane({
@@ -736,10 +886,6 @@ it("measures covered preview through read-only live-ready", () => {
     dispose?.();
     leave?.();
     task?.close("left");
-    abandonTaskOpen();
-    element.remove();
-    if (previous === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, previous);
-    warn.mockRestore();
+    close();
   }
 });

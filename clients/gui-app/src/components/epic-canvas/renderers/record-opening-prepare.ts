@@ -1,4 +1,6 @@
 import type { z } from "zod";
+import { canvasSubscribeV11 } from "@traycer/protocol/host/epic/canvas-subscribe";
+import { RecordsCanvasLayoutStore } from "@/components/canvas-artifact/records-canvas-layout-store";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { bindOpeningArtifact } from "@traycer-clients/shared/replica-runtime/worker/artifact-opening";
 import {
@@ -24,7 +26,10 @@ function confirm(
   pane: PanePreparation,
   cut: OpenViewCut,
   frame: OpenViewConfirmation,
-  install: () => OpenEpicStoreHandle | CommGraphCloudSubscriptionManager,
+  install: () =>
+    | OpenEpicStoreHandle
+    | CommGraphCloudSubscriptionManager
+    | RecordsCanvasLayoutStore,
 ) {
   if (pane.signal.aborted || !pane.opening.permits()) return;
   if (
@@ -45,6 +50,52 @@ function confirm(
 }
 
 const acquiring = new WeakSet<AbortSignal>();
+
+export function openRecordsCanvas(
+  pane: PanePreparation,
+  handle: OpenEpicStoreHandle,
+) {
+  const { client, signal, request, node, binding, opening, epicId, fail } =
+    pane;
+  if (signal.aborted || acquiring.has(signal)) return;
+  const state = handle.store.getState();
+  if (
+    node.type !== "canvas" ||
+    request.resource.kind !== "artifact" ||
+    !request.resource.canvas ||
+    request.resource.artifactId !== node.id ||
+    state.artifacts.byId[node.id]?.kind !== "canvas" ||
+    !client.subscribeAtVersion ||
+    !opening.permits()
+  )
+    return fail();
+  acquiring.add(signal);
+  const session = client.subscribeAtVersion(
+    "canvas.subscribe",
+    canvasSubscribeV11.schemaVersion,
+    {
+      epicId,
+      artifactId: node.id,
+      opening: binding,
+    },
+  );
+  const permits = () => !signal.aborted && opening.permits();
+  const store = new RecordsCanvasLayoutStore(
+    {
+      session,
+      permits,
+      canAct: () => !signal.aborted && opening.canAct(),
+      confirm: (current, cut, frame) =>
+        confirm(pane, cut, frame, () => current),
+      fail,
+    },
+    epicId,
+    node.id,
+  );
+  if (!permits()) store.dispose();
+  else signal.addEventListener("abort", () => store.dispose(), { once: true });
+}
+
 export function openRecordBody(
   pane: PanePreparation,
   handle: OpenEpicStoreHandle,
@@ -107,16 +158,10 @@ export function openRecordBody(
     signal,
     opening,
     fail,
-    seed(guid, cut) {
-      if (!complete)
-        seed = {
-          guid,
-          cut,
-          previous:
-            handle.store.getState().artifactRooms.bodyGenerationByArtifactId?.[
-              id
-            ],
-        };
+    generation: () =>
+      handle.store.getState().artifactRooms.bodyGenerationByArtifactId?.[id],
+    seed(guid, cut, previous) {
+      if (!complete) seed = { guid, cut, previous };
     },
     confirm(frame) {
       confirmation = frame;

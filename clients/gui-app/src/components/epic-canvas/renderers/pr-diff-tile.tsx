@@ -16,11 +16,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type {
-  PrDetailCore,
-  PrGetLocalDiffResponse,
-  PrGetLocalDiffSummaryResponseV11,
-} from "@traycer/protocol/host/pr-schemas";
+import type { PrDetailCore } from "@traycer/protocol/host/pr-schemas";
 import { prLocalDiffPathKey } from "@/lib/pr/pr-local-diff-file-key";
 import type { PrDiffTileRef } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -37,6 +33,8 @@ import {
   prLocalDiffTarget,
   usePrLocalDiffQuery,
   usePrLocalDiffSummaryQuery,
+  type PrLocalDiffResult,
+  type PrLocalDiffSummaryResult,
   type PrLocalDiffTarget,
 } from "@/hooks/pr/use-pr-local-diff";
 import { prQueryKeys } from "@/lib/query-keys/pr-query-keys";
@@ -109,11 +107,8 @@ interface PrDiffRangeMeta {
 }
 
 interface PrLocalDiffTileData {
-  readonly summaryQuery: UseQueryResult<
-    PrGetLocalDiffSummaryResponseV11,
-    HostRpcError
-  >;
-  readonly monolithQuery: UseQueryResult<PrGetLocalDiffResponse, HostRpcError>;
+  readonly summaryQuery: UseQueryResult<PrLocalDiffSummaryResult, HostRpcError>;
+  readonly monolithQuery: UseQueryResult<PrLocalDiffResult, HostRpcError>;
   readonly summaryUnsupported: boolean;
   /**
    * The summary response the tile may ACT on - `null` whenever the summary
@@ -124,13 +119,13 @@ interface PrLocalDiffTileData {
    * keeps calling the now-missing per-file method, and the monolith fallback
    * is fetched but never read.
    */
-  readonly summaryData: PrGetLocalDiffSummaryResponseV11 | null;
+  readonly summaryData: PrLocalDiffSummaryResult | null;
   /**
    * The monolith response the tile may ACT on - `null` outside fallback
    * mode. Gated HERE beside `summaryData`'s suppression so the two halves
    * of the one mode rule cannot diverge.
    */
-  readonly monolithData: PrGetLocalDiffResponse | null;
+  readonly monolithData: PrLocalDiffResult | null;
   readonly range: PrDiffRangeMeta | null;
   readonly isPending: boolean;
 }
@@ -195,7 +190,7 @@ function isMutableFileDiffEntry(query: Query): boolean {
 
 /** The OID pair naming a resolved summary range, for drift-recovery gating. */
 function summaryRangeKey(
-  summary: PrGetLocalDiffSummaryResponseV11 | null,
+  summary: PrLocalDiffSummaryResult | null,
 ): string | null {
   if (summary?.kind !== "summary") return null;
   return `${summary.mergeBaseOid}..${summary.localHeadOid}`;
@@ -221,8 +216,8 @@ function collapseAllFor(
 }
 
 function resolvedRangeMeta(
-  summary: PrGetLocalDiffSummaryResponseV11 | null,
-  monolith: PrGetLocalDiffResponse | null,
+  summary: PrLocalDiffSummaryResult | null,
+  monolith: PrLocalDiffResult | null,
   summaryUnsupported: boolean,
 ): PrDiffRangeMeta | null {
   if (summary?.kind === "summary") {

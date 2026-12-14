@@ -43,6 +43,29 @@ export interface PrLocalDiffTarget {
   readonly baseRefOid?: string;
 }
 
+interface PrLocalDiffDrift {
+  readonly kind: "drift";
+  readonly baseOid: string;
+  readonly localHeadOid: string;
+}
+
+export type PrLocalDiffResult = PrGetLocalDiffResponse | PrLocalDiffDrift;
+export type PrLocalDiffSummaryResult =
+  | PrGetLocalDiffSummaryResponseV11
+  | PrLocalDiffDrift;
+
+// Keep only the commit IDs when the checkout resolved a different range.
+// Neither its file list nor its patches belong in the authorized PR query.
+function exactPrRange<
+  T extends PrGetLocalDiffResponse | PrGetLocalDiffSummaryResponseV11,
+>(result: T, target: PrLocalDiffTarget): T | PrLocalDiffDrift {
+  if (result.kind === "unavailable") return result;
+  const { baseOid, localHeadOid } = result;
+  if (baseOid === target.baseRefOid && localHeadOid === target.headRefOid)
+    return result;
+  return { kind: "drift", baseOid, localHeadOid };
+}
+
 export function prLocalDiffTarget(
   core: PrDetailCore,
   epicId: string,
@@ -133,7 +156,7 @@ export function usePrLocalDiffQuery(args: {
   readonly target: PrLocalDiffTarget | null;
   readonly ignoreWhitespace: boolean;
   readonly enabled: boolean;
-}): UseQueryResult<PrGetLocalDiffResponse, HostRpcError> {
+}): UseQueryResult<PrLocalDiffResult, HostRpcError> {
   const hostId = useTabHostId();
   const client = useTabHostClient();
   const opening = use(ReviewOpeningContext);
@@ -152,7 +175,7 @@ export function usePrLocalDiffQuery(args: {
     // through `hostQueryKeys.scope`; adding it would refetch on client
     // identity drift alone.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
-    ...queryOptions<PrGetLocalDiffResponse, HostRpcError>({
+    ...queryOptions<PrLocalDiffResult, HostRpcError>({
       queryKey: [
         ...prQueryKeys.localDiff({
           hostId,
@@ -197,13 +220,7 @@ export function usePrLocalDiffQuery(args: {
             ),
           );
           if (!opening.permits()) throw new Error("PR opening expired.");
-          if (
-            result.kind === "diff" &&
-            (result.baseOid !== target.baseRefOid ||
-              result.localHeadOid !== target.headRefOid)
-          )
-            return { kind: "unavailable", reason: "ref-unavailable" };
-          return result;
+          return exactPrRange(result, target);
         }),
       staleTime: Infinity,
       gcTime: 10 * 60 * 1000,
@@ -247,7 +264,7 @@ export function usePrLocalDiffSummaryQuery(args: {
   readonly target: PrLocalDiffTarget | null;
   readonly ignoreWhitespace: boolean;
   readonly enabled: boolean;
-}): UseQueryResult<PrGetLocalDiffSummaryResponseV11, HostRpcError> {
+}): UseQueryResult<PrLocalDiffSummaryResult, HostRpcError> {
   const hostId = useTabHostId();
   const client = useTabHostClient();
   const opening = use(ReviewOpeningContext);
@@ -266,7 +283,7 @@ export function usePrLocalDiffSummaryQuery(args: {
     // through `hostQueryKeys.scope`; adding it would refetch on client
     // identity drift alone.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
-    ...queryOptions<PrGetLocalDiffSummaryResponseV11, HostRpcError>({
+    ...queryOptions<PrLocalDiffSummaryResult, HostRpcError>({
       queryKey: [
         ...prQueryKeys.localDiffSummary({
           hostId,
@@ -307,13 +324,7 @@ export function usePrLocalDiffSummaryQuery(args: {
             ),
           );
           if (!opening.permits()) throw new Error("PR opening expired.");
-          if (
-            result.kind === "summary" &&
-            (result.baseOid !== target.baseRefOid ||
-              result.localHeadOid !== target.headRefOid)
-          )
-            return { kind: "unavailable", reason: "ref-unavailable" };
-          return result;
+          return exactPrRange(result, target);
         }),
       // `staleTime: Infinity` is a FRESHNESS CONTRACT, not an immutability
       // claim - deliberately the monolith's exact posture. The key moves when

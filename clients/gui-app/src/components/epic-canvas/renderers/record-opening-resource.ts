@@ -44,6 +44,7 @@ export function recordOpeningResource(
       return {
         kind: "artifact",
         artifactId: node.id,
+        ...(node.type === "canvas" ? { canvas: true as const } : {}),
         target: savedTarget(node.instanceId),
       };
     case "html": {

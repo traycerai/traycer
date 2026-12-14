@@ -568,7 +568,6 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     const next: AttemptedNavigation = { url, echoSeen: false };
     attemptedNavigationRef.current = next;
   }, []);
-  const { control } = props.binding;
   const focusPage = useCallback((): void => {
     focusBrowserGuest(registrationId);
   }, [registrationId]);
@@ -583,7 +582,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   }, [registrationId]);
   const chrome = useElectronTabChrome({
     profile: sessionProfile,
-    control,
+    control: frame.control,
     surfaceServices: attachedBrowserView,
     tileKey,
     initialUrl: props.node.url,
@@ -637,14 +636,14 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     focusAddress,
   });
   const retryNavigation = useCallback(() => {
-    if (!frame.canAct() || viewport.watchOnly) return;
+    if (!frame.canNavigate()) return;
     // Bump the episode so the derived stall clears immediately on click,
     // before the re-driven navigation's own attempt echoes back.
     setRetryNonce((nonce) => nonce + 1);
     // Re-drive the intended navigation rather than reloading the wedged
     // about:blank the initial navigation never left.
     void navigateToUrl(props.node.url);
-  }, [frame, navigateToUrl, props.node.url, viewport.watchOnly]);
+  }, [frame, navigateToUrl, props.node.url]);
   useEffect(() => {
     if (browserView === null) return;
     const subscription = browserView.onTileCommand((event) => {
@@ -760,7 +759,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     shownCertificateError !== null,
     resolveTileOverlay(
       effectiveStatus,
-      surfaceReady,
+      surfaceReady && !blocked,
       navigationStalled,
       reading.documentCommitted,
     ),
@@ -790,20 +789,21 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         browserView={locked ? null : attachedBrowserView}
         tileKey={tileKey}
       />
+      <BrowserTileToolbar
+        navigationOnly={locked}
+        controller={{
+          ...chromeController,
+          disabled: frame.navigationDisabled,
+          computerName: remoteComputerName,
+          viewport: viewport.controller,
+        }}
+        loading={effectiveStatus === "loading"}
+        pictureInPicture={{
+          disabled: props.onConvertToPip === null,
+          convert: () => props.onConvertToPip?.(),
+        }}
+      />
       <div className="contents" inert={locked}>
-        <BrowserTileToolbar
-          controller={{
-            ...chromeController,
-            disabled: viewport.watchOnly,
-            computerName: remoteComputerName,
-            viewport: viewport.controller,
-          }}
-          loading={effectiveStatus === "loading"}
-          pictureInPicture={{
-            disabled: props.onConvertToPip === null,
-            convert: () => props.onConvertToPip?.(),
-          }}
-        />
         <BrowserViewportToolbar controller={viewport.controller} />
         <BrowserReleaseButton
           shown={viewport.canRelease}
@@ -851,8 +851,9 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
             surface={overlay.surface}
             reason={effectiveStatusReason}
             hostId={hostId}
-            retryDisabled={frame.hold}
+            retryDisabled={frame.navigationDisabled}
             onRetry={retryNavigation}
+            onReattach={retry}
           />
         </div>
         <GuestReconnect
@@ -899,9 +900,17 @@ function GuestReconnect(props: {
       data-open-fallback=""
     >
       {props.failed ? (
-        <Button size="sm" variant="outline" onClick={props.retry}>
-          Retry
-        </Button>
+        <>
+          <span role="status">No new frame from this tab.</span>
+          <Button
+            data-pane-navigation=""
+            size="sm"
+            variant="outline"
+            onClick={props.retry}
+          >
+            Retry
+          </Button>
+        </>
       ) : (
         <span role="status">Reconnecting to the browser…</span>
       )}
@@ -1018,6 +1027,7 @@ interface ElectronTabSurfaceStatusProps {
   readonly hostId: string;
   readonly retryDisabled?: boolean;
   readonly onRetry: () => void;
+  readonly onReattach: () => void;
 }
 
 /** Shows only lifecycle states reported by the native browser owner. */
@@ -1028,6 +1038,16 @@ function ElectronTabSurfaceStatus(props: ElectronTabSurfaceStatusProps) {
       <>
         <div className="text-ui-base font-medium">Browser tab unavailable</div>
         <ElectronTabSurfaceReason reason={props.reason} hostId={props.hostId} />
+        {recovery ? (
+          <Button
+            data-pane-navigation=""
+            size="sm"
+            variant="outline"
+            onClick={props.onReattach}
+          >
+            Retry
+          </Button>
+        ) : null}
         {recovery}
       </>
     );

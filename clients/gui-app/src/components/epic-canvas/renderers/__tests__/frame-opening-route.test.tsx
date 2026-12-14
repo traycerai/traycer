@@ -1,18 +1,22 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createElement, use, type ReactNode } from "react";
 import {
+  TaskAdmission,
   TaskPresentationContext,
   type TaskPresentation,
 } from "@/lib/registries/task-presentation";
 import type { SimulatorSessionsState } from "@/lib/simulator-view/simulator-sessions-coordinator";
 import type {
+  PendingBrowserSessionTileRef,
   ResolvedBrowserSessionTileRef,
   SimulatorTileRef,
 } from "@/stores/epics/canvas/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
   BrowserCrashRetryPendingContext,
   BrowserNativeHandoffContext,
+  BrowserNativeRecoveryContext,
 } from "@/components/browser-tile/browser-tile-placement-context";
 import type { BrowserSessionsState } from "../browser-sessions-context";
 import type { FrameTile } from "../frame-opening-prepare";
@@ -97,6 +101,7 @@ import { FrameOpeningRoute } from "../frame-opening-route";
 
 function OrdinaryRouteStub() {
   const pending = use(BrowserCrashRetryPendingContext);
+  const recovery = use(BrowserNativeRecoveryContext);
   return (
     <div data-testid="ordinary-route">
       <button type="button" onClick={() => pending?.(true)}>
@@ -105,15 +110,55 @@ function OrdinaryRouteStub() {
       <button type="button" onClick={() => pending?.(false)}>
         Finish recovery
       </button>
+      {recovery}
     </div>
   );
 }
 
-const task = (signal: AbortSignal) =>
-  ({
-    ready: true,
-    task: { signal, opening: { permits: () => !signal.aborted } },
-  }) as TaskPresentation;
+const admissions: TaskAdmission[] = [];
+
+function createTaskPresentation(): TaskPresentation {
+  const client = new FakeStreamClient(true);
+  const admission = new TaskAdmission({
+    epicId: "epic-1",
+    hostId: "host-1",
+    userId: "viewer-1",
+    transport: null,
+    retained: client,
+    changed: () => undefined,
+  });
+  admissions.push(admission);
+  const session = client.sessions.at(0);
+  if (session === undefined) throw new Error("expected task stream");
+  session.negotiatedSchemaVersion = { major: 1, minor: 0 };
+  const binding = { attemptId: "attempt-1", viewId: "view-1" };
+  session.emit(
+    {
+      kind: "reserved",
+      hasBinaryPayload: false,
+      binding,
+      subscriberId: "sub-1",
+      readId: null,
+      preview: null,
+    },
+    null,
+  );
+  session.emit(
+    {
+      kind: "granted",
+      hasBinaryPayload: false,
+      binding,
+      sequence: 0,
+      remainingMs: 15_000,
+      canDraft: false,
+      home: { kind: "local", hostId: "host-1", generation: 1 },
+      environmentId: null,
+    },
+    null,
+  );
+  admission.presentation = { ...admission.presentation, ready: true };
+  return admission.presentation;
+}
 
 const browserNode: ResolvedBrowserSessionTileRef = {
   type: "browser-session",
@@ -124,6 +169,24 @@ const browserNode: ResolvedBrowserSessionTileRef = {
   tabId: "tab-1",
   instanceId: "tile-1",
   viewportPreset: "responsive",
+};
+
+const pendingBrowserNode: PendingBrowserSessionTileRef = {
+  type: "browser-session",
+  id: "pane-pending",
+  name: "Browser",
+  hostId: "host-1",
+  instanceId: "tile-pending",
+  viewportPreset: "responsive",
+  sessionId: null,
+  tabId: null,
+  pending: {
+    requestId: "pending-1",
+    hostId: "host-1",
+    scope: { kind: "epic", epicId: "epic-1" },
+    requestedUrl: "https://example.com/",
+    clickedAt: 0,
+  },
 };
 
 const simulatorNode: SimulatorTileRef = {
@@ -162,9 +225,9 @@ function BoundRouteStub({ node }: { node: FrameTile }) {
   );
 }
 
-function route(node: FrameTile, signal: AbortSignal) {
+function route(node: FrameTile, presentation: TaskPresentation) {
   return (
-    <TaskPresentationContext value={task(signal)}>
+    <TaskPresentationContext value={presentation}>
       <FrameOpeningRoute
         render={(resolved) => <BoundRouteStub node={resolved} />}
         taskReady
@@ -202,6 +265,7 @@ function browserCatalog(
 
 afterEach(() => {
   cleanup();
+  while (admissions.length > 0) admissions.pop()?.close("test");
   routeState.browser = null;
   routeState.simulator = null;
   routeState.owner = "viewer-1";
@@ -211,58 +275,58 @@ afterEach(() => {
 describe("FrameOpeningRoute", () => {
   it("keeps one bound browser route through native takeover and task loss", () => {
     routeState.browser = browserCatalog("headless", "ready");
-    const lifetime = new AbortController();
-    const view = render(route(browserNode, lifetime.signal));
+    const presentation = createTaskPresentation();
+    const view = render(route(browserNode, presentation));
     expect(screen.getByTestId("bound-route")).toBeTruthy();
     expect(screen.queryByTestId("ordinary-route")).toBeNull();
 
     routeState.browser = browserCatalog("electron", "ready");
-    view.rerender(route(browserNode, lifetime.signal));
+    view.rerender(route(browserNode, presentation));
     expect(screen.getByTestId("bound-route")).toBeTruthy();
     expect(screen.queryByTestId("ordinary-route")).toBeNull();
 
-    lifetime.abort("withdrawn");
-    view.rerender(route(browserNode, lifetime.signal));
+    presentation.task.close("withdrawn");
+    view.rerender(route(browserNode, presentation));
     expect(screen.getByTestId("opening-progress")).toBeTruthy();
     expect(screen.queryByTestId("ordinary-route")).toBeNull();
   });
 
   it("uses the native route after an acknowledged move and a live native catalog row", () => {
     routeState.browser = browserCatalog("headless", "ready");
-    const lifetime = new AbortController();
-    const view = render(route(browserNode, lifetime.signal));
+    const presentation = createTaskPresentation();
+    const view = render(route(browserNode, presentation));
     fireEvent.click(
       screen.getByRole("button", { name: "Confirm native move" }),
     );
     expect(screen.queryByTestId("ordinary-route")).toBeNull();
 
     routeState.browser = browserCatalog("electron", "ready");
-    view.rerender(route(browserNode, lifetime.signal));
+    view.rerender(route(browserNode, presentation));
     expect(screen.queryByTestId("bound-route")).toBeNull();
     expect(screen.getByTestId("ordinary-route")).toBeTruthy();
   });
 
   it("offers Open chat during browser wake and binds after a headless tab becomes ready", () => {
     routeState.browser = browserCatalog("dormant", "dormant");
-    const lifetime = new AbortController();
-    const view = render(route(browserNode, lifetime.signal));
+    const presentation = createTaskPresentation();
+    const view = render(route(browserNode, presentation));
     expect(screen.getByTestId("frame-open-chat")).toBeTruthy();
     expect(screen.queryByTestId("bound-route")).toBeNull();
 
     routeState.browser = browserCatalog("headless", "ready");
-    view.rerender(route(browserNode, lifetime.signal));
+    view.rerender(route(browserNode, presentation));
     expect(screen.getByTestId("bound-route")).toBeTruthy();
     expect(screen.queryByTestId("ordinary-route")).toBeNull();
   });
 
   it("waits for crash recovery to settle before binding a ready catalog row", () => {
     routeState.browser = browserCatalog("headless", "crashed");
-    const lifetime = new AbortController();
-    const view = render(route(browserNode, lifetime.signal));
+    const presentation = createTaskPresentation();
+    const view = render(route(browserNode, presentation));
     fireEvent.click(screen.getByRole("button", { name: "Start recovery" }));
 
     routeState.browser = browserCatalog("headless", "ready");
-    view.rerender(route(browserNode, lifetime.signal));
+    view.rerender(route(browserNode, presentation));
     expect(screen.queryByTestId("bound-route")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Finish recovery" }));
     expect(screen.getByTestId("bound-route")).toBeTruthy();
@@ -270,8 +334,8 @@ describe("FrameOpeningRoute", () => {
 
   it("uses the ordinary browser route for native preflight and ordinary simulator setup", () => {
     routeState.browser = browserCatalog("electron", "ready");
-    const lifetime = new AbortController();
-    const view = render(route(browserNode, lifetime.signal));
+    const presentation = createTaskPresentation();
+    const view = render(route(browserNode, presentation));
     expect(screen.getByTestId("ordinary-route")).toBeTruthy();
     expect(screen.queryByTestId("bound-route")).toBeNull();
 
@@ -280,7 +344,7 @@ describe("FrameOpeningRoute", () => {
       hostId: "host-1",
       state: { sessions: [] },
     };
-    view.rerender(route(simulatorNode, lifetime.signal));
+    view.rerender(route(simulatorNode, presentation));
     expect(screen.getByTestId("ordinary-route")).toBeTruthy();
     expect(screen.queryByTestId("bound-route")).toBeNull();
   });
@@ -302,8 +366,8 @@ describe("FrameOpeningRoute", () => {
         ],
       },
     };
-    const lifetime = new AbortController();
-    const view = render(route(simulatorNode, lifetime.signal));
+    const presentation = createTaskPresentation();
+    const view = render(route(simulatorNode, presentation));
     expect(screen.getByTestId("bound-route")).toBeTruthy();
     expect(
       screen.getByTestId("bound-route").getAttribute("data-instance-key"),
@@ -315,8 +379,23 @@ describe("FrameOpeningRoute", () => {
       hostId: "host-1",
       state: { sessions: [] },
     };
-    view.rerender(route(simulatorNode, lifetime.signal));
+    view.rerender(route(simulatorNode, presentation));
     expect(screen.getByTestId("bound-route")).toBeTruthy();
     expect(screen.queryByTestId("ordinary-route")).toBeNull();
+  });
+
+  it("supplies FrameOpenChat through BrowserNativeRecoveryContext on the native route only", () => {
+    routeState.browser = browserCatalog("electron", "ready");
+    const presentation = createTaskPresentation();
+    const view = render(route(browserNode, presentation));
+    expect(
+      screen
+        .getByTestId("ordinary-route")
+        .contains(screen.getByTestId("frame-open-chat")),
+    ).toBe(true);
+
+    view.rerender(route(pendingBrowserNode, presentation));
+    expect(screen.getByTestId("ordinary-route")).toBeTruthy();
+    expect(screen.queryByTestId("frame-open-chat")).toBeNull();
   });
 });

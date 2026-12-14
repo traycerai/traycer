@@ -588,7 +588,9 @@ function OpeningDraftNotice(props: {
   if (editor.current.unverified && state.conflict)
     message =
       "The existing draft’s owner could not be verified. Your note is separate.";
-  if (state.unsaved) message = "Draft not saved on this device";
+  if (state.unsaved)
+    message =
+      "Draft not saved on this device. Copy your note before you reload or close the app.";
   return (
     <div
       className="pointer-events-auto flex flex-wrap items-center gap-2 bg-canvas px-4 py-2 text-ui-xs"
@@ -603,11 +605,11 @@ function OpeningDraftNotice(props: {
               Copy note
             </Button>
           ) : null}
-          {!state.unsaved && (
+          {editor.canKeepBoth ? (
             <Button size="sm" variant="ghost" onClick={onKeepBoth}>
               Keep both
             </Button>
-          )}
+          ) : null}
           {copyFailed ? (
             <span role="alert">
               Couldn’t copy. Select the note and copy it manually.

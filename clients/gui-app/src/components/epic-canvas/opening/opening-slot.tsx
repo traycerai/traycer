@@ -1,11 +1,17 @@
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { EndedSignInTerminal } from "../renderers/terminal-tile";
+import {
+  EndedSignInTerminal,
+  RestartPlainTerminal,
+} from "../renderers/terminal-tile";
 import { FrameOpenChat } from "../renderers/frame-opening-surface";
+import { ChatTilePreContent } from "../renderers/chat-tile-runtime-gate";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import {
   useCallback,
   useLayoutEffect,
   useRef,
   useState,
+  type DragEvent,
   type ReactNode,
   type SyntheticEvent,
 } from "react";
@@ -65,7 +71,7 @@ function progressText(
 }
 
 export function OpeningProgress(props: {
-  readonly showLatest?: ReactNode;
+  readonly recoveryAction?: ReactNode;
   readonly startedAt: number;
   readonly status: PaneStatus;
   readonly kind: PaneInputs["node"]["type"] | null;
@@ -104,20 +110,31 @@ export function OpeningProgress(props: {
     <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 p-2 text-sm text-muted-foreground">
       <span role="status">{message}</span>
       {failed || delay === "delayed" ? <Recovery retry={props.retry} /> : null}
-      {failed ? props.showLatest : null}
+      {failed ? props.recoveryAction : null}
     </div>
   );
 }
 
-function LatestVersion({
+function PaneRecoveryAction({
   input,
   status,
+  hostId,
+  retry,
 }: {
   readonly input: PaneInputs;
   readonly status: PaneStatus;
+  readonly hostId: string;
+  readonly retry: () => void;
 }) {
-  if (status !== "unsupported" && status !== "unavailable") return null;
   const { node, viewTabId } = input;
+  if (status === "terminalEnded" && node.type === "terminal") {
+    return (
+      <TabHostContext value={hostId}>
+        <RestartPlainTerminal node={node} epicId={input.epicId} retry={retry} />
+      </TabHostContext>
+    );
+  }
+  if (status !== "unsupported" && status !== "unavailable") return null;
   if (
     !(
       (node.type === "html" && node.htmlVersion) ||
@@ -170,6 +187,59 @@ interface OpeningSlotProps {
   readonly retry: () => void;
 }
 
+function chatHostUpdate(
+  snapshot: PaneSnapshot,
+  input: PaneInputs,
+  props: OpeningSlotProps,
+) {
+  if (
+    !snapshot.hostUpdate ||
+    input.node.type !== "chat" ||
+    input.request.hostId !== input.node.hostId ||
+    input.node.hostId !== props.hostId
+  )
+    return null;
+  return (
+    <ChatHostUpdate
+      hostId={props.hostId}
+      chatId={input.node.id}
+      fatalClose={snapshot.hostUpdate}
+      retry={props.retry}
+    />
+  );
+}
+
+function ChatHostUpdate(props: {
+  readonly hostId: string;
+  readonly chatId: string;
+  readonly fatalClose: NonNullable<PaneSnapshot["hostUpdate"]>;
+  readonly retry: () => void;
+}) {
+  const reachability = useHostReachability(props.hostId);
+  return (
+    <TabHostContext value={props.hostId}>
+      <ChatTilePreContent
+        chatId={props.chatId}
+        testId={`chat-tile-pre-content-${props.chatId}`}
+        frame={{
+          reachability,
+          hasReadySession: false,
+          sandboxFooter: false,
+          // Retry creates a new keyed opening with its own wait.
+          wait: null,
+          restartWait: () => undefined,
+        }}
+        session={{
+          fatalClose: props.fatalClose,
+          connectionStatus: "closed",
+          retries: null,
+          onRetry: props.retry,
+        }}
+      />
+    </TabHostContext>
+  );
+}
+
 /** Keyed by the selection's full destination and generation, never by readiness. */
 export function OpeningSlot(props: OpeningSlotProps) {
   const [snapshot, setSnapshot] = useState(CHECKING);
@@ -191,6 +261,8 @@ export function OpeningSlot(props: OpeningSlotProps) {
     }
   }, [initial, prepare, client]);
   const surface = snapshot.surface;
+  const update = chatHostUpdate(snapshot, initial, props);
+  if (update) return update;
   if (
     snapshot.status === "terminalEnded" &&
     initial.node.type === "terminal" &&
@@ -230,8 +302,13 @@ export function OpeningSlot(props: OpeningSlotProps) {
         <OpeningProgress
           startedAt={props.startedAt}
           status={snapshot.status}
-          showLatest={
-            <LatestVersion input={initial} status={snapshot.status} />
+          recoveryAction={
+            <PaneRecoveryAction
+              input={initial}
+              status={snapshot.status}
+              hostId={props.hostId}
+              retry={props.retry}
+            />
           }
           kind={initial.node.type}
           hasContent={surface !== null && surface.phase !== "waiting"}
@@ -291,6 +368,7 @@ function PresentedPane(
   const element = useRef<HTMLDivElement>(null);
   const frame = useRef<number | null>(null);
   const pointer = useRef<symbol | null>(null);
+  const drag = useRef<{ gesture: symbol | null; depth: number } | null>(null);
   const keyboard = useRef<symbol | null | undefined>(undefined);
   const touch = useRef<symbol | null>(null);
   const cancel = useCallback(() => {
@@ -391,7 +469,6 @@ function PresentedPane(
       case "auxclick":
       case "contextmenu":
       case "dragstart":
-      case "drop":
         return pointer.current;
       case "pointermove":
         if ("buttons" in event && event.buttons !== 0) return pointer.current;
@@ -406,6 +483,40 @@ function PresentedPane(
         return keyboardGesture(event, gesture);
     }
     return gesture;
+  }
+
+  // An external file drag has no pointerdown in this document. Keep even a
+  // refused first entry while the drag crosses children or the preview promotes.
+  function enterDrag() {
+    if (drag.current === null) {
+      drag.current = {
+        gesture: surface.phase === "live" ? dispatch.begin() : null,
+        depth: 1,
+      };
+    } else drag.current.depth++;
+  }
+
+  function clearDrag() {
+    drag.current = null;
+  }
+
+  function leaveDrag(event: DragEvent<HTMLDivElement>) {
+    if (!drag.current) return;
+    drag.current.depth--;
+    if (
+      drag.current.depth === 0 ||
+      (event.relatedTarget instanceof Node &&
+        !event.currentTarget.contains(event.relatedTarget))
+    )
+      clearDrag();
+  }
+
+  function drop(event: DragEvent<HTMLDivElement>) {
+    const gesture = drag.current?.gesture ?? null;
+    clearDrag();
+    if (surface.phase === "live" && dispatch.allows(gesture)) return;
+    event.stopPropagation();
+    event.preventDefault();
   }
 
   function guard(event: SyntheticEvent) {
@@ -446,8 +557,11 @@ function PresentedPane(
       onContextMenuCapture={guard}
       onBeforeInputCapture={guard}
       onDragStartCapture={guard}
+      onDragEnterCapture={enterDrag}
+      onDragLeaveCapture={leaveDrag}
+      onDragEndCapture={clearDrag}
+      onDropCapture={drop}
       onPasteCapture={guard}
-      onDropCapture={guard}
       onSubmitCapture={guard}
     >
       <RenderSurface
