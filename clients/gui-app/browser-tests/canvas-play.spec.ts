@@ -15,6 +15,7 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 interface PlayProbe {
   readonly ready: boolean;
   readonly addPointThread: () => void;
+  readonly addSecondThreadOnBoardA: () => void;
   readonly makeBoardBThreadOlder: () => void;
   readonly rewriteBoardA: () => void;
   readonly serve: (url: string) => Promise<{
@@ -1660,6 +1661,43 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
     await nextFrames(page, 5);
 
     await expect(popup(page)).toHaveClass(/open/);
+  });
+});
+
+test.describe("pins for comments on one element", () => {
+  // Threads on one element measure the same box; their pins must still be two
+  // separate buttons, one under the other, each opening its own thread.
+  test("two threads on one element get two pins, one below the other, each opening its own thread", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.addSecondThreadOnBoardA(),
+    );
+    const first = page.locator('[data-comment-pin="thread-a"]');
+    const second = page.locator('[data-comment-pin="thread-a-second"]');
+    await expect(first).toBeVisible();
+    await expect(second).toBeVisible();
+
+    const firstBox = await first.boundingBox();
+    const secondBox = await second.boundingBox();
+    if (!firstBox || !secondBox) throw new Error("a pin is not laid out");
+    // The older thread has the lower number and stays at the element's corner.
+    expect(firstBox.y).toBeLessThan(secondBox.y);
+    expect(secondBox.x).toBeCloseTo(firstBox.x, 0);
+    // Directly below, clear of the first: a pin's height plus a 0.25rem gap
+    // (the pin is 1.5rem), measured in whatever scale the canvas is at.
+    expect(secondBox.y - firstBox.y).toBeCloseTo(
+      firstBox.height * (1.75 / 1.5),
+      0,
+    );
+
+    await second.click();
+    await expect(second).toHaveClass(/ring-2/);
+    await expect(first).not.toHaveClass(/ring-2/);
+    await first.click();
+    await expect(first).toHaveClass(/ring-2/);
+    await expect(second).not.toHaveClass(/ring-2/);
   });
 });
 
