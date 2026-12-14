@@ -1610,10 +1610,6 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
       page.getByRole("button", { name: "Stop A (Escape)" }),
     ).toBeVisible();
     await focusBoard(page);
-    // Playing selects the board, and the app's own first Escape deselects it;
-    // that step is spent before the mock has anything to close.
-    await page.keyboard.press("Escape");
-    await expect(page.locator(".react-flow__node.selected")).toHaveCount(0);
     await startMock(page, "open-popup");
     await expect(popup(page)).toHaveClass(/open/);
 
@@ -1696,5 +1692,79 @@ test.describe("comment pin numbers", () => {
     await expect(commentPin(page, 3)).toBeVisible();
     expect(await boardNearestPin(page, 1)).toBe("B");
     expect(await boardNearestPin(page, 2)).toBe("A");
+  });
+});
+
+test.describe("Play gives the board the keyboard", () => {
+  const boardHasFocus = (page: Page) =>
+    board(page, "A")
+      .locator("body")
+      .evaluate(() => document.hasFocus());
+
+  test("clicking Play focuses the board's page without clicking inside it", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect(
+      page.getByRole("button", { name: "Stop A (Escape)" }),
+    ).toBeVisible();
+
+    await expect.poll(() => boardHasFocus(page)).toBe(true);
+  });
+
+  test("right after Play, one Escape stops Play and returns focus to the canvas", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect(
+      page.getByRole("button", { name: "Stop A (Escape)" }),
+    ).toBeVisible();
+
+    await page.keyboard.press("Escape");
+
+    await expect(
+      page.getByRole("button", { name: "Play A on canvas" }),
+    ).toBeVisible();
+    await expect(page.locator(".react-flow__node.selected")).toHaveCount(0);
+    await expect(canvasSurface(page)).toBeFocused();
+    await expect.poll(() => boardHasFocus(page)).toBe(false);
+  });
+
+  test("right after Play, Tab and typing reach a field inside the board", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect(
+      page.getByRole("button", { name: "Stop A (Escape)" }),
+    ).toBeVisible();
+
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("typed");
+
+    await expect(board(page, "A").locator('[data-tid="field"]')).toHaveValue(
+      "typed",
+    );
+  });
+
+  test("opening full view over a playing board keeps focus on Back to canvas and leaves on one Escape", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect.poll(() => boardHasFocus(page)).toBe(true);
+
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+    await expect(
+      page.getByRole("button", { name: "Back to canvas" }),
+    ).toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(canvasSurface(page)).not.toHaveAttribute(
+      "data-canvas-fullscreen",
+      "true",
+    );
   });
 });
