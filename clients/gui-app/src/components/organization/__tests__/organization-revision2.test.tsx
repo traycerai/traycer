@@ -1092,7 +1092,7 @@ describe("a task's Labels submenu", () => {
     );
   }
 
-  it("lists the person's own labels and Manage labels…, and not other people's or system labels", () => {
+  it("lists Factory, the person's own labels and Manage labels…, and not other people's or system labels", () => {
     ownAndOthers();
     renderMenu(true);
 
@@ -1101,7 +1101,7 @@ describe("a task's Labels submenu", () => {
     expect(submenuItems()).toEqual(["Factory", "Mine", "Manage labels…"]);
   });
 
-  it("offers only Manage labels… when the person has no labels", () => {
+  it("offers only Factory and Manage labels… when the person has no labels", () => {
     renderMenu(true);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));

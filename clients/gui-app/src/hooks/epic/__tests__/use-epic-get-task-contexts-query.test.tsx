@@ -18,6 +18,7 @@ import {
   type GetTaskContextsResponse,
   type ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   ContextMenu,
@@ -83,13 +84,30 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
 }));
 // Each named host its own client; any other name, the app's.
+/** The account-wide pool: it lists tasks and refuses a write aimed at one. */
+const requestPool = vi.fn();
+const poolClient = {
+  getActiveHostId: () => POOL_HOST_ID,
+  getRequestContextUserId: () => USER_ID,
+  onChange: () => () => undefined,
+  request: requestPool,
+  requestWithSignal: requestPool,
+};
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  resolveNamedHostClient: (_binding: unknown, hostId: string) =>
-    hostId === HOST_A ? hostAClient : mockHostClient,
+  resolveNamedHostClient: (_binding: unknown, hostId: string) => {
+    if (hostId === HOST_A) return hostAClient;
+    return hostId === POOL_HOST_ID ? poolClient : mockHostClient;
+  },
 }));
 
-const listPage = vi.hoisted((): { tasks: ListTaskLight[] } => ({ tasks: [] }));
+/** The listing's rows, and the host it names as the list's; `null` is the app's. */
+const listPage = vi.hoisted(
+  (): { tasks: ListTaskLight[]; hostId: string | null } => ({
+    tasks: [],
+    hostId: null,
+  }),
+);
 /** The host each open task's session is served from. */
 const sessionHosts = vi.hoisted(() => new Map<string, string>());
 const openTask = vi.hoisted(() => ({ epicId: "", session: {} }));
@@ -99,7 +117,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({
     tasks: listPage.tasks,
     currentUserId: USER_ID,
-    hostId: HOST_ID,
+    hostId: listPage.hostId ?? HOST_ID,
   }),
 }));
 vi.mock("@/providers/use-open-epic-handle", () => ({
@@ -142,10 +160,16 @@ vi.mock("@/hooks/organization/organization-context", async (load) => {
   };
 });
 /** Whether the task's computer advertises `epic.setTaskKind`. */
-const hostSupport = vi.hoisted(() => ({ setTaskKind: true }));
+const hostSupport = vi.hoisted(() => ({
+  setTaskKind: true,
+  /** Hosts that never advertise it, as the pool does not. */
+  without: [] as string[],
+}));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostSupportsMethod: (_hostId: string | null, method: string) =>
-    method !== "epic.setTaskKind" || hostSupport.setTaskKind,
+  useHostSupportsMethod: (hostId: string | null, method: string) =>
+    method !== "epic.setTaskKind" ||
+    (hostSupport.setTaskKind &&
+      (hostId === null || !hostSupport.without.includes(hostId))),
 }));
 vi.mock("@/components/epic-canvas/view-tab-context", () => ({
   useEpicViewTabId: () => TAB_ID,
@@ -803,18 +827,24 @@ describe("a task the list reads by id", () => {
       </ContextMenu>,
       { wrapper },
     );
-    return openFactoryMenu();
+    return openFactoryMenu(true);
   }
 
-  /** Opens the menu again, as a press on the row does, once its task's read has answered. */
-  async function openFactoryMenu(): Promise<HTMLElement> {
+  /**
+   * Opens the menu again, as a press on the row does. With `settled`, once
+   * its task's read has answered; without, as it stands, for a case that
+   * holds the read.
+   */
+  async function openFactoryMenu(settled: boolean): Promise<HTMLElement> {
     fireEvent.contextMenu(screen.getByText("Open"));
     const item = await screen.findByRole("menuitemcheckbox", {
       name: /Factory/,
     });
-    await waitFor(() => {
-      expect(item.textContent).not.toContain("Checking this task…");
-    });
+    if (settled) {
+      await waitFor(() => {
+        expect(item.textContent).not.toContain("Checking this task…");
+      });
+    }
     return item;
   }
 
@@ -838,7 +868,9 @@ describe("a task the list reads by id", () => {
         [],
       );
     listPage.tasks = [];
+    listPage.hostId = null;
     hostSupport.setTaskKind = true;
+    hostSupport.without = [];
     writtenKinds.clear();
     readGate = null;
     request.mockImplementation(answerRequest);
@@ -1146,9 +1178,10 @@ describe("a task the list reads by id", () => {
       await waitFor(() => {
         expect(screen.queryByRole("menu")).toBeNull();
       });
-      const reopened = await openFactoryMenu();
+      const reopened = await openFactoryMenu(false);
 
       expect(isDisabled(reopened)).toBe(true);
+      expect(reopened.textContent).toContain("Checking this task…");
       fireEvent.click(reopened);
       expect(setTaskKindCalls()).toBe(1);
     });
@@ -1170,7 +1203,7 @@ describe("a task the list reads by id", () => {
       await waitFor(() => {
         expect(screen.queryByRole("menu")).toBeNull();
       });
-      const reopened = await openFactoryMenu();
+      const reopened = await openFactoryMenu(true);
 
       expect(isDisabled(reopened)).toBe(true);
       fireEvent.click(reopened);
@@ -1194,7 +1227,7 @@ describe("a task the list reads by id", () => {
         expect(screen.queryByRole("menu")).toBeNull();
       });
       release();
-      const reopened = await openFactoryMenu();
+      const reopened = await openFactoryMenu(true);
 
       await waitFor(() => {
         expect(reopened.getAttribute("aria-checked")).toBe("true");
@@ -1214,15 +1247,18 @@ describe("a task the list reads by id", () => {
       await waitFor(() => {
         expect(screen.queryByRole("menu")).toBeNull();
       });
-      const reopened = await openFactoryMenu();
+      const reopened = await openFactoryMenu(true);
 
       expect(isDisabled(reopened)).toBe(false);
       expect(reopened.getAttribute("aria-checked")).toBe("false");
     });
 
-    it("is pressable again after 15 seconds with no read-back", async () => {
+    it("drops its spinner after 15 seconds but stays disabled, checking, until the held read-back answers", async () => {
       const item = await renderFactoryLabel(TASK_ID, true, false);
-      readGate = new Promise<void>(() => undefined);
+      let release: () => void = () => undefined;
+      readGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
 
       fireEvent.click(item);
       await waitFor(() => {
@@ -1231,22 +1267,30 @@ describe("a task the list reads by id", () => {
       await waitFor(() => {
         expect(screen.queryByRole("menu")).toBeNull();
       });
-      act(() => {
-        vi.advanceTimersByTime(14_000);
-      });
-      expect(isDisabled(await openFactoryMenu())).toBe(true);
+      const BRAILLE_SPINNER = /[\u2800-\u28FF]/;
+      expect((await openFactoryMenu(false)).textContent).toMatch(
+        BRAILLE_SPINNER,
+      );
       fireEvent.keyDown(document.activeElement ?? document.body, {
         key: "Escape",
       });
       await waitFor(() => {
         expect(screen.queryByRole("menu")).toBeNull();
       });
-
       act(() => {
-        vi.advanceTimersByTime(1_500);
+        vi.advanceTimersByTime(KIND_READ_BACK_WINDOW_MS);
       });
 
-      expect(isDisabled(await openFactoryMenu())).toBe(false);
+      const held = await openFactoryMenu(false);
+      expect(held.textContent).not.toMatch(BRAILLE_SPINNER);
+      expect(held.textContent).toContain("Checking this task…");
+      expect(isDisabled(held)).toBe(true);
+      release();
+      await waitFor(() => {
+        expect(held.textContent).not.toContain("Checking this task…");
+      });
+      expect(isDisabled(held)).toBe(false);
+      expect(held.getAttribute("aria-checked")).toBe("true");
     });
   });
 
@@ -1335,6 +1379,9 @@ describe("a task the list reads by id", () => {
     const PATHS = ["the phone's ⋯ dropdown", "the right-click menu"] as const;
     type Path = (typeof PATHS)[number];
 
+    /** The query client of the menu `openHistoryFactory` mounted. */
+    let historyClient = new QueryClient();
+
     /**
      * The row's Factory label, with the menu open at Labels. Resolves once
      * the task's own read has answered, so a case asserts the settled row.
@@ -1347,6 +1394,10 @@ describe("a task the list reads by id", () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       const item = historyRow(taskId);
+      historyClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const wrapper = makeWrapper(historyClient);
       if (path === PATHS[0]) {
         render(<HistoryOrganizationDropdown item={item} canEdit={canEdit} />, {
           wrapper,
@@ -1512,6 +1563,121 @@ describe("a task the list reads by id", () => {
       );
       fireEvent.click(item);
       expect(setTaskKindCalls()).toBe(0);
+    });
+
+    it("is disabled, checking, while a refresh of its read is held, and disabled as unreadable when the refresh fails, sending no write", async () => {
+      const item = await settled(
+        await openHistoryFactory(PATHS[0], TASK_ID, true),
+      );
+      expect(isDisabled(item)).toBe(false);
+      let failRefresh: (error: Error) => void = () => undefined;
+      readGate = new Promise<void>((_resolve, reject) => {
+        failRefresh = reject;
+      });
+
+      act(() => {
+        void historyClient.invalidateQueries({
+          predicate: (query) => query.queryKey.includes("epic.getTaskContexts"),
+        });
+      });
+
+      await waitFor(() => {
+        expect(item.textContent).toContain("Checking this task…");
+      });
+      expect(isDisabled(item)).toBe(true);
+      fireEvent.click(item);
+      expect(setTaskKindCalls()).toBe(0);
+
+      failRefresh(new Error("offline"));
+      await waitFor(() => {
+        expect(item.textContent).toContain("This task couldn't be read.");
+      });
+      expect(item.textContent).not.toContain("Checking this task…");
+      expect(isDisabled(item)).toBe(true);
+      fireEvent.click(item);
+      expect(setTaskKindCalls()).toBe(0);
+    });
+
+    it("waits for the computer serving the task to read it, however another computer's listing names its kind, and writes only there", async () => {
+      // The list's computer names the kind (a cloud task); the session is on A.
+      listPage.tasks = [
+        { ...listTaskLight(TASK_ID, TASK_ID), kind: "task", home: "cloud" },
+      ];
+      sessionHosts.set(TASK_ID, HOST_A);
+      let answerRead: () => void = () => undefined;
+      requestA.mockImplementation((method: string, params: unknown) =>
+        method === "epic.getTaskContexts"
+          ? new Promise<void>((resolve) => {
+              answerRead = resolve;
+            }).then(() => answer((params as { taskIds: string[] }).taskIds))
+          : answerRequest(method, params),
+      );
+      const item = await openHistoryFactory(PATHS[0], TASK_ID, true);
+
+      await waitFor(() => {
+        expect(requestA).toHaveBeenCalledWith(
+          "epic.getTaskContexts",
+          { taskIds: [TASK_ID] },
+          expect.anything(),
+        );
+      });
+      expect(item.textContent).toContain("Checking this task…");
+      expect(isDisabled(item)).toBe(true);
+      fireEvent.click(item);
+      expect(setTaskKindCalls()).toBe(0);
+      expect(requestA).not.toHaveBeenCalledWith(
+        "epic.setTaskKind",
+        expect.anything(),
+      );
+
+      answerRead();
+      await waitFor(() => {
+        expect(isDisabled(item)).toBe(false);
+      });
+      fireEvent.click(item);
+      await waitFor(() => {
+        expect(requestA).toHaveBeenCalledWith("epic.setTaskKind", {
+          epicId: TASK_ID,
+          kind: "factory",
+          appearance: { color: TASK_LIST_BADGE_COLORS[0], mascot: null },
+        });
+      });
+      const order = (method: string): number =>
+        requestA.mock.invocationCallOrder[
+          requestA.mock.calls.findIndex(([called]) => called === method)
+        ];
+      expect(order("epic.getTaskContexts")).toBeLessThan(
+        order("epic.setTaskKind"),
+      );
+      expect(setTaskKindCalls()).toBe(0);
+    });
+
+    it("with no session, reads, checks and writes on the computer the app follows, never the pool that lists the tasks", async () => {
+      listPage.hostId = POOL_HOST_ID;
+      hostSupport.without = [POOL_HOST_ID];
+      const item = await settled(
+        await openHistoryFactory(PATHS[0], TASK_ID, true),
+      );
+
+      expect(item.textContent).not.toContain(
+        "This task's computer can't make factories yet.",
+      );
+      expect(isDisabled(item)).toBe(false);
+      fireEvent.click(item);
+
+      await waitFor(() => {
+        expect(kindWrite()).toEqual({
+          epicId: TASK_ID,
+          kind: "factory",
+          appearance: { color: TASK_LIST_BADGE_COLORS[0], mascot: null },
+        });
+      });
+      expect(request).toHaveBeenCalledWith(
+        "epic.getTaskContexts",
+        { taskIds: [TASK_ID] },
+        expect.anything(),
+      );
+      expect(requestPool).not.toHaveBeenCalled();
     });
 
     it("never writes a task another computer serves through the app's host when that computer cannot read it", async () => {

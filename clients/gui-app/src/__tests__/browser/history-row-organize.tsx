@@ -44,8 +44,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * The real `MobileHistoryRow` for one cloud task the person owns, under the
  * same providers `mobile-task-list-drawer.tsx` stands up (its host runtime,
  * organization context and listing seed, which that file cannot export
- * without mounting its own page). The task is in the host's listing as a task
- * and the host advertises `epic.setTaskKind`, so the Factory row in the
+ * without mounting its own page). The host answers the Factory row's
+ * read of the task as a cloud task, and advertises `epic.setTaskKind`, so the Factory row in the
  * menu's Labels is enabled. Only the host messenger is faked.
  *
  * `?theme=dark` sets dark mode.
@@ -131,7 +131,49 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         complete: true,
         copyDelta: null,
       }),
-      "epic.getTaskContexts": () => ({ tasks: {} }),
+      // The computer the app follows answers the Factory row's read: a task,
+      // kept in the cloud.
+      "epic.getTaskContexts": () => ({
+        tasks: {
+          [TASK_ID]: {
+            status: "found",
+            task: {
+              epic: {
+                light: {
+                  id: TASK_ID,
+                  title: TASK_TITLE,
+                  initialUserPrompt: "",
+                  ticketCount: 0,
+                  specCount: 0,
+                  storyCount: 0,
+                  reviewCount: 0,
+                  status: "draft",
+                  createdAt: 0,
+                  updatedAt: 0,
+                  createdBy: FIXTURE_ORGANIZATION_OWNER_ID,
+                  version: "1.0.0",
+                },
+                permission: {
+                  role: "owner",
+                  accessType: "direct",
+                  userId: FIXTURE_ORGANIZATION_OWNER_ID,
+                  grantedBy: FIXTURE_ORGANIZATION_OWNER_ID,
+                  grantedAt: 0,
+                },
+                repos: [],
+                workspaces: [],
+                roomInfo: null,
+              },
+              pinned: false,
+              home: "cloud",
+              ownerEnvironmentId: "env-personal",
+              kind: "task",
+            },
+          },
+        },
+        taskKindByTaskId: { [TASK_ID]: { kind: "task" } },
+        localHomedTaskIds: [],
+      }),
     },
   });
 
@@ -151,7 +193,7 @@ for (const hostId of [LOCAL_HOST.hostId, POOL_HOST_ID]) {
     "epic.setTaskKind": { major: 1, minor: 0 },
   });
 }
-// The listing names the task, with its kind, so the Factory row needs no read.
+// The listing names the task, for the row's own sake.
 void seedPersonalTasks({
   queryClient,
   accountId: FIXTURE_ORGANIZATION_OWNER_ID,
