@@ -1235,3 +1235,103 @@ it("preserves team, local and shared placement through the host listing and desk
     ["Shared with me", [], ["shared"]],
   ]);
 });
+
+it("steers follow-ups from the initial snapshot and live turn changes until the bot settles", async () => {
+  const { stream, thread, snapshot } = openChat(settings);
+  const activeTurn = {
+    ...settings,
+    turnId: "active",
+    status: "starting",
+    userMessageId: null,
+    startedAt: 1,
+    updatedAt: 2,
+    sameTurnSteeringSupported: true,
+  };
+  stream.emit(
+    {
+      ...address,
+      kind: "snapshot",
+      snapshot: { ...snapshot, runStatus: "running", activeTurn },
+    },
+    null,
+  );
+  async function sendPolicy() {
+    const sent = thread.send("Follow up");
+    const frame = chatSubscribeClientFrameSchema.parse(
+      stream.sentFrames.at(-1),
+    );
+    assert(frame.kind === "send");
+    stream.emit({ ...sendAck, clientActionId: frame.clientActionId }, null);
+    await sent;
+    return frame.deliveryPolicy;
+  }
+  expect(await sendPolicy()).toBe("after_safe_point");
+  stream.emit(
+    {
+      ...address,
+      kind: "turnStateChanged",
+      runStatus: "idle",
+      activeTurn: null,
+    },
+    null,
+  );
+  expect(await sendPolicy()).toBe("auto");
+  stream.emit(
+    {
+      ...address,
+      kind: "turnStateChanged",
+      runStatus: "running",
+      activeTurn: { ...activeTurn, status: "running", turnId: "second" },
+    },
+    null,
+  );
+  expect(await sendPolicy()).toBe("after_safe_point");
+  thread.selectSettings?.({ ...settings, model: "different" });
+  expect(await sendPolicy()).toBe("auto");
+  thread.selectSettings?.(settings);
+  stream.negotiatedSchemaVersion = null;
+  expect(await sendPolicy()).toBe("auto");
+});
+
+it("shows the host's steer, fallback and pause states on pending prompts", () => {
+  const { stream, states } = openChat(settings);
+  function item(id: string, delivery: string, status: string) {
+    return {
+      kind: "prompt",
+      queueItemId: id,
+      messageId: id,
+      sender,
+      settings,
+      message: {
+        kind: "user",
+        content: { type: "doc", content: [paragraph(id)] },
+      },
+      delivery,
+      status,
+      createdAt: 1,
+      updatedAt: 2,
+    };
+  }
+  stream.emit(
+    {
+      ...address,
+      kind: "queueChanged",
+      queue: {
+        status: "running",
+        items: [
+          item("immediate", "same_turn", "pending"),
+          item("routing", "next_turn", "steering"),
+          item("later", "next_turn", "fallback"),
+          item("hold", "next_turn", "paused"),
+        ],
+      },
+    },
+    null,
+  );
+  expect(states.at(-1)?.messages.map((m) => [m.text, m.delivery])).toEqual([
+    ["immediate", "Steering"],
+    ["routing", "Steering"],
+    ["later", "Queued"],
+    ["hold", "Paused"],
+  ]);
+});

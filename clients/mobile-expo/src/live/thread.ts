@@ -1,3 +1,5 @@
+import { resolveSubmitDeliveryPolicy } from "../../../gui-app/src/lib/chats/resolve-steer-submit";
+import { decideSteerSettings } from "../../../gui-app/src/lib/chats/decide-steer-settings";
 import { chatSubscribeHostHandlesPersonReaction } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
   personReactionContent,
@@ -7,6 +9,7 @@ import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-st
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
+  ChatActiveTurn,
   ChatApprovalState,
   ChatFileEditApprovalState,
   ChatRequest,
@@ -193,7 +196,7 @@ export function openThread(
     error: null,
   };
   let closed = false;
-  let activeTurnId: string | null = null;
+  let activeTurn: ChatActiveTurn | null = null;
   let hasSnapshot = false;
   let hostSettings: ChatRunSettings | null = null;
   let canAct = false;
@@ -497,7 +500,7 @@ export function openThread(
             : chat.settings;
         hostSettings = chat.settings;
         hasSnapshot = true;
-        activeTurnId = snapshot.activeTurn?.turnId ?? null;
+        activeTurn = snapshot.activeTurn;
         cards.clear();
         requestApprovals.clear();
         for (const item of [
@@ -546,8 +549,8 @@ export function openThread(
       },
       onTurnStateChanged(frame) {
         if (!matches(frame) || !hasSnapshot) return;
-        activeTurnId = frame.activeTurn?.turnId ?? null;
-        transcript.turn(activeTurnId);
+        activeTurn = frame.activeTurn;
+        transcript.turn(activeTurn?.turnId ?? null);
         publish({ working: frame.runStatus !== "idle" });
       },
       onBlockDelta(frame) {
@@ -773,8 +776,19 @@ export function openThread(
           settings: currentSettings,
           accountContext: { type: "PERSONAL" },
           sentFromHostId: null,
+          // A follow-up must never silently restart the bot with different settings.
           deliveryPolicy:
-            reaction && activeTurnId ? "after_safe_point" : "auto",
+            decideSteerSettings(activeTurn, currentSettings).kind ===
+            "interrupt_restart"
+              ? "auto"
+              : resolveSubmitDeliveryPolicy({
+                  source: "enter",
+                  activeTurnStatus: activeTurn?.status ?? null,
+                  steerEnabled: true,
+                  steerByDefault: true,
+                  steerProtocolSupported:
+                    stream.sameTurnSteeringProtocolSupported(),
+                }),
           browserAnnotations: [],
           worktreeIntent: null,
           content: reaction
@@ -857,7 +871,7 @@ export function openThread(
       }
     },
     stop() {
-      if (closed || state.status !== "ready" || state.readOnly || !activeTurnId)
+      if (closed || state.status !== "ready" || state.readOnly || !activeTurn)
         return;
       try {
         stream.sendAction({
@@ -866,7 +880,7 @@ export function openThread(
           epicId,
           chatId,
           clientActionId: globalThis.crypto.randomUUID(),
-          turnId: activeTurnId,
+          turnId: activeTurn.turnId,
         });
       } catch {
         publish({ error: "Couldn’t stop the reply. Check the chat." });

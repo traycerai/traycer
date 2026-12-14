@@ -5,12 +5,14 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import {
   ActivityIndicator,
   Keyboard,
+  type GestureResponderEvent,
   Platform,
   Pressable,
   ScrollView,
@@ -45,7 +47,7 @@ export function Composer({
   showDetails,
   toggleDetails,
   reconnect,
-  clearActions,
+  hideTime,
 }: {
   stepSending: boolean;
   computer: ComputerClient;
@@ -60,22 +62,32 @@ export function Composer({
   showDetails: boolean;
   toggleDetails: (() => void) | null;
   reconnect: () => void;
-  clearActions: () => void;
+  hideTime: () => void;
 }) {
   const { colors, dark } = useAppearance();
   const { height, width } = useWindowDimensions();
   const { bottom } = useSafeAreaInsets();
-  const [editing, setEditing] = useState(false);
+  const [focused, setEditing] = useState(false);
+  const [drawer, setDrawer] = useState(false);
+  const editing = focused || drawer;
+  const [large, setLarge] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(
+    () => Keyboard.metrics()?.height ?? 0,
+  );
   const [keyboard, setKeyboard] = useState(() => Keyboard.isVisible());
   useEffect(() => {
     const shown = Keyboard.addListener(
       Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow",
-      () => setKeyboard(true),
+      ({ endCoordinates }) => {
+        setKeyboard(true);
+        setKeyboardHeight(endCoordinates.height);
+      },
     );
     const hidden = Keyboard.addListener(
       Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide",
       () => {
         setKeyboard(false);
+        setKeyboardHeight(0);
         if (Platform.OS === "android") setEditing(false);
       },
     );
@@ -106,6 +118,40 @@ export function Composer({
     [local, thread],
   );
   const landscape = height < 560 && width > height;
+  const tall = large && editing && !landscape;
+  const tallHeight = Math.max(
+    90,
+    Math.min(height * 0.36, (height - keyboardHeight) * 0.46),
+  );
+  const resize = useCallback(
+    (expand: boolean) => {
+      selection();
+      setLarge(expand);
+      setEditing(true);
+      requestAnimationFrame(() => input.current?.focus());
+    },
+    [input],
+  );
+  const compactHeight = landscape ? 56 : Math.min(136, height * 0.18);
+  const [overflow, setOverflow] = useState(false);
+  const origin = useRef<{ x: number; y: number } | null>(null);
+  function startResize({ nativeEvent }: GestureResponderEvent) {
+    origin.current = { x: nativeEvent.pageX, y: nativeEvent.pageY };
+  }
+  function finishResize({ nativeEvent }: GestureResponderEvent) {
+    const start = origin.current;
+    origin.current = null;
+    if (!start || nativeEvent.touches.length) return;
+    const dx = Math.abs(nativeEvent.pageX - start.x);
+    const dy = nativeEvent.pageY - start.y;
+    if (!landscape && Math.abs(dy) > dx * 1.4 && (tall ? dy > 28 : dy < -28)) {
+      resize(!tall);
+    } else if (!editing && Math.abs(dy) < 12 && dx < 12) {
+      setLarge(false);
+      setEditing(true);
+      requestAnimationFrame(() => input.current?.focus());
+    }
+  }
   const ready = state.status === "ready";
   const disabled =
     stepSending ||
@@ -157,11 +203,14 @@ export function Composer({
   function edit(next: string) {
     drafts.edit(draftKey, (reply?.prefix ?? "") + next);
   }
+  const rightInset =
+    54 + (showSend && showStop ? 44 : 0) + (showDetails && viewSwitch ? 44 : 0);
   function send() {
     if (disabled || !thread.current) return;
-    clearActions();
+    hideTime();
     selection();
     showLatest();
+    setLarge(false);
     void drafts.send(draftKey, thread.current);
   }
   return (
@@ -300,147 +349,207 @@ export function Composer({
           <View style={!editing && styles.hidden} pointerEvents="box-none">
             <WorkspaceRow computer={computer} {...workspace} />
           </View>
-          <Surface style={styles.field}>
-            <TextInput
-              ref={input}
-              multiline
-              editable={!draft.sending}
-              accessibilityLabel="Message"
-              placeholder={placeholder}
-              placeholderTextColor={colors.muted}
-              keyboardAppearance={dark ? "dark" : "light"}
-              style={[
-                styles.input,
-                {
-                  color: colors.text,
-                  maxHeight: editing
-                    ? landscape
-                      ? 56
-                      : Math.min(136, height * 0.18)
-                    : 48,
-                },
-                !editing && {
-                  paddingLeft: 53,
-                  paddingRight:
-                    54 +
-                    (showSend && showStop ? 44 : 0) +
-                    (showDetails && viewSwitch ? 44 : 0),
-                },
-              ]}
-              value={body}
-              onChangeText={edit}
-              onFocus={() => {
-                clearActions();
-                setEditing(true);
-              }}
-              onPressIn={() => {
-                if (input.current?.isFocused()) setEditing(true);
-              }}
-              onBlur={() => setEditing(false)}
-            />
-            <View
-              style={[styles.toolbar, !editing && styles.overlay]}
-              pointerEvents="box-none"
-            >
-              <Pressable
-                accessibilityLabel="Attach"
-                accessibilityRole="button"
-                disabled={!ready || draft.sending}
-                style={[
-                  styles.add,
-                  { backgroundColor: dark ? "#ffffff16" : "#0000000d" },
-                ]}
-                hitSlop={4}
-                onPress={() => {
-                  selection();
-                  setPicking(true);
+          <View
+            collapsable={false}
+            onTouchStart={editing && !tall ? startResize : undefined}
+            onTouchEnd={editing && !tall ? finishResize : undefined}
+          >
+            <Surface style={styles.field}>
+              <TextInput
+                ref={input}
+                multiline
+                scrollEnabled={tall || (editing && overflow)}
+                onContentSizeChange={(event) =>
+                  setOverflow(
+                    event.nativeEvent.contentSize.height > compactHeight,
+                  )
+                }
+                editable={!draft.sending}
+                accessibilityLabel="Message"
+                accessibilityActions={
+                  landscape
+                    ? undefined
+                    : [
+                        {
+                          name: "resize",
+                          label: tall
+                            ? "Shrink message field"
+                            : "Expand message field",
+                        },
+                      ]
+                }
+                onAccessibilityAction={(event) => {
+                  if (event.nativeEvent.actionName === "resize") resize(!tall);
                 }}
-              >
-                <Glyph
-                  name="plus"
-                  fallback="plus"
-                  size={21}
-                  color={colors.text}
-                />
-              </Pressable>
-              {/* Keep the catalog mounted so a new chat can select its first model before focus. */}
-              <View style={styles.space} pointerEvents="box-none">
+                placeholder={placeholder}
+                placeholderTextColor={colors.muted}
+                keyboardAppearance={dark ? "dark" : "light"}
+                style={[
+                  styles.input,
+                  {
+                    color: colors.text,
+                    maxHeight: tall ? tallHeight : editing ? compactHeight : 48,
+                  },
+                  tall && {
+                    height: tallHeight,
+                    textAlignVertical: "top",
+                    paddingTop: 0,
+                    marginTop: 26,
+                  },
+                  !editing && {
+                    paddingLeft: 53,
+                    paddingRight: rightInset,
+                  },
+                ]}
+                value={body}
+                onChangeText={edit}
+                onFocus={() => {
+                  hideTime();
+                  setEditing(true);
+                }}
+                onPressIn={() => {
+                  if (input.current?.isFocused()) setEditing(true);
+                }}
+                onBlur={() => setEditing(false)}
+              />
+              {tall && (
                 <View
-                  style={[
-                    styles.models,
-                    { backgroundColor: dark ? "#ffffff16" : "#0000000d" },
-                    !editing && styles.hidden,
-                  ]}
+                  style={styles.resizeOverlay}
+                  onTouchStart={startResize}
+                  onTouchEnd={finishResize}
                 >
-                  {ready &&
-                    (workspace.folders !== null || workspace.failed) && (
-                      <ModelControls
-                        chat
-                        computer={computer}
-                        settings={settings}
-                        directory={workspace.folders?.[0]?.root ?? null}
-                        onChange={select}
-                        disabled={draft.sending}
-                      />
-                    )}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Shrink message field"
+                    onPress={() => resize(false)}
+                    style={styles.resize}
+                  >
+                    <View
+                      style={[styles.handle, { backgroundColor: colors.muted }]}
+                    />
+                  </Pressable>
                 </View>
-              </View>
-              {(editing || showDetails) && viewSwitch}
-              {showStop && (
+              )}
+              {/* An unfocused iOS multiline field can consume a vertical drag
+                  without giving the surrounding view the end of the gesture. */}
+              {!editing && !draft.sending && (
+                <View
+                  accessible={false}
+                  style={[
+                    StyleSheet.absoluteFill,
+                    { left: 50, right: rightInset - 4 },
+                  ]}
+                  onStartShouldSetResponder={() => true}
+                  onResponderGrant={startResize}
+                  onResponderRelease={finishResize}
+                />
+              )}
+              <View
+                style={[styles.toolbar, !editing && styles.overlay]}
+                pointerEvents="box-none"
+              >
                 <Pressable
-                  accessibilityLabel="Stop"
+                  accessibilityLabel="Attach"
                   accessibilityRole="button"
-                  style={[styles.button, { backgroundColor: colors.text }]}
+                  disabled={!ready || draft.sending}
+                  style={[
+                    styles.add,
+                    { backgroundColor: dark ? "#ffffff16" : "#0000000d" },
+                  ]}
                   hitSlop={4}
                   onPress={() => {
                     selection();
-                    thread.current?.stop?.();
+                    setPicking(true);
                   }}
                 >
                   <Glyph
-                    name="stop.fill"
-                    fallback="square"
-                    size={14}
-                    color={colors.background}
+                    name="plus"
+                    fallback="plus"
+                    size={21}
+                    color={colors.text}
                   />
                 </Pressable>
-              )}
-              {showSend && (
-                <Pressable
-                  accessibilityLabel={
-                    draft.sending ? "Sending" : "Send message"
-                  }
-                  accessibilityRole="button"
-                  disabled={disabled}
-                  accessibilityState={{ disabled, busy: draft.sending }}
-                  onPress={send}
-                  hitSlop={4}
-                  style={({ pressed }) => [
-                    styles.button,
-                    {
-                      backgroundColor: disabled
-                        ? dark
-                          ? "#464649"
-                          : "#d1d1d6"
-                        : "#0879ec",
-                    },
-                    pressed && common.pressed,
-                  ]}
-                >
-                  {draft.sending ? (
-                    <ActivityIndicator color={colors.muted} />
-                  ) : (
+                {/* Keep the catalog mounted so a new chat can select its first model before focus. */}
+                <View style={styles.space} pointerEvents="box-none">
+                  <View
+                    style={[
+                      styles.models,
+                      { backgroundColor: dark ? "#ffffff16" : "#0000000d" },
+                      !editing && styles.hidden,
+                    ]}
+                  >
+                    {ready &&
+                      (workspace.folders !== null || workspace.failed) && (
+                        <ModelControls
+                          onDrawer={setDrawer}
+                          input={input}
+                          chat
+                          computer={computer}
+                          settings={settings}
+                          directory={workspace.folders?.[0]?.root ?? null}
+                          onChange={select}
+                          disabled={draft.sending}
+                        />
+                      )}
+                  </View>
+                </View>
+                {(editing || showDetails) && viewSwitch}
+                {showStop && (
+                  <Pressable
+                    accessibilityLabel="Stop"
+                    accessibilityRole="button"
+                    style={[styles.button, { backgroundColor: colors.text }]}
+                    hitSlop={4}
+                    onPress={() => {
+                      selection();
+                      thread.current?.stop?.();
+                    }}
+                  >
                     <Glyph
-                      name="arrow.up"
-                      fallback="arrow-up"
-                      size={20}
-                      color="#ffffff"
+                      name="stop.fill"
+                      fallback="square"
+                      size={14}
+                      color={colors.background}
                     />
-                  )}
-                </Pressable>
-              )}
-            </View>
-          </Surface>
+                  </Pressable>
+                )}
+                {showSend && (
+                  <Pressable
+                    accessibilityLabel={
+                      draft.sending ? "Sending" : "Send message"
+                    }
+                    accessibilityRole="button"
+                    disabled={disabled}
+                    accessibilityState={{ disabled, busy: draft.sending }}
+                    onPress={send}
+                    hitSlop={4}
+                    style={({ pressed }) => [
+                      styles.button,
+                      {
+                        backgroundColor: disabled
+                          ? dark
+                            ? "#464649"
+                            : "#d1d1d6"
+                          : "#0879ec",
+                      },
+                      pressed && common.pressed,
+                    ]}
+                  >
+                    {draft.sending ? (
+                      <ActivityIndicator color={colors.muted} />
+                    ) : (
+                      <Glyph
+                        name="arrow.up"
+                        fallback="arrow-up"
+                        size={20}
+                        color="#ffffff"
+                      />
+                    )}
+                  </Pressable>
+                )}
+              </View>
+            </Surface>
+          </View>
         </>
       )}
       {picking && ready && !state.readOnly && !approval && (
@@ -488,6 +597,9 @@ const styles = StyleSheet.create({
   },
   lock: { padding: 14, gap: 10, alignItems: "center", flexDirection: "row" },
   frame: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 23 },
+  resizeOverlay: { position: "absolute", left: 0, right: 0, top: 0 },
+  resize: { height: 26, alignItems: "center", justifyContent: "center" },
+  handle: { height: 4, width: 36, borderRadius: 2, opacity: 0.5 },
   field: { borderRadius: 26, minHeight: 50 },
   input: {
     paddingHorizontal: 16,

@@ -1,7 +1,6 @@
 import Feather from "@expo/vector-icons/Feather";
 import { memo, useState } from "react";
 import {
-  Alert,
   Clipboard,
   Platform,
   Pressable,
@@ -133,13 +132,11 @@ interface RowProps {
   next: Message | undefined;
   chat: Chat;
   focused: boolean;
-  expanded: boolean;
-  onToggle: (id: string) => void;
+  showTime: boolean;
+  onToggleTime: (id: string) => void;
   onHold: (message: Message, y: number) => void;
-  onReply: ((message: Message) => void) | null;
   openArtifact: (id: string) => void;
   openImage: (image: ChatAttachment) => void;
-  onDetails: () => void;
   onStep: ((prompt: string) => boolean) | null;
   streaming: boolean;
 }
@@ -151,18 +148,15 @@ export const MessageRow = memo(function MessageRow({
   next,
   chat,
   focused,
-  expanded,
-  onToggle,
+  showTime,
+  onToggleTime,
   onHold,
-  onReply,
-  onDetails,
   openArtifact,
   openImage,
   onStep,
   streaming,
 }: RowProps) {
   const { colors, dark } = useAppearance();
-  const [copied, setCopied] = useState(false);
   const sent = message.role === "user";
   const author = sent ? "You" : (message.author ?? chat.title);
   const timestamp = message.timestamp;
@@ -183,21 +177,6 @@ export const MessageRow = memo(function MessageRow({
       ? parseTraycerNextStepsMarkdown(body, streaming)
       : [{ kind: "markdown" as const, id: message.id, markdown: body }];
   const [locked, setLocked] = useState<readonly string[]>([]);
-  const copy = () => {
-    Clipboard.setString(
-      message.text || message.attachments?.map((a) => a.name).join(", ") || "",
-    );
-    setCopied(true);
-  };
-  const details = () => {
-    const date = timestamp == null ? "" : new Date(timestamp).toLocaleString();
-    Alert.alert("Message details", [author, date].filter(Boolean).join("\n"), [
-      ...(focused
-        ? [{ text: "Open in Detailed view", onPress: onDetails }]
-        : []),
-      { text: "Done", style: "cancel" },
-    ]);
-  };
   const isReport = message.role === "activity" && !!message.author;
   const [reportOpen, setReportOpen] = useState(false);
   if (message.card) {
@@ -341,12 +320,12 @@ export const MessageRow = memo(function MessageRow({
           accessibilityLabel={
             author + ", " + message.text + (clock ? ", " + clock : "")
           }
-          accessibilityState={{ expanded }}
-          accessibilityHint="Show message actions"
-          onPress={() => {
-            setCopied(false);
-            onToggle(message.id);
-          }}
+          accessibilityHint="Hold for message actions"
+          onPress={
+            focused && clock && !message.delivery
+              ? () => onToggleTime(message.id)
+              : undefined
+          }
           onLongPress={(e) => onHold(message, e.nativeEvent.pageY)}
           style={[
             sent
@@ -369,11 +348,6 @@ export const MessageRow = memo(function MessageRow({
               (sent
                 ? { borderBottomRightRadius: continued ? 6 : 14 }
                 : { borderBottomLeftRadius: continued ? 6 : 14 }),
-            focused &&
-              expanded && {
-                borderColor: dark ? "#91bcfa" : "#386ead",
-                borderWidth: 1,
-              },
           ]}
         >
           {quoted && (
@@ -509,9 +483,9 @@ export const MessageRow = memo(function MessageRow({
             })
           )}
         </Pressable>
-        {!!clock && (expanded || message.queued || !focused) && (
+        {!!clock && (showTime || message.delivery || !focused) && (
           <Text style={[styles.clock, { color: colors.muted }]}>
-            {message.queued ? "Queued · " : ""}
+            {message.delivery ? message.delivery + " · " : ""}
             {clock}
           </Text>
         )}
@@ -529,42 +503,6 @@ export const MessageRow = memo(function MessageRow({
           >
             {message.reaction}
           </Text>
-        )}
-        {(expanded || (!focused && message.role === "assistant")) && (
-          <View style={styles.buttons}>
-            {expanded && onReply && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Reply"
-                onPress={() => onReply(message)}
-                style={styles.action}
-              >
-                <Feather name="corner-up-left" size={16} color={colors.muted} />
-              </Pressable>
-            )}
-            {expanded && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Message details"
-                onPress={details}
-                style={styles.action}
-              >
-                <Feather name="info" size={16} color={colors.muted} />
-              </Pressable>
-            )}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={copied ? "Copied" : "Copy text"}
-              onPress={copy}
-              style={styles.action}
-            >
-              <Feather
-                name={copied ? "check" : "copy"}
-                size={16}
-                color={colors.muted}
-              />
-            </Pressable>
-          </View>
         )}
       </View>
     </View>
@@ -657,7 +595,6 @@ const styles = StyleSheet.create({
     minHeight: 42,
     padding: 8,
   },
-  buttons: { flexDirection: "row", gap: 3, alignItems: "center" },
   action: {
     width: 40,
     height: 36,

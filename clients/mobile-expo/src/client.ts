@@ -49,7 +49,7 @@ export interface Message {
   id: string;
   role: "user" | "assistant" | "participant" | "activity";
   author?: string;
-  queued?: boolean;
+  delivery?: "Queued" | "Steering" | "Paused";
   quoted?: { author: string; quote: string };
   reaction?: PersonReactionEmoji;
   recordId?: string;

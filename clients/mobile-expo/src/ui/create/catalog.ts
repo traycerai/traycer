@@ -104,6 +104,34 @@ export async function catalog(
   );
 }
 
+export function providerTabs(
+  providers: readonly Provider[],
+  query: string,
+  browsing: string | null,
+  current: string | undefined,
+) {
+  const term = query.trim().toLowerCase();
+  const tabs = term
+    ? providers
+        .map((provider) => ({
+          ...provider,
+          models: provider.models.filter((model) =>
+            [provider.label, model.label, model.slug]
+              .join(" ")
+              .toLowerCase()
+              .includes(term),
+          ),
+        }))
+        .filter((provider) => provider.models.length > 0)
+    : providers;
+  const active =
+    tabs.find((p) => p.id === browsing) ??
+    tabs.find((p) => p.id === current) ??
+    tabs.find((p) => p.models.length > 0) ??
+    tabs[0];
+  return { tabs, active };
+}
+
 export function selectModel(
   provider: Provider,
   model: Model,

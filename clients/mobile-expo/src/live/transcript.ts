@@ -431,7 +431,16 @@ export class Transcript {
           id: "user:" + item.messageId,
           timestamp: item.createdAt,
           role: "user",
-          queued: true,
+          delivery:
+            item.status === "paused"
+              ? "Paused"
+              : item.status !== "fallback" &&
+                  (item.delivery === "same_turn" ||
+                    item.status === "steer_requested" ||
+                    item.status === "steering" ||
+                    item.status === "injected")
+                ? "Steering"
+                : "Queued",
           ...composerBody(item.message.content),
         },
       ];

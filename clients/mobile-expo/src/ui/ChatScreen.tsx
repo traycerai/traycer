@@ -93,7 +93,7 @@ function ConversationView({
     Keyboard.dismiss();
     setHeld({ message, y });
   }, []);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [timestampId, setTimestampId] = useState<string | null>(null);
   const [away, setAway] = useState<{
     lastId: string | undefined;
   } | null>(null);
@@ -195,7 +195,14 @@ function ConversationView({
     consecutiveLoads.current = 0;
     dragging.current = true;
     following.current = false;
-    setExpanded(null);
+    setTimestampId(null);
+  }
+  // The list is inverted. Hide the button during the glide back, well before
+  // momentum ends. A small dead band prevents flicker at the boundary.
+  function updateJump(offset: number) {
+    if (offset <= 96) {
+      if (away) setAway(null);
+    } else if (offset >= 132 && !away) setAway({ lastId });
   }
   function finishScroll({
     nativeEvent,
@@ -203,19 +210,17 @@ function ConversationView({
     // UIKit also emits momentum-end when a programmatic scroll is
     // interrupted by a resize. Only a reader gesture can turn follow off.
     if (!dragging.current) return;
-    following.current = nativeEvent.contentOffset.y < 56;
-    if (following.current) {
-      dragging.current = false;
-      setAway(null);
-    } else setAway((current) => current ?? { lastId });
+    following.current = nativeEvent.contentOffset.y <= 96;
+    dragging.current = false;
+    updateJump(nativeEvent.contentOffset.y);
   }
-  const toggle = useCallback(
-    (id: string) => setExpanded((prev) => (prev === id ? null : id)),
+  const toggleTime = useCallback(
+    (id: string) => setTimestampId((prev) => (prev === id ? null : id)),
     [],
   );
-  const clear = useCallback(() => setExpanded(null), []);
+  const hideTime = useCallback(() => setTimestampId(null), []);
   const details = useCallback(() => {
-    setExpanded(null);
+    setTimestampId(null);
     setDetailed(true);
   }, []);
   const reply = useCallback(
@@ -232,7 +237,7 @@ function ConversationView({
         draftKey,
         quote(author, content) + (splitReply(draft.text)?.body ?? draft.text),
       );
-      setExpanded(null);
+      setTimestampId(null);
       input.current?.focus();
     },
     [drafts, draftKey, chat.title],
@@ -311,11 +316,9 @@ function ConversationView({
                 next={newestFirst[index - 1]}
                 chat={chat}
                 focused={focused}
-                expanded={expanded === item.id}
-                onToggle={toggle}
+                showTime={timestampId === item.id}
+                onToggleTime={toggleTime}
                 onHold={hold}
-                onReply={focused && !state.readOnly ? reply : null}
-                onDetails={details}
                 openArtifact={openArtifact}
                 openImage={openImage}
                 onStep={canStep ? sendStep : null}
@@ -378,10 +381,11 @@ function ConversationView({
               Platform.OS === "ios" ? "interactive" : "on-drag"
             }
             keyboardShouldPersistTaps="handled"
-            scrollEventThrottle={48}
+            scrollEventThrottle={16}
             onScroll={({ nativeEvent }) => {
               const { contentSize, contentOffset, layoutMeasurement } =
                 nativeEvent;
+              if (dragging.current) updateJump(contentOffset.y);
               if (
                 !following.current &&
                 contentSize.height -
@@ -397,20 +401,16 @@ function ConversationView({
             onScrollEndDrag={(event) => {
               const velocity = event.nativeEvent.velocity?.y;
               if (!velocity || Math.abs(velocity) < 0.05) finishScroll(event);
-              else if (event.nativeEvent.contentOffset.y >= 56)
-                setAway((current) => current ?? { lastId });
+              else updateJump(event.nativeEvent.contentOffset.y);
             }}
             onMomentumScrollEnd={finishScroll}
             onScrollToTop={showLatest}
           />
-          <View
-            style={styles.overlay}
-            pointerEvents="box-none"
-            onLayout={({ nativeEvent }) =>
-              measureDock(nativeEvent.layout.height)
-            }
-          >
-            {away && (
+          {away && (
+            <View
+              pointerEvents="box-none"
+              style={[styles.overlay, { bottom: dockHeight }]}
+            >
               <Surface style={styles.pill} interactive>
                 <Pressable
                   accessibilityRole="button"
@@ -438,7 +438,15 @@ function ConversationView({
                   )}
                 </Pressable>
               </Surface>
-            )}
+            </View>
+          )}
+          <View
+            style={styles.overlay}
+            pointerEvents="box-none"
+            onLayout={({ nativeEvent }) =>
+              measureDock(nativeEvent.layout.height)
+            }
+          >
             <Composer
               stepSending={stepSending}
               computer={computer}
@@ -450,12 +458,12 @@ function ConversationView({
               input={input}
               state={state}
               showLatest={showLatest}
-              clearActions={clear}
+              hideTime={hideTime}
               showDetails={detailed}
               toggleDetails={
                 canSwitch
                   ? () => {
-                      clear();
+                      hideTime();
                       showLatest();
                       setDetailed((value) => !value);
                     }

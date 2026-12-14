@@ -14,7 +14,12 @@ import {
   createEpicRequestSchemaV15,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { addChat, startTask, type Remote } from "../creation";
-import { catalog, initialSettings } from "../catalog";
+import {
+  catalog,
+  initialSettings,
+  providerTabs,
+  selectModel,
+} from "../catalog";
 import { prepare } from "../folders";
 
 function fixture() {
@@ -237,4 +242,30 @@ it("keeps sample messages local and requires an explicit choice for a full-acces
   const providers = await catalog(remote, null, null);
   expect(providers[0].models).toHaveLength(1);
   expect(initialSettings(providers)).toBeNull();
+});
+
+it("opens the selected provider, browses without changing the model and finds matches in other tabs", async () => {
+  const providers = await catalog(null, null, null);
+  const chosen = selectModel(
+    providers[1],
+    providers[1].models[1],
+    "auto",
+    null,
+  );
+  const open = providerTabs(providers, "", null, chosen.harnessId);
+  expect(open.active?.id).toBe("claude");
+  const browsing = providerTabs(providers, "", "codex", chosen.harnessId);
+  expect(browsing.active?.id).toBe("codex");
+  const search = providerTabs(
+    providers,
+    "  soNNeT ",
+    "codex",
+    chosen.harnessId,
+  );
+  expect(search.tabs.map((p) => p.label)).toEqual(["Claude Code"]);
+  expect(search.active?.models.map((m) => m.label)).toEqual(["Sonnet 4.6"]);
+  expect(chosen.model).toBe("opus-4.6");
+  expect(
+    providerTabs(providers, "xyz", "codex", chosen.harnessId).active,
+  ).toBeUndefined();
 });

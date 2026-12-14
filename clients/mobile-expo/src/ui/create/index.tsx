@@ -435,6 +435,7 @@ function Landing({
             <Feather name="paperclip" size={16} color={colors.muted} />
           </Pressable>
           <ModelControls
+            input={input}
             computer={computer}
             settings={settings}
             onChange={(next) => {
