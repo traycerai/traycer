@@ -132,6 +132,24 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
   }),
 }));
 
+// The Factory row reads the task list and the host's methods, which this file
+// does not stand up; its own cases are in use-epic-get-task-contexts-query.test.tsx.
+// Here it only marks where the submenu puts it, in the menu it is drawn in.
+vi.mock("@/components/task-bots/factory-label", async () => {
+  const { ContextMenuCheckboxItem } =
+    await import("@/components/ui/context-menu");
+  const { DropdownMenuCheckboxItem } =
+    await import("@/components/ui/dropdown-menu");
+  return {
+    FactoryLabelItem: (props: { readonly dropdown: boolean }) => {
+      const CheckboxItem = props.dropdown
+        ? DropdownMenuCheckboxItem
+        : ContextMenuCheckboxItem;
+      return <CheckboxItem checked={false}>Factory</CheckboxItem>;
+    },
+  };
+});
+
 vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
   TabColorPicker: (props: {
     readonly onChange: (color: string | null) => void;
@@ -400,7 +418,6 @@ describe("organization Revision 2", () => {
             taskId="task-1"
             canEdit
             title="Task"
-            factoryLabel={false}
             rightsUnknown={false}
             onEditGroup={null}
           />
@@ -944,7 +961,6 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
             taskId="task-1"
             canEdit
             title="Task"
-            factoryLabel={false}
             rightsUnknown={false}
             onEditGroup={null}
           />
@@ -1054,7 +1070,6 @@ describe("a task's Labels submenu", () => {
             taskId="task-1"
             canEdit={canEdit}
             title="Task"
-            factoryLabel={false}
             rightsUnknown={false}
             onEditGroup={null}
           />
@@ -1079,7 +1094,7 @@ describe("a task's Labels submenu", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Mine", "Manage labels…"]);
+    expect(submenuItems()).toEqual(["Factory", "Mine", "Manage labels…"]);
   });
 
   it("offers only Manage labels… when the person has no labels", () => {
@@ -1087,7 +1102,7 @@ describe("a task's Labels submenu", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Manage labels…"]);
+    expect(submenuItems()).toEqual(["Factory", "Manage labels…"]);
   });
 
   it("attaches an unticked label with its id, and keeps the menu open", async () => {
@@ -1169,16 +1184,7 @@ describe("a task's Labels submenu", () => {
     });
   });
 
-  it("has no Factory row in a menu that does not know the task's kind, as History's", () => {
-    ownAndOthers();
-    renderMenu(true);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
-
-    expect(screen.queryByText("Factory")).toBeNull();
-    expect(screen.queryByText("System")).toBeNull();
-  });
-
-  it("draws the same submenu in the phone dropdown, with no Factory row", async () => {
+  it("draws the same submenu, Factory first, in the phone dropdown", async () => {
     ownAndOthers();
     render(<TaskOrganizationDropdown taskId="task-1" canEdit title="Task" />);
     await userEvent
@@ -1187,7 +1193,6 @@ describe("a task's Labels submenu", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Mine", "Manage labels…"]);
-    expect(screen.queryByText("Factory")).toBeNull();
+    expect(submenuItems()).toEqual(["Factory", "Mine", "Manage labels…"]);
   });
 });

@@ -10,6 +10,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { userEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
 import type { TaskKindFacts } from "@traycer/protocol/host/epic/task-kind";
 import {
@@ -34,6 +35,11 @@ import {
   useOpenTaskFacts,
   type OpenTaskFacts,
 } from "@/components/layout/tabs/side-strip/task-list-tab-rows";
+import {
+  HistoryOrganizationDropdown,
+  HistoryTaskOrganizationMenu,
+} from "@/components/organization/task-organization-menu";
+import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { FactoryLabelItem } from "@/components/task-bots/factory-label";
 import { useListedTask } from "@/components/task-bots/listed-task";
@@ -99,6 +105,42 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({ epicId: openTask.epicId, hostId: HOST_ID }),
 }));
+// The organization the History menus' Labels submenu stands in: ready, with
+// no labels, so Factory is the only row its tests look at.
+vi.mock("@/hooks/organization/organization-context", async (load) => {
+  const actual =
+    await load<typeof import("@/hooks/organization/organization-context")>();
+  const { organizationViewHookOverrides } =
+    await import("@/__tests__/organization-view-source");
+  const view = {
+    catalog: [],
+    groups: { version: "0", groups: [], memberships: [] },
+    appearances: [],
+    taskLabels: {},
+    ready: true,
+    authenticationRequired: false,
+    pending: [],
+    failures: [],
+  };
+  const organization = {
+    supported: true,
+    hostSupport: true,
+    userId: "user-test",
+    readView: () => view,
+    subscribeView: () => () => undefined,
+    register: () => () => undefined,
+    openDialog: () => undefined,
+    command: () => Promise.resolve(),
+    editAppearance: () => Promise.resolve(),
+    refresh: () => Promise.resolve(),
+  };
+  return {
+    ...actual,
+    useOrganization: () => organization,
+    useOrganizationTasks: () => organization,
+    ...organizationViewHookOverrides(() => view, actual.taskOrganization),
+  };
+});
 /** Whether the task's computer advertises `epic.setTaskKind`. */
 const hostSupport = vi.hoisted(() => ({ setTaskKind: true }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
@@ -755,6 +797,7 @@ describe("a task the list reads by id", () => {
             taskId={taskId}
             canEdit={canEdit}
             rightsUnknown={rightsUnknown}
+            dropdown={false}
           />
         </ContextMenuContent>
       </ContextMenu>,
@@ -1045,7 +1088,12 @@ describe("a task the list reads by id", () => {
       <ContextMenu>
         <ContextMenuTrigger>Open</ContextMenuTrigger>
         <ContextMenuContent>
-          <FactoryLabelItem taskId={TASK_ID} canEdit rightsUnknown={false} />
+          <FactoryLabelItem
+            taskId={TASK_ID}
+            canEdit
+            rightsUnknown={false}
+            dropdown={false}
+          />
         </ContextMenuContent>
       </ContextMenu>,
       { wrapper },
@@ -1252,5 +1300,269 @@ describe("a task the list reads by id", () => {
     };
     expect(fillOf("a-colour-added-later")).toBe("#7d8582");
     expect(fillOf("green")).toBe("#3fa66a");
+  });
+
+  describe("from a History row's organize menu", () => {
+    /** A History row for `taskId`, as the list builds one for a cloud task. */
+    function historyRow(taskId: string): HistoryItem {
+      return {
+        listedByPeerId: HOST_ID,
+        id: taskId,
+        epicId: taskId,
+        taskType: "epic",
+        title: "History task",
+        initialUserPrompt: "",
+        createdAtMs: 1_700_000_000_000,
+        updatedAtMs: 1_700_000_000_000,
+        updatedLabel: "about 2 hours ago",
+        updatedBucket: "today",
+        linkedRepos: [],
+        linkedWorkspaces: [],
+        chatHostIds: null,
+        pullRequestNumbers: [],
+        worktreeBranches: [],
+        worktreePaths: [],
+        ownership: "mine",
+        permissionRole: "owner",
+        isPinned: false,
+      };
+    }
+
+    /**
+     * How a row's menu is reached: the phone's "⋯" dropdown or the desktop's
+     * right-click menu, both the History components that mount the menu.
+     */
+    const PATHS = ["the phone's ⋯ dropdown", "the right-click menu"] as const;
+    type Path = (typeof PATHS)[number];
+
+    /**
+     * The row's Factory label, with the menu open at Labels. Resolves once
+     * the task's own read has answered, so a case asserts the settled row.
+     */
+    async function openHistoryFactory(
+      path: Path,
+      taskId: string,
+      canEdit: boolean,
+    ): Promise<HTMLElement> {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const item = historyRow(taskId);
+      if (path === PATHS[0]) {
+        render(<HistoryOrganizationDropdown item={item} canEdit={canEdit} />, {
+          wrapper,
+        });
+        await user.click(
+          screen.getByRole("button", { name: "Organize History task" }),
+        );
+      } else {
+        render(
+          <ContextMenu>
+            <ContextMenuTrigger>Open</ContextMenuTrigger>
+            <ContextMenuContent>
+              <HistoryTaskOrganizationMenu item={item} canEdit={canEdit} />
+            </ContextMenuContent>
+          </ContextMenu>,
+          { wrapper },
+        );
+        fireEvent.contextMenu(screen.getByText("Open"));
+      }
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Labels" }));
+      return screen.findByRole("menuitemcheckbox", { name: /Factory/ });
+    }
+
+    /** Once the task's read has answered, which is when its row is settled. */
+    async function settled(item: HTMLElement): Promise<HTMLElement> {
+      await waitFor(() => {
+        expect(item.textContent).not.toContain("Checking this task…");
+      });
+      return item;
+    }
+
+    it.each(PATHS)(
+      "is disabled, saying it is checking, while the task's read has not answered, from %s",
+      async (path) => {
+        request.mockImplementation(
+          () => new Promise<GetTaskContextsResponse>(() => undefined),
+        );
+
+        const item = await openHistoryFactory(path, TASK_ID, true);
+
+        await waitFor(() => {
+          expect(item.textContent).toContain("Checking this task…");
+        });
+        expect(isDisabled(item)).toBe(true);
+        fireEvent.click(item);
+        expect(setTaskKindCalls()).toBe(0);
+      },
+    );
+
+    it.each(PATHS)(
+      "ticks a task into a factory with a factory appearance, from %s",
+      async (path) => {
+        const item = await settled(
+          await openHistoryFactory(path, TASK_ID, true),
+        );
+        expect(item.textContent).toContain("System");
+        expect(item.getAttribute("aria-checked")).toBe("false");
+
+        fireEvent.click(item);
+
+        await waitFor(() => {
+          expect(kindWrite()).toEqual({
+            epicId: TASK_ID,
+            kind: "factory",
+            appearance: { color: TASK_LIST_BADGE_COLORS[0], mascot: null },
+          });
+        });
+        expect(requestA).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(PATHS)(
+      "shows a factory ticked and unticking makes it a task without an appearance, from %s",
+      async (path) => {
+        const item = await settled(
+          await openHistoryFactory(path, FACTORY_ID, true),
+        );
+        expect(item.getAttribute("aria-checked")).toBe("true");
+
+        fireEvent.click(item);
+
+        await waitFor(() => {
+          expect(kindWrite()).toEqual({
+            epicId: FACTORY_ID,
+            kind: "task",
+            appearance: null,
+          });
+        });
+      },
+    );
+
+    it("lists Factory first in the Labels submenu", async () => {
+      const item = await settled(
+        await openHistoryFactory(PATHS[0], TASK_ID, true),
+      );
+
+      const rows = screen
+        .getByRole("menu", { name: /Labels/ })
+        .querySelectorAll('[role^="menuitem"]');
+      expect(rows[0]).toBe(item);
+    });
+
+    it.each([
+      [
+        "a task kept only on this computer",
+        LOCAL_ID,
+        true,
+        "A task kept only on this computer can't be a factory.",
+      ],
+      [
+        "a task whose read answered nothing",
+        DENIED_ID,
+        true,
+        "This task couldn't be read.",
+      ],
+      [
+        "a listed task whose kind its read leaves unknown",
+        UNSTATED_ID,
+        true,
+        "This task couldn't be read.",
+      ],
+      ["a phase", PHASE_ID, true, "Only a task can be a factory."],
+      [
+        "a task the person may not edit",
+        TASK_ID,
+        false,
+        "You can't edit this task.",
+      ],
+    ] as const)(
+      "is disabled with its reason for %s, and sends nothing when pressed",
+      async (_title, taskId, canEdit, reason) => {
+        const item = await settled(
+          await openHistoryFactory(PATHS[0], taskId, canEdit),
+        );
+
+        expect(isDisabled(item)).toBe(true);
+        expect(item.textContent).toContain(reason);
+        fireEvent.click(item);
+        expect(setTaskKindCalls()).toBe(0);
+      },
+    );
+
+    it("is disabled from the right-click menu for a task the person may not edit", async () => {
+      const item = await settled(
+        await openHistoryFactory(PATHS[1], TASK_ID, false),
+      );
+
+      expect(isDisabled(item)).toBe(true);
+      expect(item.textContent).toContain("You can't edit this task.");
+      fireEvent.click(item);
+      expect(setTaskKindCalls()).toBe(0);
+    });
+
+    it("is disabled when the task's computer cannot make factories yet", async () => {
+      hostSupport.setTaskKind = false;
+      const item = await settled(
+        await openHistoryFactory(PATHS[0], TASK_ID, true),
+      );
+
+      expect(isDisabled(item)).toBe(true);
+      expect(item.textContent).toContain(
+        "This task's computer can't make factories yet.",
+      );
+      fireEvent.click(item);
+      expect(setTaskKindCalls()).toBe(0);
+    });
+
+    it("never writes a task another computer serves through the app's host when that computer cannot read it", async () => {
+      sessionHosts.set(TASK_ID, HOST_A);
+      requestA.mockImplementation(() =>
+        Promise.resolve({
+          tasks: { [TASK_ID]: { status: "unknown", reason: "denied" } },
+          taskKindByTaskId: {},
+          localHomedTaskIds: [],
+        }),
+      );
+      // The app's host would read it, so a write through it would go through.
+      const item = await settled(
+        await openHistoryFactory(PATHS[0], TASK_ID, true),
+      );
+
+      expect(item.textContent).toContain("This task couldn't be read.");
+      expect(isDisabled(item)).toBe(true);
+      fireEvent.click(item);
+      expect(setTaskKindCalls()).toBe(0);
+      expect(
+        requestA.mock.calls.filter(([method]) => method === "epic.setTaskKind"),
+      ).toEqual([]);
+      expect(requestA).toHaveBeenCalledWith(
+        "epic.getTaskContexts",
+        { taskIds: [TASK_ID] },
+        expect.anything(),
+      );
+    });
+
+    it("writes a task another computer serves to the computer that read it, and to no other", async () => {
+      sessionHosts.set(TASK_ID, HOST_A);
+      requestA.mockImplementation(answerRequest);
+      request.mockImplementation(() =>
+        Promise.reject(new Error("the app's host was asked")),
+      );
+      const item = await settled(
+        await openHistoryFactory(PATHS[0], TASK_ID, true),
+      );
+      expect(isDisabled(item)).toBe(false);
+
+      fireEvent.click(item);
+
+      await waitFor(() => {
+        expect(requestA).toHaveBeenCalledWith("epic.setTaskKind", {
+          epicId: TASK_ID,
+          kind: "factory",
+          appearance: { color: TASK_LIST_BADGE_COLORS[0], mascot: null },
+        });
+      });
+      expect(request).not.toHaveBeenCalled();
+    });
   });
 });
