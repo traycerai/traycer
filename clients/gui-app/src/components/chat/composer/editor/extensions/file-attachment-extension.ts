@@ -10,7 +10,6 @@ import {
 import { COMPOSER_CHIP_HTML_MARKERS } from "@/lib/composer/composer-chip-html";
 
 import { FileAttachmentNodeView } from "../nodes/file-attachment-node-view";
-import { FILE_ATTACHMENT_ATTRIBUTE_NAMES } from "@traycer/protocol/common/composer-node-attributes";
 import { dataAttributeMap } from "./attribute-helpers";
 
 declare module "@tiptap/core" {
@@ -43,7 +42,13 @@ export const FileAttachmentNode = TiptapNode.create({
 
   addAttributes() {
     return {
-      ...dataAttributeMap(FILE_ATTACHMENT_ATTRIBUTE_NAMES),
+      ...dataAttributeMap([
+        "id",
+        "hash",
+        "fileName",
+        "mediaType",
+        "uploadState",
+      ]),
       // Parsed back to a number: the wire schema requires one, and an HTML
       // clipboard round trip hands every data attribute back as a string.
       size: {

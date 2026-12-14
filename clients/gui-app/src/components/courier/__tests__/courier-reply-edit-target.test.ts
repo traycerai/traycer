@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { buildComposerExtensions } from "@/components/chat/composer/editor/editor-config";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
-import { COURIER_REPLY_TO_ATTR } from "@traycer/protocol/host/courier/reply-quote-target";
+import { COURIER_REPLY_TO_ATTR } from "@traycer/protocol/host/courier/reply-quote";
 import {
   courierReplyQuoteNode,
   courierReplyQuoteOf,

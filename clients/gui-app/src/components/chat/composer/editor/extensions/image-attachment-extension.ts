@@ -9,8 +9,10 @@ import {
   imageAttachmentLabelDecorationSpec,
 } from "../nodes/image-attachment-label-decorations";
 import { ImageAttachmentNodeView } from "../nodes/image-attachment-node-view";
-import { IMAGE_ATTACHMENT_ATTRIBUTE_NAMES } from "@traycer/protocol/common/composer-node-attributes";
-import { dataAttributeMap } from "./attribute-helpers";
+import {
+  dataAttributeMap,
+  IMAGE_ATTACHMENT_ATTRIBUTE_NAMES,
+} from "./attribute-helpers";
 import {
   buildImageAttachmentDisplayLabels,
   type ImageAttachmentDisplayLabel,

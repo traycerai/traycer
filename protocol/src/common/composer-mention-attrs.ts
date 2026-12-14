@@ -305,18 +305,6 @@ const GIT_TYPES: Readonly<Record<WorkspaceMentionGitType, true>> = {
   against_commit: true,
 };
 
-/**
- * The attributes {@link mentionAttachmentFromAttrs} reads that the prompt
- * box's mention node does not define (`MENTION_ATTRIBUTE_NAMES`): a worktree
- * chip's directory, branch and main flag, which a sent message's chip is
- * drawn from.
- */
-export const MENTION_DECODED_ONLY_ATTRIBUTE_NAMES: ReadonlyArray<string> = [
-  "worktreePath",
-  "branch",
-  "isMain",
-];
-
 export function mentionAttachmentFromAttrs(
   attrs: Record<string, unknown> | undefined,
 ): MentionAttachment | null {

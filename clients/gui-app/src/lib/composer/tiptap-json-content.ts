@@ -10,7 +10,7 @@ import type {
   SlashCommandTrigger,
 } from "@/lib/composer/types";
 import { normalizeComposerContent } from "@/lib/composer/composer-content-normalizer";
-import { imageAttachmentHasPayload } from "@traycer/protocol/common/composer-node-attributes";
+import { imageAttachmentHasPayload } from "@traycer/protocol/common/image-attachment-payload";
 import {
   mentionAttachmentFromAttrs as decodeMentionAttrs,
   numberValue,

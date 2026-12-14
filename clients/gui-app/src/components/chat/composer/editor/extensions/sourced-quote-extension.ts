@@ -1,6 +1,5 @@
 import { mergeAttributes, Node as TiptapNode } from "@tiptap/core";
 
-import { SOURCED_QUOTE_ATTRIBUTE_NAMES } from "@traycer/protocol/common/composer-node-attributes";
 import { dataAttributeMap } from "./attribute-helpers";
 
 /**
@@ -15,6 +14,12 @@ import { dataAttributeMap } from "./attribute-helpers";
  * appended to a draft from outside the editor (see `appendTerminalQuoteToDraft`)
  * would lose its source the moment the composer loaded that draft.
  */
+export const SOURCED_QUOTE_ATTRIBUTE_NAMES: ReadonlyArray<string> = [
+  "sourceType",
+  "sourceId",
+  "sourceEpicId",
+];
+
 export const ComposerSourcedQuote = TiptapNode.create({
   name: "sourcedQuote",
   group: "block",

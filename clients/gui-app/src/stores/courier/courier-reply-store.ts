@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-import type { CourierQuotedMessage } from "@traycer/protocol/host/courier/reply-quote-target";
+import type { CourierQuotedMessage } from "@traycer/protocol/host/courier/reply-quote";
 
 export type { CourierQuotedMessage };
 
