@@ -8,7 +8,15 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   PaneFocusProbeContext,
   PaneSurfaceActivityContext,
@@ -175,6 +183,18 @@ afterEach(() => {
   cleanupBotsListAfterEach();
 });
 
+function listenForFocus(element: HTMLElement) {
+  let resolveFocused!: () => void;
+  const whenFocused = new Promise<void>((resolve) => {
+    resolveFocused = resolve;
+  });
+  const onFocus = () => resolveFocused();
+  const dispose = () => element.removeEventListener("focus", onFocus);
+  element.addEventListener("focus", onFocus, { once: true });
+  onTestFinished(dispose);
+  return { whenFocused, dispose };
+}
+
 describe("virtual Bots rows", () => {
   it("publishes the focused row pin and releases it on list unmount", () => {
     taskPanelLayout.setViewport(240);
@@ -229,34 +249,66 @@ describe("virtual Bots rows", () => {
     if (store === undefined)
       throw new Error("the list did not create its pin store");
     const restoreKey = "archived:settings-archived";
-    taskPanelLayout.scrollTo(6_000);
-    const archivedRow = screen.getByTestId("task-panel-archived-bot-row");
-    const user = userEvent.setup();
-    await user.click(
-      within(archivedRow).getByRole("button", { name: "Restore" }),
-    );
-    await waitFor(() => expect(store.getSnapshot().has(restoreKey)).toBe(true));
-    taskPanelLayout.scrollTo(960);
-    const rows = screen.getAllByTestId("task-panel-bot-row");
-    const row = rows.at(1);
-    if (row === undefined) throw new Error("no interior settings row");
-    const key = row.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
-    if (key === undefined) throw new Error("settings row has no virtual key");
-    const trigger = within(row).getByRole("button", { name: "Bot settings" });
-    await user.click(trigger);
-    await screen.findByRole("dialog");
-    taskPanelLayout.scrollTo(4_800);
-    expect(row.isConnected).toBe(true);
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(document.activeElement).toBe(trigger));
-    await user.click(trigger);
-    const dialog = await screen.findByRole("dialog");
-    expect(store.getSnapshot().has(key)).toBe(true);
-    const notifications: number[] = [];
-    const unsubscribe = store.subscribe(() =>
-      notifications.push(store.getSnapshot().size),
-    );
+    let resolveRestorePin!: () => void;
+    const restorePinPublished = new Promise<void>((resolve) => {
+      resolveRestorePin = resolve;
+    });
+    let sawEmptySnapshot = false;
+    const unsubscribe = store.subscribe(() => {
+      const snapshot = store.getSnapshot();
+      if (snapshot.has(restoreKey)) resolveRestorePin();
+      if (snapshot.size === 0) sawEmptySnapshot = true;
+    });
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      unsubscribe();
+      releaseRestore();
+      closeBotSettings();
+    };
+    onTestFinished(cleanup);
     try {
+      taskPanelLayout.scrollTo(6_000);
+      const archivedRow = screen.getByTestId("task-panel-archived-bot-row");
+      const user = userEvent.setup();
+      const restoreButton = within(archivedRow).getByRole("button", {
+        name: "Restore",
+      });
+      await user.click(restoreButton);
+      await restorePinPublished;
+      expect(store.getSnapshot().has(restoreKey)).toBe(true);
+      taskPanelLayout.scrollTo(960);
+      const rows = screen.getAllByTestId("task-panel-bot-row");
+      const row = rows.at(1);
+      if (row === undefined) throw new Error("no interior settings row");
+      const key = row.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+      if (key === undefined) throw new Error("settings row has no virtual key");
+      const trigger = within(row).getByRole("button", { name: "Bot settings" });
+      const settingsFocus = listenForFocus(trigger);
+      try {
+        await user.click(trigger);
+        await screen.findByRole("dialog");
+        await settingsFocus.whenFocused;
+        expect(document.activeElement).not.toBe(restoreButton);
+        expect(store.getSnapshot().has(restoreKey)).toBe(true);
+      } finally {
+        settingsFocus.dispose();
+      }
+      taskPanelLayout.scrollTo(4_800);
+      expect(row.isConnected).toBe(true);
+      const focusReturn = listenForFocus(trigger);
+      try {
+        await user.click(screen.getByRole("button", { name: "Cancel" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        await focusReturn.whenFocused;
+        expect(document.activeElement).toBe(trigger);
+      } finally {
+        focusReturn.dispose();
+      }
+      await user.click(trigger);
+      const dialog = await screen.findByRole("dialog");
+      expect(store.getSnapshot().has(key)).toBe(true);
       view.rerender(panelTree("suspended"));
       await screen.findByTestId("bots-suspense-fallback");
       expect(screen.getByRole("dialog")).toBe(dialog);
@@ -269,14 +321,13 @@ describe("virtual Bots rows", () => {
       expect(screen.getByRole("dialog")).toBe(dialog);
       expect(store.getSnapshot().has(key)).toBe(true);
       expect(store.getSnapshot().has(restoreKey)).toBe(true);
+      sawEmptySnapshot = false;
       view.rerender(panelTree("unmounted"));
-      expect(notifications).toContain(0);
+      expect(sawEmptySnapshot).toBe(true);
       expect(store.getSnapshot().size).toBe(0);
       expect(screen.getByRole("dialog")).toBe(dialog);
     } finally {
-      unsubscribe();
-      releaseRestore();
-      closeBotSettings();
+      cleanup();
     }
   });
 
@@ -476,9 +527,15 @@ describe("closing Bot settings opened from a row's gear", () => {
           screen.getAllByTestId("task-panel-bot-row")[0],
         );
         await screen.findByRole("dialog");
-        await close(userEvent.setup());
-        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-        await waitFor(() => expect(document.activeElement).toBe(gear));
+        const focusReturn = listenForFocus(gear);
+        try {
+          await close(userEvent.setup());
+          await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+          await focusReturn.whenFocused;
+          expect(document.activeElement).toBe(gear);
+        } finally {
+          focusReturn.dispose();
+        }
       },
     );
   });
@@ -493,9 +550,16 @@ describe("closing Bot settings opened from a row's gear", () => {
     await screen.findByRole("dialog");
     taskPanelLayout.scrollTo(4_800);
     expect(row.isConnected).toBe(true);
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(document.activeElement).toBe(gear));
+    const focusReturn = listenForFocus(gear);
+    try {
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await focusReturn.whenFocused;
+      expect(document.activeElement).toBe(gear);
+    } finally {
+      focusReturn.dispose();
+    }
   });
 });
