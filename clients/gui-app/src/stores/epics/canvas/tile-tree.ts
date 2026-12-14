@@ -295,14 +295,6 @@ export function paneLeadsTaskChrome(
   return bots === null || bots.tabInstanceIds.length === 0;
 }
 
-/** Whether the canvas has a pane that is neither bots nor threads. */
-export function canvasHasFreePane(root: TileLayoutNode | null): boolean {
-  for (const pane of collectPanes(root)) {
-    if (pane.role === undefined) return true;
-  }
-  return false;
-}
-
 export function firstPaneId(root: TileLayoutNode): string {
   if (root.kind === "pane") return root.id;
   return firstPaneId(root.children[0]);

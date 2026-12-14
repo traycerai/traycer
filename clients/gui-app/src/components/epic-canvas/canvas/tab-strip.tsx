@@ -32,7 +32,6 @@ import {
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
-  Square,
   Trash2,
   X,
 } from "lucide-react";
@@ -212,12 +211,9 @@ export interface TabStripProps {
   readonly taskPane?: boolean;
   /**
    * The leading task pane replaces split and close-group with "Split into
-   * tiles" and, while other tiles are open, "Close the other tiles". A task
-   * pane that does not lead shows neither.
+   * tiles" alone. A task pane that does not lead shows neither.
    */
   readonly taskTools?: boolean;
-  readonly canCloseOtherTiles?: boolean;
-  readonly onCloseOtherTiles?: () => void;
   readonly menuHandlers: Pick<
     TabStripContextMenuProps,
     | "onClose"
@@ -285,7 +281,6 @@ export function TabStrip(props: TabStripProps) {
   } = props;
   const taskPane = props.taskPane === true;
   const taskTools = props.taskTools === true;
-  const canCloseOtherTiles = props.canCloseOtherTiles === true;
 
   const stripRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -448,8 +443,6 @@ export function TabStrip(props: TabStripProps) {
             groupId={groupId}
             onSplit={onSplit}
             onCloseGroup={onCloseGroup}
-            canCloseOtherTiles={canCloseOtherTiles}
-            onCloseOtherTiles={props.onCloseOtherTiles}
           />
         </div>
       </div>
@@ -463,22 +456,11 @@ function TabStripTools(props: {
   readonly groupId: string;
   readonly onSplit: (groupId: string, direction: SplitDirection) => void;
   readonly onCloseGroup: (groupId: string) => void;
-  readonly canCloseOtherTiles: boolean;
-  readonly onCloseOtherTiles: (() => void) | undefined;
 }): ReactNode {
   if (props.taskPane && !props.taskTools) return null;
   if (props.taskTools) {
     return (
-      <>
-        <SplitGroupButton
-          groupId={props.groupId}
-          onSplit={props.onSplit}
-          tiles
-        />
-        {props.canCloseOtherTiles && props.onCloseOtherTiles !== undefined ? (
-          <CloseOtherTilesButton onClose={props.onCloseOtherTiles} />
-        ) : null}
-      </>
+      <SplitGroupButton groupId={props.groupId} onSplit={props.onSplit} tiles />
     );
   }
   return (
@@ -626,31 +608,6 @@ function splitActionLabel(splitsDown: boolean, tiles: boolean): string {
   if (splitsDown) return "Split group down";
   if (tiles) return "Split into tiles";
   return "Split group right";
-}
-
-/** Back to the leading pane alone: the split button's undo, drawn beside it. */
-function CloseOtherTilesButton(props: {
-  readonly onClose: () => void;
-}): ReactNode {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          onClick={props.onClose}
-          aria-label="Close the other tiles"
-          data-testid="tab-strip-close-other-tiles"
-        >
-          <Square className="size-4" />
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" sideOffset={4}>
-        Close the other tiles
-      </TooltipContent>
-    </Tooltip>
-  );
 }
 
 /**

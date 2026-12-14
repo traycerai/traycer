@@ -925,12 +925,6 @@ export interface EpicCanvasStore {
     tabId: string,
     paneId: string,
   ) => NestedFocusTarget | null;
-  /**
-   * Close every pane that is neither bots nor threads. Each close goes
-   * through `closeCanvasPane`, so a terminal still waits for the host.
-   */
-  closeFreePanesInTab: (tabId: string) => void;
-  prepareCloseFreePanesFocusTarget: (tabId: string) => NestedFocusTarget | null;
   /** Commit a group's child fractions (clamped + normalized) on pointer-up. */
   resizeSplitInTab: (
     tabId: string,
@@ -3621,27 +3615,6 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const after = currentNestedFocusTargetForTab(get(), tabId);
           const target = changedNestedFocusTarget(before, after);
           return target;
-        },
-
-        closeFreePanesInTab: (tabId) => {
-          const canvas = get().canvasByTabId[tabId];
-          if (canvas === undefined || canvas.root === null) return;
-          const freeIds = collectPanes(canvas.root)
-            .filter((pane) => pane.role === undefined)
-            .map((pane) => pane.id);
-          for (const paneId of freeIds) {
-            const current = get().canvasByTabId[tabId];
-            if (current === undefined || current.root === null) return;
-            if (findPaneById(current.root, paneId) === null) continue;
-            get().closeCanvasPane(tabId, paneId);
-          }
-        },
-
-        prepareCloseFreePanesFocusTarget: (tabId) => {
-          const before = currentNestedFocusTargetForTab(get(), tabId);
-          get().closeFreePanesInTab(tabId);
-          const after = currentNestedFocusTargetForTab(get(), tabId);
-          return changedNestedFocusTarget(before, after);
         },
 
         resizeSplitInTab: (tabId, groupId, sizes) => {
