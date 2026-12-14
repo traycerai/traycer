@@ -378,26 +378,24 @@ export function introDraftMarkedAs(
 }
 
 /**
- * The open new task a press of New task opens again, `null` for none. Only
- * one with nothing of the person's in it or on its way: a press is for a
- * clean composer, so with text in the open one it opens a fresh draft, and
- * the one with text keeps its text and environment in Drafts. Not one the
- * mirror holds with nothing in it (`landingDraftLeftToMirror`, a marked draft
- * an older version saved after syncing it): it cannot take the press's
- * environment, so the press opens a fresh draft instead, and the mirror keeps
- * that one.
+ * The open new task a press of New task opens again, `null` for none. Where
+ * drafts have tabs, only an untouched one (`untouched`): a press is for a
+ * clean composer, so with something in the open one it opens a fresh draft,
+ * and the one with text keeps its text and environment in Drafts. The
+ * installed mobile app has one composer and keeps its open new task whatever
+ * it holds, except one the mirror holds with nothing in it
+ * (`landingDraftLeftToMirror`, a marked draft an older version saved after
+ * syncing it): it cannot take the press's environment, so the press opens a
+ * fresh draft instead, and the mirror keeps that one.
  */
 function openNewTaskDraftId(): string | null {
   const userId = signedInUserId();
   for (const draft of useLandingDraftStore.getState().drafts) {
     if (!isOpenLandingDraft(draft) || draft.intro === undefined) continue;
-    if (
-      pendingTasks.getState().has(draft.id) ||
-      landingDraftLeftToMirror(draft) ||
-      !isLandingDraftEmpty(draft) ||
-      draftRuntimeRegistry.workInFlight(draft.id)
-    )
+    if (pendingTasks.getState().has(draft.id)) continue;
+    if (isMobileApp() ? landingDraftLeftToMirror(draft) : !untouched(draft)) {
       continue;
+    }
     if (landingDraftIntroShown(draft.intro, userId)) return draft.id;
   }
   return null;
