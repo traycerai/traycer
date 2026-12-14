@@ -137,11 +137,20 @@ function LocalProviderBrowserLogin(
   const openLink = useOpenLink();
   const admitDispatch =
     beforeWrite === null ? undefined : () => beforeWrite(false, undefined);
+  const startAdmittedRef = useRef(false);
   const startLogin = useProvidersStartLoginForClient(
     client,
     beforeWrite === null
       ? (admitScopedStart ?? undefined)
-      : () => beforeWrite(true, undefined),
+      : async () => {
+          // Repeated start calls can attach while the CLI's login probe is unchecked.
+          const admission = await beforeWrite(
+            !startAdmittedRef.current,
+            undefined,
+          );
+          startAdmittedRef.current = true;
+          return admission;
+        },
   );
   const awaitLogin = useProvidersAwaitLoginForClient({
     client,
@@ -183,8 +192,10 @@ function LocalProviderBrowserLogin(
     },
     onFailed: () => {},
   });
-  const start = (): void =>
+  const start = (): void => {
+    startAdmittedRef.current = false;
     flow.start({ label: null, shareSkillsAndPlugins: false });
+  };
   const startOnMount = useEffectEvent(start);
   const started = useRef(false);
   useEffect(() => {
