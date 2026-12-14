@@ -244,22 +244,37 @@ describe("a bot row's three-dot and right-click menu", () => {
     expect(startFreshThreadSpy).toHaveBeenCalledWith(EPIC_ID, "a");
   });
 
-  it("soft-disables Archive and Delete with their last-bot reason on the task's only bot", async () => {
+  it("keeps Archive and Delete enabled on the task's only bot and blocks inside each confirm with the last-bot reason", async () => {
     mountBotsList([bot("a", 20)]);
+    const user = userEvent.setup();
 
     await openMore("a");
-
     const archive = await screen.findByTestId("task-panel-bot-archive-a");
     const del = await screen.findByTestId("task-panel-bot-delete-a");
-    expect(isDisabled(archive)).toBe(true);
-    expect(archive.textContent).toContain(LAST_BOT_REASON);
-    expect(isDisabled(del)).toBe(true);
-    expect(del.textContent).toContain(LAST_BOT_REASON);
+    expect(isDisabled(archive)).toBe(false);
+    expect(isDisabled(del)).toBe(false);
 
-    const user = userEvent.setup();
     await user.click(archive);
-    await user.click(del);
-    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    const archiveDialog = await screen.findByRole("dialog");
+    expect(within(archiveDialog).getByText(LAST_BOT_REASON)).not.toBeNull();
+    expect(
+      within(archiveDialog)
+        .getByRole("button", { name: "Archive" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    await user.click(
+      within(archiveDialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    await openMore("a");
+    await user.click(await screen.findByTestId("task-panel-bot-delete-a"));
+    const deleteDialog = await screen.findByRole("dialog");
+    expect(within(deleteDialog).getByText(LAST_BOT_REASON)).not.toBeNull();
+    expect(
+      within(deleteDialog)
+        .getByRole("button", { name: "Delete" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 
   it.each([

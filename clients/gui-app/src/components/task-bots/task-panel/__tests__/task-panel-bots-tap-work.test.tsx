@@ -41,6 +41,22 @@ import { TaskPanel } from "../task-panel";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import * as virtualList from "../task-panel-virtual-list";
 
+const botDeleteGuardSpies = vi.hoisted(() => ({
+  botDeletePlan: vi.fn(),
+  keepsBot: vi.fn(),
+}));
+vi.mock("@/lib/task-bots/bot-delete-guard", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/task-bots/bot-delete-guard")>();
+  botDeleteGuardSpies.botDeletePlan.mockImplementation(actual.botDeletePlan);
+  botDeleteGuardSpies.keepsBot.mockImplementation(actual.keepsBot);
+  return {
+    ...actual,
+    botDeletePlan: botDeleteGuardSpies.botDeletePlan,
+    keepsBot: botDeleteGuardSpies.keepsBot,
+  };
+});
+
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   (
     await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
@@ -395,5 +411,27 @@ describe("the Bots panel of a 3,594-record task", () => {
     expect(filledBots()).toEqual(["live-bot-1"]);
     expectNoClassifying();
     expect(listRows[listRows.length - 1]).toBe(before);
+  });
+
+  it("runs zero botDeletePlan and keepsBot scans on unrelated store notifications while every menu is closed", () => {
+    render(openPanel(TASK_A, tabA));
+    expect(screen.getAllByTestId("task-panel-bot-row").length).toBeGreaterThan(
+      0,
+    );
+    botDeleteGuardSpies.botDeletePlan.mockClear();
+    botDeleteGuardSpies.keepsBot.mockClear();
+
+    const handle = __getOpenEpicRegistryForTests().peek(TASK_A);
+    if (handle === null) throw new Error(`${TASK_A} is not warm`);
+    for (let step = 0; step < 5; step += 1) {
+      act(() => {
+        handle.store.setState((state) => ({
+          chats: { ...state.chats },
+        }));
+      });
+    }
+
+    expect(botDeleteGuardSpies.botDeletePlan).not.toHaveBeenCalled();
+    expect(botDeleteGuardSpies.keepsBot).not.toHaveBeenCalled();
   });
 });
