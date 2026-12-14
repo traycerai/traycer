@@ -8,14 +8,12 @@ import { RestoredComposerContext } from "@/components/chat/composer/restored-cha
 import { useStore } from "zustand";
 import { v4 as uuidv4 } from "uuid";
 import type {
+  ChatQueueSteerRestartReason,
   OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import type {
-  SteerConflictReason,
-  WaitingDialogMode,
-} from "@/components/chat/segments/steer-settings-conflict-dialog";
+import type { WaitingDialogMode } from "@/components/chat/segments/steer-settings-conflict-dialog";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   isChatRunInProgress,
@@ -46,7 +44,7 @@ import { appendBelow } from "@/components/chat/quote/append-quote-to-draft";
 import { toast } from "sonner";
 import type { ChatTileUiAction } from "./chat-tile-session-state";
 
-const SETTINGS_RESTART_REASONS: ReadonlyArray<SteerConflictReason> = [
+const SETTINGS_RESTART_REASONS: ReadonlyArray<ChatQueueSteerRestartReason> = [
   "settings",
 ];
 
@@ -66,7 +64,7 @@ interface WaitingSendQuestion {
   readonly turnId: string;
   readonly itemUpdatedAt: number;
   readonly kind: "restart" | "send_now" | "explain";
-  readonly reasons: ReadonlyArray<SteerConflictReason>;
+  readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
   readonly changed: ReadonlyArray<string>;
   /** The host's own reason the item was held, when it named one. */
   readonly heldReason: string | null;
@@ -264,7 +262,7 @@ export interface ChatQueueActionsResult {
   ) => void;
   readonly steerRestart: {
     readonly open: boolean;
-    readonly reasons: ReadonlyArray<SteerConflictReason>;
+    readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
     readonly changed: ReadonlyArray<string>;
     /** How a waiting message's question differs, or `null` for none. */
     readonly waiting: WaitingDialogMode | null;
@@ -376,7 +374,7 @@ export function useChatQueueActions(
   const steerRestartPrompt: {
     readonly queueItemId: string;
     readonly newSettings: ChatRunSettings | null;
-    readonly reasons: ReadonlyArray<SteerConflictReason>;
+    readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
     readonly changed: ReadonlyArray<string>;
     readonly refusedTurnId: string | null;
     readonly editSettings: ChatRunSettings | null;

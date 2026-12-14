@@ -215,12 +215,11 @@ export function SteerSettingsConflictDialog(
   const noun = chatNoun(useTileChatTitleKind());
   const changeList = changed.length > 0 ? changed.join(", ") : "settings";
   const settingsOnly = reasons.length === 1 && reasons[0] === "settings";
-  const copy =
-    waiting !== null
-      ? waitingCopy({ mode: waiting, reasons, changed, noun })
-      : props.runsNext === true
-        ? runsNextCopy(changeList)
-        : endsTurnCopy({ settingsOnly, reasons, changed, noun });
+  const asked = { reasons, changed, noun };
+  let copy: ConflictCopy;
+  if (waiting !== null) copy = waitingCopy({ ...asked, mode: waiting });
+  else if (props.runsNext === true) copy = runsNextCopy(changeList);
+  else copy = endsTurnCopy({ ...asked, settingsOnly });
   const confirmPress = useConfirmPressGuard(open, onRestart);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
