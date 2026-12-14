@@ -1153,15 +1153,20 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   }, [message.id, onRowMount]);
 
   if (marks !== null) {
+    // What the pointer shows the row's actions from: as wide as the list, as
+    // tall as the row, and without what the list draws beside the row in the
+    // same item, such as a sandbox tools update.
     return (
-      <CourierTimelineRow
-        rowKey={rowKey}
-        message={message}
-        part={part}
-        marks={marks}
-        highlightRow={highlightRow}
-        share={share}
-      />
+      <div data-courier-row-box="">
+        <CourierTimelineRow
+          rowKey={rowKey}
+          message={message}
+          part={part}
+          marks={marks}
+          highlightRow={highlightRow}
+          share={share}
+        />
+      </div>
     );
   }
 
