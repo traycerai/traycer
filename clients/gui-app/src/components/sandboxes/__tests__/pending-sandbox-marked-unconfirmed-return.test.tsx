@@ -11,6 +11,7 @@ import {
   endLanding,
   recoveryDraftIdOf,
   reloadFromMain,
+  seedMarkedClaim,
   seedUnconfirmedMarked,
 } from "./marked-pending-send-harness";
 import { describe, expect, it } from "vitest";
@@ -29,6 +30,22 @@ describe("an unconfirmed marked send its landing left behind", () => {
     });
     expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
     expect(main.raw(row.pendingKey)).toBe("null");
+  });
+
+  it("is dropped after a reload when main proves a later send took its draft", async () => {
+    const row = await seedUnconfirmedMarked();
+    const later = await seedMarkedClaim("sending", false);
+    main.retiredSources.add(later.id);
+    publishAccountBinding();
+    endLanding(row);
+    await reloadFromMain();
+    mount();
+
+    await waitFor(() => {
+      expect(main.raw(row.pendingKey)).toBe("null");
+    });
+    expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(false);
+    expect(receiptRecordedFor(row.id)).toBeUndefined();
   });
 
   it("goes back to Drafts once the window's binding is published", async () => {

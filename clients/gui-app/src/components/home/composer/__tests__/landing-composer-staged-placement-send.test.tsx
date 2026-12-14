@@ -81,6 +81,18 @@ const CREATE_ANSWERS = {
     result: { roomInfo: null, task: null, initialTurnStarted: true },
     error: null,
   },
+  // As afterKeptRecord, but the second press comes before the driver's pass:
+  // its hand drops the resting record first.
+  restingThenSent: {
+    result: { roomInfo: null, task: null, initialTurnStarted: true },
+    error: null,
+  },
+  // As afterKeptRecord, but the draft is deleted before the driver's pass;
+  // nothing is created.
+  restingThenDeleted: {
+    result: { roomInfo: null, task: null, initialTurnStarted: true },
+    error: null,
+  },
   refused: {
     result: null,
     error: { code: "E_NO_PROVIDER", message: "No provider is signed in" },
@@ -106,6 +118,8 @@ const CREATE_COMPLETIONS = {
   afterRefusedHand: "resolved",
   afterSupersededPress: "resolved",
   afterKeptRecord: "resolved",
+  restingThenSent: "resolved",
+  restingThenDeleted: "resolved",
   refused: "rejected",
   unknownAbsent: "rejected",
 } as const;
@@ -117,6 +131,8 @@ const PRESSES = {
   afterRefusedHand: { presses: 2, launches: 2 },
   afterSupersededPress: { presses: 2, launches: 1 },
   afterKeptRecord: { presses: 2, launches: 2 },
+  restingThenSent: { presses: 2, launches: 2 },
+  restingThenDeleted: { presses: 1, launches: 1 },
   refused: { presses: 1, launches: 1 },
   unknownAbsent: { presses: 1, launches: 1 },
 } as const;
@@ -939,6 +955,8 @@ describe("desktop staged placement", () => {
       const draftId = useLandingDraftStore
         .getState()
         .createDraft(EMPTY_TERMINAL);
+      // A refused send main kept, while it rests in this window.
+      const resting: { key: string | null } = { key: null };
       useLandingDraftStore
         .getState()
         .setDraftContent(draftId, TYPED, { from: 1, to: 1 });
@@ -1085,11 +1103,82 @@ describe("desktop staged placement", () => {
         });
       };
       /**
-       * Main refuses the published send's stage key, so the first press
-       * creates nothing and the draft keeps the message. With
-       * `keepRecord`, main also refuses the handoff's own withdrawal.
+       * Main kept the refused send, and a reload reads it again. The window
+       * holds it as its driver does, before the driver's own pass reaches
+       * it, and the person picks the sandbox again.
        */
-      const pressRefused = async (keepRecord: boolean): Promise<void> => {
+      const holdRestingRecord = async (): Promise<void> => {
+        const kept = Object.keys(
+          pendingStore.usePendingSandboxSendStore.getState().sends,
+        ).filter((id) => !Object.hasOwn(pendingBefore, id));
+        expect(kept).toHaveLength(1);
+        const [keptId] = kept;
+        mark("reload-resting-send");
+        await wait(
+          Promise.all([
+            pendingStore.usePendingSandboxSendStore.persist.rehydrate(),
+            stageStore.useStagedSandboxStore.persist.rehydrate(),
+          ]),
+        );
+        expect(pendingStore.readPendingSandboxSend(keptId)).not.toBeNull();
+        const ownership = await load(
+          import("@/lib/sandboxes/pending-sandbox-send-ownership"),
+        );
+        const held = ownership.holdPendingSandboxSendOwnership(keptId);
+        testSpies.push(held.release);
+        mark("hold-resting-send");
+        expect(await wait(held.ready)).toBe(true);
+        resting.key = recordMapStorageKey(pendingName, keptId);
+        act(() => {
+          useStagedSandboxStore.getState().stage(SURFACE, NEW_STAGE);
+          useStagedSandboxStore
+            .getState()
+            .report(SURFACE, { phase: "creating", sendTaken: false });
+        });
+      };
+      /** Delete the draft while its send rests: the send goes with it, and nothing gives the message back. */
+      const deleteResting = async (): Promise<void> => {
+        const restingKey = resting.key;
+        if (restingKey === null) throw new Error("no send rests");
+        const inventory = await load(
+          import("@/lib/drafts/draft-inventory-actions"),
+        );
+        const row = useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId);
+        if (row === undefined)
+          throw new Error("the draft left before its delete");
+        let deleted = false;
+        act(() => {
+          deleted = inventory.deleteLandingDraftRow(row, null, null).deleted;
+        });
+        expect(deleted).toBe(true);
+        expect(
+          sendsPort.listUndeliveredSends(pendingName).entries[restingKey],
+        ).toBe("null");
+        expect(
+          Object.keys(
+            pendingStore.usePendingSandboxSendStore.getState().sends,
+          ).filter((id) => !Object.hasOwn(pendingBefore, id)),
+        ).toEqual([]);
+        mark("project-deleted-draft");
+        await wait(flushLandingDraftProjection());
+        const typed = (draft: { readonly content: unknown }): boolean =>
+          isDeepStrictEqual(draft.content, TYPED);
+        expect(useLandingDraftStore.getState().drafts.some(typed)).toBe(false);
+        expect(
+          activeLedger.windows.get("window-1").landingDrafts.some(typed),
+        ).toBe(false);
+      };
+      /**
+       * Main refuses the published send's stage key, so the first press
+       * creates nothing and the draft keeps the message. Unless `kept` is
+       * `withdrawn`, main also refuses the handoff's own withdrawal, and the
+       * kept send is dropped by the driver or left resting.
+       */
+      const pressRefused = async (
+        kept: "withdrawn" | "driver" | "resting",
+      ): Promise<void> => {
         const keySaved = stageStore.stagedCreateKeySaved;
         let refusedChecks = 0;
         const keySpy = vi
@@ -1102,7 +1191,7 @@ describe("desktop staged placement", () => {
         testSpies.push(() => keySpy.mockRestore());
         const writeSends = sendsPort.writeUndeliveredSends;
         const pendingRecords = recordMapStoragePrefix(pendingName);
-        let conflicts = keepRecord ? 1 : 0;
+        let conflicts = kept === "withdrawn" ? 0 : 1;
         const writeSpy = vi
           .spyOn(sendsPort, "writeUndeliveredSends")
           .mockImplementation((writes, revision) => {
@@ -1132,7 +1221,8 @@ describe("desktop staged placement", () => {
         expect(conflicts).toBe(0);
         keySpy.mockRestore();
         writeSpy.mockRestore();
-        if (keepRecord) await dropKeptRecord(stageAtPress);
+        if (kept === "driver") await dropKeptRecord(stageAtPress);
+        else if (kept === "resting") await holdRestingRecord();
         else expectWithdrawn(stageAtPress);
         expect(
           activeLedger.windows.get("window-1").landingDrafts,
@@ -1190,17 +1280,29 @@ describe("desktop staged placement", () => {
       await {
         accepted: () => Promise.resolve(),
         acceptedThenDriven: () => Promise.resolve(),
-        afterRefusedHand: () => pressRefused(false),
-        afterKeptRecord: () => pressRefused(true),
+        afterRefusedHand: () => pressRefused("withdrawn"),
+        afterKeptRecord: () => pressRefused("driver"),
+        restingThenSent: () => pressRefused("resting"),
+        restingThenDeleted: async () => {
+          await pressRefused("resting");
+          await deleteResting();
+        },
         afterSupersededPress: () => Promise.resolve(),
         refused: () => Promise.resolve(),
         unknownAbsent: () => Promise.resolve(),
       }[outcome]();
-      if (outcome === "afterSupersededPress") await pressThenSupersede();
-      else {
-        requireReadyStage();
-        fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
-      }
+      const pressAgain = async (): Promise<void> => {
+        if (outcome === "afterSupersededPress") await pressThenSupersede();
+        else {
+          requireReadyStage();
+          fireEvent.click(
+            screen.getByRole("button", { name: "Submit landing" }),
+          );
+        }
+      };
+      // Teardown runs when the test finishes.
+      if (outcome === "restingThenDeleted") return;
+      await pressAgain();
       mark("observe-submit-terminal");
       const terminal = await observe(submitTerminal.promise);
       expect(submitCalls).toBe(presses);
@@ -1294,6 +1396,8 @@ describe("desktop staged placement", () => {
         afterRefusedHand: () => Promise.resolve(),
         afterSupersededPress: () => Promise.resolve(),
         afterKeptRecord: () => Promise.resolve(),
+        restingThenSent: () => Promise.resolve(),
+        restingThenDeleted: () => Promise.resolve(),
         refused: () => Promise.resolve(),
         unknownAbsent: serveAbsentLookup,
       }[outcome]();
@@ -1336,6 +1440,16 @@ describe("desktop staged placement", () => {
         afterRefusedHand: expectAccepted,
         afterSupersededPress: expectAccepted,
         afterKeptRecord: expectAccepted,
+        // The send that rested for this draft went before the new one.
+        restingThenSent: () => {
+          expectAccepted();
+          expect(
+            sendsPort.listUndeliveredSends(pendingName).entries[
+              resting.key ?? ""
+            ],
+          ).toBe("null");
+        },
+        restingThenDeleted: expectAccepted,
         refused: expectReturned,
         unknownAbsent: expectReturned,
       }[outcome]();
@@ -1391,6 +1505,8 @@ describe("desktop staged placement", () => {
         afterRefusedHand: () => Promise.resolve(),
         afterSupersededPress: () => Promise.resolve(),
         afterKeptRecord: () => Promise.resolve(),
+        restingThenSent: () => Promise.resolve(),
+        restingThenDeleted: () => Promise.resolve(),
         refused: () => Promise.resolve(),
         unknownAbsent: () => Promise.resolve(),
       }[outcome]();
@@ -1438,4 +1554,12 @@ describe("desktop staged placement", () => {
   it("drops a refused Start-page handoff main kept, once reloaded, for its draft and sandbox, and sends the next press once", ({
     signal,
   }) => stagedSend("afterKeptRecord", signal));
+
+  it("drops a refused Start-page handoff still resting for its draft when the draft is sent again, and sends once", ({
+    signal,
+  }) => stagedSend("restingThenSent", signal));
+
+  it("drops a refused Start-page handoff still resting for its draft when the draft is deleted, and gives nothing back", ({
+    signal,
+  }) => stagedSend("restingThenDeleted", signal));
 });

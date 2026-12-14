@@ -794,13 +794,93 @@ export function markedSourceStillPresent(send: PendingSandboxSend): boolean {
  */
 export async function dropSourcePresentMarkedSend(id: string, current: () => boolean): Promise<boolean> {
   const reservationCurrent = await waitPendingSandboxSendReservation(id);
+  return reservationCurrent !== null && dropReservedSourcePresentSend(id, reservationCurrent, current, true);
+}
+
+function dropReservedSourcePresentSend(
+  id: string, reservationCurrent: () => boolean, current: () => boolean, keepSandbox: boolean,
+): boolean {
   const send = readPendingSandboxSend(id);
-  const source = send === null ? undefined : send.landingSource;
-  if (reservationCurrent === null || send === null || source === undefined) return false;
+  try {
+    return send !== null && current() && reservationCurrent() && !pendingSandboxLandingInFlight(id) &&
+      markedSourceStillPresent(send) && tombstoneMarkedSend(send, keepSandbox);
+  } catch {
+    return false;
+  }
+}
+
+/** This window's unconfirmed, undispatched marked sends of `draftId` that no landing or return holds. */
+function leftMarkedSendsForDraft(draftId: string): PendingSandboxSend[] {
+  return Object.values(usePendingSandboxSendStore.getState().sends).filter((send) =>
+    send.landingSource?.draftId === draftId && !send.epicConfirmed && (send.dispatch ?? null) === null &&
+    send.returnRequested === undefined && !pendingSandboxLandingInFlight(send.id));
+}
+
+/**
+ * Drop every left marked send of a draft that is still here, under the
+ * reservation this window holds for it, so a new Send or a delete of the
+ * draft never leaves a second record of it. The draft itself is left as it
+ * is. `true` once none is left.
+ */
+export function dropLeftMarkedSendsForDraft(draftId: string): boolean {
+  for (const send of leftMarkedSendsForDraft(draftId)) {
+    const reservation = capturePendingSandboxSendReservation(send.id);
+    if (reservation !== null)
+      dropReservedSourcePresentSend(send.id, reservation, () => markedSendAccountCurrent(send.userId), false);
+  }
+  return leftMarkedSendsForDraft(draftId).length === 0;
+}
+
+/**
+ * Whether main proves another of this window's sends took the draft `send`
+ * came from: its source retirement, committed for that send's record and
+ * stage as main serves them. A send main no longer serves proves nothing.
+ */
+function markedSourceTakenByAnotherSend(send: PendingSandboxSend): boolean {
+  try {
+    const port = desktopPendingLandingReturn();
+    const admission = desktopWriteAdmission();
+    const writeAdmissionId = admission?.writeAdmissionId ?? admission?.admissionId;
+    const draftId = send.landingSource?.draftId;
+    const accountId = send.userId;
+    if (port === null || accountId === null || draftId === undefined || writeAdmissionId === undefined ||
+        admission?.accountId !== accountId) return false;
+    return Object.values(usePendingSandboxSendStore.getState().sends).some((other) => {
+      if (other.id === send.id || other.userId !== accountId || other.landingSource?.draftId !== draftId) return false;
+      const record = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), other.id));
+      const stage = readUndeliveredSendAt(
+        recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), pendingSendSurfaceKey(other.id)));
+      return record.value !== null && stage.value !== null && port.sourceRetired({ kind: "source-retired",
+        pendingId: other.id, accountId, clearRevision: other.landingSource.clearRevision, expectedRaw: record.value,
+        expectedStageRaw: stage.value, writeAdmissionId });
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Drop an unconfirmed marked send whose draft main proves another send took,
+ * instead of giving its message back as a second copy. `true` once it is gone.
+ */
+export async function dropTakenSourceMarkedSend(id: string, current: () => boolean): Promise<boolean> {
+  const reservationCurrent = await waitPendingSandboxSendReservation(id);
+  const send = readPendingSandboxSend(id);
+  try {
+    return reservationCurrent !== null && send !== null && current() && reservationCurrent() &&
+      !pendingSandboxLandingInFlight(id) && !send.epicConfirmed && (send.dispatch ?? null) === null &&
+      markedSourceTakenByAnotherSend(send) && tombstoneMarkedSend(send, false);
+  } catch {
+    return false;
+  }
+}
+
+/** Tombstone main's record while it is exactly this send's, then drop it here; `keepSandbox` hands its draft the sandbox. */
+function tombstoneMarkedSend(send: PendingSandboxSend, keepSandbox: boolean): boolean {
+  const { id, landingSource: source } = send;
+  if (source === undefined) return false;
   const { draftId, clearRevision } = source;
   try {
-    if (!current() || !reservationCurrent() || pendingSandboxLandingInFlight(id) ||
-        !markedSourceStillPresent(send)) return false;
     const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
     const written = writeUndeliveredSends(
       [{ kind: "put", key, expected: pendingSandboxSendRecordText(send), value: UNDELIVERED_SEND_TOMBSTONE }],
@@ -809,7 +889,7 @@ export async function dropSourcePresentMarkedSend(id: string, current: () => boo
     if (written.kind !== "written" || written.revision !== clearRevision || written.outcomes[0] !== "written" ||
         readUndeliveredSendAt(key).value !== UNDELIVERED_SEND_TOMBSTONE) return false;
     const stage = readStagedSandbox(pendingSendSurfaceKey(id));
-    if (stage !== null)
+    if (keepSandbox && stage !== null)
       useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, stagedSandboxDestination(stage));
     usePendingSandboxSendStore.setState((state) => {
       if (state.sends[id] !== send) return state;

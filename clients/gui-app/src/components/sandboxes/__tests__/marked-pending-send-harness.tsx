@@ -251,6 +251,8 @@ class FakeMain {
   commits = 0;
   /** How many driver proofs asked for an unissued record. */
   unissuedPrepares = 0;
+  /** Sends whose landing source main committed as retired, by pending id. */
+  readonly retiredSources = new Set<string>();
   private readonly returns = new Map<string, { token: string; raw: string }>();
   private prepareHolds = 0;
   private readonly syncWaiters: Array<{
@@ -272,6 +274,7 @@ class FakeMain {
     this.returnReasons.length = 0;
     this.commits = 0;
     this.unissuedPrepares = 0;
+    this.retiredSources.clear();
     this.prepareHolds = 0;
     this.prepareGate = null;
   }
@@ -404,6 +407,10 @@ class FakeMain {
       // The landing draft this send came from is gone from main's drafts.
       case "unclaimed-source-absence":
         return "source-absent";
+      case "source-retired":
+        return this.retiredSources.has(request.pendingId)
+          ? "source-retired"
+          : "held";
       case "prepare-driver":
         return this.prepare(request);
       case "check-driver":
