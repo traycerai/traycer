@@ -7,6 +7,7 @@ import { pendingLandingDisplayMatches } from "@/lib/composer/composer-display-pl
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import { ownValue } from "@/lib/own-value";
 import { appLogger } from "@/lib/logger";
+import type { PendingLandingConfirmExistingRequest } from "@traycer-clients/shared/pending-landing-return-operations";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
@@ -954,6 +955,41 @@ export function canCancelMarkedPendingSandboxSend(id: string): boolean {
     "return",
     markedPendingSendFacts(id, UNKNOWN_PENDING_SEND_FACTS, "served"),
   ).effects.includes("remove");
+}
+
+/**
+ * Ask main to confirm an unconfirmed marked send whose task its own host
+ * proved to exist, so its driver runs it. Whatever main may have written,
+ * this window then takes what main serves.
+ */
+export async function confirmExistingMarkedSend(id: string, current: () => boolean): Promise<boolean> {
+  const port = desktopPendingLandingReturn();
+  if (port === null) return false;
+  const reservationCurrent = await waitPendingSandboxSendReservation(id);
+  if (reservationCurrent === null || !current()) return false;
+  const request = confirmExistingRequest(id);
+  if (request === null || !reservationCurrent() || !current()) return false;
+  const answer = await port.confirmExisting(request);
+  if (answer.kind === "held") return false;
+  requestUndeliveredSendsReload(persistKey(STORE_KEYS.pendingSandboxSend));
+  return answer.kind === "confirmed";
+}
+
+/** The confirmation of the record and stage main serves, while this window's copy is that record. */
+function confirmExistingRequest(id: string): PendingLandingConfirmExistingRequest | null {
+  const admission = desktopWriteAdmission();
+  const writeAdmissionId = admission?.writeAdmissionId ?? admission?.admissionId;
+  const send = readPendingSandboxSend(id);
+  if (send === null || send.userId === null || send.landingSource === undefined ||
+      writeAdmissionId === undefined || admission?.accountId !== send.userId) return null;
+  const record = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id));
+  const stage = readUndeliveredSendAt(
+    recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), pendingSendSurfaceKey(id)));
+  if (record.value === null || record.value !== pendingSandboxSendRecordText(send) || stage.value === null)
+    return null;
+  return { kind: "confirm-existing", pendingId: id, accountId: send.userId,
+    clearRevision: send.landingSource.clearRevision, expectedRaw: record.value, expectedStageRaw: stage.value,
+    writeAdmissionId };
 }
 
 /** Main's proof that an unconfirmed marked send's landing source is gone, for its served record. */
