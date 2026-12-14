@@ -4778,19 +4778,17 @@ describe("<SideTabStrip />", () => {
       });
     });
 
-    it("starts a new task from a section's + menu, as every New task control does", async () => {
+    it("starts a new task from a section's + button, as every New task control does", async () => {
       openEpicTabs(["Alpha"]);
       const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
       render(<RouterProvider router={router} />);
       await screen.findByTestId("side-tab-strip");
       const plus = await screen.findByRole("button", {
-        name: "New in Personal",
+        name: "New task in Personal",
       });
 
-      fireEvent.keyDown(plus, { key: "Enter" });
-      fireEvent.click(
-        await screen.findByRole("menuitem", { name: "New task" }),
-      );
+      fireEvent.click(plus);
+      expect(screen.queryByRole("menu")).toBeNull();
       await flushNav();
 
       expect(router.state.location.pathname).toMatch(/^\/draft\//);

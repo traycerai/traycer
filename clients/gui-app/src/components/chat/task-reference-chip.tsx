@@ -268,7 +268,7 @@ function TaskReferenceButton(props: {
  * chip's own key, which lives for the session; the lookup stops once its
  * answer settles the task, and asks again when the person may have lost it.
  */
-function useTaskReference(
+export function useTaskReference(
   taskId: string,
   hostClient: HostClient<HostRpcRegistry>,
 ): TaskReference {

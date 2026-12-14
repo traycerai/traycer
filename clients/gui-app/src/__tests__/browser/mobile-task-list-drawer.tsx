@@ -22,6 +22,7 @@ import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { MobileTaskListDrawer } from "@/components/layout/shell/mobile-task-list-drawer";
+import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -405,6 +406,7 @@ export function Fixture(): ReactNode {
     <FixtureOrganizationContext>
       <RootDndProvider>
         <TabNavigationRouteBridge />
+        <NewTaskActionHost />
         <AppColumnFrame
           placement="top"
           titleBand="header"
@@ -471,8 +473,18 @@ function buildRouter() {
     path: "/epics/$epicId/$tabId",
     component: () => null,
   });
+  const draftRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/draft/$draftId",
+    component: () => null,
+  });
   return createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, epicRoute, epicTabRoute]),
+    routeTree: rootRoute.addChildren([
+      indexRoute,
+      epicRoute,
+      epicTabRoute,
+      draftRoute,
+    ]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
 }

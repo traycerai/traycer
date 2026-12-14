@@ -459,7 +459,7 @@ test.describe("the phone strip's open tabs", () => {
   });
 });
 
-test("the desktop list draws a header for its environment, with a + that starts a task or a factory in it, and no empty card", async ({
+test("the desktop list draws a header for its environment, with a + that starts a task in it, and no empty card", async ({
   page,
 }) => {
   await page.goto(`${fixture("side-tab-strip")}?edge=left`);
@@ -470,6 +470,6 @@ test("the desktop list draws a header for its environment, with a + that starts 
     page.getByRole("button", { name: "What is a factory?" }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: /^New in / }).first(),
+    page.getByRole("button", { name: /^New task in / }).first(),
   ).toBeVisible();
 });

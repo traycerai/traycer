@@ -63,6 +63,7 @@ describe("ChatUserMessageContent GitHub chips", () => {
   it("keeps the composer's label and title tooltip after the message is sent", () => {
     render(
       <ChatUserMessageContent
+        openMentions={false}
         content="Look at @github-pr:traycerai/traycer#4917 before merging."
         attachments={[pullRequestMention()]}
       />,
@@ -89,6 +90,7 @@ describe("ChatUserMessageContent GitHub chips", () => {
   it("labels an issue chip from the attachment rather than its token basename", () => {
     render(
       <ChatUserMessageContent
+        openMentions={false}
         content="Fixed by @github-issue:traycerai/traycer#812"
         attachments={[issueMention()]}
       />,
