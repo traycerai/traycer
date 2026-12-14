@@ -1641,7 +1641,7 @@ function ScopedLocalSignInOwner(props: {
         <ScopedLocalSignInDialog
           key={`${active.hostId}:${active.state.providerId}`}
           attempt={active}
-          scopeUsable={scopeUsable ? scope.hostId === active.hostId : null}
+          scopeUsable={scopeUsable ? scope.hostId === active.hostId : false}
           onClose={() =>
             setAttempt((current) => (current === active ? null : current))
           }
@@ -1683,6 +1683,11 @@ function ScopedLocalSignInDialog(props: {
     hostId,
     isSelectedHostLocal,
   );
+  const canRetry =
+    ready &&
+    availableMode === mode &&
+    state !== undefined &&
+    scopedLocalSignInNeeded(state);
   return (
     <PortalConcealmentProvider value={concealed || !ready}>
       <LocalProviderSignInDialog
@@ -1690,11 +1695,7 @@ function ScopedLocalSignInDialog(props: {
         hostId={hostId}
         hostName={hostName}
         mode={mode}
-        canRetry={
-          ready &&
-          availableMode === mode &&
-          state !== undefined ? scopedLocalSignInNeeded(state) : null
-        }
+        canRetry={canRetry}
         admitScopedStart={() =>
           Promise.resolve({
             signal: guardHostDispatch(AbortSignal.any([]), () => {
