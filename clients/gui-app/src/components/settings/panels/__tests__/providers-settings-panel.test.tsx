@@ -1961,6 +1961,16 @@ function firstAwaitLoginCall(): readonly [
   return call;
 }
 
+function useLocalHostRequester(): void {
+  const { client } = buildEnvironmentClient({ hostId: "local", handlers: {} });
+  providerMocks.liveClient = client;
+  hostScopeMocks.client = { getActiveHostId: () => "local" };
+  recordNegotiatedHostManifest("local", {
+    "providers.startLogin": { major: 1, minor: 5 },
+    "providers.awaitLogin": { major: 2, minor: 4 },
+  });
+}
+
 function expectNoProviderLoginRequests(
   calls: readonly { readonly method: string }[],
 ): void {
@@ -2096,6 +2106,34 @@ function codePasteReauthProviderState(): ProviderCliState {
       remoteSafe: null,
       selfOpensBrowser: null,
     },
+  };
+}
+
+function uncoveredLocalSignInProviderState(): ProviderCliState {
+  const state = codePasteReauthProviderState();
+  return {
+    ...state,
+    auth: {
+      status: "unauthenticated",
+      badgeText: null,
+      label: null,
+      detail: null,
+    },
+    profiles: state.profiles.filter((entry) => entry.profileId !== "ambient"),
+    localSignIn: { status: "signed-out", needsSignIn: true },
+  };
+}
+
+function signedInLocalSignInProviderState(): ProviderCliState {
+  const state = codePasteReauthProviderState();
+  return {
+    ...state,
+    localSignIn: { status: "signed-in", needsSignIn: false },
+    profiles: state.profiles.map((entry) =>
+      entry.profileId === "ambient"
+        ? { ...entry, terminalOnThisComputer: true }
+        : entry,
+    ),
   };
 }
 
@@ -2356,7 +2394,8 @@ vi.mock(
 // Skills initializes host-scoped configuration hooks even in render-only
 // cases, which have no host runtime to resolve a client from.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => null,
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === hostScopeMocks.hostId ? providerMocks.liveClient : null,
 }));
 beforeEach(() => {
   providerMocks.liveList = false;
@@ -8562,19 +8601,29 @@ describe("<ProvidersSettingsPanel />", () => {
     providerMocks.listResult.data = {
       providers: [codePasteReauthProviderState()],
     };
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "codex",
-      hostId: "local",
-      profileId: "ambient",
-      startSignIn: true,
-    });
     hostScopeMocks.hostId = "local";
+    useLocalHostRequester();
 
     render(
       <TooltipProvider>
         <ProvidersSettingsPanel />
       </TooltipProvider>,
     );
+    openProfilesTab();
+
+    const normalAmbientRow = screen.getByRole("button", {
+      name: "Codex profile: Local sign-in on dev-box",
+    });
+    expect(
+      within(normalAmbientRow).queryByRole("button", { name: "Sign in" }),
+    ).toBeNull();
+
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "codex",
+      hostId: "local",
+      profileId: "ambient",
+      startSignIn: true,
+    });
 
     await waitFor(() => {
       expect(providerMocks.startLoginMutate).toHaveBeenCalled();
@@ -8661,9 +8710,9 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
   });
 
-  it("ignores an in-flight ambient re-poll that resolves after the sign-in was cancelled", async () => {
+  it("ignores an in-flight local sign-in re-poll that resolves after the sign-in was cancelled", async () => {
     providerMocks.listResult.data = {
-      providers: [codePasteReauthProviderState()],
+      providers: [uncoveredLocalSignInProviderState()],
     };
     useProvidersFocusStore.getState().setProfileFocus({
       harnessId: "codex",
@@ -8672,6 +8721,7 @@ describe("<ProvidersSettingsPanel />", () => {
       startSignIn: true,
     });
     hostScopeMocks.hostId = "local";
+    useLocalHostRequester();
 
     render(
       <TooltipProvider>
@@ -8688,12 +8738,18 @@ describe("<ProvidersSettingsPanel />", () => {
       startOptions.onSuccess({
         url: "https://login.example.test",
         started: true,
-        profileId: "ambient",
+        profileId: null,
       });
       return Promise.resolve();
     });
 
-    const [, awaitOptions] = firstAwaitLoginCall();
+    const [awaitVariables, awaitOptions] = firstAwaitLoginCall();
+    expect(awaitVariables.request).toEqual({
+      providerId: "codex",
+      profileId: null,
+      lastSeenReaderCount: null,
+    });
+    expect(awaitVariables.signal).toBeInstanceOf(AbortSignal);
     act(() => {
       awaitOptions.onSuccess(pendingAmbientAwaitResponse());
     });
@@ -8716,7 +8772,7 @@ describe("<ProvidersSettingsPanel />", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
     expect(providerMocks.cancelLoginMutate).toHaveBeenCalledWith({
       providerId: "codex",
-      profileId: "ambient",
+      profileId: null,
       holderId: null,
     });
 
@@ -8733,9 +8789,9 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
   });
 
-  it("stops re-polling when an in-flight ambient re-poll resolves after the flow unmounted", async () => {
+  it("stops re-polling when an in-flight local sign-in re-poll resolves after the flow unmounted", async () => {
     providerMocks.listResult.data = {
-      providers: [codePasteReauthProviderState()],
+      providers: [uncoveredLocalSignInProviderState()],
     };
     useProvidersFocusStore.getState().setProfileFocus({
       harnessId: "codex",
@@ -8744,6 +8800,7 @@ describe("<ProvidersSettingsPanel />", () => {
       startSignIn: true,
     });
     hostScopeMocks.hostId = "local";
+    useLocalHostRequester();
 
     const view = render(
       <TooltipProvider>
@@ -8760,7 +8817,7 @@ describe("<ProvidersSettingsPanel />", () => {
       startOptions.onSuccess({
         url: "https://login.example.test",
         started: true,
-        profileId: "ambient",
+        profileId: null,
       });
       return Promise.resolve();
     });
@@ -8795,9 +8852,9 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(providerMocks.awaitLoginMutate).toHaveBeenCalledTimes(2);
   });
-  it("fails after the ambient authPending re-poll budget is exhausted without a definitive verdict", async () => {
+  it("fails after the local sign-in re-poll budget is exhausted without a definitive verdict", async () => {
     providerMocks.listResult.data = {
-      providers: [codePasteReauthProviderState()],
+      providers: [uncoveredLocalSignInProviderState()],
     };
     useProvidersFocusStore.getState().setProfileFocus({
       harnessId: "codex",
@@ -8806,6 +8863,7 @@ describe("<ProvidersSettingsPanel />", () => {
       startSignIn: true,
     });
     hostScopeMocks.hostId = "local";
+    useLocalHostRequester();
 
     render(
       <TooltipProvider>
@@ -8822,7 +8880,7 @@ describe("<ProvidersSettingsPanel />", () => {
       startOptions.onSuccess({
         url: "https://login.example.test",
         started: true,
-        profileId: "ambient",
+        profileId: null,
       });
       return Promise.resolve();
     });
@@ -8848,13 +8906,87 @@ describe("<ProvidersSettingsPanel />", () => {
       });
     }
 
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
     expect(
-      screen.getByText("Sign-in did not finish. Try again."),
+      screen.getByRole("dialog", { name: "Sign in on Unnamed computer" }),
     ).toBeDefined();
     expect(providerMocks.awaitLoginMutate).toHaveBeenCalledTimes(
       AMBIENT_AUTH_PENDING_REPOLL_CAP + 1,
     );
     expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reopen an explicit local sign-in focus when Usage is revisited after sign-in", async () => {
+    providerMocks.listResult.data = {
+      providers: [uncoveredLocalSignInProviderState()],
+    };
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "codex",
+      hostId: "local",
+      profileId: "ambient",
+      startSignIn: true,
+    });
+    hostScopeMocks.hostId = "local";
+    useLocalHostRequester();
+
+    const view = render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Sign in on Unnamed computer",
+      }),
+    ).toBeDefined();
+    await waitFor(() => {
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
+    });
+    const [, startOptions] = firstStartLoginCall();
+    await act(() => {
+      startOptions.onSuccess({
+        url: "https://login.example.test",
+        started: true,
+        profileId: null,
+      });
+      return Promise.resolve();
+    });
+
+    const [, awaitOptions] = firstAwaitLoginCall();
+    const signedInReport = signedInLocalSignInProviderState();
+    await act(() => {
+      awaitOptions.onSuccess({
+        codeRejected: false,
+        signInRecordingEnded: null,
+        existingProfileId: null,
+        state: signedInReport,
+      });
+      return Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", {
+          name: "Sign in on Unnamed computer",
+        }),
+      ).toBeNull();
+    });
+
+    providerMocks.listResult.data = { providers: [signedInReport] };
+    view.rerender(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+    selectTab("CLI & Args");
+    openProfilesTab();
+
+    expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("dialog", {
+        name: "Sign in on Unnamed computer",
+      }),
+    ).toBeNull();
   });
 
   it("restarts with a session-expired notice when awaitLogin also fails after a noActiveLogin submit response (fixup review finding 1, genuine restart)", async () => {
@@ -9731,16 +9863,6 @@ describe("<ProvidersSettingsPanel />", () => {
             envOverrides: [],
             profiles: [
               profile({
-                profileId: "ambient",
-                kind: "ambient",
-                label: "Terminal account",
-                email: "ambient@example.test",
-                tier: null,
-                authStatus: "unauthenticated",
-                duplicateOfProfileId: null,
-                ambientDriftNotice: null,
-              }),
-              profile({
                 profileId: "work-profile",
                 kind: "managed",
                 label: "Work",
@@ -9752,6 +9874,13 @@ describe("<ProvidersSettingsPanel />", () => {
               }),
             ],
           }),
+          auth: {
+            status: "unauthenticated",
+            badgeText: null,
+            label: null,
+            detail: null,
+          },
+          localSignIn: { status: "signed-out", needsSignIn: true },
           loginCapability: {
             oauthArgs: ["auth", "login"],
             token: null,
@@ -9770,6 +9899,7 @@ describe("<ProvidersSettingsPanel />", () => {
       startSignIn: true,
     });
     hostScopeMocks.hostId = "local";
+    useLocalHostRequester();
 
     render(
       <TooltipProvider>
@@ -9781,21 +9911,13 @@ describe("<ProvidersSettingsPanel />", () => {
       railProviderRow(/^Claude Code/, true).getAttribute("aria-current"),
     ).toBe("true");
     expect(
-      screen
-        .getByRole("menuitem", {
-          name: "Local sign-in on dev-box, Signed out",
-          hidden: true,
-        })
-        .getAttribute("aria-current"),
-    ).toBe("true");
-    expect(
-      screen.getByRole("dialog", { name: "Sign in to Local sign-in" }),
+      screen.getByRole("dialog", { name: "Sign in on Unnamed computer" }),
     ).toBeDefined();
     await waitFor(() => {
       expect(providerMocks.startLoginMutate).toHaveBeenCalledWith(
         {
           providerId: "claude-code",
-          profileId: "ambient",
+          profileId: null,
           createProfile: null,
           holderId: null,
           target: null,
