@@ -99,7 +99,7 @@ import {
   unmarkEpicCreatedThisSession,
 } from "@/lib/epics/session-created-epics";
 import { markInitialChatLanded } from "@/lib/epics/landed-initial-chats";
-import { noteTaskBotCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { noteNewTaskBot } from "@/lib/bots-in-tasks/new-task-bot";
 import {
   activateTabIntent,
   existingEpicTabIntent,
@@ -1313,7 +1313,7 @@ export function useLandingComposerActions(
                 // the person's messages, before its record arrives. A host on an
                 // older Traycer labels no chat, so there it waits for the record.
                 if (!hostRunsOlderTraycer(activeHostId)) {
-                  noteTaskBotCreatedHere(chatId);
+                  noteNewTaskBot(activeHostId, epicId, chatId);
                 }
                 // The host already kicked the provider turn from `initialMessage`;
                 // jump the handoff straight to `sending` so the driver does not

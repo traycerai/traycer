@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { use, useEffect, useMemo, useState } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
@@ -6,11 +6,13 @@ import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { hasStatedOrKeptRole } from "@/lib/bots-in-tasks/chat-powers";
+import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import {
-  useChatCreatedHere,
-  useTaskBotCreatedHere,
-} from "@/lib/bots-in-tasks/created-here";
+  isNewTaskBotPending,
+  useNewTaskBotsVersion,
+} from "@/lib/bots-in-tasks/new-task-bot";
 import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   isTailHydrated,
@@ -26,19 +28,25 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
  * any chat drawn with no task open, and a chat with no stated kind, which
  * opens in the classic view until its host labels it.
  *
- * A new task's first chat, made by this window, is its bot before its record
- * arrives: its host makes it the task's bot, so its first paint is already
- * the conversation. A host on an older Traycer labels no chat, so there it
- * waits for the record like any other. Once the record is here it decides.
+ * A new task's first chat, made by this window on this host in this task
+ * (`new-task-bot.ts`), is its bot before its record arrives: its host makes
+ * it the task's bot, so its first paint is already the conversation. The
+ * chat's host is the tile's, or with no tile the task's. A host on an older
+ * Traycer labels no chat, so there it waits for the record like any other.
+ * Once the record is here it decides.
  */
 export function useIsCourierChat(chatId: string): boolean {
   const createdHere = useChatCreatedHere(chatId);
-  const taskBotCreatedHere = useTaskBotCreatedHere(chatId);
+  useNewTaskBotsVersion();
+  const tabHostId = use(TabHostContext);
   const laneHostId = useEpicSessionHostId();
   const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
   return useMaybeEpicStore((s) => {
     if (!Object.hasOwn(s.chats.byId, chatId)) {
-      return taskBotCreatedHere && !laneHostRunsOlder;
+      return (
+        !laneHostRunsOlder &&
+        isNewTaskBotPending(tabHostId ?? laneHostId, s.epicId, chatId)
+      );
     }
     const role = taskChatRole(s, chatId);
     if (role !== "bot" && role !== "thread") return false;
