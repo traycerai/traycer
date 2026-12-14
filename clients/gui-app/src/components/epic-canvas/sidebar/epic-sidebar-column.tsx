@@ -109,7 +109,10 @@ import { cn } from "@/lib/utils";
  */
 const MAX_SIDEBAR_DRAG_FRACTION = 0.5;
 const KEYBOARD_RESIZE_STEP_PX = 24;
-/** The collapsed strip's width, its `w-12`. */
+/**
+ * The collapsed strip's width, nominally: its `w-12` is 3rem, 45px at the
+ * default 15px root, so the collapse point it sets is approximate.
+ */
 const COLLAPSED_STRIP_WIDTH_PX = 48;
 /** The panel's look while a release there would collapse it. */
 const COLLAPSE_ARMED_OPACITY = "0.5";
@@ -545,6 +548,27 @@ interface SidebarDragState {
   collapses: boolean;
 }
 
+/**
+ * One drag position, `growPx` already signed so toward the canvas is positive:
+ * the panel's width, never under its floor or over its cap, and the dim while
+ * the pointer is past the collapse point. Direct DOM mutation - zero React
+ * renders while the pointer moves.
+ */
+function applySidebarDrag(drag: SidebarDragState, growPx: number): void {
+  const draggedWidth = drag.startWidth + growPx;
+  const nextWidth = Math.min(
+    drag.maxWidth,
+    Math.max(drag.minWidth, draggedWidth),
+  );
+  drag.latestWidth = nextWidth;
+  drag.panelElement.style.width = `${nextWidth}px`;
+  const collapses = draggedWidth < drag.collapseBelowPx;
+  if (collapses !== drag.collapses) {
+    drag.collapses = collapses;
+    drag.panelElement.style.opacity = collapses ? COLLAPSE_ARMED_OPACITY : "";
+  }
+}
+
 function isSidebarPanelElement(
   element: Element | null,
 ): element is HTMLElement {
@@ -621,26 +645,15 @@ export function SidebarWidthResizeHandle(props: {
     onDragFrame: (deltaPx) => {
       const drag = dragRef.current;
       if (drag === null) return;
-      const draggedWidth = drag.startWidth + deltaPx * sign;
-      const nextWidth = Math.min(
-        drag.maxWidth,
-        Math.max(drag.minWidth, draggedWidth),
-      );
-      drag.latestWidth = nextWidth;
-      // Direct DOM mutation - zero React renders while the pointer moves.
-      drag.panelElement.style.width = `${nextWidth}px`;
-      const collapses = draggedWidth < drag.collapseBelowPx;
-      if (collapses !== drag.collapses) {
-        drag.collapses = collapses;
-        drag.panelElement.style.opacity = collapses
-          ? COLLAPSE_ARMED_OPACITY
-          : "";
-      }
+      applySidebarDrag(drag, deltaPx * sign);
     },
-    onDragCommit: () => {
+    onDragCommit: (deltaPx) => {
       const drag = dragRef.current;
       dragRef.current = null;
       if (drag === null) return;
+      // Decided where the pointer was let go, which a release with no move
+      // before it can put on the other side of the collapse point.
+      applySidebarDrag(drag, deltaPx * sign);
       if (drag.collapses) {
         drag.panelElement.style.opacity = "";
         drag.panelElement.style.width = drag.initialStyleWidth;
