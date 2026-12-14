@@ -9,11 +9,10 @@ import {
   useMemo,
   useRef,
   useState,
-  type FocusEvent,
   type ReactNode,
+  type RefCallback,
   type RefObject,
 } from "react";
-import { flushSync } from "react-dom";
 import { Minimize2, MoreHorizontal } from "lucide-react";
 import {
   EpicConnectionStatusDot,
@@ -476,16 +475,14 @@ function TaskPanelMoreMenuBody(props: {
   const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useColumnOverlayPlacement("top");
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
-  const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const iconsRef = useRef<HTMLDivElement | null>(null);
-  const header = useColumnHeaderOverlays(status, moreTriggerRef, iconsRef);
+  const [folds, observeFolds] = useHeaderFolds();
   const alerting =
     status.severity === "warning" || status.severity === "danger";
   const closeDialog = (open: boolean): void => {
     if (!open) setDialog(null);
   };
   const menu = (
-    <DropdownMenu open={header.moreOpen} onOpenChange={header.setMoreOpen}>
+    <DropdownMenu>
       <TooltipWrapper
         label={alerting ? status.text : "More"}
         side="bottom"
@@ -494,7 +491,6 @@ function TaskPanelMoreMenuBody(props: {
       >
         <DropdownMenuTrigger asChild>
           <Button
-            ref={moreTriggerRef}
             type="button"
             variant="muted"
             size="icon-sm"
@@ -522,7 +518,6 @@ function TaskPanelMoreMenuBody(props: {
         align={placement?.align ?? "end"}
         sideOffset={8}
         className="w-max max-w-64"
-        onCloseAutoFocus={header.onCloseAutoFocus}
       >
         <EpicConnectionStatusLine status={status} />
         <EpicWriteCommandsMenuItem
@@ -555,9 +550,11 @@ function TaskPanelMoreMenuBody(props: {
     <>
       {props.inColumnHeader ? (
         <div
+          // A fold or an unfold remounts the tools, so the layout leaving
+          // the screen takes whatever it had open with it.
+          key={folds}
           data-testid="task-column-header-tools"
           className={COLUMN_HEADER_TOOLS_CLASS}
-          onFocusCapture={header.onFocusCapture}
         >
           <TaskColumnHeaderIcons
             epicId={epicId}
@@ -565,8 +562,7 @@ function TaskPanelMoreMenuBody(props: {
             snapshotLoaded={snapshotLoaded}
             status={status}
             onDialog={setDialog}
-            overlays={header}
-            ref={iconsRef}
+            ref={observeFolds}
           />
           {menu}
         </div>
@@ -624,138 +620,57 @@ const COLUMN_HEADER_TOOLS_CLASS = [
 const COLUMN_HEADER_ROOMY_SHOWN_CLASS = "@min-[1.8rem]/header-tools:flex";
 const COLUMN_HEADER_ROOMY_HIDDEN_CLASS = "@min-[1.8rem]/header-tools:hidden";
 
-/** Which of the header's two layouts last held the focus. */
-type ColumnHeaderZone = "icons" | "more";
-
 /**
- * The open state of the column header's menus and popover, and what keeps
- * them with the layout on screen. The dot's popover opens only from a press:
- * a dot that goes away closes it, and one that comes back stays closed.
- * Where the header folds or unfolds, the layout leaving the screen closes
- * what it had open, and the focus it held goes to the layout that stays: the
- * "…" for the icons, the first icon for the "…". Nothing else moves the
- * focus, so a title being renamed keeps it.
+ * How many times the column's header has folded or unfolded. Its icons are
+ * `display: none` exactly while it is folded, so their box changes size only
+ * then; the first size read is where it starts, not a change.
  */
-interface ColumnHeaderOverlays {
-  readonly moreOpen: boolean;
-  readonly setMoreOpen: (open: boolean) => void;
-  readonly statusOpen: boolean;
-  readonly setStatusOpen: (open: boolean) => void;
-  readonly musicOpen: boolean;
-  readonly setMusicOpen: (open: boolean) => void;
-  /** The dot's colour; `null` while the header draws no dot. */
-  readonly dotSeverity: EpicConnectionSeverity | null;
-  /** Keeps a menu or popover closed by a fold from handing the focus back. */
-  readonly onCloseAutoFocus: (event: Event) => void;
-  readonly onFocusCapture: (event: FocusEvent<HTMLDivElement>) => void;
-}
-
-function useColumnHeaderOverlays(
-  status: EpicConnectionStatus,
-  moreTriggerRef: RefObject<HTMLButtonElement | null>,
-  iconsRef: RefObject<HTMLDivElement | null>,
-): ColumnHeaderOverlays {
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [statusOpen, setStatusOpen] = useState(false);
-  const [musicOpen, setMusicOpen] = useState(false);
-  // Records the person can still act on that raise no warning: moves that
-  // failed across a session replacement, and settled writes waiting to be
-  // dismissed. Writes merely on their way draw no dot.
-  const recordsHeld = useEpicStore(
-    (state) =>
-      state.poolReplacementReparentFailures.length > 0 ||
-      state.writeCommands.some((command) => command.state !== "pending"),
-  );
-  let dotSeverity: EpicConnectionSeverity | null = null;
-  if (status.severity === "warning" || status.severity === "danger") {
-    dotSeverity = status.severity;
-  } else if (recordsHeld) {
-    dotSeverity = "activity";
-  }
-  if (dotSeverity === null && statusOpen) setStatusOpen(false);
-  const zone = useRef<ColumnHeaderZone | null>(null);
-  const foldClosing = useRef(false);
-  const openNow = useRef({ moreOpen, statusOpen, musicOpen });
-  useLayoutEffect(() => {
-    openNow.current = { moreOpen, statusOpen, musicOpen };
-  });
-  useEffect(() => {
-    const icons = iconsRef.current;
+function useHeaderFolds(): readonly [number, RefCallback<HTMLDivElement>] {
+  const [folds, setFolds] = useState<{
+    readonly folded: boolean | null;
+    readonly count: number;
+  }>({ folded: null, count: 0 });
+  const observe = useCallback((icons: HTMLDivElement | null) => {
     if (icons === null) return;
-    // The icons are `display: none` exactly while the header is folded, so
-    // their box changes only when it folds or unfolds.
-    let folded: boolean | null = null;
     const observer = new ResizeObserver((entries) => {
       const entry = entries.at(-1);
       if (entry === undefined) return;
-      const next = entry.contentRect.width === 0;
-      const was = folded;
-      folded = next;
-      if (was === null || was === next) return;
-      const open = openNow.current;
-      const active = document.activeElement;
-      const lost = active === null || active === document.body;
-      const leaving: ColumnHeaderZone = next ? "icons" : "more";
-      const overlayOpen = next
-        ? open.statusOpen || open.musicOpen
-        : open.moreOpen;
-      const leavingHeldFocus = next
-        ? icons.contains(active)
-        : moreTriggerRef.current === active;
-      if (overlayOpen) {
-        foldClosing.current = true;
-        flushSync(() => {
-          if (next) {
-            setStatusOpen(false);
-            setMusicOpen(false);
-          } else {
-            setMoreOpen(false);
-          }
-        });
-      }
-      if (
-        overlayOpen ||
-        leavingHeldFocus ||
-        (lost && zone.current === leaving)
-      ) {
-        const target = next
-          ? moreTriggerRef.current
-          : icons.querySelector<HTMLElement>("button:not(:disabled)");
-        target?.focus();
-      }
-      window.setTimeout(() => {
-        foldClosing.current = false;
-      }, 0);
+      const folded = entry.contentRect.width === 0;
+      setFolds((previous) => {
+        if (previous.folded === folded) return previous;
+        return {
+          folded,
+          count: previous.folded === null ? previous.count : previous.count + 1,
+        };
+      });
     });
     observer.observe(icons);
     return () => {
       observer.disconnect();
     };
-  }, [iconsRef, moreTriggerRef]);
-  return {
-    moreOpen,
-    setMoreOpen,
-    statusOpen: statusOpen && dotSeverity !== null,
-    setStatusOpen,
-    musicOpen,
-    setMusicOpen,
-    dotSeverity,
-    onCloseAutoFocus: (event) => {
-      if (foldClosing.current) event.preventDefault();
-    },
-    onFocusCapture: (event) => {
-      const target = event.target;
-      if (iconsRef.current?.contains(target) === true) {
-        zone.current = "icons";
-      } else if (moreTriggerRef.current?.contains(target) === true) {
-        zone.current = "more";
-      } else if (openNow.current.moreOpen) {
-        zone.current = "more";
-      } else if (openNow.current.statusOpen || openNow.current.musicOpen) {
-        zone.current = "icons";
-      }
-    },
-  };
+  }, []);
+  return [folds.count, observe];
+}
+
+/**
+ * The dot's colour beside the column's header icons, or `null` for no dot:
+ * the status's while it asks a person to look, and a quiet grey while the
+ * task holds records the person can still act on that raise no warning:
+ * moves that failed across a session replacement, and settled writes waiting
+ * to be dismissed. Writes merely on their way draw no dot.
+ */
+function useHeaderDotSeverity(
+  status: EpicConnectionStatus,
+): EpicConnectionSeverity | null {
+  const recordsHeld = useEpicStore(
+    (state) =>
+      state.poolReplacementReparentFailures.length > 0 ||
+      state.writeCommands.some((command) => command.state !== "pending"),
+  );
+  if (status.severity === "warning" || status.severity === "danger") {
+    return status.severity;
+  }
+  return recordsHeld ? "activity" : null;
 }
 
 /**
@@ -769,7 +684,6 @@ function TaskColumnHeaderIcons({
   snapshotLoaded,
   status,
   onDialog,
-  overlays,
   ref,
 }: {
   readonly epicId: string;
@@ -777,10 +691,10 @@ function TaskColumnHeaderIcons({
   readonly snapshotLoaded: boolean;
   readonly status: EpicConnectionStatus;
   readonly onDialog: (dialog: TaskPanelDialog) => void;
-  readonly overlays: ColumnHeaderOverlays;
-  readonly ref: RefObject<HTMLDivElement | null>;
+  readonly ref: RefCallback<HTMLDivElement>;
 }): ReactNode {
   const placement = useColumnOverlayPlacement("top");
+  const dotSeverity = useHeaderDotSeverity(status);
   return (
     <div
       ref={ref}
@@ -791,14 +705,13 @@ function TaskColumnHeaderIcons({
         COLUMN_HEADER_ROOMY_SHOWN_CLASS,
       )}
     >
-      {overlays.dotSeverity === null ? null : (
+      {/* Drawn only with a dot, so a dot that goes away takes its popover
+          with it, and one that comes back opens only from a press. */}
+      {dotSeverity === null ? null : (
         <TaskColumnStatusDot
           status={status}
-          severity={overlays.dotSeverity}
+          severity={dotSeverity}
           snapshotLoaded={snapshotLoaded}
-          open={overlays.statusOpen}
-          onOpenChange={overlays.setStatusOpen}
-          onFoldCloseAutoFocus={overlays.onCloseAutoFocus}
           onPendingChanges={() => onDialog("write-commands")}
         />
       )}
@@ -816,9 +729,6 @@ function TaskColumnHeaderIcons({
       <SoundtrackMenuButton
         side={placement?.side ?? "bottom"}
         align={placement?.align ?? "end"}
-        open={overlays.musicOpen}
-        onOpenChange={overlays.setMusicOpen}
-        onCloseAutoFocus={overlays.onCloseAutoFocus}
       />
     </div>
   );
@@ -835,17 +745,15 @@ function TaskColumnStatusDot(props: {
   readonly status: EpicConnectionStatus;
   readonly severity: EpicConnectionSeverity;
   readonly snapshotLoaded: boolean;
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly onFoldCloseAutoFocus: (event: Event) => void;
   readonly onPendingChanges: () => void;
 }): ReactNode {
-  const { status, severity, onOpenChange, onPendingChanges } = props;
+  const { status, severity, onPendingChanges } = props;
+  const [open, setOpen] = useState(false);
   const placement = useColumnOverlayPlacement("top");
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const pendingChangesChosen = useRef(false);
   return (
-    <Popover open={props.open} onOpenChange={onOpenChange}>
+    <Popover open={open} onOpenChange={setOpen}>
       <TooltipWrapper
         label={status.text}
         side="bottom"
@@ -878,7 +786,6 @@ function TaskColumnStatusDot(props: {
         className="w-max max-w-64"
         data-testid="task-column-status-popover"
         onCloseAutoFocus={(event) => {
-          props.onFoldCloseAutoFocus(event);
           if (!pendingChangesChosen.current) return;
           pendingChangesChosen.current = false;
           event.preventDefault();
@@ -892,7 +799,7 @@ function TaskColumnStatusDot(props: {
             <EpicWriteCommandsLabelledButton
               onSelect={() => {
                 pendingChangesChosen.current = true;
-                onOpenChange(false);
+                setOpen(false);
               }}
             />
             {props.snapshotLoaded ? <EpicDurabilityRemedies /> : null}
