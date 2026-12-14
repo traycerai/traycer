@@ -1,4 +1,7 @@
-import type { FocusedRowClass } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import {
+  sliceBlockIndicesHomedToCards,
+  type FocusedRowClass,
+} from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import {
   anchorErrorCopy,
   artifactOperationCopy,
@@ -42,7 +45,8 @@ import type {
  * (`focused-turn.ts`), made on the original turn; this builds what they say:
  *
  * - every block a row draws, waits on or reads as a mark, copied by the kind
- *   of card it is (`focused-copies.ts`);
+ *   of card it is (`focused-copies.ts`), with the other edits a request
+ *   card lists (`foldedEditIds`), whole until served;
  * - the cards those blocks nest under, as stubs with a constant name, so the
  *   app nests and lifts as on the full turn;
  * - every steer: a person's with its text, Traycer's request answer with its
@@ -100,7 +104,6 @@ export interface FocusedSliceLayout {
  *   (`assistantEnvelopeCopy`);
  * - `uncopyable-steer`: a steered record the body cannot copy
  *   (`personRecordCopy`: another agent's message), which a steer row draws;
- * - `folded-edits`: a request card that lists other edits of its approval;
  * - `nested-reaction`: the bot's reaction, or its clear, on a call nested
  *   under a card, which the app pairs as it does a top-level one;
  * - `unkept-request`: a settled request raised by a block the body does not
@@ -110,7 +113,6 @@ export type FocusedTurnDeclineReason =
   | "missing-input"
   | "envelope"
   | "uncopyable-steer"
-  | "folded-edits"
   | "nested-reaction"
   | "unkept-request";
 
@@ -126,6 +128,15 @@ export interface FocusedTurnBody {
   readonly slices: ReadonlyMap<number, FocusedSliceLayout>;
   /** The UTF-8 size of `records` and `events`. */
   readonly bytes: number;
+  /**
+   * The edits a request card lists beside its own, by block id. The card
+   * shows each under the chat's workspace folders, which are the chat's
+   * state, not its records': they are copied whole here, and shortened when
+   * the body is served, with the folders the chat has then
+   * (`foldedFileEditCopy`). Their whole paths are what the versions digest,
+   * and the byte count is an upper bound for them.
+   */
+  readonly foldedEditIds: readonly string[];
 }
 
 /**
@@ -164,6 +175,14 @@ export function focusedTurnBody(
   }
   if (input.slices.some((slice) => !input.models.has(slice.chunkIndex))) {
     return { declined: "missing-input" };
+  }
+  const foldedEditIds: string[] = [];
+  for (const id of foldedSiblingIds(input.slices, blocks, parts)) {
+    const block = byId.get(id);
+    if (block !== undefined && block.type === "file_change") {
+      parts.set(id, fileEditCopy(block));
+      foldedEditIds.push(id);
+    }
   }
   const shape = declinedShape(blocks, parts);
   if (shape !== null) return { declined: shape };
@@ -231,14 +250,8 @@ export function focusedTurnBody(
     events,
     slices,
     bytes: focusedEncodedBytes(reduced) + focusedEncodedBytes(events),
+    foldedEditIds,
   };
-}
-
-const FILE_EDIT_BLOCK_MARKER = ":file-change:";
-
-function fileEditApprovalPrefix(blockId: string): string | null {
-  const at = blockId.lastIndexOf(FILE_EDIT_BLOCK_MARKER);
-  return at < 0 ? null : blockId.slice(0, at + FILE_EDIT_BLOCK_MARKER.length);
 }
 
 /**
@@ -249,19 +262,7 @@ function declinedShape(
   blocks: readonly OpenContentBlock[],
   parts: ReadonlyMap<string, OpenContentBlock>,
 ): FocusedTurnDeclineReason | null {
-  const askedEdits = new Set<string>();
   for (const block of blocks) {
-    if (block.type !== "file_change" || (block.request ?? null) === null) {
-      continue;
-    }
-    const prefix = fileEditApprovalPrefix(block.blockId);
-    if (prefix !== null) askedEdits.add(prefix);
-  }
-  for (const block of blocks) {
-    if (block.type === "file_change" && (block.request ?? null) === null) {
-      const prefix = fileEditApprovalPrefix(block.blockId);
-      if (prefix !== null && askedEdits.has(prefix)) return "folded-edits";
-    }
     if (
       block.type === "tool_call" &&
       block.personReaction !== undefined &&
@@ -385,6 +386,64 @@ function cardAncestorIds(
   };
   for (const segment of segments) visit(segment, []);
   return [...new Set(out)];
+}
+
+const FILE_EDIT_BLOCK_MARKER = ":file-change:";
+
+function fileEditApprovalPrefix(blockId: string): string | null {
+  const at = blockId.lastIndexOf(FILE_EDIT_BLOCK_MARKER);
+  return at < 0 ? null : blockId.slice(0, at + FILE_EDIT_BLOCK_MARKER.length);
+}
+
+/**
+ * The edits a kept request card lists: its approval's other edits without a
+ * request, in the same slice as drawn (folding is per homed slice,
+ * `dedupeAndFoldRequestRows`).
+ */
+function foldedSiblingIds(
+  slices: readonly FocusedTurnSlice[],
+  blocks: readonly OpenContentBlock[],
+  parts: ReadonlyMap<string, OpenContentBlock>,
+): readonly string[] {
+  const ordered = [...slices].sort((a, b) => a.chunkIndex - b.chunkIndex);
+  const indexOf = new Map(blocks.map((block, index) => [block.blockId, index]));
+  const entries = ordered.map((slice) => ({
+    kind: "slice" as const,
+    chunkIndex: slice.chunkIndex,
+    blockIndices: slice.blockIds.flatMap((id) => {
+      const index = indexOf.get(id);
+      return index === undefined ? [] : [index];
+    }),
+  }));
+  const homed = sliceBlockIndicesHomedToCards(
+    {
+      split: ordered.some((slice) => slice.split),
+      entries,
+      nextChunkIndex: (ordered.at(-1)?.chunkIndex ?? -1) + 1,
+    },
+    blocks,
+  );
+  const out: string[] = [];
+  for (const entry of entries) {
+    const members = (homed.get(entry.chunkIndex) ?? entry.blockIndices).map(
+      (index) => blocks[index],
+    );
+    const prefixes = new Set<string>();
+    for (const block of members) {
+      if (block.type !== "file_change" || !parts.has(block.blockId)) continue;
+      if ((block.request ?? null) === null) continue;
+      const prefix = fileEditApprovalPrefix(block.blockId);
+      if (prefix !== null) prefixes.add(prefix);
+    }
+    for (const block of members) {
+      if (block.type !== "file_change" || (block.request ?? null) !== null) {
+        continue;
+      }
+      const prefix = fileEditApprovalPrefix(block.blockId);
+      if (prefix !== null && prefixes.has(prefix)) out.push(block.blockId);
+    }
+  }
+  return out;
 }
 
 /**
