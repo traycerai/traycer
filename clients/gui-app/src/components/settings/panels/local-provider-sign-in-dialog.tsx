@@ -83,13 +83,13 @@ function terminalDialogClosed(): HostRequestAbortedError {
 export function LocalProviderSignInDialog(
   props: LocalProviderSignInDialogProps,
 ): ReactNode {
-  const terminalLifetime = useRef<AbortController | null>(null);
+  const terminalLifetimeRef = useRef<AbortController | null>(null);
   return (
     <Dialog
       open
       onOpenChange={(open) => {
         if (open) return;
-        terminalLifetime.current?.abort(terminalDialogClosed());
+        terminalLifetimeRef.current?.abort(terminalDialogClosed());
         props.onClose();
       }}
     >
@@ -101,7 +101,10 @@ export function LocalProviderSignInDialog(
           </DialogDescription>
         </DialogHeader>
         {props.mode === "terminal" ? (
-          <LocalProviderTerminalLogin {...props} lifetime={terminalLifetime} />
+          <LocalProviderTerminalLogin
+            {...props}
+            lifetimeRef={terminalLifetimeRef}
+          />
         ) : (
           <LocalProviderBrowserLogin {...props} />
         )}
@@ -230,10 +233,10 @@ function LocalProviderBrowserLogin(
 
 function LocalProviderTerminalLogin(
   props: LocalProviderSignInDialogProps & {
-    readonly lifetime: RefObject<AbortController | null>;
+    readonly lifetimeRef: RefObject<AbortController | null>;
   },
 ): ReactNode {
-  const { hostId, state, beforeWrite, onClose, lifetime } = props;
+  const { hostId, state, beforeWrite, onClose, lifetimeRef } = props;
   const navigate = useNavigate();
   const [attempt, setAttempt] = useState(0);
   const login = useLandingProviderStartTerminalLogin({
@@ -241,7 +244,7 @@ function LocalProviderTerminalLogin(
     hostId,
     launchedFromSessionId: null,
     admitDispatch: async () => {
-      const checkingLifetime = lifetime.current?.signal;
+      const checkingLifetime = lifetimeRef.current?.signal;
       if (checkingLifetime === undefined || checkingLifetime.aborted)
         throw terminalDialogClosed();
       const admission = await beforeWrite?.(true, checkingLifetime);
@@ -262,7 +265,7 @@ function LocalProviderTerminalLogin(
       };
     },
     onOpened: (draftId) => {
-      if (lifetime.current?.signal.aborted !== false) return false;
+      if (lifetimeRef.current?.signal.aborted !== false) return false;
       const drafts = useLandingDraftStore.getState();
       try {
         drafts.installLandingDraft({
@@ -291,13 +294,13 @@ function LocalProviderTerminalLogin(
   });
   useLayoutEffect(() => {
     const controller = new AbortController();
-    lifetime.current = controller;
+    lifetimeRef.current = controller;
     // Let a replayed mount dispose of its controller before starting an RPC.
     queueMicrotask(() => {
       if (!controller.signal.aborted) start();
     });
     return () => controller.abort(terminalDialogClosed());
-  }, [attempt, lifetime]);
+  }, [attempt, lifetimeRef]);
   const failure = login.error?.message;
   return failure === undefined ? (
     <p className="flex items-center gap-2 text-ui-sm text-muted-foreground">
