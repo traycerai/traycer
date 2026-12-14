@@ -225,7 +225,9 @@ const RESTORE: ChatRestoreContextValue = {
 };
 
 function renderDock(withChip: boolean): void {
-  const lead = withChip ? null : { status: null, segments: null, list: null };
+  const lead = withChip
+    ? null
+    : { status: null, workerSections: [], list: null };
   render(
     <TooltipProvider delayDuration={0}>
       <ChatDockRowLeadContext value={lead}>

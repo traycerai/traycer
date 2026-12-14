@@ -225,6 +225,12 @@ interface ChatDockCompactChipProps {
    * segments share; `pill` standing on its own with an outline of its own.
    */
   readonly variant: "pill" | "segment";
+  /**
+   * How many other sections the line holds, printed quietly as `+N` after
+   * the count, or 0 for none: the phone's one chip, which stands for all of
+   * them. `label` says it in words.
+   */
+  readonly more: number;
   readonly testId: string;
   readonly onClick: () => void;
 }
@@ -389,6 +395,15 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
             aria-hidden
             className="size-1.5 shrink-0 rounded-full bg-success"
           />
+        ) : null}
+        {props.more > 0 ? (
+          <span
+            data-chip-more
+            aria-hidden
+            className="text-ui-xs text-muted-foreground"
+          >
+            +{props.more}
+          </span>
         ) : null}
       </button>
     </TooltipWrapper>

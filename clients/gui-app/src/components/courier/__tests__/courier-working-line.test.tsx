@@ -22,6 +22,11 @@ vi.mock("@/components/chat/agent-stop-button", () => ({
 const EPIC_ID = "epic-working-line";
 const CHAT_ID = "chat-working-line";
 const HOLD_MS = 600;
+const viewport = vi.hoisted(() => ({ mobile: false }));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  useIsMobileViewport: () => viewport.mobile,
+}));
 
 const openTaskChat = vi.hoisted(() => vi.fn());
 vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
@@ -72,6 +77,7 @@ describe("CourierWorkingLine", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    viewport.mobile = false;
   });
 
   it("names the bot's step, as plain text and not a live region", () => {
@@ -339,6 +345,23 @@ describe("CourierWorkingLine", () => {
         "courier-workers-chip",
         "courier-failed-workers-chip",
       ]);
+    });
+
+    it("shows only the failed chip with the working count folded into its name on a phone", () => {
+      viewport.mobile = true;
+      render(line({ doing: "thinking", working: true, count: 2, failed: 1 }));
+
+      const chips = screen.getAllByRole("button");
+      expect(chips).toHaveLength(1);
+      expect(chips[0]?.getAttribute("data-testid")).toBe(
+        "courier-failed-workers-chip",
+      );
+      expect(chips[0]?.querySelector("[data-chip-more]")?.textContent).toBe(
+        "+1",
+      );
+      expect(chips[0]?.getAttribute("aria-label")).toBe(
+        "1 failed; also Workers",
+      );
     });
 
     it("leave a failed-only row with no line text and no glyph", () => {
