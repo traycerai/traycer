@@ -175,6 +175,7 @@ function linkHeldOff(reasons: {
 
 interface AddProviderProfileDialogProps {
   readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
+  readonly namedHostId?: string;
   readonly validatedOutcomes?:
     | {
         readonly offersSignIns: boolean;
@@ -220,6 +221,7 @@ export function SwitchAccountSignInDialog(
 
 function ProviderProfileSignInDialog({
   admitDispatch,
+  namedHostId,
   validatedOutcomes,
   state,
   client,
@@ -235,7 +237,9 @@ function ProviderProfileSignInDialog({
   readonly switchSourceProfileId: string | null;
 }): ReactNode {
   const openLink = useOpenLink();
-  const signInHostId = client === null ? null : client.getActiveHostId();
+  const getSignInHostId = (): string | null =>
+    namedHostId ?? client?.getActiveHostId() ?? null;
+  const signInHostId = getSignInHostId();
   const redialSignInHost = (): void => {
     if (signInHostId !== null) redialHostForRetry(signInHostId);
   };
@@ -277,7 +281,7 @@ function ProviderProfileSignInDialog({
   const awaitLogin = useProvidersDestinationAwaitLoginForClient(
     {
       client,
-      getCacheHostId: () => client?.getActiveHostId() ?? null,
+      getCacheHostId: getSignInHostId,
       admitDispatch,
     },
     target !== null,

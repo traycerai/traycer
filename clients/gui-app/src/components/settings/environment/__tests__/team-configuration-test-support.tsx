@@ -1386,7 +1386,7 @@ export function mountSignedInTeamPage(
 export function mountVerifiedTeamProvidersPage(
   source: ConfigurationSource,
   handlers: MockHandlerMap<HostRpcRegistry>,
-  negotiated: Readonly<Record<string, { major: number; minor: number }>> | null = null,
+  negotiated: Readonly<Record<string, { major: number; minor: number }>> | null,
 ): TeamPageHarness {
   return buildVerifiedTeamProvidersPage(
     {
@@ -2135,7 +2135,24 @@ export function resetTeamPageHarness(): void {
   teamProviderKeyHttpBoundary.calls.length = 0;
 }
 
+export function setTeamPageHostDirectoryAvailability(
+  hostId: string,
+  available: boolean,
+): void {
+  for (const { directory } of activeTeamPageRuntimes) {
+    if (directory instanceof TeamPageHostDirectory)
+      directory.setHostAvailable(hostId, available);
+  }
+}
+
 class TeamPageHostDirectory extends HostDirectoryService {
+  private readonly unavailableHostIds = new Set<string>();
+
+  setHostAvailable(hostId: string, available: boolean): void {
+    if (available) this.unavailableHostIds.delete(hostId);
+    else this.unavailableHostIds.add(hostId);
+  }
+
   constructor(runnerHost: IRunnerHost, withPool: boolean) {
     super({
       runnerHost,
@@ -2154,7 +2171,9 @@ class TeamPageHostDirectory extends HostDirectoryService {
     return Promise.resolve([
       mockLocalHostEntry,
       mockRemoteHostEntry,
-      ...environmentProviderHostEntries,
+      ...environmentProviderHostEntries.filter(
+        (entry) => !this.unavailableHostIds.has(entry.hostId),
+      ),
     ]);
   }
 
@@ -2162,7 +2181,8 @@ class TeamPageHostDirectory extends HostDirectoryService {
     if (hostId === mockLocalHostEntry.hostId) return mockLocalHostEntry;
     if (hostId === mockRemoteHostEntry.hostId) return mockRemoteHostEntry;
     const providerHost = environmentProviderHostEntries.find(
-      (entry) => entry.hostId === hostId,
+      (entry) =>
+        entry.hostId === hostId && !this.unavailableHostIds.has(hostId),
     );
     if (providerHost !== undefined) return providerHost;
     if (this.withPool && hostId === poolEntry.hostId) return poolEntry;

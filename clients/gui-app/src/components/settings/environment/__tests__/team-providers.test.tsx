@@ -50,9 +50,12 @@ import {
   handlers,
 } from "./team-providers-test-support";
 
-const apiKeyPageHost = vi.hoisted((): { hostId: string | null } => ({
-  hostId: null,
-}));
+const apiKeyPageHost = vi.hoisted(
+  (): { hostId: string | null; viewerId: string } => ({
+    hostId: null,
+    viewerId: "user-me",
+  }),
+);
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => requireTeamHostClient(),
@@ -66,7 +69,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => apiKeyPageHost.viewerId,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
@@ -107,6 +110,7 @@ function seedLegacyProviderRecords(
 
 afterEach(() => {
   cleanup();
+  apiKeyPageHost.viewerId = "user-me";
   resetTeamPageHarness();
   resetNegotiatedManifests();
   apiKeyPageHost.hostId = null;
@@ -345,17 +349,21 @@ describe("TeamProviders items", () => {
   });
 
   it("orders Plans & limits as Profiles, then rate limits", async () => {
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [cursorProfile("Cursor Work", 1)]),
-      "environment.secrets.list": () => ({
-        secrets: [cursorKey],
-        removed: [],
-      }),
-      "providers.list": () => ({
-        providers: [cursorProviderListRow()],
-        native: null,
-      }),
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [cursorProfile("Cursor Work", 1)]),
+        "environment.secrets.list": () => ({
+          secrets: [cursorKey],
+          removed: [],
+        }),
+        "providers.list": () => ({
+          providers: [cursorProviderListRow()],
+          native: null,
+        }),
+      },
+      null,
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
@@ -552,20 +560,25 @@ describe("TeamProviders items", () => {
   });
 
   it("starts a newly selected provider on Plans & limits when the previous provider's Pack version tab is gone", async () => {
-    const harness = mountTeamPage(poolSource("editor"), {
-      ...handlers(() => []),
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
-      "providers.list": () => ({
-        providers: [
-          {
-            ...providerState("claude-code", null),
-            packId: "claude-pack",
-          },
-          providerState("codex", null),
-        ],
-        native: null,
-      }),
-    });
+    apiKeyPageHost.viewerId = "team-test-user";
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => []),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+        "providers.list": () => ({
+          providers: [
+            {
+              ...providerState("claude-code", null),
+              packId: "claude-pack",
+            },
+            providerState("codex", null),
+          ],
+          native: null,
+        }),
+      },
+      { "providers.list": { major: 10, minor: 20 } },
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
@@ -600,16 +613,20 @@ describe("TeamProviders items", () => {
     );
     const unregister = registerDetailsProvider("env_override", provider);
     try {
-      const harness = mountVerifiedTeamProvidersPage(poolSource("viewer"), {
-        ...handlers(() => [
-          profile(true, 4),
-          envOverride("https://old.example", 7),
-        ]),
-        "providers.list": () => ({
-          providers: [providerState("claude-code", null)],
-          native: null,
-        }),
-      });
+      const harness = mountVerifiedTeamProvidersPage(
+        poolSource("viewer"),
+        {
+          ...handlers(() => [
+            profile(true, 4),
+            envOverride("https://old.example", 7),
+          ]),
+          "providers.list": () => ({
+            providers: [providerState("claude-code", null)],
+            native: null,
+          }),
+        },
+        null,
+      );
       render(<TeamProviders />, { wrapper: harness.Wrapper });
 
       expect(
