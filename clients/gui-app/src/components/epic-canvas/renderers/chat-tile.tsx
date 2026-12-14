@@ -3042,6 +3042,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                           >
                             <ChatQuoteJumpContext value={quoteJump}>
                               <ChatSessionMessagesSurface
+                                readerSession={view.handle}
                                 oldHistory={oldHistory}
                                 snapshotLoaded={view.transcriptLoaded}
                                 messageInput={view.lower.access.messageInput}
@@ -6610,6 +6611,7 @@ function useChatTileSessionViewModel(
 }
 
 export interface ChatSessionMessagesSurfaceProps {
+  readonly readerSession?: ChatSessionStoreHandle | null;
   readonly snapshotLoaded: boolean;
   /**
    * The old conversation the list draws (`CourierOldHistoryContext`), or
@@ -6738,6 +6740,7 @@ export function ChatSessionMessagesSurface(
         taskId={props.node.id}
         epicId={props.epicId}
         hostId={props.tabHostId}
+        readerSession={props.readerSession}
         payerHostId={props.tabHostId}
         messages={props.messages}
         transcriptWindow={props.transcriptWindow}

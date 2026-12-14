@@ -8104,37 +8104,47 @@ function confirmInterviewBodyServe(input: {
         : window,
       messages: selected,
     };
+  const siblings = reconcileServedInterviewSiblings({
+    window,
+    serve,
+    reconciled,
+  });
+  const seated = siblings.reconciled;
+  const sourceWindow =
+    siblings.liveMessages === window.liveMessages
+      ? window
+      : { ...window, liveMessages: siblings.liveMessages };
   if (witnesses !== null) {
-    for (const { source, message } of reconciled.rewrites)
+    for (const { source, message } of seated.rewrites)
       witnesses.carryRewrittenCopy(source, message);
   }
   // A provisional settlement may be newer than the first durable body.
   // Confirm the installed copy, including any durable lifecycle rewrites.
   const bodyWindow = fenceRangeInterviewBodies(
     fenceReconciledInterviewBodies(
-      window,
+      sourceWindow,
       serve,
-      reconciled.messages,
+      seated.messages,
       recordsToVerify,
     ),
     serve,
-    reconciled.changedTransferTurns,
+    seated.changedTransferTurns,
     null,
   );
   const proved = confirmsBodyProof
-    ? confirmPassiveFollowBodies(bodyWindow, serve, reconciled.messages)
+    ? confirmPassiveFollowBodies(bodyWindow, serve, seated.messages)
     : bodyWindow;
   const fenced = fenceRangeInterviewBodies(
     proved,
     serve,
-    reconciled.ambiguousTurns,
+    seated.ambiguousTurns,
     {
-      recordTurns: reconciled.ambiguousRecordTurns,
+      recordTurns: seated.ambiguousRecordTurns,
       authority,
     },
   );
   if (authority !== null) retainServedInterviewFences(fenced, serve, authority);
-  return { window: fenced, messages: reconciled.messages };
+  return { window: fenced, messages: seated.messages };
 }
 
 function rememberSnapshotInterviewTransfers(
@@ -8203,6 +8213,21 @@ function snapshotSiblingCovers(
   );
 }
 
+function siblingInImageContext(
+  sibling: OpenContentBlock | null | undefined,
+  imagesMatch: boolean,
+): OpenContentBlock | undefined {
+  // Only text with image syntax uses the record's resolution list. An image
+  // elsewhere in the record cannot distinguish two copies of plain prose.
+  if (
+    sibling?.type === "text" &&
+    !imagesMatch &&
+    (sibling.text.includes("![") || /<img\b/iu.test(sibling.text))
+  )
+    return undefined;
+  return sibling ?? undefined;
+}
+
 function mergeSnapshotSiblingBlocks(input: {
   readonly message: Extract<OpenMessage, { role: "assistant" }>;
   readonly turnBlocks: ReadonlyMap<string, OpenContentBlock | null>;
@@ -8211,25 +8236,33 @@ function mergeSnapshotSiblingBlocks(input: {
   readonly retired: Set<OpenContentBlock>;
 }): Extract<OpenMessage, { role: "assistant" }> {
   const { message, turnBlocks, live, held, retired } = input;
-  // The rendered text carries its record's markdown image resolutions. Leave
-  // those blocks in their original records until the resolution agrees too.
-  if (!jsonValuesEqual(message.imageResolutions, live.imageResolutions))
-    return message;
   const liveBlocks = uniqueSnapshotBlocks(live.blocks);
-  const heldBlocks =
+  const liveImagesMatch = jsonValuesEqual(
+    message.imageResolutions,
+    live.imageResolutions,
+  );
+  const heldAssistant =
     held?.role === "assistant" &&
-    assistantTurnKey(held) === assistantTurnKey(message) &&
-    jsonValuesEqual(message.imageResolutions, held.imageResolutions)
-      ? uniqueSnapshotBlocks(held.blocks)
+    assistantTurnKey(held) === assistantTurnKey(message)
+      ? held
       : null;
+  const heldBlocks =
+    heldAssistant === null ? null : uniqueSnapshotBlocks(heldAssistant.blocks);
+  const heldImagesMatch = jsonValuesEqual(
+    message.imageResolutions,
+    heldAssistant?.imageResolutions,
+  );
   const blocks = message.blocks.map((block) => {
     if (block.type === "interview" || turnBlocks.get(block.blockId) !== block)
       return block;
     const retained = newerSnapshotSibling(
       block,
-      heldBlocks?.get(block.blockId),
+      siblingInImageContext(heldBlocks?.get(block.blockId), heldImagesMatch),
     );
-    const local = liveBlocks.get(block.blockId);
+    const local = siblingInImageContext(
+      liveBlocks.get(block.blockId),
+      liveImagesMatch,
+    );
     const chosen = newerSnapshotSibling(retained, local);
     if (
       local &&
@@ -8245,7 +8278,7 @@ function mergeSnapshotSiblingBlocks(input: {
 }
 
 /** Keep a still-unmatched decision without also drawing served sibling blocks. */
-function reconcileSnapshotInterviewSiblings(input: {
+function reconcileServedInterviewSiblings(input: {
   readonly window: TranscriptWindow;
   readonly serve: BodyProofServe;
   readonly reconciled: ReconciledRangeInterviews;
@@ -8392,19 +8425,11 @@ function reconcileSnapshotTailBodies(input: {
       authority.transferredInterviews,
       reconciled,
     );
-  const siblings = reconcileSnapshotInterviewSiblings({
+  return confirmInterviewBodyServe({
     window,
     serve,
-    reconciled,
-  });
-  return confirmInterviewBodyServe({
-    window:
-      siblings.liveMessages === window.liveMessages
-        ? window
-        : { ...window, liveMessages: siblings.liveMessages },
-    serve,
     selected,
-    reconciled: siblings.reconciled,
+    reconciled,
     authority:
       authority === undefined
         ? null
@@ -8497,13 +8522,7 @@ function seatCompleteRangeResponse(
       confirmsBodyProof: true,
       witnesses,
     });
-  const liveMessages =
-    reconciled === null
-      ? completeWindow.liveMessages
-      : retireTransferredInterviews(
-          completeWindow.liveMessages,
-          reconciled.transferred,
-        );
+  const liveMessages = completeWindow.liveMessages;
   // Reconciliation owns the handoff. Turn membership and timestamps cannot
   // retire an interview it left on the live record.
   const retainedLiveInterviews =

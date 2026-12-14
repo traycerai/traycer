@@ -1,3 +1,5 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { currentWindowCanProveRow } from "@/components/chat/chat-follow-window-proof";
 import * as followLatchModule from "@/components/chat/chat-timeline-follow-latch";
 import * as namedHostHooks from "@/hooks/host/use-host-client-for-host-id";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -5,6 +7,7 @@ import * as chatSessionRegistry from "@/lib/registries/chat-session-registry";
 import {
   createChatSessionStore,
   HYDRATION_REQUEST_TIMEOUT_MS,
+  type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
@@ -1055,6 +1058,7 @@ interface RenderChatMessagesOptions {
   readonly epicId?: string;
   readonly taskId?: string;
   readonly hostId?: string;
+  readonly readerSession?: ChatSessionStoreHandle | null;
   readonly visible?: boolean;
   readonly composerOverlayHeight?: number;
   readonly taskTitle?: string;
@@ -1107,6 +1111,7 @@ interface RenderChatMessagesOptions {
 
 interface ChatMessagesRenderState {
   messages: ReadonlyArray<ChatMessageModel>;
+  readerSession: ChatSessionStoreHandle | null | undefined;
   baselineEpoch: number;
   hydrationSequence: number;
   coldRewrittenMessageIds: ReadonlySet<string>;
@@ -1153,6 +1158,7 @@ function initialRenderState(
 ): ChatMessagesRenderState {
   return {
     messages: options.messages,
+    readerSession: options.readerSession,
     // Default 0: these rows arrived on a hydrated connection, which is what
     // every non-announcement test wants. The announcement suite drives this
     // explicitly to model mount hydration and reconnect backfill.
@@ -1244,6 +1250,7 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
             taskId={taskId}
             epicId={epicId}
             hostId={hostId}
+            readerSession={state.readerSession}
             payerHostId={null}
             messages={state.messages}
             baselineEpoch={state.baselineEpoch}
@@ -8709,6 +8716,8 @@ describe("ChatMessages scroll policy", () => {
       "slice commit",
       "unchanged owner",
       "unmount",
+      "provisional confirms",
+      "provisional wheel",
     ] as const)(
       "keeps a queued saved-part navigation with its accepting session (%s)",
       async (timing) => {
@@ -8843,6 +8852,95 @@ describe("ChatMessages scroll policy", () => {
             const issue = queued.at(0);
             if (issue === undefined)
               throw new Error("Expected queued navigation");
+            // Hold only the first queued placement. A later confirmation must
+            // run its newly queued navigation through the real scheduler.
+            queueSpy.mockRestore();
+            completion.mockRestore();
+            const changeDestinationWhileQueued = async (): Promise<void> => {
+              const liveRow = {
+                ...makeMessage(rows.length, "user"),
+                id: "late-displayed-terminal",
+                createdAt: tail.createdAt + 100_000,
+              };
+              const provisional = {
+                ...base,
+                liveMessages: [
+                  {
+                    role: "user" as const,
+                    messageId: liveRow.id,
+                    sender: { type: "user" as const, userId: "proof-reader" },
+                    message: {
+                      kind: "user" as const,
+                      content: { type: "doc", content: [] },
+                      browserAnnotations: [],
+                    },
+                    timestamp: liveRow.createdAt,
+                    sessionAnchor: null,
+                  },
+                ],
+                snapshotProvisionalMessageIds: [liveRow.id],
+              };
+              let appendedTerminalCommitted = false;
+              legendListRefHolder.onData = (data) => {
+                const displayed: unknown = data.at(-1);
+                if (
+                  typeof displayed === "object" &&
+                  displayed !== null &&
+                  "key" in displayed &&
+                  displayed.key === liveRow.id &&
+                  "ordinal" in displayed &&
+                  displayed.ordinal === null
+                )
+                  appendedTerminalCommitted = true;
+              };
+              try {
+                act(() => {
+                  issue();
+                  expect(hasTail()).toBe(false);
+                  handle.store.setState({ transcriptWindow: provisional });
+                  view.rerenderWith({
+                    messages: [owner, tail, liveRow],
+                    transcriptWindow: provisional,
+                  });
+                });
+                await waitForNavigationSettle();
+                expect(appendedTerminalCommitted).toBe(true);
+                expect(scrollToEnd).not.toHaveBeenCalled();
+                expect(getScrollNode().dataset.scrollMode).toBe(
+                  "free-scrolling",
+                );
+                expect(pendingHydrationRestore(identity)).not.toBeNull();
+                const cancelled = timing === "provisional wheel";
+                if (cancelled) {
+                  const node = getScrollNode();
+                  fireEvent.wheel(node, {
+                    deltaY: node.scrollTop > 0 ? -120 : 120,
+                  });
+                  expect(pendingHydrationRestore(identity)).toBeNull();
+                }
+                const confirmed = {
+                  ...provisional,
+                  snapshotProvisionalMessageIds: [],
+                };
+                act(() => {
+                  handle.store.setState({ transcriptWindow: confirmed });
+                });
+                view.rerenderWith({ transcriptWindow: confirmed });
+                await waitForNavigationSettle();
+                expect(getScrollNode().dataset.scrollMode).toBe(
+                  cancelled ? "free-scrolling" : "following-end",
+                );
+                expect(scrollToEnd.mock.calls.length > 0).toBe(!cancelled);
+                expect(pendingHydrationRestore(identity)).toBeNull();
+                expect(requests).toHaveLength(1);
+              } finally {
+                legendListRefHolder.onData = null;
+              }
+            };
+            if (timing.startsWith("provisional")) {
+              await changeDestinationWhileQueued();
+              return;
+            }
             if (timing === "unmount") {
               view.unmount();
               const pending = pendingHydrationRestore(identity);
@@ -9011,6 +9109,214 @@ describe("ChatMessages scroll policy", () => {
           view.unmount();
           registry.forceRelease(epicId, chatId, hostId);
           handle.dispose();
+        }
+      },
+    );
+
+    it.each([
+      { scoped: false, fenced: false, competing: false, selection: "ready" },
+      { scoped: false, fenced: true, competing: false, selection: "ready" },
+      { scoped: true, fenced: true, competing: false, selection: "ready" },
+      { scoped: true, fenced: false, competing: true, selection: "ready" },
+      { scoped: true, fenced: true, competing: true, selection: "ready" },
+      { scoped: true, fenced: true, competing: true, selection: "late" },
+      { scoped: true, fenced: true, competing: true, selection: "wheel" },
+      { scoped: true, fenced: true, competing: true, selection: "switch" },
+    ] as const)(
+      "uses the selected session for a saved-part restore (scoped=$scoped, fenced=$fenced, competing=$competing, selection=$selection)",
+      async ({ scoped, fenced, competing, selection }) => {
+        const rows = makeCompletedTranscript(24);
+        const owner = rows[1];
+        const last = rows.length - 1;
+        const tail = rows[last];
+        const instanceId = `restore-registry-${scoped}-${fenced}-${competing}-${selection}`;
+        const registrationIsLate =
+          selection === "late" || selection === "wheel";
+        const hostId = `review-${instanceId}`;
+        const identity = { ...makeDefaultTestIdentity(instanceId), hostId };
+        const { epicId, chatId } = identity;
+        const hostClient = vi
+          .spyOn(namedHostHooks, "useHostClientForHostId")
+          .mockReturnValue(null);
+        const registry = chatSessionRegistry.__getChatSessionRegistryForTests();
+        const address = { chatId, tileInstanceId: instanceId };
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: `${owner.id}#missing-segment`,
+          anchorRowKey: owner.id,
+          anchorIndex: 1,
+          offset: -24,
+        });
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+        );
+        tileLiveness.live = true;
+        const destinationRequests: ChatLoadRangeRequest[] = [];
+        const competitorRequests: ChatLoadRangeRequest[] = [];
+        const createHandle = (
+          pool: boolean,
+          requests: ChatLoadRangeRequest[],
+        ) =>
+          createChatSessionStore({
+            environment: CHAT_STORE_TEST_ENVIRONMENT,
+            hostId,
+            ...(pool ? { servingHostId: POOL_HOST_ID } : {}),
+            epicId,
+            chatId,
+            userId: "proof-reader",
+            onAuthError: null,
+            onProviderAuthError: null,
+            wakeTransport: null,
+            streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+            streamClientFactory: () => ({
+              sendAction: () => undefined,
+              sameTurnSteeringProtocolSupported: () => true,
+              draftBlobBridgeSupported: () => true,
+              requestTranscriptRange: (request) => requests.push(request),
+              requestResnapshot: () => undefined,
+              close: () => undefined,
+            }),
+          });
+        const handle = createHandle(scoped, destinationRequests);
+        const competitor = competing
+          ? createHandle(false, competitorRequests)
+          : null;
+        const span = (ordinal: number, id: string) => ({
+          fromOrdinal: ordinal,
+          rowIds: [id],
+          rowContext: {},
+          messageIds: [],
+          eventIds: [],
+          contextBytes: 0,
+        });
+        const current = {
+          ...completeWindow(rows),
+          spans: [span(1, owner.id), span(last, tail.id)],
+        };
+        const displayed = fenced
+          ? { ...current, passiveFollowBodyFences: new Map([[last, tail.id]]) }
+          : current;
+        const open = {
+          connectionStatus: "open" as const,
+          snapshotLoaded: true,
+          connectionEpoch: 0,
+          transcriptBaselineEpoch: 0,
+        };
+        handle.store.setState({ ...open, transcriptWindow: displayed });
+        if (competitor !== null) {
+          competitor.store.setState({
+            ...open,
+            transcriptWindow: { ...current },
+          });
+          registry.acquire(
+            { epicId, chatId, hostId, scopeKey: "shared-computer" },
+            () => competitor,
+          );
+          registry.release(epicId, chatId, hostId);
+        }
+        const acquire = (): void => {
+          registry.acquire(
+            {
+              epicId,
+              chatId,
+              hostId,
+              scopeKey: instanceId,
+              ...(scoped ? { tileInstanceId: instanceId } : {}),
+            },
+            () => handle,
+          );
+        };
+        if (!registrationIsLate) acquire();
+        const complete = vi.spyOn(
+          handle.store.getState(),
+          "completePassiveFollowBodyProof",
+        );
+        const selected = scoped ? handle : undefined;
+        const view = renderChatMessages({
+          messages: [owner, tail],
+          instanceId,
+          hostId,
+          transcriptWindow: displayed,
+          baselineEpoch: 0,
+          readerSession: registrationIsLate ? null : selected,
+        });
+        try {
+          await waitForNavigationSettle();
+          const registerAfterMount = (): void => {
+            if (!registrationIsLate) return;
+            expect(destinationRequests).toHaveLength(0);
+            expect(competitorRequests).toHaveLength(0);
+            expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+            expect(pendingHydrationRestore(identity)?.anchorMessageId).toBe(
+              `${owner.id}#missing-segment`,
+            );
+            if (selection === "wheel") {
+              expect(getScrollNode().scrollTop).toBeGreaterThan(0);
+              fireEvent.wheel(getScrollNode(), { deltaY: -120 });
+              expect(pendingHydrationRestore(identity)).toBeNull();
+            }
+            act(acquire);
+            view.rerenderWith({ readerSession: handle });
+          };
+          registerAfterMount();
+          expect(registry.peek(epicId, scoped ? address : chatId, hostId)).toBe(
+            handle,
+          );
+          expect(registry.peek(epicId, chatId, hostId)).toBe(
+            scoped ? competitor : handle,
+          );
+          await waitForNavigationSettle();
+          expect(
+            destinationRequests.map(({ fromOrdinal, toOrdinal }) => [
+              fromOrdinal,
+              toOrdinal,
+            ]),
+          ).toEqual(fenced && selection !== "wheel" ? [[last, last]] : []);
+          const finishRestore = async (): Promise<void> => {
+            if (selection === "switch") {
+              if (competitor === null)
+                throw new Error("Expected the competing session");
+              view.rerenderWith({ readerSession: null });
+              await waitForNavigationSettle();
+              expect(complete.mock.calls).toContainEqual([
+                `${instanceId}:parked-restore`,
+              ]);
+              expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+              expect(pendingHydrationRestore(identity)).not.toBeNull();
+              expect(competitorRequests).toHaveLength(0);
+              view.rerenderWith({
+                readerSession: competitor,
+                transcriptWindow: competitor.store.getState().transcriptWindow,
+              });
+              await waitForNavigationSettle();
+              return;
+            }
+            if (!fenced || selection === "wheel") return;
+            expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+            expect(pendingHydrationRestore(identity)?.anchorMessageId).toBe(
+              `${owner.id}#missing-segment`,
+            );
+            act(() => {
+              handle.store.setState({ transcriptWindow: current });
+            });
+            view.rerenderWith({ transcriptWindow: current });
+            await waitForNavigationSettle();
+          };
+          await finishRestore();
+          expect(getScrollNode().dataset.scrollMode).toBe(
+            selection === "wheel" ? "free-scrolling" : "following-end",
+          );
+          expect(pendingHydrationRestore(identity)).toBeNull();
+          expect(competitorRequests).toHaveLength(0);
+        } finally {
+          view.unmount();
+          complete.mockRestore();
+          registry.forceReleaseWhere(
+            epicId,
+            (_chat, _host, held) => held === handle || held === competitor,
+          );
+          hostClient.mockRestore();
         }
       },
     );
@@ -9234,6 +9540,175 @@ describe("ChatMessages scroll policy", () => {
       }
     });
 
+    it.each([
+      "declared absence",
+      "current live row",
+      "provisional live row",
+      "provisional then wheel",
+    ] as const)(
+      "review: a saved restore needs authority for the displayed tail (%s)",
+      async (destination) => {
+        const rows = makeCompletedTranscript(24);
+        const owner = rows[1];
+        const last = rows.length - 1;
+        const tail = rows[last];
+        const instanceId = `review-restore-actual-destination-${destination}`;
+        const drawnLiveRow = {
+          ...makeMessage(rows.length, "user"),
+          id: "recent-live-row",
+          createdAt: tail.createdAt + 100_000,
+        };
+        const hostId = `review-destination-${destination}`;
+        const identity = { ...makeDefaultTestIdentity(instanceId), hostId };
+        const { epicId, chatId } = identity;
+        const hostClient = vi
+          .spyOn(namedHostHooks, "useHostClientForHostId")
+          .mockReturnValue(null);
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: `${owner.id}#missing-segment`,
+          anchorRowKey: owner.id,
+          anchorIndex: 1,
+          offset: -24,
+        });
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+        );
+        tileLiveness.live = true;
+        const requests: ChatLoadRangeRequest[] = [];
+        const handle = createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId,
+          epicId,
+          chatId,
+          userId: "proof-reader",
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: (request) => requests.push(request),
+            requestResnapshot: () => undefined,
+            close: () => undefined,
+          }),
+        });
+        const registry = chatSessionRegistry.__getChatSessionRegistryForTests();
+        registry.acquire(
+          { epicId, chatId, hostId, scopeKey: instanceId },
+          () => handle,
+        );
+        const complete = vi.spyOn(
+          handle.store.getState(),
+          "completePassiveFollowBodyProof",
+        );
+        try {
+          const span = (ordinal: number, id: string) => ({
+            fromOrdinal: ordinal,
+            rowIds: [id],
+            rowContext: {},
+            messageIds: [],
+            eventIds: [],
+            contextBytes: 0,
+          });
+          const unavailable = destination === "declared absence";
+          const provisional =
+            destination === "provisional live row" ||
+            destination === "provisional then wheel";
+          const base = {
+            ...completeWindow(rows),
+            spans: unavailable
+              ? [span(1, owner.id)]
+              : [span(1, owner.id), span(last, tail.id)],
+            unavailableRowIds: unavailable ? [tail.id] : [],
+            unavailableRowOrdinals: unavailable ? [last] : [],
+            liveMessages: unavailable
+              ? []
+              : [
+                  {
+                    role: "user" as const,
+                    messageId: drawnLiveRow.id,
+                    sender: { type: "user" as const, userId: "proof-reader" },
+                    message: {
+                      kind: "user" as const,
+                      content: { type: "doc", content: [] },
+                      browserAnnotations: [],
+                    },
+                    timestamp: drawnLiveRow.createdAt,
+                    sessionAnchor: null,
+                  },
+                ],
+            snapshotProvisionalMessageIds: provisional ? [drawnLiveRow.id] : [],
+          };
+          handle.store.setState({
+            transcriptWindow: base,
+            connectionStatus: "open",
+            snapshotLoaded: true,
+            connectionEpoch: 0,
+            transcriptBaselineEpoch: 0,
+          });
+          const view = renderChatMessages({
+            messages: unavailable ? [owner] : [owner, tail, drawnLiveRow],
+            instanceId,
+            hostId,
+            transcriptWindow: base,
+            baselineEpoch: 0,
+          });
+          await waitForNavigationSettle();
+          const data = legendListRefHolder.current?.getState().data;
+          expect(data?.at(-1)).toMatchObject(
+            unavailable
+              ? {
+                  key: tail.id,
+                  kind: "placeholder",
+                  ordinal: last,
+                  unavailable: true,
+                }
+              : { key: drawnLiveRow.id, kind: "hydrated", ordinal: null },
+          );
+          if (!unavailable) {
+            expect(
+              currentWindowCanProveRow(base, base, {
+                key: drawnLiveRow.id,
+                ordinal: null,
+                model: { id: drawnLiveRow.id },
+              }),
+            ).toBe(!provisional);
+          }
+          if (provisional) {
+            expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+            expect(pendingHydrationRestore(identity)).not.toBeNull();
+            if (destination === "provisional then wheel") {
+              fireEvent.wheel(getScrollNode(), { deltaY: -120 });
+              expect(pendingHydrationRestore(identity)).toBeNull();
+            }
+            const confirmed = { ...base, snapshotProvisionalMessageIds: [] };
+            act(() => handle.store.setState({ transcriptWindow: confirmed }));
+            view.rerenderWith({ transcriptWindow: confirmed });
+            await waitForNavigationSettle();
+            expect(getScrollNode().dataset.scrollMode).toBe(
+              destination === "provisional then wheel"
+                ? "free-scrolling"
+                : "following-end",
+            );
+            expect(pendingHydrationRestore(identity)).toBeNull();
+          } else {
+            expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+            expect(pendingHydrationRestore(identity)).toBeNull();
+          }
+          expect(requests).toHaveLength(0);
+          view.unmount();
+        } finally {
+          complete.mockRestore();
+          registry.forceRelease(epicId, chatId, hostId);
+          hostClient.mockRestore();
+        }
+      },
+    );
+
     it("a reader wheel cancels a pending saved-part destination proof", async () => {
       const rows = makeCompletedTranscript(24);
       const owner = rows[1];
@@ -9454,6 +9929,169 @@ describe("ChatMessages scroll policy", () => {
         complete.mockRestore();
         registry.mockRestore();
         handle.dispose();
+      }
+    });
+
+    it("renews a withheld saved-part proof for the selected pool when the same tile remounts", async () => {
+      const rows = makeCompletedTranscript(24);
+      const ordinal = rows.length - 1;
+      const ownerKey = rows[ordinal].id;
+      const instanceId = "withheld-remounted-pool";
+      const hostId = "pool-remount-computer";
+      const identity = { ...makeDefaultTestIdentity(instanceId), hostId };
+      const { epicId, chatId } = identity;
+      const parkedReader = `${instanceId}:parked-restore`;
+      const registry = chatSessionRegistry.__getChatSessionRegistryForTests();
+      const hostClient = vi
+        .spyOn(namedHostHooks, "useHostClientForHostId")
+        .mockReturnValue(null);
+      const timeOrigin = Date.now();
+      const clock = vi
+        .spyOn(performance, "now")
+        .mockImplementation(() => Date.now() - timeOrigin);
+      const poolRequests: ChatLoadRangeRequest[] = [];
+      const sharedRequests: ChatLoadRangeRequest[] = [];
+      const createHandle = (
+        servingHostId: string,
+        requests: ChatLoadRangeRequest[],
+      ) =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId,
+          epicId,
+          chatId,
+          userId: "proof-reader",
+          servingHostId,
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: (request) => requests.push(request),
+            requestResnapshot: () => undefined,
+            close: () => undefined,
+          }),
+        });
+      const pool = createHandle(POOL_HOST_ID, poolRequests);
+      const shared = createHandle(hostId, sharedRequests);
+      const current = {
+        ...completeWindow(rows),
+        unavailableRowOrdinals: [ordinal],
+        unavailableRowIds: [ownerKey],
+      };
+      const withheld = {
+        ...current,
+        unavailableRowProofWithheld: new Map([[ordinal, ownerKey]]),
+      };
+      const open = {
+        connectionStatus: "open" as const,
+        snapshotLoaded: true,
+        connectionEpoch: 0,
+        transcriptBaselineEpoch: 0,
+      };
+      pool.store.setState({ ...open, transcriptWindow: withheld });
+      shared.store.setState({ ...open, transcriptWindow: { ...withheld } });
+      registry.acquire(
+        { epicId, chatId, hostId, scopeKey: "shared-computer" },
+        () => shared,
+      );
+      registry.release(epicId, chatId, hostId);
+      registry.acquire(
+        {
+          epicId,
+          chatId,
+          hostId,
+          scopeKey: instanceId,
+          tileInstanceId: instanceId,
+        },
+        () => pool,
+      );
+      expect(registry.peek(epicId, chatId, hostId)).toBe(shared);
+      expect(
+        registry.peek(epicId, { chatId, tileInstanceId: instanceId }, hostId),
+      ).toBe(pool);
+      const complete = vi.spyOn(
+        pool.store.getState(),
+        "completePassiveFollowBodyProof",
+      );
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: `${ownerKey}#missing-segment`,
+        anchorRowKey: ownerKey,
+        anchorIndex: ordinal,
+        offset: -24,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const reopen = () =>
+        renderChatMessages({
+          messages: [],
+          instanceId,
+          hostId,
+          readerSession: pool,
+          transcriptWindow: withheld,
+        });
+      let view = reopen();
+      try {
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(
+          poolRequests.map(({ fromOrdinal, toOrdinal }) => [
+            fromOrdinal,
+            toOrdinal,
+          ]),
+        ).toEqual([[ordinal, ordinal]]);
+        expect(sharedRequests).toHaveLength(0);
+        const original = poolRequests.at(0);
+        if (original === undefined)
+          throw new Error("Expected an initial pool proof read");
+        view.unmount();
+        expect(complete.mock.calls).toContainEqual([parkedReader]);
+        expect(pendingHydrationRestore(identity)).not.toBeNull();
+        await advanceLegendListTime(3 * HYDRATION_REQUEST_TIMEOUT_MS);
+        expect(poolRequests).toHaveLength(1);
+
+        view = reopen();
+        await waitForNavigationSettle();
+        expect(
+          poolRequests.map(({ fromOrdinal, toOrdinal }) => [
+            fromOrdinal,
+            toOrdinal,
+          ]),
+        ).toEqual([
+          [ordinal, ordinal],
+          [ordinal, ordinal],
+        ]);
+        expect(poolRequests.at(-1)?.requestId).not.toBe(original.requestId);
+        expect(sharedRequests).toHaveLength(0);
+        act(() => {
+          pool.store.setState({ transcriptWindow: current });
+        });
+        view.rerenderWith({ transcriptWindow: current });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(
+          complete.mock.calls.filter(([id]) => id === parkedReader),
+        ).toHaveLength(2);
+        await advanceLegendListTime(3 * HYDRATION_REQUEST_TIMEOUT_MS);
+        expect(poolRequests).toHaveLength(2);
+        expect(sharedRequests).toHaveLength(0);
+      } finally {
+        view.unmount();
+        complete.mockRestore();
+        registry.forceReleaseWhere(
+          epicId,
+          (_chat, _host, held) => held === pool || held === shared,
+        );
+        clock.mockRestore();
+        hostClient.mockRestore();
       }
     });
 

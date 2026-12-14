@@ -295,6 +295,8 @@ interface ChatMessagesProps {
   epicId: string;
   /** Host this chat tab is bound to for its full lifetime. */
   hostId: string | null;
+  /** The tile's selected reader, including an instance-keyed pool session. */
+  readerSession?: ChatSessionStoreHandle | null;
   payerHostId: string | null;
   /** The full derived, pinned-todo-stripped row history to hand to LegendList. */
   messages: ReadonlyArray<ChatMessageModel>;
@@ -956,15 +958,26 @@ function currentRestoreOwner(
 }
 
 /** A destination body or an exact current absence must account for the tail. */
-function currentRestoreDestination(window: TranscriptWindow): boolean {
+function currentRestoreDestination(
+  window: TranscriptWindow,
+  rows: readonly TranscriptListRow[],
+): boolean {
   const ordinal = window.rowCount - 1;
   const entry = window.skeleton[ordinal];
   if (entry === undefined) return false;
   const row = { key: entry.rowId, ordinal, model: { id: entry.rowId } };
-  return (
-    currentWindowCanProveRow(window, window, row) ||
-    currentWindowCanProveUnavailable(window, window, row)
-  );
+  if (
+    !currentWindowCanProveRow(window, window, row) &&
+    !currentWindowCanProveUnavailable(window, window, row)
+  )
+    return false;
+  const displayed = rows.at(-1);
+  if (displayed === undefined) return false;
+  if (displayed.kind === "hydrated")
+    return currentWindowCanProveRow(window, window, displayed);
+  if (displayed.kind === "placeholder" && displayed.provenance === "index")
+    return currentWindowCanProveUnavailable(window, window, displayed);
+  return false;
 }
 
 function hasCurrentFollowBaseline(
@@ -3320,7 +3333,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   const readerCapture =
     visible && readerSnapshot?.detached ? readerSnapshot.capture : null;
-  const readerSession = useExistingChatSessionHandle(epicId, taskId, hostId);
+  const sharedReaderSession = useExistingChatSessionHandle(
+    epicId,
+    taskId,
+    hostId,
+  );
+  const readerSession =
+    props.readerSession === undefined
+      ? sharedReaderSession
+      : props.readerSession;
   const restoreAuthorityRef = useRef({
     store: readerSession?.store,
     baselineEpoch,
@@ -7233,7 +7254,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           state.transcriptWindow === window &&
           hasCurrentFollowBaseline(state, baselineEpoch) &&
           currentRestoreOwner(window, row) &&
-          currentRestoreDestination(window)
+          currentRestoreDestination(window, chatRowsRef.current)
         );
       };
       const state = store.getState();
@@ -7243,7 +7264,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         !currentRestoreOwner(window, row)
       )
         return;
-      if (!currentRestoreDestination(window)) {
+      if (!currentRestoreDestination(window, chatRowsRef.current)) {
         requestRestoreProof(window.rowCount - 1);
         return;
       }
@@ -7440,6 +7461,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readerSession,
     holdTranscriptOrdinal,
     releaseParkedRow,
+    transcriptWindow,
     hydrationSequence,
     landOnFold,
     listRows,

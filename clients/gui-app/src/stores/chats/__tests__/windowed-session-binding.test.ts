@@ -9646,7 +9646,10 @@ describe("indexed positional turn repair", () => {
     },
   );
 
-  function provisionalInterviewFixture(harness: WindowedHarness) {
+  function provisionalInterviewFixture(
+    harness: WindowedHarness,
+    continuationText: string,
+  ) {
     const callbacks = harness.callbacks();
     const store = harness.handle.store;
     const reader = userMessage("provisional-interview-reader", 1);
@@ -9747,7 +9750,7 @@ describe("indexed positional turn repair", () => {
     });
     if (answered === null)
       throw new Error("Expected a settled provisional row");
-    sendText("provisional-continuation", "Continued answer", 6);
+    sendText("provisional-continuation", continuationText, 6);
     completeActiveTurn(callbacks);
     expect(store.getState().activeTurn).toBeNull();
     const afterIdle = store
@@ -9791,7 +9794,7 @@ describe("indexed positional turn repair", () => {
           rowId,
           store,
           view,
-        } = provisionalInterviewFixture(harness);
+        } = provisionalInterviewFixture(harness, "Continued answer");
         if (order === "fresh authority before old range") {
           const now = transcript([reader, { ...afterIdle, messageId }], null);
           callbacks.onIndexChanged({
@@ -9856,21 +9859,34 @@ describe("indexed positional turn repair", () => {
     "unmatched",
     "unmatched with earlier wire text",
     "unmatched with later wire text",
+    "unmatched with unrelated resolved image",
+    "unmatched with related resolved image",
+    "unmatched through a verified range read",
+    "unmatched with earlier wire text through a verified range read",
   ] as const)(
     "preserves an interview settled on the provisional live row after a named snapshot (%s)",
     (bodyState) => {
       const harness = createWindowedHarness();
       try {
+        const relatedImage =
+          bodyState === "unmatched with related resolved image";
+        const imageText = "![Output](agent-output.png)";
+        const continuation = relatedImage
+          ? `Continued answer
+
+${imageText}`
+          : "Continued answer";
         const {
           afterIdle,
           blockId,
           callbacks,
           durable,
           messageId,
+          older,
           reader,
           rowId,
           store,
-        } = provisionalInterviewFixture(harness);
+        } = provisionalInterviewFixture(harness, continuation);
         if (durable.role !== "assistant")
           throw new Error("Expected the durable assistant record");
         const unmatched = bodyState.startsWith("unmatched");
@@ -9881,10 +9897,16 @@ describe("indexed positional turn repair", () => {
         if (opening === undefined)
           throw new Error("Expected the pending opening");
         const laterText = bodyState === "unmatched with later wire text";
-        const earlierText = bodyState === "unmatched with earlier wire text";
+        const earlierText = bodyState.startsWith(
+          "unmatched with earlier wire text",
+        );
+        const withImage =
+          bodyState === "unmatched with unrelated resolved image";
+        const imageResolutionChanges = withImage || relatedImage;
+        const withRange = bodyState.endsWith("through a verified range read");
         const expectedText = laterText
           ? "Continued answer from the host"
-          : "Continued answer";
+          : continuation;
         const current = {
           ...afterIdle,
           messageId,
@@ -9896,31 +9918,45 @@ describe("indexed positional turn repair", () => {
               : block,
           ),
         };
-        const wire =
-          pending || unmatched
-            ? {
-                ...current,
-                blocks: current.blocks.map((block) => {
-                  if (block.blockId === blockId) {
-                    return {
-                      ...opening,
-                      blockId: unmatched ? "unrelated-opening" : blockId,
-                    };
-                  }
-                  if (
-                    earlierText &&
-                    block.type === "text" &&
-                    block.blockId === "provisional-continuation"
-                  )
-                    return {
-                      ...block,
-                      text: "Continued",
-                      timestamp: block.timestamp - 1,
-                    };
-                  return block;
-                }),
+        const openingBody = (): typeof current => ({
+          ...current,
+          imageResolutions: imageResolutionChanges
+            ? [
+                {
+                  source: "agent-output.png",
+                  canonicalSource: "agent-output.png",
+                  width: 160,
+                  height: 90,
+                  state: "resolved" as const,
+                  attachmentHash: "a".repeat(64),
+                  mediaType: "image/png",
+                },
+              ]
+            : current.imageResolutions,
+          blocks: [
+            ...current.blocks.map((block) => {
+              if (block.blockId === blockId) {
+                return {
+                  ...opening,
+                  blockId: unmatched ? "unrelated-opening" : blockId,
+                };
               }
-            : current;
+              if (
+                earlierText &&
+                block.type === "text" &&
+                block.blockId === "provisional-continuation"
+              )
+                return {
+                  ...block,
+                  text: "Continued",
+                  timestamp: block.timestamp - 1,
+                };
+              return block;
+            }),
+            ...(withImage ? [textBlock("independent-image", imageText)] : []),
+          ],
+        });
+        const wire = pending || unmatched ? openingBody() : current;
         const seatSnapshot = (body: OpenMessage, revision: number): void => {
           const published = transcript([reader, body], null);
           callbacks.onIndexChanged({
@@ -9983,6 +10019,64 @@ describe("indexed positional turn repair", () => {
               (message) => blockOf(message, blockId) !== undefined,
             ),
           ).toHaveLength(1);
+          const checkImageSibling = (): void => {
+            const measured = measuredAssistantSuffix(
+              state,
+              reader.messageId,
+              rowId,
+            );
+            expect(measured.proof).toBe(false);
+            expect(measured.interviews).toEqual([
+              { outcome: null, status: "streaming" },
+              { outcome: "answered", status: "completed" },
+            ]);
+            const text = measured.text?.join("\n") ?? "";
+            expect(text).toContain(imageText);
+            expect(text.match(/Sibling text/gu)).toHaveLength(1);
+            if (relatedImage) {
+              expect(
+                blockOf(provisional, "provisional-continuation"),
+              ).toMatchObject({
+                text: continuation,
+              });
+            } else {
+              expect(text.match(/Continued answer/gu)).toHaveLength(1);
+            }
+            expect(placed).toMatchObject({
+              imageResolutions: [
+                { source: "agent-output.png", state: "resolved" },
+              ],
+            });
+          };
+          if (imageResolutionChanges) {
+            checkImageSibling();
+            seatSnapshot(
+              {
+                ...current,
+                imageResolutions: wire.imageResolutions,
+                blocks: [
+                  ...current.blocks,
+                  ...wire.blocks.filter(
+                    ({ blockId: id }) => id === "independent-image",
+                  ),
+                ],
+              },
+              3,
+            );
+            const recovered = measuredAssistantSuffix(
+              store.getState(),
+              reader.messageId,
+              rowId,
+            );
+            expect(recovered.proof).toBe(true);
+            expect(recovered.interviews).toEqual([
+              { outcome: "answered", status: "completed" },
+            ]);
+            expect(
+              recovered.text?.join("\n").match(/Continued answer/gu),
+            ).toHaveLength(1);
+            return;
+          }
           expect(
             measuredAssistantSuffix(state, reader.messageId, rowId),
           ).toEqual({
@@ -10004,6 +10098,55 @@ describe("indexed positional turn repair", () => {
             ],
             text: ["Sibling text", expectedText],
           });
+          if (withRange) {
+            const witness = "The range just seated this text";
+            const latest = transcript(
+              [
+                reader,
+                {
+                  ...wire,
+                  blocks: [...wire.blocks, textBlock("range-witness", witness)],
+                },
+              ],
+              null,
+            );
+            callbacks.onIndexChanged({
+              kind: "indexChanged",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              epoch: 1,
+              rowCount: 2,
+              indexRevision: 3,
+              changes: [
+                {
+                  type: "updated",
+                  entries: [{ ordinal: 1, entry: latest.entries[1] }],
+                },
+              ],
+            });
+            answer(callbacks, transcript([reader, wire], null), older);
+            store.getState().requestPassiveFollowBodyProof(1, "review-range");
+            const admitted = latestRequest(harness);
+            expect(admitted.requestId).not.toBe(older.requestId);
+            expect(admitted.toOrdinal).toBe(1);
+            answer(callbacks, latest, admitted);
+            const measured = measuredAssistantSuffix(
+              store.getState(),
+              reader.messageId,
+              rowId,
+            );
+            const text = measured.text?.join("\n") ?? "";
+            expect(text).toContain(witness);
+            expect.soft(measured.proof).toBe(false);
+            expect.soft(text.match(/Sibling text/gu)).toHaveLength(1);
+            expect.soft(text).toContain(expectedText);
+            expect(measured.interviews).toEqual([
+              { outcome: null, status: "streaming" },
+              { outcome: "answered", status: "completed" },
+            ]);
+            return;
+          }
           seatSnapshot(current, 3);
           check(true);
           return;
