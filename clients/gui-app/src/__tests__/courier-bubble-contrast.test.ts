@@ -60,7 +60,7 @@ const OUTLINE = matchSource(
   'COURIER_BOT_OUTLINE as "border border-<token>"',
 );
 const TAP = matchSource(
-  CARDS,
+  "components/courier/use-courier-touch-line.ts",
   /COURIER_TAP_RING\s*=\s*cn\(\s*"[^"]*ring-([a-z-]+)\/(\d+)"/,
   "COURIER_TAP_RING opening with the selection ring, ring-<token>/<alpha>",
 );
