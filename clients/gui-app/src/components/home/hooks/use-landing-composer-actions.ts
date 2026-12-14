@@ -291,6 +291,19 @@ function stagedSubmissionCurrent(args: LandingComposerSubmitArgs): boolean {
   return args.stagedCurrent?.() ?? true;
 }
 
+/** The editor and runtime a staged Send's create starts from, or `null` once it may not start. */
+function startablePreparedSubmission(
+  args: LandingComposerSubmitArgs,
+  attempt: DraftSubmissionAttempt,
+): { readonly editor: ComposerPromptEditorHandle; readonly runtime: DraftRuntime } | null {
+  if (!stagedSubmissionCurrent(args)) return null;
+  const { editor } = args;
+  if (editor === null) return null;
+  const runtime = draftRuntimeRegistry.getOrHydrate(args.draftId);
+  if (runtime === null || !runtime.canStartCreate(attempt)) return null;
+  return { editor, runtime };
+}
+
 /** A send to a staged sandbox, which opens its task at once. */
 export interface LandingStagedSandboxTaskArgs {
   /** The platform and authority that admitted the gesture, before any handoff. */
@@ -896,21 +909,14 @@ export function useLandingComposerActions(
   const finalizePreparedSubmission = useCallback(
     (input: FinalizeLandingSubmissionInput) => {
       const { resolvedContent, text, args, workspaceContext, attempt } = input;
-      if (!stagedSubmissionCurrent(args)) {
+      const startable = startablePreparedSubmission(args, attempt);
+      if (startable === null) {
         draftRuntimeRegistry.complete(attempt);
         return;
       }
       const activeHostId = input.hostId;
-      const { editor, toolbar } = args;
-      if (editor === null) {
-        draftRuntimeRegistry.complete(attempt);
-        return;
-      }
-      const runtime = draftRuntimeRegistry.getOrHydrate(args.draftId);
-      if (runtime === null || !runtime.canStartCreate(attempt)) {
-        draftRuntimeRegistry.complete(attempt);
-        return;
-      }
+      const { toolbar } = args;
+      const { editor, runtime } = startable;
 
       const submittedContent = buildSubmittedChatJSONContent(
         resolvedContent,
