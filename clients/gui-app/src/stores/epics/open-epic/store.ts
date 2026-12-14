@@ -1,6 +1,9 @@
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
-import { retireListedNewTaskBots } from "@/lib/bots-in-tasks/new-task-bot";
+import {
+  retireListedNewTaskBots,
+  retireNewTaskBotsOf,
+} from "@/lib/bots-in-tasks/new-task-bot";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   BodyCarryAttempt,
@@ -6574,6 +6577,9 @@ export function createOpenEpicStore(
             unsubscribeAuthUserId?.();
             unsubscribeAuthUserId = null;
             disposed = true;
+            // No pane shows the task any more: a first chat still waiting for
+            // its row is not drawn as its bot when the task opens again.
+            retireNewTaskBotsOf(epicId);
             carryCutReader.destroy();
             for (const drain of bodyWriterDrains) drain();
             acknowledgedCommentDeletions.clear();
