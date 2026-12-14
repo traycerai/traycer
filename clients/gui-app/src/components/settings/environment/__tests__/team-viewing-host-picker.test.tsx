@@ -10,6 +10,7 @@ const scope = vi.hoisted(() => ({
   viewing: null as { hostId: string; hostLabel: string | null } | null,
   selectable: new Set<string>(),
   pending: false,
+  hasData: true,
   error: null as HostRpcError | null,
   refetch: vi.fn(),
 }));
@@ -23,7 +24,8 @@ vi.mock("@/hooks/environment/team/use-team-viewing-host", async (original) => ({
     hosts: {
       isError: scope.error !== null,
       isPending: scope.pending,
-      data: scope.pending ? undefined : { hosts: scope.hosts },
+      data:
+        scope.pending || !scope.hasData ? undefined : { hosts: scope.hosts },
       error: scope.error,
       refetch: scope.refetch,
     },
@@ -62,6 +64,7 @@ beforeEach(() => {
   scope.viewing = null;
   scope.selectable = new Set();
   scope.pending = false;
+  scope.hasData = true;
   scope.error = null;
   scope.refetch.mockReset();
 });
@@ -108,6 +111,20 @@ describe("<TeamViewingHostPicker />", () => {
     renderPicker();
 
     expect(screen.getByText("as reported by Studio")).toBeTruthy();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain(
+      "Couldn't refresh hosts.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(scope.refetch).toHaveBeenCalledOnce();
+  });
+
+  it("offers retry after an initial transient failure before any host is cached", () => {
+    scope.hasData = false;
+    scope.error = hostListFailure();
+    renderPicker();
+
+    expect(screen.queryByText(/as reported by/)).toBeNull();
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.getByRole("status").textContent).toContain(
       "Couldn't refresh hosts.",
