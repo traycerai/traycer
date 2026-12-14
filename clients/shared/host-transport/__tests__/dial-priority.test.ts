@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { dialPriorityForMethod } from "../dial-priority";
 
 describe("dialPriorityForMethod", () => {
+  it("gives the fresh opening control request its reserved opening priority", () => {
+    expect(dialPriorityForMethod("epic.openView")).toBe("opening");
+  });
+
   it("classifies a method on the background list as background", () => {
     expect(dialPriorityForMethod("agent.gui.listModels")).toBe("background");
   });

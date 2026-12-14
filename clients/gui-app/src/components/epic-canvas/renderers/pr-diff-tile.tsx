@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
+import {
+  ReviewOpeningContext,
+  useReviewUnavailable,
+} from "@/components/epic-canvas/opening/review-opening-context";
 import {
   useQueryClient,
   type Query,
@@ -17,7 +28,10 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { BoundedTileLoad } from "@/components/epic-canvas/renderers/tile-host-load-state";
-import { usePrDetailSubscription } from "@/hooks/pr/use-pr-detail-subscription";
+import {
+  usePrDetailSubscription,
+  type PrDetailSubscriptionResult,
+} from "@/hooks/pr/use-pr-detail-subscription";
 import {
   isHostUnsupportedError,
   prLocalDiffTarget,
@@ -41,6 +55,8 @@ interface PrDiffTileProps {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly isActive: boolean;
+  readonly subscription?: PrDetailSubscriptionResult;
+  readonly baseOid?: string;
 }
 
 /**
@@ -73,13 +89,10 @@ export function PrDiffTile(props: PrDiffTileProps): ReactNode {
     );
   }
 
-  return (
-    <PrDiffTileLive
-      node={props.node}
-      epicId={props.epicId}
-      viewTabId={props.viewTabId}
-      isActive={props.isActive}
-    />
+  return props.subscription ? (
+    <PrDiffTileLive {...props} subscription={props.subscription} />
+  ) : (
+    <PrDiffTileSubscribed {...props} />
   );
 }
 
@@ -234,7 +247,24 @@ function resolvedRangeMeta(
   return null;
 }
 
-function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
+function PrDiffTileSubscribed(props: PrDiffTileProps): ReactNode {
+  const { node } = props;
+  const subscription = usePrDetailSubscription({
+    epicId: props.epicId,
+    githubHost: node.githubHost,
+    owner: node.owner,
+    repo: node.repo,
+    prNumber: node.prNumber,
+    enabled: props.isActive,
+  });
+  return <PrDiffTileLive {...props} subscription={subscription} />;
+}
+
+function PrDiffTileLive(
+  props: PrDiffTileProps & {
+    readonly subscription: PrDetailSubscriptionResult;
+  },
+): ReactNode {
   const { node } = props;
   const tabHostId = useTabHostId();
   const queryClient = useQueryClient();
@@ -249,25 +279,21 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
   // The range is re-derived from the detail stream rather than frozen into the
   // tile: a tile reopened after a force-push must diff what the PR IS, not
   // replay a range that no longer exists.
-  const subscription = usePrDetailSubscription({
-    epicId: props.epicId,
-    githubHost: node.githubHost,
-    owner: node.owner,
-    repo: node.repo,
-    prNumber: node.prNumber,
-    enabled: props.isActive,
-  });
+  const { subscription } = props;
   const core = subscription.data?.core ?? null;
   // Memoized for IDENTITY, not cost: `invalidateFileDiffs` and through it
   // `handleRangeDrift` and the sections' drift-report effects all key on
   // this object. Rebuilt per render, every summary fetch-state flip would
   // mint new callbacks and re-arm those effects - which is exactly the
   // re-entry loop a failed drift recovery must not have.
-  const { epicId } = props;
-  const target = useMemo(
-    () => (core === null ? null : prLocalDiffTarget(core, epicId)),
-    [core, epicId],
-  );
+  const opening = use(ReviewOpeningContext);
+  const { epicId, baseOid } = props;
+  const target = useMemo(() => {
+    const checkout = core === null ? null : prLocalDiffTarget(core, epicId);
+    return checkout && baseOid
+      ? { ...checkout, baseRefOid: baseOid }
+      : checkout;
+  }, [core, epicId, baseOid]);
   const {
     summaryQuery,
     monolithQuery,
@@ -279,7 +305,8 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
   } = usePrLocalDiffTileData({
     target,
     ignoreWhitespace: preferences.ignoreWhitespace,
-    enabled: props.isActive,
+    // Focus controls interaction, not reads for an admitted visible split.
+    enabled: opening?.permits() ?? props.isActive,
   });
 
   // "Clear the MUTABLE per-file answers under this PR's checkout" - the
@@ -330,6 +357,7 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
   const { refetch: refetchSummary } = summaryQuery;
   const { refetch: refetchMonolith } = monolithQuery;
   const handleRefresh = useCallback((): void => {
+    if (opening && !opening.permits()) return;
     // The summary is the tile's spine: refetching it re-resolves the range,
     // and new OIDs re-key every per-file query on their own. Same-OID
     // refreshes additionally invalidate the MUTABLE per-file entries
@@ -349,6 +377,7 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
     refetchMonolith,
     refetchSummary,
     summaryUnsupported,
+    opening,
   ]);
 
   // Bounded range-drift recovery: when a per-file call reports the checkout
@@ -396,6 +425,10 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
     recoveredRangeRef.current = null;
   }, [rangeKey]);
 
+  useReviewUnavailable(
+    !subscription.isPending &&
+      (target === null || (!isPending && range === null)),
+  );
   const collapseAll = collapseAllFor(range, node.view.collapsedFileKeys);
   const header = prDiffTileHeader(node, core, range);
 

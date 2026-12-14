@@ -1,5 +1,7 @@
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { createContext, use } from "react";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
+import type { EvictedChatSend } from "@/hooks/chats/use-evicted-chat-send";
 
 /**
  * The chat session a chat tile acquired, as the tile addresses it: the same
@@ -18,10 +20,16 @@ export interface ChatTileSessionValue {
   readonly epicId: string;
   readonly address: ChatSessionAddress;
   readonly hostId: string;
+  /** Undefined for a registry lease, null when the opening has no live action handle. */
+  readonly boundHandle?: ChatSessionStoreHandle | null;
 }
 
 export const ChatTileSessionContext =
   createContext<ChatTileSessionValue | null>(null);
+
+/** A deliberately parked send can outlive the attempt that displayed the pool copy. */
+export const ChatOpeningEvictedSendContext =
+  createContext<EvictedChatSend | null>(null);
 
 export function useChatTileSession(): ChatTileSessionValue | null {
   return use(ChatTileSessionContext);

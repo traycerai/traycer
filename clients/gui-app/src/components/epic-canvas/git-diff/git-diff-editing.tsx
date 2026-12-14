@@ -1,5 +1,11 @@
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  ReviewOpeningContext,
+  useReviewGitVersion,
+} from "@/components/epic-canvas/opening/review-opening-context";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import {
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -171,9 +177,52 @@ interface UseGitDiffEditingArgs {
   readonly resumeDetachedDraft: boolean;
 }
 
+function useGitReviewEditPermission(
+  resumeDetachedDraft: boolean,
+  interactionEnabled: boolean,
+  comparisonIdentity: string,
+) {
+  const opening = use(ReviewOpeningContext);
+  const currentComparison = useRef(comparisonIdentity);
+  useLayoutEffect(() => {
+    currentComparison.current = comparisonIdentity;
+  }, [comparisonIdentity]);
+  const permission = useMemo(
+    () =>
+      opening
+        ? {
+            canAct: opening.canAct,
+            signal: guardHostDispatch(
+              AbortSignal.any([opening.signal]),
+              opening.canAct,
+            ),
+          }
+        : undefined,
+    [opening],
+  );
+  return {
+    opening,
+    permission,
+    currentComparison,
+    interactionEnabled: interactionEnabled && (opening?.canAct() ?? true),
+    resumeDetachedDraft: resumeDetachedDraft && opening === null,
+  };
+}
+
 export function useGitDiffEditing(
   args: UseGitDiffEditingArgs,
 ): GitDiffEditingModel {
+  const {
+    opening,
+    permission,
+    currentComparison,
+    interactionEnabled,
+    resumeDetachedDraft,
+  } = useGitReviewEditPermission(
+    args.resumeDetachedDraft,
+    args.interactionEnabled,
+    args.currentComparisonIdentity,
+  );
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const supportsFileContents = useHostSupportsMethod(
@@ -185,7 +234,7 @@ export function useGitDiffEditing(
     "workspace.writeFile",
   );
   const canOfferEdit = canOfferGitDiffEdit({
-    interactionEnabled: args.interactionEnabled,
+    interactionEnabled,
     supportsFileContents,
     supportsWorkspaceWrite,
     stage: args.file.stage,
@@ -242,6 +291,7 @@ export function useGitDiffEditing(
     diskContent: hydration?.worktreeContent ?? null,
     surfaceId: args.surfaceId,
     autoAttach: false,
+    permission,
   });
   const active = fileSession.state?.ownerSurfaceId === args.surfaceId;
 
@@ -261,7 +311,14 @@ export function useGitDiffEditing(
     async (
       request: DiffEditActivationRequest,
     ): Promise<DiffEditActivationResult> => {
-      if (!canOfferEdit || args.currentDiff === null) {
+      const gesture = opening?.dispatch.begin() ?? null;
+      const isCurrent = () =>
+        request.isCurrent() &&
+        (opening === null ||
+          (opening.canAct() &&
+            opening.dispatch.allows(gesture) &&
+            currentComparison.current === args.currentComparisonIdentity));
+      if (!canOfferEdit || args.currentDiff === null || !isCurrent()) {
         return { kind: "rejected" };
       }
       setNotice(null);
@@ -269,7 +326,16 @@ export function useGitDiffEditing(
         contentsQuery.refetch(),
         request.editorReady,
       ]);
-      if (!request.isCurrent()) return { kind: "rejected" };
+      if (!isCurrent()) return { kind: "rejected" };
+      if (
+        opening &&
+        result.data &&
+        (result.data.runningDir !== args.runningDir ||
+          result.data.filePath !== args.file.path)
+      ) {
+        setNotice("The selected Git file changed during the read.");
+        return { kind: "rejected" };
+      }
       const validated = validateGitEditContents(result, args.file.stage);
       if (validated.kind === "error") {
         setNotice(validated.message);
@@ -288,16 +354,23 @@ export function useGitDiffEditing(
         pinnedDiff: args.currentDiff,
       });
       setStaleIdentity(null);
-      return fileSession.activate(request, contents.worktreeFile.contents);
+      return fileSession.activate(
+        { ...request, isCurrent },
+        contents.worktreeFile.contents,
+      );
     },
     [
       args.currentComparisonIdentity,
       args.currentDiff,
+      args.file.path,
       args.file.stage,
+      args.runningDir,
       canOfferEdit,
+      currentComparison,
       contentsQuery,
       fileSession,
       identity,
+      opening,
     ],
   );
 
@@ -308,12 +381,7 @@ export function useGitDiffEditing(
   const resumeAttemptRef = useRef<string | null>(null);
   const hasCurrentDiff = args.currentDiff !== null;
   useEffect(() => {
-    if (
-      !args.resumeDetachedDraft ||
-      !canOfferEdit ||
-      !hasCurrentDiff ||
-      active
-    ) {
+    if (!resumeDetachedDraft || !canOfferEdit || !hasCurrentDiff || active) {
       return;
     }
     const runtime = fileEditRuntimeRegistry.get(identity);
@@ -363,7 +431,7 @@ export function useGitDiffEditing(
     };
   }, [
     active,
-    args.resumeDetachedDraft,
+    resumeDetachedDraft,
     args.surfaceId,
     canOfferEdit,
     hasCurrentDiff,
@@ -758,7 +826,8 @@ export function useEditableGitDiffSurface(args: {
   readonly queryEnabled: boolean;
   readonly resumeDetachedDraft: boolean;
 }): EditableGitDiffSurfaceModel {
-  const diffIdentity = fileDiffLoadFullIdentity({
+  const pathVersion = useReviewGitVersion(args.file.path);
+  const comparison = fileDiffLoadFullIdentity({
     runningDir: args.runningDir,
     filePath: args.file.path,
     previousPath: args.file.previousPath,
@@ -768,6 +837,10 @@ export function useEditableGitDiffSurface(args: {
     worktreeOid: args.file.worktreeOid,
     ignoreWhitespace: args.ignoreWhitespace,
   });
+  const diffIdentity =
+    pathVersion === undefined
+      ? comparison
+      : JSON.stringify([comparison, pathVersion]);
   const [fullDiffIdentity, setFullDiffIdentity] = useState<string | null>(null);
   const diffQuery = useGitGetFileDiffQuery({
     // The surface's own client, which is the one addressing `args.hostId` -
@@ -788,6 +861,7 @@ export function useEditableGitDiffSurface(args: {
         ? null
         : DEFAULT_GIT_FILE_DIFF_BYTE_BUDGET,
     enabled: args.queryEnabled,
+    fileStatus: args.file.status,
   });
   const editing = useGitDiffEditing({
     client: args.client,

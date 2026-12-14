@@ -114,6 +114,8 @@ export interface CommandItem {
   readonly actionId: ActionId | null;
   readonly run: CommandRun;
   readonly subpage: CommandSubpage | null;
+  /** An opener leaf that navigates without creating or mutating a resource. */
+  readonly openerNavigation?: true;
   /**
    * Trailing badge text for an "open existing" row whose resolved host
    * differs from the active host (e.g. a chat/terminal listed from a

@@ -1,3 +1,9 @@
+import * as taskOpenPaint from "@/lib/perf/task-open-paint";
+import {
+  abandonTaskOpen,
+  commitOpeningPane,
+  selectRoute,
+} from "@/lib/perf/task-open";
 import * as mobileViewport from "@/hooks/ui/use-mobile-viewport";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import {
@@ -9552,6 +9558,58 @@ describe("ChatMessages scroll policy", () => {
       expect(getScrollNode().scrollTop).toBe(beforeHide);
       expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
       second.unmount();
+    });
+
+    it("retains the real chat reading evidence across hide and reveal without crediting an unpainted pane", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const remember = vi.spyOn(taskOpenPaint, "rememberReading");
+      localStorage.setItem("traycer:perf:telemetry", "1");
+      let dispose: (() => void) | undefined;
+      try {
+        const messages = makeCompletedTranscript(200);
+        const key = "measurement-warm-reading";
+        const view = renderChatMessages({ messages, scrollStateKey: key });
+        await settleLegendList();
+        await enterFreeScrollingAwayFromEnd();
+        await fireScrollTopAndFlush(1800);
+        await settleLegendList();
+        const transcript = screen.getByTestId("chat-transcript-container");
+        const scope = transcript.parentElement;
+        if (!scope) throw new Error("Expected transcript scope");
+        scope.dataset.active = "true";
+        selectRoute(
+          {
+            epicId: "epic-1",
+            tabId: "measure-tab",
+            resource: "measure-chat",
+            instance: key,
+          },
+          "link",
+        );
+        dispose = commitOpeningPane({
+          element: scope,
+          epicId: "epic-1",
+          tabId: "measure-tab",
+          node: { id: "measure-chat", instanceId: key, type: "chat" },
+        });
+        await hideWithCollapsedScrollBox(view.rerenderWith);
+        expect(remember).toHaveBeenCalledWith(
+          transcript,
+          expect.objectContaining({ mode: "free-scrolling" }),
+        );
+        view.rerenderWith({ visible: true });
+        await settleLegendList();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(
+          warn.mock.calls.map(([line]) => String(line)).join("\n"),
+        ).not.toContain('"stage":"useful-paint"');
+      } finally {
+        dispose?.();
+        abandonTaskOpen();
+        localStorage.removeItem("traycer:perf:telemetry");
+        remember.mockRestore();
+        warn.mockRestore();
+      }
     });
 
     it("a free-reading position survives a visibility hide/show cycle", async () => {

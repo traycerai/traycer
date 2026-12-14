@@ -1196,6 +1196,20 @@ export function holdHandoffOwner(
 }
 
 /** The stage a surface holds, or `null`. */
+/** Only the tab that submitted the send can finish the detached modal's handoff. */
+export function modalHandoffPending(
+  stage: StagedSandbox | undefined,
+  tabId: string,
+): boolean {
+  return (
+    stage !== undefined &&
+    stage.sendTaken &&
+    stage.ownerId === tabId &&
+    stage.phase !== "staged" &&
+    stage.failure === null
+  );
+}
+
 export function useStagedSandbox(surfaceKey: string): StagedSandbox | null {
   return useStagedSandboxStore((s) => s.bySurface[surfaceKey] ?? null);
 }

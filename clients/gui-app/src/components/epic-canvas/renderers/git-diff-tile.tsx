@@ -1,4 +1,8 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
+import {
+  useReviewGitVersion,
+  useReviewUnavailable,
+} from "@/components/epic-canvas/opening/review-opening-context";
 import { useQueryClient } from "@tanstack/react-query";
 import { Virtuoso } from "react-virtuoso";
 import { SvgViewToggleButton } from "@/components/epic-canvas/renderers/svg-view-toggle-button";
@@ -101,6 +105,7 @@ interface GitDiffTileProps {
   readonly viewTabId: string;
   readonly tileId: string;
   readonly isActive: boolean;
+  readonly subscription?: GitListChangedFilesSubscriptionResult;
 }
 
 interface GitDiffTileLiveProps {
@@ -143,12 +148,11 @@ export function GitDiffTile(props: GitDiffTileProps): ReactNode {
 
   return (
     <GitDiffTileStreamScope hostId={props.node.hostId}>
-      <GitDiffTileLive
-        node={props.node}
-        viewTabId={props.viewTabId}
-        tileId={props.tileId}
-        isActive={props.isActive}
-      />
+      {props.subscription ? (
+        <GitDiffTileLive {...props} subscription={props.subscription} />
+      ) : (
+        <GitDiffTileSubscribed {...props} />
+      )}
     </GitDiffTileStreamScope>
   );
 }
@@ -190,7 +194,7 @@ function GitDiffTileStreamScope(props: {
   );
 }
 
-function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
+function GitDiffTileSubscribed(props: GitDiffTileLiveProps): ReactNode {
   const ignoreWhitespace = useSettingsStore(
     (s) => s.diffViewerPreferences.ignoreWhitespace,
   );
@@ -207,6 +211,15 @@ function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
     enabled: props.isActive,
   });
 
+  return <GitDiffTileLive {...props} subscription={subscription} />;
+}
+
+function GitDiffTileLive(
+  props: GitDiffTileLiveProps & {
+    readonly subscription: GitListChangedFilesSubscriptionResult;
+  },
+): ReactNode {
+  const { subscription } = props;
   const bundleFileCount = bundleChangedFileCount(
     props.node,
     subscription.data?.files ?? null,
@@ -245,6 +258,7 @@ function GitDiffTileLive(props: GitDiffTileLiveProps): ReactNode {
               subscription.data?.files ?? null,
             )}
             initialLoading={subscription.isPending}
+            refreshStatus={subscription.refresh}
           />
         </>
       }
@@ -275,6 +289,9 @@ interface GitDiffTileToolbarProps {
   readonly onOpenFile: string | null;
   // Bundle file paths for collapse/expand-all; null for single-file tiles.
   readonly bundleFilePaths: ReadonlyArray<string> | null;
+  readonly refreshStatus?:
+    | ((ignoreWhitespace: boolean) => Promise<void>)
+    | undefined;
   readonly initialLoading: boolean;
 }
 
@@ -326,9 +343,14 @@ function GitDiffTileToolbar(props: GitDiffTileToolbarProps): ReactNode {
     ],
   );
 
+  const { refreshStatus } = props;
   const handleRefresh = useCallback(async () => {
-    // Force a fresh status fetch and re-pull every open file diff in this
-    // worktree; the promise settles once both land so the icon can spin.
+    // A fresh bound snapshot rekeys all displayed comparisons. Refetching
+    // before that snapshot would race it and read every open patch twice.
+    if (refreshStatus) {
+      await refreshStatus(diffViewerPreferences.ignoreWhitespace);
+      return;
+    }
     await Promise.all([
       refreshWorktreeStatus({
         hostId: props.node.hostId,
@@ -348,6 +370,7 @@ function GitDiffTileToolbar(props: GitDiffTileToolbarProps): ReactNode {
   }, [
     props.node.hostId,
     props.node.diff.runningDir,
+    refreshStatus,
     diffViewerPreferences.ignoreWhitespace,
     queryClient,
     refreshWorktreeStatus,
@@ -426,6 +449,19 @@ interface GitFileDiffTileBodyProps {
 
 function GitFileDiffTileBody(props: GitFileDiffTileBodyProps): ReactNode {
   const diffViewerPreferences = useDiffViewerPreferences();
+  const file =
+    props.subscription.data?.files.find(
+      (candidate) =>
+        candidate.path === props.node.diff.filePath &&
+        candidate.stage === props.node.diff.stage,
+    ) ?? null;
+
+  useReviewUnavailable(
+    (!props.subscription.isPending &&
+      file === null &&
+      props.subscription.data !== null) ||
+      props.subscription.error !== null,
+  );
   if (props.subscription.error !== null) {
     return (
       <>
@@ -459,13 +495,6 @@ function GitFileDiffTileBody(props: GitFileDiffTileBodyProps): ReactNode {
       </>
     );
   }
-
-  const file =
-    props.subscription.data?.files.find(
-      (candidate) =>
-        candidate.path === props.node.diff.filePath &&
-        candidate.stage === props.node.diff.stage,
-    ) ?? null;
 
   if (file === null) {
     return (
@@ -523,6 +552,7 @@ function showsDocumentDiffBlock(args: {
 }
 
 function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
+  const version = useReviewGitVersion(props.file.path);
   const tabHostClient = useTabHostClient();
   const tabHostId = useTabHostId();
   const effectiveEditor = useEffectiveDefaultEditor(tabHostId);
@@ -564,6 +594,14 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
     isActive: props.isActive,
     queryEnabled: !props.file.isBinary && !showImageDiff && !showDocumentBlock,
     resumeDetachedDraft: false,
+  });
+
+  useGitFileNotice({
+    image: showImageDiff,
+    document: showDocumentBlock,
+    binary: props.file.isBinary,
+    displayedDiff,
+    displayedDiffError,
   });
 
   // Preserve scroll (both axes) across epic switches and remount, once the diff
@@ -644,7 +682,11 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
 
   if (showImageDiff) {
     const sides = gitImageDiffSides(props.file);
-    const revisionKey = gitImageDiffRevisionKey(props.file, props.headSha);
+    const revisionKey = gitImageDiffRevisionKey(
+      props.file,
+      props.headSha,
+      version,
+    );
     return (
       <>
         {svgToggle}
@@ -807,6 +849,22 @@ function useGitImageDiffRouting(file: GitChangedFile): {
       </DiffTabHeaderPortal>
     ) : null;
   return { routeToImageDiff, showImageDiff, svgToggle };
+}
+
+function useGitFileNotice(props: {
+  readonly image: boolean;
+  readonly document: boolean;
+  readonly binary: boolean;
+  readonly displayedDiff: GitGetFileDiffResponse | undefined;
+  readonly displayedDiffError: unknown;
+}) {
+  useReviewUnavailable(
+    !props.image &&
+      (props.document ||
+        props.binary ||
+        props.displayedDiff?.isBinary === true ||
+        props.displayedDiffError !== null),
+  );
 }
 
 function isLoadedGitDiff(
@@ -974,6 +1032,10 @@ function GitBundleDiffTileBody(props: GitBundleDiffTileBodyProps): ReactNode {
       virtuosoRef,
     });
 
+  useReviewUnavailable(
+    (!props.subscription.isPending && data !== null && files.length === 0) ||
+      props.subscription.error !== null,
+  );
   if (props.subscription.error !== null) {
     return <SubscriptionErrorState event={props.subscription.error} />;
   }

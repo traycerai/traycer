@@ -21,7 +21,10 @@ import type {
   PrLocalDiffSummaryFile,
 } from "@traycer/protocol/host/pr-schemas";
 import { DEFAULT_PR_LOCAL_FILE_DIFF_BYTE_BUDGET } from "@traycer/protocol/host/pr-schemas";
-import { DEFAULT_DIFF_VIEWER_PREFERENCES } from "@/lib/diff/diff-viewer-preferences";
+import {
+  DEFAULT_DIFF_VIEWER_PREFERENCES,
+  GIT_DIFF_INDICATOR_STYLE_LABELS,
+} from "@/lib/diff/diff-viewer-preferences";
 import { makePrDiffTile } from "@/lib/pr/pr-diff-tile";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -29,6 +32,8 @@ import { prQueryKeys } from "@/lib/query-keys/pr-query-keys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import type { PrDetailSubscriptionResult } from "@/hooks/pr/use-pr-detail-subscription";
+import { ReviewOpeningContext } from "@/components/epic-canvas/opening/review-opening-context";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { PrDiffTile } from "@/components/epic-canvas/renderers/pr-diff-tile";
 
 /**
@@ -40,14 +45,18 @@ import { PrDiffTile } from "@/components/epic-canvas/renderers/pr-diff-tile";
  * mode. This harness uses a real QueryClient and a narrow `request` mock.
  */
 
-const tabHostClient = vi.hoisted(() => ({
-  request: vi.fn(),
-  // The readiness surface `useReactiveHostReadiness` reads; "ready" unless a
-  // test overrides these.
-  onChange: (_listener: () => void) => () => undefined,
-  getActiveHostId: vi.fn((): string | null => "host-1"),
-  getRequestContextUserId: vi.fn((): string | null => "user-1"),
-}));
+const tabHostClient = vi.hoisted(() => {
+  const request = vi.fn();
+  return {
+    request,
+    requestWithSignal: request,
+    // The readiness surface `useReactiveHostReadiness` reads; "ready" unless a
+    // test overrides these.
+    onChange: (_listener: () => void) => () => undefined,
+    getActiveHostId: vi.fn((): string | null => "host-1"),
+    getRequestContextUserId: vi.fn((): string | null => "user-1"),
+  };
+});
 
 const detailSubscription: { current: PrDetailSubscriptionResult } = vi.hoisted(
   () => ({
@@ -76,13 +85,29 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
     r.status === "checking" ? null : r.hostLabel,
 }));
 
+const subscribeDetail = vi.hoisted(() =>
+  vi.fn(() => detailSubscription.current),
+);
+
 vi.mock("@/hooks/pr/use-pr-detail-subscription", () => ({
-  usePrDetailSubscription: () => detailSubscription.current,
+  usePrDetailSubscription: subscribeDetail,
 }));
 
 vi.mock("@/components/epic-canvas/git-diff/diff-content-primitive", () => ({
-  DiffContentPrimitive: (props: { readonly patch: string }) => (
-    <pre data-testid="diff-content">{props.patch}</pre>
+  DiffContentPrimitive: (props: {
+    readonly patch: string;
+    readonly onDrawn?: (() => void) | undefined;
+  }) => (
+    <>
+      <pre data-testid="diff-content">{props.patch}</pre>
+      {props.onDrawn ? (
+        <button
+          type="button"
+          data-testid="diff-content-drawn"
+          onClick={props.onDrawn}
+        />
+      ) : null}
+    </>
   ),
   DiffContentFrame: null,
 }));
@@ -319,12 +344,96 @@ function renderTile(queryClient: QueryClient): {
   };
 }
 
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+  readonly reject: (reason: Error) => void;
+} {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (reason: Error) => void = () => undefined;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+interface ReviewOpeningOverrides {
+  readonly permits: () => boolean;
+  readonly canAct: () => boolean;
+  readonly onPaint: () => void;
+  readonly onUnavailable: (() => void) | undefined;
+}
+
+function renderOpeningTile(args: {
+  readonly queryClient: QueryClient;
+  readonly subscription: PrDetailSubscriptionResult;
+  readonly baseOid: string;
+  readonly isActive: boolean;
+  readonly opening: ReviewOpeningOverrides;
+}): {
+  readonly view: RenderResult;
+  readonly node: PrDiffTileRef;
+  readonly tabId: string;
+  readonly abort: AbortController;
+} {
+  const node = makePrDiffTile({
+    hostId: "host-1",
+    githubHost: "github.com",
+    owner: "acme",
+    repo: "widgets",
+    prNumber: 7,
+  });
+  const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+  useEpicCanvasStore.getState().openTileInTab(tabId, node);
+  const abort = new AbortController();
+  const contextValue = {
+    signal: abort.signal,
+    permits: args.opening.permits,
+    canAct: args.opening.canAct,
+    dispatch: {
+      begin: () => null,
+      allows: () => false,
+    },
+    onPaint: args.opening.onPaint,
+    onUnavailable: args.opening.onUnavailable,
+  };
+  return {
+    view: render(
+      <QueryClientProvider client={args.queryClient}>
+        <TabHostProvider hostId="host-1">
+          <TooltipProvider>
+            <VirtuosoMockContext.Provider
+              value={{ viewportHeight: 800, itemHeight: 48 }}
+            >
+              <ReviewOpeningContext.Provider value={contextValue}>
+                <PrDiffTile
+                  node={node}
+                  epicId="epic-1"
+                  viewTabId={tabId}
+                  isActive={args.isActive}
+                  subscription={args.subscription}
+                  baseOid={args.baseOid}
+                />
+              </ReviewOpeningContext.Provider>
+            </VirtuosoMockContext.Provider>
+          </TooltipProvider>
+        </TabHostProvider>
+      </QueryClientProvider>,
+    ),
+    node,
+    tabId,
+    abort,
+  };
+}
+
 beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useSettingsStore.setState({
     diffViewerPreferences: DEFAULT_DIFF_VIEWER_PREFERENCES,
   });
   tabHostClient.request.mockReset();
+  subscribeDetail.mockClear();
   tabHostClient.getActiveHostId.mockReturnValue("host-1");
   tabHostClient.getRequestContextUserId.mockReturnValue("user-1");
   detailSubscription.current = populatedSubscription();
@@ -747,5 +856,336 @@ describe("PrDiffTile range-drift recovery", () => {
       expect(fileCallsFor("src/b.ts").length).toBeGreaterThan(1);
     });
     expect(fileCallsFor("src/a.ts")).toHaveLength(1);
+  });
+});
+
+describe("PrDiffTile ReviewOpeningContext", () => {
+  it("starts summary and per-file secondary reads when permits is true, canAct is false, and isActive is false, painting only on DiffContentPrimitive.onDrawn", async () => {
+    const summaryGate = deferred<PrGetLocalDiffSummaryResponse>();
+    const fileGate = deferred<PrGetLocalFileDiffResponse>();
+    tabHostClient.request.mockImplementation((method: string) => {
+      if (method === "pr.getLocalDiffSummary") return summaryGate.promise;
+      if (method === "pr.getLocalFileDiff") return fileGate.promise;
+      return Promise.reject(new Error(`unexpected method ${method}`));
+    });
+    const onPaint = vi.fn();
+    const onUnavailable = vi.fn();
+
+    renderOpeningTile({
+      queryClient: makeQueryClient(),
+      subscription: populatedSubscription(),
+      baseOid: "b".repeat(40),
+      isActive: false,
+      opening: {
+        permits: () => true,
+        canAct: () => false,
+        onPaint,
+        onUnavailable,
+      },
+    });
+
+    await waitFor(() => {
+      expect(tabHostClient.requestWithSignal).toHaveBeenCalledWith(
+        "pr.getLocalDiffSummary",
+        expect.objectContaining({ expectedHeadOid: "a".repeat(40) }),
+        expect.any(AbortSignal),
+      );
+    });
+    expect(subscribeDetail).not.toHaveBeenCalled();
+    const summarySignal = methodCalls("pr.getLocalDiffSummary")[0]?.[2];
+    expect(summarySignal).toBeInstanceOf(AbortSignal);
+    if (summarySignal instanceof AbortSignal) {
+      expect(hostDispatchIsCurrent(summarySignal)).toBe(true);
+    }
+    expect(onPaint).not.toHaveBeenCalled();
+    expect(onUnavailable).not.toHaveBeenCalled();
+
+    summaryGate.resolve(summaryOk());
+    await waitFor(() => {
+      expect(tabHostClient.requestWithSignal).toHaveBeenCalledWith(
+        "pr.getLocalFileDiff",
+        expect.objectContaining({ path: "src/a.ts" }),
+        expect.any(AbortSignal),
+      );
+    });
+    expect(onPaint).not.toHaveBeenCalled();
+    expect(onUnavailable).not.toHaveBeenCalled();
+
+    fileGate.resolve(fileOk());
+    expect(await screen.findByTestId("diff-content")).toBeTruthy();
+    expect(onPaint).not.toHaveBeenCalled();
+    expect(onUnavailable).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("diff-content-drawn"));
+    expect(onPaint).toHaveBeenCalledTimes(1);
+    expect(onUnavailable).not.toHaveBeenCalled();
+  });
+
+  it("does not start secondary reads when opening.permits() is false", async () => {
+    tabHostClient.request.mockResolvedValue(summaryOk());
+    const onPaint = vi.fn();
+    const onUnavailable = vi.fn();
+
+    renderOpeningTile({
+      queryClient: makeQueryClient(),
+      subscription: populatedSubscription(),
+      baseOid: "b".repeat(40),
+      isActive: false,
+      opening: {
+        permits: () => false,
+        canAct: () => false,
+        onPaint,
+        onUnavailable,
+      },
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(subscribeDetail).not.toHaveBeenCalled();
+    expect(tabHostClient.requestWithSignal).not.toHaveBeenCalled();
+    expect(tabHostClient.request).not.toHaveBeenCalled();
+    expect(onPaint).not.toHaveBeenCalled();
+    expect(onUnavailable).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: "summary RPC error",
+      baseOid: "b".repeat(40),
+      summary: (): Promise<PrGetLocalDiffSummaryResponse> =>
+        Promise.reject(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: "summary failed",
+            requestId: "req-summary-fail",
+            method: "pr.getLocalDiffSummary",
+            fatalDetails: null,
+          }),
+        ),
+      monolith: null as (() => Promise<PrGetLocalDiffResponse>) | null,
+      fileDiff: null as (() => Promise<PrGetLocalFileDiffResponse>) | null,
+      expectedText: /no worktree for this pull request/u,
+      expectFileCall: false,
+    },
+    {
+      name: "summary unavailable",
+      baseOid: "b".repeat(40),
+      summary: (): Promise<PrGetLocalDiffSummaryResponse> =>
+        Promise.resolve({ kind: "unavailable", reason: "no-local-checkout" }),
+      monolith: null,
+      fileDiff: null,
+      expectedText: /no worktree for this pull request/u,
+      expectFileCall: false,
+    },
+    {
+      name: "summary baseOid mismatch",
+      baseOid: "f".repeat(40),
+      summary: (): Promise<PrGetLocalDiffSummaryResponse> =>
+        Promise.resolve(summaryOk()),
+      monolith: null,
+      fileDiff: null,
+      expectedText: /Fetching the base branch/u,
+      expectFileCall: false,
+    },
+    {
+      name: "summary localHeadOid mismatch",
+      baseOid: "b".repeat(40),
+      summary: (): Promise<PrGetLocalDiffSummaryResponse> =>
+        Promise.resolve({ ...summaryOk(), localHeadOid: "f".repeat(40) }),
+      monolith: null,
+      fileDiff: null,
+      expectedText: /Fetching the base branch/u,
+      expectFileCall: false,
+    },
+    {
+      name: "monolith fallback error after unsupported summary",
+      baseOid: "b".repeat(40),
+      summary: (): Promise<PrGetLocalDiffSummaryResponse> =>
+        Promise.reject(unsupportedError()),
+      monolith: (): Promise<PrGetLocalDiffResponse> =>
+        Promise.reject(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: "monolith failed",
+            requestId: "req-monolith-fail",
+            method: "pr.getLocalDiff",
+            fatalDetails: null,
+          }),
+        ),
+      fileDiff: null,
+      expectedText: /no worktree for this pull request/u,
+      expectFileCall: false,
+    },
+    {
+      name: "per-file diff RPC error",
+      baseOid: "b".repeat(40),
+      summary: (): Promise<PrGetLocalDiffSummaryResponse> =>
+        Promise.resolve(summaryOk()),
+      monolith: null,
+      fileDiff: (): Promise<PrGetLocalFileDiffResponse> =>
+        Promise.reject(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: "file diff failed",
+            requestId: "req-file-fail",
+            method: "pr.getLocalFileDiff",
+            fatalDetails: null,
+          }),
+        ),
+      expectedText: /Diff Loading Error/u,
+      expectFileCall: true,
+    },
+    {
+      name: "per-file diff unavailable",
+      baseOid: "b".repeat(40),
+      summary: (): Promise<PrGetLocalDiffSummaryResponse> =>
+        Promise.resolve(summaryOk()),
+      monolith: null,
+      fileDiff: (): Promise<PrGetLocalFileDiffResponse> =>
+        Promise.resolve({ kind: "unavailable", reason: "ref-unavailable" }),
+      expectedText: /no longer available from the local checkout/u,
+      expectFileCall: true,
+    },
+  ])(
+    "never calls onPaint and notifies onUnavailable on $name",
+    async (scenario) => {
+      tabHostClient.request.mockImplementation((method: string) => {
+        if (method === "pr.getLocalDiffSummary") return scenario.summary();
+        if (method === "pr.getLocalDiff" && scenario.monolith !== null) {
+          return scenario.monolith();
+        }
+        if (method === "pr.getLocalFileDiff" && scenario.fileDiff !== null) {
+          return scenario.fileDiff();
+        }
+        return Promise.reject(new Error(`unexpected method ${method}`));
+      });
+      const onPaint = vi.fn();
+      const onUnavailable = vi.fn();
+
+      renderOpeningTile({
+        queryClient: makeQueryClient(),
+        subscription: populatedSubscription(),
+        baseOid: scenario.baseOid,
+        isActive: false,
+        opening: {
+          permits: () => true,
+          canAct: () => false,
+          onPaint,
+          onUnavailable,
+        },
+      });
+
+      expect(await screen.findByText(scenario.expectedText)).toBeTruthy();
+      await waitFor(() => {
+        expect(onUnavailable).toHaveBeenCalled();
+      });
+      expect(onPaint).not.toHaveBeenCalled();
+      expect(methodCalls("pr.getLocalFileDiff").length > 0).toBe(
+        scenario.expectFileCall,
+      );
+    },
+  );
+
+  it("handles omitted optional onUnavailable without calling onPaint on summary failure", async () => {
+    tabHostClient.request.mockRejectedValue(
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "summary failed",
+        requestId: "req-no-cb",
+        method: "pr.getLocalDiffSummary",
+        fatalDetails: null,
+      }),
+    );
+    const onPaint = vi.fn();
+
+    renderOpeningTile({
+      queryClient: makeQueryClient(),
+      subscription: populatedSubscription(),
+      baseOid: "b".repeat(40),
+      isActive: false,
+      opening: {
+        permits: () => true,
+        canAct: () => false,
+        onPaint,
+        onUnavailable: undefined,
+      },
+    });
+
+    expect(await screen.findByTestId("pr-diff-unavailable")).toBeTruthy();
+    expect(onPaint).not.toHaveBeenCalled();
+  });
+
+  it("marks toolbar mode, collapse, refresh, settings trigger, local settings, and file collapse with data-pane-read on the mounted tile", async () => {
+    tabHostClient.request.mockImplementation((method: string) => {
+      if (method === "pr.getLocalDiffSummary")
+        return Promise.resolve(summaryOk());
+      if (method === "pr.getLocalFileDiff") return Promise.resolve(fileOk());
+      return Promise.reject(new Error(`unexpected method ${method}`));
+    });
+    const onPaint = vi.fn();
+
+    renderOpeningTile({
+      queryClient: makeQueryClient(),
+      subscription: populatedSubscription(),
+      baseOid: "b".repeat(40),
+      isActive: false,
+      opening: {
+        permits: () => true,
+        canAct: () => false,
+        onPaint,
+        onUnavailable: vi.fn(),
+      },
+    });
+
+    expect(await screen.findByTestId("diff-content")).toBeTruthy();
+
+    const collapseAll = screen.getByRole("button", { name: "Collapse all" });
+    const modeToggle = screen.getByRole("button", {
+      name: "Switch to unified view",
+    });
+    const refreshButton = screen.getByRole("button", { name: "Refresh diff" });
+    const settingsTrigger = screen.getByRole("button", {
+      name: "Diff settings",
+    });
+    const fileCollapse = screen.getByTestId("pr-diff-file");
+
+    for (const control of [
+      collapseAll,
+      modeToggle,
+      refreshButton,
+      settingsTrigger,
+      fileCollapse,
+    ]) {
+      expect(control.closest("[data-pane-read]")).not.toBeNull();
+    }
+
+    fireEvent.click(modeToggle);
+    expect(useSettingsStore.getState().diffViewerPreferences.mode).toBe(
+      "unified",
+    );
+
+    fireEvent.click(settingsTrigger);
+    expect(
+      (await screen.findByRole("switch", { name: "Backgrounds" })).closest(
+        "[data-pane-read]",
+      ),
+    ).not.toBeNull();
+    for (const label of [
+      "Line numbers",
+      "Word wrap",
+      "Ignore whitespace",
+    ] as const) {
+      expect(
+        screen.getByRole("switch", { name: label }).closest("[data-pane-read]"),
+      ).not.toBeNull();
+    }
+    for (const radioLabel of Object.values(GIT_DIFF_INDICATOR_STYLE_LABELS)) {
+      expect(
+        screen
+          .getByRole("radio", { name: radioLabel })
+          .closest("[data-pane-read]"),
+      ).not.toBeNull();
+    }
   });
 });

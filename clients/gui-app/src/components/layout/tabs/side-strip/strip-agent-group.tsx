@@ -12,7 +12,7 @@ import {
   useRegisteredEpicSessionHostId,
 } from "@/lib/epic-selectors";
 import { activateTabIntent, resourceEpicTabIntent } from "@/lib/tab-navigation";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { openWithTranscriptJump } from "@/stores/chats/chat-transcript-jump-store";
 import {
   clearPaneOutline,
   flashPaneOf,
@@ -201,7 +201,6 @@ function OpenAgentRow(props: {
   });
   const { openTile } = useEpicTileNavigation();
   const navigate = useNavigate();
-  const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
   const identity = useMemo(() => openRef(), [openRef]);
   const onScreen = useAgentOnScreen(tabId, identity);
   const [hovering, setHovering] = useState(false);
@@ -241,27 +240,34 @@ function OpenAgentRow(props: {
           return;
         }
         const node = openRef();
-        if (active) {
-          openTile(tileIntent(node, { tabId }, "single", "direct_ui"), "user");
-        } else {
-          // Tile placement alone does not activate another task's header tab.
-          activateTabIntent(
-            navigate,
-            resourceEpicTabIntent({
-              epicId,
-              tabId,
-              name: undefined,
-              focus: NO_FOCUS,
-              preparation: { kind: "open-tile", node, gesture: "single" },
-              includeNestedFocus: true,
-            }),
-            undefined,
-          );
-        }
-        // Parked, so a chat this click opens picks it up when it mounts.
-        if (node.type === "chat") {
-          requestJump(node.hostId, node.id, { kind: "end" });
-        }
+        const open = () => {
+          if (active) {
+            openTile(
+              tileIntent(node, { tabId }, "single", "direct_ui"),
+              "user",
+            );
+          } else {
+            // Tile placement alone does not activate another task's header tab.
+            activateTabIntent(
+              navigate,
+              resourceEpicTabIntent({
+                epicId,
+                tabId,
+                name: undefined,
+                focus: NO_FOCUS,
+                preparation: { kind: "open-tile", node, gesture: "single" },
+                includeNestedFocus: true,
+              }),
+              undefined,
+            );
+          }
+        };
+        if (node.type !== "chat") return open();
+        openWithTranscriptJump(
+          { hostId: node.hostId, chatId: node.id, tileId: undefined },
+          { kind: "end" },
+          open,
+        );
       }}
     />
   );

@@ -186,7 +186,7 @@ function documentFailureMessages(
   };
 }
 
-function describeFailure(
+export function describeFileAssetFailure(
   failure: AssetStreamFailure,
   renderKind: FileAssetRenderKind,
 ): string {
@@ -206,13 +206,15 @@ class FileAssetFetchError extends Error {
   readonly missing: boolean;
 
   constructor(failure: AssetStreamFailure, renderKind: FileAssetRenderKind) {
-    super(describeFailure(failure, renderKind));
+    super(describeFileAssetFailure(failure, renderKind));
     this.name = "FileAssetFetchError";
     this.missing = failure.reason === "not-found";
   }
 }
 
-function decodeFailureReason(renderKind: FileAssetRenderKind): string {
+export function fileAssetDecodeFailureReason(
+  renderKind: FileAssetRenderKind,
+): string {
   return renderKind === "image"
     ? "This image could not be decoded."
     : `This ${DOCUMENT_ASSET_LABELS[renderKind]} could not be rendered.`;
@@ -707,7 +709,7 @@ export function useHostFileAsset(args: {
         status: "fallback",
         url: null,
         meta: null,
-        reason: decodeFailureReason(renderKind),
+        reason: fileAssetDecodeFailureReason(renderKind),
         missing: false,
         totalBytes: null,
         servedFromCache: false,

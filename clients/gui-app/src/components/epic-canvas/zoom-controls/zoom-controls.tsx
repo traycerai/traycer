@@ -104,7 +104,10 @@ export function ZoomControls(props: ZoomControlsProps): ReactNode {
 
   return (
     <>
-      <div className={cn("flex items-center gap-1", props.stepGroupClassName)}>
+      <div
+        data-pane-navigation=""
+        className={cn("flex items-center gap-1", props.stepGroupClassName)}
+      >
         <TooltipWrapper
           label="Zoom out (-)"
           side="top"
@@ -154,6 +157,7 @@ export function ZoomControls(props: ZoomControlsProps): ReactNode {
         aria-hidden="true"
       />
       <div
+        data-pane-navigation=""
         className={cn("flex items-center gap-1", props.anchorGroupClassName)}
       >
         <TooltipWrapper
@@ -255,6 +259,7 @@ export function ZoomLevelField(props: {
   return (
     <>
       <Input
+        data-pane-navigation=""
         ref={inputRef}
         value={props.ready ? (draft ?? level) : "–"}
         disabled={!props.ready}

@@ -101,7 +101,6 @@ import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-hos
 import { claimHostedPaneActivation } from "@/components/epic-canvas/pane-activation";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { isChatRemoteDeleted } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
-import { useRestoredWindowChat } from "@/providers/windows-bridge-context";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { subscribeAccountPreferences } from "@/lib/persist/preference-storage";
 import { HostRuntimeContext } from "@/lib/host/runtime";
@@ -155,7 +154,7 @@ export function StableTileSurfaceHost(
     getTileSurfaceMembership,
     getTileSurfaceMembership,
   );
-  const restoredTile = useRestoredWindowChat()?.tile;
+  const restoredTile = restored?.tile;
   // A pending draft can outlive a parked or repointing hosted body. After
   // settlement the record follows normal membership, keeping its order if
   // it is still hosted so React does not move the editor's DOM node.

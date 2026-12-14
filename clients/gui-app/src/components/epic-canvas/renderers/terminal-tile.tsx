@@ -3,8 +3,10 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useStore } from "zustand";
 import {
   Suspense,
+  use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,6 +26,7 @@ import {
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { useProviderTerminalLogin } from "@/hooks/providers/use-provider-terminal-login";
 import { useOpenEpicId } from "@/lib/epic-selectors";
+import { TaskPresentationContext } from "@/lib/registries/task-presentation";
 import { beginTerminalLoad } from "@/lib/perf/terminal-load-perf";
 import {
   MEASURE_GRID_TIMEOUT_MS,
@@ -794,7 +797,7 @@ function TerminalStartingTile(props: {
   );
 }
 
-function TerminalStartError(props: {
+export function TerminalStartError(props: {
   readonly tileId: string;
   readonly message: string;
   readonly onRetry: () => void;
@@ -1043,6 +1046,51 @@ function TerminalLive(props: TerminalLiveProps) {
   );
 }
 
+/** Only an admitted sign-in terminal's exit can reach this panel. */
+export function EndedSignInTerminal(
+  props: Omit<TerminalTileProps, "isActive"> & {
+    readonly epicId: string;
+  },
+) {
+  const { node, epicId, viewTabId, tileId } = props;
+  const hostId = useTabHostId();
+  const presentation = use(TaskPresentationContext);
+  const close = useCloseCanvasTileWithNestedFocus(
+    viewTabId,
+    tileId,
+    node.instanceId,
+  );
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  if (
+    hostId !== node.hostId ||
+    node.origin !== "provider-login" ||
+    !presentation?.ready ||
+    !presentation.task.opening.canAct()
+  ) {
+    return <span role="status">Sign-in terminal ended.</span>;
+  }
+  const { task } = presentation;
+  return (
+    <SignInTerminalEndedPanel
+      tileId={tileId}
+      providerId={node.originProviderId ?? null}
+      epicId={epicId}
+      viewTabId={viewTabId}
+      sessionId={node.id}
+      closeSelf={() => close("user")}
+      canRestart={() =>
+        active.current && !task.signal.aborted && task.opening.canAct()
+      }
+    />
+  );
+}
+
 /**
  * Shown when a sign-in terminal's session is gone. The interactive shell
  * outlives the sign-in, so reaching this state means the user (or a host
@@ -1056,6 +1104,7 @@ function TerminalLive(props: TerminalLiveProps) {
  * button that cannot know which provider to restart.
  */
 function SignInTerminalEndedPanel(props: {
+  readonly canRestart?: () => boolean;
   readonly tileId: string;
   readonly providerId: ProviderId | null;
   readonly epicId: string;
@@ -1078,6 +1127,7 @@ function SignInTerminalEndedPanel(props: {
         </span>
       ) : (
         <SignInRestartButton
+          canRestart={props.canRestart}
           providerId={props.providerId}
           epicId={props.epicId}
           viewTabId={props.viewTabId}
@@ -1092,6 +1142,7 @@ function SignInTerminalEndedPanel(props: {
 // Split out so the login hook is only instantiated where a provider is
 // actually known - no placeholder id standing in for "we do not know".
 function SignInRestartButton(props: {
+  readonly canRestart: (() => boolean) | undefined;
   readonly providerId: ProviderId;
   readonly epicId: string;
   readonly viewTabId: string;
@@ -1099,6 +1150,7 @@ function SignInRestartButton(props: {
   readonly closeSelf: () => void;
 }) {
   const terminalLogin = useProviderTerminalLogin({
+    canRestart: props.canRestart,
     providerId: props.providerId,
     epicId: props.epicId,
     viewTabId: props.viewTabId,

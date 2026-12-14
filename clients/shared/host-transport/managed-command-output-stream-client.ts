@@ -1,5 +1,6 @@
 import {
   managedCommandSubscribeOutputServerFrameSchema,
+  managedCommandSubscribeOutputServerFrameSchemaV12,
   type ManagedCommandLogLine,
   type ManagedCommandLogPosition,
   type ManagedCommandSubscribeOutputClientFrame,
@@ -12,6 +13,8 @@ import type {
   StreamFrameEnvelope,
 } from "./i-stream-session";
 import type { IStreamClient } from "./i-stream-client";
+import type { OpenViewClient } from "./open-view-client";
+import type { OpenViewConfirmation } from "@traycer/protocol/host/open-view";
 
 export interface ManagedCommandOutputSnapshot {
   readonly command: ManagedCommand;
@@ -51,6 +54,11 @@ export interface ManagedCommandOutputStreamCallbacks {
 }
 
 export interface ManagedCommandOutputStreamClientOptions {
+  readonly opening?: {
+    readonly client: OpenViewClient;
+    readonly apply: (frame: OpenViewConfirmation) => void;
+    readonly fail: () => void;
+  };
   readonly wsStreamClient: IStreamClient<HostStreamRpcRegistry>;
   readonly epicId: string;
   readonly commandId: string;
@@ -63,19 +71,43 @@ export interface ManagedCommandOutputStreamClientOptions {
  * host-minted position or request a fresh tail after the reader detached.
  */
 export class ManagedCommandOutputStreamClient {
+  private readonly opening: ManagedCommandOutputStreamClientOptions["opening"];
+  private readonly commandId: string;
+  private receivedSnapshot = false;
   private readonly session: IStreamSession;
   private readonly callbacks: ManagedCommandOutputStreamCallbacks;
   private closed: boolean;
 
   constructor(options: ManagedCommandOutputStreamClientOptions) {
     this.callbacks = options.callbacks;
+    this.opening = options.opening;
+    this.commandId = options.commandId;
     this.closed = false;
 
-    this.session = options.wsStreamClient.subscribe(
-      "managedCommand.subscribeOutput",
-      { epicId: options.epicId, commandId: options.commandId },
-    );
-    this.session.onServerFrame((envelope) => {
+    const params = { epicId: options.epicId, commandId: options.commandId };
+    if (this.opening) {
+      const binding = this.opening.client.binding;
+      if (!binding || !options.wsStreamClient.subscribeAtVersion) {
+        throw new Error("Bound command output unavailable");
+      }
+      this.session = options.wsStreamClient.subscribeAtVersion(
+        "managedCommand.subscribeOutput",
+        { major: 1, minor: 2 },
+        { ...params, opening: binding },
+      );
+    } else {
+      this.session = options.wsStreamClient.subscribe(
+        "managedCommand.subscribeOutput",
+        params,
+      );
+    }
+    this.session.onServerFrame((envelope, bytes) => {
+      if (this.closed) return;
+      if (this.opening) {
+        const version = this.session.getNegotiatedSchemaVersion();
+        if (bytes !== null || version?.major !== 1 || version.minor !== 2)
+          return this.opening.fail();
+      }
       this.handleServerFrame(envelope);
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
@@ -84,13 +116,13 @@ export class ManagedCommandOutputStreamClient {
   }
 
   loadOlder(frame: ManagedCommandSubscribeOutputClientFrame): void {
-    if (this.closed) return;
+    if (this.closed || (this.opening && !this.opening.client.permits())) return;
     this.session.sendClientFrame(frame, null);
   }
 
   /** Replaces a detached historical window with a fresh live-tail snapshot. */
   resnapshot(): void {
-    if (this.closed) return;
+    if (this.closed || (this.opening && !this.opening.client.permits())) return;
     this.session.sendClientFrame(
       { kind: "resnapshot", hasBinaryPayload: false },
       null,
@@ -105,11 +137,35 @@ export class ManagedCommandOutputStreamClient {
   }
 
   private handleServerFrame(envelope: StreamFrameEnvelope): void {
-    const parsed =
-      managedCommandSubscribeOutputServerFrameSchema.safeParse(envelope);
-    if (!parsed.success) return;
+    const opening = this.opening;
+    if (this.closed || (opening && !opening.client.permits())) return;
+    const parsed = opening
+      ? managedCommandSubscribeOutputServerFrameSchemaV12.safeParse(envelope)
+      : managedCommandSubscribeOutputServerFrameSchema.safeParse(envelope);
+    if (!parsed.success) {
+      opening?.fail();
+      return;
+    }
     const frame = parsed.data;
+    if (
+      opening &&
+      (((frame.kind === "snapshot" || frame.kind === "status") &&
+        frame.command.id !== this.commandId) ||
+        frame.kind === "deleted")
+    ) {
+      opening.fail();
+      return;
+    }
     switch (frame.kind) {
+      case "openViewConfirmed": {
+        if (!opening || !this.receivedSnapshot) {
+          opening?.fail();
+          return;
+        }
+        opening.apply(frame);
+        opening.client.confirm(frame);
+        return;
+      }
       case "snapshot": {
         this.callbacks.onSnapshot({
           command: frame.command,
@@ -117,6 +173,7 @@ export class ManagedCommandOutputStreamClient {
           start: frame.start,
           reachedStart: frame.reachedStart,
         });
+        this.receivedSnapshot = true;
         return;
       }
       case "output": {

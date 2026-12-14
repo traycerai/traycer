@@ -1,3 +1,4 @@
+import { noteChatBytes } from "@/lib/perf/task-open";
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -2735,6 +2736,9 @@ export interface ChatSessionState {
 }
 
 export interface ChatSessionStoreOptions {
+  /** A bound subscriber receives ordered bootstrap ranges. Its draft effects
+   * wait for the installed, writable presentation. */
+  readonly opening?: { readonly canAct: () => boolean };
   readonly hostId: string;
   readonly epicId: string;
   readonly chatId: string;
@@ -4239,6 +4243,11 @@ export function createChatSessionStoreWithNotificationDependencies(
     },
     sendTimingEnabled,
   );
+  const canRestoreDrafts = () =>
+    options.opening === undefined || options.opening.canAct();
+  const canRestoreDesktopDrafts = () =>
+    canRestoreDrafts() && desktopLandingSends();
+  let resumeOpeningDrafts: (() => void) | undefined;
   const chatDraftScope =
     options.userId === null
       ? null
@@ -4264,6 +4273,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     messages: readonly { readonly messageId: string }[],
     queue: OpenChatQueueState,
   ): void => {
+    if (!canRestoreDrafts()) return;
     observeDesktopChatDraftSends(chatDraftScope, [
       ...messages.map(({ messageId }) => messageId),
       ...queue.items.flatMap((item) =>
@@ -4282,7 +4292,12 @@ export function createChatSessionStoreWithNotificationDependencies(
     messages: readonly OpenMessage[],
     queue: OpenChatQueueState | null,
   ): void => {
-    if (!desktopLandingSends() || chatDraftScope === null) return;
+    if (
+      !canRestoreDrafts() ||
+      !desktopLandingSends() ||
+      chatDraftScope === null
+    )
+      return;
     if (messages.length === 0 && (queue === null || queue.items.length === 0))
       return;
     const wanted = desktopQueueEditProofTargets(chatDraftScope);
@@ -4363,6 +4378,11 @@ export function createChatSessionStoreWithNotificationDependencies(
   };
   const retainLiveView = (): (() => void) => {
     liveViewDemand += 1;
+    if (resumeOpeningDrafts !== undefined && canRestoreDrafts()) {
+      const resume = resumeOpeningDrafts;
+      resumeOpeningDrafts = undefined;
+      resume();
+    }
     if (notificationAttempt?.open === true) {
       notificationAttempt.mayNotify = true;
     }
@@ -5652,6 +5672,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     const reviewResumedDraftTakes = (): void => {
+      if (!canRestoreDrafts()) return;
       const state = get();
       const scope = chatDraftScope;
       if (
@@ -5671,7 +5692,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     const restorePendingDraftTakes = (): void => {
-      if (chatDraftScope === null || !desktopLandingSends()) return;
+      if (chatDraftScope === null || !canRestoreDesktopDrafts()) return;
       const takes = readDesktopChatDraftTakes(chatDraftScope.accountId);
       if (takes === null) return;
       const state = get();
@@ -5730,6 +5751,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     const restoreDisplacedChatDrafts = (): void => {
+      if (!canRestoreDrafts()) return;
       const state = get();
       const drafts = readDesktopDisplacedChatDrafts(chatDraftScope);
       const outstanding =
@@ -7580,6 +7602,38 @@ export function createChatSessionStoreWithNotificationDependencies(
       recovery.markRangesSuperseded({ epoch: input.epoch, invalidated });
     };
 
+    const registerOpeningRange = (range: OpenChatRangeResponse): void => {
+      // A bound host can supply the requested occurrence immediately after
+      // its skeleton, on this same ordered subscriber. It has no client
+      // request to retire. Still use the ordinary epoch, row and span fold.
+      const { requestId, epoch, fromOrdinal, rowIds } = range;
+      const transcript = get().transcriptWindow;
+      if (
+        options.opening !== undefined &&
+        requestId.startsWith("opening-") &&
+        epoch === transcript.epoch &&
+        transcript.skeletonComplete &&
+        !transcript.invalidated &&
+        rowIds.length > 0 &&
+        rowIds.every(
+          (id, i) => transcript.skeleton[fromOrdinal + i]?.rowId === id,
+        )
+      ) {
+        recovery.openRange({
+          requestId,
+          epoch,
+          range: { fromOrdinal, toOrdinal: fromOrdinal + rowIds.length },
+        });
+        hydrationRequestMarks.set(requestId, {
+          write: activeTurnWriteMark,
+          completeIndex: true,
+          writtenTurns: null,
+          partialRewrites: null,
+          wait: null,
+        });
+      }
+    };
+
     /**
      * Should this `range` response be thrown away rather than seated?
      *
@@ -7704,6 +7758,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       !mark?.completeIndex ||
       (deferredWindowedSnapshotAux?.activeTurn ?? null) !== null;
 
+    const noteMessageBytes = (count: number): void => {
+      if (count > 0)
+        noteChatBytes(options.epicId, options.hostId, options.chatId);
+    };
+
     /**
      * Seat one non-stale `range` answer, logging the two ways the fold can
      * still refuse it, and re-ask for a body that predates a dropped write.
@@ -7811,6 +7870,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         );
         return seated;
       }
+      noteMessageBytes(response.messages.length);
       return settleActiveTurnCatchUp({
         response,
         before,
@@ -10081,6 +10141,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         // straggler), and every acceptance mints a new window - so identity IS
         // the acceptance fact, read before the evict below can obscure it.
         const snapshotAccepted = seated !== windowBeforeSnapshot;
+        if (snapshotAccepted)
+          noteMessageBytes(frame.snapshot.tail.messages.length);
         const proof = noteAcceptedWindowedSnapshot(
           frame.snapshot,
           snapshotAccepted,
@@ -10395,6 +10457,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           return;
         }
         const tracked = inFlightHydrationRequest;
+        registerOpeningRange(frame.range);
         const stale = rangeResponseIsStale(frame.range);
         // Retired here rather than beside the seat, so an answer that never
         // reaches the seat - stale, or refused by the fold - does not leave its
@@ -12271,6 +12334,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           if (!streamGuard.isCurrent(streamGeneration)) return;
           if (matchesChat(options, frame.epicId, frame.chatId)) {
             if (!acceptPoolSnapshot(frame.snapshot)) return;
+            noteMessageBytes(frame.snapshot.chat.messages.length);
             noteSendSnapshot(
               frame.snapshot.chat.messages,
               frame.snapshot.queue,
@@ -12518,6 +12582,17 @@ export function createChatSessionStoreWithNotificationDependencies(
     const unsubscribeSweptObserver = useWorktreeIntentStagingStore.subscribe(
       observeSweptForLiveConsumers,
     );
+    if (options.opening !== undefined) {
+      resumeOpeningDrafts = () => {
+        const state = get();
+        if (disposed || !state.snapshotLoaded) return;
+        noteSendSnapshot(state.messages, state.queue);
+        noteQueueEditContent(state.messages, state.queue);
+        restoreDisplacedChatDrafts();
+        restorePendingDraftTakes();
+        reviewResumedDraftTakes();
+      };
+    }
     const stopDisplacedRecovery = desktopLandingSends()
       ? useLandingSendStamps.subscribe(({ view }, previous) => {
           if (

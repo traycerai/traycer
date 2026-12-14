@@ -2,7 +2,10 @@ import {
   PresentationCommentContext,
   usePresentationCommentScope,
 } from "../pptx-preview/pptx-comment-context";
-import { FileArtifactViewer } from "./file-artifact-viewer";
+import {
+  FileArtifactViewer,
+  type FileOpeningSeed,
+} from "./file-artifact-viewer";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -45,6 +48,7 @@ const noop = (): void => undefined;
 export function ObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly openingFile?: FileOpeningSeed | undefined;
 }) {
   const runnerHost = useRunnerHostOrNull();
   const hostId = useTabHostId();
@@ -129,6 +133,7 @@ export function ObjectArtifactTile(props: {
           object={fileVersion.object}
           readSpan={readSpan}
           toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
+          openingSeed={props.openingFile}
         />
       </PresentationCommentContext>
     );

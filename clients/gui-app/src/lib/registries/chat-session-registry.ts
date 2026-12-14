@@ -1,3 +1,4 @@
+import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { useShallow } from "zustand/react/shallow";
 import {
   useCallback,
@@ -203,7 +204,7 @@ useAuthStore.subscribe((state, previous) => {
  * window is hidden/minimized (rAF is starved there), and chats whose surfaces
  * are all hidden flush at the slow tier instead of every frame.
  */
-const STREAM_FLUSH_COORDINATOR = createStreamFlushCoordinator(
+export const STREAM_FLUSH_COORDINATOR = createStreamFlushCoordinator(
   BROWSER_STREAM_FLUSH_TIMERS,
 );
 const CHAT_SESSION_SCOPE_SEPARATOR = "\u0000";
@@ -1797,15 +1798,31 @@ export function useExistingChatSessionHandle(
   chat: ChatSessionAddress,
   hostId: string | null,
 ): ChatSessionStoreHandle | null {
+  const scope = useChatTileSession();
+  const bound = scope?.boundHandle;
+  const chatId = typeof chat === "string" ? chat : chat.chatId;
   const subscribe = useCallback(
     (listener: () => void) =>
-      hostId === null ? () => undefined : registry.subscribe(listener),
-    [hostId],
+      hostId === null || bound !== undefined
+        ? () => undefined
+        : registry.subscribe(listener),
+    [hostId, bound],
   );
-  const getSnapshot = useCallback(
-    () => (hostId === null ? null : registry.peek(epicId, chat, hostId)),
-    [chat, epicId, hostId],
-  );
+  const getSnapshot = useCallback(() => {
+    if (hostId === null) return null;
+    if (scope?.boundHandle === undefined)
+      return registry.peek(epicId, chat, hostId);
+    if (!bound || bound.epicId !== epicId || bound.chatId !== chatId)
+      return null;
+    if (hostId !== scope.hostId && hostId !== bound.servingHostId) return null;
+    if (
+      typeof chat !== "string" &&
+      (typeof scope.address === "string" ||
+        scope.address.tileInstanceId !== chat.tileInstanceId)
+    )
+      return null;
+    return bound;
+  }, [bound, scope, chat, chatId, epicId, hostId]);
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }
 

@@ -8,6 +8,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import {
+  ReviewOpeningContext,
+  useReviewUnavailable,
+} from "@/components/epic-canvas/opening/review-opening-context";
 import { FileWarning } from "lucide-react";
 import { Virtuoso } from "react-virtuoso";
 import type {
@@ -416,6 +420,7 @@ function PrLocalDiffFilesView(props: {
   // Same lifetime as the find session above, on purpose - see the type's doc.
   const loadApprovals = usePrSectionLoadApprovalsState();
 
+  useReviewUnavailable(props.files.length === 0);
   if (props.files.length === 0) {
     return (
       <div
@@ -521,6 +526,7 @@ function PrLocalDiffFileSection(props: {
     node.view.collapsedFileKeys,
     file,
   );
+  useReviewUnavailable(collapsed);
   const { viewTabId } = props;
   const toggle = useCallback((): void => {
     toggleCollapsed(viewTabId, node.id, fileKey);
@@ -554,6 +560,7 @@ function PrLocalDiffFileSection(props: {
     >
       <button
         type="button"
+        data-pane-read=""
         onClick={toggle}
         aria-expanded={!collapsed}
         data-testid="pr-diff-file"
@@ -841,6 +848,7 @@ function PrLocalFileDiffContent(props: {
     responseFailed,
   ]);
 
+  useReviewUnavailable(query.error !== null);
   if (query.isPending) {
     return (
       <DiffContentLoadingSkeleton
@@ -918,6 +926,7 @@ function PrPatchContent(props: {
   readonly preferences: DiffViewerPreferences;
 }): ReactNode {
   const bundleFindRegistration = useBundleDiffFindRegistrationContext();
+  const opening = use(ReviewOpeningContext);
   const { cacheKey, fileId, isTruncated } = props.find;
   // Registered BEFORE the hunk check on purpose: a header-only change has no
   // rows to search, but leaving it unregistered would count it as "unloaded"
@@ -942,6 +951,7 @@ function PrPatchContent(props: {
   }
   return (
     <DiffContentPrimitive
+      onDrawn={opening?.onPaint}
       patch={props.patch}
       cacheScope={props.cacheScope}
       mode={props.preferences.mode}
@@ -964,6 +974,7 @@ function PrLargeDiffPlaceholder(props: {
   readonly path: string;
   readonly onLoad: () => void;
 }): ReactNode {
+  useReviewUnavailable(true);
   return (
     <div className="p-4">
       <div className="flex items-center justify-between gap-3 rounded-md border border-border/70 bg-muted/30 p-3">
@@ -977,6 +988,7 @@ function PrLargeDiffPlaceholder(props: {
           type="button"
           variant="outline"
           size="sm"
+          data-pane-read=""
           onClick={props.onLoad}
         >
           Load diff
@@ -987,6 +999,7 @@ function PrLargeDiffPlaceholder(props: {
 }
 
 function PrLocalDiffNote(props: { readonly children: ReactNode }): ReactNode {
+  useReviewUnavailable(true);
   return (
     <p className="px-3 py-4 text-ui-xs text-muted-foreground/70">
       {props.children}

@@ -1,3 +1,6 @@
+import { use } from "react";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { ReviewOpeningContext } from "@/components/epic-canvas/opening/review-opening-context";
 import {
   queryOptions,
   useQuery,
@@ -37,6 +40,7 @@ export interface PrLocalDiffTarget {
   readonly baseRefName: string;
   readonly headRefName: string;
   readonly headRefOid: string | null;
+  readonly baseRefOid?: string;
 }
 
 export function prLocalDiffTarget(
@@ -132,6 +136,7 @@ export function usePrLocalDiffQuery(args: {
 }): UseQueryResult<PrGetLocalDiffResponse, HostRpcError> {
   const hostId = useTabHostId();
   const client = useTabHostClient();
+  const opening = use(ReviewOpeningContext);
   // A non-null tab client is NOT yet a usable one: during startup, sign-in
   // changes and reconnects it exists before its active host and request
   // context resolve. Issuing then caches a transport error under
@@ -154,6 +159,7 @@ export function usePrLocalDiffQuery(args: {
           ...localDiffKeyParts(target),
           ignoreWhitespace: args.ignoreWhitespace,
         }),
+        ...(target?.baseRefOid ? [target.baseRefOid] : []),
       ],
       queryFn: () =>
         withHostQueryErrorBoundary("pr.getLocalDiff", async () => {
@@ -180,7 +186,24 @@ export function usePrLocalDiffQuery(args: {
             ignoreWhitespace: args.ignoreWhitespace,
             byteBudget: DEFAULT_PR_LOCAL_DIFF_BYTE_BUDGET,
           };
-          return client.request("pr.getLocalDiff", request);
+          if (!opening) return client.request("pr.getLocalDiff", request);
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          const result = await client.requestWithSignal(
+            "pr.getLocalDiff",
+            request,
+            guardHostDispatch(
+              AbortSignal.any([opening.signal]),
+              opening.permits,
+            ),
+          );
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          if (
+            result.kind === "diff" &&
+            (result.baseOid !== target.baseRefOid ||
+              result.localHeadOid !== target.headRefOid)
+          )
+            return { kind: "unavailable", reason: "ref-unavailable" };
+          return result;
         }),
       staleTime: Infinity,
       gcTime: 10 * 60 * 1000,
@@ -188,7 +211,7 @@ export function usePrLocalDiffQuery(args: {
       // retrying it just delays the fallback the tab is about to render.
       retry: false,
     }),
-    enabled: isEnabled,
+    enabled: isEnabled && (opening?.permits() ?? true),
   });
 }
 
@@ -227,6 +250,7 @@ export function usePrLocalDiffSummaryQuery(args: {
 }): UseQueryResult<PrGetLocalDiffSummaryResponseV11, HostRpcError> {
   const hostId = useTabHostId();
   const client = useTabHostClient();
+  const opening = use(ReviewOpeningContext);
   // A non-null tab client is NOT yet a usable one: during startup, sign-in
   // changes and reconnects it exists before its active host and request
   // context resolve. Issuing then caches a transport error under
@@ -249,6 +273,7 @@ export function usePrLocalDiffSummaryQuery(args: {
           ...localDiffKeyParts(target),
           ignoreWhitespace: args.ignoreWhitespace,
         }),
+        ...(target?.baseRefOid ? [target.baseRefOid] : []),
       ],
       queryFn: () =>
         withHostQueryErrorBoundary("pr.getLocalDiffSummary", async () => {
@@ -270,7 +295,25 @@ export function usePrLocalDiffSummaryQuery(args: {
             expectedHeadOid: target.headRefOid,
             ignoreWhitespace: args.ignoreWhitespace,
           };
-          return client.request("pr.getLocalDiffSummary", request);
+          if (!opening)
+            return client.request("pr.getLocalDiffSummary", request);
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          const result = await client.requestWithSignal(
+            "pr.getLocalDiffSummary",
+            request,
+            guardHostDispatch(
+              AbortSignal.any([opening.signal]),
+              opening.permits,
+            ),
+          );
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          if (
+            result.kind === "summary" &&
+            (result.baseOid !== target.baseRefOid ||
+              result.localHeadOid !== target.headRefOid)
+          )
+            return { kind: "unavailable", reason: "ref-unavailable" };
+          return result;
         }),
       // `staleTime: Infinity` is a FRESHNESS CONTRACT, not an immutability
       // claim - deliberately the monolith's exact posture. The key moves when
@@ -284,7 +327,7 @@ export function usePrLocalDiffSummaryQuery(args: {
       gcTime: 10 * 60 * 1000,
       retry: false,
     }),
-    enabled: isEnabled,
+    enabled: isEnabled && (opening?.permits() ?? true),
   });
 }
 
@@ -324,6 +367,7 @@ export function usePrLocalFileDiffQuery(args: {
 }): UseQueryResult<PrGetLocalFileDiffResponse, HostRpcError> {
   const hostId = useTabHostId();
   const client = useTabHostClient();
+  const opening = use(ReviewOpeningContext);
   // Same not-ready gate as the two range-level hooks above.
   const readiness = useReactiveHostReadiness(client);
   const { target } = args;
@@ -370,7 +414,18 @@ export function usePrLocalFileDiffQuery(args: {
             ignoreWhitespace: args.ignoreWhitespace,
             byteBudget: args.byteBudget,
           };
-          return client.request("pr.getLocalFileDiff", request);
+          if (!opening) return client.request("pr.getLocalFileDiff", request);
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          const result = await client.requestWithSignal(
+            "pr.getLocalFileDiff",
+            request,
+            guardHostDispatch(
+              AbortSignal.any([opening.signal]),
+              opening.permits,
+            ),
+          );
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          return result;
         }),
       staleTime: Infinity,
       // Longer than the summary's: entries are OID-addressed and small, and a
@@ -382,6 +437,6 @@ export function usePrLocalFileDiffQuery(args: {
       // `E_HOST_UNSUPPORTED` here - the latter answers in loopback time, so
       // one extra attempt barely delays the section's fallback report.
     }),
-    enabled: isEnabled,
+    enabled: isEnabled && (opening?.permits() ?? true),
   });
 }

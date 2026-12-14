@@ -10,6 +10,10 @@
  * the main process, so a larger revision is always a later change, across
  * records and across windows.
  */
+export type {
+  DesktopOpeningDraftRequest,
+  OpeningDraftResult,
+} from "@traycer-clients/shared/opening-chat-draft";
 import type { JsonValue } from "./window-types";
 import type { DevicePreferenceOperation } from "@traycer-clients/shared/device-preference-operations";
 import type {

@@ -61,6 +61,7 @@ export function useProvidersStartTerminalLoginForClient<Captured>(
         >,
       ) => Captured)
     | undefined,
+  dispatchSignalFor: (() => AbortSignal) | undefined,
 ): StartTerminalLoginMutationResult<Captured> {
   return useHostScopedMutationForClient(client, {
     method: "providers.startTerminalLogin",
@@ -69,5 +70,6 @@ export function useProvidersStartTerminalLoginForClient<Captured>(
     invalidateMethods: ["terminal.list"],
     onSuccess,
     captureContext,
+    dispatchSignalFor,
   });
 }

@@ -1,9 +1,10 @@
+import { z } from "zod";
+import { openViewBindingSchema, openViewConfirmationSchema } from "./open-view";
 /**
  * Versioned RPC contracts for the `git.*` host surface.
  * Five methods total: four unary (listChangedFiles, getFileDiff, getFileDiffs,
  * getCapabilities) and one streaming (subscribeStatus).
  */
-import { z } from "zod";
 import {
   defineRpcContract,
   defineUpgradePath,
@@ -231,4 +232,39 @@ export const gitSubscribeStatusV13 = defineStreamRpcContract({
   openRequestSchema: gitSubscribeStatusRequestSchemaV12,
   serverFrameSchema: gitSubscribeStatusEventSchemaV13,
   clientFrameSchema: noClientFramesSchema,
+});
+
+export const gitSubscribeStatusRequestSchemaV14 = lazySchema(() =>
+  gitSubscribeStatusRequestSchemaV12.extend({
+    opening: openViewBindingSchema.optional(),
+  }),
+);
+
+export const gitSubscribeStatusRefreshSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("refresh"),
+    type: z.literal("refresh"),
+    hasBinaryPayload: z.literal(false),
+    ignoreWhitespace: z.boolean(),
+  }),
+);
+
+export const gitSubscribeStatusV14 = defineStreamRpcContract({
+  method: "git.subscribeStatus",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  openRequestSchema: gitSubscribeStatusRequestSchemaV14,
+  serverFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("type", [
+      ...gitSubscribeStatusEventSchemaV13.options,
+      openViewConfirmationSchema.extend({
+        type: z.literal("openViewConfirmed"),
+      }),
+    ]),
+  ),
+  clientFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("type", [
+      ...noClientFramesSchema.options,
+      gitSubscribeStatusRefreshSchema,
+    ]),
+  ),
 });

@@ -1,3 +1,4 @@
+import { TaskAdmission } from "@/lib/registries/task-presentation";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -51,6 +52,7 @@ export function EpicSessionControllerBridge(): ReactNode {
     // the requesters legitimately rotate.
     const clients = new Map<string, HostClient<HostRpcRegistry> | null>();
     return {
+      taskAdmission: TaskAdmission,
       runnerHost: runnerHost ?? undefined,
       openTransport,
       resolveHostClient: (hostId) => {

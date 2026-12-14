@@ -35,6 +35,42 @@ const GUEST_READ_ABANDON_MS = GUEST_DRAWING_DEADLINE_MS + 5_000;
  */
 const FRAME_FENCE_WORLD_ID = 1_011;
 
+/** A visible guest already draws. Fence its document without a drawing lease,
+ * background throttling change or pixel read. A first paint belongs to this
+ * document, but only the frames requested here belong to this attachment. */
+export async function waitForVisibleGuestFrame(
+  entry: BrowserViewEntry,
+): Promise<boolean> {
+  const result = await entry.webContents.executeJavaScriptInIsolatedWorld(
+    FRAME_FENCE_WORLD_ID,
+    [
+      {
+        code: `(async () => {
+      await ${FRAME_FENCE_SCRIPT};
+      if (document.hidden) return false;
+      const painted = entries => entries.some(entry =>
+        entry.name === "first-paint" && entry.presentationTime > 0);
+      if (painted(performance.getEntriesByType("paint"))) return true;
+      return new Promise(resolve => {
+        const finish = value => {
+          observer.disconnect();
+          clearTimeout(deadline);
+          resolve(value);
+        };
+        const observer = new PerformanceObserver(list => {
+          if (painted(list.getEntries())) finish(!document.hidden);
+        });
+        const deadline = setTimeout(() => finish(false), ${GUEST_DRAWING_DEADLINE_MS});
+        observer.observe({ type: "paint", buffered: true });
+      });
+    })()`,
+      },
+    ],
+    false,
+  );
+  return result === true;
+}
+
 /** One reader's claim that the guest produces frames until it releases. */
 export interface BrowserViewGuestDrawing {
   /** Settles once the renderer has drawn the guest, or its ready deadline passed. */

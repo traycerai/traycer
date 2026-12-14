@@ -1,3 +1,13 @@
+import type { ReusableJpeg } from "./frame-paint";
+import {
+  LAST_VIEW_LIFETIME_MS,
+  type FrameReuse,
+} from "@traycer/protocol/host/frame-provenance";
+import { NATIVE_CAPTURE_MAX_FRAME_BYTES } from "@traycer/protocol/host/browser/contracts";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { compositeKey } from "@/lib/browser-view/tiles/browser-view-keys";
 
@@ -23,6 +33,18 @@ interface BrowserPeekFrame {
 const lastFrameCache = new Map<string, BrowserPeekFrame>();
 const frameOwners = new Map<string, Set<object>>();
 const generationListeners = new Set<() => void>();
+const frameListeners = new Set<() => void>();
+
+function notifyFrames(): void {
+  for (const listener of frameListeners) listener();
+}
+
+function subscribeFrames(listener: () => void): () => void {
+  frameListeners.add(listener);
+  return () => {
+    frameListeners.delete(listener);
+  };
+}
 let frameGeneration = 0;
 
 /**
@@ -39,6 +61,7 @@ function retainLastFrame(key: string, image: BrowserPeekFrame): void {
     if (lastFrameCache.size <= LAST_FRAME_CACHE_LIMIT) break;
     lastFrameCache.delete(stale);
   }
+  notifyFrames();
 }
 
 /**
@@ -61,17 +84,19 @@ export function getLastBrowserPeekFrame(key: string): BrowserPeekFrame | null {
 }
 
 export function clearLastBrowserPeekFrame(key: string): void {
-  lastFrameCache.delete(key);
+  if (lastFrameCache.delete(key)) notifyFrames();
 }
 
 export function clearAllBrowserPeekFrames(): void {
   frameGeneration += 1;
+  for (const key of permitted.keys()) dropLastView(key);
   lastFrameCache.clear();
   frameOwners.clear();
-  for (const listener of generationListeners) listener();
+  notifyFrames();
+  for (const listener of [...generationListeners]) listener();
 }
 
-function subscribeFrameGeneration(listener: () => void): () => void {
+export function subscribeFrameGeneration(listener: () => void): () => void {
   generationListeners.add(listener);
   return () => {
     generationListeners.delete(listener);
@@ -111,7 +136,7 @@ export function useBrowserPeekFrameOwner(
       queueMicrotask(() => {
         if (frameOwners.get(key) !== owners || owners.size !== 0) return;
         frameOwners.delete(key);
-        lastFrameCache.delete(key);
+        clearLastBrowserPeekFrame(key);
       });
     };
   }, [key, generation]);
@@ -128,25 +153,9 @@ export function useRetainLastBrowserPeekFrame(
   }, [key, image, generation]);
 }
 
-/** Never notifies: this cache is read at mount, not subscribed to. */
-function subscribeToNothing(): () => void {
-  return () => {};
-}
-
-/**
- * The dormant placeholder's read of the cache.
- *
- * `useSyncExternalStore` rather than a render-phase `useState` initializer
- * because the write can land BETWEEN this component's render and its commit:
- * React runs destroys before creates, and the video plane writes its dormant
- * snapshot from the peek tile's teardown (`captureDormantSnapshot`) in the very
- * commit that mounts this placeholder. A render-phase read misses that frame;
- * the post-commit snapshot re-check does not. The stored value is a stable
- * object identity, so the re-check settles after one extra render at most.
- */
 export function useLastBrowserPeekFrame(key: string): BrowserPeekFrame | null {
   const read = useCallback(() => getLastBrowserPeekFrame(key), [key]);
-  return useSyncExternalStore(subscribeToNothing, read, read);
+  return useSyncExternalStore(subscribeFrames, read, read);
 }
 
 const VIDEO_SNAPSHOT_JPEG_QUALITY = 0.7;
@@ -212,4 +221,159 @@ export function snapshotVideoFrameIntoPeekCache(
   retainLastFrame(key, {
     src: canvas.toDataURL("image/jpeg", VIDEO_SNAPSHOT_JPEG_QUALITY),
   });
+}
+
+/** Bound viewers never import a picture from the legacy dormant cache. */
+export interface LastViewClock {
+  readonly wall: number;
+  readonly monotonic: number;
+}
+
+export function lastViewClock(): LastViewClock {
+  return { wall: Date.now(), monotonic: performance.now() };
+}
+
+function elapsed(start: LastViewClock): number {
+  const wall = Date.now() - start.wall;
+  const monotonic = performance.now() - start.monotonic;
+  if (
+    !Number.isFinite(wall) ||
+    !Number.isFinite(monotonic) ||
+    wall < 0 ||
+    monotonic < 0
+  )
+    return Infinity;
+  return Math.ceil(Math.max(wall, monotonic));
+}
+
+interface LastView {
+  readonly src: string;
+  readonly bytes: number;
+  readonly start: LastViewClock;
+  readonly reuse: FrameReuse;
+  readonly timer: number;
+  readonly eviction: AbortController;
+}
+
+const permitted = new Map<string, LastView>();
+const MAX_RETAINED_BYTES = 32 * 1024 * 1024;
+let retainedBytes = 0;
+let stopVisibility: (() => void) | null = null;
+
+export function dropLastView(key: string): void {
+  const entry = permitted.get(key);
+  if (entry === undefined) return;
+  permitted.delete(key);
+  retainedBytes -= entry.bytes;
+  entry.eviction.abort();
+  window.clearTimeout(entry.timer);
+  URL.revokeObjectURL(entry.src);
+  if (permitted.size === 0) {
+    stopVisibility?.();
+    stopVisibility = null;
+  }
+  notifyFrames();
+}
+
+function remaining(reuse: FrameReuse, start: LastViewClock): number {
+  // Never compare clocks across machines. Time since subscribe includes all
+  // possible transit and processing time, even after the machine slept.
+  return (
+    Math.min(LAST_VIEW_LIFETIME_MS - reuse.ageMs, reuse.remainingMs) -
+    elapsed(start)
+  );
+}
+
+export function retainLastView(
+  key: string,
+  start: LastViewClock,
+  { reuse, bytes: jpeg }: ReusableJpeg,
+  { width, height }: { width: number; height: number },
+): void {
+  const lifetime = remaining(reuse, start);
+  const bytes = jpeg.byteLength + 4 * width * height;
+  dropLastView(key);
+  if (
+    !isDocumentVisible() ||
+    !Number.isFinite(lifetime) ||
+    lifetime <= 0 ||
+    !Number.isSafeInteger(bytes) ||
+    width <= 0 ||
+    height <= 0 ||
+    bytes > MAX_RETAINED_BYTES ||
+    jpeg.byteLength === 0 ||
+    jpeg.byteLength > NATIVE_CAPTURE_MAX_FRAME_BYTES
+  )
+    return;
+  for (const stale of permitted.keys()) {
+    if (
+      permitted.size < LAST_FRAME_CACHE_LIMIT &&
+      retainedBytes + bytes <= MAX_RETAINED_BYTES
+    )
+      break;
+    dropLastView(stale);
+  }
+  const src = URL.createObjectURL(
+    new Blob([jpeg.slice().buffer], { type: "image/jpeg" }),
+  );
+  const timer = window.setTimeout(() => dropLastView(key), lifetime);
+  retainedBytes += bytes;
+  permitted.set(key, {
+    reuse,
+    start,
+    src,
+    bytes,
+    timer,
+    eviction: new AbortController(),
+  });
+  stopVisibility ??= subscribeDocumentVisibility(() => {
+    if (!isDocumentVisible())
+      for (const id of permitted.keys()) dropLastView(id);
+  });
+  notifyFrames();
+}
+
+export function lastViewAgeMs(entry: LastView): number {
+  return entry.reuse.ageMs + elapsed(entry.start);
+}
+
+export function useLastView(
+  key: string,
+  proof: FrameReuse | null,
+  start: LastViewClock,
+): LastView | null {
+  const read = useCallback(() => {
+    const entry = permitted.get(key);
+    if (
+      entry === undefined ||
+      proof === null ||
+      !isDocumentVisible() ||
+      !(remaining(proof, start) > 0) ||
+      !(remaining(entry.reuse, entry.start) > 0)
+    )
+      return null;
+    const { reuse } = entry;
+    if (
+      reuse.sessionId !== proof.sessionId ||
+      reuse.instanceKey !== proof.instanceKey ||
+      reuse.captureEpoch !== proof.captureEpoch ||
+      reuse.sequence !== proof.sequence ||
+      reuse.navigationGeneration !== proof.navigationGeneration ||
+      reuse.permissionGeneration !== proof.permissionGeneration
+    )
+      return null;
+    return entry;
+  }, [key, proof, start]);
+  const entry = useSyncExternalStore(subscribeFrames, read, read);
+  useEffect(() => {
+    if (entry === null || proof === null) return;
+    const timer = window.setTimeout(
+      () => {
+        if (permitted.get(key) === entry) dropLastView(key);
+      },
+      Math.max(0, remaining(proof, start)),
+    );
+    return () => window.clearTimeout(timer);
+  }, [entry, key, proof, start]);
+  return entry;
 }

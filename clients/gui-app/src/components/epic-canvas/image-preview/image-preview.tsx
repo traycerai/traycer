@@ -120,6 +120,7 @@ export interface ImagePreviewProps {
    * the caller must react and switch to its own settled placeholder.
    */
   readonly onDecodeError: (() => void) | null;
+  readonly onPaint?: (() => void) | undefined;
   /**
    * The host surface's own actions (such as Download and More),
    * drawn at the end of this instance's toolbar so the surface needs no second
@@ -574,6 +575,7 @@ export function ImagePreview(props: ImagePreviewProps) {
               servedFromCache={props.servedFromCache}
               setImgRef={setImgRef}
               onDecodeError={handleDecodeError}
+              onPaint={props.onPaint}
               onNaturalSize={handleNaturalSize}
               className="max-h-full max-w-full object-contain"
             />
@@ -647,6 +649,7 @@ export function ImagePreview(props: ImagePreviewProps) {
                 servedFromCache={props.servedFromCache}
                 setImgRef={setImgRef}
                 onDecodeError={handleDecodeError}
+                onPaint={props.onPaint}
                 onNaturalSize={handleNaturalSize}
                 className="max-w-none"
               />
@@ -719,6 +722,7 @@ export function ImagePreview(props: ImagePreviewProps) {
             >
               <Button
                 type="button"
+                data-pane-navigation=""
                 variant="ghost"
                 size="icon-sm"
                 disabled={zoomDisabled}
@@ -734,6 +738,7 @@ export function ImagePreview(props: ImagePreviewProps) {
       )}
       <div
         ref={setStageEl}
+        data-pane-navigation=""
         className="image-preview-checkerboard relative isolate min-h-0 flex-1 overflow-hidden"
       >
         {renderStage()}
@@ -813,6 +818,7 @@ function ImageStageImg(props: {
   readonly servedFromCache: boolean;
   readonly setImgRef: (el: HTMLImageElement | null) => void;
   readonly onDecodeError: () => void;
+  readonly onPaint: (() => void) | undefined;
   /** Reports the blob-URL `<img>`'s own decoded natural size, the only way to fit/pan/zoom a host-reported-dimensionless file (every SVG). Ignored (never called) for a genuinely 0x0 decode. */
   readonly onNaturalSize: (size: ContainerSize) => void;
   readonly className: string;
@@ -827,7 +833,7 @@ function ImageStageImg(props: {
   // `opacity-100` for a cache hit - no `opacity-0` value is ever exposed to
   // transition away from. `img.complete` (below) is a second, independent
   // signal for a same-instance fast decode that isn't itself a cache hit.
-  const { setImgRef, onNaturalSize, servedFromCache } = props;
+  const { setImgRef, onNaturalSize, onPaint, servedFromCache } = props;
   const [loaded, setLoaded] = useState(servedFromCache);
   const localImgRef = useRef<HTMLImageElement | null>(null);
   const setImgEl = useCallback(
@@ -837,20 +843,22 @@ function ImageStageImg(props: {
     },
     [setImgRef],
   );
-  const reportNaturalSizeIfKnown = useCallback((): void => {
+  const reportDecoded = useCallback((): void => {
     const el = localImgRef.current;
     if (el === null || el.naturalWidth <= 0 || el.naturalHeight <= 0) return;
     onNaturalSize({ width: el.naturalWidth, height: el.naturalHeight });
-  }, [onNaturalSize]);
+    // The pane measures its paint opportunity after this real image decode.
+    onPaint?.();
+  }, [onNaturalSize, onPaint]);
   useLayoutEffect(() => {
-    const complete = servedFromCache || localImgRef.current?.complete === true;
-    setLoaded(complete);
-    if (complete) reportNaturalSizeIfKnown();
-  }, [props.url, servedFromCache, reportNaturalSizeIfKnown]);
+    const complete = localImgRef.current?.complete === true;
+    setLoaded(servedFromCache || complete);
+    if (complete) reportDecoded();
+  }, [props.url, servedFromCache, reportDecoded]);
   const handleLoad = useCallback((): void => {
     setLoaded(true);
-    reportNaturalSizeIfKnown();
-  }, [reportNaturalSizeIfKnown]);
+    reportDecoded();
+  }, [reportDecoded]);
 
   return (
     <img

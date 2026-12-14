@@ -307,6 +307,11 @@ export interface BrowserViewAttachSurface extends BrowserViewNativeTabCapability
   readonly surface: BrowserViewTileKey;
 }
 
+/** One live task placement. Its binding id is unique to the opening attempt. */
+export interface BrowserViewGuestFrameRequest extends BrowserViewAttachSurface {
+  readonly navigationAttempt: number;
+}
+
 export interface BrowserViewDetachSurface extends BrowserViewNativeTabCapability {
   readonly bindingId: string;
 }
@@ -1169,6 +1174,7 @@ export interface BrowserViewBridge {
     dispose: () => void;
   };
   attachSurface(input: BrowserViewAttachSurface): Promise<void>;
+  waitForGuestFrame(input: BrowserViewGuestFrameRequest): Promise<boolean>;
   detachSurface(input: BrowserViewDetachSurface): Promise<void>;
   controlElectronTab(input: BrowserViewElectronTabControl): Promise<void>;
   startPipCapture(input: PipCaptureStartInput): Promise<void>;
