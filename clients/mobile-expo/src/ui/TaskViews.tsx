@@ -1,6 +1,7 @@
 import { type ComponentRef, useEffect, useRef, useState } from "react";
 import {
   FlatList,
+  useWindowDimensions,
   Platform,
   TextInput,
   Pressable,
@@ -33,6 +34,7 @@ interface PanelProps {
   task: Task;
   panel: Panel;
   activeChatId?: string;
+  drawerSearch?: { active: boolean; close: () => void };
   edit: (chat: Chat) => void;
   open: (chat: Chat) => void;
   create: (kind: "bot" | "worker") => void;
@@ -68,6 +70,7 @@ function Agents({
   create,
   edit,
   activeChatId,
+  drawerSearch,
 }: PanelProps) {
   const { colors, dark } = useAppearance();
   const [query, search] = useState("");
@@ -111,70 +114,92 @@ function Agents({
   }
   return (
     <View style={common.fill}>
-      <View style={styles.find}>
-        <View
-          style={[
-            styles.search,
-            { backgroundColor: dark ? colors.surface : colors.card },
-          ]}
-        >
-          <Glyph
-            name="magnifyingglass"
-            fallback="search"
-            size={16}
-            color={colors.muted}
-          />
-          <TextInput
-            accessibilityLabel={"Search " + label}
-            placeholder={"Search " + label}
-            clearButtonMode="while-editing"
-            placeholderTextColor={colors.muted}
-            autoCorrect={false}
-            autoCapitalize="none"
-            style={{ fontSize: 16, minHeight: 40, flex: 1, color: colors.text }}
-            value={query}
-            onChangeText={search}
-          />
-        </View>
-        {panel !== "threads" && (
-          <Surface style={styles.pair} interactive>
-            <Control
-              label={panel === "bots" ? "New bot" : "New worker"}
-              icon="plus"
-              symbol="plus"
-              press={() => create(panel === "bots" ? "bot" : "worker")}
-            />
-          </Surface>
-        )}
-      </View>
-      <View style={[layout.row, { paddingHorizontal: 18, minHeight: 38 }]}>
-        <Text
-          accessibilityRole="header"
-          style={[styles.section, { color: colors.muted, flex: 1 }]}
-        >
-          {archive ? "Archived " : ""}
-          {panels[panel]}
-          {status === "ready" ? "  " + visible.length : ""}
-        </Text>
-        {(archive || matches.some((c) => c.archived)) && (
-          <Pressable
-            hitSlop={6}
-            accessibilityRole="button"
-            onPress={() => setArchive(!archive)}
-            style={layout.row}
+      {(!drawerSearch || drawerSearch.active) && (
+        <View style={styles.find}>
+          <View
+            style={[
+              styles.search,
+              { backgroundColor: dark ? colors.surface : colors.card },
+            ]}
           >
             <Glyph
-              name={archive ? "list.bullet" : "archivebox"}
-              fallback={archive ? "list" : "archive"}
-              size={14}
+              name="magnifyingglass"
+              fallback="search"
+              size={16}
               color={colors.muted}
             />
-            <Text style={{ color: colors.muted, fontSize: 14 }}>
-              {archive ? "Active" : "Archived"}
-            </Text>
-          </Pressable>
-        )}
-      </View>
+            <TextInput
+              autoFocus={!!drawerSearch}
+              accessibilityLabel={"Search " + label}
+              placeholder={"Search " + label}
+              clearButtonMode="while-editing"
+              placeholderTextColor={colors.muted}
+              autoCorrect={false}
+              autoCapitalize="none"
+              style={{
+                fontSize: 16,
+                minHeight: 40,
+                flex: 1,
+                color: colors.text,
+              }}
+              value={query}
+              onChangeText={search}
+            />
+          </View>
+          {drawerSearch ? (
+            <Control
+              label="Cancel search"
+              symbol="xmark"
+              icon="x"
+              press={() => {
+                search("");
+                drawerSearch.close();
+              }}
+            />
+          ) : (
+            panel !== "threads" && (
+              <Surface style={styles.pair} interactive>
+                <Control
+                  label={panel === "bots" ? "New bot" : "New worker"}
+                  icon="plus"
+                  symbol="plus"
+                  press={() => create(panel === "bots" ? "bot" : "worker")}
+                />
+              </Surface>
+            )
+          )}
+        </View>
+      )}
+      {(!drawerSearch || archive || matches.some((c) => c.archived)) && (
+        <View style={[layout.row, { paddingHorizontal: 18, minHeight: 38 }]}>
+          <Text
+            accessibilityRole="header"
+            style={[styles.section, { color: colors.muted, flex: 1 }]}
+          >
+            {archive ? "Archived " : ""}
+            {panels[panel]}
+            {status === "ready" ? "  " + visible.length : ""}
+          </Text>
+          {(archive || matches.some((c) => c.archived)) && (
+            <Pressable
+              hitSlop={6}
+              accessibilityRole="button"
+              onPress={() => setArchive(!archive)}
+              style={layout.row}
+            >
+              <Glyph
+                name={archive ? "list.bullet" : "archivebox"}
+                fallback={archive ? "list" : "archive"}
+                size={14}
+                color={colors.muted}
+              />
+              <Text style={{ color: colors.muted, fontSize: 14 }}>
+                {archive ? "Active" : "Archived"}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      )}
       {status === "failed" ? (
         <Action label="Couldn’t load chats. Try again" onPress={reload} />
       ) : status === "loading" && !rows.length ? (
@@ -197,7 +222,12 @@ function Agents({
               )}
             </View>
           }
-          contentContainerStyle={{ paddingHorizontal: 10, paddingBottom: 12 }}
+          contentContainerStyle={{
+            paddingHorizontal: 10,
+            paddingBottom: 12,
+            paddingTop: 9,
+            flexGrow: 1,
+          }}
           renderItem={({ item }) => {
             const selected = item.id === activeChatId;
             const options = () =>
@@ -214,11 +244,7 @@ function Agents({
                 style={[
                   styles.row,
                   {
-                    backgroundColor: selected
-                      ? dark
-                        ? "#17293f"
-                        : "#daebff"
-                      : "transparent",
+                    backgroundColor: selected ? colors.selected : "transparent",
                   },
                 ]}
               >
@@ -239,7 +265,11 @@ function Agents({
                   <View
                     style={[
                       styles.avatar,
-                      { backgroundColor: dark ? colors.selected : colors.card },
+                      {
+                        backgroundColor: selected
+                          ? colors.card
+                          : colors.surface,
+                      },
                     ]}
                   >
                     <Mascot chat={item} />
@@ -320,6 +350,19 @@ export function TaskDrawer({
 }) {
   const { colors, dark } = useAppearance();
   const [more, setMore] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const { height } = useWindowDimensions();
+  const people =
+    props.panel === "bots" ||
+    props.panel === "threads" ||
+    props.panel === "chats";
+  const addWorker = props.panel === "chats";
+  const compact = height < 540;
+  function switchPanel(next: Panel) {
+    selection();
+    if (next !== props.panel) setSearching(false);
+    choose(next);
+  }
   const [stripWidth, setStripWidth] = useState(0);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const positions = useRef(new Map<Panel, number>());
@@ -336,77 +379,109 @@ export function TaskDrawer({
   const choices = panelIds.map((id) => ({
     title: panels[id],
     icon: icons[id],
-    action: () => choose(id),
+    action: () => switchPanel(id),
   }));
+  function showAll() {
+    if (Platform.OS === "ios") nativeActions("In this task", choices, dark);
+    else setMore(true);
+  }
+  const accent = dark ? "#85baff" : "#0864ca";
   return (
     <View style={common.fill}>
-      <View style={styles.top}>
-        <Text
-          accessibilityRole="header"
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.7}
-          style={[styles.heading, { color: colors.text }]}
-        >
-          In this task
-        </Text>
-        <Surface style={styles.pair}>
-          <Control
-            label="Task options"
-            symbol="ellipsis"
-            icon="more-horizontal"
-            press={menu}
-          />
-          <Control
-            label="Expand panel"
-            symbol="arrow.up.left.and.arrow.down.right"
-            icon="maximize-2"
-            press={expand}
-          />
-        </Surface>
-      </View>
-      {last && (
-        <Pressable
-          onPress={() => props.open(last)}
-          style={({ pressed }) => [
-            styles.recent,
-            { backgroundColor: dark ? colors.surface : colors.card },
-            pressed && common.pressed,
-          ]}
-          accessibilityRole="button"
-        >
-          <Mascot chat={last} />
-          <View style={[common.fill, { gap: 2 }]}>
-            <Text
-              style={{ color: colors.muted, fontSize: 12, fontWeight: "500" }}
-            >
-              Last open
-            </Text>
-            <Text
-              numberOfLines={1}
-              style={{
-                fontSize: 16,
-                fontWeight: "600",
-                letterSpacing: -0.3,
-                color: colors.text,
+      {!searching && (
+        <>
+          <View style={[styles.top, compact && styles.compact]}>
+            <Pressable
+              style={[styles.identity, compact && styles.compactTitle]}
+              accessibilityRole={last ? "button" : "header"}
+              accessibilityLabel={props.task.title}
+              accessibilityHint={last ? "Return to " + last.title : undefined}
+              disabled={!last}
+              onPress={() => {
+                if (last) props.open(last);
               }}
             >
-              {last.title}
-            </Text>
+              {!compact && (
+                <View
+                  style={[styles.badge, { backgroundColor: colors.surface }]}
+                >
+                  {last ? (
+                    <View style={{ transform: [{ scale: 1.6 }] }}>
+                      <Mascot chat={last} />
+                    </View>
+                  ) : (
+                    <Glyph
+                      name={
+                        props.task.kind === "factory" ? "shippingbox" : "folder"
+                      }
+                      fallback="folder"
+                      size={25}
+                      color={colors.text}
+                    />
+                  )}
+                </View>
+              )}
+              <Text
+                numberOfLines={compact ? 1 : 3}
+                style={[styles.heading, { color: colors.text }]}
+              >
+                {props.task.title}
+              </Text>
+            </Pressable>
+            {people && (
+              <View style={styles.expand}>
+                <Control
+                  label="Expand panel"
+                  symbol="arrow.up.left.and.arrow.down.right"
+                  icon="maximize-2"
+                  press={expand}
+                />
+              </View>
+            )}
           </View>
-          <Glyph
-            name="chevron.forward"
-            fallback="chevron-right"
-            size={13}
-            color={colors.muted}
-          />
-        </Pressable>
+          <View style={styles.shortcuts}>
+            {people ? (
+              <Shortcut
+                label="Search"
+                symbol="magnifyingglass"
+                icon="search"
+                press={() => setSearching(true)}
+              />
+            ) : (
+              <Shortcut
+                label="Expand"
+                symbol="arrow.up.left.and.arrow.down.right"
+                icon="maximize-2"
+                press={expand}
+              />
+            )}
+            <Shortcut
+              label={addWorker ? "New worker" : "New bot"}
+              symbol="plus"
+              icon="plus"
+              press={() => props.create(addWorker ? "worker" : "bot")}
+            />
+            <Shortcut
+              label="Panels"
+              symbol="square.grid.2x2"
+              icon="grid"
+              press={showAll}
+            />
+            <Shortcut
+              label="More"
+              symbol="ellipsis"
+              icon="more-horizontal"
+              press={menu}
+            />
+          </View>
+        </>
       )}
-      <View style={styles.switcher}>
+      <View style={[styles.switcher, { borderBottomColor: colors.border }]}>
         <ScrollView
           ref={scroll}
           onLayout={(event) => setStripWidth(event.nativeEvent.layout.width)}
           horizontal
+          keyboardShouldPersistTaps="handled"
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={{
             paddingHorizontal: 12,
@@ -425,36 +500,30 @@ export function TaskDrawer({
                 onLayout={(e) =>
                   positions.current.set(id, e.nativeEvent.layout.x)
                 }
-                onPress={() => {
-                  selection();
-                  choose(id);
-                }}
+                onPress={() => switchPanel(id)}
                 style={[
                   styles.segment,
                   index < 4 &&
                     stripWidth > 0 && {
                       width: Math.floor(
-                        (stripWidth - 20) *
+                        (stripWidth - 30) *
                           (index === 0 ? 0.18 : index === 1 ? 0.27 : 0.275),
                       ),
                       paddingHorizontal: 2,
-                      alignItems: "center",
                     },
-                  {
-                    backgroundColor: selected
-                      ? dark
-                        ? "#333336"
-                        : "#fff"
-                      : "transparent",
-                  },
                 ]}
               >
+                {selected && (
+                  <View
+                    style={[styles.underline, { backgroundColor: accent }]}
+                  />
+                )}
                 <Text
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.76}
                   style={{
-                    color: selected ? colors.text : colors.muted,
+                    color: selected ? accent : colors.muted,
                     fontSize: 14,
                     fontWeight: selected ? "600" : "500",
                   }}
@@ -465,18 +534,12 @@ export function TaskDrawer({
             );
           })}
         </ScrollView>
-        <Control
-          label="All panels"
-          icon="grid"
-          symbol="square.grid.2x2"
-          press={() =>
-            Platform.OS === "ios"
-              ? nativeActions("In this task", choices, dark)
-              : setMore(true)
-          }
-        />
       </View>
-      <PanelContent {...props} activeChatId={last?.id} />
+      <PanelContent
+        {...props}
+        activeChatId={last?.id}
+        drawerSearch={{ active: searching, close: () => setSearching(false) }}
+      />
       {more && (
         <Choices
           title="In this task"
@@ -487,49 +550,92 @@ export function TaskDrawer({
     </View>
   );
 }
+function Shortcut({
+  label,
+  icon,
+  symbol,
+  press,
+}: Pick<
+  React.ComponentProps<typeof Control>,
+  "label" | "icon" | "symbol" | "press"
+>) {
+  const { colors } = useAppearance();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => [styles.shortcut, pressed && common.pressed]}
+      onPress={() => {
+        selection();
+        press();
+      }}
+    >
+      <Surface style={styles.circle} interactive>
+        <Glyph name={symbol} fallback={icon} size={20} color={colors.text} />
+      </Surface>
+      <Text
+        style={[styles.shortLabel, { color: colors.text }]}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
 const styles = StyleSheet.create({
   top: {
-    flexDirection: "row",
     alignItems: "center",
-    paddingTop: 3,
-    paddingHorizontal: 15,
-    gap: 8,
-    paddingBottom: 10,
+    paddingTop: 5,
+    paddingBottom: 15,
+    paddingHorizontal: 20,
   },
-  heading: {
-    flex: 1,
-    fontSize: 25,
-    fontWeight: "700",
-    letterSpacing: -0.7,
-    paddingLeft: 4,
-  },
-  pair: {
-    flexDirection: "row",
-    borderRadius: 24,
+  compact: { paddingVertical: 2, paddingHorizontal: 44 },
+  compactTitle: { minHeight: 40, justifyContent: "center" },
+  identity: { alignItems: "center", gap: 9, maxWidth: "100%" },
+  badge: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     alignItems: "center",
     justifyContent: "center",
   },
-  recent: {
-    marginHorizontal: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    borderRadius: 19,
-    borderCurve: "continuous",
+  heading: {
+    textAlign: "center",
+    fontSize: 19,
+    fontWeight: "600",
+    letterSpacing: -0.45,
   },
+  expand: { position: "absolute", top: 1, right: 9 },
+  shortcuts: { flexDirection: "row", paddingHorizontal: 9, gap: 3 },
+  shortcut: { flex: 1, alignItems: "center", gap: 6 },
+  circle: {
+    width: 45,
+    height: 45,
+    borderRadius: 23,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  shortLabel: { fontSize: 12, fontWeight: "500", letterSpacing: -0.1 },
+  pair: { borderRadius: 24, alignItems: "center", justifyContent: "center" },
   switcher: {
     flexDirection: "row",
     alignItems: "center",
-    marginTop: 8,
-    paddingRight: 5,
+    marginTop: 9,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   segment: {
-    minHeight: 35,
+    minHeight: 45,
     paddingHorizontal: 13,
     justifyContent: "center",
-    borderRadius: 20,
+    alignItems: "center",
+  },
+  underline: {
+    position: "absolute",
+    bottom: 0,
+    height: 2.5,
+    borderRadius: 2,
+    width: "76%",
   },
   find: {
     flexDirection: "row",

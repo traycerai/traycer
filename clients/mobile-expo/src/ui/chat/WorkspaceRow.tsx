@@ -1,8 +1,8 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { ComputerClient } from "../../client";
 import { useAppearance } from "../appearance";
-import { Glyph, selection, Surface } from "./Chrome";
+import { Glyph, Surface } from "./Chrome";
 import { request } from "../create/creation";
 import { Field, Row, Section, Sheet } from "../create/sheet";
 
@@ -80,14 +80,7 @@ export function WorkspaceRow({
   folders,
   failed,
   retry,
-  children,
-  detailed,
-  toggle,
-}: WorkspaceProps & {
-  children: ReactNode;
-  detailed: boolean;
-  toggle: (() => void) | null;
-}) {
+}: WorkspaceProps) {
   const { colors } = useAppearance();
   const [open, setOpen] = useState(false);
   const folder = folders?.[0];
@@ -100,56 +93,52 @@ export function WorkspaceRow({
         : [folder.name, folder.branch].filter(Boolean).join("  ·  ");
   return (
     <>
-      <View style={styles.footer} pointerEvents="box-none">
-        <Surface style={styles.host} interactive>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={computer.name + ", " + label}
-            onPress={() => setOpen(true)}
-            style={styles.trigger}
+      <Surface style={styles.workspace} interactive>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={"Workspace, " + computer.name + ", " + label}
+          hitSlop={4}
+          onPress={() => setOpen(true)}
+          style={styles.trigger}
+        >
+          <Glyph
+            name="desktopcomputer"
+            fallback="monitor"
+            size={15}
+            color={colors.text}
+          />
+          <Text
+            style={[styles.label, { color: colors.text }]}
+            numberOfLines={1}
+            ellipsizeMode="tail"
           >
-            <Glyph
-              name={folder ? "folder" : "desktopcomputer"}
-              fallback={folder ? "folder" : "monitor"}
-              size={14}
-              color={colors.muted}
-            />
-            <Text
-              style={[
-                styles.label,
-                { color: folder?.missing ? colors.error : colors.muted },
-              ]}
-              numberOfLines={1}
-            >
-              {folder?.name ?? (failed ? label : computer.name.split(".")[0])}
-            </Text>
-          </Pressable>
-        </Surface>
-        {!!children && <Surface style={styles.models}>{children}</Surface>}
-        {toggle && (
-          <Surface style={styles.eye} interactive>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                detailed ? "Show Focused view" : "Show Detailed view"
-              }
-              accessibilityState={{ selected: detailed }}
-              style={styles.eye}
-              onPress={() => {
-                selection();
-                toggle();
-              }}
-            >
-              <Glyph
-                name={detailed ? "eye.fill" : "eye"}
-                fallback="eye"
-                size={19}
-                color={detailed ? colors.text : colors.muted}
-              />
-            </Pressable>
-          </Surface>
-        )}
-      </View>
+            {computer.name.split(".")[0] || computer.name}
+          </Text>
+          <View style={[styles.divider, { backgroundColor: colors.border }]} />
+          <Glyph
+            name="folder"
+            fallback="folder"
+            size={15}
+            color={colors.text}
+          />
+          <Text
+            style={[
+              styles.label,
+              { color: folder?.missing ? colors.error : colors.text },
+            ]}
+            numberOfLines={1}
+            ellipsizeMode="middle"
+          >
+            {folder?.name ?? label}
+          </Text>
+          <Glyph
+            name="chevron.down"
+            fallback="chevron-down"
+            size={10}
+            color={colors.muted}
+          />
+        </Pressable>
+      </Surface>
       {open && (
         <Sheet title="Workspace" close={() => setOpen(false)}>
           <Section>Computer</Section>
@@ -328,30 +317,19 @@ export function FilePicker({
 }
 
 const styles = StyleSheet.create({
-  footer: { minHeight: 36, flexDirection: "row", alignItems: "center", gap: 7 },
+  workspace: {
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+    borderRadius: 20,
+    marginBottom: 7,
+  },
   trigger: {
     minHeight: 36,
     flexDirection: "row",
-    gap: 6,
+    gap: 7,
     alignItems: "center",
-    paddingHorizontal: 11,
-    flexShrink: 1,
+    paddingHorizontal: 13,
   },
-  host: { maxWidth: "37%", borderRadius: 20 },
-  models: {
-    flex: 1,
-    borderRadius: 20,
-    paddingHorizontal: 5,
-    minHeight: 36,
-    justifyContent: "center",
-  },
-  label: { fontSize: 13, flexShrink: 1 },
-  eye: {
-    minHeight: 36,
-    minWidth: 36,
-    borderRadius: 20,
-    alignItems: "center",
-    justifyContent: "center",
-    marginLeft: "auto",
-  },
+  divider: { width: StyleSheet.hairlineWidth, height: 16, marginHorizontal: 3 },
+  label: { fontSize: 14, flexShrink: 1, letterSpacing: -0.15 },
 });

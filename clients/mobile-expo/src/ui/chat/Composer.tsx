@@ -65,6 +65,7 @@ export function Composer({
   const { colors, dark } = useAppearance();
   const { height, width } = useWindowDimensions();
   const { bottom } = useSafeAreaInsets();
+  const [editing, setEditing] = useState(false);
   const [keyboard, setKeyboard] = useState(() => Keyboard.isVisible());
   useEffect(() => {
     const shown = Keyboard.addListener(
@@ -73,7 +74,10 @@ export function Composer({
     );
     const hidden = Keyboard.addListener(
       Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide",
-      () => setKeyboard(false),
+      () => {
+        setKeyboard(false);
+        if (Platform.OS === "android") setEditing(false);
+      },
     );
     return () => {
       shown.remove();
@@ -101,7 +105,7 @@ export function Composer({
     },
     [local, thread],
   );
-  const compact = keyboard || (height < 560 && width > height);
+  const landscape = height < 560 && width > height;
   const ready = state.status === "ready";
   const disabled =
     stepSending ||
@@ -119,6 +123,29 @@ export function Composer({
     requests.findIndex((item) => item.id === selectedRequest),
   );
   const approval = requests[index];
+  const showSend = !state.working || !!body.trim() || draft.sending;
+  const showStop = state.working && ready;
+  const viewSwitch = ready && toggleDetails && (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={
+        showDetails ? "Show Focused view" : "Show Detailed view"
+      }
+      accessibilityState={{ selected: showDetails }}
+      style={styles.eye}
+      onPress={() => {
+        selection();
+        toggleDetails();
+      }}
+    >
+      <Glyph
+        name={showDetails ? "eye.fill" : "eye"}
+        fallback="eye"
+        size={20}
+        color={showDetails ? colors.text : colors.muted}
+      />
+    </Pressable>
+  );
   const status =
     state.status === "connecting"
       ? "Connecting…"
@@ -140,7 +167,10 @@ export function Composer({
   return (
     <View
       pointerEvents="box-none"
-      style={[styles.dock, { paddingBottom: compact ? 6 : bottom }]}
+      style={[
+        styles.dock,
+        { paddingBottom: keyboard ? 6 : Math.max(8, bottom) },
+      ]}
     >
       {status && !approval && (
         <Text
@@ -201,6 +231,7 @@ export function Composer({
             },
           ]}
         >
+          {viewSwitch}
           {requests.length > 1 && (
             <View style={styles.notice}>
               <Button
@@ -255,6 +286,7 @@ export function Composer({
           <Text style={{ color: colors.muted, flexShrink: 1 }}>
             {state.error || "This chat is read-only."}
           </Text>
+          {viewSwitch}
         </View>
       ) : (
         <>
@@ -265,13 +297,60 @@ export function Composer({
               onRemove={() => drafts.edit(draftKey, body)}
             />
           )}
-          <View pointerEvents="box-none" style={styles.entry}>
-            <Surface style={styles.add} interactive>
+          <View style={!editing && styles.hidden} pointerEvents="box-none">
+            <WorkspaceRow computer={computer} {...workspace} />
+          </View>
+          <Surface style={styles.field}>
+            <TextInput
+              ref={input}
+              multiline
+              editable={!draft.sending}
+              accessibilityLabel="Message"
+              placeholder={placeholder}
+              placeholderTextColor={colors.muted}
+              keyboardAppearance={dark ? "dark" : "light"}
+              style={[
+                styles.input,
+                {
+                  color: colors.text,
+                  maxHeight: editing
+                    ? landscape
+                      ? 56
+                      : Math.min(136, height * 0.18)
+                    : 48,
+                },
+                !editing && {
+                  paddingLeft: 53,
+                  paddingRight:
+                    54 +
+                    (showSend && showStop ? 44 : 0) +
+                    (showDetails && viewSwitch ? 44 : 0),
+                },
+              ]}
+              value={body}
+              onChangeText={edit}
+              onFocus={() => {
+                clearActions();
+                setEditing(true);
+              }}
+              onPressIn={() => {
+                if (input.current?.isFocused()) setEditing(true);
+              }}
+              onBlur={() => setEditing(false)}
+            />
+            <View
+              style={[styles.toolbar, !editing && styles.overlay]}
+              pointerEvents="box-none"
+            >
               <Pressable
                 accessibilityLabel="Attach"
                 accessibilityRole="button"
                 disabled={!ready || draft.sending}
-                style={styles.add}
+                style={[
+                  styles.add,
+                  { backgroundColor: dark ? "#ffffff16" : "#0000000d" },
+                ]}
+                hitSlop={4}
                 onPress={() => {
                   selection();
                   setPicking(true);
@@ -284,28 +363,30 @@ export function Composer({
                   color={colors.text}
                 />
               </Pressable>
-            </Surface>
-            <Surface style={styles.field}>
-              <TextInput
-                ref={input}
-                multiline
-                editable={!draft.sending}
-                accessibilityLabel="Message"
-                placeholder={placeholder}
-                placeholderTextColor={colors.muted}
-                keyboardAppearance={dark ? "dark" : "light"}
-                style={[
-                  styles.input,
-                  {
-                    color: colors.text,
-                    maxHeight: Math.max(52, Math.min(144, height * 0.22)),
-                  },
-                ]}
-                value={body}
-                onChangeText={edit}
-                onFocus={clearActions}
-              />
-              {state.working && ready && (
+              {/* Keep the catalog mounted so a new chat can select its first model before focus. */}
+              <View style={styles.space} pointerEvents="box-none">
+                <View
+                  style={[
+                    styles.models,
+                    { backgroundColor: dark ? "#ffffff16" : "#0000000d" },
+                    !editing && styles.hidden,
+                  ]}
+                >
+                  {ready &&
+                    (workspace.folders !== null || workspace.failed) && (
+                      <ModelControls
+                        chat
+                        computer={computer}
+                        settings={settings}
+                        directory={workspace.folders?.[0]?.root ?? null}
+                        onChange={select}
+                        disabled={draft.sending}
+                      />
+                    )}
+                </View>
+              </View>
+              {(editing || showDetails) && viewSwitch}
+              {showStop && (
                 <Pressable
                   accessibilityLabel="Stop"
                   accessibilityRole="button"
@@ -324,7 +405,7 @@ export function Composer({
                   />
                 </Pressable>
               )}
-              {(!state.working || !!body.trim() || draft.sending) && (
+              {showSend && (
                 <Pressable
                   accessibilityLabel={
                     draft.sending ? "Sending" : "Send message"
@@ -358,34 +439,10 @@ export function Composer({
                   )}
                 </Pressable>
               )}
-            </Surface>
-          </View>
+            </View>
+          </Surface>
         </>
       )}
-      <View
-        pointerEvents="box-none"
-        style={[styles.toolbar, compact && styles.hidden]}
-      >
-        <WorkspaceRow
-          computer={computer}
-          {...workspace}
-          detailed={showDetails}
-          toggle={ready ? toggleDetails : null}
-        >
-          {ready &&
-            !state.readOnly &&
-            (workspace.folders !== null || workspace.failed) && (
-              <ModelControls
-                chat
-                computer={computer}
-                settings={settings}
-                directory={workspace.folders?.[0]?.root ?? null}
-                onChange={select}
-                disabled={draft.sending}
-              />
-            )}
-        </WorkspaceRow>
-      </View>
       {picking && ready && !state.readOnly && !approval && (
         <FilePicker
           computer={computer}
@@ -431,38 +488,54 @@ const styles = StyleSheet.create({
   },
   lock: { padding: 14, gap: 10, alignItems: "center", flexDirection: "row" },
   frame: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 23 },
-  entry: { flexDirection: "row", alignItems: "flex-end", gap: 9 },
+  field: { borderRadius: 26, minHeight: 50 },
+  input: {
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    fontSize: 17,
+    lineHeight: 22,
+    minHeight: 48,
+    letterSpacing: -0.3,
+  },
+  toolbar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 7,
+    paddingBottom: 7,
+  },
+  overlay: {
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
+    paddingBottom: 7,
+  },
   add: {
-    height: 44,
-    width: 44,
-    borderRadius: 22,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
   },
-  field: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 8,
-    minHeight: 44,
-    borderRadius: 23,
-    paddingRight: 6,
-    paddingLeft: 16,
+  space: { flex: 1, alignItems: "flex-start" },
+  models: {
+    borderRadius: 18,
+    maxWidth: "100%",
+    minHeight: 36,
+    paddingHorizontal: 6,
+    justifyContent: "center",
   },
-  input: {
-    flex: 1,
-    paddingVertical: 11,
-    fontSize: 17,
-    lineHeight: 22,
-    minHeight: 44,
-    letterSpacing: -0.3,
+  eye: {
+    minWidth: 36,
+    minHeight: 36,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  toolbar: { paddingTop: 7, paddingBottom: 3 },
   button: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    marginBottom: 6,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
   },

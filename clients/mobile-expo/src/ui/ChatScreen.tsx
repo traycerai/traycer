@@ -56,6 +56,7 @@ interface Props {
   chat: Chat;
   drafts: Drafts;
   sample: boolean;
+  headerHeight?: number;
 }
 
 export function ChatScreen(props: Props) {
@@ -69,6 +70,7 @@ function ConversationView({
   chat,
   drafts,
   draftKey,
+  headerHeight,
 }: Props & { draftKey: string }) {
   const { colors, dark } = useAppearance();
   const { height } = useWindowDimensions();
@@ -267,6 +269,7 @@ function ConversationView({
                 // The list is inverted. Reserve room for the measured input
                 // only at rest, so scrolling can pass behind the controls.
                 paddingTop: dockHeight + 8,
+                paddingBottom: headerHeight ?? 6,
                 justifyContent: empty
                   ? "center"
                   : focused
@@ -500,7 +503,6 @@ const styles = StyleSheet.create({
   feed: {
     paddingHorizontal: 14,
 
-    paddingBottom: 6,
     flexGrow: 1,
   },
   activity: {

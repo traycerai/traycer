@@ -238,54 +238,64 @@ function settle(progress: Animated.Value, opened: boolean, close: () => void) {
 export function useDrawerGesture(
   open: boolean,
   pulling: boolean,
-  show: (dialog: "sidebar" | "pull" | null) => void,
+  hasTask: boolean,
+  show: (dialog: "sidebar" | "task" | "pull" | "pullTask" | null) => void,
 ) {
-  const width = useWindowDimensions().width * sidebarRatio;
+  const screen = useWindowDimensions().width;
+  const width = screen * sidebarRatio;
   const [progress] = useState(() => new Animated.Value(0));
   useEffect(() => {
     if (pulling) return;
     if (open) settle(progress, true, () => show(null));
     else progress.setValue(0);
   }, [open, pulling, progress, show]);
-  const start = useCallback(() => show("pull"), [show]);
-  const finish = useCallback(
-    (visible: boolean) => {
-      if (visible) show("sidebar");
-      else settle(progress, false, () => show(null));
-    },
-    [progress, show],
-  );
   const handlers = useMemo(() => {
+    const cancel = () => settle(progress, false, () => show(null));
     return PanResponder.create({
-      onMoveShouldSetPanResponder: (_, g) =>
-        g.x0 < 24 && g.dx > 8 && Math.abs(g.dy) < g.dx * 0.5,
-      onPanResponderGrant: start,
-      onPanResponderMove: (_, g) =>
-        progress.setValue(Math.min(1, Math.max(0, g.dx / width))),
-      onPanResponderRelease: (_, g) =>
-        finish(g.vx > 0.65 || (g.vx > -0.65 && g.dx > width * 0.32)),
-      onPanResponderTerminate: () => finish(false),
+      onMoveShouldSetPanResponder: (_, g) => {
+        // PanResponder sets x0 only after granting the gesture. Before that
+        // moveX and dx describe the finger's position and total travel.
+        const start = g.moveX - g.dx;
+        return (
+          g.numberActiveTouches === 1 &&
+          Math.abs(g.dy) < Math.abs(g.dx) * 0.5 &&
+          ((start < 24 && g.dx > 8) ||
+            (hasTask && start > screen - 24 && g.dx < -8))
+        );
+      },
+      onPanResponderGrant: (_, g) =>
+        show(g.x0 < screen / 2 ? "pull" : "pullTask"),
+      onPanResponderMove: (_, g) => {
+        const delta = g.x0 < screen / 2 ? g.dx : -g.dx;
+        progress.setValue(Math.min(1, Math.max(0, delta / width)));
+      },
+      onPanResponderRelease: (_, g) => {
+        const direction = g.x0 < screen / 2 ? 1 : -1;
+        const speed = g.vx * direction;
+        if (speed > 0.65 || (speed > -0.65 && g.dx * direction > width * 0.32))
+          show(direction === 1 ? "sidebar" : "task");
+        else cancel();
+      },
+      onPanResponderTerminate: cancel,
     }).panHandlers;
-  }, [width, progress, start, finish]);
+  }, [width, screen, hasTask, progress, show]);
   return { handlers, progress };
 }
 
 export function Drawer({
   children,
   close,
-  progress: external,
+  progress,
+  right,
 }: {
   children: ReactNode;
   close: () => void;
-  progress?: Animated.Value;
+  progress: Animated.Value;
+  right?: boolean;
 }) {
   const { colors, dark } = useAppearance();
-  // The navigation rail opens from the left. The task inspector occupies
-  // the opposite edge and must also dismiss in the opposite direction.
-  const side = external ? -1 : 1;
-  const width = useWindowDimensions().width * (external ? sidebarRatio : 0.87);
-  const [local] = useState(() => new Animated.Value(0));
-  const progress = external ?? local;
+  const side = right ? 1 : -1;
+  const width = useWindowDimensions().width * sidebarRatio;
   const reveal = useCallback(
     () => settle(progress, true, () => {}),
     [progress],
@@ -295,8 +305,7 @@ export function Drawer({
   }
   useEffect(() => {
     Keyboard.dismiss();
-    if (!external) reveal();
-  }, [external, reveal]);
+  }, []);
   const swipe = PanResponder.create({
     onMoveShouldSetPanResponder: (_, g) =>
       g.dx * side > 10 && Math.abs(g.dy) < g.dx * side * 0.55,
@@ -330,7 +339,7 @@ export function Drawer({
           onPress={dismiss}
           style={[
             StyleSheet.absoluteFill,
-            external ? { left: width } : { right: width },
+            !right ? { left: width } : { right: width },
           ]}
         />
       </Animated.View>
@@ -346,14 +355,14 @@ export function Drawer({
               }),
             },
           ],
-          alignSelf: external ? "flex-start" : "flex-end",
-          borderTopRightRadius: external ? 32 : 0,
-          borderBottomRightRadius: external ? 32 : 0,
-          borderTopLeftRadius: external ? 0 : 32,
-          borderBottomLeftRadius: external ? 0 : 32,
+          alignSelf: !right ? "flex-start" : "flex-end",
+          borderTopRightRadius: !right ? 32 : 0,
+          borderBottomRightRadius: !right ? 32 : 0,
+          borderTopLeftRadius: !right ? 0 : 32,
+          borderBottomLeftRadius: !right ? 0 : 32,
           borderCurve: "continuous",
           overflow: "hidden",
-          backgroundColor: dark ? colors.background : "#f2f2f7",
+          backgroundColor: dark ? colors.background : colors.card,
         }}
       >
         <SafeAreaView style={common.fill}>{children}</SafeAreaView>

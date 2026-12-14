@@ -170,7 +170,8 @@ export const MessageRow = memo(function MessageRow({
     focused &&
     !!day &&
     (previous?.timestamp == null ||
-      courierDayLabel(previous.timestamp, now) !== day);
+      courierDayLabel(previous.timestamp, now) !== day ||
+      (timestamp != null && timestamp - previous.timestamp >= 15 * 60000));
   const quote = sent ? splitReply(message.text) : null;
   const quoted = quote ?? message.quoted;
   const body = quote?.body ?? message.text;
@@ -202,7 +203,9 @@ export const MessageRow = memo(function MessageRow({
     return (
       <View style={{ marginTop: 10 }}>
         {showDay && (
-          <Text style={[styles.day, { color: colors.muted }]}>{day}</Text>
+          <Text style={[styles.day, { color: colors.muted }]}>
+            {day} {clock}
+          </Text>
         )}
         <Pressable
           accessibilityRole={artifactId ? "button" : undefined}
@@ -332,7 +335,9 @@ export const MessageRow = memo(function MessageRow({
       }}
     >
       {showDay && (
-        <Text style={[styles.day, { color: colors.muted }]}>{day}</Text>
+        <Text style={[styles.day, { color: colors.muted }]}>
+          {day} {clock}
+        </Text>
       )}
       {!!message.author && !grouped && (
         <Text
@@ -362,12 +367,16 @@ export const MessageRow = memo(function MessageRow({
           onLongPress={actions}
           style={[
             sent
-              ? [styles.sent, { backgroundColor: dark ? "#086ad9" : "#0565d4" }]
+              ? [styles.sent, { backgroundColor: dark ? "#57575b" : "#3d3d42" }]
               : focused
                 ? [
                     styles.received,
+                    !plain &&
+                      (body.includes("```") ||
+                        body.includes("~~~") ||
+                        body.includes("|")) && { width: "86%" },
                     {
-                      backgroundColor: dark ? "#242426" : "#efeff1",
+                      backgroundColor: dark ? "#212123" : "#efeff1",
                     },
                   ]
                 : styles.detailed,
@@ -517,7 +526,7 @@ export const MessageRow = memo(function MessageRow({
             })
           )}
         </Pressable>
-        {!!clock && (expanded || message.queued || !focused || !continued) && (
+        {!!clock && (expanded || message.queued || !focused) && (
           <Text style={[styles.clock, { color: colors.muted }]}>
             {message.queued ? "Queued · " : ""}
             {clock}
@@ -616,7 +625,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     marginBottom: 6,
   },
-  day: { fontSize: 12, textAlign: "center", marginVertical: 14 },
+  day: { fontSize: 13, textAlign: "center", marginVertical: 16 },
   report: {
     marginTop: 12,
     paddingHorizontal: 14,

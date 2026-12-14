@@ -4,6 +4,7 @@ import {
   isLiquidGlassAvailable,
   isGlassEffectAPIAvailable,
 } from "expo-glass-effect";
+import { LinearGradient } from "expo-linear-gradient";
 import { selectionAsync } from "expo-haptics";
 import { SymbolView, type SFSymbol } from "expo-symbols";
 import type { ReactNode } from "react";
@@ -18,7 +19,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import type { Chat } from "../../client";
+import type { Chat, Task } from "../../client";
 import { Mascot } from "../Mascot";
 import type { Icon } from "../parts";
 import { useAppearance } from "../appearance";
@@ -139,86 +140,92 @@ export function Control({
 
 export function ChatBar({
   chat,
+  task,
+  measure,
   sidebar,
-  notifications,
   badge,
   panels,
-  more,
   tabs,
   edit,
 }: {
   chat: Chat;
+  task: Task;
+  measure: (height: number) => void;
   sidebar: () => void;
-  notifications: () => void;
   badge: boolean;
   panels: () => void;
-  more: () => void;
   tabs: () => void;
   edit: () => void;
 }) {
-  const { colors } = useAppearance();
-  const [name, ...rest] = chat.title.split(" - ");
-  const subtitle = rest.join(" - ");
+  const { colors, dark } = useAppearance();
+  const background = dark ? colors.background : colors.card;
   return (
-    <View style={styles.header}>
+    <View
+      pointerEvents="box-none"
+      style={styles.header}
+      onLayout={(e) => measure(e.nativeEvent.layout.height)}
+    >
+      <LinearGradient
+        pointerEvents="none"
+        colors={[background, background + "ef", background + "00"]}
+        locations={[0, 0.75, 1]}
+        style={StyleSheet.absoluteFill}
+      />
       <Surface style={styles.pair}>
         <Control
           label="Tasks and factories"
           symbol="sidebar.left"
           icon="menu"
           press={sidebar}
-        />
-        <Control
-          label="Notifications"
-          symbol="bell"
-          icon="bell"
-          press={notifications}
           badge={badge}
         />
       </Surface>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={chat.title + ", open tabs"}
-        style={({ pressed }) => [styles.identity, pressed && styles.dim]}
-        onPress={tabs}
-        onLongPress={() => {
-          selection();
-          edit();
-        }}
-      >
-        <View style={styles.name}>
-          <Mascot chat={chat} />
-          <Text
-            style={[styles.title, { color: colors.text }]}
-            numberOfLines={1}
+      <View style={styles.center} pointerEvents="box-none">
+        <Surface style={styles.capsule} interactive>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={chat.title + ", switch bots, " + task.title}
+            accessibilityHint="Hold for chat settings"
+            style={({ pressed }) => [styles.identity, pressed && styles.dim]}
+            onPress={() => {
+              selection();
+              tabs();
+            }}
+            onLongPress={() => {
+              selection();
+              edit();
+            }}
           >
-            {name || chat.title}
-          </Text>
-          <Glyph
-            name="chevron.down"
-            fallback="chevron-down"
-            size={11}
-            color={colors.muted}
-          />
-        </View>
-        {!!subtitle && (
-          <Text style={[styles.sub, { color: colors.muted }]} numberOfLines={1}>
-            {subtitle}
-          </Text>
-        )}
-      </Pressable>
+            <Mascot chat={chat} />
+            <View style={styles.names}>
+              <Text
+                style={[styles.title, { color: colors.text }]}
+                numberOfLines={1}
+              >
+                {chat.title}
+              </Text>
+              <Text
+                style={[styles.sub, { color: colors.muted }]}
+                numberOfLines={1}
+              >
+                {task.title}
+              </Text>
+            </View>
+            <Glyph
+              name="chevron.down"
+              fallback="chevron-down"
+              size={10}
+              color={colors.muted}
+            />
+          </Pressable>
+        </Surface>
+      </View>
       <Surface style={styles.pair}>
         <Control
           label="In this task"
-          symbol="list.bullet"
+          symbol="sidebar.right"
           icon="list"
           press={panels}
-        />
-        <Control
-          label="More"
-          symbol="ellipsis"
-          icon="more-horizontal"
-          press={more}
         />
       </Surface>
     </View>
@@ -226,18 +233,23 @@ export function ChatBar({
 }
 const styles = StyleSheet.create({
   header: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    right: 0,
+    zIndex: 2,
     flexDirection: "row",
     alignItems: "center",
     gap: 7,
-    paddingHorizontal: 12,
+    paddingHorizontal: 15,
     paddingTop: 3,
-    paddingBottom: 9,
+    paddingBottom: 22,
   },
   pair: {
     flexDirection: "row",
     alignItems: "center",
     borderRadius: 24,
-    paddingHorizontal: 2,
+    paddingHorizontal: 1,
   },
   hit: {
     width: 42,
@@ -254,29 +266,17 @@ const styles = StyleSheet.create({
     top: 9,
     right: 8,
   },
+  center: { flex: 1, alignItems: "center" },
+  capsule: { maxWidth: "100%", borderRadius: 26 },
   identity: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: 44,
-    gap: 1,
-  },
-  name: {
-    maxWidth: "100%",
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    minHeight: 48,
   },
-  title: {
-    fontSize: 17,
-    letterSpacing: -0.4,
-    fontWeight: "600",
-    flexShrink: 1,
-  },
-  sub: {
-    fontSize: 12,
-    letterSpacing: -0.1,
-    textAlign: "center",
-    maxWidth: "100%",
-  },
+  names: { alignItems: "center", flexShrink: 1, maxWidth: "100%" },
+  title: { fontSize: 16, fontWeight: "600", letterSpacing: -0.3 },
+  sub: { fontSize: 12, letterSpacing: -0.1 },
 });

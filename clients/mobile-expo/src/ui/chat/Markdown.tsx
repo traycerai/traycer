@@ -159,7 +159,11 @@ export const Markdown = memo(function Markdown({
                     <Feather name="copy" size={15} color={colors.muted} />
                   </Pressable>
                 </View>
-                <ScrollView horizontal nestedScrollEnabled>
+                <ScrollView
+                  horizontal
+                  nestedScrollEnabled
+                  style={{ flexGrow: 0 }}
+                >
                   <Text
                     selectable={selectable ?? true}
                     style={{
@@ -182,7 +186,7 @@ export const Markdown = memo(function Markdown({
                 horizontal
                 nestedScrollEnabled
                 key={i}
-                style={[styles.frame, edge]}
+                style={[styles.frame, edge, { flexGrow: 0 }]}
               >
                 <View>
                   {block.rows.map((row, j) => (
@@ -292,7 +296,7 @@ export const Markdown = memo(function Markdown({
 });
 
 const styles = StyleSheet.create({
-  content: { gap: 10, maxWidth: "100%", flexShrink: 1 },
+  content: { gap: 10 },
   body: { fontSize: 17, lineHeight: 22, letterSpacing: -0.32 },
   frame: {
     maxWidth: "100%",

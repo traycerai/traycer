@@ -7,6 +7,7 @@ import {
   Alert,
   AppState,
   BackHandler,
+  Keyboard,
   Platform,
   Pressable,
   StyleSheet,
@@ -16,6 +17,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { Chat, ComputerClient, Task } from "../client";
 import { common, Loading, useAppearance } from "./appearance";
+import { BotSwitcher } from "./chat/BotSwitcher";
 import { ChatBar, nativeActions } from "./chat/Chrome";
 import { ChatScreen } from "./ChatScreen";
 import { CreatePage } from "./create";
@@ -47,7 +49,15 @@ import { Sidebar } from "./Sidebar";
 import { PanelContent, TaskDrawer } from "./TaskViews";
 
 type Choice = { title: string; icon: Icon; action: () => void };
-type Dialog = "pull" | "sidebar" | "task" | "menu" | "tabs" | null;
+type Dialog =
+  | "pull"
+  | "pullTask"
+  | "switcher"
+  | "sidebar"
+  | "task"
+  | "menu"
+  | "tabs"
+  | null;
 export function Shell({
   computer,
   hostId,
@@ -109,6 +119,7 @@ export function Shell({
   const [panel, choose] = useState<Panel>(
     initial.page.type === "task" ? initial.page.panel : "bots",
   );
+  const [headerHeight, measureHeader] = useState(0);
   const [pending, wait] = useState(false);
   const [needs, mark] = useState(new Map<string, number>());
   const [intent] = useState(createRequestTracker);
@@ -186,7 +197,13 @@ export function Shell({
     return () => sub.remove();
   });
   const visibleSidebar = dialog === "sidebar" || dialog === "pull";
-  const swipe = useDrawerGesture(dialog === "sidebar", dialog === "pull", show);
+  const visibleTask = dialog === "task" || dialog === "pullTask";
+  const swipe = useDrawerGesture(
+    dialog === "sidebar" || dialog === "task",
+    dialog === "pull" || dialog === "pullTask",
+    !!task,
+    show,
+  );
   function display(item: Task, selected: Chat | null, section: Panel) {
     setTabs((rows) => mergeRows(rows, [item]));
     if (selected)
@@ -275,7 +292,6 @@ export function Shell({
   ];
   if (task)
     menu.unshift(
-      { title: "In this task", icon: "list", action: () => show("task") },
       { title: "New bot", icon: "plus", action: () => create("bot") },
       { title: "Close task", icon: "x", action: () => close(task) },
     );
@@ -349,6 +365,7 @@ export function Shell({
           hostId={hostId}
           taskId={page.task.id}
           chat={page.chat}
+          headerHeight={headerHeight}
           drafts={drafts}
           sample={sample}
         />
@@ -369,7 +386,7 @@ export function Shell({
     <View style={common.fill}>
       <SafeAreaView
         importantForAccessibility={
-          visibleSidebar || dialog === "task" ? "no-hide-descendants" : "auto"
+          visibleSidebar || visibleTask ? "no-hide-descendants" : "auto"
         }
         edges={
           chat ? ["top", "left", "right"] : ["top", "left", "right", "bottom"]
@@ -380,20 +397,15 @@ export function Shell({
           {chat && task ? (
             <ChatBar
               chat={chat}
+              task={task}
+              measure={measureHeader}
               sidebar={() => show("sidebar")}
-              notifications={notifications}
               badge={needs.size > 0}
               panels={() => show("task")}
-              more={() =>
-                Platform.OS === "ios"
-                  ? nativeActions(task.title, menu, dark)
-                  : show("menu")
-              }
-              tabs={() =>
-                Platform.OS === "ios"
-                  ? nativeActions(task.title, tabChoices, dark)
-                  : show("tabs")
-              }
+              tabs={() => {
+                Keyboard.dismiss();
+                show("switcher");
+              }}
               edit={() => edit(chat)}
             />
           ) : (
@@ -491,7 +503,7 @@ export function Shell({
                     onPress={() => create("task")}
                   />
                 ) : null}
-                {!home && (
+                {!home && !task && (
                   <Button
                     icon="more-horizontal"
                     label="More"
@@ -547,8 +559,8 @@ export function Shell({
           />
         </Drawer>
       )}
-      {dialog === "task" && task && (
-        <Drawer close={dismiss}>
+      {visibleTask && task && (
+        <Drawer close={dismiss} right progress={swipe.progress}>
           <TaskDrawer
             edit={edit}
             computer={computer}
@@ -556,9 +568,13 @@ export function Shell({
             panel={panel}
             open={(item) => openChat(task, item)}
             create={create}
-            last={last}
+            last={chat ?? last}
             choose={choose}
-            menu={() => show("menu")}
+            menu={() =>
+              Platform.OS === "ios"
+                ? nativeActions(task.title, menu, dark)
+                : show("menu")
+            }
             expand={() => display(task, null, panel)}
           />
         </Drawer>
@@ -597,6 +613,19 @@ export function Shell({
           title={task?.title ?? computer.name}
           options={menu}
           close={dismiss}
+        />
+      )}
+      {dialog === "switcher" && chat && task && (
+        <BotSwitcher
+          key={task.id}
+          computer={computer}
+          task={task}
+          chat={chat}
+          recent={opened.get(task.id) ?? []}
+          close={dismiss}
+          open={(item) => openChat(task, item)}
+          edit={() => edit(chat)}
+          create={() => create("bot")}
         />
       )}
       {dialog === "tabs" && task && (
