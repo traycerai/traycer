@@ -608,13 +608,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       accountId: "user-landing",
       hostId: TEST_HOST_ID,
     };
-    const factoryIntro: LandingDraftIntro = {
-      ...taskIntro,
-      kind: "factory",
-      badgeColor: "green",
-      openedAt: 9,
-    };
-    // A new task offers no choices, so no text names it.
+    const remarkedIntro: LandingDraftIntro = { ...taskIntro, openedAt: 9 };
     const prompt = "Fix a bug";
     const draftId = useLandingDraftStore
       .getState()
@@ -647,7 +641,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     });
     expect(hasEpicCreateRequest()).toBe(false);
     act(() => {
-      useLandingDraftStore.getState().setDraftIntro(draftId, factoryIntro);
+      useLandingDraftStore.getState().setDraftIntro(draftId, remarkedIntro);
     });
     ownership.resolve({ kind: "user", id: "user-landing" });
     await waitFor(() => expect(hasEpicCreateRequest()).toBe(true));
@@ -665,7 +659,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     const kept = useLandingDraftStore
       .getState()
       .drafts.find((draft) => draft.id === draftId);
-    expect(kept?.intro).toEqual(factoryIntro);
+    expect(kept?.intro).toEqual(remarkedIntro);
     queryClient.clear();
   });
 

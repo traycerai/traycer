@@ -58,12 +58,10 @@ export function newTaskSpecIn(
   taskEnvironment: TaskListEnvironmentOption | null,
 ): IntroDraftSpec {
   return {
-    kind: "task",
     environment:
       taskEnvironment === null
         ? PERSONAL_ENVIRONMENT
         : introEnvironment(taskEnvironment),
-    badgeColor: null,
   };
 }
 

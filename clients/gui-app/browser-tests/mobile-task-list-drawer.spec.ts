@@ -149,6 +149,7 @@ function defineTests(mode: Mode, phone: Phone): void {
       kind: "task",
       environmentId: "env-acme",
       bucket: "team",
+      ownerId: "org-acme",
     });
   });
 

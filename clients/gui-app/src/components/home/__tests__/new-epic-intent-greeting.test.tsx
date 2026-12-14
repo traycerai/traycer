@@ -141,7 +141,6 @@ describe("a draft opened through openNewEpicIntent", () => {
     const { container } = render(<BoundLandingSurface />);
 
     expect(screen.getByTestId("home-hero")).toBeTruthy();
-    expect(screen.queryByTestId("intro-draft-hero")).toBeNull();
     expect(
       container.querySelector('[data-composer-placement="top"]'),
     ).not.toBeNull();

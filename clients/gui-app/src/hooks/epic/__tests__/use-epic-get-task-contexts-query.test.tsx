@@ -18,7 +18,6 @@ import {
   type ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { z } from "zod";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -36,7 +35,6 @@ import {
   type OpenTaskFacts,
 } from "@/components/layout/tabs/side-strip/task-list-tab-rows";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
-import { landFactory } from "@/components/task-bots/factory-landing";
 import { FactoryLabelItem } from "@/components/task-bots/factory-label";
 import { useListedTask } from "@/components/task-bots/listed-task";
 import { registerTaskListActions } from "@/components/task-bots/new-conversation-actions";
@@ -45,7 +43,6 @@ import {
   useEpicGetTaskContextsForClient,
 } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -715,18 +712,6 @@ describe("a task the list reads by id", () => {
     });
   }
 
-  /** The new factories a reload would still finish, read where a reload reads them. */
-  function persistedLandingIds(): readonly string[] {
-    const raw = localStorage.getItem(persistKey(STORE_KEYS.factoryLandings));
-    if (raw === null) return [];
-    const persisted = z
-      .object({
-        state: z.object({ byEpicId: z.record(z.string(), z.unknown()) }),
-      })
-      .parse(JSON.parse(raw));
-    return Object.keys(persisted.state.byEpicId);
-  }
-
   function setTaskKindCalls(): number {
     return request.mock.calls.filter(
       ([method]) => method === "epic.setTaskKind",
@@ -1249,58 +1234,6 @@ describe("a task the list reads by id", () => {
       expect(setTaskKindCalls()).toBe(1);
     },
   );
-
-  it("never sends a refused new factory's kind again, and offers no Try again", async () => {
-    vi.useFakeTimers();
-    const toastError = vi.spyOn(toast, "error");
-    request.mockImplementation(() => Promise.reject(refused("FORBIDDEN")));
-    landFactory({
-      hostId: HOST_ID,
-      epicId: "epic-landing-refused",
-      badgeColor: "green",
-    });
-    await vi.advanceTimersByTimeAsync(200_000);
-
-    expect(setTaskKindCalls()).toBe(1);
-    expect(toastError.mock.calls).toHaveLength(1);
-    expect(toastError.mock.calls[0]?.[1]).not.toHaveProperty("action");
-    expect(persistedLandingIds()).not.toContain("epic-landing-refused");
-  });
-
-  it("keeps a new factory's landing, with Try again, when the host's answer is not a refusal", async () => {
-    vi.useFakeTimers();
-    const toastError = vi.spyOn(toast, "error");
-    request.mockImplementation(() => Promise.reject(refused("RPC_ERROR")));
-    landFactory({
-      hostId: HOST_ID,
-      epicId: "epic-landing-unreached",
-      badgeColor: "green",
-    });
-    await vi.advanceTimersByTimeAsync(200_000);
-
-    expect(setTaskKindCalls()).toBe(1);
-    expect(toastError.mock.calls[0]?.[1]).toHaveProperty("action");
-    expect(persistedLandingIds()).toContain("epic-landing-unreached");
-  });
-
-  it("sends a new factory's kind again when the cloud did not save it", async () => {
-    vi.useFakeTimers();
-    const toastError = vi.spyOn(toast, "error");
-    request
-      .mockImplementationOnce(() =>
-        Promise.reject(refused("E_WRITE_NOT_APPLIED")),
-      )
-      .mockImplementationOnce(() => Promise.resolve({}));
-    landFactory({
-      hostId: HOST_ID,
-      epicId: "epic-landing-unsaved",
-      badgeColor: "green",
-    });
-    await vi.advanceTimersByTimeAsync(2_000);
-
-    expect(setTaskKindCalls()).toBe(2);
-    expect(toastError).not.toHaveBeenCalled();
-  });
 
   it("draws a colour it has no art for as the unset tile, and a known one in its own", () => {
     const fillOf = (color: string): string | null => {

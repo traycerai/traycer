@@ -778,16 +778,16 @@ describe("the canvas bootstrap in a running page", () => {
               ?.classList.remove("open"),
         ],
       ])(
-        "tells the app nothing of an Escape the page answered by it %s",
-        (_label, answer) => {
+        "still tells the app when the page only %s without cancelling Escape",
+        (_label, mutate) => {
           const page = playing();
           page.window.document.body.addEventListener("keydown", () => {
-            answer(page);
+            mutate(page);
           });
 
           pressSettled(page);
 
-          expect(shortcutPosts(page)).toEqual([]);
+          expect(shortcutPosts(page)).toHaveLength(1);
         },
       );
 
