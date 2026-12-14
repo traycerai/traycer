@@ -115,15 +115,36 @@ async function expectSubmenuOnScreen(page: Page, phone: Phone): Promise<void> {
   expectOnScreen(await page.getByRole("menu").last().boundingBox(), phone);
 }
 
-/** An element's text lies on one line: its text nodes' boxes share one top. */
+/**
+ * An element's text lies on one line: the boxes of its text nodes (not of any
+ * inline element inside it) start at tops no more than half a line apart.
+ */
 async function expectOneLine(text: Locator): Promise<void> {
   await expect(text).toBeVisible();
   const lines = await text.evaluate((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    return new Set(
-      Array.from(range.getClientRects(), (rect) => Math.round(rect.top)),
-    ).size;
+    const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight);
+    const tolerance = Number.isFinite(lineHeight) ? lineHeight / 2 : 8;
+    const tops: number[] = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (
+      let node = walker.nextNode();
+      node !== null;
+      node = walker.nextNode()
+    ) {
+      if ((node.textContent ?? "").trim() === "") continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of Array.from(range.getClientRects()))
+        tops.push(rect.top);
+    }
+    tops.sort((a, b) => a - b);
+    let count = 0;
+    let previous = Number.NEGATIVE_INFINITY;
+    for (const top of tops) {
+      if (top - previous > tolerance) count += 1;
+      previous = top;
+    }
+    return count;
   });
   expect(lines).toBe(1);
 }

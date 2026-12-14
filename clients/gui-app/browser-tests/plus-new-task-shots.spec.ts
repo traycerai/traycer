@@ -98,7 +98,7 @@ for (const theme of ["dark", "light"] as const) {
 
         // On desktop the submenu opens beside its Labels row, not over it.
         const rowBox = await page
-          .getByRole("menuitem", { name: "Labels" })
+          .getByRole("menuitem", { name: "Labels", exact: true })
           .boundingBox();
         const submenuBox = await page.getByRole("menu").last().boundingBox();
         expect(rowBox).not.toBeNull();
