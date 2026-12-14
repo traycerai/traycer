@@ -493,6 +493,27 @@ test.describe("phone switcher tabs", () => {
     );
   });
 
+  test("returns focus to the Todo segment after the phone chip stands in for it", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openDock(page, {
+      working: "none",
+      agents: "0",
+      failed: "0",
+      chips: "many",
+      view: "detailed",
+    });
+    const todoSegment = page.locator('[data-testid="chat-dock-chip-todo"]');
+    await todoSegment.focus();
+
+    await page.setViewportSize({ width: 767, height: 844 });
+    await expect(page.locator(`${PHONE_CHIP} button`)).toBeFocused();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(todoSegment).toBeFocused();
+  });
+
   test("restores each worker list's scroll position when switching back", async ({
     page,
   }) => {
@@ -529,6 +550,36 @@ test.describe("phone switcher tabs", () => {
     await expect
       .poll(() => workers.evaluate((list) => list.scrollTop))
       .toBe(175);
+  });
+
+  test("keeps an open Todo list's scroll position across the desktop and phone breakpoint", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 768, height: 844 });
+    await openDock(page, {
+      working: "none",
+      agents: "0",
+      failed: "0",
+      chips: "many",
+      view: "detailed",
+      longTodo: "1",
+    });
+    const todoSegment = page.locator('[data-testid="chat-dock-chip-todo"]');
+    await todoSegment.click();
+    const list = page.locator(
+      '[data-testid="chat-dock-attached-panel"] [data-dock-panel-body]',
+    );
+    await expect(list).toBeVisible();
+    await list.evaluate((node) => {
+      node.scrollTop = 139;
+    });
+    await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBe(139);
+
+    await page.setViewportSize({ width: 767, height: 844 });
+    await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBe(139);
+
+    await page.setViewportSize({ width: 768, height: 844 });
+    await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBe(139);
   });
 
   test("Escape cancels a captured dock resize while leaving the selected list open", async ({
@@ -635,6 +686,33 @@ test.describe("phone outside taps close the open list", () => {
     await page.touchscreen.tap(60, 110);
     await expect(page.locator(SWITCHER)).toHaveCount(0);
     await expect(chip).toBeFocused();
+  });
+
+  test("keeps the list open when a transcript tap lands while the dock is hidden", async ({
+    page,
+  }) => {
+    await openDock(page, {
+      working: "agents",
+      agents: "3",
+      failed: "2",
+      chips: "many",
+      view: "bots",
+    });
+    const chip = page.locator(`${PHONE_CHIP} button`);
+    await chip.tap();
+    await expect(page.locator(SWITCHER)).toBeVisible();
+
+    const dock = page.locator(DOCK);
+    await dock.evaluate((node) => {
+      node.style.display = "none";
+    });
+    await page.touchscreen.tap(60, 110);
+    await dock.evaluate((node) => {
+      node.style.display = "";
+    });
+
+    await expect(page.locator(SWITCHER)).toBeVisible();
+    await expect(page.locator('[data-worker-list="failed"]')).toBeVisible();
   });
 });
 

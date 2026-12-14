@@ -22,10 +22,15 @@ const SIDE = process.env["WLA_SIDE"] ?? "after";
 type ListName = "working" | "failed";
 type Theme = "light" | "dark";
 
-const GROUP_NAME: Record<ListName, string> = {
-  working: "Workers working",
-  failed: "Workers failed",
-};
+function workerList(page: Page, list: ListName): Locator {
+  const dataList = page.locator(`[data-worker-list="${list}"]`);
+  if ((page.viewportSize()?.width ?? 768) < 768) {
+    return page.getByRole("tabpanel").and(dataList);
+  }
+  return page.getByRole("group", {
+    name: list === "working" ? "Workers working" : "Workers failed",
+  });
+}
 
 interface OpenOptions {
   readonly list: ListName;
@@ -55,9 +60,7 @@ async function open(page: Page, options: Partial<OpenOptions>): Promise<void> {
     ...(options.stops === true ? { stops: "all" } : {}),
   });
   await page.goto(`${fixture("worker-list-alignment")}?${query.toString()}`);
-  await expect(
-    page.getByRole("group", { name: GROUP_NAME[options.list ?? "working"] }),
-  ).toBeVisible();
+  await expect(workerList(page, options.list ?? "working")).toBeVisible();
   await nextFrames(page, 4);
 }
 
@@ -620,7 +623,7 @@ test.describe("working list on a phone, touch", () => {
 
     // The panel stays on the page and above whatever stands under it: here
     // the tile's own bottom edge (the fixture has no message box).
-    const group = page.getByRole("group", { name: "Workers working" });
+    const group = workerList(page, "working");
     const panel = await group.boundingBox();
     const tile = await page.locator(TILE).boundingBox();
     if (panel === null || tile === null) throw new Error("no panel box");
@@ -650,7 +653,7 @@ test.describe("working list on a phone, touch", () => {
     page,
   }) => {
     await open(page, { list: "working", rows: 11 });
-    const group = page.getByRole("group", { name: "Workers working" });
+    const group = workerList(page, "working");
     const stops = page.locator(ROWS).getByRole("button", { name: "Stop" });
     expect(await stops.count()).toBe(6);
     let measured = 0;
@@ -778,11 +781,9 @@ test.describe("working list on a phone, touch", () => {
     page,
   }, testInfo) => {
     await open(page, { list: "working", rows: 11, theme: "dark" });
-    await page
-      .getByRole("group", { name: "Workers working" })
-      .evaluate((node) => {
-        node.scrollTop = 0;
-      });
+    await workerList(page, "working").evaluate((node) => {
+      node.scrollTop = 0;
+    });
     await nextFrames(page, 2);
     await expectTouchLayout(page);
     await page.screenshot({
