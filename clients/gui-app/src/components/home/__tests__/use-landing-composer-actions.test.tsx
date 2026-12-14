@@ -3562,7 +3562,7 @@ describe("useLandingComposerActions", () => {
       );
     });
 
-    it("sends a factory draft closed and restored by a reload as it was opened: under Personal, a factory, in its colour", async () => {
+    it("sends a factory draft closed and restored by a reload as a new task: under Personal, with no greeting and no factory colour", async () => {
       const draftId = markedDraft(
         "draft-factory",
         FACTORY_INTRO,
@@ -3570,7 +3570,7 @@ describe("useLandingComposerActions", () => {
       );
       useLandingDraftStore.getState().closeDraft(draftId);
       await reloadDrafts();
-      expect(introOf(draftId)).toEqual(FACTORY_INTRO);
+      expect(introOf(draftId)).toEqual(TASK_INTRO);
       useLandingDraftStore.getState().openDraft(draftId);
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -3591,13 +3591,12 @@ describe("useLandingComposerActions", () => {
         throw new Error("expected epic and chat ids");
       }
       await waitFor(() => {
-        expect(readChatGreeting(chatId)).toMatchObject({
-          taskId: epicId,
-          script: "factory",
-          at: FACTORY_INTRO.openedAt,
-        });
+        expect(
+          useEpicCanvasStore.getState().mostRecentTabIdByEpicId[epicId],
+        ).toBeDefined();
       });
-      expect(persistedFactoryColor(epicId)).toBe("green");
+      expect(readChatGreeting(chatId)).toBeNull();
+      expect(persistedFactoryColor(epicId)).toBeNull();
       queryClient.clear();
     });
 

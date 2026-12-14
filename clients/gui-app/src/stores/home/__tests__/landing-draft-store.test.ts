@@ -379,14 +379,14 @@ describe("useLandingDraftStore", () => {
 
   describe("a New task or New factory draft stays on this device", () => {
     const INTRO: LandingDraftIntro = {
-      kind: "factory",
+      kind: "task",
       environment: {
         id: "personal",
         bucket: "personal",
         ownerId: null,
         hostId: null,
       },
-      badgeColor: "green",
+      badgeColor: null,
       openedAt: 5,
       accountId: "user-1",
       hostId: HOST_A,
@@ -708,6 +708,74 @@ describe("useLandingDraftStore", () => {
       expect(
         collectUnadoptedLandingDrafts().map((draft) => draft.id),
       ).not.toContain("both");
+    });
+
+    it("a draft saved as a New factory comes back after a reload as a New task, its environment and the rest kept", async () => {
+      const saved = { ...INTRO, kind: "factory", badgeColor: "green" };
+      const row = {
+        id: "old-factory",
+        content: TYPED,
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        composerMode: "chat",
+      };
+      window.localStorage.setItem(
+        LANDING_DRAFT_PERSIST_KEY,
+        JSON.stringify({
+          state: { drafts: [{ ...row, intro: saved }], activeDraftId: null },
+          version: 1,
+        }),
+      );
+
+      await useLandingDraftStore.persist.rehydrate();
+
+      expect(introOf("old-factory")).toEqual(INTRO);
+    });
+
+    it("a draft saved as a New factory in its own key comes back as a New task", async () => {
+      const saved = { ...INTRO, kind: "factory", badgeColor: "green" };
+      const row = {
+        id: "old-factory",
+        content: TYPED,
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        composerMode: "chat",
+      };
+      window.localStorage.setItem(
+        DEVICE_ONLY_KEY,
+        JSON.stringify([{ ...row, intro: saved }]),
+      );
+
+      await useLandingDraftStore.persist.rehydrate();
+
+      expect(introOf("old-factory")).toEqual(INTRO);
+    });
+
+    it("a New factory marker in another window's projection comes back as a New task", () => {
+      const saved = { ...INTRO, kind: "factory", badgeColor: "green" };
+      setLandingDraftDesktopProjectionBridge(null);
+
+      applyLandingDraftDesktopProjection({
+        epicTabs: [],
+        activeTabId: null,
+        canvasByTabId: {},
+        landingDrafts: [
+          {
+            id: "projected-factory",
+            content: null,
+            selection: null,
+            lastTouchedAt: 1,
+            settings: null,
+            composerMode: "chat",
+            deviceOnly: { content: TYPED, intro: saved },
+          },
+        ],
+        activeLandingDraftId: null,
+      });
+
+      expect(introOf("projected-factory")).toEqual(INTRO);
     });
 
     it("comes back after a reload with its marker; a marker that does not read as one is dropped and its draft kept", async () => {
