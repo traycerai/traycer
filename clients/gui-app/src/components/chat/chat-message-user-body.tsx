@@ -395,7 +395,11 @@ function RequestAnswerBubble(props: {
     >
       <div className={userBubbleFrameClass(courierSkin, false)}>
         <UserMessageBubble>
-          <UserMessageStamp messageId={props.messageId} faded={false}>
+          <UserMessageStamp
+            messageId={props.messageId}
+            faded={false}
+            waitingQueueItemId={null}
+          >
             {recorded === null ? (
               <p className="m-0 text-ui-xs text-muted-foreground">
                 {group
