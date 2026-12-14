@@ -3,6 +3,8 @@ import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/rol
 import {
   focusedTurnBody,
   type FocusedTurnBody,
+  type FocusedTurnDeclineReason,
+  type FocusedTurnInput,
 } from "@traycer/protocol/persistence/chat-transcript/focused-body";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import { personRecordCopy } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
@@ -15,13 +17,21 @@ import type {
   OpenMessage,
 } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
+  approval,
   artifactOperation,
   assistantTurnWith,
   blockBase,
   chat,
   commandBlock,
+  errorBlock,
   eventOf,
+  fileChange,
+  interview,
+  INPUT_REQUEST_STAMP,
+  PERMISSION_REQUEST_STAMP,
   PERSON_SENDER,
+  REACTION_STAMP,
+  reasoning,
   resetBlockSeq,
   sendToPerson,
   steer,
@@ -37,26 +47,17 @@ const PLAIN_DOC = {
   content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
 };
 
-function buildTurnBody(
+function turnInputOf(
   messages: readonly OpenMessage[],
   events: readonly OpenChatEvent[],
   turnKey: string,
-): FocusedTurnBody {
-  const body = buildTurnBodyOrNull(messages, events, turnKey);
-  if (body === null) throw new Error("expected a body");
-  return body;
-}
-
-function buildTurnBodyOrNull(
-  messages: readonly OpenMessage[],
-  events: readonly OpenChatEvent[],
-  turnKey: string,
-): FocusedTurnBody | null {
+  live: boolean,
+): FocusedTurnInput {
   const rows = projectTranscriptRows(chat(messages, events));
   const { turns } = focusedRowClasses(rows, messages, events);
   const models = turns.get(turnKey);
-  if (models === "unknown") {
-    throw new Error(`turn ${turnKey} classified as unknown`);
+  if (models === undefined || models === "unknown") {
+    throw new Error(`turn ${turnKey} has no slice models`);
   }
   const slices: FocusedTurnSlice[] = rows.flatMap((row) =>
     row.source.kind === "assistant-slice" && row.source.turnKey === turnKey
@@ -83,14 +84,35 @@ function buildTurnBodyOrNull(
       )
       .map((message) => [message.messageId, message] as const),
   );
-  return focusedTurnBody({
-    turnKey,
-    slices,
-    records,
-    steeredUsers,
-    events,
-    models: models ?? new Map(),
-  });
+  return { turnKey, slices, records, steeredUsers, events, models, live };
+}
+
+function declinedOf(
+  messages: readonly OpenMessage[],
+  events: readonly OpenChatEvent[],
+  turnKey: string,
+  live: boolean,
+): FocusedTurnDeclineReason {
+  const result = focusedTurnBody(turnInputOf(messages, events, turnKey, live));
+  if (!("declined" in result)) throw new Error("expected a declined turn");
+  return result.declined;
+}
+
+function bodyOf(input: FocusedTurnInput): FocusedTurnBody {
+  const result = focusedTurnBody(input);
+  if ("declined" in result) {
+    throw new Error(`expected a body, declined: ${result.declined}`);
+  }
+  return result;
+}
+
+function buildTurnBody(
+  messages: readonly OpenMessage[],
+  events: readonly OpenChatEvent[],
+  turnKey: string,
+  live: boolean,
+): FocusedTurnBody {
+  return bodyOf(turnInputOf(messages, events, turnKey, live));
 }
 
 function assistantBlocksOf(body: FocusedTurnBody): readonly OpenContentBlock[] {
@@ -134,7 +156,7 @@ describe("focusedTurnBody", () => {
       {},
     );
 
-    const body = buildTurnBody([answerRecord, turn], [], "t-1");
+    const body = buildTurnBody([answerRecord, turn], [], "t-1", false);
     const userCopy = body.records.find(
       (record) =>
         record.role === "user" && record.messageId === "request-answer:q1",
@@ -178,7 +200,7 @@ describe("focusedTurnBody", () => {
       {},
     );
 
-    const body = buildTurnBody([turn], [], "t-art");
+    const body = buildTurnBody([turn], [], "t-art", false);
     expect(body.slices.get(0)?.partIds).toEqual([
       "send-early",
       "art-html",
@@ -222,8 +244,8 @@ describe("focusedTurnBody", () => {
       },
     );
 
-    const bodyBefore = buildTurnBody([before], [], "t-run");
-    const bodyAfter = buildTurnBody([after], [], "t-run");
+    const bodyBefore = buildTurnBody([before], [], "t-run", true);
+    const bodyAfter = buildTurnBody([after], [], "t-run", true);
     expect(bodyAfter.slices.get(0)?.version).toBe(
       bodyBefore.slices.get(0)?.version,
     );
@@ -254,20 +276,6 @@ describe("focusedTurnBody", () => {
       reply: { expectsReply: true, responseId: "PRIVATE-R" },
       inReplyTo: "PRIVATE-IN",
     };
-    const agentSteerRecord = userMessageWith(
-      "m-agent-steer",
-      agentSender,
-      {
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: "PRIVATE-AGENT-MSG" }],
-          },
-        ],
-      },
-      {},
-    );
     const turn = assistantTurnWith(
       [
         sendToPerson({ blockId: "send-1" }),
@@ -299,11 +307,7 @@ describe("focusedTurnBody", () => {
       {},
     );
 
-    const body = buildTurnBody(
-      [personRecord, agentSteerRecord, turn],
-      [],
-      "t-steers",
-    );
+    const body = buildTurnBody([personRecord, turn], [], "t-steers", false);
     const blocks = assistantBlocksOf(body);
     const personSteerCopy = blocks.find(
       (block) => block.blockId === "steer-person",
@@ -350,7 +354,7 @@ describe("focusedTurnBody", () => {
       sender: unknown,
       text: string,
     ): {
-      readonly body: FocusedTurnBody;
+      readonly messages: readonly OpenMessage[];
       readonly original: Extract<OpenMessage, { readonly role: "user" }>;
     } {
       const content = {
@@ -372,29 +376,27 @@ describe("focusedTurnBody", () => {
         "t-1",
         {},
       );
-      return { body: buildTurnBody([original, turn], [], "t-1"), original };
+      return { messages: [original, turn], original };
     }
 
-    it("leaves out a steered record sent by another agent", () => {
-      const { body } = steeredBody(
-        "msg-a1",
-        { ...SYSTEM_AGENT_SENDER, agentId: "agent-1" },
-        "PRIVATE-AGENT",
-      );
-      expect(
-        body.records.some(
-          (record) => record.role === "user" && record.messageId === "msg-a1",
-        ),
-      ).toBe(false);
-      expect(JSON.stringify(body.records)).not.toContain("PRIVATE-AGENT");
+    it("declines a turn whose steer row draws another agent's message, even under a request-answer id", () => {
+      for (const messageId of ["msg-a1", "request-answer:qa"]) {
+        const { messages } = steeredBody(
+          messageId,
+          { ...SYSTEM_AGENT_SENDER, agentId: "agent-1" },
+          "PRIVATE-AGENT",
+        );
+        expect(declinedOf(messages, [], "t-1", false)).toBe("uncopyable-steer");
+      }
     });
 
     it("keeps a steered system request answer as an identity-only copy", () => {
-      const { body, original } = steeredBody(
+      const { messages, original } = steeredBody(
         "request-answer:r1",
         { ...SYSTEM_AGENT_SENDER, agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID },
         "PRIVATE-INSTR",
       );
+      const body = buildTurnBody(messages, [], "t-1", false);
       const expected = personRecordCopy(original);
       if (expected === null) {
         throw new Error("expected a copy of the system request answer");
@@ -409,7 +411,12 @@ describe("focusedTurnBody", () => {
     });
 
     it("keeps the content of a steered person record whose id looks like a request answer", () => {
-      const { body } = steeredBody("request-answer:p1", PERSON_SENDER, "mine");
+      const { messages } = steeredBody(
+        "request-answer:p1",
+        PERSON_SENDER,
+        "mine",
+      );
+      const body = buildTurnBody(messages, [], "t-1", false);
       const copy = body.records.find(
         (record) =>
           record.role === "user" && record.messageId === "request-answer:p1",
@@ -455,7 +462,7 @@ describe("focusedTurnBody", () => {
       blocks: [resumeWithExtras, sendBlock],
     };
 
-    const body = buildTurnBody([turn], [], "t-resume");
+    const body = buildTurnBody([turn], [], "t-resume", false);
     const resumeCopy = assistantBlocksOf(body).find(
       (block) => block.blockId === "res-1",
     );
@@ -503,7 +510,7 @@ describe("focusedTurnBody", () => {
       {},
     );
 
-    const body = buildTurnBody([personSteer, turn], [], "t-steer-only");
+    const body = buildTurnBody([personSteer, turn], [], "t-steer-only", false);
     expect(body.slices.size).toBe(0);
     expect(assistantBlocksOf(body).map((block) => block.blockId)).toEqual([
       "s-1",
@@ -534,7 +541,7 @@ describe("focusedTurnBody", () => {
       {},
     );
 
-    const body = buildTurnBody([turn], [], "t-stubs");
+    const body = buildTurnBody([turn], [], "t-stubs", false);
     const blocks = assistantBlocksOf(body);
     const subStub = blocks.find((block) => block.blockId === "sub-anc");
     const toolStub = blocks.find((block) => block.blockId === "tool-anc");
@@ -577,7 +584,7 @@ describe("focusedTurnBody", () => {
       {},
     );
 
-    const body = buildTurnBody([turn], [], "t-pr");
+    const body = buildTurnBody([turn], [], "t-pr", false);
     const blocks = assistantBlocksOf(body);
     const toolStandIn = blocks.find((block) => block.blockId === "pr-tool");
     const cmdStandIn = blocks.find((block) => block.blockId === "pr-cmd");
@@ -601,29 +608,58 @@ describe("focusedTurnBody envelope copies", () => {
     return record.timestamp;
   }
 
-  it("stamps a running turn's record with its start and a finished turn's with its own time", () => {
+  it("stamps a live turn's record with its start and a finished turn's with its own time", () => {
     const record = assistantTurnWith(
       [sendToPerson({ blockId: "send-1" })],
       "t-7",
       { startedAt: 1000, timestamp: 1800 },
     );
-    expect(timestampOf(buildTurnBody([record], [], "t-7"))).toBe(1000);
-    const completed = eventOf("turn.completed", {
-      eventId: "e-done",
-      turnId: "t-7",
-      timestamp: 2000,
-    });
-    expect(timestampOf(buildTurnBody([record], [completed], "t-7"))).toBe(1800);
+    expect(timestampOf(buildTurnBody([record], [], "t-7", true))).toBe(1000);
+    expect(timestampOf(buildTurnBody([record], [], "t-7", false))).toBe(1800);
   });
 
-  it("keeps its own timestamp on a running record with no turn id", () => {
+  it("keeps its own timestamp on a live record with no turn id, keyed by its legacy time", () => {
     const record = assistantTurnWith(
       [sendToPerson({ blockId: "send-1" })],
-      "t-null",
+      "unused",
       { turnId: null, startedAt: 1000, timestamp: 1800 },
     );
-    const body = buildTurnBody([record], [], "t-null");
-    expect(timestampOf(body)).toBe(1800);
+    expect(timestampOf(buildTurnBody([record], [], "ts:1800", true))).toBe(
+      1800,
+    );
+  });
+
+  it("keeps the app's active turn, not its events, as whether the turn runs", () => {
+    const send = [sendToPerson({ blockId: "send-1" })];
+    const inactive = assistantTurnWith(send, "t-7", {
+      startedAt: 1,
+      timestamp: 50,
+    });
+    // No terminal event, yet the chat's active turn is another one.
+    expect(timestampOf(buildTurnBody([inactive], [], "t-7", false))).toBe(50);
+
+    // started, interrupted, started again: the turn runs, so only what it
+    // draws moves its copy.
+    const events = [
+      eventOf("turn.started", { eventId: "e-1", turnId: "t-7", timestamp: 2 }),
+      eventOf("turn.interrupted", {
+        eventId: "e-2",
+        turnId: "t-7",
+        timestamp: 3,
+      }),
+      eventOf("turn.started", { eventId: "e-3", turnId: "t-7", timestamp: 4 }),
+    ];
+    const at = (timestamp: number) =>
+      buildTurnBody(
+        [assistantTurnWith(send, "t-7", { startedAt: 1, timestamp })],
+        events,
+        "t-7",
+        true,
+      );
+    const early = at(50);
+    const late = at(90);
+    expect(JSON.stringify(late.records)).toBe(JSON.stringify(early.records));
+    expect(late.slices.get(0)?.version).toBe(early.slices.get(0)?.version);
   });
 
   it("keeps the records and slice versions equal while a turn runs and only its timestamp moves", () => {
@@ -637,10 +673,354 @@ describe("focusedTurnBody envelope copies", () => {
         ],
         [],
         "t-7",
+        true,
       );
     const early = at(1800);
     const late = at(2400);
     expect(JSON.stringify(late.records)).toBe(JSON.stringify(early.records));
     expect(late.slices.get(0)?.version).toBe(early.slices.get(0)?.version);
+  });
+});
+
+describe("focusedTurnBody declines", () => {
+  const SETTLED = {
+    outcome: "denied",
+    at: 5,
+    by: "owner",
+    answers: [],
+    note: "no",
+  };
+
+  it("declines a request card's folded sibling edits", () => {
+    const turn = assistantTurnWith(
+      [
+        fileChange({
+          blockId: "ask:file-change:0",
+          filePath: "first.ts",
+          request: PERMISSION_REQUEST_STAMP,
+        }),
+        fileChange({ blockId: "ask:file-change:1", filePath: "next.ts" }),
+      ],
+      "t-fold",
+      {},
+    );
+    expect(declinedOf([turn], [], "t-fold", false)).toBe("folded-edits");
+  });
+
+  it("declines a reaction, and its clear, on a call nested under a card", () => {
+    for (const emoji of [REACTION_STAMP.emoji, null]) {
+      const turn = assistantTurnWith(
+        [
+          toolCall({ blockId: "card" }),
+          toolCall({
+            blockId: "react",
+            parentBlockId: "card",
+            personReaction: { messageId: "m-1", emoji },
+          }),
+        ],
+        "t-react",
+        {},
+      );
+      expect(declinedOf([turn], [], "t-react", false)).toBe("nested-reaction");
+    }
+  });
+
+  it("declines a settled request raised by a block the body does not draw", () => {
+    const turn = assistantTurnWith(
+      [
+        subagent({ blockId: "sub-1" }),
+        fileChange({
+          blockId: "edit:file-change:0",
+          filePath: "first.ts",
+          parentBlockId: "sub-1",
+          request: { ...PERMISSION_REQUEST_STAMP, settlement: SETTLED },
+        }),
+        sendToPerson({ blockId: "send-1" }),
+      ],
+      "t-unkept",
+      {},
+    );
+    expect(declinedOf([turn], [], "t-unkept", false)).toBe("unkept-request");
+  });
+
+  it("declines when a selected block or a slice's model is missing", () => {
+    const turn = assistantTurnWith(
+      [sendToPerson({ blockId: "send-1" })],
+      "t-miss",
+      {},
+    );
+    const input = turnInputOf([turn], [], "t-miss", false);
+    const model = input.models.get(0);
+    if (model === undefined) throw new Error("expected a model");
+
+    const selectsMissing = new Map([
+      [0, { ...model, drawnIds: [...model.drawnIds, "not-in-records"] }],
+    ]);
+    expect(focusedTurnBody({ ...input, models: selectsMissing })).toEqual({
+      declined: "missing-input",
+    });
+    expect(focusedTurnBody({ ...input, models: new Map() })).toEqual({
+      declined: "missing-input",
+    });
+  });
+
+  it("gives a slice sent whole no layout", () => {
+    const turn = assistantTurnWith(
+      [sendToPerson({ blockId: "send-1" })],
+      "t-full",
+      {},
+    );
+    const input = turnInputOf([turn], [], "t-full", false);
+    const model = input.models.get(0);
+    if (model === undefined) throw new Error("expected a model");
+    const full = new Map([[0, { ...model, focusedClass: "full" as const }]]);
+    expect(bodyOf({ ...input, models: full }).slices.has(0)).toBe(false);
+    expect(bodyOf(input).slices.has(0)).toBe(true);
+  });
+});
+
+describe("focusedTurnBody versions", () => {
+  const versionOfTurn = (blocks: readonly Record<string, unknown>[]) =>
+    buildTurnBody(
+      [assistantTurnWith(blocks, "t-v", { startedAt: 1, timestamp: 90 })],
+      [],
+      "t-v",
+      false,
+    ).slices.get(0)?.version;
+
+  it("moves with the leading resume divider's time", () => {
+    const withResumeAt = (timestamp: number) =>
+      versionOfTurn([
+        blockBase("autonomous_resume", {
+          blockId: "res-1",
+          parentBlockId: null,
+          timestamp,
+          deliveryPlacement: "turn_start",
+          triggers: [],
+        }),
+        sendToPerson({ blockId: "send-1", timestamp: 30 }),
+      ]);
+    expect(withResumeAt(10)).not.toBe(withResumeAt(25));
+  });
+
+  it("moves with the root card an inner card sits under", () => {
+    const under = (root: string) =>
+      versionOfTurn([
+        subagent({ blockId: "root-a" }),
+        subagent({ blockId: "root-b" }),
+        sendToPerson({ blockId: "send-a", parentBlockId: "root-a" }),
+        sendToPerson({ blockId: "send-b", parentBlockId: "root-b" }),
+        subagent({ blockId: "inner", parentBlockId: root }),
+        sendToPerson({ blockId: "send-inner", parentBlockId: "inner" }),
+      ]);
+    expect(under("root-a")).not.toBe(under("root-b"));
+  });
+
+  it("moves with the record a send is in, its block ids unchanged", () => {
+    const split = (firstRecordBlocks: number) => {
+      const blocks = [
+        sendToPerson({ blockId: "send-a", timestamp: 10 }),
+        sendToPerson({ blockId: "send-b", timestamp: 20 }),
+        sendToPerson({ blockId: "send-c", timestamp: 30 }),
+      ];
+      const first = assistantTurnWith(
+        blocks.slice(0, firstRecordBlocks),
+        "t-v",
+        { messageId: "m1", startedAt: 1, timestamp: 40 },
+      );
+      const second = assistantTurnWith(blocks.slice(firstRecordBlocks), "t-v", {
+        messageId: "m2",
+        startedAt: 1,
+        timestamp: 50,
+      });
+      return buildTurnBody([first, second], [], "t-v", false).slices.get(0)
+        ?.version;
+    };
+    expect(split(1)).not.toBe(split(2));
+  });
+
+  it("moves with a different visible part, and not with an invisible private block's text", () => {
+    const private_ = (draft: string) =>
+      versionOfTurn([
+        text({ blockId: "private", text: draft, timestamp: 5 }),
+        sendToPerson({ blockId: "send-1", timestamp: 30 }),
+      ]);
+    expect(private_("first draft")).toBe(private_("a second draft"));
+    expect(versionOfTurn([sendToPerson({ blockId: "send-1" })])).not.toBe(
+      versionOfTurn([sendToPerson({ blockId: "send-2" })]),
+    );
+  });
+});
+
+describe("focusedTurnBody assembly", () => {
+  it("keeps a stub for an emptied run, so the run still plans as a slice", () => {
+    const turn = assistantTurnWith(
+      [
+        sendToPerson({ blockId: "send-1" }),
+        steer({
+          blockId: "steer-1",
+          messageId: "m-gone",
+          sender: PERSON_SENDER,
+          content: PLAIN_DOC,
+        }),
+        reasoning({ blockId: "private-run" }),
+      ],
+      "t-empty",
+      {},
+    );
+    const stub = assistantBlocksOf(
+      buildTurnBody([turn], [], "t-empty", false),
+    ).find((block) => block.blockId === "private-run");
+    expect(stub?.type).toBe("text");
+    if (stub?.type === "text") expect(stub.text).toBe("");
+  });
+
+  it("returns the decorating events, and the encoded size of records and events", () => {
+    const turn = assistantTurnWith(
+      [sendToPerson({ blockId: "send-1", agentMessageSend: undefined })],
+      "t-ev",
+      { startedAt: 1, timestamp: 10 },
+    );
+    const completed = eventOf("turn.completed", {
+      eventId: "e-done",
+      turnId: "t-ev",
+      timestamp: 20,
+    });
+    const body = buildTurnBody([turn], [completed], "t-ev", false);
+    expect(body.events.map((event) => event.type)).toEqual(["turn.completed"]);
+    const encoder = new TextEncoder();
+    expect(body.bytes).toBe(
+      encoder.encode(JSON.stringify(body.records)).length +
+        encoder.encode(JSON.stringify(body.events)).length,
+    );
+  });
+
+  it("counts the UTF-8 bytes of multi-byte text, not its characters", () => {
+    const turn = assistantTurnWith(
+      [
+        sendToPerson({
+          blockId: "send-1",
+          agentMessageSend: {
+            receiverAgentId: "person",
+            message: "café ✓ \u{1F44D}",
+            responseId: null,
+            expectReply: false,
+          },
+        }),
+      ],
+      "t-utf",
+      {},
+    );
+    const body = buildTurnBody([turn], [], "t-utf", false);
+    const json = JSON.stringify(body.records) + JSON.stringify(body.events);
+    expect(json).toContain("é");
+    expect(body.bytes).toBe(new TextEncoder().encode(json).length);
+    expect(body.bytes).toBeGreaterThan(json.length);
+  });
+
+  it("keeps a person steer's sender and an orphan steer's text", () => {
+    const turn = assistantTurnWith(
+      [
+        sendToPerson({ blockId: "send-1" }),
+        steer({
+          blockId: "steer-orphan",
+          queueItemId: "q-o",
+          messageId: "m-gone",
+          sender: PERSON_SENDER,
+          content: PLAIN_DOC,
+        }),
+        sendToPerson({ blockId: "send-2" }),
+      ],
+      "t-orphan",
+      {},
+    );
+    const copy = assistantBlocksOf(
+      buildTurnBody([turn], [], "t-orphan", false),
+    ).find((block) => block.blockId === "steer-orphan");
+    if (copy === undefined || copy.type !== "steer") {
+      throw new Error("expected the steer copy");
+    }
+    expect(copy.sender).toEqual(PERSON_SENDER);
+    expect(copy.content).toEqual(richTextCopy(PLAIN_DOC));
+    expect(JSON.stringify(copy.content)).toContain("hi");
+  });
+
+  it("keeps a nested subagent stub's parent link", () => {
+    const turn = assistantTurnWith(
+      [
+        subagent({ blockId: "outer" }),
+        subagent({ blockId: "inner", parentBlockId: "outer" }),
+        sendToPerson({ blockId: "send-1", parentBlockId: "inner" }),
+      ],
+      "t-nest",
+      {},
+    );
+    const blocks = assistantBlocksOf(
+      buildTurnBody([turn], [], "t-nest", false),
+    );
+    expect(blocks.find((b) => b.blockId === "inner")?.parentBlockId).toBe(
+      "outer",
+    );
+    expect(blocks.find((b) => b.blockId === "send-1")?.parentBlockId).toBe(
+      "inner",
+    );
+  });
+
+  it("draws every part of a mixed turn, with a copy of each in the records", () => {
+    const turn = assistantTurnWith(
+      [
+        sendToPerson({ blockId: "send-1", timestamp: 10 }),
+        artifactOperation({ blockId: "art-1", timestamp: 11 }),
+        toolCall({
+          blockId: "ask-1",
+          timestamp: 12,
+          request: INPUT_REQUEST_STAMP,
+        }),
+        errorBlock({ blockId: "err-1", timestamp: 13 }),
+        interview({
+          blockId: "interview-1",
+          timestamp: 14,
+          status: "streaming",
+        }),
+        approval({ blockId: "approval-1", timestamp: 15, status: "streaming" }),
+        toolCall({
+          blockId: "react-1",
+          timestamp: 16,
+          personReaction: { messageId: "m-1", emoji: REACTION_STAMP.emoji },
+        }),
+        toolCall({
+          blockId: "pr-1",
+          timestamp: 17,
+          toolName: "mcp__github__create_pull_request",
+          inputDetail: {
+            kind: "fields",
+            entries: [
+              { key: "owner", label: "Owner", value: "Owner" },
+              { key: "repo", label: "Repo", value: "Repo" },
+            ],
+          },
+        }),
+      ],
+      "t-mix",
+      { startedAt: 1, timestamp: 20 },
+    );
+    const input = turnInputOf([turn], [], "t-mix", true);
+    const body = bodyOf(input);
+    const partIds = body.slices.get(0)?.partIds ?? [];
+    expect(partIds).toEqual([
+      "send-1",
+      "art-1",
+      "ask-1",
+      "err-1",
+      "interview-1",
+      "approval-1",
+      "react-1",
+      "pr-1",
+    ]);
+    const copied = new Set(assistantBlocksOf(body).map((b) => b.blockId));
+    for (const id of partIds) expect(copied.has(id)).toBe(true);
+    const model = input.models.get(0);
+    expect(model?.pendingInterviewIds).toEqual(["interview-1"]);
+    expect(model?.pendingApprovalIds).toEqual(["approval-1"]);
   });
 });
