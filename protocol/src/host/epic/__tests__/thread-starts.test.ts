@@ -86,31 +86,32 @@ describe("epic.readThreadStarts", () => {
   });
 
   it("returns exact response entries with extra keys stripped, accepts unknown and empty, and refuses other states", () => {
-    const parsed = readThreadStartsResponseSchema.safeParse({
-      threads: [
-        {
-          chatId: "chat-1",
-          ownerUserId: "owner-a",
-          start: "present",
-          anchorText: "secret",
-        },
-        {
-          chatId: "chat-1",
-          ownerUserId: "owner-b",
-          start: "removed",
-          anchorText: "secret",
-        },
-      ],
-    });
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data).toEqual({
+    expect(
+      readThreadStartsResponseSchema.safeParse({
+        threads: [
+          {
+            chatId: "chat-1",
+            ownerUserId: "owner-a",
+            start: "present",
+            anchorText: "secret",
+          },
+          {
+            chatId: "chat-1",
+            ownerUserId: "owner-b",
+            start: "removed",
+            anchorText: "secret",
+          },
+        ],
+      }),
+    ).toEqual({
+      success: true,
+      data: {
         threads: [
           { chatId: "chat-1", ownerUserId: "owner-a", start: "present" },
           { chatId: "chat-1", ownerUserId: "owner-b", start: "removed" },
         ],
-      });
-    }
+      },
+    });
 
     expect(
       readThreadStartsResponseSchema.safeParse({
