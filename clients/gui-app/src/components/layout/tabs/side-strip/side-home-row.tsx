@@ -92,7 +92,8 @@ function SideHomeRowBody(props: SideHomeRowProps): ReactNode {
       disclosure={null}
       title={HOME_LABEL}
       hoverCardBody={HOME_LABEL}
-      hoverCardOnOverflow={false}
+      // The expanded row already reads "Home"; only the rail's bare icon needs it said.
+      hoverCardOnOverflow={variant === "expanded"}
       leaderBadge={null}
       close={null}
       dropIndicator={null}
