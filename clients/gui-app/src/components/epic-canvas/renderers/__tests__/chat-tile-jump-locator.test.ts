@@ -827,7 +827,7 @@ describe("a `person-reply` jump target", () => {
   /** One assistant record drawn as two rows around a steer. */
   function slicedRecord(
     firstRowSegments: ReadonlyArray<MessageSegment>,
-    secondRowSegments: ReadonlyArray<MessageSegment> = [],
+    secondRowSegments: ReadonlyArray<MessageSegment>,
   ): ReadonlyArray<ChatMessage> {
     return [
       {
@@ -858,17 +858,17 @@ describe("a `person-reply` jump target", () => {
   }
 
   it("lands on the send's block in the row holding it, not the record's trailing row", () => {
-    const messages = slicedRecord([personSend("send-1", FIRST, 1)]);
+    const messages = slicedRecord([personSend("send-1", FIRST, 1)], []);
 
     expect(landOn(messages, FIRST, FIRST.indexOf("shipped"))).toBe("send-1");
     expect(messageIdForBlock(messages, "send-1")).toBe("row-a");
   });
 
   it("maps the match's offset in the joined sends to the send it falls in, and falls back to the first send when the snippet is not found", () => {
-    const messages = slicedRecord([
-      personSend("send-1", FIRST, 1),
-      personSend("send-2", SECOND, 2),
-    ]);
+    const messages = slicedRecord(
+      [personSend("send-1", FIRST, 1), personSend("send-2", SECOND, 2)],
+      [],
+    );
     const joined = `${FIRST}\n${SECOND}`;
 
     expect(landOn(messages, joined, joined.indexOf("rollback"))).toBe("send-2");
@@ -876,10 +876,10 @@ describe("a `person-reply` jump target", () => {
   });
 
   it("lands a match inside a later send on it, not on an earlier send that holds the word", () => {
-    const messages = slicedRecord([
-      personSend("send-1", "friendship", 1),
-      personSend("send-2", "ship", 2),
-    ]);
+    const messages = slicedRecord(
+      [personSend("send-1", "friendship", 1), personSend("send-2", "ship", 2)],
+      [],
+    );
 
     expect(landOn(messages, "friendship\nship", 11)).toBe("send-2");
   });
@@ -900,9 +900,10 @@ describe("a `person-reply` jump target", () => {
   });
 
   it("lands on nothing when the record's only send to the person was refused", () => {
-    const messages = slicedRecord([
-      { ...personSend("send-errored", FIRST, 1), status: "errored" },
-    ]);
+    const messages = slicedRecord(
+      [{ ...personSend("send-errored", FIRST, 1), status: "errored" }],
+      [],
+    );
 
     expect(landOn(messages, FIRST, 0)).toBeNull();
   });
@@ -923,6 +924,6 @@ describe("a `person-reply` jump target", () => {
       });
 
     expect(ask([])).toEqual({ kind: "message", messageId: RECORD });
-    expect(ask(slicedRecord([personSend("send-1", FIRST, 1)]))).toBeNull();
+    expect(ask(slicedRecord([personSend("send-1", FIRST, 1)], []))).toBeNull();
   });
 });

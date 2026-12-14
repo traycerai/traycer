@@ -323,6 +323,7 @@ function generateChat(seed: number): GeneratedChat {
     }
   };
 
+  // eslint-disable-next-line complexity -- One case per generated block kind; the switch is the generator.
   const pushBlock = (): void => {
     const choice = rng.int(20);
     switch (choice) {
@@ -423,15 +424,15 @@ function generateChat(seed: number): GeneratedChat {
       }
       case 8: {
         const variant = rng.int(3);
-        const decision =
-          variant === 0
-            ? null
-            : variant === 1
-              ? { approved: true, reason: null }
-              : {
-                  approved: false,
-                  reason: `${PERMISSION_WAITING_REASON_OPENING} pending`,
-                };
+        let decision: RawBlock | null = null;
+        if (variant === 1) {
+          decision = { approved: true, reason: null };
+        } else if (variant === 2) {
+          decision = {
+            approved: false,
+            reason: `${PERMISSION_WAITING_REASON_OPENING} pending`,
+          };
+        }
         rawBlocks.push(
           base("approval", nextId("ap"), {
             toolName: "Bash",
@@ -460,19 +461,20 @@ function generateChat(seed: number): GeneratedChat {
       }
       case 10: {
         const variant = rng.int(4);
+        let code: string | null = null;
+        if (variant === 2) {
+          code = QUEUE_PAUSED_AFTER_ERROR_CODE;
+        } else if (variant === 3 && harnessId === "codex") {
+          code = rng.pick([
+            RETRY_IN_PROGRESS_ERROR_CODE,
+            RETRY_RECOVERED_ERROR_CODE,
+          ]);
+        }
         rawBlocks.push(
           base("error", nextId("err"), {
             message: variant === 3 ? "Reconnecting 1/3" : "boom",
             recoverable: true,
-            code:
-              variant === 2
-                ? QUEUE_PAUSED_AFTER_ERROR_CODE
-                : variant === 3 && harnessId === "codex"
-                  ? rng.pick([
-                      RETRY_IN_PROGRESS_ERROR_CODE,
-                      RETRY_RECOVERED_ERROR_CODE,
-                    ])
-                  : null,
+            code,
             failure: variant === 1 ? FAILURE_DETAIL : null,
           }),
         );
@@ -830,6 +832,7 @@ function summarizeBlocks(rawBlocks: readonly RawBlock[]): string {
 }
 
 describe("focusedRowClasses oracle against rendered-messages + projectCourierTranscript", () => {
+  // eslint-disable-next-line complexity -- One pass tallies every coverage counter the oracle asserts on.
   it(`agrees with the real renderer across ${TURN_COUNT} generated turns`, () => {
     const mismatches: string[] = [];
     let fullCount = 0;
@@ -955,17 +958,22 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         const maxChunk = Math.max(...turnModel.keys());
         const visibleIds = new Set<string>();
         for (const [chunkIndex, slice] of turnModel) {
-          for (const drawnId of slice.drawnIds) {
-            if (nestedSendIds.has(drawnId)) hitLiftedSend = true;
+          if (slice.drawnIds.some((drawnId) => nestedSendIds.has(drawnId))) {
+            hitLiftedSend = true;
           }
-          for (const segment of slice.segments) {
-            visibleIds.add(segment.id);
-            if (segment.kind === "card" && segment.block.type === "tool_call") {
-              hitPromotedCard = true;
-            }
-            for (const child of segment.children) {
-              visibleIds.add(child.id);
-            }
+          if (
+            slice.segments.some(
+              (segment) =>
+                segment.kind === "card" && segment.block.type === "tool_call",
+            )
+          ) {
+            hitPromotedCard = true;
+          }
+          for (const id of slice.segments.flatMap((segment) => [
+            segment.id,
+            ...segment.children.map((child) => child.id),
+          ])) {
+            visibleIds.add(id);
           }
           if (slice.manualRungAnchorId !== null && chunkIndex < maxChunk) {
             hitNonLastAnchor = true;

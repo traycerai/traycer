@@ -161,6 +161,26 @@ export function NewBotsDetailedViewToggle(): ReactNode {
 }
 
 /**
+ * The press is a ref its owner keeps across the eye being drawn again in
+ * another's place, so these write it from the eye's handler and effect, never
+ * during render.
+ */
+function recordViewEyePress(
+  press: RefObject<ViewEyePress>,
+  focusPending: boolean,
+): void {
+  press.current.focusPending = focusPending;
+  press.current.wordsUntil = Date.now() + VIEW_EYE_WORDS_AFTER_SWITCH_MS;
+}
+
+/** Whether a press left the focus to hand on, which it then hands on once. */
+function takeViewEyeFocus(press: RefObject<ViewEyePress>): boolean {
+  if (!press.current.focusPending) return false;
+  press.current.focusPending = false;
+  return true;
+}
+
+/**
  * The switch between a chat's conversation (the focused view) and Detailed
  * view. At rest an eye only: plain in the focused view, pressed in Detailed
  * view. It opens to the left to the words naming the view the person is in
@@ -201,8 +221,7 @@ function ViewEye(props: {
   // a control.
   const button = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (!press.current.focusPending) return;
-    press.current.focusPending = false;
+    if (!takeViewEyeFocus(press)) return;
     // Only right after the press: a switch that left no eye hands nothing on
     // to an eye drawn later.
     if (press.current.wordsUntil <= Date.now()) return;
@@ -244,10 +263,7 @@ function ViewEye(props: {
         }}
         onClick={(event) => {
           const from = event.currentTarget;
-          press.current.focusPending =
-            from.ownerDocument.activeElement === from;
-          press.current.wordsUntil =
-            Date.now() + VIEW_EYE_WORDS_AFTER_SWITCH_MS;
+          recordViewEyePress(press, from.ownerDocument.activeElement === from);
           onSwitch(!detailed);
           setJustSwitched(true);
           setSwitches((n) => n + 1);

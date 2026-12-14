@@ -5072,6 +5072,7 @@ function ownerTileRef(
   return location?.ref ?? closedTile?.node ?? null;
 }
 
+// eslint-disable-next-line max-params -- each is a separate source of the owner's name: the host's snapshot, the open tile, the task's record, the chat's kind and the live artifact title.
 function ownerLabel(
   snapshot: OwnerResourceSnapshotWireV15,
   ref: EpicNodeRef | null,

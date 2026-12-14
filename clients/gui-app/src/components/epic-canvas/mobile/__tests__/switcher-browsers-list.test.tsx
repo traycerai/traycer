@@ -34,7 +34,6 @@ import {
   BOT_MARK,
   expectSavedLook,
   markCounts,
-  MarkTask,
   NO_MARK,
   THREAD_ID,
   THREAD_MARK,
@@ -43,6 +42,7 @@ import {
   WORKER_MARK,
   type MarkCounts,
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { MarkTask } from "@/components/task-bots/__tests__/chat-mark-task";
 import { BrowserCatalogContext } from "@/components/epic-canvas/renderers/browser-catalog-context";
 import { useBrowserPanelStore } from "@/stores/epics/browser-panel-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";

@@ -221,7 +221,7 @@ function TaskListTabItemRow(
             draft={row.draft}
             needsYouCount={props.needsYouCount}
             agents={agents}
-            withFailed={(draw) => (
+            renderWithFailed={(draw) => (
               <RowFailedRead tab={tab} tabFailed={tabFailed} draw={draw} />
             )}
             panelExpanded={props.panelExpanded}

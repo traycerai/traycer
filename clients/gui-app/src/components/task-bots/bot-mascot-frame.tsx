@@ -21,6 +21,11 @@ const MASCOT_SIZE: Readonly<Record<IdentityAvatarSize, MascotMarkSize>> = {
   xl: 64,
 };
 
+const SLOT_CLASS: Readonly<Record<BotMascotSlotSize, string>> = {
+  14: "data-[size=xs]:size-3.5",
+  12: "data-[size=xs]:size-3",
+};
+
 /**
  * A mascot in a bot's box, drawn straight on the page: no fill behind it and
  * no clip over it, so the figure's own outline is its shape.
@@ -39,12 +44,7 @@ export function BotMascotFrame(props: {
   const avatarSize: IdentityAvatarSize = typeof size === "number" ? "xs" : size;
   const markSize: MascotMarkSize =
     typeof size === "number" ? 14 : MASCOT_SIZE[size];
-  const slotClass =
-    size === 14
-      ? "data-[size=xs]:size-3.5"
-      : size === 12
-        ? "data-[size=xs]:size-3"
-        : undefined;
+  const slotClass = typeof size === "number" ? SLOT_CLASS[size] : undefined;
   return (
     <Avatar
       shape="squircle"

@@ -5,7 +5,13 @@
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  within,
+  type RenderResult,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
@@ -96,7 +102,7 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function renderPanel(close: () => void): ReturnType<typeof render> {
+function renderPanel(close: () => void): RenderResult {
   return render(
     <TaskPanelDrawerContext value={close}>
       {/* A More view's body is a sidebar panel, which reads the snapshot. */}

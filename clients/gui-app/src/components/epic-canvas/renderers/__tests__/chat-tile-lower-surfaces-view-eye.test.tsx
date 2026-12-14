@@ -173,14 +173,16 @@ afterEach(() => {
   coolAllEpics();
 });
 
+const noWrapper = (inner: ReactNode): ReactNode => inner;
+
 /**
  * `outside` wraps the chat's eye scope, as the restored draft's owner does in
  * the app: its dock draws the composer beside the chat, not inside the scope.
  */
 function render(
   ui: ReactElement,
-  chatKind: "bot" | "agent" = "bot",
-  outside: (inner: ReactNode) => ReactNode = (inner) => inner,
+  chatKind: "bot" | "agent",
+  outside: (inner: ReactNode) => ReactNode,
 ) {
   warmEpic(EPIC_ID, [chatProjection(CHAT, { hostId: HOST, chatKind })]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -339,7 +341,11 @@ describe("the view eye in a chat's lower surface", () => {
     (detailed) => {
       setCourierDetailedView(CHAT, detailed);
 
-      render(<ChatLowerInteractionSurfaces {...props({}, {})} />);
+      render(
+        <ChatLowerInteractionSurfaces {...props({}, {})} />,
+        "bot",
+        noWrapper,
+      );
 
       expect(eyes()).toHaveLength(1);
       const composer = screen.getByTestId("composer-stub");
@@ -363,6 +369,8 @@ describe("the view eye in a chat's lower surface", () => {
           {},
         )}
       />,
+      "bot",
+      noWrapper,
     );
 
     expect(screen.queryByTestId("composer-stub")).toBeNull();
@@ -383,6 +391,8 @@ describe("the view eye in a chat's lower surface", () => {
           {},
         )}
       />,
+      "bot",
+      noWrapper,
     );
 
     expect(eyes()).toHaveLength(1);
@@ -396,6 +406,8 @@ describe("the view eye in a chat's lower surface", () => {
   it("is alone in a row of its own under a chat that takes no message", () => {
     render(
       <ChatLowerInteractionSurfaces {...props({ messageInput: false }, {})} />,
+      "bot",
+      noWrapper,
     );
 
     expect(screen.queryByTestId("composer-stub")).toBeNull();
@@ -414,6 +426,8 @@ describe("the view eye in a chat's lower surface", () => {
       >
         <ChatLowerInteractionSurfaces {...props({}, {})} />
       </ChatStateLineContext>,
+      "bot",
+      noWrapper,
     );
 
     expect(screen.queryByTestId("composer-stub")).toBeNull();
@@ -444,6 +458,8 @@ describe("the view eye in a chat's lower surface", () => {
           },
         )}
       />,
+      "bot",
+      noWrapper,
     );
 
     expect(screen.getByTestId("full-question-card")).toBeTruthy();
@@ -458,6 +474,7 @@ describe("the view eye in a chat's lower surface", () => {
       render(
         <ChatLowerInteractionSurfaces {...props({ messageInput }, {})} />,
         "agent",
+        noWrapper,
       );
 
       expect(eyes()).toHaveLength(0);
@@ -472,7 +489,11 @@ describe("the view eye in a chat's lower surface", () => {
       close: () => undefined,
     };
 
-    render(<ChatLowerInteractionSurfaces {...props({}, { subagentView })} />);
+    render(
+      <ChatLowerInteractionSurfaces {...props({}, { subagentView })} />,
+      "bot",
+      noWrapper,
+    );
 
     expect(eyes()).toHaveLength(0);
     expect(bareRow()).toBeNull();
@@ -501,6 +522,8 @@ describe("the view eye in a chat's lower surface", () => {
         <ChatLowerInteractionSurfaces
           {...props({}, { interview: SIMPLE, ...overrides })}
         />,
+        "bot",
+        noWrapper,
       );
     }
 
@@ -663,6 +686,8 @@ describe("the view eye in a chat's lower surface", () => {
         <ChatLowerInteractionSurfaces
           {...props({ messageInput: false }, {})}
         />,
+        "bot",
+        noWrapper,
       );
 
       expect(bareRow()).toBeNull();
@@ -681,6 +706,8 @@ describe("the view eye in a chat's lower surface", () => {
         <ChatLowerInteractionSurfaces
           {...props({ messageInput: false }, {})}
         />,
+        "bot",
+        noWrapper,
       );
 
       expect(bareRow()).not.toBeNull();

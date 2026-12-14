@@ -103,7 +103,10 @@ declare global {
 }
 useSettingsStore.getState().setTheme("dark");
 
-function FocusedViewNoQueueFixture(): ReactElement {
+// Exported (though nothing imports it) because `react(only-export-components)`
+// requires an export from a file with components, as `chat-scroll-model.tsx`'s
+// `Fixture` is.
+export function FocusedViewNoQueueFixture(): ReactElement {
   const [pickerStore] = useState(() => createComposerPickerStore());
   const [queue, setQueue] = useState<OpenChatQueueState>(
     PAUSED

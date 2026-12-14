@@ -217,7 +217,7 @@ function personReplyAnchor(
       visit(message.id, segment);
     }
   }
-  const first = sends[0];
+  const first = sends.at(0);
   if (first === undefined) return null;
   const found =
     target.snippet.length === 0
@@ -490,6 +490,22 @@ function hostLocatorForApprovalTarget(input: {
   return { kind: "approval", approvalId: input.approvalId };
 }
 
+function hostLocatorForBlockTarget(
+  messages: ReadonlyArray<ChatMessageModel>,
+  pendingInterviewBlockId: string | null,
+  blockId: string,
+): TranscriptRowLocator | null {
+  if (
+    pendingInterviewBlockId === blockId ||
+    isStreamingInterviewBlock(messages, blockId)
+  ) {
+    return null;
+  }
+  return messageIdForBlock(messages, blockId) === null
+    ? { kind: "block", blockId }
+    : null;
+}
+
 export function hostLocatorForJumpTarget(input: {
   readonly target: ChatTranscriptJumpTarget;
   readonly transcriptWindow: TranscriptWindow | null;
@@ -501,15 +517,11 @@ export function hostLocatorForJumpTarget(input: {
   const { messages, pendingInterviewBlockId, target, transcriptWindow } = input;
   if (transcriptWindow === null) return null;
   if (target.kind === "block") {
-    if (
-      pendingInterviewBlockId === target.blockId ||
-      isStreamingInterviewBlock(messages, target.blockId)
-    ) {
-      return null;
-    }
-    return messageIdForBlock(messages, target.blockId) === null
-      ? { kind: "block", blockId: target.blockId }
-      : null;
+    return hostLocatorForBlockTarget(
+      messages,
+      pendingInterviewBlockId,
+      target.blockId,
+    );
   }
   if (target.kind === "sent-message") {
     return sentMessageAnchorId(messages, target) === null

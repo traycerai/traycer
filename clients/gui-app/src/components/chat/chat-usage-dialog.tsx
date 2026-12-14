@@ -133,7 +133,7 @@ function ChatUsageDialogBody(props: {
   const sameCurrent =
     epicId !== null && current !== null && current.epicId === epicId;
   const registered = useOpenTaskHandle(sameCurrent ? null : epicId);
-  const handle = epicId === null ? current : sameCurrent ? current : registered;
+  const handle = epicId === null || sameCurrent ? current : registered;
   const mark = useResolvedTaskChatMark(handle, {
     chatId: target.chatId,
     ownerUserId: target.ownerUserId ?? null,

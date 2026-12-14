@@ -52,20 +52,21 @@ function resolveTaskChatMark(
   };
 }
 
+function chatMarksEqual(
+  a: ChatAppearance["mark"],
+  b: ChatAppearance["mark"],
+): boolean {
+  return a === b || (a !== null && b !== null && a.shape === b.shape);
+}
+
 function chatAppearancesEqual(
   a: ChatAppearance | null,
   b: ChatAppearance | null,
 ): boolean {
   if (a === b) return true;
   if (a === null || b === null) return false;
-  const markEqual =
-    a.mark === b.mark ||
-    (a.mark !== null &&
-      b.mark !== null &&
-      a.mark.kind === b.mark.kind &&
-      a.mark.shape === b.mark.shape);
   return (
-    markEqual &&
+    chatMarksEqual(a.mark, b.mark) &&
     a.color === b.color &&
     (a.eyewear ?? null) === (b.eyewear ?? null) &&
     (a.accessory ?? null) === (b.accessory ?? null) &&
@@ -265,6 +266,7 @@ function readNullMark(): ResolvedTaskChatMark | null {
  * The resolved mark (kind and bot appearance) for `chat` in `handle`, sharing
  * one store listener per open task store across all readers.
  */
+// eslint-disable-next-line react-refresh/only-export-components -- shares this module's store and registry observers with the marks beside it, and suites mock the module as one unit.
 export function useResolvedTaskChatMark(
   handle: OpenEpicStoreHandle | null,
   chat: TaskChatTabIdentity,
@@ -479,6 +481,7 @@ function readNullHandle(): OpenEpicStoreHandle | null {
  * listener when `epicId` is `null`; multiple readers for the same foreign
  * task share one registry subscription and one peek per emission.
  */
+// eslint-disable-next-line react-refresh/only-export-components -- shares this module's store and registry observers with the marks beside it, and suites mock the module as one unit.
 export function useOpenTaskHandle(
   epicId: string | null,
 ): OpenEpicStoreHandle | null {
@@ -507,6 +510,7 @@ export function useOpenTaskHandle(
  * without a registry subscription when `epicId` matches it, else the shared
  * foreign-task handle.
  */
+// eslint-disable-next-line react-refresh/only-export-components -- shares this module's store and registry observers with the marks beside it, and suites mock the module as one unit.
 export function useOpenTaskSessionHandle(
   epicId: string | null,
 ): OpenEpicStoreHandle | null {

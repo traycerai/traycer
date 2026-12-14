@@ -7,6 +7,7 @@ import {
   useChatRowSharing,
   type ChatRowManage,
 } from "@/components/epic-canvas/sidebar/chat-row-actions";
+import type { SidebarRowMenuEntry } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
 import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
 import { rowControlSize } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { SidebarRowMenuHost } from "@/components/epic-canvas/sidebar/sidebar-row-menu-host";
@@ -70,13 +71,23 @@ export function ManagedThreadRow(props: {
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const revealed = coarsePointer || inDrawer;
   const { rename, deletion } = manage;
+  // Read once here, as the artifact tree reads its rename: the input's ref
+  // goes to the input, never read during render.
+  const {
+    isRenaming,
+    value: renameValue,
+    setValue: setRenameValue,
+    inputRef: renameInputRef,
+    commit: commitRename,
+    onKeyDown: onRenameKeyDown,
+  } = rename;
   return (
     <>
       <SidebarRowMenuHost
         containerRef={null}
         testId={`task-panel-thread-menu-host-${chatId}`}
         contextMenu={
-          rename.isRenaming ? null : (
+          isRenaming ? null : (
             <ThreadRowMenuContent
               epicId={epicId}
               chatId={chatId}
@@ -95,21 +106,21 @@ export function ManagedThreadRow(props: {
           props.className,
         )}
       >
-        {rename.isRenaming ? (
+        {isRenaming ? (
           <input
-            ref={rename.inputRef}
-            value={rename.value}
+            ref={renameInputRef}
+            value={renameValue}
             onChange={(event) => {
-              rename.setValue(event.target.value);
+              setRenameValue(event.target.value);
             }}
             onBlur={() => {
               settleDetachedEpicMutation(
-                rename.commit(),
+                commitRename(),
                 "task panel thread",
                 "rename commit",
               );
             }}
-            onKeyDown={rename.onKeyDown}
+            onKeyDown={onRenameKeyDown}
             className="min-h-7 min-w-0 flex-1 rounded border-0 bg-transparent px-2 text-ui-sm text-foreground outline-none focus:ring-1 focus:ring-ring"
             aria-label={`Rename ${displayTitle}`}
             data-testid={`task-panel-thread-rename-input-${chatId}`}
@@ -117,7 +128,7 @@ export function ManagedThreadRow(props: {
         ) : (
           props.children
         )}
-        {rename.isRenaming ? null : (
+        {isRenaming ? null : (
           <ThreadRowMenuContent
             epicId={epicId}
             chatId={chatId}
@@ -168,9 +179,7 @@ function ThreadRowMenuContent(props: {
   readonly chatId: string;
   readonly canMutate: boolean;
   readonly manage: ChatRowManage;
-  readonly render: (
-    entries: ReturnType<typeof chatRowManageEntries>,
-  ) => ReactNode;
+  readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
 }): ReactNode {
   const { epicId, chatId, canMutate, manage } = props;
   const status = useChatRowOwnStatusKind({

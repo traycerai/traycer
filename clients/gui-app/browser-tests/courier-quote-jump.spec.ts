@@ -345,7 +345,7 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
   const SPLIT_SEND_ID = "send-split";
   const SPLIT_RECORD = "record-split";
 
-  async function openSplit(page: Page, mode = "1"): Promise<void> {
+  async function openSplit(page: Page, mode: string): Promise<void> {
     await page.goto(`${fixture("courier-quote-jump")}?split=${mode}`);
     await page.waitForFunction(() => window.__quoteJumpProbe?.ready === true);
     await expect(page.locator(SCROLLER)).toBeVisible();
@@ -355,7 +355,7 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
   test("a person-reply jump lands on the send, with the prose not drawn", async ({
     page,
   }) => {
-    await openSplit(page);
+    await openSplit(page, "1");
     await page.evaluate(
       ([messageId, snippet]) => {
         window.__quoteJumpProbe?.requestJump({
@@ -414,7 +414,7 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
   test("a plain message jump to the same record lands on its trailing row", async ({
     page,
   }) => {
-    await openSplit(page);
+    await openSplit(page, "1");
     await page.evaluate((messageId) => {
       window.__quoteJumpProbe?.requestJump({ kind: "message", messageId });
     }, SPLIT_RECORD);

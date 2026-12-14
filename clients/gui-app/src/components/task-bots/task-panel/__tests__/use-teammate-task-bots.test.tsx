@@ -39,14 +39,31 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useTeammateTaskBots } from "../use-teammate-task-bots";
 
-vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
-  useCloudChatList: vi.fn(),
-}));
-
 type CloudChatListResult = UseQueryResult<
   ResponseOfMethod<HostRpcRegistry, "epic.listCloudChats">,
   HostRpcError
 >;
+
+/** What the hook reads of the list query; the double answers nothing else. */
+type CloudChatListAnswer = Pick<
+  CloudChatListResult,
+  "data" | "isError" | "dataUpdatedAt" | "isFetching"
+> & {
+  readonly refetch: (options: { readonly cancelRefetch: boolean }) => void;
+};
+
+const cloudChatList = vi.hoisted(() => {
+  const state: { answer: CloudChatListAnswer | undefined } = {
+    answer: undefined,
+  };
+  return state;
+});
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatList: vi.fn(
+    (): CloudChatListAnswer | undefined => cloudChatList.answer,
+  ),
+}));
 
 /** The clock the suite holds still: the moment the computer's manifest is first read. */
 const NOW = 1_000_000;
@@ -61,12 +78,12 @@ function listAnswersAt(
   answer: Pick<CloudChatListResult, "data" | "isError">,
   fetchedAt: number,
 ): void {
-  vi.mocked(useCloudChatList).mockReturnValue({
+  cloudChatList.answer = {
     ...answer,
     dataUpdatedAt: fetchedAt,
     isFetching: false,
     refetch,
-  } as unknown as CloudChatListResult);
+  };
 }
 
 /** The rows were fetched after the manifest was read: they state their kinds. */
@@ -153,6 +170,7 @@ afterEach(() => {
   resetNegotiatedManifests();
   vi.mocked(Date.now).mockRestore();
   vi.resetAllMocks();
+  cloudChatList.answer = undefined;
 });
 
 describe("useTeammateTaskBots", () => {

@@ -104,6 +104,7 @@ import {
   stagedExistingTarget,
 } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
+import type { ComposerDictation } from "@/hooks/composer/use-composer-dictation";
 import * as idb from "idb-keyval";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { localEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -662,36 +663,39 @@ vi.mock("@/hooks/composer/use-composer-dictation", async (importOriginal) => {
     mocks.dictation.listeners.add(listener);
     return () => mocks.dictation.listeners.delete(listener);
   };
+  type DictationArgs = Parameters<typeof actual.useComposerDictation>[0];
+  const useFakeComposerDictation = (): ComposerDictation => {
+    const state = useSyncExternalStore(subscribe, () => mocks.dictation.state);
+    const sessionOpen = useSyncExternalStore(
+      subscribe,
+      () => mocks.dictation.sessionOpen,
+    );
+    return {
+      dictationControl:
+        state === "idle"
+          ? null
+          : {
+              state,
+              onToggle: () => undefined,
+              onStop: () => undefined,
+              onCancel: () => undefined,
+              getStream: () => null,
+            },
+      dictationPreparing: null,
+      dictationSessionOpen: sessionOpen,
+    };
+  };
   return {
     ...actual,
     // The real hook, over the faked speech boundary, when a case asks for it;
-    // the flag does not change while a case runs.
-    useComposerDictation: (
-      args: Parameters<typeof actual.useComposerDictation>[0],
-    ) => {
-      if (mocks.dictation.real) return actual.useComposerDictation(args);
-      const state = useSyncExternalStore(
-        subscribe,
-        () => mocks.dictation.state,
-      );
-      const sessionOpen = useSyncExternalStore(
-        subscribe,
-        () => mocks.dictation.sessionOpen,
-      );
-      return {
-        dictationControl:
-          state === "idle"
-            ? null
-            : {
-                state,
-                onToggle: () => undefined,
-                onStop: () => undefined,
-                onCancel: () => undefined,
-                getStream: () => null,
-              },
-        dictationPreparing: null,
-        dictationSessionOpen: sessionOpen,
-      };
+    // the flag does not change while a case runs, so every render of a case
+    // calls the same hook.
+    useComposerDictation: (args: DictationArgs): ComposerDictation => {
+      const dictation: (input: DictationArgs) => ComposerDictation = mocks
+        .dictation.real
+        ? actual.useComposerDictation
+        : useFakeComposerDictation;
+      return dictation(args);
     },
   };
 });

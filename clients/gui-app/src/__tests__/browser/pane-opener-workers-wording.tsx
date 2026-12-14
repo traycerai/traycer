@@ -191,7 +191,10 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 
-function Pane() {
+// Exported (though nothing imports it) because `react(only-export-components)`
+// requires an export from a file with components, as `chat-scroll-model.tsx`'s
+// `Fixture` is.
+export function Pane() {
   const canvas = useEpicCanvasStore(
     (state) => state.canvasByTabId[VIEW_TAB_ID],
   );

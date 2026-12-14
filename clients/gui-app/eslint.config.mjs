@@ -1725,6 +1725,24 @@ const restyleExemptions = [
       },
     ],
   },
+  {
+    // The chat's view eye is a circle around the eye at rest that opens
+    // sideways to its words. Its words sit in a grid column that animates
+    // from `0fr` with its own `ml-0`/`ml-1`, so a gap would hold the circle
+    // open by that gap while the words are shut (`gap-0`), and `px-1.25` is
+    // what centres the eye in the 24px circle. No size widens a circle into
+    // a pill; the shape is this one control's.
+    files: ["src/components/courier/courier-detailed-view-toggle.tsx"],
+    contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
+  },
+  {
+    // The earlier-conversation fold is a Collapsible with no content region
+    // (the earlier rows draw elsewhere): the Collapsible IS the row, two
+    // hairlines either side of its trigger in one flex line, and `gap-3` is
+    // the space between each hairline and the label.
+    files: ["src/components/courier/old-history-fold-row.tsx"],
+    contracts: [{ pattern: "^Collapsible$", allow: ["spacing"] }],
+  },
 ];
 
 // ── App-wide host reads that are RIGHT where they are, exempted per FILE. ──
@@ -3246,7 +3264,9 @@ export default tseslint.config(
     // and the 44px hit-slop `::after` in `mobile-shell-touch-targets.css`
     // spills out of the list's exact fit. The file says so at the call site
     // and a test asserts the literal. The task panel's tabs in the phone's
-    // drawer scroll the same way, so the same holds for them.
+    // drawer scroll the same way, so the same holds for them. The switcher's
+    // "More categories" button at the end of that list is a square touch
+    // target of the same real 44px, so it takes `min-w-[44px]` as well.
     files: [
       "src/components/epic-canvas/mobile/switcher-category-tabs.tsx",
       "src/components/task-bots/task-panel/task-panel.tsx",
@@ -3254,7 +3274,9 @@ export default tseslint.config(
     rules: {
       "shadcn/no-arbitrary-values": [
         "error",
-        { allow: [...sanctionedArbitraryValues, "min-h-[44px]"] },
+        {
+          allow: [...sanctionedArbitraryValues, "min-h-[44px]", "min-w-[44px]"],
+        },
       ],
     },
   },

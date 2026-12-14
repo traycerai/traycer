@@ -24,7 +24,7 @@ function TimelineHeader(): ReactNode {
 function recordGreeting(
   script: "task" | "bot",
   mode: "fixed" | "none",
-  taskId = TASK_ID,
+  taskId: string,
 ): void {
   recordChatGreeting({
     chatId: CHAT_ID,
@@ -37,7 +37,7 @@ function recordGreeting(
 }
 
 function renderGreeting(hidden: boolean): void {
-  recordGreeting("task", "fixed");
+  recordGreeting("task", "fixed", TASK_ID);
   render(
     <LayoutOverrideContext
       value={hidden ? { values: { timestamps: { shown: "hidden" } } } : {}}
@@ -81,7 +81,7 @@ function DrawnAt(): ReactNode {
 describe("the greeting of a bot added to a task", () => {
   afterEach(cleanup);
 
-  function renderBot(opening: TranscriptOpening, taskId = TASK_ID): void {
+  function renderBot(opening: TranscriptOpening, taskId: string): void {
     render(
       <ChatGreetingHeader taskId={taskId} chatId={CHAT_ID} opening={opening}>
         <TimelineHeader />
@@ -91,9 +91,9 @@ describe("the greeting of a bot added to a task", () => {
   }
 
   it("is drawn above the first message of a chat that opens with an ordinary row, and says when it was sent", () => {
-    recordGreeting("bot", "fixed");
+    recordGreeting("bot", "fixed", TASK_ID);
 
-    renderBot("other");
+    renderBot("other", TASK_ID);
 
     expect(screen.getByTestId("chat-greeting-intro")).toBeTruthy();
     expect(screen.getByTestId("drawn-at").textContent).toBe(String(GREETED_AT));
@@ -102,9 +102,9 @@ describe("the greeting of a bot added to a task", () => {
   it.each(["empty", "greeting", "unknown"] as const)(
     "is not drawn over a transcript that opens as %s, and no day is taken from it",
     (opening) => {
-      recordGreeting("bot", "fixed");
+      recordGreeting("bot", "fixed", TASK_ID);
 
-      renderBot(opening);
+      renderBot(opening, TASK_ID);
 
       expect(screen.queryByTestId("chat-greeting-intro")).toBeNull();
       expect(screen.getByTestId("drawn-at").textContent).toBe("null");
@@ -114,25 +114,25 @@ describe("the greeting of a bot added to a task", () => {
   it("is not drawn for a record of another task under the same chat id", () => {
     recordGreeting("bot", "fixed", "another-task");
 
-    renderBot("other");
+    renderBot("other", TASK_ID);
 
     expect(screen.queryByTestId("chat-greeting-intro")).toBeNull();
     expect(screen.getByTestId("drawn-at").textContent).toBe("null");
   });
 
   it("is not drawn for a bot recorded as greeting with nothing", () => {
-    recordGreeting("bot", "none");
+    recordGreeting("bot", "none", TASK_ID);
 
-    renderBot("other");
+    renderBot("other", TASK_ID);
 
     expect(screen.queryByTestId("chat-greeting-intro")).toBeNull();
     expect(screen.getByTestId("drawn-at").textContent).toBe("null");
   });
 
   it("writes nothing to the record it reads, even over an empty transcript", () => {
-    recordGreeting("bot", "fixed");
+    recordGreeting("bot", "fixed", TASK_ID);
 
-    renderBot("empty");
+    renderBot("empty", TASK_ID);
 
     expect(readChatGreeting(CHAT_ID)?.mode).toBe("fixed");
   });

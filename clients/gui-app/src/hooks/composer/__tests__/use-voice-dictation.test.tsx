@@ -953,7 +953,7 @@ describe("useVoiceDictation late final transcript", () => {
   }
 
   /** Stops a session that is already recording, with fake timers armed. */
-  async function recordThenStopAfterStart(result: {
+  function recordThenStopAfterStart(result: {
     readonly current: UseVoiceDictation;
   }) {
     const client = lastSpeechClient();
@@ -996,7 +996,7 @@ describe("useVoiceDictation late final transcript", () => {
     });
     await flushAsync();
     expect(result.current.sessionOpen).toBe(true);
-    const client = await recordThenStopAfterStart(result);
+    const client = recordThenStopAfterStart(result);
 
     advance(FINALIZE_FALLBACK_MS);
     expect(result.current.state).toBe("idle");

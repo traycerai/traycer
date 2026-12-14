@@ -2109,6 +2109,12 @@ const ARTIFACTS_ROW =
 const SIDEBAR_PANELS =
   '[data-layout-inspector] [role="group"][aria-label="Sidebar panels"]';
 
+/** The rail's group ids, for a failure message. */
+function railGroupIds(rail: RailGroupRead | null): string {
+  if (rail === null) return "no rail";
+  return rail.groups.map((entry) => entry.id ?? "?").join(", ");
+}
+
 /**
  * While the editor customizes the rail the stacked pair's icon paints its
  * member count inside its own box; a click on the bottom member's row (it has
@@ -2143,7 +2149,7 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
     ) ?? null;
   if (rail === null || group === null) {
     violations.add(
-      `no group on the rail holds Artifacts (groups: ${rail === null ? "no rail" : rail.groups.map((entry) => entry.id ?? "?").join(", ")})`,
+      `no group on the rail holds Artifacts (groups: ${railGroupIds(rail)})`,
     );
   } else {
     // The count is the pair's two members, painted on the icon's own box.

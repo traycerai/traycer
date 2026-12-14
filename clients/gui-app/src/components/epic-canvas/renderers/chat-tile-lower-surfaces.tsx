@@ -974,7 +974,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                 />
               </ComposerFocusLayoutContext>
               <CourierBareEyeRow
-                hidden={focusLayout && shortKeyboard}
+                hidden={focusLayout ? shortKeyboard : false}
                 frame={bareEyeRowFrame}
               />
               <StopChildrenDialog

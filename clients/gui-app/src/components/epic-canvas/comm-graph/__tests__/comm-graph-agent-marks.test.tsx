@@ -34,7 +34,6 @@ import {
   BOT_MARK,
   expectSavedLook,
   markCounts,
-  MarkTask,
   MARK_HOST_ID,
   NO_MARK,
   THREAD_ID,
@@ -43,6 +42,7 @@ import {
   WORKER_ID,
   WORKER_MARK,
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { MarkTask } from "@/components/task-bots/__tests__/chat-mark-task";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";

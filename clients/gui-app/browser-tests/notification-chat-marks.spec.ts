@@ -43,11 +43,11 @@ declare global {
 }
 
 const ROW_IDS = ["n-bot", "n-worker", "n-thread", "n-unknown"] as const;
-const MARK_TEST_ID: Record<string, string> = {
-  "n-bot": "bot-mascot-bot",
-  "n-worker": "worker-mark",
-  "n-thread": "thread-mark",
-};
+const MARK_TEST_ID: ReadonlyMap<string, string> = new Map([
+  ["n-bot", "bot-mascot-bot"],
+  ["n-worker", "worker-mark"],
+  ["n-thread", "thread-mark"],
+]);
 
 async function load(page: Page, open: boolean): Promise<void> {
   await page.goto(`${fixture("notification-chat-marks")}?open=${open ? 1 : 0}`);
@@ -84,7 +84,7 @@ async function readRow(page: Page, id: string): Promise<RowReading> {
       if (entry === null) throw new Error(`no row ${id}`);
       const slot = entry.querySelector("span[aria-hidden].size-6");
       const markElement =
-        markTestId === undefined
+        markTestId === null
           ? null
           : entry.querySelector(`[data-testid="${markTestId}"]`);
       return {
@@ -106,7 +106,7 @@ async function readRow(page: Page, id: string): Promise<RowReading> {
         ),
       };
     },
-    { id, markTestId: MARK_TEST_ID[id] },
+    { id, markTestId: MARK_TEST_ID.get(id) ?? null },
   );
 }
 

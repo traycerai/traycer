@@ -117,9 +117,9 @@ export function BotsViewProviders(props: {
       }),
     };
   }, [epicId, chatId, hostId]);
-  const router = useMemo(() => {
-    const rootRoute = createRootRoute({
-      component: () => (
+  const router = useMemo(
+    () =>
+      buildRouter(
         <FixtureProviders
           queryClient={parts.queryClient}
           runnerHost={parts.runnerHost}
@@ -130,18 +130,23 @@ export function BotsViewProviders(props: {
               <TabHostContext value={hostId}>{children}</TabHostContext>
             </EpicViewTabContext>
           </EpicSessionContext>
-        </FixtureProviders>
+        </FixtureProviders>,
       ),
-    });
-    const indexRoute = createRoute({
-      getParentRoute: () => rootRoute,
-      path: "/",
-      component: () => null,
-    });
-    return createRouter({
-      routeTree: rootRoute.addChildren([indexRoute]),
-      history: createMemoryHistory({ initialEntries: ["/"] }),
-    });
-  }, [parts, hostId, children]);
+    [parts, hostId, children],
+  );
   return <RouterProvider router={router} />;
+}
+
+/** A one-route router that draws `root` at "/". */
+function buildRouter(root: ReactNode) {
+  const rootRoute = createRootRoute({ component: () => root });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => null,
+  });
+  return createRouter({
+    routeTree: rootRoute.addChildren([indexRoute]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
 }

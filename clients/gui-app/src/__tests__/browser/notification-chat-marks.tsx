@@ -276,7 +276,10 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
-function Page(): ReactNode {
+// Exported (though nothing imports it) because `react(only-export-components)`
+// requires an export from a file with components, as `chat-scroll-model.tsx`'s
+// `Fixture` is.
+export function Page(): ReactNode {
   return (
     <FixtureProviders
       queryClient={queryClient}

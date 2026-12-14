@@ -611,11 +611,10 @@ for (const topCase of TOP_CASES) {
           document.querySelector(`[data-testid="${id}"]`),
         );
         return nodes.every((node, index) => {
-          const previous = nodes[index - 1];
+          const previous = index === 0 ? null : nodes[index - 1];
           return (
             node !== null &&
-            (previous === undefined ||
-              previous === null ||
+            (previous === null ||
               (previous.compareDocumentPosition(node) &
                 Node.DOCUMENT_POSITION_FOLLOWING) !==
                 0)

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
@@ -10,6 +10,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { setCloudChats } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import {
   createNotificationIndicatorsStore,
@@ -237,7 +238,7 @@ function Panel(): ReactNode {
   );
 }
 
-function mount(chats: ReturnType<typeof bot>[]): void {
+function mount(chats: ChatProjection[]): void {
   warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -630,7 +631,7 @@ describe("the Bots filter menu", () => {
   const trigger = (): HTMLElement =>
     screen.getByTestId("task-panel-bots-filter");
 
-  async function openMenu(): Promise<ReturnType<typeof userEvent.setup>> {
+  async function openMenu(): Promise<UserEvent> {
     const user = userEvent.setup();
     await user.click(trigger());
     return user;

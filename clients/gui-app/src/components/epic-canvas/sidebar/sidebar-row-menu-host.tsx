@@ -37,7 +37,7 @@ export function SidebarRowMenuHost(props: {
   readonly containerRef: ((element: HTMLDivElement | null) => void) | null;
   readonly testId: string | undefined;
 }) {
-  const { children, contextMenu } = props;
+  const { children, contextMenu, containerRef, testId, className } = props;
   const [menuMounted, setMenuMounted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   // Losing the menu unmounts the root, open or not; nothing else would close
@@ -133,17 +133,17 @@ export function SidebarRowMenuHost(props: {
   };
   return (
     <div
-      ref={props.containerRef}
+      ref={containerRef}
       data-slot="context-menu-trigger"
       data-state={menuOpen ? "open" : "closed"}
-      data-testid={props.testId}
+      data-testid={testId}
       {...(contextMenu === null ? { "data-disabled": "" } : {})}
       onContextMenu={handleContextMenu}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerEnd}
       onPointerUp={handlePointerEnd}
       onPointerCancel={handlePointerEnd}
-      className={props.className}
+      className={className}
     >
       {children}
       {menuMounted && contextMenu !== null

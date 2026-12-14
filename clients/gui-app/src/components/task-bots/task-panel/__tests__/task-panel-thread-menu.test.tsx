@@ -27,6 +27,7 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   setCloudChats,
   setRunningChats,
@@ -147,7 +148,7 @@ const BOT = "bot-1";
 const LIVE = "t-live";
 const OLD_BOT = "bot-old";
 
-function thread(id: string, title: string, overrides = {}) {
+function thread(id: string, title: string, overrides: Partial<ChatProjection>) {
   return chatProjection(id, {
     title,
     chatKind: "thread",
@@ -160,7 +161,7 @@ function thread(id: string, title: string, overrides = {}) {
   });
 }
 
-function bot(id: string, title: string, overrides = {}) {
+function bot(id: string, title: string, overrides: Partial<ChatProjection>) {
   return chatProjection(id, {
     title,
     chatKind: "bot",
@@ -193,10 +194,10 @@ function published(
   };
 }
 
-function warmTask(extra: ReturnType<typeof chatProjection>[] = []): void {
+function warmTask(extra: ChatProjection[]): void {
   warmEpic(EPIC_ID, [
-    bot(BOT, "Release helper"),
-    thread(LIVE, "Live thread"),
+    bot(BOT, "Release helper", {}),
+    thread(LIVE, "Live thread", {}),
     thread("t-old", "Old thread", { archivedAt: 50 }),
     bot(OLD_BOT, "Retired bot", { archivedAt: 40 }),
     thread("t-old-bot", "Retired bot thread", {
@@ -218,7 +219,7 @@ function warmTask(extra: ReturnType<typeof chatProjection>[] = []): void {
 }
 
 /** The task again, with more chats in it than the shared set holds. */
-function warmTaskWith(extra: ReturnType<typeof chatProjection>[]): void {
+function warmTaskWith(extra: ChatProjection[]): void {
   coolAllEpics();
   warmTask(extra);
 }
@@ -305,7 +306,7 @@ function Tabs(props: { readonly tab: "bots" | "threads" }) {
   );
 }
 
-function renderTab(tab: "bots" | "threads", inDrawer = false): void {
+function renderTab(tab: "bots" | "threads", inDrawer: boolean): void {
   render(
     <QueryClientProvider
       client={
@@ -365,7 +366,7 @@ beforeEach(() => {
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   useTaskPanelStore.setState({ threadFilterByTabId: {} });
   useLeftPanelStore.setState({ chatArchiveVisibilityByEpicId: {} });
-  warmTask();
+  warmTask([]);
 });
 
 afterEach(() => {
@@ -423,7 +424,7 @@ describe.each<MenuKind>(["more", "context"])(
   "an own thread in the Bots tab, from its %s menu",
   (kind) => {
     it("lists Rename, Archive, Share with task and Delete, in that order, and no New child agent or Copy ID", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
       expect(entryLabels()).toEqual(THREAD_MENU);
@@ -431,7 +432,7 @@ describe.each<MenuKind>(["more", "context"])(
 
     it("lists Make private for a task-visible thread", async () => {
       setCloudChats([published(LIVE, "task")]);
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
       expect(entryLabels()).toEqual([
@@ -443,7 +444,7 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it("archives that thread on its own host, and not its bot", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       await userEvent
         .setup()
@@ -467,7 +468,7 @@ describe.each<MenuKind>(["more", "context"])(
 
     it("soft-disables Archive with its reason while the thread works, and sends nothing", async () => {
       setRunningChats([LIVE]);
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
       const archive = await screen.findByTestId(
@@ -485,7 +486,7 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it("sets the thread's cloud row to task-visible from Share with task", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       await userEvent
         .setup()
@@ -507,7 +508,7 @@ describe.each<MenuKind>(["more", "context"])(
 
     it("sets it back to private from Make private", async () => {
       setCloudChats([published(LIVE, "task")]);
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       await userEvent
         .setup()
@@ -529,7 +530,7 @@ describe.each<MenuKind>(["more", "context"])(
 
     it("disables Share with task, with the unpublished reason, when the thread has no cloud row", async () => {
       setCloudChats([]);
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
       const share = await screen.findByTestId(
@@ -546,7 +547,7 @@ describe.each<MenuKind>(["more", "context"])(
 
     it("shows every entry disabled to a person who cannot edit", async () => {
       setRole(null);
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
       const items = await screen.findAllByRole("menuitem");
@@ -555,7 +556,7 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it("opens the delete confirmation, and deleting deletes that thread only", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       const user = userEvent.setup();
       await user.click(
@@ -578,7 +579,7 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it("renames: an input replaces the row, Enter sends the new title", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       const user = userEvent.setup();
       await user.click(
@@ -603,7 +604,7 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it("cancels a rename on Escape, sending nothing", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       const user = userEvent.setup();
       await user.click(
@@ -640,7 +641,7 @@ describe("a thread in the Threads tab", () => {
   it.each<MenuKind>(["more", "context"])(
     "offers the same menu from its %s menu",
     async (kind) => {
-      renderTab("threads");
+      renderTab("threads", false);
       await OPENERS[kind](LIVE);
 
       expect(entryLabels()).toEqual(THREAD_MENU);
@@ -648,7 +649,7 @@ describe("a thread in the Threads tab", () => {
   );
 
   it("archives that thread on its own host", async () => {
-    renderTab("threads");
+    renderTab("threads", false);
     await openMore(LIVE);
     await userEvent
       .setup()
@@ -666,7 +667,7 @@ describe("a thread in the Threads tab", () => {
 describe("Show archived in the Bots tab", () => {
   it("lists an archived thread of a live bot under it, beside the N archived threads line", () => {
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
 
     const rows = screen.getAllByTestId("task-panel-archived-thread-row");
     const old = rows.find((row) => row.dataset.chatId === "t-old");
@@ -685,7 +686,7 @@ describe("Show archived in the Bots tab", () => {
   it("offers Unarchive and Delete on it, and Unarchive restores that thread", async () => {
     setCloudChats([published("t-old", "private")]);
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
     await openMore("t-old");
 
     expect(entryLabels()).toEqual([
@@ -707,7 +708,7 @@ describe("Show archived in the Bots tab", () => {
 
   it("lists an archived bot's archived threads under its row", () => {
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
 
     const botRow = screen.getByTestId("task-panel-archived-bot-row");
     expect(botRow.dataset.chatId).toBe(OLD_BOT);
@@ -716,7 +717,7 @@ describe("Show archived in the Bots tab", () => {
   });
 
   it("lists no archived thread row while Show archived is off", () => {
-    renderTab("bots");
+    renderTab("bots", false);
 
     expect(screen.queryAllByTestId("task-panel-archived-thread-row")).toEqual(
       [],
@@ -727,7 +728,7 @@ describe("Show archived in the Bots tab", () => {
 
 describe("a thread row with no menu", () => {
   it("is a set-aside thread", () => {
-    renderTab("bots");
+    renderTab("bots", false);
     setAside([LIVE]);
 
     const row = screen.getAllByTestId("task-panel-thread-row")[0];
@@ -747,7 +748,7 @@ describe("an archived set-aside thread", () => {
     ({ chatId }) => {
       useDesktopDialogStore.setState({ reportIssueAvailable: true });
       showArchived(true);
-      renderTab("bots");
+      renderTab("bots", false);
       setAside([chatId]);
 
       const row = screen
@@ -770,7 +771,7 @@ describe("an archived set-aside thread", () => {
 
 describe("a live thread that turns set-aside while its menu is open", () => {
   it("closes the menu and sends nothing", async () => {
-    renderTab("bots");
+    renderTab("bots", false);
     await openMore(LIVE);
     expect(entryLabels()).toEqual(THREAD_MENU);
 
@@ -783,7 +784,7 @@ describe("a live thread that turns set-aside while its menu is open", () => {
   });
 
   it("closes the delete confirmation and sends no delete", async () => {
-    renderTab("bots");
+    renderTab("bots", false);
     await openMore(LIVE);
     await userEvent
       .setup()
@@ -822,7 +823,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
       setCloudChats([published("t-blank", "private")]);
       warmTaskWith([thread("t-blank", "", { archivedAt: 60, ...extra })]);
       showArchived(true);
-      renderTab("bots");
+      renderTab("bots", false);
 
       expect(archivedRow("t-blank").textContent).toContain(FALLBACK);
       const line = screen.getByTestId("task-panel-archived-threads-row");
@@ -856,7 +857,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
     setCloudChats([published("t-anchored", "private")]);
     warmTaskWith([thread("t-anchored", "", { anchorMessageId: "message-2" })]);
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
     await openMore("t-anchored");
     await userEvent
       .setup()
@@ -892,7 +893,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
       }),
     ]);
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
 
     const botRow = screen
       .getAllByTestId("task-panel-archived-bot-row")
@@ -930,7 +931,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
       }),
     ]);
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
 
     expect(
       screen
@@ -949,7 +950,7 @@ describe.each<{ tab: "bots" | "threads" }>([
   { tab: "threads" },
 ])("an open delete confirmation in the $tab tab", ({ tab }) => {
   async function openConfirmation(): Promise<void> {
-    renderTab(tab);
+    renderTab(tab, false);
     await openMore(LIVE);
     await userEvent
       .setup()

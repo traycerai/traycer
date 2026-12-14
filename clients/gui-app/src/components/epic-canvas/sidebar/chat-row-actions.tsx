@@ -76,6 +76,7 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   describeTreeDeleteDisclosure,
   selectNestedAgentsKnown,
+  type TreeDeleteDisclosure,
 } from "@/lib/epic-tree-cascade";
 import { useEpicNodeArchived, useEpicNodeHostId } from "@/lib/epic-selectors";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -781,7 +782,7 @@ export interface ChatRowManage {
     readonly perform: () => void;
     readonly confirm: () => void;
     readonly pending: boolean;
-    readonly disclosure: ReturnType<typeof describeTreeDeleteDisclosure>;
+    readonly disclosure: TreeDeleteDisclosure;
   };
 }
 

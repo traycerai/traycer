@@ -4,7 +4,6 @@ import {
   useRef,
   useState,
   type ComponentPropsWithRef,
-  type CSSProperties,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -85,7 +84,9 @@ export function TaskListRow(props: {
    * Reads whether anything in the task shows an unread failure and draws
    * with it: the row's marks sit inside what it returns.
    */
-  readonly withFailed: (draw: (failed: boolean) => ReactNode) => ReactNode;
+  readonly renderWithFailed: (
+    draw: (failed: boolean) => ReactNode,
+  ) => ReactNode;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   /**
@@ -125,7 +126,7 @@ export function TaskListRow(props: {
   // The least width the marks hold, which the cell around them keeps;
   // `null` while no label shows, when the marks keep their own width.
   const [marksMin, setMarksMin] = useState<number | null>(null);
-  const markNode = props.withFailed((failed) => (
+  const markNode = props.renderWithFailed((failed) => (
     <RowState
       onMarksMin={setMarksMin}
       named={typeof props.title === "string"}
@@ -247,7 +248,14 @@ function RowTitle(props: {
       ) : null}
       <span
         data-testid="task-list-row-name"
-        style={kept ? nameFloorStyle(floor) : undefined}
+        // The name's floor as its flex basis, which it gives up only after the
+        // marks beside it have shrunk to their least width: its share of any
+        // shrinking is a thousandth of theirs, so while they can still fold,
+        // they fold. Where the line holds neither the floor nor the marks'
+        // least width (the selected row of a 192px list, with the meter and
+        // both labels), the name narrows rather than the meter being cut.
+        // A literal, so the style rule can read it.
+        style={kept ? { flexBasis: floor, flexShrink: 0.001 } : undefined}
         className={cn(
           SIDE_TAB_TITLE_CLASS,
           "flex min-w-0 flex-1 items-center truncate",
@@ -268,18 +276,6 @@ function RowTitle(props: {
       </span>
     </>
   );
-}
-
-/**
- * The name's floor as its flex basis, which it gives up only after the marks
- * beside it have shrunk to their least width: its share of any shrinking is
- * a thousandth of theirs, so while they can still fold, they fold. Where the
- * line holds neither the floor nor the marks' least width (the selected row
- * of a 192px list, with the meter and both labels), the name narrows rather
- * than the meter being cut.
- */
-function nameFloorStyle(floor: number): CSSProperties {
-  return { flexBasis: floor, flexShrink: 0.001 };
 }
 
 /** Whether a row's card is shut, opened by the pointer or focus, or opened by its opener. */
@@ -814,15 +810,16 @@ function LabelsMeasure(props: {
   readonly needsYou: string | null;
   readonly failed: boolean;
 }): ReactNode {
+  const { measureRef, needsYou, failed } = props;
   const line = (glyph: boolean): ReactNode => (
     <span className="flex w-max items-center gap-1.5 whitespace-nowrap">
-      {props.needsYou === null ? null : (
+      {needsYou === null ? null : (
         <span className="flex items-center gap-1">
           <NeedsYouDot />
-          {glyph ? null : <span>{props.needsYou}</span>}
+          {glyph ? null : <span>{needsYou}</span>}
         </span>
       )}
-      {props.failed ? (
+      {failed ? (
         <span className="flex">
           {/* The Failed chip's shape, without its test id. */}
           {glyph ? <FailedIcon /> : <Badge variant="destructive">Failed</Badge>}
@@ -832,7 +829,7 @@ function LabelsMeasure(props: {
   );
   return (
     <span
-      ref={props.measureRef}
+      ref={measureRef}
       aria-hidden
       inert
       // No width of its own and clipped, so its lines (each its own full
