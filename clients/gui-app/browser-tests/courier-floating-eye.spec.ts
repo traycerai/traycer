@@ -273,21 +273,16 @@ test.describe("short pane with find bar and minimap rail", () => {
     deviceScaleFactor: 1,
   });
 
-  test("moves left of the minimap rail and a real click switches the view without opening the minimap", async ({
-    page,
-  }) => {
-    await openScrollingChat(page, { width: 360, detailed: true });
-
+  async function expectEyeClearsRailAndClicks(page: Page): Promise<void> {
     const eye = page.locator(EYE);
     const rail = page.locator(MINIMAP_GROUP);
     const minimapButton = page.locator(MINIMAP_BUTTON);
     const findBar = page.locator(FIND_BAR);
 
-    await expect(rail).toBeVisible();
-    await expect(minimapButton).toHaveAttribute("aria-expanded", "false");
-
-    await page.evaluate(() => window.__eyeProbe?.openFind());
     await expect(findBar).toBeVisible();
+    await expect(rail).toBeVisible();
+    await expect(eye).toHaveAttribute("aria-pressed", "true");
+    await expect(minimapButton).toHaveAttribute("aria-expanded", "false");
 
     await expect
       .poll(async () => {
@@ -312,6 +307,36 @@ test.describe("short pane with find bar and minimap rail", () => {
     await expect(eye).toHaveAttribute("aria-pressed", "false");
     await expect(minimapButton).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByTestId("chat-turn-minimap-card")).toHaveCount(0);
+  }
+
+  test("moves left of the minimap rail and a real click switches the view without opening the minimap", async ({
+    page,
+  }) => {
+    await openScrollingChat(page, { width: 360, detailed: true });
+    await page.evaluate(() => window.__eyeProbe?.openFind());
+    await expectEyeClearsRailAndClicks(page);
+  });
+
+  test("clears the minimap rail when Detailed view and the find bar open in the same turn", async ({
+    page,
+  }) => {
+    await openScrollingChat(page, { width: 360, detailed: false });
+    await page.evaluate(() => {
+      window.__eyeProbe?.chooseView(true);
+      window.__eyeProbe?.openFind();
+    });
+    await expectEyeClearsRailAndClicks(page);
+  });
+
+  test("clears the minimap rail when the find bar is already open and Detailed view is chosen afterwards", async ({
+    page,
+  }) => {
+    await openScrollingChat(page, { width: 360, detailed: false });
+    await page.evaluate(() => window.__eyeProbe?.openFind());
+    await expect(page.locator(FIND_BAR)).toBeVisible();
+
+    await page.evaluate(() => window.__eyeProbe?.chooseView(true));
+    await expectEyeClearsRailAndClicks(page);
   });
 });
 
