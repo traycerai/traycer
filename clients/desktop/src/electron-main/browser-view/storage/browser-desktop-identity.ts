@@ -569,13 +569,11 @@ export async function attestHybridDesktopIdentity(input: {
       clearHybridIdentityIf(hybridSource);
       return null;
     }
-    failingHybrid = null;
 
     // A published sidecar may be visible before its directory entry is durable.
     if (hybridSource === null) return null;
     await awaitHybridDirectoryDurable(hybridSource);
 
-    failingHybrid = hybridSource;
     const bytes = canonicalHybridDesktopIdentityAttestBytes({
       ...input,
       publicKey: classical.publicKey,
