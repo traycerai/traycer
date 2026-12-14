@@ -661,7 +661,7 @@ export function dropSystemTab(kind: SystemModalKind): void {
     useTabsStore.getState().closeSystemTab(kind);
 }
 
-type SystemModalKind = "settings" | "history";
+export type SystemModalKind = "settings" | "history";
 
 const SYSTEM_MODAL_FLAG = {
   settings: "settingsOverlay",
@@ -707,6 +707,25 @@ function withSystemModal(
     ...withOverlayCleared(routeSearch(search, prev)),
     [SYSTEM_MODAL_FLAG[kind]]: true,
   });
+}
+
+/**
+ * Sets what the modal replacing the Settings or History page at `location`
+ * shows (Settings' section; History's search and scope), and returns which
+ * modal that is. Done before any navigation, so what the page itself keeps as
+ * it unmounts (History's typed but unwritten query) lands after it.
+ */
+export function prepareSystemPageModal(
+  location: TabNavigationLocation,
+): SystemModalKind {
+  if (isHistoryPath(location.pathname)) {
+    seedHistoryModalFrom(location.search);
+    return "history";
+  }
+  useSettingsSectionStore
+    .getState()
+    .setSection(settingsSectionFromPath(location.pathname));
+  return "settings";
 }
 
 /** The system modal `search` has open, if any. */
@@ -2029,6 +2048,16 @@ export class TabNavigationController {
   }
 
   /**
+   * Opens the `kind` modal that `prepareSystemPageModal` already set up, for a
+   * page left by a step back through history before the modal opens.
+   */
+  showPreparedSystemModal(navigate: NavigateFn, kind: SystemModalKind): void {
+    if (!this.hydrationReady) return;
+    this.navigator = navigate;
+    this.showSystemModal(navigate, kind);
+  }
+
+  /**
    * Opens the modal a Settings or History intent asks for while they show as
    * modals (`systemModalsShowAsModals`); `false` for any other intent, or
    * while they show as pages.
@@ -2054,15 +2083,7 @@ export class TabNavigationController {
     navigate: NavigateFn,
     location: TabNavigationLocation,
   ): void {
-    if (isHistoryPath(location.pathname)) {
-      seedHistoryModalFrom(location.search);
-      this.showSystemModal(navigate, "history");
-      return;
-    }
-    useSettingsSectionStore
-      .getState()
-      .setSection(settingsSectionFromPath(location.pathname));
-    this.showSystemModal(navigate, "settings");
+    this.showSystemModal(navigate, prepareSystemPageModal(location));
   }
 
   /**

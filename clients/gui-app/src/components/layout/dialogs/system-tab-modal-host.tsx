@@ -53,7 +53,12 @@ export function SystemTabModalHost(): ReactNode {
     };
   }, [gateOpen]);
   useSystemPageBecomesModal();
-  const open = modal.active !== null;
+  // A modal flag the URL carries while the gate is closed (this host mounted
+  // only for Settings' routed page) is not drawn: the modals open over the
+  // running app, and History needs a host the gate is still waiting for. It
+  // shows once the gate opens.
+  const shown = gateOpen ? modal.active : null;
+  const open = shown !== null;
   const editingTheme = useThemeLibraryStore((state) => state.draft !== null);
   // The one observer of this window's Settings opening and closing, which is
   // what ends Settings ▸ Rules' unsaved edit: always mounted, so it sees the
@@ -63,7 +68,7 @@ export function SystemTabModalHost(): ReactNode {
     (state) => state.systemTabs.settings !== null,
   );
   useRulesEditLifetime(
-    modal.active?.kind === "settings" || settingsTabOpen,
+    shown?.kind === "settings" || settingsTabOpen,
     settingsTabOpen,
   );
 
@@ -86,9 +91,9 @@ export function SystemTabModalHost(): ReactNode {
         if (!next && !editingTheme) modal.close();
       }}
     >
-      {modal.active === null ? null : (
+      {shown === null ? null : (
         <ModalHostSurface
-          active={modal.active}
+          active={shown}
           editingTheme={editingTheme}
           onClose={modal.close}
           onPromote={modal.promoteToTab}

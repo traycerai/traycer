@@ -156,6 +156,13 @@ export function useRouteHistorySearchState(
       if (dispatchingOwnNavigationRef.current) {
         return;
       }
+      // A query typed but not yet written to the URL is still what the person
+      // sees: keep it as the History search memory, so the modal this page
+      // may be turning into (a widened window) and the next History open
+      // show it. A link that brings its own search overwrites it after.
+      const liveQuery = pendingQueryRef.current ?? latestDraftQueryRef.current;
+      if (liveQuery !== null)
+        useHistorySearchStore.getState().update({ query: liveQuery });
       cancelPendingTimer();
       latestDraftQueryRef.current = null;
       inFlightWritesRef.current = [];

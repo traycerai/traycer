@@ -24,6 +24,7 @@ import {
 import {
   activateTabIntent,
   dropSystemTab,
+  prepareSystemPageModal,
   systemModalReplacesPath,
   systemModalsShowAsModals,
   tabNavigationController,
@@ -459,17 +460,17 @@ export function useSystemPageBecomesModal(): void {
       state: location.state,
       search: location.search,
     };
-    const showModal = (): void => {
-      tabNavigationController.showSystemPageAsModal(router.navigate, page);
-    };
     const steps = widened ? stepsBackBehindSystemPages(router.history) : null;
     if (steps === null) {
-      showModal();
+      tabNavigationController.showSystemPageAsModal(router.navigate, page);
       return;
     }
+    // What the modal shows is taken from the page now, before stepping back
+    // leaves it.
+    const kind = prepareSystemPageModal(page);
     const unsubscribe = router.subscribe("onResolved", () => {
       unsubscribe();
-      showModal();
+      tabNavigationController.showPreparedSystemModal(router.navigate, kind);
     });
     router.history.go(-steps);
   }, [
