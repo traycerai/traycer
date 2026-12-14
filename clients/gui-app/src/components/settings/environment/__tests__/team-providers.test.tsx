@@ -514,13 +514,28 @@ describe("TeamProviders items", () => {
   });
 
   it("edits a pack policy against its revision for an editor and shows a viewer the text", async () => {
-    const editor = mountTeamPage(poolSource("editor"), {
+    apiKeyPageHost.viewerId = "team-test-user";
+    const providerHandlers = {
       ...handlers(() => [pack("1.2.0", 3)]),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 4,
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+      "providers.list": () => ({
+        providers: [
+          { ...providerState("claude-code", null), packId: "claude-pack" },
+        ],
+        native: null,
       }),
-    });
+    };
+    const editor = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...providerHandlers,
+        "environment.configuration.items.put": () => ({
+          outcome: "saved",
+          revision: 4,
+        }),
+      },
+      { "providers.list": { major: 10, minor: 20 } },
+    );
     const { unmount } = render(<TeamProviders />, { wrapper: editor.Wrapper });
 
     await userEvent.click(
@@ -545,9 +560,10 @@ describe("TeamProviders items", () => {
     unmount();
     cleanup();
     resetTeamPageHarness();
-    const viewer = mountTeamPage(
+    const viewer = mountVerifiedTeamProvidersPage(
       poolSource("viewer"),
-      handlers(() => [pack("1.2.0", 3)]),
+      providerHandlers,
+      { "providers.list": { major: 10, minor: 20 } },
     );
     render(<TeamProviders />, { wrapper: viewer.Wrapper });
     await userEvent.click(

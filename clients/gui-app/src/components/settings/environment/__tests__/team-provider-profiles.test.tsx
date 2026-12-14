@@ -1,6 +1,7 @@
 import "./team-provider-profiles-test-support";
 import { teamOpenLink } from "./team-provider-profiles-test-support";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -9,7 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
@@ -52,6 +53,10 @@ import {
   handlers,
   claudeLoginProviderRow,
 } from "./team-providers-test-support";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("TeamProviders profiles", () => {
   it("reads only team records through the real boundary and verified app session", async () => {
@@ -437,24 +442,29 @@ describe("TeamProviders profiles", () => {
     });
 
     setTeamPageHostDirectoryAvailability(hostId, false);
+    vi.useFakeTimers();
     if (startResolution.resolve === null)
       throw new Error("startLogin did not begin");
     startResolution.resolve(teamLoginStartedAnswer());
-    await waitFor(() => {
-      expect(teamOpenLink).toHaveBeenCalledTimes(1);
-      expect(
-        screen.getByRole("dialog", { name: "Add a profile" }),
-      ).toBeTruthy();
-      expect(awaitCount).toBe(0);
+    await act(async () => {
+      await Promise.resolve();
     });
+    expect(teamOpenLink).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("dialog", { name: "Add a profile" })).toBeTruthy();
+    expect(awaitCount).toBe(0);
+    expect(hostIdsOf(harness, "providers.awaitLogin")).toEqual([]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_001);
+    });
+    expect(hostIdsOf(harness, "providers.awaitLogin")).toEqual([]);
+    expect(awaitCount).toBe(0);
 
     setTeamPageHostDirectoryAvailability(hostId, true);
-    await waitFor(
-      () => {
-        expect(hostIdsOf(harness, "providers.awaitLogin")).toEqual([hostId]);
-      },
-      { timeout: 6_500 },
-    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_001);
+    });
+    expect(hostIdsOf(harness, "providers.awaitLogin")).toEqual([hostId]);
     expect(hostIdsOf(harness, "providers.startLogin")).toEqual([hostId]);
     expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
     expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
