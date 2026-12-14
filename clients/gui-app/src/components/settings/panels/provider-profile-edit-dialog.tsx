@@ -24,6 +24,7 @@ import {
   type ProviderProfileAccentColor,
   type ProviderProfileApiKeyState,
 } from "@traycer/protocol/host/provider-schemas";
+import { localSignInLabel } from "@traycer/protocol/host/agent/gui/profile-label";
 import { providerApiKeyPlaceholder } from "@/lib/providers/provider-api-key-placeholder";
 import { CopyTextButton } from "@/components/copy-text-button";
 import {
@@ -943,7 +944,11 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
     committedAccentColorOverride === undefined
       ? props.profile.accentColor
       : committedAccentColorOverride;
-  const trimmedLabel = label.trim();
+  const enteredLabel = label.trim();
+  const trimmedLabel =
+    props.profile.kind === "ambient"
+      ? localSignInLabel(enteredLabel)
+      : enteredLabel;
   const savePending = renameProfile.isPending || recolorProfile.isPending;
   const changed =
     trimmedLabel !== committedLabel || accentColor !== committedAccentColor;
@@ -1000,6 +1005,8 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
     if (trimmedLabel !== committedLabel) {
       renameProfile.rename(providerId, trimmedLabel, (renamed) => {
         setCommittedLabel(renamed);
+        if (enteredLabel !== trimmedLabel)
+          setLabel((current) => (current === label ? renamed : current));
         recolorIfNeeded();
       });
       return;

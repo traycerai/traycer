@@ -203,6 +203,7 @@ export interface FallbackTupleIdentity {
   readonly providerLabel: string;
   /** The profile's label, "Local sign-in", or a short id prefix. */
   readonly profileLabel: string;
+  readonly profileId: string | null;
   readonly harnessId: GuiHarnessId;
   readonly model: string;
   /** `null` for a harness with no provider CLI - the chip degrades to the model. */
@@ -968,6 +969,7 @@ export function fallbackTupleIdentity(
   return {
     providerLabel: fallbackProviderLabelForHarness(harnessId),
     profileLabel: labelFor(tuple.profileId),
+    profileId: tuple.profileId,
     harnessId,
     // The CATALOGUE label, degrading to the slug when nothing can say. Every
     // surface reads `identity.model`, so resolving it here is what stops one

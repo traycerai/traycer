@@ -9,7 +9,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Badge } from "@/components/ui/badge";
-import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
+import {
+  LOCAL_SIGN_IN_LABEL,
+  localSignInOnComputer,
+} from "@traycer/protocol/host/agent/gui/profile-label";
 import { Kbd } from "@/components/ui/kbd";
 import { Switch } from "@/components/ui/switch";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -218,6 +221,14 @@ function ProfileDropdownView({
   const triggerProfile = checkedProfile ?? unresolvedTriggerProfile;
   const unlistedLabel =
     pin.kind === "row" ? "" : unlistedProfilePinText(pin.kind);
+  const triggerIdentity =
+    triggerProfile === null
+      ? { label: unlistedLabel, badge: null }
+      : profileDropdownIdentity(
+          triggerProfile,
+          showTerminalBadge,
+          terminalComputerName,
+        );
   const activeCommitId =
     triggerProfile === null ? null : profileCommitId(triggerProfile);
   const [open, setOpen] = useState(false);
@@ -275,19 +286,17 @@ function ProfileDropdownView({
               type="button"
               aria-label={profileTriggerAccessibleLabel(
                 providerLabel,
-                triggerProfile,
-                showTerminalBadge,
-                unlistedLabel,
+                triggerIdentity,
+                triggerProfile?.enabled ?? true,
               )}
               className="flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-transparent px-2.5 text-ui-sm text-foreground outline-none transition-colors hover:bg-input/30 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-open:bg-input/30 dark:bg-input/30 dark:hover:bg-input/50"
             >
               <ProfileTriggerContents
                 profile={triggerProfile}
-                unlistedLabel={unlistedLabel}
+                identity={triggerIdentity}
                 besideSwitch={
                   triggerProfile !== null && eligibilityControls !== null
                 }
-                showTerminalBadge={showTerminalBadge}
               />
               <ChevronDown
                 data-slot="profile-dropdown-chevron"
@@ -406,27 +415,22 @@ function ProfileDropdownView({
 
 function profileTriggerAccessibleLabel(
   providerLabel: string,
-  profile: ProviderProfile | null,
-  showTerminalBadge: boolean,
-  unlistedLabel: string,
+  identity: ProfileDropdownIdentity,
+  enabled: boolean,
 ): string {
-  if (profile === null) {
-    return `${providerLabel} profile: ${unlistedLabel}`;
-  }
-  return `${providerLabel} profile: ${profileDisplayLabel(profile)}${terminalBadgeSuffix(profile, showTerminalBadge)}${profile.enabled ? "" : ", Disabled"}`;
+  return `${providerLabel} profile: ${accessibleProfileIdentity(identity)}${enabled ? "" : ", Disabled"}`;
 }
 
 function ProfileTriggerContents(props: {
   readonly profile: ProviderProfile | null;
-  readonly unlistedLabel: string;
+  readonly identity: ProfileDropdownIdentity;
   readonly besideSwitch: boolean;
-  readonly showTerminalBadge: boolean;
 }): ReactNode {
-  const { profile } = props;
+  const { profile, identity } = props;
   if (profile === null) {
     return (
       <span className="min-w-0 flex-1 truncate text-left font-medium">
-        {props.unlistedLabel}
+        {identity.label}
       </span>
     );
   }
@@ -447,12 +451,9 @@ function ProfileTriggerContents(props: {
         )}
       >
         <span className="min-w-0 flex-1 truncate text-left font-medium">
-          {profileDisplayLabel(profile)}
+          {identity.label}
         </span>
-        <TerminalProfileBadge
-          profile={profile}
-          show={props.showTerminalBadge}
-        />
+        <LocalSignInBadge label={identity.badge} />
         {!profile.enabled ? (
           <span className="shrink-0 text-muted-foreground">Disabled</span>
         ) : null}
@@ -481,7 +482,7 @@ interface ProfileDropdownRowContext {
 interface ProfileDropdownRowState {
   readonly statusSuffix: string | null;
   readonly commitId: string | null;
-  readonly label: string;
+  readonly identity: ProfileDropdownIdentity;
   readonly shortcutHint: ProfileDropdownShortcutHint | null;
   readonly usageEntry: ProfileDropdownUsageEntry | undefined;
   readonly selected: boolean;
@@ -536,7 +537,7 @@ function ProfileDropdownRow(props: {
   return (
     <div
       role="group"
-      aria-label={`${state.label} profile controls`}
+      aria-label={`${state.identity.label} profile controls`}
       className={cn(
         "flex w-full items-center gap-1 rounded-sm pr-1",
         profileRowFaded(props.profile, state, enablementPending) &&
@@ -548,7 +549,7 @@ function ProfileDropdownRow(props: {
         controls={props.context.eligibilityControls}
         profile={props.profile}
         commitId={state.commitId}
-        label={state.label}
+        label={state.identity.label}
         selectionId={selectionId}
         pending={enablementPending}
         disabledReason={enablementDisabledReason}
@@ -622,7 +623,6 @@ function ProfileSelectionControl(props: {
         state={state}
         enablementPending={props.enablementPending}
         terminalComputerName={context.terminalComputerName}
-        showTerminalBadge={context.showTerminalBadge}
       />
       {visibleDisabledReason !== null ? (
         <span className="pl-5.5 text-left text-overline leading-tight text-muted-foreground">
@@ -638,7 +638,6 @@ function ProfileSelectionContents(props: {
   readonly state: ProfileDropdownRowState;
   readonly enablementPending: boolean;
   readonly terminalComputerName: string | null;
-  readonly showTerminalBadge: boolean;
 }): ReactNode {
   const { profile, state } = props;
   const terminalLine = profileTerminalAccountLine(
@@ -661,11 +660,11 @@ function ProfileSelectionContents(props: {
       <span className="flex min-w-0 flex-1 items-center gap-2">
         {terminalLine === null ? (
           <span className={cn("min-w-0 truncate", nameGrows && "flex-1")}>
-            {state.label}
+            {state.identity.label}
           </span>
         ) : (
           <span className={cn("flex min-w-0 flex-col", nameGrows && "flex-1")}>
-            <span className="truncate">{state.label}</span>
+            <span className="truncate">{state.identity.label}</span>
             <span className="truncate text-overline text-muted-foreground">
               {terminalLine}
             </span>
@@ -676,10 +675,7 @@ function ProfileSelectionContents(props: {
             <ProfileOtherNameChips otherNames={otherNames} />
           </span>
         )}
-        <TerminalProfileBadge
-          profile={profile}
-          show={props.showTerminalBadge}
-        />
+        <LocalSignInBadge label={state.identity.badge} />
         <ProfileEnablementLabel
           enabled={profile.enabled}
           pending={props.enablementPending}
@@ -889,7 +885,11 @@ function computeProfileRowState(input: {
     input.offersSignIns,
   );
   const commitId = profileCommitId(input.profile);
-  const label = profileDisplayLabel(input.profile);
+  const identity = profileDropdownIdentity(
+    input.profile,
+    input.showTerminalBadge,
+    input.terminalComputerName,
+  );
   const shortcutHint = input.shortcutHintForIndex(input.index);
   const usageEntry = input.usagePresentation?.entries.get(commitId);
   const selected =
@@ -902,14 +902,13 @@ function computeProfileRowState(input: {
     input.disabledPickRefused,
   );
   const accessibleLabel = profileRowAccessibleLabel({
-    label,
+    identity,
     profile: input.profile,
     selected,
     statusSuffix,
     usageEntry,
     admissionReason: admission?.reason ?? refusedPickReason,
     enabled: input.profile.enabled,
-    showTerminalBadge: input.showTerminalBadge,
     terminalLine: profileTerminalAccountLine(
       input.profile,
       input.terminalComputerName,
@@ -918,7 +917,7 @@ function computeProfileRowState(input: {
   return {
     statusSuffix,
     commitId,
-    label,
+    identity,
     shortcutHint,
     usageEntry,
     selected,
@@ -959,34 +958,43 @@ function admissionTooltipRow(
   );
 }
 
-/** Marks the terminal/default-CLI-login profile next to its name, on both the
- *  closed trigger and the open rows, where the caller shows it. */
-function TerminalProfileBadge(props: {
-  readonly profile: ProviderProfile;
-  readonly show: boolean;
-}): ReactNode {
-  if (props.profile.kind !== "ambient" || !props.show) return null;
+interface ProfileDropdownIdentity {
+  readonly label: string;
+  readonly badge: string | null;
+}
+
+function profileDropdownIdentity(
+  profile: ProviderProfile,
+  showTerminalBadge: boolean,
+  computerName: string | null,
+): ProfileDropdownIdentity {
+  const label = profileDisplayLabel(profile);
+  if (profile.kind !== "ambient" || !showTerminalBadge) {
+    return { label, badge: null };
+  }
+  const localSignIn = localSignInOnComputer(computerName);
+  return label === LOCAL_SIGN_IN_LABEL
+    ? { label: localSignIn, badge: null }
+    : { label, badge: localSignIn };
+}
+
+function accessibleProfileIdentity(identity: ProfileDropdownIdentity): string {
+  return identity.badge === null
+    ? identity.label
+    : `${identity.label}, ${identity.badge}`;
+}
+
+function LocalSignInBadge(props: { readonly label: string | null }): ReactNode {
+  if (props.label === null) return null;
   return (
-    <Badge variant="muted" className="h-5 shrink-0" size="xs">
-      {LOCAL_SIGN_IN_LABEL}
+    <Badge variant="muted" className="h-5 max-w-1/2" size="xs">
+      <span className="truncate">{props.label}</span>
     </Badge>
   );
 }
 
-/** Restates the visual `TerminalProfileBadge` for aria-labels - both the
- *  trigger and the rows carry aria-labels that replace their text content, so
- *  the badge is invisible to AT without this suffix. */
-function terminalBadgeSuffix(
-  profile: ProviderProfile,
-  showTerminalBadge: boolean,
-): string {
-  return profile.kind === "ambient" && showTerminalBadge
-    ? `, ${LOCAL_SIGN_IN_LABEL}`
-    : "";
-}
-
 function profileRowAccessibleLabel(input: {
-  readonly label: string;
+  readonly identity: ProfileDropdownIdentity;
   readonly profile: ProviderProfile;
   readonly selected: boolean;
   readonly statusSuffix: string | null;
@@ -998,7 +1006,6 @@ function profileRowAccessibleLabel(input: {
    *  perceivable to them at all. */
   readonly admissionReason: string | null;
   readonly enabled: boolean;
-  readonly showTerminalBadge: boolean;
   readonly terminalLine: string | null;
 }): string {
   const terminalLine =
@@ -1006,7 +1013,7 @@ function profileRowAccessibleLabel(input: {
   const otherNames = profileOtherNames(input.profile);
   const otherNamesText =
     otherNames.length === 0 ? "" : `, ${otherNamesAccessibleText(otherNames)}`;
-  const label = `${input.label}${terminalBadgeSuffix(input.profile, input.showTerminalBadge)}${terminalLine}${otherNamesText}`;
+  const label = `${accessibleProfileIdentity(input.identity)}${terminalLine}${otherNamesText}`;
   const base = profileRowAccessibleLabelBase(input, label);
   const eligibility = input.enabled ? base : `${base}, Disabled`;
   if (input.admissionReason === null) return eligibility;

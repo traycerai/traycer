@@ -20,7 +20,6 @@ import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
   listOffersSignIns,
   profileCommitId,
-  profileTerminalAccountLine,
   removedProfilesForProvider,
   resolveProfilePin,
   type ProfileRowAdmission,
@@ -218,10 +217,11 @@ interface PickerProfileDropdownViewInput {
   readonly offersSignIns: boolean;
 }
 
-// The directory is read only when a row that is this computer's Terminal login is listed.
+// Only read the directory when a row needs to name its local sign-in's computer.
 function PickerProfileDropdownView(input: PickerProfileDropdownViewInput) {
   return input.props.profiles.some(
-    (profile) => profileTerminalAccountLine(profile, null) !== null,
+    (profile) =>
+      profile.kind === "ambient" || profile.terminalOnThisComputer === true,
   ) ? (
     <PickerProfileDropdownWithComputerName {...input} />
   ) : (

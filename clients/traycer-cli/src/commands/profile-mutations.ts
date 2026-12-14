@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline/promises";
+import { localSignInLabel } from "@traycer/protocol/host/agent/gui/profile-label";
 import type {
   ProviderId,
   ProviderProfileActionV22,
@@ -128,12 +129,15 @@ export function buildProfileRenameCommand(opts: {
   return async () => {
     const providerId = parseProviderArgument(opts.provider);
     const typed = parseProfileArgument(opts.profile);
-    const label = parseProfileLabel(opts.label);
+    const requestedLabel = parseProfileLabel(opts.label);
     const { row, request, record, binding } = await readListedProfile(
       providerId,
       typed,
     );
     let profileId = row?.profileId ?? typed;
+    const label = isAmbientProfileId(profileId)
+      ? localSignInLabel(requestedLabel)
+      : requestedLabel;
     let savedLabel = label;
     if (record !== null) {
       const named = await withRecordSignIn(

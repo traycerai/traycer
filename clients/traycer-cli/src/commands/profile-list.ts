@@ -5,6 +5,7 @@ import {
   type ProviderProfilePersonNotice,
 } from "@traycer/protocol/host/provider-schemas";
 import {
+  LOCAL_SIGN_IN_LABEL,
   localSignInLabel,
   localSignInOnComputer,
 } from "@traycer/protocol/host/agent/gui/profile-label";
@@ -146,9 +147,13 @@ function formatProfileList(
 
 /** `status` is the app's word for the account, printed in place of the raw sign-in word. */
 function cellsOf(row: ProfileListRow, status: string | null): string[] {
+  const label =
+    row.kind === "ambient" && row.label === LOCAL_SIGN_IN_LABEL
+      ? localSignInOnComputer(null)
+      : row.label;
   return [
     printable(row.profileId),
-    printable(row.label),
+    printable(label),
     row.email === null ? "-" : printable(row.email),
     row.enabled ? "enabled" : "disabled",
     status ?? row.authStatus,
@@ -162,7 +167,8 @@ function cellsOf(row: ProfileListRow, status: string | null): string[] {
  */
 function detailLinesOf(row: ProfileListRow): string[] {
   return [
-    ...(row.terminalOnThisComputer === true
+    ...(row.terminalOnThisComputer === true ||
+    (row.kind === "ambient" && row.label !== LOCAL_SIGN_IN_LABEL)
       ? [localSignInOnComputer(null)]
       : []),
     ...(row.otherNames === undefined

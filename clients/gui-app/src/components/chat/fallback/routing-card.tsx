@@ -1,4 +1,3 @@
-import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
@@ -1024,22 +1023,23 @@ function combinedHeadline(
  * the provider because the ambient account has no name of its own.
  */
 function resetHeadline(preferred: FallbackTupleIdentity): string {
-  if (preferred.profileLabel === LOCAL_SIGN_IN_LABEL) {
-    return `${preferred.providerLabel}'s ${LOCAL_SIGN_IN_LABEL} limit has reset`;
+  if (preferred.profileId === null) {
+    return `${preferred.providerLabel}'s local sign-in limit has reset`;
   }
   return `${preferred.profileLabel}'s limit has reset`;
 }
 
 /**
  * What to call one end of the return. Within one provider the account label is
- * the whole difference; across providers - or for the unnamed local sign-in - the provider and model are its identity.
+ * the whole difference. Across providers and for local sign-ins, use the
+ * provider and model.
  */
 function accountName(
   subject: FallbackTupleIdentity,
   other: FallbackTupleIdentity,
 ): string {
   const crossProvider = subject.providerId !== other.providerId;
-  if (crossProvider || subject.profileLabel === LOCAL_SIGN_IN_LABEL) {
+  if (crossProvider || subject.profileId === null) {
     return `${subject.providerLabel} · ${subject.model}`;
   }
   return subject.profileLabel;
