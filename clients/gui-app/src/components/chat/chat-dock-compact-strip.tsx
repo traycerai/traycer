@@ -323,8 +323,8 @@ function ChatDockCompactPillItem(props: {
  * in dock order. A segment with nothing to show is absent, and a dock with no
  * segment draws no pill.
  *
- * It never wraps and never truncates: the status text beside it gives way
- * first.
+ * It never wraps: the status text beside it gives way first, and only a tile
+ * too narrow for every segment scrolls them sideways.
  *
  * The segments are a SWITCHER (L-142): at most one of them has its list open
  * between the line and the composer, pressing another replaces it, and

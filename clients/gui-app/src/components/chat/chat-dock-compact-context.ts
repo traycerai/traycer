@@ -170,7 +170,10 @@ export type ChatDockPillJoin = "composer" | "frame" | "none";
  */
 export function chatDockPillClass(join: ChatDockPillJoin): string {
   return cn(
-    "relative isolate z-1 flex shrink-0 items-stretch divide-x divide-border/70 overflow-hidden border border-border bg-canvas",
+    // It gives way only after the status text has: on a tile too narrow for
+    // every segment it keeps the line's width and its segments scroll
+    // sideways rather than leave the line.
+    "relative isolate z-1 flex max-w-full min-w-0 items-stretch divide-x divide-border/70 overflow-x-auto overflow-y-hidden border border-border bg-canvas no-scrollbar",
     join === "none" ? "rounded-full" : "-mb-px rounded-t-lg border-b-0",
     join === "composer" &&
       "group-has-[[data-composer-shell]:focus-within]/lower-surfaces:border-ring/30",
