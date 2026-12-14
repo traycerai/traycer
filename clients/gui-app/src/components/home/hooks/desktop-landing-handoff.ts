@@ -32,6 +32,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readStagedSandbox,
+  stagedSandboxRecordMatches,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -46,6 +47,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import {
   pendingSendSurfaceKey,
+  pendingSandboxSendRecordMatches,
   pendingSandboxSendStorageRecord,
   usePendingSandboxSendStore,
   type PendingSandboxSend,
@@ -231,7 +233,7 @@ export function createDesktopLandingHandoff(
     initial.raw.epicId !== epicId ||
     !jsonValuesEqual(initial.landingSource, source.source) ||
     input.send.userId !== source.accountId ||
-    JSON.stringify(pendingSandboxSendStorageRecord(input.send)) !== input.raw
+    !pendingSandboxSendRecordMatches(input.raw, input.send)
   )
     return null;
   const key = recordMapStorageKey(
@@ -332,16 +334,13 @@ export function createDesktopLandingHandoff(
         stored.value !== raw ||
         storedStage.revision !== revision ||
         storedStage.value === null ||
-        JSON.stringify(pendingSandboxSendStorageRecord(liveSend)) !== raw ||
+        !pendingSandboxSendRecordMatches(raw, liveSend) ||
         JSON.stringify(liveStage) !== stageRaw ||
         !liveSelectionHeld(liveSend, liveStage)
       )
         return false;
-      const { retryRequest: _retry, ...stageForStorage } = liveStage;
-      // As stored: a member the stage holds as `undefined` is not on disk.
-      const asStored: unknown = JSON.parse(JSON.stringify(stageForStorage));
       if (
-        !jsonValuesEqual(JSON.parse(storedStage.value), asStored) ||
+        !stagedSandboxRecordMatches(storedStage.value, liveStage) ||
         !liveSelectionHeld(liveSend, liveStage)
       )
         return false;

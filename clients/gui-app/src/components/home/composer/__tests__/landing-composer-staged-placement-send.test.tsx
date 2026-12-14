@@ -33,6 +33,7 @@ import type {
   StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import type { RealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { QueuedEpicRequester } from "@/hooks/epic/__tests__/queued-epic-create-fixture";
 
 const NEW_STAGE: StagedSandboxTarget = {
@@ -59,6 +60,11 @@ const CREATE_ANSWERS = {
   },
   // Accepted, then the app's pending-sends driver takes the send up.
   acceptedThenDriven: {
+    result: { roomInfo: null, task: null, initialTurnStarted: true },
+    error: null,
+  },
+  // Accepted and driven, then the person cancels while the create is out.
+  acceptedThenCancelled: {
     result: { roomInfo: null, task: null, initialTurnStarted: true },
     error: null,
   },
@@ -115,6 +121,7 @@ function answerCreate<Answer extends object>(
 const CREATE_COMPLETIONS = {
   accepted: "resolved",
   acceptedThenDriven: "resolved",
+  acceptedThenCancelled: "resolved",
   afterRefusedHand: "resolved",
   afterSupersededPress: "resolved",
   afterKeptRecord: "resolved",
@@ -128,6 +135,7 @@ const CREATE_COMPLETIONS = {
 const PRESSES = {
   accepted: { presses: 1, launches: 1 },
   acceptedThenDriven: { presses: 1, launches: 1 },
+  acceptedThenCancelled: { presses: 1, launches: 1 },
   afterRefusedHand: { presses: 2, launches: 2 },
   afterSupersededPress: { presses: 2, launches: 1 },
   afterKeptRecord: { presses: 2, launches: 2 },
@@ -1280,6 +1288,7 @@ describe("desktop staged placement", () => {
       await {
         accepted: () => Promise.resolve(),
         acceptedThenDriven: () => Promise.resolve(),
+        acceptedThenCancelled: () => Promise.resolve(),
         afterRefusedHand: () => pressRefused("withdrawn"),
         afterKeptRecord: () => pressRefused("driver"),
         restingThenSent: () => pressRefused("resting"),
@@ -1393,6 +1402,7 @@ describe("desktop staged placement", () => {
       await {
         accepted: () => Promise.resolve(),
         acceptedThenDriven: () => Promise.resolve(),
+        acceptedThenCancelled: () => Promise.resolve(),
         afterRefusedHand: () => Promise.resolve(),
         afterSupersededPress: () => Promise.resolve(),
         afterKeptRecord: () => Promise.resolve(),
@@ -1437,6 +1447,7 @@ describe("desktop staged placement", () => {
       await {
         accepted: expectAccepted,
         acceptedThenDriven: expectAccepted,
+        acceptedThenCancelled: expectAccepted,
         afterRefusedHand: expectAccepted,
         afterSupersededPress: expectAccepted,
         afterKeptRecord: expectAccepted,
@@ -1468,9 +1479,10 @@ describe("desktop staged placement", () => {
             ),
           ),
       ).toHaveLength(1);
-      // The app's driver, over the record the real landing wrote to the real
-      // main, runs the send's stage: its create reaches the cloud once.
-      const expectDrivenCreate = async (): Promise<void> => {
+      /** Mount the app's driver over the record the real landing wrote to the real main. */
+      const mountDriver = async (
+        create: () => Promise<SandboxCreateFetchResult>,
+      ): Promise<{ readonly created: Promise<void>; readonly calls: () => number }> => {
         const drivers = await load(
           import("@/components/sandboxes/pending-sandbox-sends"),
         );
@@ -1480,7 +1492,7 @@ describe("desktop staged placement", () => {
           .spyOn(signedInAuth, "createSandbox")
           .mockImplementation(() => {
             created.resolve();
-            return Promise.resolve({ kind: "unauthorized" });
+            return create();
           });
         testSpies.push(() => createSpy.mockRestore());
         const driverQuery = requestQuery;
@@ -1495,13 +1507,63 @@ describe("desktop staged placement", () => {
           ),
         });
         preMainCloseDisposers.unshift(() => driver.unmount());
+        return {
+          created: created.promise,
+          calls: () => createSpy.mock.calls.length,
+        };
+      };
+      // The send's stage run reaches the cloud once.
+      const expectDrivenCreate = async (): Promise<void> => {
+        const driven = await mountDriver(() =>
+          Promise.resolve({ kind: "unauthorized" }),
+        );
         mark("observe-sandbox-create");
-        await wait(created.promise);
-        expect(createSpy).toHaveBeenCalledTimes(1);
+        await wait(driven.created);
+        expect(driven.calls()).toBe(1);
+      };
+      // Cancel, as the row's Cancel runs it, while the create is out: main
+      // takes the record back and the message returns to Drafts.
+      const expectCancelReturns = async (): Promise<void> => {
+        const answer = Promise.withResolvers<SandboxCreateFetchResult>();
+        const driven = await mountDriver(() => answer.promise);
+        unfinished.push(answer.promise);
+        preMainCloseDisposers.push(() =>
+          answer.resolve({ kind: "unauthorized" }),
+        );
+        mark("observe-sandbox-create");
+        await wait(driven.created);
+        const sendModule = await load(
+          import("@/lib/sandboxes/pending-sandbox-send"),
+        );
+        mark("cancel-marked-send");
+        expect(
+          await wait(
+            sendModule.returnMarkedPendingSandboxSend(
+              pendingId,
+              { ended: null },
+              () => true,
+            ),
+          ),
+        ).toBe(true);
+        answer.resolve({ kind: "unauthorized" });
+        expect(
+          pendingStore.usePendingSandboxSendStore.getState().sends[pendingId],
+        ).toBeUndefined();
+        mark("observe-returned-draft");
+        await wait(
+          waitFor(() =>
+            expect(
+              useLandingDraftStore
+                .getState()
+                .drafts.some((draft) => isDeepStrictEqual(draft.content, TYPED)),
+            ).toBe(true),
+          ),
+        );
       };
       await {
         accepted: () => Promise.resolve(),
         acceptedThenDriven: expectDrivenCreate,
+        acceptedThenCancelled: expectCancelReturns,
         afterRefusedHand: () => Promise.resolve(),
         afterSupersededPress: () => Promise.resolve(),
         afterKeptRecord: () => Promise.resolve(),
@@ -1534,6 +1596,10 @@ describe("desktop staged placement", () => {
   it("creates the sandbox of an accepted Start-page Send once the app's driver takes it up", ({
     signal,
   }) => stagedSend("acceptedThenDriven", signal));
+
+  it("returns a driven Start-page sandbox Send to Drafts when the person cancels it while its create is out", ({
+    signal,
+  }) => stagedSend("acceptedThenCancelled", signal));
 
   it("returns a Start-page sandbox Send the host refused to Drafts", ({
     signal,

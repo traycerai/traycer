@@ -1,5 +1,4 @@
 import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
-import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import {
@@ -16,10 +15,11 @@ import { captureRecordedReturnAuthority } from "@/lib/sandboxes/pending-landing-
 import { capturePendingSandboxSendReservation } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
   readStagedSandbox,
+  stagedSandboxRecordMatches,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import {
-  pendingSandboxSendRecordText,
+  pendingSandboxSendRecordMatches,
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
   type PendingSandboxSend,
@@ -286,15 +286,11 @@ function readProvedRecords(
     stageGone !== (stage === null) ||
     pending.revision !== revision ||
     storedStage.revision !== revision ||
-    pendingSandboxSendRecordText(send) !== pending.value
+    !pendingSandboxSendRecordMatches(pending.value, send)
   )
     return null;
-  if (stage !== null) {
-    const { retryRequest: _retry, ...stageForStorage } = stage;
-    // As stored: a member the stage holds as `undefined` is not on disk.
-    const asStored: unknown = JSON.parse(JSON.stringify(stageForStorage));
-    if (!jsonValuesEqual(JSON.parse(storedStage.value), asStored)) return null;
-  }
+  if (stage !== null && !stagedSandboxRecordMatches(storedStage.value, stage))
+    return null;
   return { surface, stage, raw: pending.value, stageRaw: storedStage.value };
 }
 
@@ -320,7 +316,7 @@ function captureMarkedPendingDriverProof(
     const selected = (): boolean =>
       usePendingSandboxSendStore.getState().sends[send.id] === send &&
       readStagedSandbox(surface) === stage &&
-      pendingSandboxSendRecordText(send) === raw &&
+      pendingSandboxSendRecordMatches(raw, send) &&
       JSON.stringify(stage) === selectedStageRaw;
     if (!authority() || !selected()) return null;
     const prepared = port.prepareDriver({

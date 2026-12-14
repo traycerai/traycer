@@ -1,3 +1,4 @@
+import { storedJsonEquals } from "@/lib/json-values-equal";
 import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import type {
   SandboxRateLimit,
@@ -661,8 +662,8 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               clientRequestId,
               createdSandboxId: fresh ? null : current.createdSandboxId,
               createdHostId: fresh ? null : current.createdHostId,
-              createAttempt: fresh ? null : current.createAttempt,
-              rateLimit: fresh ? null : current.rateLimit,
+              createAttempt: fresh ? null : (current.createAttempt ?? null),
+              rateLimit: fresh ? null : (current.rateLimit ?? null),
               startedAt: resumed ? current.startedAt : now,
               step: resumed ? current.step : "creating",
               stepAt: resumed ? current.stepAt : now,
@@ -1195,4 +1196,10 @@ export function useStagedSandbox(surfaceKey: string): StagedSandbox | null {
 
 export function readStagedSandbox(surfaceKey: string): StagedSandbox | null {
   return useStagedSandboxStore.getState().bySurface[surfaceKey] ?? null;
+}
+
+/** Whether main's stored text `raw` holds this stage, compared as stored; a Retry request is not stored. */
+export function stagedSandboxRecordMatches(raw: string | null, stage: StagedSandbox): boolean {
+  const { retryRequest: _retryRequest, ...stored } = stage;
+  return storedJsonEquals(raw, stored);
 }

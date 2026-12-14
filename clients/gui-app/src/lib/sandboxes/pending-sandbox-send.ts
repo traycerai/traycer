@@ -69,6 +69,7 @@ import {
   readPendingSandboxSend,
   pendingSendSurfaceKey,
   pendingSandboxSendFacts,
+  pendingSandboxSendRecordMatches,
   pendingSandboxSendRecordText,
   pendingSandboxSendStorageRecord,
   pendingSandboxSendWithdrawalState,
@@ -777,7 +778,7 @@ export function markedSourceStillPresent(send: PendingSandboxSend): boolean {
     if (source === null || !markedSendAccountCurrent(send.userId) ||
         source.clearRevision !== currentDesktopClearRevision()) return false;
     const served = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id));
-    if (served.value !== pendingSandboxSendRecordText(send) || served.revision !== source.clearRevision) return false;
+    if (!pendingSandboxSendRecordMatches(served.value, send) || served.revision !== source.clearRevision) return false;
     const rows = useLandingDraftStore.getState().drafts.filter((draft) => draft.id === source.draftId);
     return rows.length === 1 && (rows[0].ownershipEpoch ?? null) === source.ownershipEpoch;
   } catch {
@@ -882,8 +883,9 @@ function tombstoneMarkedSend(send: PendingSandboxSend, keepSandbox: boolean): bo
   const { draftId, clearRevision } = source;
   try {
     const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
+    // Main's put compares text: expect the text it serves, which `markedSourceStillPresent` matched.
     const written = writeUndeliveredSends(
-      [{ kind: "put", key, expected: pendingSandboxSendRecordText(send), value: UNDELIVERED_SEND_TOMBSTONE }],
+      [{ kind: "put", key, expected: readUndeliveredSendAt(key).value, value: UNDELIVERED_SEND_TOMBSTONE }],
       clearRevision,
     );
     if (written.kind !== "written" || written.revision !== clearRevision || written.outcomes[0] !== "written" ||
@@ -1142,7 +1144,7 @@ function confirmExistingRequest(id: string): PendingLandingConfirmExistingReques
   const record = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id));
   const stage = readUndeliveredSendAt(
     recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), pendingSendSurfaceKey(id)));
-  if (record.value === null || record.value !== pendingSandboxSendRecordText(send) || stage.value === null)
+  if (record.value === null || !pendingSandboxSendRecordMatches(record.value, send) || stage.value === null)
     return null;
   return { kind: "confirm-existing", pendingId: id, accountId: send.userId,
     clearRevision: send.landingSource.clearRevision, expectedRaw: record.value, expectedStageRaw: stage.value,
@@ -1158,7 +1160,7 @@ function markedUnconfirmedSourceAbsent(send: PendingSandboxSend): boolean {
     if (port === null || send.userId === null || send.landingSource === undefined || writeAdmissionId === undefined ||
         admission?.accountId !== send.userId) return false;
     const read = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id));
-    if (read.value === null || read.value !== pendingSandboxSendRecordText(send)) return false;
+    if (read.value === null || !pendingSandboxSendRecordMatches(read.value, send)) return false;
     return port.unclaimedSourceAbsent({ kind: "unclaimed-source-absence", pendingId: send.id, accountId: send.userId,
       clearRevision: send.landingSource.clearRevision, expectedRaw: read.value, writeAdmissionId });
   } catch {
@@ -1357,9 +1359,10 @@ function prepareUnissuedReturn(
     readStagedSandbox(pendingSendSurfaceKey(id)) === stage;
   const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
   const before = readUndeliveredSendAt(key);
-  const expected = JSON.stringify(pendingSandboxSendStorageRecord(send));
-  if (before.revision !== originalRevision || before.value !== expected || before.value !== request.originalText ||
-      !unchanged()) return null;
+  // Main's put compares text: expect the text it serves for this record.
+  const expected = before.value;
+  if (expected === null || before.revision !== originalRevision || !pendingSandboxSendRecordMatches(expected, send) ||
+      expected !== request.originalText || !unchanged()) return null;
   if (guarded && pendingLandingIssueRecord(expected, id, accountId, originalRevision) === null) {
     appLogger.errorWithFields("[pending-send] unconfirmed marked record is not an issue record", { pendingId: id });
     return null;
@@ -1539,7 +1542,7 @@ async function finishConfirmedMarkedReturn(
     readStagedSandbox(pendingSendSurfaceKey(send.id)) === stage;
   const before = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id));
   if (before.revision !== request.originalRevision || before.value !== request.originalText ||
-      before.value !== pendingSandboxSendRecordText(send) || !stillSelected()) return "held";
+      !pendingSandboxSendRecordMatches(before.value, send) || !stillSelected()) return "held";
   // The Retry mailbox is not the record: the returned record carries none.
   const { retryRequest: _retryRequest, ...record } = send;
   const next: PendingSandboxSend = {
@@ -1989,7 +1992,7 @@ export function capturePendingLandingReturnWake(id: string, accountId: string): 
     const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
     const initial = readUndeliveredSendAt(key);
     if (initial.value === null || pendingLandingReturnRecord(initial.value, id, accountId) === null ||
-        JSON.stringify(pendingSandboxSendStorageRecord(send)) !== initial.value) return null;
+        !pendingSandboxSendRecordMatches(initial.value, send)) return null;
     const raw = initial.value;
     const authority = captureRecordedReturnAuthority(accountId, initial.revision);
     if (authority === null || !authority() || !reservation()) return null;
@@ -1998,9 +2001,8 @@ export function capturePendingLandingReturnWake(id: string, accountId: string): 
       try {
         const live = ownValue(usePendingSandboxSendStore.getState().sends, id);
         if (live === undefined || live.userId !== accountId || !authorityCurrent()) return false;
-        const serialized = JSON.stringify(pendingSandboxSendStorageRecord(live));
         const stored = readUndeliveredSendAt(key);
-        return stored.revision === initial.revision && stored.value === raw && serialized === raw &&
+        return stored.revision === initial.revision && stored.value === raw && pendingSandboxSendRecordMatches(raw, live) &&
           usePendingSandboxSendStore.getState().sends[id] === live && authorityCurrent();
       } catch { return false; }
     };
@@ -2056,7 +2058,7 @@ function resumeWitnessedPendingLandingReturn(
     try {
       const send = ownValue(usePendingSandboxSendStore.getState().sends, id);
       if (send === undefined || send.userId !== witness.accountId ||
-          JSON.stringify(pendingSandboxSendStorageRecord(send)) !== witness.raw ||
+          !pendingSandboxSendRecordMatches(witness.raw, send) ||
           !reservation() || !witness.sourceCurrent() || !stillOwned()) return { kind: "none" };
       const result = await finishRecordedPendingLandingReturn({ id,
         reservationCurrent: () => reservation() && witness.authorityCurrent() && stillOwned(),
