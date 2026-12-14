@@ -136,7 +136,7 @@ export function openDialog(
 ): void {
   warmTask(ownerId);
   act(() => {
-    openBotSettings(EPIC_ID, BOT_ID, null);
+    openBotSettings(EPIC_ID, BOT_ID, null, null);
   });
   render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
     wrapper: (props: { readonly children: ReactNode }) =>

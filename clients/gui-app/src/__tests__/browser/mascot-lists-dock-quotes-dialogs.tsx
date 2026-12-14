@@ -929,6 +929,7 @@ function ArchiveBotModal(): ReactNode {
             last={false}
             onOpenChange={() => undefined}
             onArchived={() => undefined}
+            returnFocusTo={null}
           />
         </EpicSessionHostClientContext>
       </EpicSessionContext>

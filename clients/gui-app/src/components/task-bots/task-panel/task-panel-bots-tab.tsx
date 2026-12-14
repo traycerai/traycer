@@ -1057,8 +1057,13 @@ function TaskBotRow(props: {
         ) : (
           <PanelIconButton
             label="Bot settings"
-            onClick={() => {
-              openBotSettings(epicId, bot.chat.id, holdAnchor?.() ?? null);
+            onClick={(gear) => {
+              openBotSettings(
+                epicId,
+                bot.chat.id,
+                gear,
+                holdAnchor?.() ?? null,
+              );
             }}
           >
             <Settings />

@@ -74,7 +74,8 @@ export function PanelGroupHeading(props: {
  */
 export function PanelIconButton(props: {
   readonly label: string;
-  readonly onClick: () => void;
+  /** Called with the button, for an action that returns focus to it later. */
+  readonly onClick: (button: HTMLButtonElement) => void;
   readonly children: ReactNode;
 }): ReactNode {
   const phone = useIsMobileViewport();
@@ -92,7 +93,7 @@ export function PanelIconButton(props: {
         aria-label={props.label}
         onClick={(event) => {
           event.stopPropagation();
-          props.onClick();
+          props.onClick(event.currentTarget);
         }}
       >
         {props.children}

@@ -36,6 +36,8 @@ function anchorLease(release: (() => void) | null): BotSettingsAnchorLease {
 export interface BotSettingsTarget {
   readonly taskId: string;
   readonly botChatId: string;
+  /** The control that opened the settings, which closing returns focus to. */
+  readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
   readonly opening: number;
 }
@@ -57,6 +59,7 @@ let nextSettingsOpening = 0;
 export function openBotSettings(
   taskId: string,
   botChatId: string,
+  opener: HTMLElement | null,
   releaseAnchor: (() => void) | null,
 ): void {
   const previous = useBotSettingsDialogStore.getState().target;
@@ -66,6 +69,7 @@ export function openBotSettings(
     target: {
       taskId,
       botChatId,
+      opener,
       anchor: anchorLease(releaseAnchor),
       opening: nextSettingsOpening,
     },

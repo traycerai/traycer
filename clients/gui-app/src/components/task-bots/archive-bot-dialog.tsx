@@ -63,6 +63,8 @@ export function ArchiveBotDialog(props: {
   readonly last: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onArchived: () => void;
+  /** The button that opened the confirmation, which closing returns focus to. */
+  readonly returnFocusTo: HTMLElement | null;
 }): ReactNode {
   const { epicId, bot, hostId } = props;
   const botName = displayTitle(bot.title, "bot");
@@ -222,6 +224,7 @@ export function ArchiveBotDialog(props: {
     <ConfirmDestructiveDialog
       open
       onOpenChange={props.onOpenChange}
+      returnFocusTo={props.returnFocusTo}
       title={`Archive ${botName}?`}
       description={groupSentence(busy, threads.length + agents.length)}
       cascadeSummary={null}

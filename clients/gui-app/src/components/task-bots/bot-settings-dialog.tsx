@@ -100,6 +100,7 @@ export function BotSettingsDialogMount(props: {
       epicId={props.epicId}
       viewTabId={viewTabId}
       botChatId={target.botChatId}
+      opener={target.opener}
       anchor={target.anchor}
     />
   );
@@ -110,6 +111,7 @@ function BotSettingsDialog(props: {
   readonly viewTabId: string;
   readonly botChatId: string;
   readonly opening: number;
+  readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
 }): ReactNode {
   const { viewTabId } = props;
@@ -148,6 +150,7 @@ function BotSettingsDialog(props: {
     <BotSettingsSurface
       key={sheet ? "sheet" : "dialog"}
       sheet={sheet}
+      opener={props.opener}
       anchor={props.anchor}
       form={form}
       onClose={() => {
@@ -160,6 +163,7 @@ function BotSettingsDialog(props: {
 /** One presented surface owns one independent hold through its focus return. */
 function BotSettingsSurface(props: {
   readonly sheet: boolean;
+  readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
   readonly form: ReactNode;
   /** Closes this opening only; a newer opening of the dialog stays. */
@@ -186,6 +190,7 @@ function BotSettingsSurface(props: {
         <SheetContent
           ref={markPresented}
           onFocusReturnComplete={completeFocusReturn}
+          returnFocusTo={props.opener}
           side="bottom"
           className="gap-0 pb-safe-bottom data-[side=bottom]:max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-1.75rem)]"
           aria-describedby={undefined}
@@ -200,6 +205,7 @@ function BotSettingsSurface(props: {
       <DialogContent
         ref={markPresented}
         onFocusReturnComplete={completeFocusReturn}
+        returnFocusTo={props.opener}
         layout="padded"
         className="sm:max-w-130"
         aria-describedby={undefined}
@@ -532,35 +538,42 @@ function EditFooterActions(props: {
   readonly onSave: () => void;
 }): ReactNode {
   const { epicId, chat, hostId, last, saving } = props;
-  const [confirmingArchive, setConfirmingArchive] = useState(false);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  // Each confirm keeps the button that opened it, pressed with focus or not.
+  const [archiveOpener, setArchiveOpener] = useState<HTMLElement | null>(null);
+  const [deleteOpener, setDeleteOpener] = useState<HTMLElement | null>(null);
   return (
     <>
-      {confirmingDelete ? (
+      {deleteOpener === null ? null : (
         <DeleteBotDialog
           epicId={epicId}
           bot={chat}
-          onOpenChange={setConfirmingDelete}
+          returnFocusTo={deleteOpener}
+          onOpenChange={(open) => {
+            if (!open) setDeleteOpener(null);
+          }}
           onDeleted={() => closeSettingsOf(epicId, chat.id, props.opening)}
         />
-      ) : null}
-      {confirmingArchive ? (
+      )}
+      {archiveOpener === null ? null : (
         <ArchiveBotDialog
           epicId={epicId}
           bot={chat}
           hostId={hostId}
           last={last}
-          onOpenChange={setConfirmingArchive}
+          returnFocusTo={archiveOpener}
+          onOpenChange={(open) => {
+            if (!open) setArchiveOpener(null);
+          }}
           onArchived={() => closeSettingsOf(epicId, chat.id, props.opening)}
         />
-      ) : null}
+      )}
       <div className="mr-auto flex items-center gap-2">
         <ArchiveBotButton
           hostId={hostId}
           last={last}
           describedBy={props.describedBy}
           disabled={saving}
-          onArchive={() => setConfirmingArchive(true)}
+          onArchive={setArchiveOpener}
         />
         <Button
           type="button"
@@ -568,7 +581,7 @@ function EditFooterActions(props: {
           size="sm"
           aria-describedby={props.describedBy}
           disabled={props.deleteRefused || saving}
-          onClick={() => setConfirmingDelete(true)}
+          onClick={(event) => setDeleteOpener(event.currentTarget)}
         >
           Delete bot
         </Button>
@@ -900,7 +913,8 @@ function ArchiveBotButton(props: {
   readonly last: boolean;
   readonly describedBy: string | undefined;
   readonly disabled: boolean;
-  readonly onArchive: () => void;
+  /** Called with the button, which the confirmation returns focus to. */
+  readonly onArchive: (opener: HTMLElement) => void;
 }): ReactNode {
   const supported = useArchiveSupported(props.hostId);
   return (
@@ -910,7 +924,7 @@ function ArchiveBotButton(props: {
       size="sm"
       aria-describedby={props.describedBy}
       disabled={props.last || !supported || props.disabled}
-      onClick={props.onArchive}
+      onClick={(event) => props.onArchive(event.currentTarget)}
     >
       Archive bot
     </Button>

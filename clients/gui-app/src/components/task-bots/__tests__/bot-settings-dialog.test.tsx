@@ -19,6 +19,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { userEvent } from "@testing-library/user-event";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -350,7 +351,7 @@ function mountScenario(scenario: Scenario): Mounted {
     </QueryClientProvider>,
   );
   act(() => {
-    openBotSettings(TASK_ID, BOT_ID, null);
+    openBotSettings(TASK_ID, BOT_ID, null, null);
   });
   return {
     requested,
@@ -710,6 +711,36 @@ describe("a bot's Archive bot", () => {
   });
 });
 
+describe("closing a confirmation opened from Bot settings", () => {
+  const ownFamily = botFamily({ bot: {}, thread: {} });
+
+  it.each([
+    { button: "Archive bot", confirm: "Archive Release helper?" },
+    { button: "Delete bot", confirm: "Delete Release helper?" },
+  ])(
+    "returns focus to $button, pressed without focus, on Cancel and Escape",
+    async ({ button, confirm }) => {
+      mountScenario(scenarioOf(ownFamily, {}));
+      await screen.findByRole("dialog");
+      const user = userEvent.setup();
+      for (const close of [
+        () => user.click(screen.getByRole("button", { name: "Cancel" })),
+        () => user.keyboard("{Escape}"),
+      ]) {
+        const name = screen.getByRole("textbox", { name: "Name" });
+        act(() => name.focus());
+        expect(document.activeElement).toBe(name);
+        const opener = screen.getByRole("button", { name: button });
+        fireEvent.click(opener);
+        const dialog = await screen.findByRole("dialog", { name: confirm });
+        await close();
+        await waitFor(() => expect(dialog.isConnected).toBe(false));
+        await waitFor(() => expect(document.activeElement).toBe(opener));
+      }
+    },
+  );
+});
+
 describe("a bot's Delete bot", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
 
@@ -962,7 +993,7 @@ describe("a bot's Delete bot", () => {
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     act(() => {
-      openBotSettings(TASK_ID, BOT_ID, null);
+      openBotSettings(TASK_ID, BOT_ID, null, null);
     });
     await screen.findByRole("dialog");
 
@@ -1036,7 +1067,7 @@ describe("a bot's Delete bot", () => {
         closeBotSettings();
       });
       act(() => {
-        openBotSettings(TASK_ID, SIBLING_ID, null);
+        openBotSettings(TASK_ID, SIBLING_ID, null, null);
       });
       await screen.findByRole("dialog");
 
@@ -1069,7 +1100,7 @@ describe("a bot's Delete bot", () => {
         closeBotSettings();
       });
       act(() => {
-        openBotSettings(TASK_ID, SIBLING_ID, null);
+        openBotSettings(TASK_ID, SIBLING_ID, null, null);
       });
       await screen.findByRole("dialog");
       fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
@@ -1099,7 +1130,7 @@ describe("a bot's Delete bot", () => {
         closeBotSettings();
       });
       act(() => {
-        openBotSettings(TASK_ID, SIBLING_ID, null);
+        openBotSettings(TASK_ID, SIBLING_ID, null, null);
       });
       await screen.findByRole("dialog");
       fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
@@ -1127,7 +1158,7 @@ describe("a bot's Delete bot", () => {
         closeBotSettings();
       });
       act(() => {
-        openBotSettings(TASK_ID, botId, null);
+        openBotSettings(TASK_ID, botId, null, null);
       });
     }
 

@@ -17,7 +17,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
   QueryClient,
   QueryClientProvider,
@@ -745,6 +745,62 @@ describe("a thread in the Threads tab", () => {
       archived: true,
     });
   });
+});
+
+describe('focus after closing what a thread\'s "…" opened', () => {
+  /** The press WebKit gives a button: its pointerdown, with no focus moved to it. */
+  function pressMoreUnfocused(): void {
+    const search = screen.getByTestId("task-panel-bots-search-input");
+    act(() => search.focus());
+    const more = screen.getByTestId(`epic-sidebar-more-${LIVE}`);
+    expect(document.activeElement).toBe(search);
+    fireEvent.pointerDown(more, { button: 0 });
+  }
+
+  const CLOSES = [
+    {
+      how: "Cancel",
+      close: async (user: UserEvent) =>
+        user.click(screen.getByRole("button", { name: "Cancel" })),
+    },
+    {
+      how: "Escape",
+      close: async (user: UserEvent) => user.keyboard("{Escape}"),
+    },
+  ] as const;
+
+  it('returns to the "…" when its menu closes on Escape', async () => {
+    renderTab("bots", false);
+    pressMoreUnfocused();
+    await screen.findByRole("menu");
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId(`epic-sidebar-more-${LIVE}`),
+      ),
+    );
+  });
+
+  it.each(CLOSES)(
+    'returns to the "…" when the delete confirmation closes on $how',
+    async ({ close }) => {
+      renderTab("bots", false);
+      pressMoreUnfocused();
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByTestId(entryId("more", "delete", LIVE)),
+      );
+      const dialog = await screen.findByRole("dialog");
+      await close(user);
+      await waitFor(() => expect(dialog.isConnected).toBe(false));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          screen.getByTestId(`epic-sidebar-more-${LIVE}`),
+        ),
+      );
+    },
+  );
 });
 
 describe("Show archived in the Bots tab", () => {
