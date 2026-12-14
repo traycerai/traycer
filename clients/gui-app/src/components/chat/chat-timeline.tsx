@@ -40,6 +40,10 @@ import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import { appLogger } from "@/lib/logger";
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
+import {
+  ChatTranscriptEdge,
+  type ChatTranscriptEdges,
+} from "@/components/chat/chat-transcript-edge";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierPullRequestCard } from "@/components/courier/courier-cards";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
@@ -202,6 +206,12 @@ export interface ChatTimelineProps {
    */
   readonly rows: ReadonlyArray<TranscriptListRow>;
   /**
+   * What lies past the first and the last of `rows` when they are not the
+   * conversation's own ends, drawn above and below them; `null` when the rows
+   * always reach both.
+   */
+  readonly edges: ChatTranscriptEdges | null;
+  /**
    * Which ROW indexes the viewport is showing, from LegendList's viewability
    * pass - `[fromIndex, toIndex)` over `rows`, buffered by the list's render
    * window so hydration modestly prefetches around the reading line. The
@@ -351,6 +361,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   resolveSuppressedEndLanding,
   isReattachSuppressed,
   isTailOutsideList,
+  edges,
   readerAnchor,
   readerAnchorSourceForProp,
   onReaderAnchorSource,
@@ -482,13 +493,19 @@ export const ChatTimeline = memo(function ChatTimeline({
         {CHAT_TIMELINE_LIST_HEADER}
         {header}
         {setupHeader}
+        {edges === null ? null : (
+          <ChatTranscriptEdge edges={edges} edge="above" />
+        )}
       </>
     ),
-    [header, setupHeader],
+    [edges, header, setupHeader],
   );
   const listFooter = useMemo(
     () => (
       <>
+        {edges === null ? null : (
+          <ChatTranscriptEdge edges={edges} edge="below" />
+        )}
         {setupRows === null ? null : (
           <SandboxSetupSwitchRows switches={setupRows.footer} />
         )}
@@ -497,7 +514,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
       </>
     ),
-    [courierSkin, setupRows],
+    [courierSkin, edges, setupRows],
   );
 
   const sharedState = useMemo<ChatTimelineRowSharedState>(
@@ -834,7 +851,13 @@ export const ChatTimeline = memo(function ChatTimeline({
   }, [listRef]);
 
   if (rows.length === 0) {
-    return <ChatTimelineWithoutRows header={header} listHeader={listHeader} />;
+    return (
+      <ChatTimelineWithoutRows
+        header={header}
+        listHeader={listHeader}
+        edges={edges}
+      />
+    );
   }
 
   return (
@@ -1242,17 +1265,21 @@ function courierRowBottomPaddingClassName(
 }
 
 /**
- * A transcript that draws no row: the conversation's header, and a bot
- * conversation's pull request cards on their own where the first row would
- * be (`standalone`), or the empty state when it has neither.
+ * A transcript that draws no row: the conversation's header, its edges while
+ * the rows past them load, and a bot conversation's pull request cards on
+ * their own where the first row would be (`standalone`), or the empty state
+ * when it has none of them.
  */
 function ChatTimelineWithoutRows(props: {
   readonly header: ReactNode;
   readonly listHeader: ReactNode;
+  readonly edges: ChatTranscriptEdges | null;
 }) {
   const pullRequestCards = use(CourierPullRequestCardsContext);
+  const { edges } = props;
   if (
     props.header === null &&
+    (edges === null || (edges.above === "none" && edges.below === "none")) &&
     (pullRequestCards === null || pullRequestCards.standalone.length === 0)
   ) {
     return <ChatEmptyState />;
@@ -1260,6 +1287,9 @@ function ChatTimelineWithoutRows(props: {
   return (
     <div className="flex h-full flex-col overflow-y-auto overscroll-y-contain">
       {props.listHeader}
+      {edges === null ? null : (
+        <ChatTranscriptEdge edges={edges} edge="below" />
+      )}
       <CourierStandalonePullRequestCards />
     </div>
   );

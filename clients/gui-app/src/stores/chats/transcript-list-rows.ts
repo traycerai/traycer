@@ -2061,40 +2061,17 @@ function expandAssistantTurnParts(
 
 /**
  * A view that draws fewer rows than the transcript holds: the bot view of a
- * bot's chat. The full transcript passes `null` to
- * {@link transcriptRowsForView}.
+ * bot's chat, whose list `transcript-ready-rows.ts` builds from these.
  */
 export interface TranscriptRowView {
   /**
    * Rows the renderer built that this view does not draw. Their bodies are
    * held (a live record, a span or a stale span), so the view has already
-   * decided them and they take no placeholder.
+   * decided them.
    */
   readonly withheldRowIds: ReadonlySet<string>;
-  /** Omit only rows the view hides or the store loads without the viewport. */
-  readonly hidesUnloadedRow: (
-    entry: RowSkeletonEntry | null,
-    ordinal: number,
-  ) => boolean;
-}
-
-/** Filter placeholders only. Hydrated rows always keep their seats. */
-export function transcriptRowsForView(
-  rows: readonly TranscriptListRow[],
-  view: TranscriptRowView | null,
-): readonly TranscriptListRow[] {
-  if (view === null) return rows;
-  // Folding has already placed unknown rows on either side of the cut.
-  // When opened, the classic part must keep its placeholders to hydrate.
-  const classicEnd = rows[0]?.kind === "fold" ? rows[0].ordinalEnd : 0;
-  const drawsNothing = (row: TranscriptListRow): boolean =>
-    row.kind === "placeholder" &&
-    row.ordinal >= classicEnd &&
-    (view.withheldRowIds.has(row.key) ||
-      view.hidesUnloadedRow(row.entry, row.ordinal));
-  return rows.some(drawsNothing)
-    ? rows.filter((row) => !drawsNothing(row))
-    : rows;
+  /** Rows whose index metadata alone decides that the view omits them. */
+  readonly hidesIndexedRow: (entry: RowSkeletonEntry) => boolean;
 }
 
 /**

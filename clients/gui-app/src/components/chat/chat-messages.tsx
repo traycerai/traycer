@@ -18,6 +18,10 @@ import {
   type ChatTimelineInitialScrollAnchor,
   type ChatTimelineOldHistory,
 } from "@/components/chat/chat-timeline";
+import type {
+  ChatTranscriptEdgeState,
+  ChatTranscriptEdges,
+} from "@/components/chat/chat-transcript-edge";
 import {
   CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
   type ChatTimelineFollowLatch,
@@ -44,18 +48,29 @@ import {
 import {
   isUnplacedRowKey,
   transcriptListRows,
-  transcriptRowsForView,
   visibleOrdinalRange,
   type TranscriptListRow,
   type TranscriptRowView,
 } from "@/stores/chats/transcript-list-rows";
+import {
+  pickTranscriptReadyStretch,
+  readyStretchDemand,
+  readyStretchEdges,
+  NO_READY_EDGE_ALLOWANCE,
+  READY_EDGE_HIDDEN_SCAN_BYTES,
+  transcriptReadyStretches,
+  type ReadyStretchEdge,
+  type ReadyStretchEdges,
+  type TranscriptReadyAnchor,
+  type TranscriptReadyStretch,
+} from "@/stores/chats/transcript-ready-rows";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   createChatTranscriptRowHeightMemory,
   type ChatTranscriptRowHeightMemory,
 } from "@/components/chat/chat-transcript-row-height-memory";
 import {
-  planTranscriptHydration,
+  skeletonOrdinalByRowId,
   unhydratedRowCount,
 } from "@/stores/chats/transcript-window";
 import {
@@ -245,7 +260,6 @@ import {
   courierHidesUnloadedRow,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
-import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import {
   RequestAnswerPlacementsContext,
   requestAnswerPlacements,
@@ -446,41 +460,6 @@ function courierRenderedMessages(input: {
 }
 
 /**
- * Only a new tail can skip loading rows. A refresh can extend the range the
- * store fetches back over existing placeholders. Removing those would shrink
- * the scroll area and clamp a reader near the end before the reply arrives.
- */
-function useBotTailStart(
-  transcript: TranscriptWindow | null,
-  populated: boolean,
-): number {
-  const rowCount = transcript?.rowCount ?? 0;
-  const gap = useMemo(
-    () =>
-      transcript !== null && populated
-        ? planTranscriptHydration(transcript, null, [])
-        : null,
-    [transcript, populated],
-  );
-  const start = gap?.toOrdinal === rowCount ? gap.fromOrdinal : rowCount;
-  // The list belongs to the mounted chat. A replacement index can keep
-  // the previous rows on screen while loading a new tail, even across
-  // epochs. Reserve their space up to the length of the new transcript.
-  // A void announces a new length before any range can be planned. If
-  // mounted mid-void, only the carried index describes the previous list.
-  const waitingForIndex = populated && transcript?.invalidated;
-  const [held, setHeld] = useState(
-    waitingForIndex ? transcript.carriedSkeleton.length : start,
-  );
-  const boundary = Math.min(
-    rowCount,
-    waitingForIndex ? held : Math.max(start, held),
-  );
-  if (held !== boundary) setHeld(boundary);
-  return boundary;
-}
-
-/**
  * The bot view's {@link TranscriptRowView}: the rows its projection dropped,
  * and the index's word on a row not loaded yet. An old chat's old part is
  * drawn classic, so every row of it is drawn.
@@ -490,15 +469,11 @@ function courierRowView({
   drawn,
   cut,
   transcript,
-  tailStart,
-  saved,
 }: {
   readonly messages: readonly ChatMessageModel[];
   readonly drawn: readonly ChatMessageModel[];
   readonly cut: OldHistoryCut | null;
   readonly transcript: TranscriptWindow | null;
-  readonly tailStart: number;
-  readonly saved: SavedChatTabScrollState | null;
 }): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
   const withheldRowIds = new Set<string>();
@@ -517,41 +492,12 @@ function courierRowView({
   // The row that ends the greeting turn decides how the rows after it are
   // drawn, so it loads even when it is a message the bot view hides.
   const greetingEndRowId = courierGreetingEndRowId(transcript);
-  // A complete index can otherwise make restore declare a saved row gone
-  // before its body arrives. A saved part needs its owner too.
-  const holdsSavedPlace = (entry: RowSkeletonEntry | null): boolean => {
-    if (entry === null || saved?.mode !== "free-scrolling") return false;
-    const keys = [entry.rowId];
-    return (
-      savedChatTabAnchorRowKey(saved, keys) === entry.rowId ||
-      savedAnchorTurnWasSplit(saved, keys) ||
-      saved.readerAnchorFallbacks?.some(({ key }) => key === entry.rowId) ===
-        true
-    );
-  };
   return {
     withheldRowIds,
-    hidesUnloadedRow: (entry, ordinal) => {
-      if (
-        cut?.kind === "fold" &&
-        entry !== null &&
-        entry.createdAt < cut.before
-      ) {
-        return false;
-      }
-      if (entry !== null && entry.rowId === greetingEndRowId) return false;
-      // Answers arrive as user rows. The card can absorb the answer, so
-      // reserving a bubble before delivery can move the whole conversation.
-      if (
-        ordinal >= tailStart &&
-        (entry === null ||
-          entry.role === "assistant" ||
-          requestIdOfAnswerMessage(entry.rowId) !== null)
-      ) {
-        return !holdsSavedPlace(entry);
-      }
-      return courierHidesUnloadedRow(entry);
-    },
+    hidesIndexedRow: (entry) =>
+      entry.rowId !== greetingEndRowId &&
+      (cut?.kind !== "fold" || entry.createdAt >= cut.before) &&
+      courierHidesUnloadedRow(entry),
   };
 }
 
@@ -619,6 +565,19 @@ const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
 const EMPTY_ROW_INDEX_BY_KEY: ReadonlyMap<string, number> = new Map();
 /** Stable identity, so the legacy line's skeleton hand-off stays a no-op. */
 const EMPTY_ROW_SKELETON: readonly (RowSkeletonEntry | undefined)[] = [];
+const NO_LIST_ROWS: readonly TranscriptListRow[] = [];
+
+function subscribeToNoSession(): () => void {
+  return () => undefined;
+}
+
+/**
+ * What the bot view asks the store to hold loaded: around its stretch's
+ * edges, or the one row a restore waits for.
+ */
+type ReadyDemandSource =
+  | { readonly kind: "edges"; readonly edges: ReadyStretchEdges }
+  | { readonly kind: "waiting"; readonly ordinal: number | null };
 
 interface PersistedTimelineRestorePolicy {
   readonly isAborted: () => boolean;
@@ -2819,10 +2778,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );
   const projectBotRows = courierSkin && oldHistoryCutNow?.kind !== "whole";
-  const tailStart = useBotTailStart(
-    projectBotRows ? transcriptWindow : null,
-    renderedMessages.length > 0,
-  );
   const rowView = useMemo(
     () =>
       projectBotRows
@@ -2831,8 +2786,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             drawn: renderedMessages,
             cut: oldHistoryCutNow,
             transcript: transcriptWindow,
-            tailStart,
-            saved: savedForView,
           })
         : null,
     [
@@ -2840,36 +2793,97 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       messages,
       oldHistoryCutNow,
       renderedMessages,
-      savedForView,
-      tailStart,
       transcriptWindow,
     ],
   );
-  // Every row of the chat this view draws. The list is given a slice of these
-  // (`listRows` below); anything that reasons about the whole chat reads this.
-  const chatRows = useMemo(
+  // Every row of the chat, loaded or not, in transcript order.
+  const transcriptRows = useMemo(
     () =>
-      transcriptRowsForView(
-        transcriptListRows({
-          window: transcriptWindow,
-          rendered: renderedMessages,
-          splitLongTurns,
-          oldHistory:
-            oldHistoryCutNow?.kind === "fold"
-              ? { cut: oldHistoryCutNow, open: oldHistoryOpen }
-              : null,
-        }),
-        rowView,
-      ),
+      transcriptListRows({
+        window: transcriptWindow,
+        rendered: renderedMessages,
+        splitLongTurns,
+        oldHistory:
+          oldHistoryCutNow?.kind === "fold"
+            ? { cut: oldHistoryCutNow, open: oldHistoryOpen }
+            : null,
+      }),
     [
       oldHistoryCutNow,
       oldHistoryOpen,
       renderedMessages,
-      rowView,
       splitLongTurns,
       transcriptWindow,
     ],
   );
+  // The bot view lists one stretch of them (`transcript-ready-rows.ts`), the
+  // full transcript all of them.
+  const transcriptRowCount = transcriptWindow?.rowCount ?? 0;
+  const readyStretches = useMemo(
+    () =>
+      rowView === null
+        ? null
+        : transcriptReadyStretches({
+            rows: transcriptRows,
+            view: rowView,
+            rowCount: transcriptRowCount,
+          }),
+    [rowView, transcriptRowCount, transcriptRows],
+  );
+  // The row the bot view's list is placed by: the saved place a restore opens
+  // at, then the reader's row or a jump's target; `null` for the end.
+  const [readyAnchor, setReadyAnchor] = useState<TranscriptReadyAnchor | null>(
+    () =>
+      savedForView?.mode === "free-scrolling" &&
+      savedForView.anchorMessageId !== null
+        ? { rowId: savedForView.anchorMessageId, waitWhileCold: true }
+        : null,
+  );
+  const readyPick = useMemo(() => {
+    if (readyStretches === null) return null;
+    if (readyAnchor === null) {
+      return pickTranscriptReadyStretch(readyStretches, null);
+    }
+    const ordinal =
+      transcriptWindow === null
+        ? undefined
+        : skeletonOrdinalByRowId(transcriptWindow.skeleton).get(
+            readyAnchor.rowId,
+          );
+    // A row the host declared it cannot serve yet is not waited for: nothing
+    // asks for it until the index changes.
+    const unavailable =
+      transcriptWindow !== null &&
+      (transcriptWindow.unavailableRowIds.includes(readyAnchor.rowId) ||
+        (ordinal !== undefined &&
+          transcriptWindow.unavailableRowOrdinals.includes(ordinal)));
+    return pickTranscriptReadyStretch(readyStretches, {
+      rowId: readyAnchor.rowId,
+      waitWhileCold: readyAnchor.waitWhileCold && !unavailable,
+      ordinal: ordinal ?? null,
+      indexComplete: transcriptWindow?.skeletonComplete ?? true,
+    });
+  }, [readyAnchor, readyStretches, transcriptWindow]);
+  const readyStretch = readyPick?.kind === "stretch" ? readyPick.stretch : null;
+  // Every row of the chat this view lists. The list is given a slice of these
+  // (`listRows` below).
+  const chatRows =
+    readyPick === null ? transcriptRows : (readyStretch?.rows ?? NO_LIST_ROWS);
+  // Bytes of hidden rows the reader has let each edge load past the bound.
+  const [readyAllowance, setReadyAllowance] = useState(NO_READY_EDGE_ALLOWANCE);
+  const readyEdges = useMemo(
+    (): ReadyStretchEdges | null =>
+      readyStretch === null || transcriptWindow === null
+        ? null
+        : readyStretchEdges(transcriptWindow, readyStretch, readyAllowance),
+    [readyAllowance, readyStretch, transcriptWindow],
+  );
+  const readyDemand = useMemo((): ReadyDemandSource | null => {
+    if (readyPick?.kind === "waiting") {
+      return { kind: "waiting", ordinal: readyPick.ordinal };
+    }
+    return readyEdges === null ? null : { kind: "edges", edges: readyEdges };
+  }, [readyEdges, readyPick]);
 
   // Which rows hold a folded old chat's old conversation, for its pull request
   // cards; `null` while nothing is folded.
@@ -3242,6 +3256,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   const listRowsRef = useRef(listRows);
   const chatRowsRef = useRef(chatRows);
+  // The bot view's stretches and what it asks the store for, refreshed with
+  // `listRowsRef`: list callbacks read them before any effect of the commit.
+  const readyStretchesRef = useRef(readyStretches);
+  const readyPickRef = useRef(readyPick);
+  const readyAnchorRef = useRef(readyAnchor);
+  const readyDemandRef = useRef<ReadyDemandSource | null>(null);
   // Where `listRows` stands in `chatRows`. Refreshed with `listRowsRef`, in the
   // insertion phase, because the follow latch reads it from layout callbacks.
   const resolvedRowSliceRef =
@@ -3488,10 +3508,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (): boolean => isTranscriptWindowRecovering(transcriptWindowRef.current),
     [],
   );
-  const isTailOutsideList = useCallback(
-    (): boolean => !resolvedRowSliceRef.current.touchesTail,
-    [],
-  );
+  // A bot view showing a stretch that stops before the chat's end, or waiting
+  // for one, holds the chat's tail outside its list too.
+  const isTailOutsideList = useCallback((): boolean => {
+    const pick = readyPickRef.current;
+    return (
+      !resolvedRowSliceRef.current.touchesTail ||
+      (pick !== null && (pick.kind === "waiting" || !pick.stretch.reachesEnd))
+    );
+  }, []);
 
   // --- The list's slice of the chat (`transcript-row-slice.ts`) -------------
 
@@ -3580,8 +3605,53 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     fullscreenPinnedRowKeysRef.current = fullscreenPinnedRowKeys;
   }, [fullscreenPinnedRowKeys]);
   /**
+   * Swaps the bot view's list to another stretch in one commit, its slice
+   * seated at `target` (an index into the stretch's rows, or its tail), and
+   * runs `then` once the list holds it. `"blocked"` when that would unmount a
+   * pinned row.
+   */
+  const swapReadyStretch = useCallback(
+    (
+      anchor: TranscriptReadyAnchor | null,
+      stretch: TranscriptReadyStretch,
+      target: number | "tail",
+      then: () => void,
+      onCancel: (() => void) | null,
+    ): "revealing" | "blocked" => {
+      if (
+        hasPinnedRowInTranscriptRowSlice(
+          chatRowsRef.current,
+          resolvedRowSliceRef.current,
+          fullscreenPinnedRowKeysRef.current,
+        )
+      ) {
+        return "blocked";
+      }
+      const rows = stretch.rows;
+      const budget = readRowSliceBudget();
+      const skeleton =
+        transcriptWindowRef.current?.skeleton ?? EMPTY_ROW_SKELETON;
+      const heightOf = (index: number): number =>
+        estimatedTranscriptRowHeight(rows[index], skeleton, rowHeightMemory);
+      let slice: TranscriptRowSlice = WHOLE_TRANSCRIPT_SLICE;
+      if (budget !== null) {
+        slice =
+          target === "tail"
+            ? seatTranscriptRowSliceAtTail(rows, heightOf, budget)
+            : seatTranscriptRowSliceAround(rows, target, heightOf, budget);
+      }
+      setReadyAnchor(anchor);
+      // A new object, so the commit that runs `then` follows even when the
+      // slice is the whole list both before and after.
+      reseatRowSlice({ ...slice }, { run: then, onCancel });
+      return "revealing";
+    },
+    [readRowSliceBudget, reseatRowSlice, rowHeightMemory],
+  );
+  /**
    * Re-seats the slice around a chat row the list does not hold, and runs
-   * `then` once it does.
+   * `then` once it does. In the bot view, a row loaded in another stretch
+   * swaps the list to that stretch.
    *
    * - `"revealing"`: slice re-seated and `then` queued for commit.
    * - `"blocked"`: row sits outside this slice, and moving to it would unmount
@@ -3595,11 +3665,28 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       then: () => void,
       onCancel: (() => void) | null,
     ): "revealing" | "blocked" | "unchanged" => {
-      const budget = readRowSliceBudget();
-      if (budget === null) return "unchanged";
       const rows = chatRowsRef.current;
       const chatIndex = rows.findIndex((row) => row.key === rowKey);
-      if (chatIndex === -1) return "unchanged";
+      if (chatIndex === -1) {
+        for (const stretch of readyStretchesRef.current ?? []) {
+          const index = stretch.rows.findIndex((row) => row.key === rowKey);
+          if (index === -1) continue;
+          const row = stretch.rows[index];
+          return swapReadyStretch(
+            {
+              rowId: row.kind === "hydrated" ? row.model.id : row.key,
+              waitWhileCold: false,
+            },
+            stretch,
+            index,
+            then,
+            onCancel,
+          );
+        }
+        return "unchanged";
+      }
+      const budget = readRowSliceBudget();
+      if (budget === null) return "unchanged";
       const resolved = resolvedRowSliceRef.current;
       if (chatIndex >= resolved.start && chatIndex < resolved.end) {
         return "unchanged";
@@ -3624,7 +3711,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       reseatRowSlice(constrained, { run: then, onCancel });
       return "revealing";
     },
-    [readRowSliceBudget, readRowSliceHeights, reseatRowSlice],
+    [readRowSliceBudget, readRowSliceHeights, reseatRowSlice, swapReadyStretch],
   );
   const placements = useMemo(
     () =>
@@ -3735,6 +3822,23 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       then: () => void,
       onCancel: (() => void) | null,
     ): "in-slice" | "revealing" | "blocked" => {
+      // The bot view's tail is its end stretch's, wherever its list stands.
+      const pick = readyPickRef.current;
+      const stretches = readyStretchesRef.current;
+      if (
+        end === "tail" &&
+        pick !== null &&
+        stretches !== null &&
+        (pick.kind === "waiting" || !pick.stretch.reachesEnd)
+      ) {
+        return swapReadyStretch(
+          null,
+          stretches[stretches.length - 1],
+          "tail",
+          then,
+          onCancel,
+        );
+      }
       const resolved = resolvedRowSliceRef.current;
       if (end === "tail" ? resolved.touchesTail : resolved.touchesHead) {
         return "in-slice";
@@ -3764,7 +3868,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       reseatRowSlice(constrained, { run: then, onCancel });
       return "revealing";
     },
-    [readRowSliceBudget, readRowSliceHeights, reseatRowSlice],
+    [readRowSliceBudget, readRowSliceHeights, reseatRowSlice, swapReadyStretch],
   );
   const cancelRowSliceRestWaitRef = useRef<(() => void) | null>(null);
   // The latest `checkRowSlice`, for the rest wait it arms to call back into.
@@ -3922,6 +4026,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (visible && scrollMode === "free-scrolling")
       return holdChatNotificationPresence(instanceId);
   }, [instanceId, scrollMode, visible]);
+  // A follower's list is the bot view's end stretch.
+  useLayoutEffect(() => {
+    if (scrollMode === "following-end") setReadyAnchor(null);
+  }, [scrollMode]);
   const [showScrollToBottom, setShowScrollToBottom] = useState(!initialIsAtEnd);
   // A turn completed while the reader was away from the tail and they have
   // not returned since - drives the pill's "New reply" state. Reset on
@@ -4477,7 +4585,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     chatRowsRef.current = chatRows;
     resolvedRowSliceRef.current = resolvedRowSlice;
     listStartRef.current = resolvedRowSlice.start;
-  }, [chatRows, listRows, renderedMessages, resolvedRowSlice]);
+    readyStretchesRef.current = readyStretches;
+    readyPickRef.current = readyPick;
+    readyAnchorRef.current = readyAnchor;
+    readyDemandRef.current = readyDemand;
+  }, [
+    chatRows,
+    listRows,
+    readyAnchor,
+    readyDemand,
+    readyPick,
+    readyStretches,
+    renderedMessages,
+    resolvedRowSlice,
+  ]);
 
   useLayoutEffect(() => {
     rowIndexByKeyRef.current = buildRowKeyToIndex(listRows);
@@ -6905,6 +7026,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     };
     const index = rowIndexByKeyRef.current.get(anchorId);
     if (index === undefined) {
+      // The bot view shows loading until the saved row it waits for comes.
+      if (readyPick?.kind === "waiting") return;
       // A saved place in the old conversation a closed fold holds is neither
       // gone nor late: the reader is set down on the fold, as one on those
       // rows is when it arrives.
@@ -6978,6 +7101,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     placeColdRestore,
     onVisibleOrdinalRangeChange,
     rawSavedTabState,
+    readyPick,
     restoreSavedPosition,
     revealRowInSlice,
   ]);
@@ -7085,15 +7209,93 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // prop; closing over `listRows` would therefore pair new indexes with old
   // rows. `useInsertionEffect` refreshes this ref before any child layout
   // callback in the commit, while the stable callback avoids the slot race.
+  //
+  // The bot view's list holds loaded rows only, so its edges ask for the rows
+  // past them while the reader is at one (`readyStretchDemand`), and it is
+  // asked again whenever the stretch moves: a page of rows that draw nothing
+  // adds no item, and the list then reports nothing new.
+  const lastRenderedRowsRef = useRef<{
+    readonly from: number;
+    readonly to: number;
+  } | null>(null);
+  const reportTranscriptDemand = useCallback((): void => {
+    const rows = listRowsRef.current;
+    const rendered = lastRenderedRowsRef.current;
+    const visibleRange =
+      rendered === null
+        ? null
+        : visibleOrdinalRange(rows, rendered.from, rendered.to);
+    const ready = readyDemandRef.current;
+    if (ready === null) {
+      onVisibleOrdinalRangeChange(visibleRange);
+      return;
+    }
+    if (ready.kind === "waiting") {
+      onVisibleOrdinalRangeChange(
+        ready.ordinal === null
+          ? null
+          : { fromOrdinal: ready.ordinal, toOrdinal: ready.ordinal + 1 },
+      );
+      return;
+    }
+    // A list with no row draws no list, and so reports nothing: both its
+    // edges are in view.
+    const empty = rows.length === 0;
+    const slice = resolvedRowSliceRef.current;
+    onVisibleOrdinalRangeChange(
+      readyStretchDemand({
+        edges: ready.edges,
+        visible: empty ? null : visibleRange,
+        atTop:
+          empty ||
+          (rendered !== null && slice.start === 0 && rendered.from <= 0),
+        atBottom:
+          empty ||
+          (rendered !== null &&
+            slice.end === chatRowsRef.current.length &&
+            rendered.to >= rows.length),
+      }),
+    );
+  }, [onVisibleOrdinalRangeChange]);
+  // A detached reader's row places the bot view's list, so a stretch that
+  // splits under it keeps the reader's side. Moved only when the row leaves
+  // what the list renders.
+  const keepReadyAnchorInView = useCallback(
+    (fromIndex: number, toIndex: number): void => {
+      if (
+        readyDemandRef.current === null ||
+        timelineScrollModeRef.current !== "free-scrolling"
+      ) {
+        return;
+      }
+      const rows = listRowsRef.current.slice(
+        Math.max(0, fromIndex),
+        Math.max(0, toIndex),
+      );
+      const anchorId = readyAnchorRef.current?.rowId;
+      if (
+        rows.some((row) => row.kind === "hydrated" && row.model.id === anchorId)
+      ) {
+        return;
+      }
+      const row = rows[Math.floor(rows.length / 2)];
+      if (row?.kind !== "hydrated") return;
+      setReadyAnchor({ rowId: row.model.id, waitWhileCold: false });
+    },
+    [],
+  );
   const onChatTimelineVisibleRowsChange = useCallback(
     (fromIndex: number, toIndex: number): void => {
-      onVisibleOrdinalRangeChange(
-        visibleOrdinalRange(listRowsRef.current, fromIndex, toIndex),
-      );
+      lastRenderedRowsRef.current = { from: fromIndex, to: toIndex };
+      reportTranscriptDemand();
+      keepReadyAnchorInView(fromIndex, toIndex);
       checkRowSlice(false);
     },
-    [checkRowSlice, onVisibleOrdinalRangeChange],
+    [checkRowSlice, keepReadyAnchorInView, reportTranscriptDemand],
   );
+  useLayoutEffect(() => {
+    if (readyDemand !== null) reportTranscriptDemand();
+  }, [readyDemand, reportTranscriptDemand]);
 
   const onChatTimelineItemSizeChanged = useCallback((): void => {
     onTimelineItemSizeChanged();
@@ -7311,10 +7513,61 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       mobileViewport: isMobileViewport,
     });
 
+  // The bot view's edges as the reader sees them. Rows that cannot load while
+  // the chat's connection is down say so, with a retry.
+  const readyConnectionDown = useSyncExternalStore(
+    readerSession?.store.subscribe ?? subscribeToNoSession,
+    () => {
+      const state = readerSession?.store.getState();
+      return (
+        state !== undefined &&
+        (state.connectionStatus === "closed" || state.fatalClose !== null)
+      );
+    },
+  );
+  const timelineEdges = useMemo((): ChatTranscriptEdges | null => {
+    if (readyPick === null) return null;
+    const stateOf = (
+      edge: ReadyStretchEdge | null,
+    ): ChatTranscriptEdgeState => {
+      if (edge === null || edge.state === "none") return "none";
+      if (readyConnectionDown) return "failed";
+      return edge.state;
+    };
+    const waiting = readyPick.kind === "waiting";
+    return {
+      above: waiting
+        ? readyConnectionDown
+          ? "failed"
+          : "loading"
+        : stateOf(readyEdges?.above ?? null),
+      below: waiting ? "none" : stateOf(readyEdges?.below ?? null),
+      onRetry: () => {
+        readerSession?.store.getState().retryFromUser();
+      },
+      onShowMore: (side) => {
+        const boundary = readyEdges?.[side].drawnBoundary ?? null;
+        setReadyAllowance((previous) => {
+          const granted = previous[side];
+          return {
+            ...previous,
+            [side]: {
+              at: boundary,
+              bytes:
+                (granted.at === boundary ? granted.bytes : 0) +
+                READY_EDGE_HIDDEN_SCAN_BYTES,
+            },
+          };
+        });
+      },
+    };
+  }, [readerSession, readyConnectionDown, readyEdges, readyPick]);
+
   const timeline = (
     <ChatTimeline
       oldHistory={timelineOldHistory}
       rows={listRows}
+      edges={timelineEdges}
       readerAnchor={readerAnchor}
       readerAnchorSourceForProp={readerAnchorSource}
       onReaderAnchorSource={setReaderAnchorSource}
