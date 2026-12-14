@@ -516,7 +516,10 @@ describe("TeamProviders items", () => {
   it("edits a pack policy against its revision for an editor and shows a viewer the text", async () => {
     apiKeyPageHost.viewerId = "team-test-user";
     const providerHandlers = {
-      ...handlers(() => [pack("1.2.0", 3)]),
+      ...handlers(() => [
+        pack("1.2.0", 3),
+        { ...pack("9.9.9", 8), key: "unreported-pack" },
+      ]),
       "environment.host.list": () => ({ hosts: [reachableHost] }),
       "providers.list": () => ({
         providers: [
@@ -542,6 +545,8 @@ describe("TeamProviders items", () => {
       await screen.findByRole("tab", { name: "Pack version" }),
     );
     const field = await screen.findByLabelText("claude-pack pinned version");
+    expect(screen.queryByText(/unreported-pack/)).toBeNull();
+    expect(screen.queryByLabelText("unreported-pack pinned version")).toBeNull();
     await userEvent.clear(field);
     await userEvent.type(field, "1.3.0");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -572,6 +577,7 @@ describe("TeamProviders items", () => {
     expect(
       await screen.findByText("claude-pack: 1.2.0 · Downloads automatically"),
     ).toBeTruthy();
+    expect(screen.queryByText(/unreported-pack/)).toBeNull();
     expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
   });
 
