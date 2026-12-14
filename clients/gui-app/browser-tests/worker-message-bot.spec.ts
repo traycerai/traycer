@@ -1,14 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  expect,
-  test,
-  type Locator,
-  type Page,
-  type TestInfo,
-} from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A worker's chat takes no person's message; its bar offers "Message <bot>".
 // The button brings the worker's bot to the front of the task's bots pane and
@@ -44,7 +38,7 @@ declare global {
   }
 }
 
-async function open(
+async function loadFixture(
   page: Page,
   front: string | null,
   options: { readonly retained: boolean; readonly query: string },
@@ -60,6 +54,14 @@ async function open(
     },
     [front, options.retained],
   );
+}
+
+async function open(
+  page: Page,
+  front: string | null,
+  options: { readonly retained: boolean; readonly query: string },
+): Promise<void> {
+  await loadFixture(page, front, options);
   await expect(page.getByTestId("message-bot-primary")).toBeVisible();
 }
 
@@ -355,21 +357,6 @@ test("typing in another input before a late box appears stays in that input", as
   expect(await draftText(page, RELEASE_ID)).not.toContain("later");
 });
 
-interface Box {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-async function readBox(locator: Locator): Promise<Box> {
-  const box = await locator.boundingBox();
-  if (box === null) {
-    throw new Error(`no layout box for ${locator.toString()}`);
-  }
-  return box;
-}
-
 test("in a narrow pane in a wide window the bar's buttons sit on their own row under the sentence", async ({
   page,
 }) => {
@@ -384,9 +371,9 @@ test("in a narrow pane in a wide window the bar's buttons sit on their own row u
   const buttons = bar.getByTestId("message-bot-button");
 
   const [barBox, sentenceBox, buttonsBox, barRightInset] = await Promise.all([
-    readBox(bar),
-    readBox(sentence),
-    readBox(buttons),
+    boxOf(bar),
+    boxOf(sentence),
+    boxOf(buttons),
     bar.evaluate((element) => {
       const style = getComputedStyle(element);
       return (
@@ -420,9 +407,94 @@ test("in a wide pane the bar keeps the sentence and its buttons on one row", asy
   const buttons = bar.getByTestId("message-bot-button");
 
   const [sentenceBox, buttonsBox] = await Promise.all([
-    readBox(sentence),
-    readBox(buttons),
+    boxOf(sentence),
+    boxOf(buttons),
   ]);
 
   expect(buttonsBox.y).toBeLessThan(sentenceBox.y + sentenceBox.height);
 });
+
+const NARROW_VIEWPORTS = [
+  ["narrow desktop pane", DESKTOP],
+  ["phone", PHONE],
+] as const;
+
+for (const [label, size] of NARROW_VIEWPORTS) {
+  test(`in a ${label} Stop stays beside the sentence while Message bot stacks below it`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(size);
+    await open(page, BUILD_ID, { retained: false, query: "?running=1" });
+    await nextFrames(page, 2);
+
+    const bar = page
+      .getByTestId("worker-tile")
+      .locator("[data-mobile-shell-touch-scope]");
+    const sentence = bar.getByText("Workers take their work from their bot");
+    const stop = bar.getByTestId("chat-stop-button");
+    const messageBot = bar.getByTestId("message-bot-button");
+
+    await expect(stop).toBeVisible();
+    const [sentenceBox, stopBox, messageBotBox] = await Promise.all([
+      boxOf(sentence),
+      boxOf(stop),
+      boxOf(messageBot),
+    ]);
+
+    expect(stopBox.y).toBeLessThan(sentenceBox.y + sentenceBox.height);
+    expect(messageBotBox.y).toBeGreaterThanOrEqual(
+      sentenceBox.y + sentenceBox.height,
+    );
+  });
+
+  test(`in a ${label} a viewer's Clone button stays beside the sentence`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(size);
+    await loadFixture(page, BUILD_ID, { retained: false, query: "?viewer=1" });
+
+    const bar = page
+      .getByTestId("worker-tile")
+      .locator("[data-mobile-shell-touch-scope]");
+    const sentence = bar.getByText("Read-only viewer.");
+    const clone = bar.getByRole("button", { name: "Clone" });
+    await expect(clone).toBeVisible();
+    await nextFrames(page, 2);
+
+    const [sentenceBox, cloneBox] = await Promise.all([
+      boxOf(sentence),
+      boxOf(clone),
+    ]);
+
+    expect(cloneBox.y).toBeLessThan(sentenceBox.y + sentenceBox.height);
+  });
+
+  test(`in a ${label} Try again and Report issue stay beside the sentence for an unchecked chat`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(size);
+    await loadFixture(page, BUILD_ID, {
+      retained: false,
+      query: "?reason=unchecked",
+    });
+
+    const bar = page
+      .getByTestId("worker-tile")
+      .locator("[data-mobile-shell-touch-scope]");
+    const sentence = bar.getByText(/We couldn't finish checking this/);
+    const retry = bar.getByTestId("chat-migration-retry");
+    const report = bar.getByRole("button", { name: "Report issue" });
+    await expect(retry).toBeVisible();
+    await expect(report).toBeVisible();
+    await nextFrames(page, 2);
+
+    const [sentenceBox, retryBox, reportBox] = await Promise.all([
+      boxOf(sentence),
+      boxOf(retry),
+      boxOf(report),
+    ]);
+
+    expect(retryBox.y).toBeLessThan(sentenceBox.y + sentenceBox.height);
+    expect(reportBox.y).toBeLessThan(sentenceBox.y + sentenceBox.height);
+  });
+}

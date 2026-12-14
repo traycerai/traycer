@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A chat with no stated kind takes no person's typing or send until its own
 // host says it is open. Real input is the claim: trusted keystrokes into the
@@ -173,3 +173,34 @@ for (const [name, size] of SIZES) {
     });
   });
 }
+
+test("at a phone width the older-computer Update button stays inside the bar without overflowing", async ({
+  page,
+}) => {
+  await openAt(page, { width: 390, height: 844 });
+  await page.evaluate(() => window.__unlabelledClosed?.stateKind("bot"));
+  await expect(messageBox(page)).toBeVisible();
+
+  await page.evaluate(() => window.__unlabelledClosed?.runsOlder());
+
+  const bar = page
+    .getByTestId("chat-tile")
+    .locator("[data-mobile-shell-touch-scope]");
+  const update = bar.getByTestId("chat-older-computer-update");
+  await expect(update).toBeVisible();
+  await nextFrames(page, 2);
+
+  const [barBox, updateBox, overflow] = await Promise.all([
+    boxOf(bar),
+    boxOf(update),
+    bar.evaluate((element) => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    })),
+  ]);
+
+  expect(updateBox.x + updateBox.width).toBeLessThanOrEqual(
+    barBox.x + barBox.width,
+  );
+  expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+});
