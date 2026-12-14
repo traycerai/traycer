@@ -57,7 +57,7 @@ export function EyeFixture(): ReactNode {
         >
           <ComposerWorkspaceRow
             workspaceControls={
-              <div className="flex min-w-0 flex-1 items-center gap-2">
+              <>
                 <ComposerRowLead eye={<NewBotsDetailedViewToggle />}>
                   <span
                     data-testid="eye-host-slot"
@@ -74,9 +74,9 @@ export function EyeFixture(): ReactNode {
                 </ComposerRowLead>
                 <span
                   data-testid="eye-ring"
-                  className="block size-5 shrink-0 rounded-full border-2"
+                  className="block size-5 rounded-full border-2"
                 />
-              </div>
+              </>
             }
           />
         </div>
