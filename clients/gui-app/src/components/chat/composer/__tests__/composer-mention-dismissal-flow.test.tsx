@@ -1,6 +1,11 @@
 import type { ReactElement } from "react";
 import { renderHook, cleanup } from "@testing-library/react";
 import { useHostMentionEntries } from "@/hooks/composer/use-host-mention-entries";
+import {
+  EMPTY_GITHUB_SECTION_CONTEXT,
+  mentionProviderRegistry,
+  ROOT_MENTION_STEP,
+} from "@/lib/composer/mentions/providers";
 import { afterEach, describe, expect, it } from "vitest";
 import { Editor } from "@tiptap/core";
 
@@ -348,8 +353,41 @@ describe("mention selection", () => {
       answered: true,
     };
     const empty = { entries: [], matchedCount: 0, candidates: [] };
+    // The unsearched root list comes from the registry, which places Hosts
+    // after Artifacts: [Artifacts, Hosts, Task] with no folders or task open.
+    const rootCategories = mentionProviderRegistry.entriesWithMatches(
+      ROOT_MENTION_STEP,
+      {
+        roots: [],
+        query: "",
+        limit: 25,
+        workspaceEntries: [],
+        epicEntries: [],
+        currentEpicId: null,
+        agentEntries: [],
+        botEntries: [],
+        threadEntries: [],
+        terminalEntries: [],
+        browserTabEntries: [],
+        epicAttachedRoots: new Set(),
+        github: {
+          pullRequests: EMPTY_GITHUB_SECTION_CONTEXT,
+          issues: EMPTY_GITHUB_SECTION_CONTEXT,
+          supported: false,
+          now: 0,
+        },
+        recentPicks: new Map(),
+        hostCount: source.hosts.length,
+      },
+    );
     const { result, rerender, unmount } = renderHook(
-      ({ step }) => useHostMentionEntries(step, "", empty, source),
+      ({ step }) =>
+        useHostMentionEntries(
+          step,
+          "",
+          step.kind === "root" ? rootCategories : empty,
+          source,
+        ),
       { initialProps: { step: pickerStore.getState().step } },
     );
     const publish = () => {
@@ -374,6 +412,7 @@ describe("mention selection", () => {
     editor.commands.insertContent("@");
     await flush();
     publish();
+    pressKey(editor, "ArrowDown");
     pressKey(editor, "Enter");
     expect(pickerStore.getState().step).toMatchObject({
       kind: "provider",
@@ -385,7 +424,12 @@ describe("mention selection", () => {
     expect(pickerStore.getState().step).toEqual({ kind: "root" });
     rerender({ step: pickerStore.getState().step });
     publish();
+    pressKey(editor, "ArrowDown");
     pressKey(editor, "Enter");
+    expect(pickerStore.getState().step).toMatchObject({
+      kind: "provider",
+      providerId: "hosts",
+    });
     rerender({ step: pickerStore.getState().step });
     publish();
     pressKey(editor, "ArrowDown");

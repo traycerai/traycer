@@ -45,6 +45,7 @@ function context(
       now: 0,
     },
     recentPicks: new Map(),
+    hostCount: 0,
     ...overrides,
   };
 }
@@ -154,6 +155,7 @@ describe("mention provider registry", () => {
     expect(
       labels(mentionProviderRegistry.entries(ROOT_MENTION_STEP, context({}))),
     ).toEqual([
+      "Artifacts",
       "Files",
       "Folders",
       "Worktrees",
@@ -161,7 +163,6 @@ describe("mention provider registry", () => {
       "Pull requests",
       "Issues",
       "Task",
-      "Artifacts",
     ]);
   });
 
@@ -187,12 +188,12 @@ describe("mention provider registry", () => {
     );
 
     expect(labels(entries)).toEqual([
+      "Artifacts",
       "Files",
       "Folders",
       "Worktrees",
       "Git",
       "Task",
-      "Artifacts",
     ]);
   });
 
@@ -393,6 +394,7 @@ describe("mention provider registry", () => {
     );
 
     expect(labels(entries)).toEqual([
+      "Artifacts",
       "Files",
       "Folders",
       "Worktrees",
@@ -402,7 +404,6 @@ describe("mention provider registry", () => {
       "Task",
       "Agents",
       "Terminals",
-      "Artifacts",
     ]);
 
     const agentRows = mentionProviderRegistry.entries(
@@ -721,7 +722,7 @@ describe("mention provider registry", () => {
       ROOT_MENTION_STEP,
       context({ roots: ["/work/repo-a", "/work/repo-b"] }),
     );
-    const gitStep = navigateEntry(rootEntries[3]);
+    const gitStep = navigateEntry(entryByLabel(rootEntries, "Git"));
     expect(gitStep).toMatchObject({
       kind: "provider",
       providerId: "git",
@@ -778,7 +779,10 @@ describe("mention provider registry", () => {
 
   it("surfaces worktrees as directory-context mentions", () => {
     const worktreeStep = navigateEntry(
-      mentionProviderRegistry.entries(ROOT_MENTION_STEP, context({}))[2],
+      entryByLabel(
+        mentionProviderRegistry.entries(ROOT_MENTION_STEP, context({})),
+        "Worktrees",
+      ),
     );
     expect(worktreeStep).toMatchObject({
       kind: "provider",
@@ -834,12 +838,12 @@ describe("mention provider registry", () => {
       context({ query: "login" }),
     );
     expect(epicRequests.map((request) => request.method)).toEqual([
-      "epic.mentionEpics",
       "epic.mentionSpecs",
       "epic.mentionTickets",
       "epic.mentionStories",
       "epic.mentionReviews",
       "epic.mentionArtifacts",
+      "epic.mentionEpics",
     ]);
 
     const artifactStep: MentionFlowStep = {
@@ -1043,25 +1047,13 @@ describe("mention provider registry", () => {
   });
 
   it("keeps task and epic provider aliases backward-compatible for task requests", () => {
-    expect(
-      mentionProviderRegistry.epicRequests(
-        ROOT_MENTION_STEP,
-        context({ query: "task" }),
-      )[0],
-    ).toMatchObject({
-      method: "epic.mentionEpics",
-      params: { query: "" },
-    });
+    const taskRequest = (query: string) =>
+      mentionProviderRegistry
+        .epicRequests(ROOT_MENTION_STEP, context({ query }))
+        .find((request) => request.method === "epic.mentionEpics");
 
-    expect(
-      mentionProviderRegistry.epicRequests(
-        ROOT_MENTION_STEP,
-        context({ query: "epic" }),
-      )[0],
-    ).toMatchObject({
-      method: "epic.mentionEpics",
-      params: { query: "" },
-    });
+    expect(taskRequest("task")).toMatchObject({ params: { query: "" } });
+    expect(taskRequest("epic")).toMatchObject({ params: { query: "" } });
   });
 });
 

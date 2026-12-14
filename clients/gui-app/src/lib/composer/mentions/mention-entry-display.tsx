@@ -8,6 +8,7 @@ import {
   Globe2,
   Layers,
   MessagesSquare,
+  Monitor,
   type LucideIcon,
 } from "lucide-react";
 import type { ReactElement } from "react";
@@ -221,6 +222,11 @@ export function agentCategoryIcon(): ReactElement {
 /** Icon for the **Bots** mention category: the task panel's Bots tab icon. */
 export function botCategoryIcon(): ReactElement {
   return <Bot className={MENU_ICON_CLASS} aria-hidden />;
+}
+
+/** Icon for the **Hosts** mention category and its rows. */
+export function hostCategoryIcon(): ReactElement {
+  return <Monitor className={MENU_ICON_CLASS} aria-hidden />;
 }
 
 /** Icon for the **Threads** mention category: the Threads tab icon. */

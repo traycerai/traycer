@@ -34,6 +34,7 @@ function context(
       now: 0,
     },
     recentPicks: new Map(),
+    hostCount: 0,
     ...overrides,
   };
 }
@@ -91,16 +92,20 @@ const THREADS = [
 const AGENT_ONLY = chatEntry("agent-1", "Review agent", "Auth epic", 50);
 
 describe("Bots and Threads root rows", () => {
-  it("shows Bots then Threads before Agents in the root list", () => {
+  it("leads the root list with Bots, then Artifacts and Hosts, and keeps Threads before Agents", () => {
     const entries = mentionProviderRegistry.entries(
       ROOT_MENTION_STEP,
       context({
         botEntries: BOTS,
         threadEntries: THREADS,
         agentEntries: [AGENT_ONLY],
+        hostCount: 2,
       }),
     );
     expect(labels(entries)).toEqual([
+      "Bots",
+      "Artifacts",
+      "Hosts",
       "Files",
       "Folders",
       "Worktrees",
@@ -108,11 +113,9 @@ describe("Bots and Threads root rows", () => {
       "Pull requests",
       "Issues",
       "Task",
-      "Bots",
       "Threads",
       "Agents",
       "Terminals",
-      "Artifacts",
     ]);
     expect(ids(entries)).toContain("provider:bots");
     expect(ids(entries)).toContain("provider:threads");

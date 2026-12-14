@@ -47,6 +47,7 @@ import {
   botCategoryIcon,
   folderIcon,
   gitIcon,
+  hostCategoryIcon,
   iconForSuggestion,
   MENU_ICON_CLASS,
   previewForSuggestion,
@@ -314,6 +315,12 @@ export interface ComposerMentionProviderContext {
    * composer's target host's bucket (`mention-pick-memory-store`).
    */
   readonly recentPicks: ReadonlyMap<string, number>;
+  /**
+   * How many hosts the Hosts category would list. Their rows come from the
+   * host directory and `useHostMentionEntries` builds them; the registry only
+   * needs the count to offer the category in its place in the root list.
+   */
+  readonly hostCount: number;
 }
 
 /**
@@ -392,6 +399,11 @@ export const ROOT_MENTION_STEP: MentionFlowStep = { kind: "root" };
 
 export abstract class ComposerMentionProvider {
   abstract readonly id: MentionProviderId;
+  /**
+   * The category's place in the root list, lowest first. Bots and Artifacts
+   * lead: they are what a message in a task most often points at, and the
+   * last categories in the list sit below the menu's fold.
+   */
   abstract readonly rootOrder: number;
   protected abstract readonly label: string;
   protected abstract readonly description: string;
@@ -480,14 +492,25 @@ export abstract class ComposerMentionProvider {
   }
 }
 
+/**
+ * The **Hosts** category. Only its root row is built here; the host rows, and
+ * the category's root-search row, come from `useHostMentionEntries`.
+ */
 class HostMentionProvider extends ComposerMentionProvider {
   readonly id = "hosts" as const;
-  readonly rootOrder = 0;
+  readonly rootOrder = 4;
   protected readonly label = "Hosts";
   protected readonly description = "Hosts";
 
-  rootEntry(): null {
-    return null;
+  rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
+    if (context.hostCount === 0) return null;
+    return providerEntry({
+      id: "provider:hosts",
+      label: this.label,
+      description: this.description,
+      icon: hostCategoryIcon(),
+      step: this.providerStep("root", null),
+    });
   }
 
   stepEntries(): ReadonlyArray<MentionMenuEntry> {
@@ -840,7 +863,7 @@ class EpicMentionProvider extends ComposerMentionProvider {
  */
 class TaskBotMentionProvider extends ComposerMentionProvider {
   readonly id = "bots" as const;
-  readonly rootOrder = 42;
+  readonly rootOrder = 0;
   protected readonly label = "Bots";
   protected readonly description = "Task bots";
 
@@ -1088,7 +1111,7 @@ export function isArtifactMentionStep(step: MentionFlowStep): boolean {
  */
 class ArtifactMentionProvider extends ComposerMentionProvider {
   readonly id = "artifacts" as const;
-  readonly rootOrder = 50;
+  readonly rootOrder = 2;
   protected readonly label = "Artifacts";
   protected readonly description = "Task artifacts";
 
