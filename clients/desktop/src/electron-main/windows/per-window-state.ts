@@ -1163,16 +1163,15 @@ export class PerWindowState {
       null,
     );
     return durableWrite.then(() => {
+      // A neutral-only update still publishes; a binding change during the
+      // write invalidates the update for this window.
+      const bound = this.landingBindings.get(windowId);
       if (
         this.accounts !== null &&
-        (!allowed ||
-          binding === undefined ||
-          !this.isLandingBound(windowId) ||
-          this.landingBindings.get(windowId)?.writeAdmissionId !==
-            binding.writeAdmissionId ||
-          this.landingBindings.get(windowId)?.accountId !== binding.accountId ||
-          this.landingBindings.get(windowId)?.windowLifetime !==
-            binding.windowLifetime)
+        ((allowed && !this.isLandingBound(windowId)) ||
+          bound?.writeAdmissionId !== binding?.writeAdmissionId ||
+          bound?.accountId !== binding?.accountId ||
+          bound?.windowLifetime !== binding?.windowLifetime)
       )
         return acknowledgement;
       this.publishWindowUpdate(windowId, restoredDraftIds);

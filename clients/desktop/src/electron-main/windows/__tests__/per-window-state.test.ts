@@ -1436,6 +1436,30 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     expect(reloaded.getWindowSnapshots()).toEqual({});
   });
 
+  it("publishes a neutral tab change sent without a landing admission", async () => {
+    const { bind, close, windows } = await openReturnWindows(
+      join(tempDir, "desktop-windows-neutral.json"),
+    );
+    try {
+      await bind("window-a");
+      const changes: PerWindowStateChange[] = [];
+      windows.on("change", (change) => changes.push(change));
+      await windows.update("window-a", {
+        epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
+        activeTabId: "tab-a",
+      });
+      expect(changes).toMatchObject([
+        {
+          windowId: "window-a",
+          origin: "update",
+          snapshot: { activeTabId: "tab-a" },
+        },
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
   it("tags update changes as origin:update and clear changes as origin:clear", async () => {
     const filePath = join(tempDir, "desktop-windows-origin.json");
     const store = new DesktopStateStore({ filePath, logger });

@@ -681,9 +681,11 @@ export class UndeliveredSendsStore {
         state.entries.get(pendingKey) === pendingRaw &&
         state.entries.get(stageKey) === stageRaw;
     };
-    // Only .json journals can replay. Temporary writes and archived copies cannot.
+    // Only readable .json journals can replay; replay keeps an unparsable one
+    // for recovery by hand. Temporary writes and archived copies cannot.
     const noHeldJournal = (): boolean => !this.sendDirectoryFiles().some((name) =>
-      name.startsWith(HELD_JOURNAL_PREFIX) && name.endsWith(".json"));
+      name.startsWith(HELD_JOURNAL_PREFIX) && name.endsWith(".json") &&
+      this.readJournal(name).kind !== "unreadable");
     try {
       if (!current() || !noHeldJournal()) return false;
       const before = this.readLive();

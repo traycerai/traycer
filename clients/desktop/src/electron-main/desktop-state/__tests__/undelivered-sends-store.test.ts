@@ -475,6 +475,19 @@ describe("UndeliveredSendsStore record proofs", () => {
     expect(read(reopened, stageKey)).toBe(stage);
   });
 
+  it("proves a dispatch beside an unparsable held journal that replay keeps", async ({ signal }) => {
+    const { launch, directory } = await openProofFixture(signal);
+    const first = await launch();
+    const pendingKey = sendKey("kept-journal");
+    const stageKey = undeliveredSendRecordKey(STAGES, "pending-send:kept-journal");
+    const stage = JSON.stringify({ phase: "handoff" });
+    const claim = send("kept-journal", { epicConfirmed: true, dispatch: { id: "fixed-request" } });
+    expect(put(first, stageKey, stage, null).kind).toBe("written");
+    expect(put(first, pendingKey, claim, null).kind).toBe("written");
+    await writeFile(join(directory, "undelivered-sends.held-kept.json"), "not a journal");
+    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revisionOf(first))).toBe(true);
+  });
+
   it("refuses the sampled proof if a stage changes during directory sync", async ({ signal }) => {
     const { launch, fs } = await openProofFixture(signal);
     const first = await launch();
