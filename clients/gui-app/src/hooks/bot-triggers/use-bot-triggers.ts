@@ -1203,10 +1203,15 @@ async function writeDrafts(input: {
   const removed = await sendRemovals(input.io, planned.removals);
   if (removed === "idle") return removed;
   const updated = await sendUpdates(input.io, planned.updates);
-  if (updated !== "saved") return updated;
+  if (updated === "idle") return updated;
   const created = await sendCreates(input.io, creates.creates);
   if (created !== "saved") return created;
-  if (removed === "partial" || planned.heldBack || creates.heldBack) {
+  if (
+    removed === "partial" ||
+    updated === "partial" ||
+    planned.heldBack ||
+    creates.heldBack
+  ) {
     return "partial";
   }
   return "saved";
@@ -1321,9 +1326,17 @@ async function sendRemovals(
 async function sendUpdates(
   io: WriteIO,
   updates: readonly ConnectorBindingWrite[],
-): Promise<DraftWriteResult> {
+): Promise<"saved" | "partial" | "idle"> {
+  let result: "saved" | "partial" = "saved";
   for (const binding of updates) {
-    if (settledBindingList(io) === null) return "idle";
+    const listed = settledBindingList(io);
+    if (listed === null) return "idle";
+    // A refresh can hide a disconnected install while an earlier write runs.
+    // Keep the original version for listed rows so the server detects conflicts.
+    if (!listed.some((row) => row.id === binding.id)) {
+      result = "partial";
+      continue;
+    }
     const seen = bindingsSnapshot(io);
     const answer = await sendBotConnectorCall(
       io.client,
@@ -1335,7 +1348,7 @@ async function sendUpdates(
     );
     io.setHeld(retireTouch(binding.id));
   }
-  return "saved";
+  return result;
 }
 
 async function sendCreates(

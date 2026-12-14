@@ -526,4 +526,122 @@ describe("bot settings dialog trigger drafts", () => {
     expect(opsOf(server, "bindings.update")).toEqual([]);
     expect(opsOf(server, "bindings.create")).toEqual([]);
   });
+
+  it.each(["removal", "update"] as const)(
+    "holds missing G2 edits and continues G1 writes after a refresh during a G1 %s",
+    async (first) => {
+      const held = deferred();
+      // With removals, the missing update comes before the valid one. With
+      // updates alone, the missing row is the only reason for a partial save.
+      const removing = first === "removal";
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        bindings: removing
+          ? [
+              { ...G1_ROW, id: "old-g1", scopeKey: "repo:old" },
+              { ...G2_ROW, id: "old-g2", scopeKey: "repo:old" },
+              G2_ROW,
+              G1_ROW,
+            ]
+          : [G1_ROW, G2_ROW],
+        descriptors: [GITHUB_DESCRIPTOR],
+        options: [{ key: "repo:1", label: "Repo One" }],
+      });
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, false);
+      const dialog = await screen.findByRole("dialog");
+      const g1 = within(
+        nth(
+          await within(dialog).findAllByTestId("bot-trigger-service-github"),
+          0,
+        ),
+      );
+      fireEvent.change(triggerInput("bot-trigger-param-g2-push-branch"), {
+        target: { value: "g2-release" },
+      });
+      fireEvent.change(triggerInput("bot-trigger-param-g1-push-branch"), {
+        target: { value: "g1-release" },
+      });
+      if (removing) {
+        await user.click(screen.getByTestId("bot-trigger-remove-old-g1"));
+        await user.click(screen.getByTestId("bot-trigger-remove-old-g2"));
+        server.state.removeGate = held.promise;
+      } else {
+        server.state.bindingUpdateGate = held.promise;
+      }
+      await chooseScope(
+        user,
+        await g1.findByRole("combobox", { name: "Scope" }),
+        "Repo One",
+      );
+      await user.click(g1.getByTestId("bot-trigger-kind-new-github-push"));
+      fireEvent.change(
+        g1.getByTestId("bot-trigger-param-new-github-push-branch"),
+        {
+          target: { value: "g1-followup" },
+        },
+      );
+      await user.click(saveButton());
+      const firstOp = removing ? "bindings.remove" : "bindings.update";
+      await waitFor(() => expect(opsOf(server, firstOp)).toHaveLength(1));
+
+      server.state.listedInstall = "G1";
+      await refreshBindings();
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("bot-trigger-param-g2-push-branch"),
+        ).toBeNull(),
+      );
+      held.resolve();
+
+      await within(dialog).findByText(
+        "Couldn't save Triggers. Save again to retry.",
+      );
+      expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+      expect(saveButton().disabled).toBe(true);
+      const g1Update = {
+        binding: {
+          id: "g1",
+          installKey: "G1",
+          triggers: [{ kind: "push", parameters: { branch: "g1-release" } }],
+        },
+      };
+      const g1Removal = { query: { bindingId: "old-g1" } };
+      expect(opsOf(server, "bindings.remove")).toMatchObject(
+        removing ? [g1Removal] : [],
+      );
+      expect(opsOf(server, "bindings.update")).toMatchObject([g1Update]);
+      expect(opsOf(server, "bindings.create")).toMatchObject([
+        {
+          binding: {
+            installKey: "G1",
+            scopeKey: "repo:1",
+            triggers: [{ kind: "push", parameters: { branch: "g1-followup" } }],
+          },
+        },
+      ]);
+
+      server.state.listedInstall = null;
+      await refreshBindings();
+      await within(dialog).findByDisplayValue("g2-release");
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      });
+      expect(opsOf(server, "bindings.remove")).toMatchObject(
+        removing ? [g1Removal, { query: { bindingId: "old-g2" } }] : [],
+      );
+      expect(opsOf(server, "bindings.update")).toMatchObject([
+        g1Update,
+        {
+          binding: {
+            id: "g2",
+            installKey: "G2",
+            triggers: [{ kind: "push", parameters: { branch: "g2-release" } }],
+          },
+        },
+      ]);
+      expect(opsOf(server, "bindings.create")).toHaveLength(1);
+    },
+  );
 });

@@ -1635,6 +1635,80 @@ const NOTE_DESCRIPTOR: ConnectorBindingSchema = {
 };
 
 describe("Triggers write answers", () => {
+  it.each(["replacement", "newer version"] as const)(
+    "does not rebase a planned update onto a %s while an earlier update is pending",
+    async (change) => {
+      const held = deferred();
+      const server = createServer({
+        bindings: [MAIN_ONLY, SECOND],
+        writeAnswerHold: held.promise,
+      });
+      const user = userEvent.setup();
+      const queryClient = mount(server, BASE);
+      const branch = "bot-trigger-param-b2-push-branch";
+      fireEvent.change(await screen.findByTestId(branch), {
+        target: { value: "topic" },
+      });
+      fireEvent.change(screen.getByTestId("bot-trigger-param-b1-push-branch"), {
+        target: { value: "release" },
+      });
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(single(only(server, "bindings.update")).binding.id).toBe("b1");
+      });
+
+      const refreshed =
+        change === "replacement"
+          ? { ...SECOND, id: "replacement" }
+          : { ...SECOND, updatedAt: LATER };
+      server.state.bindings = server.state.bindings.map((row) =>
+        row.id === SECOND.id ? refreshed : row,
+      );
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+      });
+      if (change === "newer version")
+        server.state.writeFailure = { kind: "stale" };
+      server.state.writeAnswerHold = null;
+      held.resolve();
+
+      if (change === "replacement") {
+        await waitFor(() =>
+          expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull(),
+        );
+        expect(only(server, "bindings.update")).toHaveLength(1);
+        expect(branchValue("bot-trigger-param-replacement-push-branch")).toBe(
+          "dev",
+        );
+        expect(saveGateText()).toBe("blocked");
+        await user.click(
+          screen.getByRole("button", { name: "Discard unavailable edits" }),
+        );
+        expect(saveGateText()).toBe("open");
+        return;
+      }
+
+      await screen.findByText("Couldn't save Triggers. Save again to retry.");
+      expect(only(server, "bindings.update")).toMatchObject([
+        { binding: { id: "b1" } },
+        { binding: { id: "b2", updatedAt: STAMP } },
+      ]);
+      expect(branchValue(branch)).toBe("topic");
+
+      server.state.writeFailure = null;
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(only(server, "bindings.update")).toHaveLength(3);
+        expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+      });
+      expect(only(server, "bindings.update")[2].binding).toMatchObject({
+        id: "b2",
+        updatedAt: LATER,
+        triggers: [{ kind: "push", parameters: { branch: "topic" } }],
+      });
+    },
+  );
+
   it("keeps a touched branch on a newer row and sends it on the next Save", async () => {
     const row = stored({
       id: "b1",
