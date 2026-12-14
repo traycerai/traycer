@@ -158,6 +158,11 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
       quitting: bridge.quitState.isQuitting(),
       remainingWindowCount: nextLiveWindowIds.size,
     });
+    const focused = bridge.windowRegistry.mostRecentlyFocusedId();
+    const survivors = [
+      ...(focused !== null && nextLiveWindowIds.has(focused) ? [focused] : []),
+      ...nextLiveWindowIds,
+    ];
     for (const windowId of liveWindowIds) {
       if (nextLiveWindowIds.has(windowId)) {
         continue;
@@ -167,7 +172,7 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
       // and keeps live-session ownership consistent with the closed window.
       bridge.ownership.releaseWindow(windowId);
       if (!preserveClosedSnapshots) {
-        bridge.perWindowState.clear(windowId);
+        bridge.perWindowState.closeWindow(windowId, survivors);
       }
     }
     liveWindowIds = nextLiveWindowIds;

@@ -4819,6 +4819,150 @@ describe("landing drafts held while the import ledger cannot be read", () => {
   });
 });
 
+describe("drafts of a window closed while another stays open", () => {
+  const typed = (text: string) => ({
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  });
+
+  async function listedInWindowA(
+    windows: FullDurableDraftWindows,
+    draftId: string,
+    content: unknown,
+  ): Promise<void> {
+    await windows.snapshots.flush();
+    const listed = {
+      landingDrafts: expect.arrayContaining([
+        expect.objectContaining({ id: draftId, content, closedOnThisDevice: true }),
+      ]),
+    };
+    await expect(
+      draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101, undefined),
+    ).resolves.toMatchObject(listed);
+    expect(windows.snapshots.durableWindowSnapshots()?.["window-a"]).toMatchObject(
+      listed,
+    );
+  }
+
+  it.each(["orderly close", "renderer loss"] as const)(
+    "keeps a moved draft in Drafts after its new window's %s",
+    async (ending) => {
+      const directory = await mkdtemp(join(tmpdir(), "traycer-moved-draft-close-"));
+      const windows = await registerDraftWindows(directory, true, true);
+      try {
+        await loadDraftPicks(windows, 101);
+        const draftId = "moved-then-closed";
+        const content = typed("Typed in a fresh New task");
+        await admittedWindowUpdate(windows, 101, {
+          landingDrafts: [{ ...buildDraft(draftId), content }],
+          activeLandingDraftId: draftId,
+          activeRoute: "/draft/" + draftId,
+        });
+        windows.registry.beforeDestinationLoad = async () => {
+          await loadDraftPicks(windows, 1001);
+        };
+        await expect(admittedDraftMove(windows, 101, draftId)).resolves.toMatchObject({
+          result: "moved",
+          windowId: "created-1",
+        });
+        expect(windows.perWindowState.get("window-a").landingDrafts).toEqual([]);
+        await windows.snapshots.flush();
+
+        const movedEpoch = windows.perWindowState
+          .get("created-1")
+          .landingDrafts.find(({ id }) => id === draftId)?.ownershipEpoch;
+        expect(movedEpoch).toEqual(expect.any(String));
+
+        if (ending === "orderly close") await windows.registry.closeById("created-1");
+        else await windows.registry.forceCloseById("created-1", undefined);
+
+        await listedInWindowA(windows, draftId, content);
+        // The surviving window holds the moved incarnation, so it can edit it.
+        const edited = typed("Edited where it was handed");
+        await admittedWindowUpdate(windows, 101, {
+          landingDraftEdits: [
+            {
+              kind: "set",
+              draftId,
+              ownershipEpoch: movedEpoch ?? null,
+              fields: { content: edited },
+              clearRevision: 0,
+            },
+          ],
+        });
+        expect(
+          windows.perWindowState
+            .get("window-a")
+            .landingDrafts.find(({ id }) => id === draftId),
+        ).toMatchObject({ content: edited, ownershipEpoch: movedEpoch });
+      } finally {
+        await closeDraftWindows(windows);
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("keeps a second window's typed draft in Drafts after that window closes", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-second-window-close-"));
+    const windows = await registerDraftWindows(directory, true, true);
+    try {
+      windows.registry.add("window-b", 102, buildWindow());
+      await loadDraftPicks(windows, 101);
+      await loadDraftPicks(windows, 102);
+      const draftId = "typed-in-window-b";
+      const content = typed("Typed in the second window");
+      await admittedWindowUpdate(windows, 102, {
+        landingDrafts: [{ ...buildDraft(draftId), content }],
+        activeLandingDraftId: draftId,
+        activeRoute: "/draft/" + draftId,
+      });
+      await windows.snapshots.flush();
+
+      await windows.registry.closeById("window-b");
+
+      await listedInWindowA(windows, draftId, content);
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a closed window's drafts with its account when only another account's window survives", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-close-other-account-"));
+    const windows = await registerDraftWindows(directory, true, true);
+    try {
+      await loadDraftPicks(windows, 101);
+      const draftId = "account-a-draft";
+      const content = typed("Typed under account A");
+      await admittedWindowUpdate(windows, 101, {
+        landingDrafts: [{ ...buildDraft(draftId), content }],
+        activeLandingDraftId: draftId,
+        activeRoute: "/draft/" + draftId,
+      });
+      await windows.snapshots.flush();
+      setAccountSession(windows.session, "account-b", "synthetic-bearer-b", true);
+      windows.registry.add("window-b", 102, buildWindow());
+      await expect(
+        loadWindowAccount(windows, 102, "account-b", "load-window-b"),
+      ).resolves.toMatchObject({ kind: "loaded", accountId: "account-b" });
+
+      await windows.registry.closeById("window-a");
+      await windows.snapshots.flush();
+
+      await expect(
+        draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 102, undefined),
+      ).resolves.toMatchObject({ landingDrafts: [] });
+      const saved = JSON.parse(
+        await readFile(join(directory, "desktop-windows.json"), "utf8"),
+      );
+      expect(JSON.stringify(saved.landingByAccount)).toContain(draftId);
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("locally closed account draft moves", () => {
   it("keeps A's locally closed draft owned but unselected through cold B and return to A", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-closed-account-return-"));
