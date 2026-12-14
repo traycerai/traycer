@@ -4,6 +4,10 @@ import {
   type ProviderProfile,
   type ProviderProfilePersonNotice,
 } from "@traycer/protocol/host/provider-schemas";
+import {
+  localSignInLabel,
+  localSignInOnComputer,
+} from "@traycer/protocol/host/agent/gui/profile-label";
 import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
 import { GUI_HARNESS_BY_PROVIDER_ID } from "../../../shared/providers/provider-harness-ids";
 import {
@@ -14,9 +18,6 @@ import {
   type ProviderListState,
 } from "../internal/profile-target";
 import type { CommandFn } from "../runner/runner";
-
-/** The CLI only reaches the host on its own computer, so it names no computer. */
-const TERMINAL_ACCOUNT_LINE = "Terminal account on this computer";
 
 /**
  * The last three keys are present only when the computer says something
@@ -31,7 +32,7 @@ export interface ProfileListRow {
   readonly authStatus: ProviderProfile["auth"]["status"];
   readonly rateLimitStatus: ProviderProfile["rateLimitStatus"];
   readonly personNotice?: ProviderProfilePersonNotice;
-  /** Never on the Terminal login's own row. */
+  /** Never on the local sign-in row. */
   readonly terminalOnThisComputer?: true;
   /** The names the account had before it became one row; never empty. */
   readonly otherNames?: readonly string[];
@@ -100,7 +101,10 @@ export function summarizeProfile(
 ): ProfileListRow {
   return {
     profileId: profile.profileId,
-    label: profile.label,
+    label:
+      profile.kind === "ambient"
+        ? localSignInLabel(profile.label)
+        : profile.label,
     kind: profile.kind,
     email: profile.identity?.email ?? null,
     enabled: isProfileEnabled(profile),
@@ -158,7 +162,9 @@ function cellsOf(row: ProfileListRow, status: string | null): string[] {
  */
 function detailLinesOf(row: ProfileListRow): string[] {
   return [
-    ...(row.terminalOnThisComputer === true ? [TERMINAL_ACCOUNT_LINE] : []),
+    ...(row.terminalOnThisComputer === true
+      ? [localSignInOnComputer(null)]
+      : []),
     ...(row.otherNames === undefined
       ? []
       : [`Also named: ${row.otherNames.map(printable).join(", ")}`]),

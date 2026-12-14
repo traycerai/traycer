@@ -11,7 +11,10 @@ import type {
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
-import { terminalAccountLineText } from "@/components/providers/profile-sync-copy";
+import {
+  localSignInLabel,
+  localSignInOnComputer,
+} from "@traycer/protocol/host/agent/gui/profile-label";
 
 /**
  * Canonical provider-profile identity model (multi-profile UX overhaul):
@@ -22,7 +25,7 @@ import { terminalAccountLineText } from "@/components/providers/profile-sync-cop
  */
 
 /**
- * A profile's commit id: `null` for the ambient (Terminal account) profile,
+ * A profile's commit id: `null` for the local sign-in,
  * its own `profileId` otherwise. The wire array's ambient row keys itself by
  * the literal "ambient" sentinel; every run/session-level profileId
  * (composer selection, rate-limit switching, ...) uses `null` for the same
@@ -142,7 +145,7 @@ export function profileTerminalAccountLine(
   if (profile.kind === "ambient" || profile.terminalOnThisComputer !== true) {
     return null;
   }
-  return terminalAccountLineText(computerName);
+  return localSignInOnComputer(computerName);
 }
 
 const NO_OTHER_NAMES: readonly string[] = [];
@@ -152,7 +155,9 @@ export function profileOtherNames(profile: ProviderProfile): readonly string[] {
 }
 
 export function profileDisplayLabel(profile: ProviderProfile): string {
-  return profile.label;
+  return profile.kind === "ambient"
+    ? localSignInLabel(profile.label)
+    : profile.label;
 }
 
 /**

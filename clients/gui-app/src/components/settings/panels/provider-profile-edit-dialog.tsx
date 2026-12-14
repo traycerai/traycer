@@ -926,8 +926,9 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
   const [committedLabelOverride, setCommittedLabel] = useState<string | null>(
     null,
   );
-  const label = labelOverride ?? props.profile.label;
-  const committedLabel = committedLabelOverride ?? props.profile.label;
+  const displayLabel = profileDisplayLabel(props.profile);
+  const label = labelOverride ?? displayLabel;
+  const committedLabel = committedLabelOverride ?? displayLabel;
   const [accentColorOverride, setAccentColor] = useState<
     ProviderProfileAccentColor | null | undefined
   >(undefined);

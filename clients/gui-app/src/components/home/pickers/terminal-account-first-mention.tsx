@@ -6,13 +6,8 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 import { useTerminalAccountMentionStore } from "@/stores/onboarding/terminal-account-mention-store";
 
 /**
- * The Terminal account's sentence, under the composer's account picker the
- * first time it names one, for the host the run goes to: "This computer's
- * own sign-in, which stays on this computer. Sign in on Providers to use one
- * everywhere.", or, in place of `this computer`, the staged sandbox's name
- * while one is staged (the run goes there) and otherwise the host's name on
- * any other host. Shown until the picker that showed it closes, then never
- * again on this desktop.
+ * Explains the local sign-in on the first picker that names it, using the
+ * staged sandbox or remote computer's name when available.
  */
 export function TerminalAccountFirstMention(props: {
   /** Whether the picker names a Terminal account for the active provider. */

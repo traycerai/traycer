@@ -387,7 +387,7 @@ function ambientNotRemovable(): CliError {
   return cliError({
     code: CLI_ERROR_CODES.INVALID_ARGUMENT,
     message:
-      "traycer: the ambient profile is the provider's own CLI login and cannot be removed - use 'traycer profile disable' to stop Traycer using it.",
+      "traycer: the local sign-in cannot be removed. Use 'traycer profile disable' to stop Traycer using it.",
     details: null,
     exitCode: 1,
   });

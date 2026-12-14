@@ -23,6 +23,7 @@ import {
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import { isClaudeDefaultModel } from "@/lib/model-label";
 
 export function modelPickerLabel(
@@ -172,7 +173,7 @@ export function deriveHarnessModelPickerPresentation(
   const activeProfile = pin?.kind === "row" ? pin.profile : null;
   let profileLabel =
     activeProfile === null ? null : profileDisplayLabel(activeProfile);
-  if (pin?.kind === "terminal") profileLabel = "Terminal account";
+  if (pin?.kind === "terminal") profileLabel = LOCAL_SIGN_IN_LABEL;
   const profileAccentDot: ProfileAccentDotInput | null =
     activeProfile === null ? null : profileAccentDotInput(activeProfile);
 

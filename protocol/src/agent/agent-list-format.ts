@@ -834,7 +834,7 @@ function formatAgentListLegend(
     ? "\nmodel: <slug>: the configured model (provider default means the TUI provider resolves it)\neffort: <level>: the configured reasoning effort; omitted when absent\nserviceTier: <id>: the configured service tier; omitted when none is reported\nfast: fast mode is enabled"
     : "";
   const runTuple = showRunTuple
-    ? "\nprofile: <id> / mode: <word>: the provider profile (ambient is the provider's own login) and permission mode the agent's future turns use, in the form traycer_configure_agent takes back. unobservable means the answering host cannot report that value"
+    ? "\nprofile: <id> / mode: <word>: the provider profile (ambient is the provider's local sign-in on the answering computer) and permission mode the agent's future turns use, in the form traycer_configure_agent takes back. unobservable means the answering host cannot report that value"
     : "";
   // The caveat is not optional politeness: without it `unknown` reads as
   // "probably down", and it is the value EVERY row belonging to another user

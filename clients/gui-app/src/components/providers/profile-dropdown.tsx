@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Badge } from "@/components/ui/badge";
+import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import { Kbd } from "@/components/ui/kbd";
 import { Switch } from "@/components/ui/switch";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -134,8 +135,7 @@ interface ProfileDropdownProps {
     string | null,
     ProfileRowAdmission
   > | null;
-  /** Whether the terminal login carries its `Terminal` badge. Settings names
-   *  that row in its label instead, and passes `false`. */
+  /** Settings includes the computer in the local sign-in's row label. */
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
   /** The answering host's `providers.list` `offersSignIns`, which names where
@@ -968,7 +968,7 @@ function TerminalProfileBadge(props: {
   if (props.profile.kind !== "ambient" || !props.show) return null;
   return (
     <Badge variant="muted" className="h-5 shrink-0" size="xs">
-      Terminal
+      {LOCAL_SIGN_IN_LABEL}
     </Badge>
   );
 }
@@ -980,7 +980,9 @@ function terminalBadgeSuffix(
   profile: ProviderProfile,
   showTerminalBadge: boolean,
 ): string {
-  return profile.kind === "ambient" && showTerminalBadge ? ", Terminal" : "";
+  return profile.kind === "ambient" && showTerminalBadge
+    ? `, ${LOCAL_SIGN_IN_LABEL}`
+    : "";
 }
 
 function profileRowAccessibleLabel(input: {

@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import { modelLabelForDisplay } from "@/lib/model-label";
 import { CATALOG_LIST_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/catalog-list-response-timeout";
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -35,16 +36,6 @@ import {
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
-
-/**
- * The shipped name for the ambient (unnamed) profile.
- *
- * The vocabulary table fixes this: "Terminal account", never "ambient",
- * "default profile", or a blank. It is a real account with a real identity - it
- * simply has no user-given name - so the surfaces name it rather than leaving a
- * gap where every other row has a chip.
- */
-export const TERMINAL_ACCOUNT_LABEL = "Terminal account";
 
 /**
  * How much of a profile id stands in for a label that cannot be resolved.
@@ -210,7 +201,7 @@ export function fallbackProviderModelLabel(
 export interface FallbackTupleIdentity {
   /** "Claude Code" - `PROVIDER_DISPLAY_NAMES`, never a harness id. */
   readonly providerLabel: string;
-  /** The profile's label, "Terminal account", or a short id prefix. */
+  /** The profile's label, "Local sign-in", or a short id prefix. */
   readonly profileLabel: string;
   readonly harnessId: GuiHarnessId;
   readonly model: string;
@@ -257,7 +248,7 @@ export function useFallbackProfileLabels(
     () =>
       (profileId: string | null): string =>
         profileId === null
-          ? TERMINAL_ACCOUNT_LABEL
+          ? LOCAL_SIGN_IN_LABEL
           : resolveFallbackProfileLabel(byId, profileId),
     [byId],
   );
@@ -284,7 +275,7 @@ function withAliasLabels(
       if (row === null) {
         named.delete(id);
       } else if (row.kind === "ambient") {
-        named.set(id, TERMINAL_ACCOUNT_LABEL);
+        named.set(id, LOCAL_SIGN_IN_LABEL);
       } else if (row.profileId !== id) {
         named.set(id, resolveFallbackProfileLabel(labels, row.profileId));
       }
@@ -756,7 +747,7 @@ export function useFallbackModelLabels(
  *
  * One description feeding a menu row's title, a card's headline and the
  * transcript announcer's sentence, because those three were saying different
- * things about one place. The card said "Switching to Terminal account" - an
+ * things about one place. The card said "Switching to Local sign-in" - an
  * account name with no provider and no model - while the menu row beside it
  * said `Codex · gpt`, the equivalence-group FAMILY rather than the model the
  * click would actually launch. A user could not tell from either which model
@@ -765,7 +756,7 @@ export function useFallbackModelLabels(
 export interface FallbackDestinationDescription {
   /** "Claude Code" - `PROVIDER_DISPLAY_NAMES`, never a harness id. */
   readonly providerLabel: string;
-  /** The profile's label, "Terminal account", or a short id prefix. */
+  /** The profile's label, "Local sign-in", or a short id prefix. */
   readonly profileLabel: string;
   /** The model's label, resolved through the catalogue. */
   readonly modelLabel: string;
@@ -812,7 +803,7 @@ export function fallbackDestinationOfTuple(
 }
 
 /**
- * "Codex · gpt-6-astra · high on Terminal account" - the one sentence a card
+ * "Codex · gpt-6-astra · high on Local sign-in" - the one sentence a card
  * headline and the transcript announcer both name a destination with.
  *
  * `includeProvider` is the caller's fact, not this function's: only the caller

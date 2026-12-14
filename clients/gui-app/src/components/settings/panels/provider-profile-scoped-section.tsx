@@ -1,3 +1,4 @@
+import { localSignInOnComputer } from "@traycer/protocol/host/agent/gui/profile-label";
 import { useState, type ReactNode } from "react";
 
 import { AlertTriangle, Eye, EyeOff, LogIn, Plus } from "lucide-react";
@@ -96,16 +97,6 @@ interface ProviderProfileScopedSectionProps {
 }
 
 /**
- * The terminal login's row label: the tool's own sign-in on the host this
- * page reads, which Traycer neither made nor carries anywhere else.
- */
-function ownLoginLabel(providerLabel: string, hostName: string | null): string {
-  return hostName === null
-    ? `${providerLabel}'s own login`
-    : `${providerLabel}'s own login on ${hostName}`;
-}
-
-/**
  * A pin reaches the selection only through a focus intent.
  */
 function settingsProfileSelection(
@@ -154,13 +145,13 @@ function editedProfile(
   return pin.kind === "row" ? pin.profile : opened;
 }
 
-/** The Terminal login's row is drawn under its own-login name, so a pin on it carries that name. */
+/** The pin uses the same name for the local sign-in as the row. */
 function labelledPin(
   pin: ProfilePinResolution,
-  ownLogin: string,
+  localSignIn: string,
 ): ProfilePinResolution {
   if (pin.kind !== "row" || pin.profile.kind !== "ambient") return pin;
-  return { kind: "row", profile: { ...pin.profile, label: ownLogin } };
+  return { kind: "row", profile: { ...pin.profile, label: localSignIn } };
 }
 
 /** Display the first row for an unresolved Settings focus without selecting it. */
@@ -337,10 +328,10 @@ export function ProviderProfileScopedSection(
     ? signInUnavailableHint
     : null;
   const duplicateLabel = duplicateProfileLabel(selectedProfile, profiles);
-  const ownLogin = ownLoginLabel(providerLabel, hostName);
+  const localSignIn = localSignInOnComputer(hostName);
   // The dropdown names the terminal login the way its row does.
   const labelledProfiles = profiles.map((profile) =>
-    profile.kind === "ambient" ? { ...profile, label: ownLogin } : profile,
+    profile.kind === "ambient" ? { ...profile, label: localSignIn } : profile,
   );
 
   const openEdit = (intent: ProfileEditSession["intent"]): void => {
@@ -406,7 +397,7 @@ export function ProviderProfileScopedSection(
             )}
             providerLabel={providerLabel}
             profiles={labelledProfiles}
-            pin={labelledPin(selection.pin, ownLogin)}
+            pin={labelledPin(selection.pin, localSignIn)}
             onSelectProfile={onSelectedProfileIdChange}
             onCreateProfile={onAddProfile}
             createProfileDisabled={addProfileDisabled}
