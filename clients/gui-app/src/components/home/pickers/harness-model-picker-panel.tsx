@@ -477,7 +477,7 @@ export function HarnessModelPickerPanelBody(
               )}
             </>
           ) : (
-            localSignIn ?? (
+            (localSignIn ?? (
               <PickerProviderAuthLine
                 state={activeProviderState}
                 harness={activeProvider}
@@ -485,7 +485,7 @@ export function HarnessModelPickerPanelBody(
                 runTargetHostId={runTargetHostId}
                 onClosePicker={onClosePicker}
               />
-            )
+            ))
           )}
           <div className="min-h-0 flex-1 overflow-hidden">
             <HarnessModelPickerList

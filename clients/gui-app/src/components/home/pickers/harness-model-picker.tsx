@@ -2579,7 +2579,11 @@ function pickerLocalSignIn(input: {
     return null;
   }
   return (
-    <PickerLocalSignIn {...row} state={state} runTargetHostId={runTargetHostId} />
+    <PickerLocalSignIn
+      {...row}
+      state={state}
+      runTargetHostId={runTargetHostId}
+    />
   );
 }
 

@@ -239,7 +239,10 @@ function modelCatalogErrorState(
     );
   }
   const providerId = guiHarnessIdToProviderId(provider.id);
-  if (providerId !== null && isProviderSignedOutCatalogError(providerId, error)) {
+  if (
+    providerId !== null &&
+    isProviderSignedOutCatalogError(providerId, error)
+  ) {
     // A provider-level sign-in action in the account strip already explains
     // this error, including when the host has cached models to show below it.
     if (props.localSignInShown === true) return null;
