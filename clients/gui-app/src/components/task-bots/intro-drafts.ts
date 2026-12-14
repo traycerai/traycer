@@ -1,3 +1,4 @@
+import { pendingTasks } from "@/stores/home/pending-task";
 import { useMemo } from "react";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -387,7 +388,11 @@ function openNewTaskDraftId(): string | null {
   const userId = signedInUserId();
   for (const draft of useLandingDraftStore.getState().drafts) {
     if (!isOpenLandingDraft(draft) || draft.intro === undefined) continue;
-    if (landingDraftLeftToMirror(draft)) continue;
+    if (
+      pendingTasks.getState().has(draft.id) ||
+      landingDraftLeftToMirror(draft)
+    )
+      continue;
     if (landingDraftIntroShown(draft.intro, userId)) return draft.id;
   }
   return null;

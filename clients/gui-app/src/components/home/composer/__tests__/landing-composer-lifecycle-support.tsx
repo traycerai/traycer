@@ -449,7 +449,6 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     submit: mocks.submit,
     admitIntroDraft: () => null,
-    attachmentUpload: null,
   }),
 }));
 
@@ -679,6 +678,13 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
       ? effectiveHostId
       : "host-test";
     const hostLabel = resolvedHostId === null ? "Pool" : "Local";
+    const target = {
+      resolvedHostId,
+      client: mocks.placementClient,
+      hostLabel,
+      isPinned: false,
+      namedHostDead: false,
+    };
     return {
       pin: {
         selection: null,
@@ -691,13 +697,8 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
         isPinned: false,
         latchOnFirstUse: () => undefined,
       },
-      target: {
-        resolvedHostId,
-        client: mocks.placementClient,
-        hostLabel,
-        isPinned: false,
-        namedHostDead: false,
-      },
+      target,
+      submitTarget: target,
       hostLabelFor: () => hostLabel,
     };
   },

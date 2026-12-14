@@ -210,6 +210,7 @@ function mountDriver(
   return renderHook(
     (props: { readonly profileUserId: string | null }) =>
       useChatMessageDeliveryRestoreDriver({
+        waitingForFollowUps: false,
         handle,
         nodeId,
         profileUserId: props.profileUserId,

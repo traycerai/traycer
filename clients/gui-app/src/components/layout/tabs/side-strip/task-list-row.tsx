@@ -1,3 +1,5 @@
+import { useStore } from "zustand";
+import { pendingTasks, type PendingTask } from "@/stores/home/pending-task";
 import {
   useId,
   useLayoutEffect,
@@ -135,7 +137,7 @@ export function TaskListRow(props: {
       needsYouCount={props.needsYouCount}
       failed={failed}
       recentAt={props.row.recentAt}
-      draft={props.draft}
+      draftId={props.draft ? props.row.id : null}
       idleLine={props.idleLine}
     />
   ));
@@ -634,7 +636,7 @@ function RowState(props: {
   readonly needsYouCount: number | null;
   readonly failed: boolean;
   readonly recentAt: number;
-  readonly draft: boolean;
+  readonly draftId: string | null;
   readonly idleLine: ReactNode;
 }): ReactNode {
   const needsYou = needsYouWords(props.needsYouCount, props.selected);
@@ -650,7 +652,7 @@ function RowState(props: {
       />
     );
   }
-  if (props.selected && !props.draft) {
+  if (props.selected && props.draftId === null) {
     return (
       <span
         id={props.contentId}
@@ -663,10 +665,10 @@ function RowState(props: {
   // A draft or a time says nothing more about the task: the drawer's opener
   // is described by an empty target rather than an id nothing holds.
   const empty = <span id={props.contentId} hidden />;
-  if (props.draft) {
+  if (props.draftId !== null) {
     return (
       <>
-        <DraftMark />
+        <DraftMark draftId={props.draftId} />
         {empty}
       </>
     );
@@ -974,7 +976,18 @@ export function WorkingDots(): ReactNode {
   );
 }
 
-function DraftMark(): ReactNode {
+function PendingMark({ task }: { readonly task: PendingTask }): ReactNode {
+  const failed = useStore(task.view, (view) => view?.failed);
+  return failed ? (
+    <span className="shrink-0 text-ui-xs text-destructive">unsent</span>
+  ) : (
+    <span className="shrink-0 text-ui-xs text-muted-foreground">sending</span>
+  );
+}
+
+function DraftMark({ draftId }: { readonly draftId: string }): ReactNode {
+  const task = useStore(pendingTasks, (tasks) => tasks.get(draftId));
+  if (task !== undefined) return <PendingMark task={task} />;
   return (
     <span className="shrink-0 text-ui-xs text-muted-foreground">draft</span>
   );

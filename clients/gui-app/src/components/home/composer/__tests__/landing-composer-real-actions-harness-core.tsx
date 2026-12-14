@@ -1,3 +1,4 @@
+import { PendingTaskFrame } from "@/components/home/pending-task-surface";
 import { DraftSurfaceProvider } from "@/providers/draft-surface-provider";
 import {
   act,
@@ -1007,7 +1008,11 @@ export function payloadProfileId(
  * How the composer gets its settings: none, its draft's shell, or its draft's
  * shell inside the draft surface the app wraps it in.
  */
-type ComposerMount = "plain" | "draft-shell" | "draft-surface";
+type ComposerMount =
+  | "plain"
+  | "draft-shell"
+  | "draft-surface"
+  | "pending-frame";
 
 function composerElement(
   draftId: string | null,
@@ -1022,6 +1027,12 @@ function composerElement(
           initialSettings={null}
           workspaceControls={() => null}
         />
+      );
+    case "pending-frame":
+      return (
+        <PendingTaskFrame draftId={draftId} focused={false}>
+          {composerElement(draftId, "plain")}
+        </PendingTaskFrame>
       );
     case "draft-shell":
       return <ComposerWithDraftShell draftId={draftId} />;
@@ -1069,6 +1080,10 @@ export function mountComposer(
   companion: ReactNode | null,
 ): RenderResult {
   return renderComposer(draftId, companion, null, "plain");
+}
+
+export function mountComposerWithPendingFrame(draftId: string): RenderResult {
+  return renderComposer(draftId, null, null, "pending-frame");
 }
 
 export function mountComposerWithHostBinding(
