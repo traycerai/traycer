@@ -6,15 +6,58 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const SHOTS_DIR = process.env.CHIPS_ONE_LIST_SHOTS_DIR;
 
-type ChipListId = "working" | "failed" | "filesChanged" | "background" | "todo";
+type BotsChipListId =
+  | "working"
+  | "failed"
+  | "filesChanged"
+  | "background"
+  | "sandboxes"
+  | "todo";
 
-const CHIP_SEQUENCE: ReadonlyArray<ChipListId> = [
+type DetailedChipListId =
+  | "activeAgents"
+  | "filesChanged"
+  | "background"
+  | "sandboxes"
+  | "todo";
+
+type ChipListId = BotsChipListId | DetailedChipListId;
+
+const BOTS_CHIPS: ReadonlyArray<BotsChipListId> = [
+  "working",
+  "failed",
+  "filesChanged",
+  "background",
+  "sandboxes",
+  "todo",
+];
+
+const BOTS_CHIP_SEQUENCE: ReadonlyArray<BotsChipListId> = [
   "working",
   "background",
   "failed",
   "filesChanged",
+  "sandboxes",
   "todo",
   "working",
+];
+
+const DETAILED_CHIPS: ReadonlyArray<DetailedChipListId> = [
+  "filesChanged",
+  "activeAgents",
+  "background",
+  "sandboxes",
+  "todo",
+];
+
+const DETAILED_CHIP_SEQUENCE: ReadonlyArray<DetailedChipListId> = [
+  "activeAgents",
+  "background",
+  "activeAgents",
+  "sandboxes",
+  "filesChanged",
+  "todo",
+  "activeAgents",
 ];
 
 const CHIP_ROW_SELECTOR = '[data-testid="chat-dock-chip-row"]';
@@ -32,18 +75,15 @@ function isWorkerList(id: ChipListId): boolean {
   return id === "working" || id === "failed";
 }
 
-async function openFixture(page: Page): Promise<void> {
-  const url = `${fixture("chat-lower-dock-row")}?working=waiting&agents=3&failed=2&chips=many&view=bots`;
-  await page.goto(url);
+async function openFixture(
+  page: Page,
+  query: string,
+  expectedChips: ReadonlyArray<ChipListId>,
+): Promise<void> {
+  await page.goto(`${fixture("chat-lower-dock-row")}?${query}`);
   await page.waitForFunction(() => window.__lowerDock?.ready === true);
   await expect(page.locator("[data-composer-shell]")).toBeVisible();
-  for (const id of [
-    "working",
-    "failed",
-    "filesChanged",
-    "background",
-    "todo",
-  ] as const) {
+  for (const id of expectedChips) {
     await expect(page.locator(chipSelector(id))).toBeVisible();
   }
   await nextFrames(page, 4);
@@ -111,14 +151,18 @@ for (const viewport of VIEWPORTS) {
       deviceScaleFactor: 1,
     });
 
-    test("switches cleanly across all five lists and closes on re-click", async ({
+    test("switches cleanly across all six lists in bots view and closes on re-click", async ({
       page,
     }) => {
-      await openFixture(page);
+      await openFixture(
+        page,
+        "working=waiting&agents=3&failed=2&chips=many&sandboxes=1&view=bots",
+        BOTS_CHIPS,
+      );
       await assertOnlyListVisible(page, null);
 
       const captured = new Set<ChipListId>();
-      for (const list of CHIP_SEQUENCE) {
+      for (const list of BOTS_CHIP_SEQUENCE) {
         await page.locator(chipSelector(list)).click();
         await nextFrames(page, 6);
         await assertOnlyListVisible(page, list);
@@ -129,8 +173,35 @@ for (const viewport of VIEWPORTS) {
       }
 
       // Clicking the active chip closes it.
-      const lastList = CHIP_SEQUENCE[CHIP_SEQUENCE.length - 1];
+      const lastList = BOTS_CHIP_SEQUENCE[BOTS_CHIP_SEQUENCE.length - 1];
       await page.locator(chipSelector(lastList)).click();
+      await nextFrames(page, 6);
+      await assertOnlyListVisible(page, null);
+    });
+
+    test("switches cleanly between Active agents and sibling dock lists in Detailed view", async ({
+      page,
+    }) => {
+      await openFixture(
+        page,
+        "working=agents&agents=3&chips=many&sandboxes=1&view=detailed",
+        DETAILED_CHIPS,
+      );
+      await assertOnlyListVisible(page, null);
+
+      let capturedActiveAgents = false;
+      for (const list of DETAILED_CHIP_SEQUENCE) {
+        await page.locator(chipSelector(list)).click();
+        await nextFrames(page, 6);
+        await assertOnlyListVisible(page, list);
+        if (list === "activeAgents" && !capturedActiveAgents) {
+          capturedActiveAgents = true;
+          await saveShot(page, viewport.width, "activeAgents");
+        }
+      }
+
+      // Clicking Active agents again closes it.
+      await page.locator(chipSelector("activeAgents")).click();
       await nextFrames(page, 6);
       await assertOnlyListVisible(page, null);
     });
@@ -138,7 +209,11 @@ for (const viewport of VIEWPORTS) {
     test("closes an open worker list and an open dock panel on Escape and returns focus to its chip", async ({
       page,
     }) => {
-      await openFixture(page);
+      await openFixture(
+        page,
+        "working=waiting&agents=3&failed=2&chips=many&sandboxes=1&view=bots",
+        BOTS_CHIPS,
+      );
 
       // Escape inside open worker list.
       const workingChip = page.locator(chipSelector("working"));

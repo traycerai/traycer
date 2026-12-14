@@ -84,7 +84,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  setWorkerListOpen(CHAT_ID, null);
+  setWorkerListOpen(EPIC_ID, CHAT_ID, null);
 });
 
 describe("the working list's rows", () => {
@@ -101,7 +101,7 @@ describe("the working list's rows", () => {
   };
 
   it("says Working with the typing dots for a worker in a turn, and Waiting without for one in the background", () => {
-    setWorkerListOpen(CHAT_ID, "working");
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
     show(lists);
 
     const [turn, background] = rows();
@@ -113,7 +113,7 @@ describe("the working list's rows", () => {
   });
 
   it("puts a Stop on a row only for a worker this chat could always stop, to that record's host", () => {
-    setWorkerListOpen(CHAT_ID, "working");
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
     // `bg-1` is counted through a thread: it is not among the stop targets.
     showWithTargets(lists, [stopTargetOf(lists.working[0], "host-of-record")]);
 
@@ -133,7 +133,7 @@ describe("the failed list's rows", () => {
   };
 
   it("says Failed and has no Stop", () => {
-    setWorkerListOpen(CHAT_ID, "failed");
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "failed");
     show(failed);
 
     const [row] = rows();
@@ -151,7 +151,7 @@ describe("the failed list's rows", () => {
       activity: "working",
       failed: true,
     });
-    setWorkerListOpen(CHAT_ID, "failed");
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "failed");
     show({ working: [retry], failed: [retry] });
     expect(rows()[0].getAttribute("data-worker-state")).toBe("failed");
 
@@ -163,7 +163,7 @@ describe("the failed list's rows", () => {
 
 describe("a row's title and icon", () => {
   it("opens that worker's chat and closes the list when pressed", () => {
-    setWorkerListOpen(CHAT_ID, "failed");
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "failed");
     show({
       working: [],
       failed: [
@@ -184,12 +184,12 @@ describe("a row's title and icon", () => {
 
     expect(openTaskChat).toHaveBeenCalledTimes(1);
     expect(openTaskChat).toHaveBeenCalledWith(EPIC_ID, "bad-2", null);
-    expect(workerListOpen(CHAT_ID)).toBeNull();
+    expect(workerListOpen(EPIC_ID, CHAT_ID)).toBeNull();
   });
 
   it("is disabled while the worker's chat is being moved, and its box still names it on hover", async () => {
     const user = userEvent.setup();
-    setWorkerListOpen(CHAT_ID, "working");
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
     show({
       working: [
         courierWorker("moving", { title: "Moving", pendingMove: true }),
@@ -216,7 +216,7 @@ describe("a row's title and icon", () => {
   });
 
   it("names an untitled worker", () => {
-    setWorkerListOpen(CHAT_ID, "working");
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
     show({ working: [courierWorker("w", { title: "" })], failed: [] });
 
     expect(
@@ -225,7 +225,7 @@ describe("a row's title and icon", () => {
   });
 
   it("draws the harness's icon for a harness the app has one for, and the worker mark otherwise", () => {
-    setWorkerListOpen(CHAT_ID, "working");
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
     show({
       working: [
         courierWorker("known", { harnessId: "claude" }),

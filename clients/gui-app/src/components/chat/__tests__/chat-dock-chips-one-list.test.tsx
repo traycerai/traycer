@@ -1,13 +1,22 @@
-import { createPortal } from "react-dom";
+import "../../../../__tests__/test-browser-apis";
 import {
   act,
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { domAnimation, LazyMotion } from "motion/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   ChatLowerDock,
@@ -25,6 +34,8 @@ import {
   CourierSkinContext,
 } from "@/components/courier/courier-skin-context";
 import { courierWorkerLists } from "@/components/courier/__tests__/courier-workers-fixture";
+import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { useChatDockChrome } from "@/components/epic-canvas/renderers/use-chat-dock-chrome";
 import {
@@ -66,8 +77,8 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import {
-  setScopedWorkerListOpen,
   setWorkerListOpen,
+  useWorkerListOpen,
 } from "@/stores/task-bots/working-agents-open-store";
 
 vi.mock("@/components/chat/agent-stop-button", () => ({
@@ -113,7 +124,7 @@ const DOCK_PILL_SECTIONS: ReadonlyArray<
   Exclude<ChatDockSection, "activeAgents">
 > = ["filesChanged", "background", "sandboxes", "todo"];
 
-type ChipListId = WorkerList | Exclude<ChatDockSection, "activeAgents">;
+type ChipListId = WorkerList | ChatDockSection;
 
 const EMPTY_QUEUE: ChatSessionState["queue"] = { status: "idle", items: [] };
 const WORKERS = courierWorkerLists({ working: 2, waiting: 1, failed: 2 });
@@ -248,6 +259,115 @@ function UnifiedChipDockHarness(props: {
   );
 }
 
+const DETAILED_DRAG_SECTIONS: ReadonlyArray<ChatDockSection> = [
+  "activeAgents",
+  "filesChanged",
+];
+
+function DetailedActiveAgentsDock(props: {
+  readonly epicId: string;
+  readonly chatId: string;
+}) {
+  const chatKey = chatDockKey(props.epicId, props.chatId);
+  const openSection = useChatDockOpenSection(chatKey);
+  const toggleSection = useChatDockOpenStore((state) => state.toggleSection);
+  return (
+    <LazyMotion features={domAnimation}>
+      <TabHostProvider hostId={HOST_ID}>
+        <TooltipProvider delayDuration={0}>
+          <CourierSkinContext value={false}>
+            <RootDndProvider>
+              <ChatDockCompactStripProvider
+                value={{
+                  chips: DETAILED_DRAG_SECTIONS.map(dockChipModel),
+                  openSection,
+                  panelId: PANEL_ID,
+                  onToggle: (section) => {
+                    toggleSection(chatKey, section);
+                  },
+                }}
+              >
+                <ChatLowerDock
+                  snapshotLoaded
+                  epicId={props.epicId}
+                  chatId={props.chatId}
+                  viewTabId="tab-1"
+                  selfAgent={SAMPLE_SELF_AGENT}
+                  activeAgents={SAMPLE_AGENT_DESCENDANTS}
+                  todo={null}
+                  restore={SAMPLE_RESTORE}
+                  queue={EMPTY_QUEUE}
+                  folded={new Set<ChatDockSection>(DETAILED_DRAG_SECTIONS)}
+                  dockOrder={DETAILED_DRAG_SECTIONS}
+                  hotspots={{
+                    filesChanged: hotspot(true),
+                    activeAgents: hotspot(true),
+                    background: hotspot(false),
+                    sandboxes: hotspot(false),
+                    todo: hotspot(false),
+                  }}
+                  backgroundItems={[]}
+                  sandboxes={[]}
+                  sandboxRow={renderSandboxRow}
+                  runningManagedCommandCount={0}
+                  portForwardCount={0}
+                  heldManagedCommandCount={0}
+                  backgroundStopPendingTaskIds={new Set()}
+                  backgroundStopAllPending={false}
+                  backgroundSessionStopPending={false}
+                  activeTurnStatus={null}
+                  canAct
+                  queueResumeRequested={false}
+                  queueKeepPausedRequested={false}
+                  readOnly={false}
+                  editingQueueItemId={null}
+                  topSpacing="normal"
+                  scrollRegionMaxHeightClass="max-h-96"
+                  onQueuePause={() => null}
+                  onQueueResume={() => null}
+                  onQueueEdit={() => undefined}
+                  onQueueCancel={() => undefined}
+                  onQueueAbortSteer={() => undefined}
+                  onQueueReorder={() => undefined}
+                  onQueueSteerNow={() => undefined}
+                  onBackgroundItemClick={() => undefined}
+                  onBackgroundItemStop={() => null}
+                  onBackgroundItemsStopAll={() => null}
+                  onBackgroundSessionStop={() => null}
+                />
+              </ChatDockCompactStripProvider>
+            </RootDndProvider>
+          </CourierSkinContext>
+        </TooltipProvider>
+      </TabHostProvider>
+    </LazyMotion>
+  );
+}
+
+async function renderDetailedActiveAgentsDock(): Promise<void> {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const rootRoute = createRootRoute({
+    component: () => (
+      <QueryClientProvider client={queryClient}>
+        <DetailedActiveAgentsDock epicId={EPIC_ID} chatId={CHAT_ID} />
+      </QueryClientProvider>
+    ),
+  });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => null,
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([indexRoute]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(<RouterProvider router={router} />);
+  await screen.findByTestId("chat-dock-chip-activeAgents");
+}
+
 function allChipButtons(): ReadonlyArray<HTMLButtonElement> {
   const row = screen.getByTestId("chat-dock-chip-row");
   return [
@@ -259,7 +379,7 @@ function allChipButtons(): ReadonlyArray<HTMLButtonElement> {
 
 function assertChipAriaInvariants(openId: ChipListId | null): void {
   const chips = allChipButtons();
-  expect(chips.length).toBe(WORKER_LISTS.length + DOCK_PILL_SECTIONS.length);
+  expect(chips.length).toBeGreaterThanOrEqual(2);
   const pressed = chips.filter(
     (chip) => chip.getAttribute("aria-pressed") === "true",
   );
@@ -340,6 +460,20 @@ function stubPointerCapture(): void {
       value: () => undefined,
     });
   }
+  if (typeof HTMLElement.prototype.hasPointerCapture !== "function") {
+    Object.defineProperty(HTMLElement.prototype, "hasPointerCapture", {
+      configurable: true,
+      writable: true,
+      value: () => false,
+    });
+  }
+  if (typeof HTMLElement.prototype.releasePointerCapture !== "function") {
+    Object.defineProperty(HTMLElement.prototype, "releasePointerCapture", {
+      configurable: true,
+      writable: true,
+      value: () => undefined,
+    });
+  }
 }
 
 afterEach(() => {
@@ -347,13 +481,14 @@ afterEach(() => {
   vi.restoreAllMocks();
   coolAllEpics();
   useChatDockOpenStore.setState({ openByChat: new Map() });
+  useEpicDndStore.setState({ activeSource: null });
   useSettingsStore.setState({ chatDockPanelHeight: 0.33 });
   useThemeLibraryStore.setState({ panelAnimations: true });
   useLayoutStore.getState().replaceAll(DEFAULT_LAYOUT_SNAPSHOT);
 });
 
 describe("store key-mapping and single-value invariant", () => {
-  it("replaces dock section and scoped worker list atomically in one store slot per (epicId, chatId)", () => {
+  it("replaces dock section and worker list atomically in one store slot per (epicId, chatId)", () => {
     const key = chatDockKey(EPIC_ID, CHAT_ID);
     let updates = 0;
     const unsubscribe = useChatDockOpenStore.subscribe(() => {
@@ -369,12 +504,12 @@ describe("store key-mapping and single-value invariant", () => {
       expect(
         selectWorkerListEntry(
           useChatDockOpenStore.getState().openByChat,
-          CHAT_ID,
           EPIC_ID,
+          CHAT_ID,
         ),
       ).toBeNull();
 
-      setScopedWorkerListOpen(EPIC_ID, CHAT_ID, "working");
+      setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
       expect(updates).toBe(2);
       expect(useChatDockOpenStore.getState().openByChat.size).toBe(1);
       expect(useChatDockOpenStore.getState().openByChat.get(key)).toEqual({
@@ -391,12 +526,12 @@ describe("store key-mapping and single-value invariant", () => {
       expect(
         selectWorkerListEntry(
           useChatDockOpenStore.getState().openByChat,
-          CHAT_ID,
           EPIC_ID,
+          CHAT_ID,
         ),
       ).toBeNull();
 
-      setScopedWorkerListOpen(EPIC_ID, CHAT_ID, "failed");
+      setWorkerListOpen(EPIC_ID, CHAT_ID, "failed");
       expect(updates).toBe(4);
       expect(useChatDockOpenStore.getState().openByChat.size).toBe(1);
       expect(useChatDockOpenStore.getState().openByChat.get(key)).toEqual({
@@ -408,120 +543,56 @@ describe("store key-mapping and single-value invariant", () => {
     }
   });
 
-  it("keeps legacy 1-arg setWorkerListOpen and chatDockKey in agreement for the same chat", () => {
-    const key = chatDockKey(EPIC_ID, CHAT_ID);
-
-    setWorkerListOpen(CHAT_ID, "working");
-    expect(
-      selectWorkerListEntry(
-        useChatDockOpenStore.getState().openByChat,
-        CHAT_ID,
-        EPIC_ID,
-      ),
-    ).toEqual({ list: "working", shown: true });
-
-    // Opening a dock section clears the unscoped worker list.
-    useChatDockOpenStore.getState().toggleSection(key, "todo");
-    expect(useChatDockOpenStore.getState().openByChat.size).toBe(1);
-    expect(useChatDockOpenStore.getState().openByChat.get(key)).toBe("todo");
-    expect(
-      selectWorkerListEntry(
-        useChatDockOpenStore.getState().openByChat,
-        CHAT_ID,
-        EPIC_ID,
-      ),
-    ).toBeNull();
-    expect(
-      selectWorkerListEntry(
-        useChatDockOpenStore.getState().openByChat,
-        CHAT_ID,
-        null,
-      ),
-    ).toBeNull();
-
-    // Opening an unscoped worker list clears the scoped dock section.
-    setWorkerListOpen(CHAT_ID, "failed");
-    expect(useChatDockOpenStore.getState().openByChat.size).toBe(1);
-    expect(useChatDockOpenStore.getState().openByChat.get(key)).toBeUndefined();
-    expect(
-      selectWorkerListEntry(
-        useChatDockOpenStore.getState().openByChat,
-        CHAT_ID,
-        EPIC_ID,
-      ),
-    ).toEqual({ list: "failed", shown: true });
-    expect(
-      selectWorkerListEntry(
-        useChatDockOpenStore.getState().openByChat,
-        CHAT_ID,
-        null,
-      ),
-    ).toEqual({ list: "failed", shown: true });
-  });
-
   it("does not cross-close when clearing the opposite kind", () => {
     const key = chatDockKey(EPIC_ID, CHAT_ID);
 
     useChatDockOpenStore.getState().toggleSection(key, "sandboxes");
-    setWorkerListOpen(CHAT_ID, null);
-    setScopedWorkerListOpen(EPIC_ID, CHAT_ID, null);
+    setWorkerListOpen(EPIC_ID, CHAT_ID, null);
     expect(useChatDockOpenStore.getState().openByChat.get(key)).toBe(
       "sandboxes",
     );
 
-    setScopedWorkerListOpen(EPIC_ID, CHAT_ID, "working");
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
     useChatDockOpenStore.getState().closeSection(key);
     expect(
       selectWorkerListEntry(
         useChatDockOpenStore.getState().openByChat,
-        CHAT_ID,
         EPIC_ID,
+        CHAT_ID,
       ),
     ).toEqual({ list: "working", shown: true });
-
-    setWorkerListOpen(CHAT_ID, "failed");
-    useChatDockOpenStore.getState().closeSection(key);
-    expect(
-      selectWorkerListEntry(
-        useChatDockOpenStore.getState().openByChat,
-        CHAT_ID,
-        null,
-      ),
-    ).toEqual({ list: "failed", shown: true });
   });
 
-  it("isolates two different epicIds sharing the same chatId under scoped APIs", () => {
-    const keyA = chatDockKey("epic-alpha", "shared-chat");
-    const keyB = chatDockKey("epic-beta", "shared-chat");
+  it("isolates two different tasks sharing the same chatId when opening a worker list", () => {
+    const taskA = "epic-alpha";
+    const taskB = "epic-beta";
+    const sharedChatId = "shared-chat";
+    const keyA = chatDockKey(taskA, sharedChatId);
+    const keyB = chatDockKey(taskB, sharedChatId);
 
     useChatDockOpenStore.getState().toggleSection(keyA, "filesChanged");
-    setScopedWorkerListOpen("epic-beta", "shared-chat", "working");
+    useChatDockOpenStore.getState().toggleSection(keyB, "todo");
 
-    expect(useChatDockOpenStore.getState().openByChat.get(keyA)).toBe(
-      "filesChanged",
-    );
+    setWorkerListOpen(taskA, sharedChatId, "working");
+
+    // Task A switched to its working list; task B still holds todo and has no worker list open.
+    expect(useChatDockOpenStore.getState().openByChat.get(keyA)).toEqual({
+      list: "working",
+      shown: true,
+    });
+    expect(useChatDockOpenStore.getState().openByChat.get(keyB)).toBe("todo");
     expect(
-      selectWorkerListEntry(
-        useChatDockOpenStore.getState().openByChat,
-        "shared-chat",
-        "epic-alpha",
-      ),
+      renderHook(() => useWorkerListOpen(taskA, sharedChatId)).result.current,
+    ).toBe("working");
+    expect(
+      renderHook(() => useWorkerListOpen(taskB, sharedChatId)).result.current,
     ).toBeNull();
-    expect(
-      selectWorkerListEntry(
-        useChatDockOpenStore.getState().openByChat,
-        "shared-chat",
-        "epic-beta",
-      ),
-    ).toEqual({ list: "working", shown: true });
 
-    setScopedWorkerListOpen("epic-beta", "shared-chat", null);
-    expect(useChatDockOpenStore.getState().openByChat.get(keyA)).toBe(
-      "filesChanged",
-    );
+    setWorkerListOpen(taskA, sharedChatId, null);
     expect(
-      useChatDockOpenStore.getState().openByChat.get(keyB),
+      useChatDockOpenStore.getState().openByChat.get(keyA),
     ).toBeUndefined();
+    expect(useChatDockOpenStore.getState().openByChat.get(keyB)).toBe("todo");
   });
 });
 
@@ -680,31 +751,148 @@ describe("Escape and focus for both panel kinds", () => {
     expect(document.activeElement).toBe(chip);
   });
 
-  it("does not close the open dock panel when Escape is pressed inside a portalled dialog in document.body", () => {
-    function DockWithPortalDialog() {
-      return (
-        <>
-          <UnifiedChipDockHarness epicId={EPIC_ID} chatId={CHAT_ID} />
-          {createPortal(
-            <div role="dialog" aria-label="Sample dialog">
-              <button type="button" data-testid="portalled-dialog-button">
-                Confirm
-              </button>
-            </div>,
-            document.body,
-          )}
-        </>
-      );
-    }
+  it("cancels an active resize drag on Escape even after focus moves to the open chip and saves no height change on pointerUp", () => {
+    stubPanelScrolling();
+    stubPointerCapture();
+    render(<UnifiedChipDockHarness epicId={EPIC_ID} chatId={CHAT_ID} />);
+    const chip = focusAndClickChip("filesChanged");
+    const handle = screen.getByTestId("chat-dock-attached-panel-resize");
+    const initialHeight = useSettingsStore.getState().chatDockPanelHeight;
 
-    render(<DockWithPortalDialog />);
-    focusAndClickChip("filesChanged");
-    const dialogButton = screen.getByTestId("portalled-dialog-button");
-    dialogButton.focus();
+    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 140, pointerId: 1 });
+    // Simulate Shift+Tab moving focus to the open chip mid-drag.
+    chip.focus();
+    expect(document.activeElement).toBe(chip);
 
-    fireEvent.keyDown(dialogButton, { key: "Escape" });
-
+    // First Escape cancels only the resize drag and leaves the panel open.
+    fireEvent.keyDown(chip, { key: "Escape" });
     assertOnlyListMounted("filesChanged", true);
+
+    // Releasing the pointer afterward saves no height change.
+    fireEvent.pointerUp(handle, { clientY: 140, pointerId: 1 });
+    expect(useSettingsStore.getState().chatDockPanelHeight).toBe(initialHeight);
+
+    // Second Escape closes the panel and keeps focus on the chip.
+    fireEvent.keyDown(chip, { key: "Escape" });
+    assertOnlyListMounted(null, false);
+    expect(document.activeElement).toBe(chip);
+  });
+
+  it("yields Escape to an active keyboard drag on an Active agents row, then closes once the drag ends", async () => {
+    await renderDetailedActiveAgentsDock();
+    const chip = focusAndClickChip("activeAgents");
+    assertOnlyListMounted("activeAgents", true);
+
+    const agentButton = screen.getByRole("button", {
+      name: "Open Sample reviewer",
+    });
+    agentButton.focus();
+
+    vi.useFakeTimers();
+    try {
+      // Start a real dnd-kit keyboard drag with Space; KeyboardSensor attaches
+      // its document keydown listener inside a zero-delay timer.
+      act(() => {
+        fireEvent.keyDown(agentButton, { key: " ", code: "Space" });
+        vi.runOnlyPendingTimers();
+      });
+      expect(useEpicDndStore.getState().activeSource?.kind).toBe(
+        "active-agent",
+      );
+
+      // Escape cancels the active drag without closing the attached panel.
+      act(() => {
+        fireEvent.keyDown(agentButton, { key: "Escape", code: "Escape" });
+      });
+      expect(useEpicDndStore.getState().activeSource).toBeNull();
+      assertOnlyListMounted("activeAgents", true);
+
+      // Once the drag is cleared, Escape closes the panel and returns focus to the chip.
+      fireEvent.keyDown(agentButton, { key: "Escape", code: "Escape" });
+      assertOnlyListMounted(null, false);
+      expect(document.activeElement).toBe(chip);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("yields Escape to an active pointer drag on an Active agents row, then closes once the drag ends", async () => {
+    await renderDetailedActiveAgentsDock();
+    const chip = focusAndClickChip("activeAgents");
+    assertOnlyListMounted("activeAgents", true);
+
+    const agentButton = screen.getByRole("button", {
+      name: "Open Sample reviewer",
+    });
+    agentButton.focus();
+
+    vi.useFakeTimers();
+    try {
+      // Start a real dnd-kit pointer drag past the 5px activation distance.
+      act(() => {
+        fireEvent.pointerDown(agentButton, {
+          pointerId: 1,
+          isPrimary: true,
+          button: 0,
+          clientX: 10,
+          clientY: 10,
+        });
+        fireEvent.pointerMove(document, {
+          pointerId: 1,
+          isPrimary: true,
+          button: 0,
+          clientX: 30,
+          clientY: 10,
+        });
+      });
+      expect(useEpicDndStore.getState().activeSource?.kind).toBe(
+        "active-agent",
+      );
+
+      // Escape cancels the pointer drag without closing the attached panel.
+      act(() => {
+        fireEvent.keyDown(agentButton, { key: "Escape", code: "Escape" });
+        fireEvent.pointerUp(document, { pointerId: 1 });
+        // Flush dnd-kit's trailing click-suppression timer so later clicks work.
+        vi.runOnlyPendingTimers();
+      });
+      expect(useEpicDndStore.getState().activeSource).toBeNull();
+      assertOnlyListMounted("activeAgents", true);
+
+      // Once the drag is cleared, Escape closes the panel and returns focus to the chip.
+      fireEvent.keyDown(agentButton, { key: "Escape", code: "Escape" });
+      assertOnlyListMounted(null, false);
+      expect(document.activeElement).toBe(chip);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps Files changed open when Escape closes the real Undo all confirm dialog, then closes on a second Escape", () => {
+    render(<UnifiedChipDockHarness epicId={EPIC_ID} chatId={CHAT_ID} />);
+    const chip = focusAndClickChip("filesChanged");
+    assertOnlyListMounted("filesChanged", true);
+
+    // Open the real portalled Undo all confirm dialog from chat-dock-pill-actions.
+    fireEvent.click(screen.getByTestId("accumulated-undo-all"));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).not.toBeNull();
+
+    // Escape inside the dialog dismisses the dialog while keeping Files changed open.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    assertOnlyListMounted("filesChanged", true);
+
+    // Escape inside the Files changed panel closes it and returns focus to its chip.
+    const panel = screen.getByTestId("chat-dock-attached-panel");
+    const innerButton = panel.querySelector("button");
+    const target = innerButton ?? panel;
+    if (target instanceof HTMLElement) target.focus();
+
+    fireEvent.keyDown(target, { key: "Escape" });
+    assertOnlyListMounted(null, false);
+    expect(document.activeElement).toBe(chip);
   });
 });
 
@@ -834,13 +1022,13 @@ describe("skin switch clears hidden lists from the store", () => {
 
     const view = render(<WorkersSkinHarness courierSkin={true} />);
     act(() => {
-      setScopedWorkerListOpen(EPIC_ID, botId, "working");
+      setWorkerListOpen(EPIC_ID, botId, "working");
     });
     expect(
       selectWorkerListEntry(
         useChatDockOpenStore.getState().openByChat,
-        botId,
         EPIC_ID,
+        botId,
       ),
     ).toEqual({ list: "working", shown: true });
 
@@ -849,8 +1037,8 @@ describe("skin switch clears hidden lists from the store", () => {
     expect(
       selectWorkerListEntry(
         useChatDockOpenStore.getState().openByChat,
-        botId,
         EPIC_ID,
+        botId,
       ),
     ).toBeNull();
     expect(

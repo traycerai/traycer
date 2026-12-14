@@ -504,7 +504,7 @@ describe("a bot's row as something to press", () => {
 
     expect(botsPaneChatIds()).toEqual([BOT_ID]);
     expect(
-      renderHook(() => useWorkerListOpen(BOT_ID)).result.current,
+      renderHook(() => useWorkerListOpen(EPIC_ID, BOT_ID)).result.current,
     ).toBeNull();
   });
 });

@@ -50,7 +50,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * `&shown=1` starts with the agent already in the second slot.
  */
 seedWorkingLine("Running the integration suite");
-setWorkingAgentsOpen(BOT_ID, true);
+setWorkingAgentsOpen(EPIC_ID, BOT_ID, true);
 
 const QUERY = new URLSearchParams(window.location.search);
 const PHONE = QUERY.get("phone") === "1";
@@ -175,7 +175,7 @@ function CanvasReadout(): ReactNode {
 
 function BotView(): ReactNode {
   const detailed = useCourierDetailedView(BOT_ID);
-  const open = useWorkingAgentsOpen(BOT_ID);
+  const open = useWorkingAgentsOpen(EPIC_ID, BOT_ID);
   return (
     <div className="mt-2 text-sm">
       <div data-testid="bot-view">
