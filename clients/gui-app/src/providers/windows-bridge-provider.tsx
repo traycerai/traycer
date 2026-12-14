@@ -76,6 +76,10 @@ import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-regis
 import { subscribeAccountPreferences } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
+/** Reads of an admitted account's snapshot, the first included, each wait doubling. */
+const ADMISSION_REFRESH_ATTEMPTS = 4;
+const ADMISSION_REFRESH_RETRY_MS = 250;
+
 // One `app_opened` per renderer process, emitted when hydration settles (the
 // earliest point this window knows whether it restored content). Secondary
 // windows are separate renderer processes and count too; the `restored_tabs`
@@ -566,6 +570,7 @@ function installDesktopWindowsBridge(
     applyNewestSnapshot(snapshot, "change"),
   );
 
+  let admissionRefreshRetry: Parameters<typeof clearTimeout>[0] | null = null;
   const refreshAccountProjection = (): void => {
     if (!accountScopedLanding || lifecycle.cancelled) return;
     forgetDesktopPendingNeutralNavigationOnAccountLoss();
@@ -605,17 +610,27 @@ function installDesktopWindowsBridge(
         );
       return;
     }
-    void bridge.perWindowState
-      .get()
-      .then((snapshot) => {
-        if (
-          !lifecycle.cancelled &&
-          generation === refreshGeneration &&
-          agreedAdmission() === admission
-        )
-          applyNewestSnapshot(snapshot, "read");
-      })
-      .catch(() => undefined);
+    const current = (): boolean =>
+      !lifecycle.cancelled &&
+      generation === refreshGeneration &&
+      agreedAdmission() === admission;
+    const read = (attempt: number): void => {
+      void bridge.perWindowState
+        .get()
+        .then((snapshot) => {
+          if (current()) applyNewestSnapshot(snapshot, "read");
+        })
+        .catch(() => {
+          if (!current() || attempt >= ADMISSION_REFRESH_ATTEMPTS) return;
+          admissionRefreshRetry = setTimeout(() => {
+            admissionRefreshRetry = null;
+            if (current()) read(attempt + 1);
+          }, ADMISSION_REFRESH_RETRY_MS * 2 ** (attempt - 1));
+        });
+    };
+    if (admissionRefreshRetry !== null) clearTimeout(admissionRefreshRetry);
+    admissionRefreshRetry = null;
+    read(1);
   };
   const stopAccountProjection = subscribeAccountPreferences(
     refreshAccountProjection,
@@ -738,6 +753,7 @@ function installDesktopWindowsBridge(
 
   return () => {
     lifecycle.cancelled = true;
+    if (admissionRefreshRetry !== null) clearTimeout(admissionRefreshRetry);
     uninstallCrossWindowVisibility();
     uninstallDesktopBackgroundRendering();
     uninstallDesktopWindowVisibility();
