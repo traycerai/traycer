@@ -20,6 +20,7 @@ import {
 interface SessionRecord {
   readonly method: string;
   readonly sent: StreamFrameEnvelope[];
+  readonly sentBytes: (Uint8Array | null)[];
   readonly close: Mock<() => void>;
   readonly session: IStreamSession;
   emit(frame: StreamFrameEnvelope, bytes: Uint8Array | null): void;
@@ -48,14 +49,17 @@ function recordingClient(supportsVersion: boolean): RecordingClient {
         ) => void)
       | undefined;
     const sent: StreamFrameEnvelope[] = [];
+    const sentBytes: (Uint8Array | null)[] = [];
     const close = vi.fn<() => void>();
     const record: SessionRecord = {
       method,
       sent,
+      sentBytes,
       close,
       session: {
-        sendClientFrame(envelope) {
+        sendClientFrame(envelope, bytes) {
           sent.push(envelope);
+          sentBytes.push(bytes?.slice() ?? null);
         },
         onServerFrame(handler) {
           receive = handler;
@@ -391,6 +395,231 @@ describe("artifact opening worker lane", () => {
       second.value.opening.close();
     },
   );
+
+  it("rejects a late pane's unrelated projection, then confirms the shared projection and promotes it on owner release", () => {
+    const rig = recordingClient(true);
+    const first = pane(rig, "attempt-live-owner", true, "pane-owner", 1);
+    bindOpeningArtifact(rig.client, first.value);
+    const lane = subscribeOpeningArtifact(rig.client, () => ({
+      epicId: "epic-1",
+      artifactId: "artifact-1",
+      authorityEpoch: "epoch-1",
+    }));
+    if (!lane) throw new Error("expected the registered artifact subscription");
+    const events: StreamFrameEnvelope[] = [];
+    lane.onServerFrame((frame) => events.push(frame));
+
+    const firstBinding = first.value.opening.binding;
+    const firstControl = rig.sessions("epic.openView").at(0);
+    const firstBody = rig.sessions("artifact.subscribe").at(0);
+    if (!firstBinding || !firstControl || !firstBody)
+      throw new Error("expected the first pane's bound sessions");
+    const firstCut = {
+      revision: "live-revision",
+      anchor: "block:first-anchor",
+      window: 0,
+      empty: false,
+    } as const;
+    const firstConfirmation: OpenViewConfirmation = {
+      kind: "openViewConfirmed",
+      hasBinaryPayload: false,
+      binding: firstBinding,
+      subscriberId: `subscriber-${firstBinding.attemptId}`,
+      cut: firstCut,
+      confirmationId: "confirmation-live-owner",
+      readId: null,
+    };
+    const liveSeed = {
+      kind: "doc",
+      hasBinaryPayload: true,
+      authorityEpoch: "epoch-1",
+      artifactId: "artifact-1",
+      docGuid: "actual-window-projection",
+      stateVectorBase64: "projection-vector",
+      openingCut: firstCut,
+    } satisfies StreamFrameEnvelope;
+    firstBody.emitStatus("open");
+    firstBody.emit(liveSeed, new Uint8Array([1]));
+    firstBody.emit(firstConfirmation, null);
+    expect(first.seed).toHaveBeenCalledWith(
+      "actual-window-projection",
+      firstCut,
+      undefined,
+    );
+    expect(first.value.confirm).toHaveBeenCalledWith(firstConfirmation);
+    first.value.opening.confirmApplied(firstConfirmation, (accepted) =>
+      first.value.opening.painted(accepted),
+    );
+    firstControl.emit(
+      {
+        kind: "ready",
+        hasBinaryPayload: false,
+        binding: firstBinding,
+        confirmationId: firstConfirmation.confirmationId,
+        canWrite: true,
+      },
+      null,
+    );
+    activateOpeningArtifact(
+      rig.client,
+      "epic-1",
+      "artifact-1",
+      first.controller.signal,
+    );
+    expect(first.value.opening.isReady()).toBe(true);
+
+    const unrelated = pane(
+      rig,
+      "attempt-unrelated-projection",
+      true,
+      "pane-split",
+      2,
+    );
+    expect(unrelated.value.opening.permits()).toBe(true);
+    bindOpeningArtifact(rig.client, unrelated.value);
+    const unrelatedBody = rig.sessions("artifact.subscribe").at(1);
+    if (!unrelatedBody)
+      throw new Error("expected the separately admitted split stream");
+    const unrelatedCut = {
+      revision: "unrelated-revision",
+      anchor: "block:unrelated-anchor",
+      window: 0,
+      empty: false,
+    } as const;
+    unrelatedBody.emitStatus("open");
+    unrelatedBody.emit(
+      {
+        ...liveSeed,
+        docGuid: "distinct-registration-projection",
+        stateVectorBase64: "unrelated-vector",
+        openingCut: unrelatedCut,
+      },
+      new Uint8Array([9]),
+    );
+    expect(unrelated.fail).toHaveBeenCalledTimes(1);
+    expect(unrelated.seed).not.toHaveBeenCalled();
+    expect(unrelated.value.confirm).not.toHaveBeenCalled();
+    expect(events.filter((frame) => frame.kind === "doc")).toEqual([liveSeed]);
+    unrelated.controller.abort();
+    expect(unrelatedBody.close).toHaveBeenCalledTimes(1);
+
+    const retry = pane(rig, "attempt-split-retry", true, "pane-split", 3);
+    bindOpeningArtifact(rig.client, retry.value);
+    const retryBinding = retry.value.opening.binding;
+    const retryControl = rig.sessions("epic.openView").at(2);
+    const retryBody = rig.sessions("artifact.subscribe").at(2);
+    if (!retryBinding || !retryControl || !retryBody)
+      throw new Error("expected the retry's fresh bound sessions");
+    const retryCut = {
+      revision: "live-revision",
+      anchor: "block:split-anchor",
+      window: 0,
+      empty: false,
+    } as const;
+    const retryConfirmation: OpenViewConfirmation = {
+      kind: "openViewConfirmed",
+      hasBinaryPayload: false,
+      binding: retryBinding,
+      subscriberId: `subscriber-${retryBinding.attemptId}`,
+      cut: retryCut,
+      confirmationId: "confirmation-split-retry",
+      readId: null,
+    };
+    retryBody.emitStatus("open");
+    retryBody.emit({ ...liveSeed, openingCut: retryCut }, new Uint8Array([1]));
+    retryBody.emit(retryConfirmation, null);
+    expect(retry.seed).toHaveBeenCalledWith(
+      "actual-window-projection",
+      retryCut,
+      undefined,
+    );
+    expect(retry.value.confirm).toHaveBeenCalledWith(retryConfirmation);
+    expect(events.filter((frame) => frame.kind === "doc")).toEqual([liveSeed]);
+    retry.value.opening.confirmApplied(retryConfirmation, (accepted) =>
+      retry.value.opening.painted(accepted),
+    );
+    retryControl.emit(
+      {
+        kind: "ready",
+        hasBinaryPayload: false,
+        binding: retryBinding,
+        confirmationId: retryConfirmation.confirmationId,
+        canWrite: true,
+      },
+      null,
+    );
+    activateOpeningArtifact(
+      rig.client,
+      "epic-1",
+      "artifact-1",
+      retry.controller.signal,
+    );
+
+    const firstUpdate = new Uint8Array([2]);
+    lane.sendClientFrame(
+      {
+        kind: "applyUpdate",
+        artifactId: "artifact-1",
+        docGuid: "actual-window-projection",
+        hasBinaryPayload: true,
+      },
+      firstUpdate,
+    );
+    expect(firstBody.sent).toHaveLength(1);
+    expect(retryBody.sent).toHaveLength(0);
+
+    first.controller.abort();
+    expect(firstBody.sent).toHaveLength(1);
+    expect(retryBody.sent).toHaveLength(1);
+    expect(retryBody.sent[0]).toMatchObject({
+      kind: "applyUpdate",
+      artifactId: "artifact-1",
+      docGuid: "actual-window-projection",
+      hasBinaryPayload: true,
+    });
+    expect(retryBody.sentBytes[0]).toEqual(firstUpdate);
+    retryBody.emit(
+      {
+        kind: "docAck",
+        hasBinaryPayload: false,
+        authorityEpoch: "epoch-1",
+        artifactId: "artifact-1",
+        docGuid: "actual-window-projection",
+        coverageStateVectorBase64: "projection-vector",
+      },
+      null,
+    );
+    const subsequentUpdate = new Uint8Array([3]);
+    lane.sendClientFrame(
+      {
+        kind: "applyUpdate",
+        artifactId: "artifact-1",
+        docGuid: "actual-window-projection",
+        hasBinaryPayload: true,
+      },
+      subsequentUpdate,
+    );
+    expect(firstBody.sent).toHaveLength(1);
+    expect(retryBody.sent).toHaveLength(2);
+    expect(retryBody.sentBytes[1]).toEqual(subsequentUpdate);
+    retryBody.emit(
+      {
+        kind: "docAck",
+        hasBinaryPayload: false,
+        authorityEpoch: "epoch-1",
+        artifactId: "artifact-1",
+        docGuid: "actual-window-projection",
+        coverageStateVectorBase64: "projection-vector",
+      },
+      null,
+    );
+
+    retry.controller.abort();
+    lane.close();
+    first.value.opening.close();
+    unrelated.value.opening.close();
+    retry.value.opening.close();
+  });
 
   it("does not open without permission and drops writes after permission is lost", () => {
     const rig = recordingClient(true);

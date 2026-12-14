@@ -412,6 +412,37 @@ describe("RecordOpeningSurface", () => {
     const openRecordBody = vi.spyOn(recordOpeningPrepare, "openRecordBody");
     const apply = vi.fn<SelectedPaneProps["apply"]>();
     const pane = { ...createPane(node, request, client), apply };
+    const confirmApplied = vi.spyOn(pane.opening, "confirmApplied");
+    const controlSession = client.sessions.find(
+      (_session, index) => client.subscribes[index]?.method === "epic.openView",
+    );
+    if (!controlSession)
+      throw new Error("expected the open-view control session");
+    controlSession.negotiatedSchemaVersion = { major: 1, minor: 0 };
+    controlSession.emit(
+      {
+        kind: "reserved",
+        hasBinaryPayload: false,
+        binding: pane.binding,
+        subscriberId: pane.subscriberId,
+        readId: null,
+        preview: null,
+      },
+      null,
+    );
+    controlSession.emit(
+      {
+        kind: "granted",
+        hasBinaryPayload: false,
+        binding: pane.binding,
+        sequence: 0,
+        remainingMs: 10_000,
+        canDraft: false,
+        home: TASK_HOME,
+        environmentId: null,
+      },
+      null,
+    );
     const preview = {
       cut: {
         revision: "1".repeat(64),
@@ -523,12 +554,6 @@ describe("RecordOpeningSurface", () => {
     );
     if (!canvasSession)
       throw new Error("expected the records canvas subscription");
-    const controlSession = client.sessions.find(
-      (_session, index) => client.subscribes[index]?.method === "epic.openView",
-    );
-    if (!controlSession)
-      throw new Error("expected the open-view control session");
-    controlSession.negotiatedSchemaVersion = { major: 1, minor: 0 };
     await act(async () => {
       canvasSession.emit(snapshot, null);
       await Promise.resolve();
@@ -551,8 +576,14 @@ describe("RecordOpeningSurface", () => {
       canvasSession.emit(confirmation, null);
       await Promise.resolve();
     });
+    expect(pane.fail).not.toHaveBeenCalled();
+    expect(confirmApplied).toHaveBeenCalledOnce();
     expect(pane.apply).toHaveBeenCalledOnce();
     expect(pane.onPaint).not.toHaveBeenCalled();
+    expect(openRecordBody).not.toHaveBeenCalled();
+    expect(
+      client.subscribes.filter(({ method }) => method === "artifact.subscribe"),
+    ).toHaveLength(0);
     const applied = apply.mock.calls.at(0);
     if (!applied) throw new Error("Expected the confirmed records layout");
     const admitted = { cut: applied[1], payload: applied[2] };
