@@ -26,6 +26,7 @@ import type {
   EnvironmentPlan,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import { providerSupportsManagedProfiles } from "@/components/settings/panels/provider-settings-tabs";
 import { SettingsMasterSelect } from "@/components/settings/settings-master-detail";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import {
@@ -33,6 +34,10 @@ import {
   type TeamViewingHost,
 } from "@/hooks/environment/team/use-team-viewing-host";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import {
+  PersonalProviderProfileLogin,
+  type PersonalProfileLoginRequest,
+} from "./personal-provider-profile-login";
 import { Tabs, TabsList, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
@@ -122,6 +127,7 @@ interface TeamSignInRequest {
 
 function useTeamSignInIntent(
   scope: TeamViewingHost,
+  personal: boolean,
   onIntent: (request: TeamSignInRequest) => void,
 ): void {
   const harnessId = useProvidersFocusStore((state) => state.focusHarnessId);
@@ -139,7 +145,11 @@ function useTeamSignInIntent(
       providerId === null
     )
       return;
-    if (profileId !== AMBIENT_PROFILE_ID_SENTINEL && viewedHostId !== hostId) {
+    if (
+      !personal &&
+      profileId !== AMBIENT_PROFILE_ID_SENTINEL &&
+      viewedHostId !== hostId
+    ) {
       if (scope.canSelectHost(hostId)) scope.selectHost(hostId);
       return;
     }
@@ -151,6 +161,7 @@ function useTeamSignInIntent(
     profileId,
     hostId,
     providerId,
+    personal,
     viewedHostId,
     scope,
     onIntent,
@@ -182,6 +193,9 @@ export function TeamProviders(): ReactNode {
   const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
     null,
   );
+  const [personalLogin, setPersonalLogin] =
+    useState<PersonalProfileLoginRequest | null>(null);
+  const [personalFocus, setPersonalFocus] = useState<string | null>(null);
   const [os, setOs] = useState<EnvironmentOs>("any");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const writes = useConfigurationItemWrites(query, (result) =>
@@ -193,15 +207,19 @@ export function TeamProviders(): ReactNode {
       setUserPicked(true);
       setProviderId(request.providerId);
       setActiveTab("plans");
+      if (personal && request.profileId !== AMBIENT_PROFILE_ID_SENTINEL) {
+        if (canEditLocalSignIns) setPersonalLogin(request);
+        return;
+      }
       const allowed =
         request.profileId === AMBIENT_PROFILE_ID_SENTINEL
           ? canEditLocalSignIns
           : canSignIn;
       setSignInRequest(allowed ? request : null);
     },
-    [canSignIn, canEditLocalSignIns],
+    [canSignIn, canEditLocalSignIns, personal],
   );
-  useTeamSignInIntent(scope, onSignInIntent);
+  useTeamSignInIntent(scope, personal, onSignInIntent);
   const [seenRailKey, setSeenRailKey] = useState<string | null>(null);
   const answeredRecords = answeredProfileRecords(keyQuery);
   const listing = accountProfileListing({
@@ -241,28 +259,36 @@ export function TeamProviders(): ReactNode {
     setProviderId(next);
     setActiveTab("plans");
     setSignInRequest(null);
+    setPersonalLogin(null);
+    setPersonalFocus(null);
   };
   useProvidersDeepLinkSelection({
     providerId,
     userPicked,
     selectProvider,
     scope,
+    personal,
   });
   const harness = providerIdToGuiHarnessId(providerId);
   const profileRows = listing.rows.filter(
     ({ item }) =>
       configurationProfileValueSchema.parse(item.value).harnessId === harness,
   );
+  const profileRowsById = environmentProfileRowIds(
+    profileRows,
+    records,
+    answeredRecords.list,
+    providerId,
+  );
   const accounts = environmentProviderAccounts(
     computers,
     providerId,
-    environmentProfileRowIds(
-      profileRows,
-      records,
-      answeredRecords.list,
-      providerId,
-    ),
+    profileRowsById,
   );
+  const personalFocusKey =
+    personalFocus === null
+      ? null
+      : (profileRowsById.get(personalFocus) ?? `${harness}:${personalFocus}`);
   const requestLocalSignIn = (hostId: string): void =>
     setSignInRequest({
       providerId,
@@ -323,6 +349,15 @@ export function TeamProviders(): ReactNode {
         }}
         profiles={profileRows.map(({ item }) => item)}
         accounts={accountDropdown}
+        personalFocusKey={personalFocusKey}
+        onPersonalProfileSignIn={
+          personal &&
+          canEditLocalSignIns &&
+          providerSupportsManagedProfiles(providerId)
+            ? (profileId) =>
+                setPersonalLogin({ providerId, profileId, hostId: null })
+            : undefined
+        }
         viewingComputer={viewingComputer}
         packIds={packIds}
         packs={packs}
@@ -343,9 +378,32 @@ export function TeamProviders(): ReactNode {
       {canEditLocalSignIns &&
       signInRequest?.profileId === AMBIENT_PROFILE_ID_SENTINEL ? (
         <EnvironmentLocalSignInDialog
+          key={`${signInRequest.hostId}:${signInRequest.providerId}`}
           computers={computers}
           request={signInRequest}
           onClose={() => setSignInRequest(null)}
+        />
+      ) : null}
+      {personal &&
+      source.kind === "pool" &&
+      canEditLocalSignIns &&
+      personalLogin !== null ? (
+        <PersonalProviderProfileLogin
+          key={`${personalLogin.providerId}:${personalLogin.profileId}:${personalLogin.hostId}`}
+          computers={computers}
+          request={personalLogin}
+          environmentId={source.environmentId}
+          profileRowsById={profileRowsById}
+          onClose={() => setPersonalLogin(null)}
+          onAddAsNew={(hostId) =>
+            setPersonalLogin({ providerId, profileId: null, hostId })
+          }
+          onSignedIn={(profileId) => {
+            setPersonalFocus(profileId);
+            setPersonalLogin(null);
+            void query.refetch();
+            void keyQuery.refetch();
+          }}
         />
       ) : null}
     </TeamProviderRecordsContext.Provider>
@@ -361,6 +419,7 @@ function useProvidersDeepLinkSelection(input: {
   readonly userPicked: boolean;
   readonly selectProvider: (providerId: ProviderId) => void;
   readonly scope: TeamViewingHost;
+  readonly personal: boolean;
 }): void {
   const focusHarnessId = useProvidersFocusStore((s) => s.focusHarnessId);
   const focused =
@@ -377,7 +436,8 @@ function useProvidersDeepLinkSelection(input: {
       focus.focusProfileId !== null &&
       target !== null &&
       providerCliIdForHarness(focusHarnessId) !== null &&
-      (focus.focusProfileId === AMBIENT_PROFILE_ID_SENTINEL ||
+      (input.personal ||
+        focus.focusProfileId === AMBIENT_PROFILE_ID_SENTINEL ||
         !input.scope.hosts.isFetchedAfterMount ||
         input.scope.hosts.isFetching ||
         input.scope.viewingHost?.hostId === target ||
@@ -386,7 +446,7 @@ function useProvidersDeepLinkSelection(input: {
       return;
     focus.clearFocusHarnessId();
     focus.clearFocusTab();
-  }, [focusHarnessId, input.scope]);
+  }, [focusHarnessId, input.scope, input.personal]);
 }
 
 function TeamProvidersView(props: {
@@ -413,6 +473,10 @@ function TeamProvidersView(props: {
   readonly onSelect: (providerId: ProviderId) => void;
   readonly profiles: readonly ConfigurationItem[];
   readonly accounts: EnvironmentAccountDropdown;
+  readonly personalFocusKey: string | null;
+  readonly onPersonalProfileSignIn:
+    | ((profileId: string | null) => void)
+    | undefined;
   readonly viewingComputer: EnvironmentProviderComputer | null;
   readonly packIds: readonly string[];
   readonly packs: readonly ConfigurationItem[];
@@ -523,9 +587,12 @@ function TeamProvidersView(props: {
                   />
                 ) : (
                   <ConfigurationProfiles
+                    key={props.personalFocusKey ?? undefined}
                     providerLabel={providerDisplayName(providerId)}
                     profiles={profiles}
                     accounts={props.accounts}
+                    focusProfileKey={props.personalFocusKey}
+                    onProfileSignIn={props.onPersonalProfileSignIn}
                     onOutcome={onOutcome}
                   />
                 )}

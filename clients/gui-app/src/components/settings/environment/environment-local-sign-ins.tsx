@@ -1,9 +1,12 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { AccentDot } from "@/components/providers/accent-dot";
 import { LocalProviderSignInDialog } from "@/components/settings/panels/local-provider-sign-in-dialog";
-import { useLocalProviderSignInMode } from "@/components/settings/panels/use-local-provider-sign-in-mode";
+import {
+  useLocalProviderSignInMode,
+  type LocalProviderSignInMode,
+} from "@/components/settings/panels/use-local-provider-sign-in-mode";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenuCheckboxItem,
@@ -37,18 +40,27 @@ export function EnvironmentLocalSignInDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { hostId, providerId } = props.request;
-  const computer = props.computers.find(
-    (row) => row.hostId === hostId && !row.offline,
-  );
+  const computer = props.computers.find((row) => row.hostId === hostId);
   const state = computer?.list?.providers.find(
     (row) => row.providerId === providerId,
   );
   const client = useHostClientForHostId(hostId);
-  const mode = useLocalProviderSignInMode(
+  const availableMode = useLocalProviderSignInMode(
     state,
     hostId,
     client?.getActiveHost()?.kind === "local",
   );
+  const openMode =
+    computer?.offline === false && state?.localSignIn?.needsSignIn === true
+      ? availableMode
+      : null;
+  const [mode, setMode] = useState<LocalProviderSignInMode | null>(openMode);
+  if (mode === null && openMode !== null) setMode(openMode);
+  const standingLost =
+    mode !== null && (computer === undefined || state === undefined);
+  useEffect(() => {
+    if (standingLost) props.onClose();
+  }, [standingLost, props.onClose]);
   if (computer === undefined || state === undefined || mode === null)
     return null;
   return (
@@ -119,10 +131,13 @@ function EnvironmentLocalSignInRow(props: {
     computer.hostId,
     "providers.setProfileEnabled",
   );
+  const authorizeWrite = computer.authorizeWrite;
   const setEnabled = useProvidersSetProfileEnabledForClient(
     client,
     state.providerId,
-    async () => computer.authorizeWrite?.(state.providerId, false),
+    authorizeWrite === null
+      ? undefined
+      : () => authorizeWrite(state.providerId, false),
   );
   const enabled = state.localSignIn?.status !== "disabled";
   const toggle =

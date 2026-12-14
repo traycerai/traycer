@@ -1,6 +1,7 @@
 import { useCallback, useRef } from "react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
 import {
   useProvidersStartTerminalLoginForClient,
   type StartTerminalLoginMutationResult,
@@ -64,6 +65,7 @@ export function useLandingProviderStartTerminalLogin(args: {
    */
   readonly launchedFromSessionId: string | null;
   readonly onOpened?: (landingPageId: string) => void;
+  readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
 }): LandingProviderTerminalLoginStarter {
   const { providerId, hostId, launchedFromSessionId, onOpened } = args;
   const client = useHostClientForHostId(hostId);
@@ -109,6 +111,7 @@ export function useLandingProviderStartTerminalLogin(args: {
     // One dequeue per request. `null` only if `mutate` was reached without
     // `start`, which nothing does; the open then skips rather than guessing.
     (): string | null => queuedLandingPageIdsRef.current.shift() ?? null,
+    args.admitDispatch,
   );
 
   const start = useCallback(

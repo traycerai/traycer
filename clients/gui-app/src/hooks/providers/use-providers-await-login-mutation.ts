@@ -18,6 +18,7 @@ import { type HostRpcRegistry } from "@/lib/host";
 import { useHostClient } from "@/lib/host";
 import {
   hostClientUnavailableError,
+  type HostDispatchAdmission,
   withHostMutationLifecycleBoundary,
 } from "@/hooks/host/use-host-query";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
@@ -362,6 +363,7 @@ async function awaitWithRecording(
     readonly targeted: boolean;
     readonly ambientReconnect: boolean;
     readonly press: WritePress;
+    readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
   },
 ): Promise<AwaitLoginAnswer> {
   const { targeted, ambientReconnect, press } = call;
@@ -389,15 +391,31 @@ async function awaitWithRecording(
           };
         return null;
       }
-      const send = (requireCapability: boolean): Promise<AwaitLoginResponse> =>
-        sendOnPress(press, "providers.awaitLogin", null, () =>
-          client.requestWithOptions("providers.awaitLogin", request, {
-            responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
-            idempotencyKey: null,
-            requiredHostMethodVersion: requirement(requireCapability),
-            signal: variables.signal,
-          }),
-        );
+      const send = async (
+        requireCapability: boolean,
+      ): Promise<AwaitLoginResponse> => {
+        variables.signal.throwIfAborted();
+        const admission =
+          call.admitDispatch === undefined
+            ? undefined
+            : await call.admitDispatch();
+        try {
+          admission?.signal.throwIfAborted();
+          return await sendOnPress(press, "providers.awaitLogin", null, () =>
+            client.requestWithOptions("providers.awaitLogin", request, {
+              responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+              idempotencyKey: null,
+              requiredHostMethodVersion: requirement(requireCapability),
+              signal: variables.signal,
+              ...(admission === undefined
+                ? {}
+                : { dispatchSignal: admission.signal }),
+            }),
+          );
+        } finally {
+          admission?.release();
+        }
+      };
       try {
         const response = await send(guarded);
         guardedAnswer = guarded;
@@ -504,7 +522,9 @@ export function useProvidersAwaitLogin(): UseMutationResult<
  * Settings-panel variant. It follows the selected host via
  * `HostRuntimeContext`, not a tab-bound host.
  */
-export function useHostScopedProvidersAwaitLogin(): UseMutationResult<
+export function useHostScopedProvidersAwaitLogin(
+  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
+): UseMutationResult<
   AwaitLoginAnswer,
   HostRpcError,
   AwaitLoginVariables,
@@ -514,6 +534,7 @@ export function useHostScopedProvidersAwaitLogin(): UseMutationResult<
   return useProvidersAwaitLoginForClient({
     client,
     getCacheHostId: () => client.getActiveHostId(),
+    admitDispatch,
   });
 }
 
@@ -527,6 +548,7 @@ export function useHostScopedProvidersAwaitLogin(): UseMutationResult<
 export function useProvidersAwaitLoginForClient(args: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly getCacheHostId: () => string | null;
+  readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
 }): UseMutationResult<
   AwaitLoginAnswer,
   HostRpcError,
@@ -540,6 +562,7 @@ export function useProvidersDestinationAwaitLoginForClient(
   args: {
     readonly client: HostClient<HostRpcRegistry> | null;
     readonly getCacheHostId: () => string | null;
+    readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
   },
   targeted: boolean,
 ): UseMutationResult<
@@ -555,6 +578,7 @@ function useProvidersAwaitLoginCore(
   args: {
     readonly client: HostClient<HostRpcRegistry> | null;
     readonly getCacheHostId: () => string | null;
+    readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
   },
   targeted: boolean,
   ambientReconnect: boolean,
@@ -735,6 +759,7 @@ function useProvidersAwaitLoginCore(
           targeted,
           ambientReconnect,
           press: write,
+          admitDispatch: args.admitDispatch,
         });
       }),
   });

@@ -36,7 +36,10 @@ import {
 
 export function TeamProviderLiveFacts(props: {
   readonly providerId: ProviderId;
-  readonly computer: EnvironmentProviderComputer | null;
+  readonly computer: Pick<
+    EnvironmentProviderComputer,
+    "offline" | "list" | "query"
+  > | null;
   readonly onSignInProfile?: (profileId: string, hostId: string) => void;
 }): ReactNode {
   const scope = useTeamViewingHost();

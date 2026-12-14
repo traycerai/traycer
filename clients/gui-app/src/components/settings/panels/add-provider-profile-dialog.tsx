@@ -59,6 +59,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useProvidersStartLoginForClient } from "@/hooks/providers/use-providers-start-login-mutation";
+import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
 import { useProvidersDestinationAwaitLoginForClient } from "@/hooks/providers/use-providers-await-login-mutation";
 import { useProvidersCancelLoginForClient } from "@/hooks/providers/use-providers-cancel-login-mutation";
 import { useProvidersEnsurePackForClient } from "@/hooks/providers/use-providers-ensure-pack-mutation";
@@ -173,6 +174,13 @@ function linkHeldOff(reasons: {
 }
 
 interface AddProviderProfileDialogProps {
+  readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
+  readonly validatedOutcomes?:
+    | {
+        readonly offersSignIns: boolean;
+        readonly reader: CachedProviderProfilesReader;
+      }
+    | undefined;
   readonly target: ProviderLoginTarget | null;
   readonly targetResult:
     | ((
@@ -211,6 +219,8 @@ export function SwitchAccountSignInDialog(
 }
 
 function ProviderProfileSignInDialog({
+  admitDispatch,
+  validatedOutcomes,
   state,
   client,
   isLocalHost,
@@ -263,11 +273,12 @@ function ProviderProfileSignInDialog({
   // receive the profile snapshot from before naming.
   const [namingCommittedProfile, setNamingCommittedProfile] =
     useState<ProviderProfile | null>(null);
-  const startLogin = useProvidersStartLoginForClient(client);
+  const startLogin = useProvidersStartLoginForClient(client, admitDispatch);
   const awaitLogin = useProvidersDestinationAwaitLoginForClient(
     {
       client,
       getCacheHostId: () => client?.getActiveHostId() ?? null,
+      admitDispatch,
     },
     target !== null,
   );
@@ -279,19 +290,28 @@ function ProviderProfileSignInDialog({
     client,
     submittedLoginCode.read,
     submittedLoginCode.clear,
+    admitDispatch,
   );
-  const touchLogin = useProvidersTouchLoginForClient(client);
-  const ensurePack = useProvidersEnsurePackForClient(client);
+  const touchLogin = useProvidersTouchLoginForClient(client, admitDispatch);
+  const ensurePack = useProvidersEnsurePackForClient(client, admitDispatch);
   const recolorProfile = useRecolorProviderProfileForClient(client);
   const supportsLoginOwnership = useProvidersLoginOwnershipForClient(client);
   const hostBlock = providerHostBlock(state, "sign-in-and-enable");
   const macosBlock = hostBlock?.kind === "macos" ? hostBlock : null;
-  const { offersSignIns, profileOutcomes } = useAddProfileOutcomes(
-    client,
+  const cachedOutcomes = useAddProfileOutcomes(
+    validatedOutcomes === undefined ? client : null,
     state.providerId,
     target,
     open,
   );
+  const offersSignIns =
+    validatedOutcomes?.offersSignIns ?? cachedOutcomes.offersSignIns;
+  const profileOutcomes =
+    validatedOutcomes === undefined
+      ? cachedOutcomes.profileOutcomes
+      : offersSignIns
+        ? validatedOutcomes.reader
+        : null;
   const flow = useProviderDestinationLoginFlow(
     {
       hostBlock,

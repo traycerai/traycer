@@ -8,7 +8,10 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostClient } from "@/lib/host";
-import { useHostMutation } from "@/hooks/host/use-host-query";
+import {
+  useHostMutation,
+  type HostDispatchAdmission,
+} from "@/hooks/host/use-host-query";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 
 type EnsurePackMutationResult = UseMutationResult<
@@ -45,13 +48,16 @@ interface EnsurePackMutationContext {
  * arm with its reason; a toast for a failed kick would be a second, noisier
  * report of the same thing.
  */
-export function useProvidersEnsurePack(): EnsurePackMutationResult {
-  return useProvidersEnsurePackForClient(useHostClient());
+export function useProvidersEnsurePack(
+  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
+): EnsurePackMutationResult {
+  return useProvidersEnsurePackForClient(useHostClient(), admitDispatch);
 }
 
 /** Client-scoped variant - see `useProvidersTouchLoginForClient`. */
 export function useProvidersEnsurePackForClient(
   client: HostClient<HostRpcRegistry> | null,
+  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
 ): EnsurePackMutationResult {
   const queryClient = useQueryClient();
   return useHostMutation<
@@ -61,6 +67,7 @@ export function useProvidersEnsurePackForClient(
   >({
     client,
     method: "providers.ensurePack",
+    admitDispatch,
     mapVariables: (variables) => variables,
     options: {
       mutationKey: providersMutationKeys.ensurePack(),

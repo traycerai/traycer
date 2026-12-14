@@ -1,11 +1,14 @@
 import {
   useQueries,
   useQueryClient,
+  type QueryClient,
+  type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
 import type {
   ProviderId,
@@ -15,6 +18,7 @@ import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
 import { hostQueryOptions } from "@/hooks/host/use-host-queries";
+import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useProvidersChangedHosts } from "@/hooks/providers/use-providers-changed-host";
 import type { CloudProviderKeyScope } from "@/hooks/providers/use-cloud-provider-api-key-query";
@@ -35,6 +39,8 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { keepsPersonalLocalRow } from "./hosts-running-configuration-model";
+import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
+import type { CachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
 
 const METHOD = "providers.list";
 const REQUIRED_VERSION = {
@@ -45,6 +51,54 @@ const OFFLINE_REPORT_CACHE_MS = 30 * 60_000;
 type ProviderReport =
   | ProvidersListResponse
   | { readonly refusal: HostRpcError };
+
+const inventoryWatches = new WeakMap<QueryClient, Set<string>>();
+
+function watchProviderInventory(
+  queryClient: QueryClient,
+  inventoryKey: QueryKey,
+  inventoryHash: string,
+  personal: boolean,
+): void {
+  const watching = inventoryWatches.get(queryClient) ?? new Set<string>();
+  if (watching.has(inventoryHash)) return;
+  watching.add(inventoryHash);
+  inventoryWatches.set(queryClient, watching);
+  const stop = queryClient.getQueryCache().subscribe((event) => {
+    if (event.query.queryHash !== inventoryHash) return;
+    if (event.type === "updated") retireDeparted();
+    if (event.type === "removed") {
+      stop();
+      watching.delete(inventoryHash);
+      retireDeparted();
+    }
+  });
+  function retireDeparted(): void {
+    const entry = queryClient.getQueryState<
+      EnvironmentHostListResponseV12,
+      HostRpcError
+    >(inventoryKey);
+    const current =
+      entry === undefined ? undefined : environmentReadData(entry);
+    if (
+      current === undefined &&
+      entry !== undefined &&
+      environmentReadData({ data: true, error: entry.error }) === true
+    )
+      return;
+    queryClient.removeQueries({
+      predicate: (query) => {
+        const hostId = query.queryKey[1];
+        return (
+          query.meta?.providerInventory === inventoryHash &&
+          typeof hostId === "string" &&
+          !isMember(current, hostId, personal)
+        );
+      },
+    });
+  }
+  retireDeparted();
+}
 
 function canKeepOfflineReport(error: HostRpcError): boolean {
   return (
@@ -78,7 +132,10 @@ export interface EnvironmentProviderComputer {
   readonly authorizeWrite: (
     providerId: ProviderId,
     requireSignIn: boolean,
-  ) => Promise<void>;
+  ) => Promise<HostDispatchAdmission>;
+  readonly profilesReader: (
+    providerId: ProviderId,
+  ) => CachedProviderProfilesReader;
 }
 
 export function useEnvironmentProviderComputers(
@@ -102,9 +159,10 @@ export function useEnvironmentProviderComputers(
       ).queryKey,
     [scope.environmentId, scope.viewerId],
   );
-  const inventoryHash = queryClient.defaultQueryOptions({
-    queryKey: inventoryKey,
-  }).queryHash;
+  const inventoryHash =
+    queryClient.defaultQueryOptions({
+      queryKey: inventoryKey,
+    }).queryHash ?? JSON.stringify(inventoryKey);
   const getMembership = (): EnvironmentHostListResponseV12 | undefined => {
     const entry = queryClient.getQueryState<
       EnvironmentHostListResponseV12,
@@ -212,46 +270,30 @@ export function useEnvironmentProviderComputers(
   });
   const queries = useQueries({ queries: options });
   useEffect(() => {
-    const retireDepartedReports = (): void => {
-      const entry = queryClient.getQueryState<
-        EnvironmentHostListResponseV12,
-        HostRpcError
-      >(inventoryKey);
-      if (
-        entry === undefined ||
-        (entry.data === undefined && entry.error === null)
-      )
-        return;
-      const current = environmentReadData(entry);
-      if (
-        current === undefined &&
-        entry.error !== null &&
-        environmentReadData({ data: true, error: entry.error }) === true
-      )
-        return;
-      queryClient.removeQueries({
-        predicate: (query) => {
-          const hostId = query.queryKey[1];
-          return (
-            query.meta?.providerInventory === inventoryHash &&
-            typeof hostId === "string" &&
-            !isMember(current, hostId, personal)
-          );
-        },
-      });
-    };
-    retireDepartedReports();
-    return queryClient.getQueryCache().subscribe((event) => {
-      if (event.query.queryHash === inventoryHash && event.type === "updated")
-        retireDepartedReports();
-    });
-  }, [inventoryHash, inventoryKey, personal, queryClient]);
+    if (scope.viewerId !== "" && scope.environmentId !== "")
+      watchProviderInventory(
+        queryClient,
+        inventoryKey,
+        inventoryHash,
+        personal,
+      );
+  }, [
+    inventoryHash,
+    inventoryKey,
+    personal,
+    queryClient,
+    scope.environmentId,
+    scope.viewerId,
+    inventory.dataUpdatedAt,
+  ]);
   useProvidersChangedHosts(
     computers.filter((host) => host.routable).map((host) => host.hostId),
   );
 
   return computers.map(({ hostId, name, routable, client }, index) => {
     const query = queries[index];
+    const queryKey = options[index].queryKey;
+    const queryHash = queryClient.defaultQueryOptions({ queryKey }).queryHash;
     const interrupted =
       query.error !== null && canKeepOfflineReport(query.error);
     const report = query.data;
@@ -262,6 +304,30 @@ export function useEnvironmentProviderComputers(
       offline: !routable || interrupted,
       list: refused ? undefined : report,
       query: { isError: query.isError || refused, refetch: query.refetch },
+      profilesReader: (providerId) => ({
+        listedProfiles: () => {
+          const current = queryClient.getQueryState<
+            ProviderReport,
+            HostRpcError
+          >(queryKey);
+          const data = current?.data;
+          const list =
+            data === undefined || "refusal" in data ? undefined : data;
+          return {
+            profiles:
+              list?.providers.find((state) => state.providerId === providerId)
+                ?.profiles ?? [],
+            removedProfiles: removedProfilesForProvider(list, providerId),
+            readFailed:
+              (current?.error !== null && current?.error !== undefined) ||
+              (data !== undefined && "refusal" in data),
+            profileRecordsEnvironmentId: list?.profileRecordsEnvironmentId,
+          };
+        },
+        rereadList: async () => {
+          await query.refetch();
+        },
+      }),
       authorizeWrite: async (providerId, requireSignIn) => {
         verifyViewer();
         if (
@@ -273,13 +339,43 @@ export function useEnvironmentProviderComputers(
             "This computer no longer serves the selected environment.",
           );
         const admission = new AbortController();
+        const stillAdmitted = (): boolean => {
+          try {
+            verifyViewer();
+          } catch {
+            return false;
+          }
+          return (
+            client.getActiveHostId() === hostId &&
+            isMember(getMembership(), hostId, personal)
+          );
+        };
         const stop = queryClient.getQueryCache().subscribe((event) => {
           if (
             event.query.queryHash === inventoryHash &&
             !isMember(getMembership(), hostId, personal)
           )
             admission.abort();
+          if (
+            event.query.queryHash === queryHash &&
+            event.type === "updated" &&
+            event.action.type === "success"
+          ) {
+            const data = queryClient.getQueryData<ProviderReport>(queryKey);
+            if (data !== undefined && "refusal" in data) admission.abort();
+          }
         });
+        const stopViewer = useAuthStore.subscribe(() => {
+          try {
+            verifyViewer();
+          } catch {
+            admission.abort();
+          }
+        });
+        const release = (): void => {
+          stop();
+          stopViewer();
+        };
         try {
           const list = await client.requestWithSignalRequiringHostMethodVersion(
             METHOD,
@@ -305,13 +401,17 @@ export function useEnvironmentProviderComputers(
             throw new Error(
               "This computer no longer needs a local sign-in for this provider.",
             );
+          return {
+            signal: guardHostDispatch(admission.signal, stillAdmitted),
+            release,
+          };
         } catch (error) {
+          release();
           if (
             !admission.signal.aborted &&
             error instanceof HostRpcError &&
             !canKeepOfflineReport(error)
           ) {
-            const queryKey = options[index].queryKey;
             await queryClient.cancelQueries(
               { queryKey, exact: true },
               { revert: false, silent: true },
@@ -321,8 +421,6 @@ export function useEnvironmentProviderComputers(
             });
           }
           throw error;
-        } finally {
-          stop();
         }
       },
     };

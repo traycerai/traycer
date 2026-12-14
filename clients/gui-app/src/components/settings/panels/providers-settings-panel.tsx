@@ -1594,10 +1594,13 @@ function ProviderDetail({
   // keys `<ProviderDetail>` by `active.providerId`, remounting this component
   // (and this `useState`'s lazy initializer) whenever the active provider
   // changes.
-  const removedProfiles = removedProfilesForProvider(
-    useProvidersList({ enabled: true, subscribed: true }).data,
-    providerId,
-  );
+  const list = useProvidersList({ enabled: true, subscribed: true }).data;
+  const removedProfiles = removedProfilesForProvider(list, providerId);
+  const localSignInProfile =
+    disabledLocalSignIn ??
+    (state.localSignIn?.status === "signed-in"
+      ? state.profiles.find((profile) => profile.kind === "ambient")
+      : undefined);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(
     () =>
       initialSelectedProfileId(
@@ -1629,9 +1632,11 @@ function ProviderDetail({
   // host takes them.
   const profileEnablementAvailable =
     hasManagedProfiles && supportsProfileEnablement;
-  const anyProfileEnablementPending = state.profiles.some((profile) =>
-    profileEnablementPending(profileCommitId(profile)),
-  );
+  const anyProfileEnablementPending =
+    state.profiles.some((profile) =>
+      profileEnablementPending(profileCommitId(profile)),
+    ) ||
+    (disabledLocalSignIn !== undefined && profileEnablementPending(null));
   // Whether the detail pane below the header is inert - the Account controls
   // included. The Profiles tab is the one exception (`tab !== "usage"` below)
   // and holds its own controls instead (`ProviderProfileScopedSection`),
@@ -1707,6 +1712,7 @@ function ProviderDetail({
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
     profileEnablementAvailable: supportsProfileEnablement,
+    profileEnablementInventory: state.profiles,
     profileEnablementPending,
     onSetProfileEnabled: (profileId, enabled) =>
       setProfileEnabled.mutate({
@@ -1770,7 +1776,7 @@ function ProviderDetail({
         }
       />
       {hostId !== null &&
-      (needsLocalSignIn || disabledLocalSignIn !== undefined) ? (
+      (needsLocalSignIn || localSignInProfile !== undefined) ? (
         <EnvironmentLocalSignIns
           inMenu={false}
           canEdit
@@ -1783,11 +1789,25 @@ function ProviderDetail({
                 authorizeWrite: null,
               },
               state,
-              profile: disabledLocalSignIn ?? null,
+              profile: localSignInProfile ?? null,
             },
           ]}
           onSignIn={() => setLocalSignInOpen(true)}
         />
+      ) : null}
+      {activeTab === "usage" &&
+      localSignInProfile !== undefined &&
+      state.profiles.every((profile) => profile.kind === "ambient") &&
+      canAddProfile ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="self-start"
+          onClick={openAddProfile}
+        >
+          Add a profile
+        </Button>
       ) : null}
       <div className="flex flex-1 flex-col md:min-h-0">
         {/* Nothing renders between the provider header and the tab rail. The
@@ -1904,7 +1924,16 @@ function ProviderDetail({
             >
               <ProviderTabBody
                 tab={tab}
-                state={state}
+                state={
+                  tab === "usage" && localSignInProfile !== undefined
+                    ? {
+                        ...state,
+                        profiles: state.profiles.filter(
+                          (profile) => profile.kind !== "ambient",
+                        ),
+                      }
+                    : state
+                }
                 providers={providers}
                 hostId={hostId}
                 detailPaneInert={detailPaneInert}
@@ -1970,6 +1999,7 @@ interface ProviderProfileTabProps {
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly profileEnablementAvailable: boolean;
+  readonly profileEnablementInventory: readonly ProviderProfile[];
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (
     profileId: string | null,

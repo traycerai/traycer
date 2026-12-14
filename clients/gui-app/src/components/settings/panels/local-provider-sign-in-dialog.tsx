@@ -22,6 +22,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
 import { useLandingProviderStartTerminalLogin } from "@/hooks/providers/use-landing-provider-terminal-login";
 import { useProvidersAwaitLoginForClient } from "@/hooks/providers/use-providers-await-login-mutation";
 import { useProvidersCancelLoginForClient } from "@/hooks/providers/use-providers-cancel-login-mutation";
@@ -53,7 +54,9 @@ interface LocalProviderSignInDialogProps {
   readonly hostId: string;
   readonly hostName: string;
   readonly mode: LocalProviderSignInMode;
-  readonly beforeWrite: ((requireSignIn: boolean) => Promise<void>) | null;
+  readonly beforeWrite:
+    | ((requireSignIn: boolean) => Promise<HostDispatchAdmission>)
+    | null;
   readonly onClose: () => void;
 }
 
@@ -91,10 +94,23 @@ function LocalProviderBrowserLogin(
   const client = useHostClientForHostId(hostId);
   const isLocalHost = client?.getActiveHost()?.kind !== "remote";
   const openLink = useOpenLink();
-  const startLogin = useProvidersStartLoginForClient(client);
+  const startAdmitted = useRef(false);
+  const admitDispatch =
+    beforeWrite === null ? undefined : () => beforeWrite(false);
+  const startLogin = useProvidersStartLoginForClient(
+    client,
+    beforeWrite === null
+      ? undefined
+      : async () => {
+          const admission = await beforeWrite(!startAdmitted.current);
+          startAdmitted.current = true;
+          return admission;
+        },
+  );
   const awaitLogin = useProvidersAwaitLoginForClient({
     client,
     getCacheHostId: () => hostId,
+    admitDispatch,
   });
   const cancelLogin = useProvidersCancelLoginForClient(client);
   const input = useSubmittedSecretInput<string>(
@@ -104,9 +120,10 @@ function LocalProviderBrowserLogin(
     client,
     input.read,
     input.clear,
+    admitDispatch,
   );
-  const touchLogin = useProvidersTouchLoginForClient(client);
-  const ensurePack = useProvidersEnsurePackForClient(client);
+  const touchLogin = useProvidersTouchLoginForClient(client, admitDispatch);
+  const ensurePack = useProvidersEnsurePackForClient(client, admitDispatch);
   const supportsLoginOwnership = useProvidersLoginOwnershipForClient(client);
   const flow = useProviderProfileLoginFlow({
     hostBlock: providerHostBlock(state, "sign-in"),
@@ -117,7 +134,6 @@ function LocalProviderBrowserLogin(
     existingProfileId: null,
     onAmbientAuthenticated: onClose,
     loginCapability: state.loginCapability,
-    beforeAmbientWrite: beforeWrite ?? undefined,
     startLogin,
     awaitLogin,
     cancelLogin,
@@ -191,12 +207,12 @@ function LocalProviderTerminalLogin(
 ): ReactNode {
   const { hostId, state, beforeWrite, onClose } = props;
   const navigate = useNavigate();
-  const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const login = useLandingProviderStartTerminalLogin({
     providerId: state.providerId,
     hostId,
     launchedFromSessionId: null,
+    admitDispatch: beforeWrite === null ? undefined : () => beforeWrite(true),
     onOpened: (draftId) => {
       const drafts = useLandingDraftStore.getState();
       try {
@@ -221,32 +237,17 @@ function LocalProviderTerminalLogin(
       openLandingDraft(navigate, draftId);
     },
   });
-  const start = useEffectEvent((current: () => boolean) => {
-    void Promise.resolve()
-      .then(() => beforeWrite?.(true))
-      .then(
-        () => {
-          if (current()) login.start(allocateLandingDraftId());
-        },
-        (failure: unknown) => {
-          if (current())
-            setError(
-              failure instanceof Error
-                ? failure.message
-                : "Couldn’t verify this computer’s environment.",
-            );
-        },
-      );
+  const start = useEffectEvent(() => {
+    login.start(allocateLandingDraftId());
   });
+  const startedAttempt = useRef(-1);
   useEffect(() => {
-    let current = true;
-    start(() => current);
-    return () => {
-      current = false;
-    };
+    if (startedAttempt.current === attempt) return;
+    startedAttempt.current = attempt;
+    start();
   }, [attempt]);
-  const failure = error ?? login.error?.message;
-  return failure === undefined || failure === null ? (
+  const failure = login.error?.message;
+  return failure === undefined ? (
     <p className="flex items-center gap-2 text-ui-sm text-muted-foreground">
       <MutedAgentSpinner /> Opening sign-in terminal
     </p>
@@ -260,7 +261,6 @@ function LocalProviderTerminalLogin(
         variant="outline"
         size="sm"
         onClick={() => {
-          setError(null);
           login.reset();
           setAttempt(attempt + 1);
         }}

@@ -936,10 +936,12 @@ The profile picker lists environment profiles first, with the names of the
 computers that use each account as their local sign-in. Other local sign-ins
 appear below. A confirmed signed-out computer shows **Sign in on <computer>**
 when it has no enabled profile covering it. The action starts browser or
-terminal sign-in for that computer. A previously read offline
+terminal sign-in for that computer. On Personal, **Add a profile** and
+**Sign in again** let the person choose a computer for a managed profile.
+A previously read offline
 computer still shows its last report. The app keeps validated reports in
-window memory while Settings observes them and for 30 minutes after the
-last observer leaves. After a restart or on a first visit without a report,
+window memory while Settings observes them and for up to 30 minutes after the
+last observer leaves, while the environment inventory remains in memory. After a restart or on a first visit without a report,
 an offline computer has no account row or signed-out verdict.
 
 ## Scope: the organising idea

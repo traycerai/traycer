@@ -88,6 +88,7 @@ interface ProviderProfileScopedSectionProps {
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly profileEnablementAvailable: boolean;
+  readonly profileEnablementInventory?: readonly ProviderProfile[];
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (
     profileId: string | null,
@@ -426,7 +427,7 @@ export function ProviderProfileScopedSection(
                         state.enabled,
                         providerLabel,
                         profile,
-                        profiles,
+                        props.profileEnablementInventory ?? profiles,
                       ),
                     onSetEnabled: onSetProfileEnabled,
                   }

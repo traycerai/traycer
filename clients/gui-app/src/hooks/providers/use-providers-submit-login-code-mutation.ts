@@ -7,7 +7,10 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostClient } from "@/lib/host";
-import { useHostMutation } from "@/hooks/host/use-host-query";
+import {
+  useHostMutation,
+  type HostDispatchAdmission,
+} from "@/hooks/host/use-host-query";
 import { providersMutationKeys } from "@/lib/query-keys";
 
 type SubmitLoginCodeMutationResult = UseMutationResult<
@@ -31,11 +34,13 @@ type SubmitLoginCodeMutationResult = UseMutationResult<
 export function useProvidersSubmitLoginCode(
   readCode: () => string,
   clearCodeInput: () => void,
+  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
 ): SubmitLoginCodeMutationResult {
   return useProvidersSubmitLoginCodeForClient(
     useHostClient(),
     readCode,
     clearCodeInput,
+    admitDispatch,
   );
 }
 
@@ -44,6 +49,7 @@ export function useProvidersSubmitLoginCodeForClient(
   client: HostClient<HostRpcRegistry> | null,
   readCode: () => string,
   clearCodeInput: () => void,
+  ...[admitDispatch]: [] | [(() => Promise<HostDispatchAdmission>) | undefined]
 ): SubmitLoginCodeMutationResult {
   return useHostMutation<
     HostRpcRegistry,
@@ -53,6 +59,7 @@ export function useProvidersSubmitLoginCodeForClient(
   >({
     client,
     method: "providers.submitLoginCode",
+    admitDispatch,
     mapVariables: (variables) => ({ ...variables, code: readCode() }),
     options: {
       mutationKey: providersMutationKeys.submitLoginCode(),
