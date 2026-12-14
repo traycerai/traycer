@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
@@ -7,8 +7,26 @@ import {
   type TaskBotSummary,
   type TaskChatRow,
 } from "../task-bots-model";
-import { taskSearchResults } from "../task-bots-search-model";
+import { taskSearchIndex, taskSearchResults } from "../task-bots-search-model";
 import type { TeammateTaskBot } from "../teammate-task-chats";
+
+// Passthrough over the real classifier that counts the chats it reads.
+const classified = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock("@/lib/bots-in-tasks", async (importActual) => {
+  const actual = await importActual<typeof import("@/lib/bots-in-tasks")>();
+  return {
+    ...actual,
+    classifyTaskChat: (...args: Parameters<typeof actual.classifyTaskChat>) => {
+      classified.count += 1;
+      return actual.classifyTaskChat(...args);
+    },
+  };
+});
+
+beforeEach(() => {
+  classified.count = 0;
+});
 
 const EPIC_ID = "task-search";
 const HOST = "host-a";
@@ -141,6 +159,11 @@ function messagesOfTier(
   }));
 }
 
+/** Every prefix of `text`, longest last: the box as it is typed. */
+function typed(text: string): string[] {
+  return Array.from({ length: text.length }, (_, i) => text.slice(0, i + 1));
+}
+
 const NO_TITLES: ReadonlyMap<string, string> = new Map();
 
 /** The options of a search that has no message answers and no named threads. */
@@ -169,17 +192,21 @@ function setup(
       threadTitles: ReadonlyMap<string, string>;
     },
   ) =>
-    taskSearchResults({
-      query,
-      chats,
-      artifactIds,
-      uncheckedChatIds: [],
-      bots,
-      teammates,
-      showArchived: options.showArchived,
-      threadTitles: options.threadTitles,
-      ownWords: options.ownWords,
-    });
+    taskSearchResults(
+      taskSearchIndex({
+        chats,
+        artifactIds,
+        uncheckedChatIds: [],
+        bots,
+        teammates,
+        showArchived: options.showArchived,
+      }),
+      {
+        query,
+        threadTitles: options.threadTitles,
+        ownWords: options.ownWords,
+      },
+    );
 }
 
 describe("taskSearchResults", () => {
@@ -420,6 +447,76 @@ describe("taskSearchResults", () => {
     expect(
       result.inBots.map(({ key, subject }) => [key, subject.kind]),
     ).toEqual([["anchored", "thread"]]);
+  });
+
+  it("classifies each chat once when the index is built, not per search", () => {
+    const chats = [
+      bot("bot", { title: "Builder" }),
+      ...Array.from({ length: 30 }, (_, n) =>
+        thread(`thread-${n}`, "bot", { title: `Review ${n}` }),
+      ),
+    ];
+    const bots = summarizeTaskBots({
+      chats,
+      artifactIds: [],
+      uncheckedChatIds: [],
+      activity: EMPTY_EPIC_AGENT_ACTIVITY,
+      needsYou: new Map(),
+      failures: new Map(),
+    });
+    classified.count = 0;
+    const index = taskSearchIndex({
+      chats,
+      artifactIds: [],
+      uncheckedChatIds: [],
+      bots,
+      teammates: [],
+      showArchived: false,
+    });
+    const built = classified.count;
+    expect(built).toBe(chats.length);
+
+    for (const query of [...typed("review 1"), "review 12", "builder"]) {
+      taskSearchResults(index, {
+        query,
+        threadTitles: NO_TITLES,
+        ownWords: [],
+      });
+    }
+    expect(classified.count).toBe(built);
+  });
+
+  it("finds an untitled thread by its new name on the same index once threadTitles changes", () => {
+    const chats = [
+      bot("bot", { title: "Builder" }),
+      thread("anchored", "bot", { title: "" }),
+    ];
+    const index = taskSearchIndex({
+      chats,
+      artifactIds: [],
+      uncheckedChatIds: [],
+      bots: summarizeTaskBots({
+        chats,
+        artifactIds: [],
+        uncheckedChatIds: [],
+        activity: EMPTY_EPIC_AGENT_ACTIVITY,
+        needsYou: new Map(),
+        failures: new Map(),
+      }),
+      teammates: [],
+      showArchived: false,
+    });
+    const keysFor = (query: string, name: string) =>
+      taskSearchResults(index, {
+        query,
+        threadTitles: new Map([["anchored", name]]),
+        ownWords: [],
+      }).inBots.map(({ key }) => key);
+
+    expect(keysFor("quoted", "Quoted passage")).toEqual(["anchored"]);
+    expect(keysFor("quoted", "Another excerpt")).toEqual([]);
+    expect(keysFor("another", "Another excerpt")).toEqual(["anchored"]);
+    expect(keysFor("quoted", "Quoted passage")).toEqual(["anchored"]);
   });
 
   it("returns no results for a blank query", () => {
