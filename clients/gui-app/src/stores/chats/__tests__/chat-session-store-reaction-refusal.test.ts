@@ -1,18 +1,17 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import type {
-  ChatRunSettings,
-  ChatSubscribeClientFrame,
-} from "@traycer/protocol/host/agent/gui/subscribe";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
-import type { Message } from "@traycer/protocol/persistence/epic/schemas";
-import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
-  createChatSessionStore,
-  type ChatSessionStoreHandle,
-} from "@/stores/chats/chat-session-store";
-import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
-import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+  CHAT_ID,
+  CONTENT,
+  dispatchReaction,
+  EPIC_ID,
+  openHarness,
+  OWNER_ID,
+  SETTINGS,
+  sentAction,
+  type DispatchedSend,
+  type Harness,
+} from "./reaction-store-harness";
 
 /**
  * A send the host refuses. A typed one comes back into the message box with a
@@ -20,155 +19,6 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
  * text in the box: its refusal is said, in the host's words, and nothing comes
  * back or is kept as a last copy; its mark goes with its row.
  */
-
-const EPIC_ID = "epic-reaction-refusal";
-const CHAT_ID = "chat-reaction-refusal";
-const OWNER_ID = "owner-reaction-refusal";
-const HOST_ID = "host-a";
-
-const SETTINGS: ChatRunSettings = {
-  ultracode: false,
-  harnessId: "codex",
-  model: "gpt-5-codex",
-  permissionMode: "supervised",
-  reasoningEffort: "high",
-  serviceTier: null,
-  agentMode: "epic",
-  profileId: null,
-};
-
-const CONTENT = {
-  type: "doc",
-  content: [
-    { type: "paragraph", content: [{ type: "text", text: "hello host" }] },
-  ],
-};
-
-const SEEDED_MESSAGE: Message = {
-  role: "user",
-  messageId: "seeded-message",
-  sender: { type: "user", userId: OWNER_ID },
-  message: { kind: "user", content: CONTENT, browserAnnotations: [] },
-  timestamp: 1,
-  sessionAnchor: null,
-};
-
-interface Harness {
-  readonly handle: ChatSessionStoreHandle;
-  readonly sent: ChatSubscribeClientFrame[];
-  readonly resnapshots: number[];
-  readonly factoryCalls: number[];
-  readonly wakes: number[];
-  callbacks(): ChatStreamCallbacks;
-}
-
-function createHarness(): Harness {
-  const sent: ChatSubscribeClientFrame[] = [];
-  const resnapshots: number[] = [];
-  const factoryCalls: number[] = [];
-  const wakes: number[] = [];
-  let callbacks: ChatStreamCallbacks | null = null;
-  const handle = createChatSessionStore({
-    environment: CHAT_STORE_TEST_ENVIRONMENT,
-    hostId: HOST_ID,
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    userId: OWNER_ID,
-    onAuthError: null,
-    onProviderAuthError: null,
-    wakeTransport: () => {
-      wakes.push(wakes.length);
-    },
-    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-    streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
-      callbacks = nextCallbacks;
-      factoryCalls.push(factoryCalls.length);
-      return {
-        sendAction: (frame) => {
-          sent.push(frame);
-        },
-        sameTurnSteeringProtocolSupported: () => true,
-        draftBlobBridgeSupported: () => true,
-        requestTranscriptRange: () => undefined,
-        requestResnapshot: () => {
-          resnapshots.push(resnapshots.length);
-        },
-        close: () => undefined,
-      };
-    },
-  });
-  return {
-    handle,
-    sent,
-    resnapshots,
-    factoryCalls,
-    wakes,
-    callbacks: () => {
-      if (callbacks === null) throw new Error("Expected callbacks");
-      return callbacks;
-    },
-  };
-}
-
-function emitSnapshot(harness: Harness): void {
-  harness.callbacks().onSnapshot({
-    kind: "snapshot",
-    hasBinaryPayload: false,
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    snapshot: {
-      chat: {
-        id: CHAT_ID,
-        parentId: null,
-        userId: OWNER_ID,
-        hostId: HOST_ID,
-        title: "Host Chat",
-        createdAt: 1,
-        updatedAt: 1,
-        isTitleEditedByUser: false,
-        settings: SETTINGS,
-        activeSessionChain: null,
-        claudePendingWakes: [],
-        messages: [SEEDED_MESSAGE],
-        events: [],
-        archivedAt: null,
-        pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
-      },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      queue: { status: "idle", items: [] },
-      runStatus: "idle",
-      activeTurn: null,
-      pendingApprovals: [],
-      pendingInterviews: [],
-      pendingRequests: [],
-      worktreeBinding: null,
-      missingWorktreePaths: [],
-      pendingFileEditApprovals: [],
-      accumulatedFileChanges: [],
-      managedCommands: [],
-      heldUpdates: [],
-      portForwards: [],
-    },
-  });
-}
-
-const REACTION_CONTENT = personReactionContent({
-  onMessageId: "record-1",
-  onBlockId: "block-1",
-  emoji: "👍",
-});
-
-function openHarness(): Harness {
-  const next = createHarness();
-  next.callbacks().onConnectionStatus("open", null, null, null);
-  emitSnapshot(next);
-  return next;
-}
-
-interface DispatchedSend {
-  readonly clientActionId: string;
-}
 
 /** A typed send, as the composer's: it carries the copy it hands back if it fails. */
 function dispatchSend(harness: Harness, content: JsonContent): DispatchedSend {
@@ -183,29 +33,11 @@ function dispatchSend(harness: Harness, content: JsonContent): DispatchedSend {
   return sentAction(harness);
 }
 
-/** A person's reaction, as production sends it: no restore copy, nothing of the composer's. */
-function dispatchReaction(harness: Harness): DispatchedSend {
-  harness.handle.store.getState().sendMessage({
-    content: REACTION_CONTENT,
-    sender: { type: "user", userId: OWNER_ID },
-    settings: SETTINGS,
-    attachments: [],
-    deliveryPolicy: "auto",
-    restore: null,
-  });
-  return sentAction(harness);
-}
-
-function sentAction(harness: Harness): DispatchedSend {
-  const frame = harness.sent.at(-1);
-  if (frame?.kind !== "send") throw new Error("expected a send frame");
-  return { clientActionId: frame.clientActionId };
-}
-
 function refuse(
   harness: Harness,
   send: DispatchedSend,
   reason: string | null,
+  code: string,
 ): void {
   harness.callbacks().onActionAck({
     kind: "actionAck",
@@ -216,7 +48,7 @@ function refuse(
     action: "send",
     status: "rejected",
     reason,
-    code: "ACTION_REJECTED",
+    code,
     backgroundStopTaskIds: [],
     token: null,
   });
@@ -225,7 +57,10 @@ function refuse(
 let harness: Harness;
 
 beforeEach(() => {
-  harness = openHarness();
+  harness = openHarness({});
+});
+afterEach(() => {
+  harness.handle.dispose();
 });
 
 describe("a refused send", () => {
@@ -233,7 +68,12 @@ describe("a refused send", () => {
     const before = harness.handle.store.getState();
     const send = dispatchReaction(harness);
 
-    refuse(harness, send, "That message is not in this conversation.");
+    refuse(
+      harness,
+      send,
+      "That message is not in this conversation.",
+      "ACTION_REJECTED",
+    );
 
     const state = harness.handle.store.getState();
     expect(state.failedSendRestoration).toBeNull();
@@ -252,7 +92,7 @@ describe("a refused send", () => {
   it("says a refused reaction failed as a reaction when the host gives no reason", () => {
     const send = dispatchReaction(harness);
 
-    refuse(harness, send, null);
+    refuse(harness, send, null, "ACTION_REJECTED");
 
     const notices = harness.handle.store
       .getState()
@@ -274,7 +114,7 @@ describe("a refused send", () => {
       harness.handle.store.getState().pendingUserMessages[0]?.restore,
     ).toBeNull();
 
-    refuse(harness, send, "Not today.");
+    refuse(harness, send, "Not today.", "ACTION_REJECTED");
 
     const state = harness.handle.store.getState();
     expect(state.failedSendRestoration).toBe(before.failedSendRestoration);
@@ -285,12 +125,12 @@ describe("a refused send", () => {
 
   it("does not take the slot from a typed send refused earlier, nor give a reaction's refusal a restoration beside it", () => {
     const typed = dispatchSend(harness, CONTENT);
-    refuse(harness, typed, "Typed refusal.");
+    refuse(harness, typed, "Typed refusal.", "ACTION_REJECTED");
     const held = harness.handle.store.getState().failedSendRestoration;
     expect(held).not.toBeNull();
 
     const reaction = dispatchReaction(harness);
-    refuse(harness, reaction, "Reaction refusal.");
+    refuse(harness, reaction, "Reaction refusal.", "ACTION_REJECTED");
 
     const state = harness.handle.store.getState();
     expect(state.failedSendRestoration).toBe(held);
@@ -306,7 +146,7 @@ describe("a refused send", () => {
   it("still restores a typed send, with a notice, as before", () => {
     const send = dispatchSend(harness, CONTENT);
 
-    refuse(harness, send, "Typed refusal.");
+    refuse(harness, send, "Typed refusal.", "ACTION_REJECTED");
 
     const state = harness.handle.store.getState();
     expect(state.failedSendRestoration).toMatchObject({
@@ -319,5 +159,34 @@ describe("a refused send", () => {
         (notice) => notice.clientActionId === send.clientActionId,
       ),
     ).toBe(true);
+  });
+
+  it("says an evicted chat's refusal of a reaction in the words of any failed send, not the host's raw reason", () => {
+    const reaction = dispatchReaction(harness);
+    refuse(harness, reaction, "raw host reason", "CHAT_EVICTED_HEAD_MOVED");
+
+    const typed = dispatchSend(harness, CONTENT);
+    refuse(harness, typed, "raw host reason", "CHAT_EVICTED_HEAD_MOVED");
+
+    const said = (send: DispatchedSend): string[] =>
+      harness.handle.store
+        .getState()
+        .errorNotices.filter(
+          (notice) => notice.clientActionId === send.clientActionId,
+        )
+        .map((notice) => notice.message);
+    expect(said(reaction)).toEqual(["Couldn't send the reaction."]);
+    expect(said(typed)).toEqual(["Couldn't send this message."]);
+  });
+
+  it("never hands a reaction to the composer from a failed setup", () => {
+    const reaction = dispatchReaction(harness);
+
+    expect(
+      harness.handle.store
+        .getState()
+        .takeSetupFailedRestoration(reaction.messageId),
+    ).toBeNull();
+    expect(harness.handle.store.getState().failedSendRestoration).toBeNull();
   });
 });

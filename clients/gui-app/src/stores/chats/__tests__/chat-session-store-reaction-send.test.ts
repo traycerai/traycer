@@ -1,174 +1,27 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
-import type {
-  ChatRunSettings,
-  ChatSubscribeClientFrame,
-} from "@traycer/protocol/host/agent/gui/subscribe";
-import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
-import type { Message } from "@traycer/protocol/persistence/epic/schemas";
-import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
-  createChatSessionStore,
-  type ChatSessionStoreHandle,
-} from "@/stores/chats/chat-session-store";
-import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
-import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+  CHAT_ID,
+  CONTENT,
+  EPIC_ID,
+  HOST_ID,
+  openHarness,
+  OWNER_ID,
+  REACTION_CONTENT,
+  SETTINGS,
+  type Harness,
+} from "./reaction-store-harness";
 
 /**
  * A send that is not the composer's (`restore: null`: a person's reaction)
  * neither reads, takes nor waits on the worktree pick staged for the
  * composer's next message, and carries no copy to hand back.
  */
-
-const EPIC_ID = "epic-reaction-send";
-const CHAT_ID = "chat-reaction-send";
-const OWNER_ID = "owner-reaction-send";
-const HOST_ID = "host-a";
-
-const SETTINGS: ChatRunSettings = {
-  ultracode: false,
-  harnessId: "codex",
-  model: "gpt-5-codex",
-  permissionMode: "supervised",
-  reasoningEffort: "high",
-  serviceTier: null,
-  agentMode: "epic",
-  profileId: null,
-};
-
-const CONTENT = {
-  type: "doc",
-  content: [
-    { type: "paragraph", content: [{ type: "text", text: "hello host" }] },
-  ],
-};
-
-const SEEDED_MESSAGE: Message = {
-  role: "user",
-  messageId: "seeded-message",
-  sender: { type: "user", userId: OWNER_ID },
-  message: { kind: "user", content: CONTENT, browserAnnotations: [] },
-  timestamp: 1,
-  sessionAnchor: null,
-};
-
-interface Harness {
-  readonly handle: ChatSessionStoreHandle;
-  readonly sent: ChatSubscribeClientFrame[];
-  readonly resnapshots: number[];
-  readonly factoryCalls: number[];
-  readonly wakes: number[];
-  callbacks(): ChatStreamCallbacks;
-}
-
-function createHarness(): Harness {
-  const sent: ChatSubscribeClientFrame[] = [];
-  const resnapshots: number[] = [];
-  const factoryCalls: number[] = [];
-  const wakes: number[] = [];
-  let callbacks: ChatStreamCallbacks | null = null;
-  const handle = createChatSessionStore({
-    environment: CHAT_STORE_TEST_ENVIRONMENT,
-    hostId: HOST_ID,
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    userId: OWNER_ID,
-    onAuthError: null,
-    onProviderAuthError: null,
-    wakeTransport: () => {
-      wakes.push(wakes.length);
-    },
-    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-    streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
-      callbacks = nextCallbacks;
-      factoryCalls.push(factoryCalls.length);
-      return {
-        sendAction: (frame) => {
-          sent.push(frame);
-        },
-        sameTurnSteeringProtocolSupported: () => true,
-        draftBlobBridgeSupported: () => true,
-        requestTranscriptRange: () => undefined,
-        requestResnapshot: () => {
-          resnapshots.push(resnapshots.length);
-        },
-        close: () => undefined,
-      };
-    },
-  });
-  return {
-    handle,
-    sent,
-    resnapshots,
-    factoryCalls,
-    wakes,
-    callbacks: () => {
-      if (callbacks === null) throw new Error("Expected callbacks");
-      return callbacks;
-    },
-  };
-}
-
-function emitSnapshot(harness: Harness): void {
-  harness.callbacks().onSnapshot({
-    kind: "snapshot",
-    hasBinaryPayload: false,
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    snapshot: {
-      chat: {
-        id: CHAT_ID,
-        parentId: null,
-        userId: OWNER_ID,
-        hostId: HOST_ID,
-        title: "Host Chat",
-        createdAt: 1,
-        updatedAt: 1,
-        isTitleEditedByUser: false,
-        settings: SETTINGS,
-        activeSessionChain: null,
-        claudePendingWakes: [],
-        messages: [SEEDED_MESSAGE],
-        events: [],
-        archivedAt: null,
-        pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
-      },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      queue: { status: "idle", items: [] },
-      runStatus: "idle",
-      activeTurn: null,
-      pendingApprovals: [],
-      pendingInterviews: [],
-      pendingRequests: [],
-      worktreeBinding: null,
-      missingWorktreePaths: [],
-      pendingFileEditApprovals: [],
-      accumulatedFileChanges: [],
-      managedCommands: [],
-      heldUpdates: [],
-      portForwards: [],
-    },
-  });
-}
-
-const REACTION_CONTENT = personReactionContent({
-  onMessageId: "record-1",
-  onBlockId: "block-1",
-  emoji: "👍",
-});
-
-function openHarness(): Harness {
-  const next = createHarness();
-  next.callbacks().onConnectionStatus("open", null, null, null);
-  emitSnapshot(next);
-  return next;
-}
 
 const PICK: WorktreeIntent = {
   entries: [
@@ -228,7 +81,10 @@ let harness: Harness;
 
 beforeEach(() => {
   useWorktreeIntentStagingStore.getState().resetForTests();
-  harness = openHarness();
+  harness = openHarness({});
+});
+afterEach(() => {
+  harness.handle.dispose();
 });
 
 describe("a send with nothing of the composer's (restore: null)", () => {

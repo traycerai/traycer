@@ -30,6 +30,7 @@ import {
   EPIC_ID,
   hostState,
   QUEUED_SETTINGS,
+  queuedPromptItem,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 import {
@@ -249,4 +250,54 @@ describe("React on a bot's bubble, through the chat tile", () => {
       expect(frame.deliveryPolicy).toBe(policy);
     },
   );
+
+  describe("a reaction the host parks in a paused queue", () => {
+    function emitQueued(status: "pending" | "paused"): void {
+      const item = {
+        ...queuedPromptItem(
+          "held-reaction",
+          personReactionContent({
+            onMessageId: SEND_RECORD_ID,
+            onBlockId: SEND_BLOCK_ID,
+            emoji: "❤️",
+          }),
+        ),
+        status,
+      };
+      act(() => {
+        chatHarness.callbacks().onQueueChanged({
+          kind: "queueChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          queue: { status: "running", items: [item] },
+        });
+      });
+    }
+
+    function cancels(): number {
+      return chatHarness.sent.filter((frame) => frame.kind === "queueCancel")
+        .length;
+    }
+
+    it("is cancelled once, and not again when the queue is drawn again", async () => {
+      await botConversation(REACTIONS_MINOR);
+      emitQueued("pending");
+      expect(cancels()).toBe(0);
+
+      emitQueued("paused");
+      await waitFor(() => {
+        expect(cancels()).toBe(1);
+      });
+      emitQueued("paused");
+      await settleLegendList();
+
+      expect(cancels()).toBe(1);
+      const frame = chatHarness.sent.find(
+        (sent) => sent.kind === "queueCancel",
+      );
+      if (frame?.kind !== "queueCancel") throw new Error("expected a cancel");
+      expect(frame.queueItemId).toBe("held-reaction");
+    });
+  });
 });

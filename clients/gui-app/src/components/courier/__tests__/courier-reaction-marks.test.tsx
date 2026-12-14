@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -785,5 +786,32 @@ describe("CourierReactionPicker", () => {
       );
     });
     expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it("sends once for one opening of the menu, however many rows are selected as it closes, and again for the next opening", async () => {
+    const onPick = vi.fn();
+    renderPicker(null, onPick);
+    const heart = screen.getByRole("menuitemradio", { name: /Heart/u });
+    const smile = screen.getByRole("menuitemradio", { name: /Smile/u });
+
+    // Both land before the menu has left the page, as a double click does.
+    act(() => {
+      fireEvent.click(heart);
+      fireEvent.click(smile);
+    });
+
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPick).toHaveBeenCalledWith("❤️");
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    openPicker();
+    fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: /Smile/u }),
+    );
+
+    expect(onPick).toHaveBeenCalledTimes(2);
+    expect(onPick).toHaveBeenLastCalledWith("😄");
   });
 });

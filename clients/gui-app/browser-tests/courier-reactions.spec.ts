@@ -366,6 +366,47 @@ test.describe("React on a bot's bubble", () => {
     await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
 
+  test("a double click on an emoji records one pick, and a deliberate reopen records the next", async ({
+    page,
+  }) => {
+    await openReactingFixture(page);
+    await (await revealActions(page)).click();
+
+    await page.getByRole("menuitemradio", { name: /Smile/u }).dblclick();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+
+    expect(await page.evaluate(() => window.__reactionsProbe?.sent())).toEqual([
+      { onMessageId: "record-3", onBlockId: "send-3", emoji: "😄" },
+    ]);
+
+    await (await revealActions(page)).click();
+    await page.getByRole("menuitemradio", { name: /Heart/u }).click();
+
+    expect(
+      await page.evaluate(() =>
+        window.__reactionsProbe?.sent().map((sent) => sent.emoji),
+      ),
+    ).toEqual(["😄", "❤️"]);
+  });
+
+  test("two quick Enters on a row record one pick", async ({ page }) => {
+    await openReactingFixture(page);
+    await (await revealActions(page)).click();
+    await page.keyboard.press("ArrowDown");
+
+    await Promise.all([
+      page.keyboard.press("Enter"),
+      page.keyboard.press("Enter"),
+    ]);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+
+    expect(
+      await page.evaluate(() =>
+        window.__reactionsProbe?.sent().map((sent) => sent.emoji),
+      ),
+    ).toEqual(["👍"]);
+  });
+
   test("pressing the viewer's mark takes the reaction back and moves focus to React", async ({
     page,
   }) => {
@@ -430,5 +471,44 @@ test.describe("React on a bot's bubble", () => {
     await expect(
       page.getByRole("button", { name: /^You reacted with/u }),
     ).toHaveCount(0);
+  });
+});
+
+// On touch the viewer's own mark takes taps a little beyond its edge, but never
+// those meant for the next person's mark beside it.
+test.describe("the viewer's mark on touch", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("takes no tap that lands on another person's mark", async ({ page }) => {
+    await openReactingFixture(page);
+    const own = await boxOf(page.getByTestId("courier-person-reaction"));
+    const other = await boxOf(page.getByTestId("courier-other-reaction"));
+    expect(other.left).toBeGreaterThanOrEqual(own.right);
+    const y = other.top + other.height / 2;
+
+    const hits = await page.evaluate(
+      ([x1, x2, x3, y0]) =>
+        [x1, x2, x3].map((x) => {
+          const hit = document.elementFromPoint(x, y0);
+          return hit?.closest("[data-testid]")?.getAttribute("data-testid");
+        }),
+      [
+        other.left + 1,
+        other.left + other.width / 2,
+        own.left + own.width / 2,
+        y,
+      ],
+    );
+
+    expect(hits).toEqual([
+      "courier-other-reaction",
+      "courier-other-reaction",
+      "courier-person-reaction",
+    ]);
   });
 });

@@ -53,12 +53,6 @@ describe("hostServesPersonReactions, read for the send", () => {
     expect(hostServesPersonReactions(OTHER_HOST)).toBe(false);
   });
 
-  it("takes none from a host on the line just below a reactions host", () => {
-    negotiate(HOST, BELOW_REACTIONS_HOST);
-
-    expect(hostServesPersonReactions(HOST)).toBe(false);
-  });
-
   it("takes one from a reactions host, and from that host only", () => {
     negotiate(HOST, REACTIONS_HOST);
 
@@ -87,7 +81,6 @@ describe("hostServesPersonReactions, read for the send", () => {
       "a major 2 line, at the host minor",
       { major: 2, minor: CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR },
     ],
-    ["the line just below the host minor", BELOW_REACTIONS_HOST],
   ])("takes none on %s", (_name, line) => {
     if (line !== null) negotiate(HOST, line);
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type {
   ChatQueuedManagedCommandItem,
   ChatQueuedPromptItem,
@@ -957,6 +958,73 @@ describe("chat-queue-reconciler", () => {
       // Send with no restore content stays pending and does not create restoration
       expect(result.failedSendRestoration).toBeNull();
       expect(result.pendingActions).toEqual({ "action-1": pendingAction });
+    });
+
+    describe("a person's reaction the snapshot does not show", () => {
+      const REACTION = personReactionContent({
+        onMessageId: "record-1",
+        onBlockId: "block-1",
+        emoji: "👍",
+      });
+
+      function reactionInput(
+        sentOnEpoch: number,
+        snapshotEpoch: number,
+      ): ReconcileSnapshotInput {
+        const pending: PendingChatAction = {
+          ...createPendingAction("action-reaction", "msg-reaction", "send"),
+          wireContent: REACTION,
+          restore: null,
+          connectionEpoch: sentOnEpoch,
+        };
+        return {
+          pendingActions: { "action-reaction": pending },
+          pendingUserMessages: [
+            {
+              ...createPendingUserMessage("action-reaction", "msg-reaction"),
+              content: REACTION,
+              restore: null,
+            },
+          ],
+          messages: [],
+          queue: { status: "idle", items: [] },
+          failedSendRestoration: null,
+          currentSettings: SETTINGS,
+          currentAccountContext: { type: "PERSONAL" as const },
+          connectionEpoch: snapshotEpoch,
+          worktreePartition: (intent) => ({ survivors: intent, swept: null }),
+          deliveryViewMessageId: null,
+          acceptedActions: {},
+          nowMs: 5000,
+        };
+      }
+
+      it("settles one sent on an earlier connection: its action and row go, it is said once, and nothing goes to the composer", () => {
+        const result = reconcileSnapshotChange(reactionInput(0, 1));
+
+        expect(result.pendingActions).toEqual({});
+        expect(result.pendingUserMessages).toEqual([]);
+        expect(result.appendedErrorNotices).toEqual([
+          {
+            code: "PERSON_REACTION_NOT_CONFIRMED",
+            message: "Couldn't send the reaction.",
+            severity: "warning",
+            clientActionId: "action-reaction",
+          },
+        ]);
+        expect(result.failedSendRestoration).toBeNull();
+        expect(result.appendedLastCopyPrompts).toEqual([]);
+      });
+
+      it("keeps one sent on this connection waiting for its echo", () => {
+        const input = reactionInput(1, 1);
+
+        const result = reconcileSnapshotChange(input);
+
+        expect(result.pendingActions).toEqual(input.pendingActions);
+        expect(result.pendingUserMessages).toHaveLength(1);
+        expect(result.appendedErrorNotices).toEqual([]);
+      });
     });
 
     it("accepts send actions and builds acceptedActions patch", () => {
