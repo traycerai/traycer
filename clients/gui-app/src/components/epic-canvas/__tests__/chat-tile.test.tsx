@@ -1347,6 +1347,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
 });
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { isFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
 import {
@@ -3600,12 +3601,15 @@ async function completePoolTask(
   taskTransport: PoolTaskTransportSpy,
 ): Promise<void> {
   const controller = getEpicSessionController();
+  // TestEpicSessionWrapper uses the epic id only when no tab was seeded.
+  const tabId =
+    useEpicCanvasStore.getState().resolveTabIdForEpic(EPIC_ID) ?? EPIC_ID;
   await waitFor(() => {
     expect(taskTransport.sessions[0]?.status).not.toBeNull();
     expect(taskTransport.sessions[0]?.state).not.toBeNull();
     expect(taskTransport.sessions).toHaveLength(1);
   });
-  expect(controller.readTabSnapshot(EPIC_ID, EPIC_ID).sessionHostId).not.toBe(
+  expect(controller.readTabSnapshot(EPIC_ID, tabId).sessionHostId).not.toBe(
     POOL_HOST_ID,
   );
   const task = taskTransport.sessions[0];
@@ -3619,7 +3623,7 @@ async function completePoolTask(
     );
   });
   await waitFor(() =>
-    expect(controller.readTabSnapshot(EPIC_ID, EPIC_ID).sessionHostId).toBe(
+    expect(controller.readTabSnapshot(EPIC_ID, tabId).sessionHostId).toBe(
       POOL_HOST_ID,
     ),
   );
@@ -3755,6 +3759,41 @@ function chatTileTestTreeWithOptions(
     ) : null,
     options.tabHostId,
   );
+}
+
+type ChatTilePresentation = "selected" | "background" | "hidden-pane";
+
+// The task stays visible. Its hosted chat can lose selection in a visible
+// pane or stay selected in a hidden pane, without losing its session.
+function renderRetainedChatTile(initial: ChatTilePresentation) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const tree = (presentation: ChatTilePresentation) => {
+    const selected = presentation !== "background";
+    return chatTileProviders(
+      queryClient,
+      <PaneVisibilityContext value={presentation !== "hidden-pane"}>
+        <TabBodySelectedContext value={selected}>
+          <ChatTile
+            node={CHAT_ARTIFACT}
+            viewTabId="tab-test"
+            tileId="pane-test"
+            isActive={selected}
+          />
+        </TabBodySelectedContext>
+      </PaneVisibilityContext>,
+      CHAT_ARTIFACT.hostId,
+    );
+  };
+  const rendered = render(tree(initial));
+  return {
+    setPresentation(presentation: ChatTilePresentation) {
+      const tile = screen.getByTestId("chat-tile");
+      rendered.rerender(tree(presentation));
+      expect(screen.getByTestId("chat-tile")).toBe(tile);
+    },
+  };
 }
 
 function chatTileLocatePairTree(
@@ -8363,14 +8402,17 @@ describe("<ChatTile />", () => {
         readSharedChatCanvas(tabId).tilesByInstanceId,
       ).find((ref) => ref?.type === "chat");
       if (tile?.type !== "chat") throw new Error("missing role tile");
-      expect(tile.ownerUserId).toBeUndefined();
-      expect(
-        __getChatSessionRegistryForTests().peek(
-          EPIC_ID,
-          { chatId: tile.id, tileInstanceId: tile.instanceId },
-          HOST_ID,
-        ),
-      ).toMatchObject({ poolOwnerUserId: owner, userId: viewer });
+      expect(tile).toMatchObject({
+        id: CHAT_ARTIFACT.id,
+        hostId: HOST_ID,
+        ownerUserId: owner,
+      });
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        { chatId: tile.id, tileInstanceId: tile.instanceId },
+        HOST_ID,
+      );
+      expect(handle).toMatchObject({ poolOwnerUserId: owner, userId: viewer });
       if (minor === 49) {
         act(() =>
           answerSharedChatOpen(first, {
@@ -8407,9 +8449,21 @@ describe("<ChatTile />", () => {
         expect(
           screen.queryByText("Unrelated legacy role transcript"),
         ).toBeNull();
+        // A tagged tile stays in place with a refusal on an owner mismatch.
         expect(
           readSharedChatCanvas(tabId).tilesByInstanceId[tile.instanceId],
-        ).toBeUndefined();
+        ).toBe(tile);
+        expect(
+          screen.getByText(
+            "Another agent in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
+          ),
+        ).toBeTruthy();
+        expect(handle?.store.getState()).toMatchObject({
+          connectionStatus: "closed",
+          snapshotLoaded: false,
+          poolChatIdentityMismatch: true,
+        });
+        expect(opened).toHaveLength(1);
       }
     },
   );
@@ -12394,9 +12448,6 @@ describe("<ChatTile />", () => {
           },
         },
       ]);
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
       // The hidden transcript's catch-up is held back, so the tile has loaded
       // before it can see the import event: only a live read finds it.
       const heldCatchUps: Array<() => void> = [];
@@ -12407,12 +12458,7 @@ describe("<ChatTile />", () => {
         return heldCatchUps.length;
       };
       window.cancelIdleCallback = () => undefined;
-      // Hidden before the snapshot lands, as a tab restored behind another is.
-      render(
-        <PaneVisibilityContext.Provider value={false}>
-          {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
-        </PaneVisibilityContext.Provider>,
-      );
+      renderRetainedChatTile("hidden-pane");
       await screen.findByTestId("composer-editor");
       seedTypedDraft();
 
@@ -13377,17 +13423,7 @@ describe("<ChatTile />", () => {
         : viewportRect.call(this);
     });
     try {
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      // Kept mounted under `display:none`, as `TopLevelTabHost` keeps a task
-      // that is not in front.
-      const tree = (paneVisible: boolean) => (
-        <PaneVisibilityContext.Provider value={paneVisible}>
-          {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
-        </PaneVisibilityContext.Provider>
-      );
-      const { rerender } = render(tree(false));
+      const tile = renderRetainedChatTile("background");
       await waitForChatTileLoaded();
       act(() => {
         emitChatSnapshotWithMessages({
@@ -13423,7 +13459,7 @@ describe("<ChatTile />", () => {
       });
       expect(highlighted()).toBe("true");
 
-      rerender(tree(true));
+      tile.setPresentation("selected");
       await act(async () => {
         await vi.advanceTimersByTimeAsync(500);
       });
@@ -19159,27 +19195,6 @@ describe("<ChatTile />", () => {
   // stop/running transitions is exercised by the other tests above.
 
   describe("a hidden chat tile whose turn is streaming still acts on the live session", () => {
-    interface HiddenStreamingTile {
-      readonly setPaneVisible: (paneVisible: boolean) => void;
-    }
-
-    function renderHiddenStreamingTile(): HiddenStreamingTile {
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const tree = (paneVisible: boolean) => (
-        <PaneVisibilityContext.Provider value={paneVisible}>
-          {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
-        </PaneVisibilityContext.Provider>
-      );
-      const rendered = render(tree(true));
-      return {
-        setPaneVisible: (paneVisible: boolean): void => {
-          rendered.rerender(tree(paneVisible));
-        },
-      };
-    }
-
     function emitStreamingSnapshot(input: {
       readonly messages: ReadonlyArray<Message>;
       readonly pendingInterviews: ReadonlyArray<ChatPendingInterviewState>;
@@ -19199,7 +19214,7 @@ describe("<ChatTile />", () => {
     }
 
     async function mountHiddenStreamingTile() {
-      const tile = renderHiddenStreamingTile();
+      const tile = renderRetainedChatTile("selected");
       await waitForChatTileLoaded();
       // Composer focus also blocks fullscreen; only the approval or interview
       // may be what holds it here.
@@ -19238,7 +19253,7 @@ describe("<ChatTile />", () => {
       });
       expect(isFullscreenBlocked()).toBe(true);
 
-      tile.setPaneVisible(false);
+      tile.setPresentation("background");
       act(() => {
         chatHarness.callbacks().onApprovalResolved({
           kind: "approvalResolved",
@@ -19258,7 +19273,7 @@ describe("<ChatTile />", () => {
 
     it("B1 - an interview that arrives while hidden engages the fullscreen blocker", async () => {
       const tile = await mountHiddenStreamingTile();
-      tile.setPaneVisible(false);
+      tile.setPresentation("background");
       expect(isFullscreenBlocked()).toBe(false);
 
       emitStreamingSnapshot({
@@ -19350,7 +19365,7 @@ describe("<ChatTile />", () => {
       const toastError = vi.spyOn(toast, "error").mockReturnValue("toast-id");
       const tile = await mountHiddenStreamingTile();
       emitQueue("paused", [D_QUEUE_ITEM]);
-      tile.setPaneVisible(false);
+      tile.setPresentation("background");
 
       act(() => {
         chatHarness.callbacks().onEventAppended({
@@ -19390,7 +19405,7 @@ describe("<ChatTile />", () => {
     it("B5 - a HOST_OLDER_THAN_DATA close is recorded while hidden, before the transcript catches up", async () => {
       resetHostOlderThanDataRefusalsForTests();
       const tile = await mountHiddenStreamingTile();
-      tile.setPaneVisible(false);
+      tile.setPresentation("background");
 
       act(() => {
         chatHarness.callbacks().onConnectionStatus(
@@ -19476,7 +19491,7 @@ describe("<ChatTile />", () => {
     it("B6 - an accepted inline edit ends while hidden, releasing the epic's park veto", async () => {
       // The message's Edit is in the transcript's Detailed view.
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
-      const tile = renderHiddenStreamingTile();
+      const tile = renderRetainedChatTile("selected");
       await waitForChatTileLoaded();
       fireEvent.click(getButtonByAriaLabel("Edit message"));
       pasteInlineEditText(" updated");
@@ -19500,7 +19515,7 @@ describe("<ChatTile />", () => {
           activeTurn: runningActiveTurn(),
         });
       });
-      tile.setPaneVisible(false);
+      tile.setPresentation("background");
       act(() => {
         chatHarness.callbacks().onActionAck({
           kind: "actionAck",
@@ -19522,7 +19537,7 @@ describe("<ChatTile />", () => {
 
     it("B7 - a queue edit whose prompt persisted while hidden is closed", async () => {
       dockChat.forced = true;
-      const tile = renderHiddenStreamingTile();
+      const tile = renderRetainedChatTile("selected");
       await waitForChatTileLoaded();
       emitStreamingSnapshot({
         messages: [hostUserMessage()],
@@ -19534,7 +19549,7 @@ describe("<ChatTile />", () => {
       );
       expect(screen.getByTestId("queue-edit-draft-pill")).not.toBeNull();
 
-      tile.setPaneVisible(false);
+      tile.setPresentation("background");
       emitStreamingSnapshot({
         messages: [
           hostUserMessage(),
@@ -19572,7 +19587,7 @@ describe("<ChatTile />", () => {
       useComposerDraftStore.setState({ drafts: {} });
       chatHarness.teardown();
       chatHarness.installDeferred();
-      const tile = renderHiddenStreamingTile();
+      const tile = renderRetainedChatTile("selected");
       await advanceLegendListTime(0);
       act(() => {
         chatHarness.callbacks().onConnectionStatus("open", null, null, null);
@@ -19601,7 +19616,7 @@ describe("<ChatTile />", () => {
 
       // The first turn starts while the tile is behind another, and its rows
       // arrive there.
-      tile.setPaneVisible(false);
+      tile.setPresentation("background");
       act(() => {
         chatHarness.callbacks().onTurnStateChanged({
           kind: "turnStateChanged",
@@ -19631,11 +19646,12 @@ describe("<ChatTile />", () => {
 
     /** A streaming hidden tile with a row the hidden transcript has not drawn, then an approval. */
     async function hiddenTileAsksApproval(
+      presentation: "background" | "hidden-pane",
       reviewing: "checking" | null,
     ): Promise<void> {
       const tile = await mountHiddenStreamingTile();
       await settleLegendList();
-      tile.setPaneVisible(false);
+      tile.setPresentation(presentation);
       emitStreamingSnapshot({
         messages: [
           hostUserMessage(),
@@ -19671,7 +19687,7 @@ describe("<ChatTile />", () => {
     }
 
     it("catches the hidden transcript up when the streaming turn stops for an approval", async () => {
-      await hiddenTileAsksApproval(null);
+      await hiddenTileAsksApproval("background", null);
 
       await waitFor(() => {
         expect(screen.getAllByText("Host chat content")).toHaveLength(2);
@@ -19679,7 +19695,7 @@ describe("<ChatTile />", () => {
     });
 
     it("keeps the hidden transcript frozen while a judge checks the approval and the stream goes on", async () => {
-      await hiddenTileAsksApproval("checking");
+      await hiddenTileAsksApproval("hidden-pane", "checking");
 
       await advanceLegendListTime(500);
       expect(screen.getAllByText("Host chat content")).toHaveLength(1);

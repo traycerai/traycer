@@ -42,3 +42,37 @@ function subscribe(listener: () => void): () => void {
 function isPublished(): boolean {
   return currentApi !== null;
 }
+
+/**
+ * Whether the app is up past the host-readiness gate on an ordinary route
+ * (`useDefaultHostGateOpen`), published by `SystemTabModalHost`. Settings
+ * opens as the modal only then: before it, the gate shows Settings only as its
+ * routed page, and a modal over a page the gate holds back would be lost.
+ */
+let settingsModalAvailable = false;
+const availabilityListeners = new Set<() => void>();
+
+export function setSettingsModalAvailable(available: boolean): void {
+  if (settingsModalAvailable === available) return;
+  settingsModalAvailable = available;
+  for (const listener of [...availabilityListeners]) listener();
+}
+
+export function isSettingsModalAvailable(): boolean {
+  return settingsModalAvailable;
+}
+
+export function useSettingsModalAvailable(): boolean {
+  return useSyncExternalStore(
+    subscribeAvailability,
+    isSettingsModalAvailable,
+    isSettingsModalAvailable,
+  );
+}
+
+function subscribeAvailability(listener: () => void): () => void {
+  availabilityListeners.add(listener);
+  return () => {
+    availabilityListeners.delete(listener);
+  };
+}

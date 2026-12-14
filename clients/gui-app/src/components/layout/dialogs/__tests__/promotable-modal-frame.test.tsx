@@ -38,10 +38,12 @@ describe("PromotableModalFrame", () => {
           contentClassName="h-[80vh] w-[80vw]"
           dataAttributes={{}}
           headerActions={headerActions}
-          promoteAriaLabel="Open Settings as a tab"
-          promoteTestId="promote"
+          promote={{
+            ariaLabel: "Open Settings as a tab",
+            testId: "promote",
+            onPromote: () => {},
+          }}
           closeTestId="close"
-          onPromote={() => {}}
           onClose={() => {}}
           onEscapeKeyDown={() => {}}
           focusOnOpen
@@ -58,6 +60,29 @@ describe("PromotableModalFrame", () => {
     screen.getByTestId("promote");
     screen.getByTestId("close");
     screen.getByTestId("modal-body");
+  });
+
+  it("draws no Promote button for a surface that has no tab, and keeps Close", () => {
+    render(
+      <DialogPrimitive.Root open onOpenChange={vi.fn()}>
+        <PromotableModalFrame
+          icon={<span data-testid="icon" />}
+          title="Settings"
+          contentClassName="h-[80vh] w-[80vw]"
+          dataAttributes={{}}
+          headerActions={null}
+          promote={null}
+          closeTestId="close"
+          onClose={() => {}}
+          onEscapeKeyDown={() => {}}
+          focusOnOpen
+        >
+          <div data-testid="modal-body">body</div>
+        </PromotableModalFrame>
+      </DialogPrimitive.Root>,
+    );
+    expect(screen.queryByTestId("promote")).toBeNull();
+    screen.getByTestId("close");
   });
 
   it("places its header actions in the title bar before Promote and Close", () => {
@@ -127,10 +152,12 @@ describe("PromotableModalFrame", () => {
                 </button>
               </>
             }
-            promoteAriaLabel="Open Settings as a tab"
-            promoteTestId="promote"
+            promote={{
+              ariaLabel: "Open Settings as a tab",
+              testId: "promote",
+              onPromote: () => {},
+            }}
             closeTestId="close"
-            onPromote={() => {}}
             onClose={() => {}}
             onEscapeKeyDown={() => {}}
             focusOnOpen

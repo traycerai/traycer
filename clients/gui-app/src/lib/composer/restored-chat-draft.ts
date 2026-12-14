@@ -231,15 +231,6 @@ function matchesRestoredView(
   );
 }
 
-export function useSelectedRestoredChatDraft(): BoundRestoredChatDraft | null {
-  const restore = useRestoredWindowChat();
-  return useRestoredChatDraft(
-    restore?.tile.epicId ?? "",
-    restore?.tile.viewTabId ?? "",
-    restore?.tile.tileInstanceId ?? "",
-  );
-}
-
 export function useClaimedRestoredChatDraft(
   draft: BoundRestoredChatDraft | null,
 ): BoundRestoredChatDraft | null {

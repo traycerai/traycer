@@ -585,7 +585,7 @@ export const terminalSubscribeV19 = defineStreamRpcContract({
   method: terminalSubscribeV18.method,
   schemaVersion: { major: 1, minor: 9 } as const,
   openRequestSchema: lazySchema(() =>
-    terminalSubscribeV18.openRequestSchema.extend({
+    terminalSubscribeOpenRequestSchemaV16.extend({
       opening: openViewBindingSchema.optional(),
     }),
   ),
