@@ -513,10 +513,12 @@ function SlackChannel(props: {
   const action = slack.enabled
     ? BOT_CHANNELS_COPY.disconnect
     : BOT_CHANNELS_COPY.connect;
-  const updateRefusal = refusalOf(update.error);
-  const refusal = updateRefusal ?? form.slackRefusal;
-  const failedAction =
-    update.isError && updateRefusal === null ? update.variables : null;
+  const failure = slackActionFailure(
+    slack.installKey,
+    update.variables,
+    update.error,
+  );
+  const refusal = failure.refusal ?? form.slackRefusal;
   const pending = update.isPending;
   const disabled = locked || pending;
   const handleHintId = useId();
@@ -561,7 +563,9 @@ function SlackChannel(props: {
           {SLACK_REFUSAL_COPY[refusal]}
         </p>
       ) : null}
-      {failedAction === null ? null : <ActionFailed action={failedAction} />}
+      {failure.action === null ? null : (
+        <ActionFailed action={failure.action} />
+      )}
       <HandleField
         text={form.handleText}
         taken={refusal === "handle_taken"}
@@ -578,11 +582,25 @@ function SlackChannel(props: {
   );
 }
 
-function refusalOf(error: Error | null): SlackChannelRefusal | null {
-  return error instanceof BotConnectorSettingsError &&
+/** The provider row stays mounted through an install change and its pending readback. */
+function slackActionFailure(
+  installKey: string,
+  action: BotChannelUpdate | undefined,
+  error: Error | null,
+): {
+  readonly refusal: SlackChannelRefusal | null;
+  readonly action: BotChannelUpdate | null;
+} {
+  if (error === null || action?.installKey !== installKey) {
+    return { refusal: null, action: null };
+  }
+  if (
+    error instanceof BotConnectorSettingsError &&
     error.failure.kind === "channel_refused"
-    ? error.failure.code
-    : null;
+  ) {
+    return { refusal: error.failure.code, action: null };
+  }
+  return { refusal: null, action };
 }
 
 function HandleField(props: {

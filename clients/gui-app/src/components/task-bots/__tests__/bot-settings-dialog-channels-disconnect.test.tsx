@@ -447,17 +447,30 @@ describe("bot settings dialog deferred Slack Disconnect with handle and GitLab e
   });
 });
 
-async function openWithEditedSlackHandle(): Promise<{
+async function openWithEditedSlackHandle(
+  fields: "Handle" | "Handle and Mascot",
+): Promise<{
   readonly server: Server;
   readonly gatedClient: ChannelsReadGateClient;
   readonly user: UserEvent;
   readonly dialog: HTMLElement;
   readonly channels: HTMLElement;
 }> {
+  if (fields === "Handle and Mascot") {
+    host.methods.add("epic.setChatAppearance");
+    host.appearanceUpdated = false;
+  }
   const { server, gatedClient } = withChannelsGate(
     createServer({ channels: [ENABLED_SLACK] }),
   );
   const { user, dialog, channels } = await openChannelsWithEditedHandle(server);
+  if (fields === "Handle and Mascot") {
+    const [otherMascot] = within(dialog).getAllByRole("button", {
+      name: /^Mascot: /,
+      pressed: false,
+    });
+    await user.click(otherMascot);
+  }
   await waitFor(() => {
     expect(dialogState.queryClient.isFetching()).toBe(0);
   });
@@ -465,23 +478,16 @@ async function openWithEditedSlackHandle(): Promise<{
 }
 
 describe("bot settings dialog Slack rename verification and stale preflight", () => {
+  const workspaceChanged =
+    "The Slack workspace changed. Check the handle before saving.";
+  const mascotRetry = "Couldn't save Mascot. Save again to retry.";
+
   it.each(["Handle", "Handle and Mascot"] as const)(
     "never retries a T1 rename on T2 when Save fails for %s",
     async (fields) => {
       const mascotFailed = fields === "Handle and Mascot";
-      if (mascotFailed) {
-        host.methods.add("epic.setChatAppearance");
-        host.appearanceUpdated = false;
-      }
       const { server, gatedClient, user, dialog, channels } =
-        await openWithEditedSlackHandle();
-      if (mascotFailed) {
-        const [otherMascot] = within(dialog).getAllByRole("button", {
-          name: /^Mascot: /,
-          pressed: false,
-        });
-        await user.click(otherMascot);
-      }
+        await openWithEditedSlackHandle(fields);
 
       const updateGate = deferred();
       server.state.channelUpdateGate = updateGate.promise;
@@ -523,15 +529,9 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
 
       expect(screen.getByRole("dialog")).toBe(dialog);
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
-      await within(dialog).findByText(
-        "The Slack workspace changed. Check the handle before saving.",
-      );
+      await within(dialog).findByText(workspaceChanged);
       if (mascotFailed) {
-        expect(
-          within(dialog).getByText(
-            "Couldn't save Mascot. Save again to retry.",
-          ),
-        ).not.toBeNull();
+        expect(within(dialog).getByText(mascotRetry)).not.toBeNull();
         host.appearanceUpdated = true;
       }
       expect(within(dialog).queryByText(/Couldn't save .*Handle/)).toBeNull();
@@ -557,8 +557,46 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
     },
   );
 
+  it.each(["T1", "T2"] as const)(
+    "does not enable Slack when the rename preflight finds disabled %s",
+    async (installKey) => {
+      const { server, user, dialog, channels } =
+        await openWithEditedSlackHandle("Handle and Mascot");
+      // Save must discover the disabled install on its own preflight read.
+      await act(async () => {
+        await dialogState.queryClient.invalidateQueries({
+          queryKey: ["bot-connector-settings", "channels"],
+          refetchType: "none",
+        });
+      });
+      server.state.channels = [{ ...DISABLED_SLACK, installKey }];
+      await user.click(saveButton());
+
+      await within(channels).findByRole("button", { name: "Connect Slack" });
+      const retry = await within(dialog).findByText(/Couldn't save .*Mascot/);
+      const handle = within(channels).getByRole("textbox", { name: "Handle" });
+      if (installKey === "T2") {
+        await within(dialog).findByText(workspaceChanged);
+        expect(handle).toHaveProperty("value", "triage-bot");
+        expect(retry.textContent).toBe(mascotRetry);
+      } else {
+        expect(within(dialog).queryByText(workspaceChanged)).toBeNull();
+        expect(handle).toHaveProperty("value", "night-watch");
+      }
+
+      host.appearanceUpdated = true;
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(host.appearanceWrites).toBe(2);
+      expect(opsOf(server, "channels.update")).toHaveLength(0);
+    },
+  );
+
   it("does not send an old rename after Escape and reopen once a newer Disconnect is pending", async () => {
-    const { server, gatedClient, user } = await openWithEditedSlackHandle();
+    const { server, gatedClient, user } =
+      await openWithEditedSlackHandle("Handle");
 
     const refetchGate = deferred();
     const refetchReadsBefore = gatedClient.channelsListStarted;

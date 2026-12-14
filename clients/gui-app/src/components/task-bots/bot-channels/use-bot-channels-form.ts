@@ -858,14 +858,14 @@ async function writeHandle(
     return false;
   }
   const live = await slackLiveForHandleWrite(context, mutationKey);
-  if (live === "blocked" || live === null || !live.enabled) {
+  if (live === "blocked" || live === null) {
     return false;
   }
   if (live.installKey !== installKey) {
     markSlackWorkspaceChanged(context);
     return false;
   }
-  if (pendingChannelUpdates(queryClient, mutationKey) > 0) {
+  if (!live.enabled || pendingChannelUpdates(queryClient, mutationKey) > 0) {
     return false;
   }
   const origin = liveSignIn(viewer.client, viewer.signIn);

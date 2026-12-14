@@ -864,6 +864,62 @@ describe("connecting Slack", () => {
     expect(handleInput().value).toBe("triage-bot2");
   });
 
+  it("drops a Connect refusal when another Slack install offers the same handle", async () => {
+    const server = createServer({
+      channelUpdateFailure: { kind: "channel_refused", code: "handle_taken" },
+    });
+    const user = userEvent.setup();
+    const { queryClient } = mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.click(buttonNamed("Connect Slack"));
+    await screen.findByText("That handle is taken in Slack.");
+
+    server.state.channels = [{ ...DISABLED_SLACK, installKey: "T2" }];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "channels"],
+      });
+    });
+    await screen.findByText("Select Connect to use this handle now.");
+    expect(screen.queryByText("That handle is taken in Slack.")).toBeNull();
+    expect(handleInput().getAttribute("aria-invalid")).toBe("false");
+
+    server.state.channelUpdateFailure = null;
+    await user.click(buttonNamed("Connect Slack"));
+    await screen.findByText("Connected");
+    expect(opsOf(server, "channels.update")).toMatchObject([
+      { write: { installKey: "T1", handle: "triage-bot" } },
+      { write: { installKey: "T2", handle: "triage-bot" } },
+    ]);
+  });
+
+  it("locks Connect through a failed press's readback without showing the error on the replacement install", async () => {
+    const server = createServer({
+      channelUpdateFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    const { queryClient } = mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.type(handleInput(), "2");
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    const readback = Promise.withResolvers<void>();
+    server.state.bindingsGate = readback.promise;
+    server.state.channels = [{ ...DISABLED_SLACK, installKey: "T2" }];
+    await user.click(buttonNamed("Connect Slack"));
+    await waitFor(() => expect(handleInput().value).toBe("triage-bot"));
+    expect(buttonNamed("Connect Slack").disabled).toBe(true);
+    expect(buttonNamed("Save").disabled).toBe(true);
+
+    readback.resolve();
+    await waitFor(() => expect(buttonNamed("Save").disabled).toBe(false));
+    expect(buttonNamed("Connect Slack").disabled).toBe(false);
+    expect(screen.queryByText("Couldn't connect. Try again.")).toBeNull();
+    expect(opsOf(server, "channels.update")).toMatchObject([
+      { write: { installKey: "T1", handle: "triage-bot2" } },
+    ]);
+  });
+
   it.each(["edit", "install change"] as const)(
     "keeps a refused Slack rename through a Telegram refresh, then clears it on %s",
     async (change) => {
