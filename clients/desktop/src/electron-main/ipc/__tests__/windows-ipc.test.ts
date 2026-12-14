@@ -159,6 +159,11 @@ vi.mock(
   },
 );
 
+// Every case drives real, fsynced state-file writes; under a loaded machine
+// that disk work alone can pass the default 5 s. Cases await each write's own
+// completion, so this budget bounds disk time and is never a wait.
+vi.setConfig({ testTimeout: 30_000 });
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const rename: typeof actual.rename = async (from, to) => {
