@@ -20,6 +20,7 @@ import {
 const state = vi.hoisted(() => ({
   unresolvableHostIds: [] as readonly string[],
   requesterHostIds: {} as Record<string, string | null>,
+  requesterReads: [] as string[],
   listingByHost: {} as Record<
     string,
     {
@@ -34,14 +35,16 @@ const state = vi.hoisted(() => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (
     hostId: string,
-  ): HostClient<HostRpcRegistry> | null =>
-    state.unresolvableHostIds.includes(hostId)
+  ): HostClient<HostRpcRegistry> | null => {
+    state.requesterReads.push(hostId);
+    return state.unresolvableHostIds.includes(hostId)
       ? null
       : clientAddressing(
           Object.hasOwn(state.requesterHostIds, hostId)
             ? (state.requesterHostIds[hostId] ?? null)
             : hostId,
-        ),
+        );
+  },
 }));
 vi.mock("@/hooks/worktree/use-worktree-host-listing", () => ({
   useWorktreeHostListingForClient: (
@@ -145,6 +148,7 @@ function option(hostId: string): HTMLElement {
 beforeEach(() => {
   state.unresolvableHostIds = [];
   state.requesterHostIds = {};
+  state.requesterReads = [];
   state.listingByHost = {};
   state.listingReads = [];
   intersect = installSweepRowObserver();
@@ -228,6 +232,37 @@ describe("Sweep host list", () => {
     expect(
       within(option("studio")).queryByTestId("sweep-host-count"),
     ).toBeNull();
+  });
+
+  it("drops a refusal on exit and counts a recovered host when it returns", () => {
+    state.unresolvableHostIds = ["studio"];
+    const onPick = renderList([LAPTOP, STUDIO], null);
+    const studio = option("studio");
+    intersect(studio, true, 1);
+    expect(studio.getAttribute("aria-disabled")).toBe("true");
+    expect(studio.textContent).toContain("Unavailable for Sweep");
+
+    state.requesterReads = [];
+    intersect(studio, false, 0);
+    expect(studio.getAttribute("aria-disabled")).toBe("false");
+    expect(studio.textContent).not.toContain("Unavailable for Sweep");
+    expect(state.requesterReads).toEqual([]);
+    expect(state.listingReads).toEqual([]);
+
+    state.unresolvableHostIds = [];
+    state.listingByHost.studio = {
+      isSuccess: true,
+      isFetching: false,
+      worktrees: [{ owners: [{ epicId: "epic-1" }] }],
+    };
+    intersect(studio, true, 1);
+    expect(within(studio).getByTestId("sweep-host-count").textContent).toBe(
+      "1 worktree",
+    );
+    fireEvent.click(studio);
+    expect(onPick).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: "studio" }),
+    );
   });
 
   it("does not read counts for sleeping, non-dialable, refused, or undisplayed hosts", () => {

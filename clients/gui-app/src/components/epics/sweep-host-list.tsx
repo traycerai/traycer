@@ -201,13 +201,15 @@ function VisibleSweepHost(props: {
   readonly reportRequester: (id: string, refused: boolean) => void;
 }): ReactNode {
   const { row, reportRequester } = props;
-  const requester = useHostClientForHostId(row.host.hostId);
-  const client =
-    requester?.getActiveHostId() === row.host.hostId ? requester : null;
+  const hostId = row.host.hostId;
+  const requester = useHostClientForHostId(hostId);
+  const client = requester?.getActiveHostId() === hostId ? requester : null;
   const refused = client === null;
   useLayoutEffect(() => {
-    reportRequester(row.host.hostId, refused);
-  }, [row.host.hostId, reportRequester, refused]);
+    if (!refused) return;
+    reportRequester(hostId, true);
+    return () => reportRequester(hostId, false);
+  }, [hostId, reportRequester, refused]);
   // The current census is above. A sleeping sandbox can be switched to, but
   // asking for its count is never a reason to dial it.
   if (
