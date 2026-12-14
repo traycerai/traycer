@@ -767,23 +767,23 @@ describe("useLandingDraftStore", () => {
         accountId: INTRO.accountId,
         hostId: INTRO.hostId,
       };
+      const row: DesktopPerWindowLandingDraft = {
+        id: "projected-factory",
+        content: null,
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        workspace: null,
+        closed: null,
+        deviceOnly: { content: desktopTextContent("Hello"), intro: saved },
+      };
       setLandingDraftDesktopProjectionBridge(null);
 
       applyLandingDraftDesktopProjection({
         epicTabs: [],
         activeTabId: null,
         canvasByTabId: {},
-        landingDrafts: [
-          {
-            id: "projected-factory",
-            content: null,
-            selection: null,
-            lastTouchedAt: 1,
-            settings: null,
-            composerMode: "chat",
-            deviceOnly: { content: desktopTextContent("Hello"), intro: saved },
-          },
-        ],
+        landingDrafts: [row],
         activeLandingDraftId: null,
       });
 
