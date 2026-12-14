@@ -916,30 +916,34 @@ test.describe("the hover area, desktop 1280x900", () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
   });
 
-  test("the rest of the row beside a short bot bubble shows no actions", async ({
+  test("the empty space beside a short bot bubble and outside the reading column shows its actions", async ({
     page,
   }) => {
     await openSide(page, "");
     const subject = await subjectOf(page, BOT_ONE.text);
     await pointAway(page);
+    const pane = await boxOf(page.locator(PANE));
     const row = await boxOf(subject.group);
     const bubble = await boxOf(subject.bubble);
     const x = row.right - 20;
+    const outside = pane.right - 12;
     const y = (bubble.top + bubble.bottom) / 2;
-    // The point is well past the bubble and the strip beside it.
+    // Both points are well past the bubble and the strip beside it; the second
+    // is outside the centred reading column near the pane's right edge.
     expect(x).toBeGreaterThan(bubble.right + 200);
+    expect(outside).toBeGreaterThan(row.right + 40);
 
     await page.mouse.move(x, y);
-    await nextFrames(page, 20);
-    expect(await hiddenNow(subject.actions)).toBe("0|none");
+    await expect.poll(() => hiddenNow(subject.actions)).toBe("1|auto");
 
-    // Shown from the bubble, then left for the blank row: they go.
-    await hoverBubble(subject);
-    await page.mouse.move(x, y, { steps: 10 });
+    await page.mouse.move(outside, y);
+    await expect.poll(() => hiddenNow(subject.actions)).toBe("1|auto");
+
+    await pointAway(page);
     await expectHidden(subject.actions);
   });
 
-  test("the thread chip, pointed at or focused by a key, shows no actions of its bubble", async ({
+  test("pointing at the thread chip shows its bubble's actions, while focusing the chip by a key hides them", async ({
     page,
   }) => {
     await openSide(page, "&group=1");
@@ -949,8 +953,7 @@ test.describe("the hover area, desktop 1280x900", () => {
     await pointAway(page);
 
     await chip.hover();
-    await nextFrames(page, 20);
-    expect(await hiddenNow(subject.actions)).toBe("0|none");
+    await expect.poll(() => hiddenNow(subject.actions)).toBe("1|auto");
 
     await pointAway(page);
     await subject.bubble.focus();
@@ -995,6 +998,280 @@ test.describe("the hover area, desktop 1280x900", () => {
         page.evaluate(() => window.__courierBubbleLineRoom?.replyText()),
       )
       .toContain("Bot one: done.");
+  });
+
+  interface RowHoverReading {
+    readonly shown: readonly string[];
+    readonly rowAtY: string | null;
+  }
+
+  /**
+   * The `data-row-key` of every strip currently shown by computed style, and
+   * of the row whose virtual-list box contains `y`.
+   */
+  function readRowHover(page: Page, y: number): Promise<RowHoverReading> {
+    return page.evaluate(
+      ({ lineSelector, targetY }) => {
+        const shown: string[] = [];
+        for (const line of document.querySelectorAll(lineSelector)) {
+          const style = getComputedStyle(line);
+          if (style.opacity !== "1" || style.pointerEvents !== "auto") continue;
+          shown.push(
+            line.closest("[data-row-key]")?.getAttribute("data-row-key") ??
+              "unknown",
+          );
+        }
+        let rowAtY: string | null = null;
+        for (const row of document.querySelectorAll("[data-row-key]")) {
+          const box = row.parentElement?.getBoundingClientRect();
+          if (box !== undefined && box.top <= targetY && targetY < box.bottom) {
+            rowAtY = row.getAttribute("data-row-key");
+            break;
+          }
+        }
+        return { shown, rowAtY };
+      },
+      { lineSelector: LINE, targetY: y },
+    );
+  }
+
+  /** Sweeps the mouse down the empty side outside the column from `first` to `second`. */
+  async function sweepOutsideColumn(
+    page: Page,
+    first: Subject,
+    second: Subject,
+  ): Promise<void> {
+    const scroller = await boxOf(page.locator(SCROLLER));
+    const firstGroup = await boxOf(first.group);
+    const secondGroup = await boxOf(second.group);
+    const firstBubble = await boxOf(first.bubble);
+    const secondBubble = await boxOf(second.bubble);
+    const x = scroller.right - 12;
+    expect(x).toBeGreaterThan(
+      Math.max(firstGroup.right, secondGroup.right) + 40,
+    );
+    const startY = Math.round((firstBubble.top + firstBubble.bottom) / 2);
+    const endY = Math.round((secondBubble.top + secondBubble.bottom) / 2);
+    const startRow = (await readRowHover(page, startY)).rowAtY;
+    const endRow = (await readRowHover(page, endY)).rowAtY;
+    expect(startRow).toBeTruthy();
+    expect(endRow).toBeTruthy();
+    expect(startRow).not.toBe(endRow);
+
+    await page.mouse.move(x, startY);
+    await expect
+      .poll(() => readRowHover(page, startY))
+      .toEqual({
+        shown: [startRow],
+        rowAtY: startRow,
+      });
+
+    for (let y = startY; y <= endY; y += 4) {
+      await page.mouse.move(x, y);
+      const reading = await readRowHover(page, y);
+      expect(reading.rowAtY, `at y=${String(y)}`).not.toBeNull();
+      expect(reading.shown, `at y=${String(y)}`).toEqual([reading.rowAtY]);
+    }
+  }
+
+  test("the empty space left of a person's bubble and at the pane's far left shows its actions", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, OWN_ONE.text);
+    await pointAway(page);
+    await expectHidden(subject.actions);
+
+    const pane = await boxOf(page.locator(PANE));
+    const group = await boxOf(subject.group);
+    const bubble = await boxOf(subject.bubble);
+    const y = (bubble.top + bubble.bottom) / 2;
+    const inColumn = group.left + 20;
+    const farLeft = pane.left + 12;
+    expect(inColumn).toBeLessThan(bubble.left - 200);
+    expect(farLeft).toBeLessThan(group.left - 40);
+
+    await page.mouse.move(inColumn, y);
+    await expect.poll(() => hiddenNow(subject.actions)).toBe("1|auto");
+
+    await page.mouse.move(farLeft, y);
+    await expect.poll(() => hiddenNow(subject.actions)).toBe("1|auto");
+
+    await pointAway(page);
+    await expectHidden(subject.actions);
+  });
+
+  test("moving down the empty side outside the column hands over between adjacent messages with no gap or overlap", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const first = await subjectOf(page, OWN_ONE.text);
+    const second = await subjectOf(page, BOT_ONE.text);
+    await pointAway(page);
+
+    await sweepOutsideColumn(page, first, second);
+  });
+
+  test("moving down the empty side across a two-bubble bot turn hands over from Yes to Hi with no gap or overlap", async ({
+    page,
+  }) => {
+    await page.goto(fixture("courier-bubble-line-room"));
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
+    await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
+    await nextFrames(page, 10);
+
+    const yes = await subjectOf(page, "block:running-two");
+    const hi = await subjectOf(page, "block:running-three");
+    await pointAway(page);
+
+    const [yesMessageId, hiMessageId] = await Promise.all([
+      yes.group.evaluate((el) =>
+        el.closest("[data-message-id]")?.getAttribute("data-message-id"),
+      ),
+      hi.group.evaluate((el) =>
+        el.closest("[data-message-id]")?.getAttribute("data-message-id"),
+      ),
+    ]);
+    expect(yesMessageId).toBeTruthy();
+    expect(yesMessageId).toBe(hiMessageId);
+
+    await sweepOutsideColumn(page, yes, hi);
+  });
+
+  test("dragging from the empty space beside a bubble across the next message's text selects that text", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const first = await subjectOf(page, OWN_ONE.text);
+    const second = await subjectOf(page, BOT_ONE.text);
+    await pointAway(page);
+
+    const firstGroup = await boxOf(first.group);
+    const firstBubble = await boxOf(first.bubble);
+    const secondBubble = await boxOf(second.bubble);
+    const startX = firstGroup.left + 20;
+    const startY = (firstBubble.top + firstBubble.bottom) / 2;
+    expect(startX).toBeLessThan(firstBubble.left - 200);
+
+    const endX = secondBubble.right - 4;
+    const endY = (secondBubble.top + secondBubble.bottom) / 2;
+
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(endX, endY, { steps: 12 });
+    await page.mouse.up();
+
+    const selected = await page.evaluate(
+      () => window.getSelection()?.toString() ?? "",
+    );
+    expect(selected).toContain("Bot one: done.");
+  });
+
+  test("clicking the empty side does not hit the actions strip or set a reply", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_ONE.text);
+    await pointAway(page);
+
+    const group = await boxOf(subject.group);
+    const bubble = await boxOf(subject.bubble);
+    const x = group.right - 20;
+    const y = (bubble.top + bubble.bottom) / 2;
+    expect(x).toBeGreaterThan(bubble.right + 200);
+
+    await page.mouse.move(x, y);
+    const hitInLine = await page.evaluate(
+      ({ px, py, lineSelector }) =>
+        (document.elementFromPoint(px, py)?.closest(lineSelector) ?? null) !==
+        null,
+      { px: x, py: y, lineSelector: LINE },
+    );
+    expect(hitInLine).toBe(false);
+
+    expect(
+      await page.evaluate(() => window.__courierBubbleLineRoom?.replyText()),
+    ).toBeNull();
+    await page.mouse.click(x, y);
+    expect(
+      await page.evaluate(() => window.__courierBubbleLineRoom?.replyText()),
+    ).toBeNull();
+  });
+
+  test("an open message details card keeps its strip shown when the pointer moves to another row's empty side", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const first = await subjectOf(page, BOT_ONE.text);
+    const other = await subjectOf(page, OWN_ONE.text);
+    await pointAway(page);
+
+    const firstGroup = await boxOf(first.group);
+    const firstBubble = await boxOf(first.bubble);
+    const otherGroup = await boxOf(other.group);
+    const otherBubble = await boxOf(other.bubble);
+
+    await page.mouse.move(
+      firstGroup.right - 20,
+      (firstBubble.top + firstBubble.bottom) / 2,
+    );
+    await expect.poll(() => hiddenNow(first.actions)).toBe("1|auto");
+    await first.line.getByRole("button", { name: "Message details" }).click();
+    await expect(page.getByTestId("courier-message-details")).toBeVisible();
+
+    await page.mouse.move(
+      otherGroup.left + 20,
+      (otherBubble.top + otherBubble.bottom) / 2,
+    );
+    await expect(page.getByTestId("courier-message-details")).toBeVisible();
+    await expect.poll(() => hiddenNow(first.actions)).toBe("1|auto");
+  });
+
+  test("scrolling under a still pointer on the empty side hands over to the message now under the pointer", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const initial = await subjectOf(page, BOT_ONE.text);
+    await pointAway(page);
+
+    const scroller = await boxOf(page.locator(SCROLLER));
+    const initialGroup = await boxOf(initial.group);
+    const initialBubble = await boxOf(initial.bubble);
+    const x = scroller.right - 12;
+    const y = Math.round((initialBubble.top + initialBubble.bottom) / 2);
+    expect(x).toBeGreaterThan(initialGroup.right + 40);
+
+    const initialRow = (await readRowHover(page, y)).rowAtY;
+    expect(initialRow).toBeTruthy();
+    await page.mouse.move(x, y);
+    await expect
+      .poll(() => readRowHover(page, y))
+      .toEqual({
+        shown: [initialRow],
+        rowAtY: initialRow,
+      });
+
+    const scrollBefore = await page
+      .locator(SCROLLER)
+      .evaluate((el) => el.scrollTop);
+    await page.mouse.wheel(0, 260);
+    await expect
+      .poll(() => page.locator(SCROLLER).evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(scrollBefore + 50);
+
+    await expect
+      .poll(async () => {
+        const { shown, rowAtY } = await readRowHover(page, y);
+        return (
+          rowAtY !== null &&
+          rowAtY !== initialRow &&
+          shown.length === 1 &&
+          shown[0] === rowAtY
+        );
+      })
+      .toBe(true);
   });
 });
 
