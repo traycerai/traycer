@@ -7,505 +7,1349 @@
  * they read the original, and none needs the original record. A select-and-copy
  * is synchronous and reads the chip twins in the DOM, so it could not fetch
  * anything on demand.
+ *
+ * | Kind | Kept |
+ * | --- | --- |
+ * | root | its kind (`doc`, or none); block children |
+ * | paragraph | inline children |
+ * | text, or a node with no kind | its text; bold, italic, strike, underline and code marks; a link mark's `href` |
+ * | hardBreak | nothing |
+ * | bulletList, listItem | block children |
+ * | orderedList | `start`; block children |
+ * | codeBlock | `language`; each child's text, as plain text |
+ * | blockquote | block children; on the reply quote a message leads with, its `courierReplyTo` |
+ * | sourcedQuote | `sourceType`, `sourceId`, `sourceEpicId`; block children |
+ * | attachmentGroup | the images the gallery draws: one held directly stays direct, one held deeper stays one level down, in a paragraph |
+ * | imageAttachment | `id`, `fileName`, `mimeType`, `size`, `byHashEligible`, `hash`; `b64content` only without a hash |
+ * | fileAttachment | `id`, `hash`, `fileName`, `mediaType`, `size` |
+ * | mention | `contextType` and the attributes its context is read by (`MENTION_ATTRIBUTES`); one of a context no reader knows keeps nothing |
+ * | slashCommand | `commandName`, `name`, `id` (its name), `trigger`, `kind` (a skill) |
+ * | personReaction | when the whole message is one reaction: `onMessageId`, `onBlockId`, `emoji` and its text; otherwise as an unknown kind |
+ * | any other kind | its visible text: a paragraph of it among blocks, a text among inline nodes; nothing when it has none |
  */
 
 import { describe, expect, it } from "vitest";
-import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
-import {
-  mentionPlainTextFromAttrs,
-  slashCommandPlainTextFromAttrs,
-} from "@traycer/protocol/common/composer-plain-text";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 
-const VALID_HASH = "a".repeat(64);
-const VALID_HASH_2 = "b".repeat(64);
-const VALID_HASH_3 = "c".repeat(64);
+const HASH_A = "a".repeat(64);
+const HASH_B = "b".repeat(64);
 
-describe("focused-rich-text", () => {
-  it("preserves node and mark kinds and structure while stripping unknown attributes", () => {
-    const typelessRoot: JsonContent = {
-      content: [
-        {
-          type: "paragraph",
-          attrs: { draft: "PRIVATE-D" },
-          content: [{ type: "text", text: "Still visible" }],
-        },
-      ],
-    };
-    const typelessCopy = richTextCopy(typelessRoot);
-    expect(typelessCopy.type).toBeUndefined();
-    expect(typelessCopy).toEqual({
-      content: [
-        {
-          type: "paragraph",
-          content: [{ type: "text", text: "Still visible" }],
-        },
-      ],
-    });
-    expect(JSON.stringify(typelessCopy)).not.toContain("PRIVATE-D");
+const ALL_EXTRA_ATTRS: Record<string, unknown> = {
+  start: "EXTRA-NOT-NUM",
+  language: 999,
+  sourceType: 999,
+  sourceId: 999,
+  sourceEpicId: 999,
+  courierReplyTo: { kind: "message", messageId: "EXTRA-REPLY" },
+  id: 999,
+  fileName: 999,
+  mimeType: 999,
+  hash: 999,
+  b64content: 999,
+  size: "EXTRA-NOT-NUM",
+  byHashEligible: "EXTRA-NOT-BOOL",
+  mediaType: 999,
+  commandName: 999,
+  name: 999,
+  trigger: 999,
+  kind: 999,
+  onMessageId: 999,
+  onBlockId: 999,
+  emoji: 999,
+  contextType: 999,
+  junk: "EXTRA-JUNK",
+};
 
-    const doc: JsonContent = {
-      type: "doc",
-      content: [
-        {
-          type: "heading",
-          attrs: { level: 1, id: "PRIVATE-H" },
-          content: [
-            { type: "text", text: "Plain " },
-            {
-              type: "text",
-              text: "Italic",
-              marks: [{ type: "italic", attrs: { x: "PRIVATE-I" } }],
-            },
-          ],
-        },
-        {
-          type: "paragraph",
-          attrs: { draft: "PRIVATE-D2" },
-          content: [
-            {
-              type: "text",
-              text: "Marked",
-              marks: [
-                { type: "highlight", attrs: { c: "PRIVATE-C" } },
-                {
-                  type: "link",
-                  attrs: {
-                    href: "https://example.com",
-                    target: "PRIVATE-T",
-                  },
-                },
-              ],
-            },
-          ],
-        },
-      ],
-    };
+const ALL_MENTION_ATTR_EXTRAS: Record<string, unknown> = {
+  id: "EXTRA-ID",
+  path: "EXTRA-PATH",
+  relPath: "EXTRA-RELPATH",
+  absolutePath: "EXTRA-ABSPATH",
+  worktreePath: "EXTRA-WTPATH",
+  gitType: "EXTRA-GITTYPE",
+  branchName: "EXTRA-BRANCH",
+  commitHash: "EXTRA-COMMIT",
+  hostId: "EXTRA-HOSTID",
+  tabId: "EXTRA-TABID",
+  sessionId: "EXTRA-SESSID",
+  organizationLogin: "EXTRA-ORG",
+  repositoryName: "EXTRA-REPO",
+  issueNumber: 99999,
+  githubHost: "EXTRA-GHHOST",
+  url: "EXTRA-URL",
+  epicId: "EXTRA-EPICID",
+  chatId: "EXTRA-CHATID",
+  terminalAgentId: "EXTRA-TERMAGENTID",
+  terminalId: "EXTRA-TERMID",
+  botId: "EXTRA-BOTID",
+  botTrunkChatId: "EXTRA-BOTTRUNKID",
+  artifactId: "EXTRA-ARTID",
+  artifactType: "EXTRA-ARTTYPE",
+  label: "EXTRA-LABEL",
+  description: "EXTRA-DESC",
+  branch: "EXTRA-BRANCH-DECODED",
+  isMain: true,
+  junk: "EXTRA-MENTION-JUNK",
+};
 
-    const copy = richTextCopy(doc);
-    expect(copy).toEqual({
-      type: "doc",
-      content: [
-        {
-          type: "heading",
-          content: [
-            { type: "text", text: "Plain " },
-            {
-              type: "text",
-              text: "Italic",
-              marks: [{ type: "italic" }],
-            },
-          ],
-        },
-        {
-          type: "paragraph",
-          content: [
-            {
-              type: "text",
-              text: "Marked",
-              marks: [
-                { type: "highlight" },
-                { type: "link", attrs: { href: "https://example.com" } },
-              ],
-            },
-          ],
-        },
-      ],
-    });
-    const json = JSON.stringify(copy);
-    for (const marker of [
-      "PRIVATE-H",
-      "PRIVATE-I",
-      "PRIVATE-D2",
-      "PRIVATE-C",
-      "PRIVATE-T",
-    ]) {
-      expect(json).not.toContain(marker);
-    }
-  });
+const STUFFED_MARKS = [
+  { type: "bold", attrs: { extra: "EXTRA-BOLD" } },
+  { type: "italic", attrs: { extra: "EXTRA-ITALIC" } },
+  { type: "strike", attrs: { extra: "EXTRA-STRIKE" } },
+  { type: "underline", attrs: { extra: "EXTRA-UNDERLINE" } },
+  { type: "code", attrs: { extra: "EXTRA-CODE" } },
+  {
+    type: "link",
+    attrs: { href: "https://example.com", target: "EXTRA-TARGET" },
+  },
+  { type: "highlight", attrs: { color: "EXTRA-HIGHLIGHT" } },
+];
 
-  it("keeps prompt-box chip attributes and decoded-only mention attributes while dropping junk, uploadState, and non-scalar values", () => {
-    const mentionCases: ReadonlyArray<{
-      readonly name: string;
-      readonly attrs: Record<string, unknown>;
-      readonly expectedAttrs: Record<string, unknown>;
-      readonly absentMarkers: readonly string[];
-    }> = [
-      {
-        name: "file mention with relPath, id, and non-scalar description",
-        attrs: {
-          contextType: "file",
-          id: "file-1",
-          path: "src/app.ts",
-          relPath: "src/app.ts",
-          absolutePath: "/repo/src/app.ts",
-          description: { nested: "PRIVATE-NON-SCALAR" },
-          junk: "PRIVATE-J-FILE",
-        },
-        expectedAttrs: {
-          contextType: "file",
-          id: "file-1",
-          path: "src/app.ts",
-          relPath: "src/app.ts",
-          absolutePath: "/repo/src/app.ts",
-        },
-        absentMarkers: ["PRIVATE-J-FILE", "PRIVATE-NON-SCALAR"],
-      },
-      {
-        name: "git against_commit mention",
-        attrs: {
-          contextType: "git",
-          gitType: "against_commit",
-          path: "git:against_commit:abc1234",
-          commitHash: "abc1234",
-          branchName: "main",
-          label: "abc1234",
-          junk: "PRIVATE-J-GIT",
-        },
-        expectedAttrs: {
-          contextType: "git",
-          gitType: "against_commit",
-          path: "git:against_commit:abc1234",
-          commitHash: "abc1234",
-          branchName: "main",
-          label: "abc1234",
-        },
-        absentMarkers: ["PRIVATE-J-GIT"],
-      },
-      {
-        name: "chat mention",
-        attrs: {
-          contextType: "chat",
-          epicId: "epic-1",
-          id: "chat-1",
-          chatId: "chat-1",
-          path: "chat:epic-1/chat-1",
-          label: "Builder",
-          junk: "PRIVATE-J-CHAT",
-        },
-        expectedAttrs: {
-          contextType: "chat",
-          epicId: "epic-1",
-          id: "chat-1",
-          chatId: "chat-1",
-          path: "chat:epic-1/chat-1",
-          label: "Builder",
-        },
-        absentMarkers: ["PRIVATE-J-CHAT"],
-      },
-      {
-        name: "terminal mention",
-        attrs: {
-          contextType: "terminal",
-          epicId: "epic-1",
-          terminalId: "term-9",
-          path: "terminal:epic-1/term-9",
-          label: "zsh",
-          junk: "PRIVATE-J-TERM",
-        },
-        expectedAttrs: {
-          contextType: "terminal",
-          epicId: "epic-1",
-          terminalId: "term-9",
-          path: "terminal:epic-1/term-9",
-          label: "zsh",
-        },
-        absentMarkers: ["PRIVATE-J-TERM"],
-      },
-      {
-        name: "bot mention",
-        attrs: {
-          contextType: "bot",
-          epicId: "epic-1",
-          botId: "bot-1",
-          botTrunkChatId: "trunk-42",
-          path: "bot:bot-1",
-          label: "Reviewer",
-          junk: "PRIVATE-J-BOT",
-        },
-        expectedAttrs: {
-          contextType: "bot",
-          epicId: "epic-1",
-          botId: "bot-1",
-          botTrunkChatId: "trunk-42",
-          path: "bot:bot-1",
-          label: "Reviewer",
-        },
-        absentMarkers: ["PRIVATE-J-BOT"],
-      },
-      {
-        name: "enterprise GitHub PR mention",
-        attrs: {
-          contextType: "github_pull_request",
-          githubHost: "git.corp.example",
-          organizationLogin: "acme",
-          repositoryName: "app",
-          issueNumber: 42,
-          path: "github-pr:acme/app#42",
-          url: "https://git.corp.example/acme/app/pull/42",
-          label: "PR #42",
-          junk: "PRIVATE-J-GH",
-        },
-        expectedAttrs: {
-          contextType: "github_pull_request",
-          githubHost: "git.corp.example",
-          organizationLogin: "acme",
-          repositoryName: "app",
-          issueNumber: 42,
-          path: "github-pr:acme/app#42",
-          url: "https://git.corp.example/acme/app/pull/42",
-          label: "PR #42",
-        },
-        absentMarkers: ["PRIVATE-J-GH"],
-      },
-      {
-        name: "worktree mention with decoded-only attrs",
-        attrs: {
-          contextType: "worktree",
-          worktreePath: "/wt/feat",
-          branch: "feat",
-          isMain: false,
-          path: "wt/feat",
-          label: "feat",
-          junk: "PRIVATE-J-WT",
-        },
-        expectedAttrs: {
-          contextType: "worktree",
-          worktreePath: "/wt/feat",
-          branch: "feat",
-          isMain: false,
-          path: "wt/feat",
-          label: "feat",
-        },
-        absentMarkers: ["PRIVATE-J-WT"],
-      },
-    ];
+const EXPECTED_MARKS = [
+  { type: "bold" },
+  { type: "italic" },
+  { type: "strike" },
+  { type: "underline" },
+  { type: "code" },
+  { type: "link", attrs: { href: "https://example.com" } },
+];
 
-    for (const c of mentionCases) {
-      expect(mentionAttachmentFromAttrs(c.attrs), c.name).not.toBeNull();
-      const doc: JsonContent = {
+describe("focused-rich-text allowlist", () => {
+  it.each<{
+    readonly name: string;
+    readonly input: JsonContent;
+    readonly expected: JsonContent;
+  }>([
+    {
+      name: "root (typed doc)",
+      input: {
         type: "doc",
-        content: [{ type: "mention", attrs: c.attrs }],
-      };
-      const copy = richTextCopy(doc);
-      expect(copy.content?.[0]?.attrs, c.name).toEqual(c.expectedAttrs);
-      const json = JSON.stringify(copy);
-      for (const marker of c.absentMarkers) {
-        expect(json, `${c.name}: ${marker}`).not.toContain(marker);
-      }
-    }
-
-    const otherChips: JsonContent = {
-      type: "doc",
-      content: [
-        {
-          type: "slashCommand",
-          attrs: {
-            commandName: "review",
-            kind: "skill",
-            harnessId: "claude",
-            junk: "PRIVATE-J-SLASH",
+        attrs: ALL_EXTRA_ATTRS,
+        text: "EXTRA-ROOT-TEXT",
+        marks: STUFFED_MARKS,
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "ok" }] },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "ok" }] },
+        ],
+      },
+    },
+    {
+      name: "root (typeless)",
+      input: {
+        attrs: ALL_EXTRA_ATTRS,
+        text: "EXTRA-ROOT-TEXT",
+        marks: STUFFED_MARKS,
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "ok" }] },
+        ],
+      },
+      expected: {
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "ok" }] },
+        ],
+      },
+    },
+    {
+      name: "paragraph",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            attrs: ALL_EXTRA_ATTRS,
+            text: "EXTRA-PARA-TEXT",
+            marks: STUFFED_MARKS,
+            content: [
+              { type: "text", text: "hi" },
+              {
+                type: "customInline",
+                content: [{ type: "text", text: "!" }],
+              },
+            ],
           },
-        },
-        {
-          type: "fileAttachment",
-          attrs: {
-            id: "fa-1",
-            hash: VALID_HASH,
-            fileName: "report.pdf",
-            mediaType: "application/pdf",
-            size: 128,
-            uploadState: "PRIVATE-UPLOAD-STATE",
-            junk: "PRIVATE-J-FILE-ATT",
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "hi" },
+              { type: "text", text: "!" },
+            ],
           },
-        },
-        {
-          type: "sourcedQuote",
-          attrs: {
-            sourceType: "artifact",
-            sourceId: "art-1",
-            sourceEpicId: "epic-1",
-            junk: "PRIVATE-J-QUOTE",
+        ],
+      },
+    },
+    {
+      name: "text",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                attrs: ALL_EXTRA_ATTRS,
+                text: "styled",
+                marks: STUFFED_MARKS,
+                content: [{ type: "text", text: "EXTRA-CHILD" }],
+              },
+            ],
           },
-          content: [
-            { type: "paragraph", content: [{ type: "text", text: "Quoted" }] },
-          ],
-        },
-      ],
-    };
-    const otherCopy = richTextCopy(otherChips);
-    expect(otherCopy.content?.[0]?.attrs).toEqual({
-      commandName: "review",
-      kind: "skill",
-      harnessId: "claude",
-    });
-    expect(otherCopy.content?.[1]?.attrs).toEqual({
-      id: "fa-1",
-      hash: VALID_HASH,
-      fileName: "report.pdf",
-      mediaType: "application/pdf",
-      size: 128,
-    });
-    expect(otherCopy.content?.[2]?.attrs).toEqual({
-      sourceType: "artifact",
-      sourceId: "art-1",
-      sourceEpicId: "epic-1",
-    });
-    const otherJson = JSON.stringify(otherCopy);
-    for (const marker of [
-      "PRIVATE-J-SLASH",
-      "PRIVATE-UPLOAD-STATE",
-      "PRIVATE-J-FILE-ATT",
-      "PRIVATE-J-QUOTE",
-    ]) {
-      expect(otherJson).not.toContain(marker);
-    }
-  });
-
-  it("preserves legacy terminal-agent mention and bare-slash command spellings", () => {
-    const legacyMentionAttrs = {
-      contextType: "terminal-agent",
-      epicId: "epic-1",
-      id: "chat-1",
-      label: "Legacy",
-      junk: "PRIVATE-LEG-M",
-    };
-    const legacySlashAttrs = {
-      commandName: "/",
-      junk: "PRIVATE-LEG-S",
-    };
-    const doc: JsonContent = {
-      type: "doc",
-      content: [
-        { type: "mention", attrs: legacyMentionAttrs },
-        { type: "slashCommand", attrs: legacySlashAttrs },
-      ],
-    };
-
-    const copy = richTextCopy(doc);
-    const copiedMention = copy.content?.[0];
-    const copiedSlash = copy.content?.[1];
-
-    expect(copiedMention?.attrs).toEqual({
-      contextType: "terminal-agent",
-      epicId: "epic-1",
-      id: "chat-1",
-      label: "Legacy",
-    });
-    expect(mentionPlainTextFromAttrs(copiedMention?.attrs)).toBe(
-      mentionPlainTextFromAttrs(legacyMentionAttrs),
-    );
-    expect(copiedSlash?.attrs).toEqual({ commandName: "/" });
-    expect(slashCommandPlainTextFromAttrs(copiedSlash?.attrs)).toBe(
-      slashCommandPlainTextFromAttrs(legacySlashAttrs),
-    );
-    const json = JSON.stringify(copy);
-    expect(json).not.toContain("PRIVATE-LEG-M");
-    expect(json).not.toContain("PRIVATE-LEG-S");
-  });
-
-  it("keeps courierReplyTo only on the document's leading blockquote and drops it elsewhere", () => {
-    const doc: JsonContent = {
-      type: "doc",
-      content: [
-        {
-          type: "blockquote",
-          attrs: {
-            courierReplyTo: {
-              kind: "block",
-              blockId: "b1",
-              extra: "PRIVATE-Q-EXTRA",
-            },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "styled",
+                marks: EXPECTED_MARKS,
+              },
+            ],
           },
-          content: [
-            { type: "paragraph", content: [{ type: "text", text: "First" }] },
-          ],
-        },
-        {
-          type: "blockquote",
-          attrs: {
-            courierReplyTo: {
-              kind: "block",
-              blockId: "PRIVATE-Q-LATER",
-            },
+        ],
+      },
+    },
+    {
+      name: "typeless text",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                attrs: ALL_EXTRA_ATTRS,
+                text: "raw",
+                marks: STUFFED_MARKS,
+                content: [{ type: "text", text: "EXTRA-CHILD" }],
+              },
+            ],
           },
-          content: [
-            { type: "paragraph", content: [{ type: "text", text: "Second" }] },
-          ],
-        },
-        {
-          type: "bulletList",
-          content: [
-            {
-              type: "listItem",
-              content: [
-                {
-                  type: "blockquote",
-                  attrs: {
-                    courierReplyTo: {
-                      kind: "message",
-                      messageId: "PRIVATE-Q-LIST",
-                    },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                text: "raw",
+                marks: EXPECTED_MARKS,
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "hardBreak",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "hardBreak",
+                attrs: ALL_EXTRA_ATTRS,
+                text: "EXTRA-BR-TEXT",
+                marks: STUFFED_MARKS,
+                content: [{ type: "text", text: "EXTRA-BR-CHILD" }],
+              },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "hardBreak" }],
+          },
+        ],
+      },
+    },
+    {
+      name: "bulletList and listItem",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "bulletList",
+            attrs: ALL_EXTRA_ATTRS,
+            text: "EXTRA-BL",
+            marks: STUFFED_MARKS,
+            content: [
+              {
+                type: "listItem",
+                attrs: ALL_EXTRA_ATTRS,
+                text: "EXTRA-LI",
+                marks: STUFFED_MARKS,
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [{ type: "text", text: "item" }],
                   },
-                  content: [
-                    {
-                      type: "paragraph",
-                      content: [{ type: "text", text: "In list" }],
-                    },
-                  ],
-                },
-              ],
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "bulletList",
+            content: [
+              {
+                type: "listItem",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [{ type: "text", text: "item" }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "orderedList",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "orderedList",
+            attrs: { ...ALL_EXTRA_ATTRS, start: 4 },
+            text: "EXTRA-OL",
+            marks: STUFFED_MARKS,
+            content: [
+              {
+                type: "listItem",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [{ type: "text", text: "fourth" }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "orderedList",
+            attrs: { start: 4 },
+            content: [
+              {
+                type: "listItem",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [{ type: "text", text: "fourth" }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "codeBlock",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "codeBlock",
+            attrs: { ...ALL_EXTRA_ATTRS, language: "ts" },
+            text: "EXTRA-CB",
+            marks: STUFFED_MARKS,
+            content: [
+              { type: "text", text: "const x = 1;", marks: STUFFED_MARKS },
+              { text: "\nconst y = 2;" },
+              { type: "hardBreak" },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "codeBlock",
+            attrs: { language: "ts" },
+            content: [
+              { type: "text", text: "const x = 1;" },
+              { type: "text", text: "\nconst y = 2;" },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "blockquote (leading recognized reply)",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "blockquote",
+            attrs: {
+              ...ALL_EXTRA_ATTRS,
+              courierReplyTo: {
+                kind: "block",
+                blockId: "b-1",
+                extra: "EXTRA-Q",
+              },
             },
-          ],
-        },
-        {
-          type: "doc",
-          content: [
-            {
-              type: "blockquote",
-              attrs: {
-                courierReplyTo: {
-                  kind: "message",
-                  messageId: "PRIVATE-Q-NESTED-DOC",
+            text: "EXTRA-BQ",
+            marks: STUFFED_MARKS,
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+                ],
+              },
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "Reply line" }],
+              },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "blockquote",
+            attrs: { courierReplyTo: { kind: "block", blockId: "b-1" } },
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+                ],
+              },
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "Reply line" }],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "blockquote (non-leading drops courierReplyTo)",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Lead" }],
+          },
+          {
+            type: "blockquote",
+            attrs: {
+              ...ALL_EXTRA_ATTRS,
+              courierReplyTo: { kind: "message", messageId: "m-1" },
+            },
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+                ],
+              },
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "Later quote" }],
+              },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Lead" }],
+          },
+          {
+            type: "blockquote",
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+                ],
+              },
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "Later quote" }],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "sourcedQuote",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "sourcedQuote",
+            attrs: {
+              ...ALL_EXTRA_ATTRS,
+              sourceType: "artifact",
+              sourceId: "art-1",
+              sourceEpicId: "epic-1",
+            },
+            text: "EXTRA-SQ",
+            marks: STUFFED_MARKS,
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "quoted" }],
+              },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "sourcedQuote",
+            attrs: {
+              sourceType: "artifact",
+              sourceId: "art-1",
+              sourceEpicId: "epic-1",
+            },
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "quoted" }],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "attachmentGroup (direct stays direct, nested stays one level down in paragraph)",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "attachmentGroup",
+            attrs: ALL_EXTRA_ATTRS,
+            text: "EXTRA-AG",
+            marks: STUFFED_MARKS,
+            content: [
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "direct-1",
+                  fileName: "direct.png",
+                  hash: HASH_A,
+                  junk: "EXTRA-IMG",
                 },
               },
-              content: [
-                {
-                  type: "paragraph",
-                  content: [{ type: "text", text: "In nested doc" }],
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "empty-1",
+                  fileName: "empty.png",
                 },
-              ],
+              },
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "EXTRA-CAPTION" },
+                  {
+                    type: "imageAttachment",
+                    attrs: {
+                      id: "nested-1",
+                      fileName: "nested.png",
+                      hash: HASH_B,
+                      b64content: "EXTRA-BYTES",
+                    },
+                  },
+                ],
+              },
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "EXTRA-PROSE" }],
+              },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "attachmentGroup",
+            content: [
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "direct-1",
+                  fileName: "direct.png",
+                  hash: HASH_A,
+                },
+              },
+              {
+                type: "paragraph",
+                content: [
+                  {
+                    type: "imageAttachment",
+                    attrs: {
+                      id: "nested-1",
+                      fileName: "nested.png",
+                      hash: HASH_B,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "imageAttachment (hash only)",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              ...ALL_EXTRA_ATTRS,
+              id: "img-1",
+              fileName: "a.png",
+              mimeType: "image/png",
+              hash: HASH_A,
+              size: 100,
+              byHashEligible: true,
+            },
+            text: "EXTRA-IMG-TEXT",
+            marks: STUFFED_MARKS,
+            content: [{ type: "text", text: "EXTRA-IMG-CHILD" }],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "img-1",
+              fileName: "a.png",
+              mimeType: "image/png",
+              hash: HASH_A,
+              size: 100,
+              byHashEligible: true,
+            },
+          },
+        ],
+      },
+    },
+    {
+      name: "imageAttachment (bytes only)",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "img-2",
+              fileName: "b.png",
+              mimeType: "image/png",
+              b64content: "AAAA",
+              size: 4,
+              junk: "EXTRA-J",
+            },
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "img-2",
+              fileName: "b.png",
+              mimeType: "image/png",
+              b64content: "AAAA",
+              size: 4,
+            },
+          },
+        ],
+      },
+    },
+    {
+      name: "imageAttachment (both hash and bytes drops b64content)",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "img-3",
+              fileName: "c.png",
+              mimeType: "image/png",
+              hash: HASH_A,
+              b64content: "EXTRA-B64",
+              size: 8,
+            },
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "img-3",
+              fileName: "c.png",
+              mimeType: "image/png",
+              hash: HASH_A,
+              size: 8,
+            },
+          },
+        ],
+      },
+    },
+    {
+      name: "fileAttachment",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "fileAttachment",
+            attrs: {
+              ...ALL_EXTRA_ATTRS,
+              id: "fa-1",
+              hash: HASH_A,
+              fileName: "spec.pdf",
+              mediaType: "application/pdf",
+              size: 256,
+              uploadState: "EXTRA-UPLOAD",
+            },
+            text: "EXTRA-FA-TEXT",
+            marks: STUFFED_MARKS,
+            content: [{ type: "text", text: "EXTRA-FA-CHILD" }],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "fileAttachment",
+            attrs: {
+              id: "fa-1",
+              hash: HASH_A,
+              fileName: "spec.pdf",
+              mediaType: "application/pdf",
+              size: 256,
+            },
+          },
+        ],
+      },
+    },
+    {
+      name: "slashCommand",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "slashCommand",
+            attrs: {
+              ...ALL_EXTRA_ATTRS,
+              commandName: "review",
+              name: "review",
+              id: "cmd-1",
+              trigger: "$",
+              kind: "skill",
+              harnessId: "EXTRA-HARNESS",
+              path: "EXTRA-PATH",
+              description: "EXTRA-DESC",
+              argumentHint: "EXTRA-HINT",
+            },
+            text: "EXTRA-SC-TEXT",
+            marks: STUFFED_MARKS,
+            content: [{ type: "text", text: "EXTRA-SC-CHILD" }],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "slashCommand",
+            attrs: {
+              commandName: "review",
+              name: "review",
+              id: "cmd-1",
+              trigger: "$",
+              kind: "skill",
+            },
+          },
+        ],
+      },
+    },
+    {
+      name: "personReaction (whole reaction)",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "personReaction",
+                attrs: {
+                  ...ALL_EXTRA_ATTRS,
+                  onMessageId: "m-1",
+                  onBlockId: "b-1",
+                  emoji: "\u{1F44D}",
+                },
+                text: "EXTRA-RX-TEXT",
+                marks: STUFFED_MARKS,
+                content: [{ type: "text", text: "\u{1F44D}" }],
+              },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "personReaction",
+                attrs: {
+                  onMessageId: "m-1",
+                  onBlockId: "b-1",
+                  emoji: "\u{1F44D}",
+                },
+                content: [{ type: "text", text: "\u{1F44D}" }],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "personReaction (mixed degrades as unknown kind)",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "personReaction",
+                attrs: {
+                  onMessageId: "EXTRA-MSG",
+                  onBlockId: "EXTRA-BLK",
+                  emoji: "\u{1F44D}",
+                },
+                content: [{ type: "text", text: "\u{1F44D}" }],
+              },
+              { type: "text", text: " hello" },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "\u{1F44D}" },
+              { type: "text", text: " hello" },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "unknown kind (block place becomes paragraph of visible text)",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "heading",
+            attrs: { ...ALL_EXTRA_ATTRS, level: 2 },
+            content: [
+              { type: "text", text: "Title ", marks: STUFFED_MARKS },
+              { type: "text", text: "text" },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Title text" }],
+          },
+        ],
+      },
+    },
+    {
+      name: "unknown kind (inline place becomes plain text)",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "customInline",
+                attrs: ALL_EXTRA_ATTRS,
+                content: [
+                  { type: "text", text: "inline", marks: STUFFED_MARKS },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "inline" }],
+          },
+        ],
+      },
+    },
+    {
+      name: "unknown kind (no text drops completely)",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "customEmpty",
+            attrs: ALL_EXTRA_ATTRS,
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [],
+      },
+    },
+  ])("copies $name strictly by allowlist", ({ input, expected }) => {
+    expect(richTextCopy(input)).toEqual(expected);
+  });
+
+  it.each<{
+    readonly contextType: string;
+    readonly expected: Record<string, unknown>;
+  }>([
+    {
+      contextType: "file",
+      expected: {
+        contextType: "file",
+        id: "EXTRA-ID",
+        path: "EXTRA-PATH",
+        relPath: "EXTRA-RELPATH",
+        absolutePath: "EXTRA-ABSPATH",
+      },
+    },
+    {
+      contextType: "folder",
+      expected: {
+        contextType: "folder",
+        id: "EXTRA-ID",
+        path: "EXTRA-PATH",
+        relPath: "EXTRA-RELPATH",
+        absolutePath: "EXTRA-ABSPATH",
+      },
+    },
+    {
+      contextType: "worktree",
+      expected: {
+        contextType: "worktree",
+        id: "EXTRA-ID",
+        worktreePath: "EXTRA-WTPATH",
+        path: "EXTRA-PATH",
+        label: "EXTRA-LABEL",
+        description: "EXTRA-DESC",
+      },
+    },
+    {
+      contextType: "git",
+      expected: {
+        contextType: "git",
+        id: "EXTRA-ID",
+        path: "EXTRA-PATH",
+        gitType: "EXTRA-GITTYPE",
+        branchName: "EXTRA-BRANCH",
+        commitHash: "EXTRA-COMMIT",
+        label: "EXTRA-LABEL",
+        description: "EXTRA-DESC",
+      },
+    },
+    {
+      contextType: "host",
+      expected: {
+        contextType: "host",
+        id: "EXTRA-ID",
+        hostId: "EXTRA-HOSTID",
+        label: "EXTRA-LABEL",
+        description: "EXTRA-DESC",
+      },
+    },
+    {
+      contextType: "browser-tab",
+      expected: {
+        contextType: "browser-tab",
+        id: "EXTRA-ID",
+        tabId: "EXTRA-TABID",
+        sessionId: "EXTRA-SESSID",
+        label: "EXTRA-LABEL",
+        url: "EXTRA-URL",
+      },
+    },
+    {
+      contextType: "github_pull_request",
+      expected: {
+        contextType: "github_pull_request",
+        organizationLogin: "EXTRA-ORG",
+        repositoryName: "EXTRA-REPO",
+        issueNumber: 99999,
+        githubHost: "EXTRA-GHHOST",
+        url: "EXTRA-URL",
+        path: "EXTRA-PATH",
+        label: "EXTRA-LABEL",
+        description: "EXTRA-DESC",
+      },
+    },
+    {
+      contextType: "github_issue",
+      expected: {
+        contextType: "github_issue",
+        organizationLogin: "EXTRA-ORG",
+        repositoryName: "EXTRA-REPO",
+        issueNumber: 99999,
+        githubHost: "EXTRA-GHHOST",
+        url: "EXTRA-URL",
+        path: "EXTRA-PATH",
+        label: "EXTRA-LABEL",
+        description: "EXTRA-DESC",
+      },
+    },
+    {
+      contextType: "epic",
+      expected: {
+        contextType: "epic",
+        id: "EXTRA-ID",
+        epicId: "EXTRA-EPICID",
+        path: "EXTRA-PATH",
+        relPath: "EXTRA-RELPATH",
+        label: "EXTRA-LABEL",
+        description: "EXTRA-DESC",
+      },
+    },
+    {
+      contextType: "chat",
+      expected: {
+        contextType: "chat",
+        id: "EXTRA-ID",
+        epicId: "EXTRA-EPICID",
+        chatId: "EXTRA-CHATID",
+        path: "EXTRA-PATH",
+        label: "EXTRA-LABEL",
+        description: "EXTRA-DESC",
+      },
+    },
+    {
+      contextType: "terminal-agent",
+      expected: {
+        contextType: "terminal-agent",
+        id: "EXTRA-ID",
+        epicId: "EXTRA-EPICID",
+        terminalAgentId: "EXTRA-TERMAGENTID",
+        path: "EXTRA-PATH",
+        label: "EXTRA-LABEL",
+        description: "EXTRA-DESC",
+      },
+    },
+    {
+      contextType: "terminal",
+      expected: {
+        contextType: "terminal",
+        id: "EXTRA-ID",
+        epicId: "EXTRA-EPICID",
+        terminalId: "EXTRA-TERMID",
+        path: "EXTRA-PATH",
+        label: "EXTRA-LABEL",
+        description: "EXTRA-DESC",
+      },
+    },
+    {
+      contextType: "bot",
+      expected: {
+        contextType: "bot",
+        epicId: "EXTRA-EPICID",
+        botId: "EXTRA-BOTID",
+        botTrunkChatId: "EXTRA-BOTTRUNKID",
+        path: "EXTRA-PATH",
+        label: "EXTRA-LABEL",
+        description: "EXTRA-DESC",
+      },
+    },
+    {
+      contextType: "spec",
+      expected: {
+        contextType: "spec",
+        id: "EXTRA-ID",
+        epicId: "EXTRA-EPICID",
+        artifactId: "EXTRA-ARTID",
+        artifactType: "EXTRA-ARTTYPE",
+        relPath: "EXTRA-RELPATH",
+        path: "EXTRA-PATH",
+        label: "EXTRA-LABEL",
+        description: "EXTRA-DESC",
+      },
+    },
+    {
+      contextType: "weird",
+      expected: {},
+    },
+  ])(
+    "copies mention context $contextType keeping only its own attributes",
+    ({ contextType, expected }) => {
+      const input: JsonContent = {
+        type: "doc",
+        content: [
+          {
+            type: "mention",
+            attrs: { ...ALL_MENTION_ATTR_EXTRAS, contextType },
+          },
+        ],
+      };
+      const expectedNode: JsonContent =
+        Object.keys(expected).length === 0
+          ? { type: "mention" }
+          : { type: "mention", attrs: expected };
+      expect(richTextCopy(input)).toEqual({
+        type: "doc",
+        content: [expectedNode],
+      });
+    },
+  );
+
+  it("strips skill chip harness/path/description/argumentHint, cross-context mention attrs, misplaced text/children, and unrecognized reply quotes", () => {
+    // (a) skill chip
+    const skillCopy = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "slashCommand",
+              attrs: {
+                commandName: "review",
+                name: "review",
+                id: "skill-1",
+                trigger: "/",
+                kind: "skill",
+                harnessId: "PRIVATE-HARNESS",
+                path: "PRIVATE-SKILL-PATH",
+                description: "PRIVATE-DESC",
+                argumentHint: "PRIVATE-HINT",
+              },
             },
           ],
         },
       ],
-    };
-
-    const copy = richTextCopy(doc);
-    expect(copy.content?.[0]?.attrs).toEqual({
-      courierReplyTo: { kind: "block", blockId: "b1" },
     });
-    expect(copy.content?.[1]?.attrs).toBeUndefined();
-    expect(
-      copy.content?.[2]?.content?.[0]?.content?.[0]?.attrs,
-    ).toBeUndefined();
-    expect(copy.content?.[3]?.content?.[0]?.attrs).toBeUndefined();
-
-    const json = JSON.stringify(copy);
+    expect(skillCopy.content?.[0]?.content?.[0]).toEqual({
+      type: "slashCommand",
+      attrs: {
+        commandName: "review",
+        name: "review",
+        id: "skill-1",
+        trigger: "/",
+        kind: "skill",
+      },
+    });
+    const skillJson = JSON.stringify(skillCopy);
     for (const marker of [
-      "PRIVATE-Q-EXTRA",
-      "PRIVATE-Q-LATER",
-      "PRIVATE-Q-LIST",
-      "PRIVATE-Q-NESTED-DOC",
+      "PRIVATE-HARNESS",
+      "PRIVATE-SKILL-PATH",
+      "PRIVATE-DESC",
+      "PRIVATE-HINT",
     ]) {
-      expect(json).not.toContain(marker);
+      expect(skillJson).not.toContain(marker);
     }
-  });
 
-  it("keeps personReaction attrs only when the whole document is a valid reaction", () => {
-    const validReaction: JsonContent = {
+    // (b) file mention with cross-context attrs
+    const fileMentionCopy = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "mention",
+              attrs: {
+                contextType: "file",
+                path: "src/app.ts",
+                worktreePath: "PRIVATE-WT",
+                sessionId: "PRIVATE-SESSION",
+                botTrunkChatId: "PRIVATE-TRUNK",
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const fileJson = JSON.stringify(fileMentionCopy);
+    expect(fileJson).not.toContain("PRIVATE-WT");
+    expect(fileJson).not.toContain("PRIVATE-SESSION");
+    expect(fileJson).not.toContain("PRIVATE-TRUNK");
+
+    // (c) paragraph with own text/marks, and hardBreak with child text
+    const misplacedCopy = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          text: "PRIVATE-PARA",
+          marks: [{ type: "link", attrs: { href: "https://PRIVATE-LINK" } }],
+          content: [
+            {
+              type: "hardBreak",
+              content: [{ type: "text", text: "PRIVATE-BR" }],
+            },
+          ],
+        },
+      ],
+    });
+    const misplacedJson = JSON.stringify(misplacedCopy);
+    expect(misplacedJson).not.toContain("PRIVATE-PARA");
+    expect(misplacedJson).not.toContain("PRIVATE-LINK");
+    expect(misplacedJson).not.toContain("PRIVATE-BR");
+
+    // (d) courierReplyTo only on recognized leading reply
+    const plainLeadQuote = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "blockquote",
+          attrs: {
+            courierReplyTo: { kind: "message", messageId: "PRIVATE-PLAIN-Q" },
+          },
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Not bold" }],
+            },
+            { type: "paragraph", content: [{ type: "text", text: "Body" }] },
+          ],
+        },
+      ],
+    });
+    expect(plainLeadQuote.content?.[0]?.attrs).toBeUndefined();
+    expect(JSON.stringify(plainLeadQuote)).not.toContain("PRIVATE-PLAIN-Q");
+
+    const codeInLeadQuote = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "blockquote",
+          attrs: {
+            courierReplyTo: { kind: "message", messageId: "PRIVATE-CODE-Q" },
+          },
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+              ],
+            },
+            {
+              type: "codeBlock",
+              content: [{ type: "text", text: "const x = 1;" }],
+            },
+          ],
+        },
+      ],
+    });
+    expect(codeInLeadQuote.content?.[0]?.attrs).toBeUndefined();
+    expect(JSON.stringify(codeInLeadQuote)).not.toContain("PRIVATE-CODE-Q");
+
+    const recognizedLeadQuote = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "blockquote",
+          attrs: {
+            courierReplyTo: { kind: "message", messageId: "m-valid" },
+          },
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+              ],
+            },
+            { type: "paragraph", content: [{ type: "text", text: "Body" }] },
+          ],
+        },
+      ],
+    });
+    expect(recognizedLeadQuote.content?.[0]?.attrs).toEqual({
+      courierReplyTo: { kind: "message", messageId: "m-valid" },
+    });
+
+    // Reaction helper parity on whole reaction copy
+    const reactionDoc: JsonContent = {
       type: "doc",
       content: [
         {
@@ -517,7 +1361,6 @@ describe("focused-rich-text", () => {
                 onMessageId: "m-1",
                 onBlockId: "b-1",
                 emoji: "\u{1F44D}",
-                extra: "PRIVATE-RX",
               },
               content: [{ type: "text", text: "\u{1F44D}" }],
             },
@@ -525,182 +1368,8 @@ describe("focused-rich-text", () => {
         },
       ],
     };
-    const validCopy = richTextCopy(validReaction);
-    expect(personReactionOfContent(validReaction)).not.toBeNull();
-    expect(personReactionOfContent(validCopy)).toEqual(
-      personReactionOfContent(validReaction),
+    expect(personReactionOfContent(richTextCopy(reactionDoc))).toEqual(
+      personReactionOfContent(reactionDoc),
     );
-    expect(JSON.stringify(validCopy)).not.toContain("PRIVATE-RX");
-
-    const markedReaction: JsonContent = {
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [
-            {
-              type: "personReaction",
-              attrs: {
-                onMessageId: "PRIVATE-RX-MARKED-MSG",
-                onBlockId: "b-1",
-                emoji: "\u{1F44D}",
-              },
-              content: [
-                {
-                  type: "text",
-                  text: "\u{1F44D}",
-                  marks: [{ type: "highlight" }],
-                },
-              ],
-            },
-          ],
-        },
-      ],
-    };
-    const markedCopy = richTextCopy(markedReaction);
-    expect(personReactionOfContent(markedReaction)).toBeNull();
-    expect(personReactionOfContent(markedCopy)).toBeNull();
-    expect(markedCopy.content?.[0]?.content?.[0]?.attrs).toBeUndefined();
-    expect(JSON.stringify(markedCopy)).not.toContain("PRIVATE-RX-MARKED-MSG");
-
-    const mixedDoc: JsonContent = {
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [
-            {
-              type: "personReaction",
-              attrs: {
-                onMessageId: "PRIVATE-RX-MIX-MSG",
-                onBlockId: "b-1",
-                emoji: "\u{1F44D}",
-              },
-              content: [{ type: "text", text: "\u{1F44D}" }],
-            },
-            { type: "text", text: " and words" },
-          ],
-        },
-      ],
-    };
-    const mixedCopy = richTextCopy(mixedDoc);
-    expect(personReactionOfContent(mixedDoc)).toBeNull();
-    expect(personReactionOfContent(mixedCopy)).toBeNull();
-    expect(mixedCopy.content?.[0]?.content?.[0]?.attrs).toBeUndefined();
-    expect(JSON.stringify(mixedCopy)).not.toContain("PRIVATE-RX-MIX-MSG");
-  });
-
-  it("extracts payload-bearing gallery images in order and strips inline bytes whenever a hash is present", () => {
-    const doc: JsonContent = {
-      type: "doc",
-      content: [
-        {
-          type: "attachmentGroup",
-          content: [
-            {
-              type: "paragraph",
-              content: [
-                {
-                  type: "imageAttachment",
-                  attrs: {
-                    id: "img-1",
-                    fileName: "first.png",
-                    mimeType: "image/png",
-                    hash: VALID_HASH,
-                    size: 100,
-                    extra: "PRIVATE-IMG-1",
-                  },
-                },
-              ],
-            },
-            {
-              type: "imageAttachment",
-              attrs: {
-                id: "PRIVATE-IMG-2",
-                fileName: "PRIVATE-EMPTY.png",
-                mimeType: "image/png",
-                size: 0,
-              },
-            },
-            {
-              type: "paragraph",
-              content: [{ type: "text", text: "PRIVATE-PROSE" }],
-            },
-            {
-              type: "imageAttachment",
-              attrs: {
-                id: "img-3",
-                fileName: "third.png",
-                mimeType: "image/png",
-                hash: VALID_HASH_2,
-                b64content: "PRIVATE-B64-3",
-                size: 200,
-              },
-            },
-          ],
-        },
-        {
-          type: "imageAttachment",
-          attrs: {
-            id: "img-inline",
-            fileName: "inline.png",
-            mimeType: "image/png",
-            hash: VALID_HASH_3,
-            b64content: "PRIVATE-B64-INLINE",
-            size: 300,
-          },
-        },
-      ],
-    };
-
-    const copy = richTextCopy(doc);
-    const group = copy.content?.[0];
-    expect(group?.type).toBe("attachmentGroup");
-    expect(group?.content).toEqual([
-      {
-        type: "imageAttachment",
-        attrs: {
-          id: "img-1",
-          fileName: "first.png",
-          mimeType: "image/png",
-          hash: VALID_HASH,
-          size: 100,
-        },
-      },
-      {
-        type: "imageAttachment",
-        attrs: {
-          id: "img-3",
-          fileName: "third.png",
-          mimeType: "image/png",
-          hash: VALID_HASH_2,
-          size: 200,
-        },
-      },
-    ]);
-
-    const inlineImg = copy.content?.[1];
-    expect(inlineImg).toEqual({
-      type: "imageAttachment",
-      attrs: {
-        id: "img-inline",
-        fileName: "inline.png",
-        mimeType: "image/png",
-        hash: VALID_HASH_3,
-        size: 300,
-      },
-    });
-
-    const json = JSON.stringify(copy);
-    for (const marker of [
-      "PRIVATE-IMG-1",
-      "PRIVATE-IMG-2",
-      "PRIVATE-EMPTY.png",
-      "PRIVATE-PROSE",
-      "PRIVATE-B64-3",
-      "PRIVATE-B64-INLINE",
-    ]) {
-      expect(json).not.toContain(marker);
-    }
   });
 });

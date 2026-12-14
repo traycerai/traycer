@@ -9,6 +9,7 @@
  * anything on demand.
  */
 
+import { fireEvent } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { jsonContentToMarkdown } from "@traycer/protocol/common/json-content-serializer";
@@ -25,6 +26,7 @@ import {
   parseComposerClipboardHtml,
   readComposerContentFromClipboardData,
 } from "@/lib/composer/composer-clipboard";
+import { normalizeComposerContent } from "@/lib/composer/composer-content-normalizer";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 
 const VALID_HASH = "a".repeat(64);
@@ -148,8 +150,6 @@ function chipNodes(): readonly JsonContent[] {
       attrs: {
         contextType: "worktree",
         worktreePath: "/wt/feat",
-        branch: "feat",
-        isMain: false,
         path: "wt/feat",
         label: "feat",
       },
@@ -159,7 +159,6 @@ function chipNodes(): readonly JsonContent[] {
       attrs: {
         commandName: "review",
         kind: "skill",
-        harnessId: "claude",
       },
     },
     {
@@ -398,5 +397,106 @@ describe("focused-rich-text app actions parity", () => {
       kind: "message",
       messageId: "m-quoted",
     });
+  });
+
+  it("preserves attachmentGroup direct vs nested image lifting through real handlePaste and edit normalization", () => {
+    const HASH_1 = "1".repeat(64);
+    const HASH_2 = "2".repeat(64);
+    const firstImage: JsonContent = {
+      type: "imageAttachment",
+      attrs: {
+        id: "img-first",
+        fileName: "first.png",
+        mimeType: "image/png",
+        hash: HASH_1,
+        size: 100,
+      },
+    };
+    const secondImage: JsonContent = {
+      type: "imageAttachment",
+      attrs: {
+        id: "img-second",
+        fileName: "second.png",
+        mimeType: "image/png",
+        hash: HASH_2,
+        size: 200,
+      },
+    };
+
+    const nestedDoc: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "attachmentGroup",
+          content: [
+            { type: "paragraph", content: [firstImage] },
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "caption" }, secondImage],
+            },
+          ],
+        },
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Message body" }],
+        },
+      ],
+    };
+
+    const directDoc: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "attachmentGroup",
+          content: [firstImage],
+        },
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Message body" }],
+        },
+      ],
+    };
+
+    function collectImages(node: JsonContent): readonly JsonContent[] {
+      if (node.type === "imageAttachment") return [node];
+      return (node.content ?? []).flatMap(collectImages);
+    }
+
+    function pasteAndSubmit(doc: JsonContent): readonly JsonContent[] {
+      const editor = createTestEditor();
+      const plain = composerClipboardPlainText(doc);
+      const html = buildComposerClipboardHtml(doc, plain);
+      const clipboardData = {
+        files: [],
+        types: ["text/html", "text/plain"],
+        items: [],
+        getData: (type: string) =>
+          type === "text/html" ? html : type === "text/plain" ? plain : "",
+      };
+      const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
+      expect(notCancelled).toBe(false);
+      const submitted = buildSubmittedChatJSONContent(editor.getJSON(), null);
+      return collectImages(submitted);
+    }
+
+    function editAndSubmit(doc: JsonContent): readonly JsonContent[] {
+      const editor = createTestEditor();
+      editor.commands.setContent(normalizeComposerContent(doc));
+      const submitted = buildSubmittedChatJSONContent(editor.getJSON(), null);
+      return collectImages(submitted);
+    }
+
+    for (const [label, doc] of [
+      ["nested images in attachmentGroup", nestedDoc],
+      ["direct image in attachmentGroup", directDoc],
+    ] as const) {
+      const copied = richTextCopy(doc);
+      expect(pasteAndSubmit(copied), `${label} (paste)`).toEqual(
+        pasteAndSubmit(doc),
+      );
+      expect(editAndSubmit(copied), `${label} (edit)`).toEqual(
+        editAndSubmit(doc),
+      );
+    }
   });
 });
