@@ -3386,6 +3386,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 onRestart={view.steerRestart.onRestart}
                 reasons={view.steerRestart.reasons}
                 changed={view.steerRestart.changed}
+                waiting={view.steerRestart.waiting}
               />
               <TeardownCommitDialog
                 open={view.teardownCommit.open}

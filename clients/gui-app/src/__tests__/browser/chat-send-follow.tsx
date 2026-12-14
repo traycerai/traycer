@@ -1044,12 +1044,21 @@ if (KEYBOARD_INSET !== null) {
  * `?waiting`: "Waiting" on a person's message held for the next turn asks, in
  * the steer dialog, whether to end the turn, and so does a queue row's Steer
  * in the Detailed view, both for the settings switch this fixture plays (the
- * running turn on another model). `window.__waitingDialog` records what each
- * answer sent.
+ * running turn on another model). `?waiting=send-now` asks instead what a
+ * message under the turn's own settings asks: whether to try sending it now.
+ * `window.__waitingDialog` records what each answer sent.
  */
-const WAITING = new URLSearchParams(window.location.search).has("waiting");
-const WAITING_REASONS: ReadonlyArray<"settings"> = ["settings"];
-const WAITING_CHANGED: ReadonlyArray<string> = ["model"];
+const WAITING_PARAM = new URLSearchParams(window.location.search).get(
+  "waiting",
+);
+const WAITING = WAITING_PARAM !== null;
+const WAITING_SEND_NOW = WAITING_PARAM === "send-now";
+const WAITING_REASONS: ReadonlyArray<"settings"> = WAITING_SEND_NOW
+  ? []
+  : ["settings"];
+const WAITING_CHANGED: ReadonlyArray<string> = WAITING_SEND_NOW
+  ? []
+  : ["model"];
 
 interface WaitingDialogProbe {
   /** Queue item ids "End turn and send" sent. */
@@ -1331,6 +1340,11 @@ export function Fixture(): ReactElement {
             }}
             reasons={WAITING_REASONS}
             changed={WAITING_CHANGED}
+            waiting={
+              WAITING_SEND_NOW
+                ? { kind: "send_now", heldReason: null, mayEndTurn: false }
+                : null
+            }
           />
           <div
             ref={setDockElement}

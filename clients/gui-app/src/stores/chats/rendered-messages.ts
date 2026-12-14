@@ -90,6 +90,7 @@ import {
   extractPlainTextFromComposerJSONContent,
 } from "@/lib/composer/tiptap-json-content";
 import { isRenderableSubAgentBlock } from "@/lib/chat/subagent-blocks";
+import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
   isTransientLiveAssistantMessageId,
@@ -4345,11 +4346,13 @@ function renderWaitingPersonSend(
 /**
  * The host holds the message for the next turn rather than steering it into
  * the running one: a plain send, or a steer it turned down. This device's
- * own echo is not the host's item yet.
+ * own echo is not the host's item yet, and a copy kept on screen after the
+ * host removed it (`isDrainingQueueItem`) is no longer in its queue.
  */
 function waitsForNextTurn(item: OpenChatQueuedPromptItem): boolean {
   return (
     optimisticQueuedItemClientActionId(item.queueItemId) === null &&
+    !isDrainingQueueItem(item) &&
     item.delivery === "next_turn" &&
     (item.status === "pending" || item.status === "fallback")
   );

@@ -196,7 +196,8 @@ function BubbleStamp(props: {
 
 /**
  * "Waiting", in the time's own type so it fits the room kept for it, with a
- * hit area larger than the word that takes no room. A tap asks whether to end
+ * hit area larger than the word that takes no room. It grows sideways and
+ * down only: Show more sits just above the time. A tap asks whether to end
  * the running turn; it does not select the bubble.
  */
 function WaitingButton(props: { readonly onOpen: () => void }): ReactNode {
@@ -209,7 +210,7 @@ function WaitingButton(props: { readonly onOpen: () => void }): ReactNode {
         event.stopPropagation();
         props.onOpen();
       }}
-      className="relative cursor-pointer underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none after:absolute after:-inset-x-1.5 after:-inset-y-2.5 after:content-['']"
+      className="relative cursor-pointer underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none after:absolute after:-inset-x-1.5 after:top-0 after:-bottom-2.5 after:content-['']"
     >
       {WAITING_LABEL}
     </button>
