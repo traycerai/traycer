@@ -332,7 +332,11 @@ function ChatMessageImpl(props: ChatMessageProps) {
         otherPerson ? "items-start" : messageAlignmentClass(message),
       )}
     >
-      {message.agentSenderInfo === null && !courierSkin ? overline : null}
+      {message.agentSenderInfo === null &&
+      message.externalMessage === undefined &&
+      !courierSkin
+        ? overline
+        : null}
       <UserMessageBody message={message} actions={userActions} />
       {/* Mounted for the row's life, so a change of status - "Sending" to
           "Sent · waiting for" the bot, or to "Setting up" - is announced; the

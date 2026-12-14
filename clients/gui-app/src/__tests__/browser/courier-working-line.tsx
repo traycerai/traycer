@@ -31,7 +31,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 const DOING =
   "Running the full integration suite against the staging database and waiting for the migration job to finish";
 seedWorkingLine(DOING);
-setWorkingAgentsOpen(BOT_ID, true);
+setWorkingAgentsOpen(EPIC_ID, BOT_ID, true);
 
 export function WorkingLineFixture(): ReactNode {
   return (

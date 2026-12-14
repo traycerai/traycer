@@ -68,6 +68,75 @@ export function matchChatSearchRows(
     .map((result) => result.item);
 }
 
+/** The longest pattern Fuse matches in one piece; a longer one is split. */
+const FUSE_SINGLE_CHUNK = 32;
+
+/**
+ * The most errors a title may hold and still match a pattern of `length`
+ * characters: Fuse scores a match by `errors / length` against the threshold.
+ */
+function allowedErrors(length: number): number {
+  const threshold = CHAT_SEARCH_FUSE_OPTIONS.threshold ?? 0;
+  let errors = 0;
+  while (errors < length && (errors + 1) / length <= threshold) errors += 1;
+  return errors;
+}
+
+/**
+ * Whether every title matching `next` also matches `previous`, both as Fuse
+ * reads them. A pattern's prefix fits a title with no more errors than the
+ * pattern does, so a title matching `next` matches `previous` while both
+ * allow the same number of errors; a longer pattern that allows one more
+ * can match a title the shorter one missed.
+ */
+function narrows(previous: string, next: string): boolean {
+  return (
+    next.startsWith(previous) &&
+    next.length <= FUSE_SINGLE_CHUNK &&
+    allowedErrors(previous.length) === allowedErrors(next.length)
+  );
+}
+
+/**
+ * {@link matchChatSearchRows} over fixed `rows`, for a box that is typed in:
+ * the rows are indexed once, and a query that extends the last one is
+ * searched among the last one's matches where no other row can match it. A
+ * title's score does not depend on the other rows, and ties keep row order,
+ * so the answer is the one a search of every row gives.
+ */
+export function chatSearchMatcher(
+  rows: ReadonlyArray<ChatSearchRow>,
+): (query: string) => ReadonlyArray<ChatSearchRow> {
+  let everyRow: Fuse<ChatSearchRow> | null = null;
+  /** The last search: its pattern, and the indexes of its matches in row order. */
+  let last: {
+    readonly pattern: string;
+    readonly matched: ReadonlyArray<number>;
+  } | null = null;
+  return (query) => {
+    const trimmed = query.trim();
+    if (trimmed.length === 0) return rows;
+    // The pattern as Fuse compares it: case-insensitive, diacritics kept.
+    const pattern = trimmed.toLowerCase();
+    const within =
+      last !== null && narrows(last.pattern, pattern) ? last.matched : null;
+    const results =
+      within === null
+        ? (everyRow ??= new Fuse(rows, CHAT_SEARCH_FUSE_OPTIONS)).search(
+            trimmed,
+          )
+        : new Fuse(
+            within.map((index) => rows[index]),
+            CHAT_SEARCH_FUSE_OPTIONS,
+          ).search(trimmed);
+    const matched = results.map((result) =>
+      within === null ? result.refIndex : within[result.refIndex],
+    );
+    last = { pattern, matched: matched.toSorted((a, b) => a - b) };
+    return matched.map((index) => rows[index]);
+  };
+}
+
 /**
  * Ancestor-expand a combined match set so a nested match stays reachable under
  * parents that did not themselves match. Call this ONCE, after every narrowing

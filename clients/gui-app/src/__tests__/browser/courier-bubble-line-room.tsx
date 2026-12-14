@@ -3,14 +3,20 @@ import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
+import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import {
+  SandboxSetupTranscriptContext,
+  type SandboxSetupTranscript,
+} from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -58,6 +64,11 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * rows, by the opening words of their bubble: see `conversation()`.
  */
 
+type OwnActions = "copy-only" | "four" | "five";
+
+/** The record id the person's twelve-line message is stored under once the host has it. */
+const OWN_TWELVE_RECORD = "own-twelve-record";
+
 declare global {
   interface Window {
     __courierBubbleLineRoom?: {
@@ -67,6 +78,17 @@ declare global {
       readonly appendSend: () => void;
       /** The text of the reply the message box holds, or `null`. */
       readonly replyText: () => string | null;
+      /** Whether a person's messages offer Edit, as one the host may change does. */
+      readonly setEditable: (editable: boolean) => void;
+      /** Binds the bot's chat (`?scope=late` starts without it), which mounts the actions of every message drawn. */
+      readonly bindScope: () => void;
+      /**
+       * What the person's twelve-line message ("Own twelve") offers: only to
+       * copy (the host has not stored it), the four actions, or those and Edit.
+       */
+      readonly setOwnActions: (mode: OwnActions) => void;
+      /** The height the message box takes over the list's foot (`--transcript-end-inset`). */
+      readonly setComposerInset: (px: number) => void;
     };
   }
 }
@@ -89,18 +111,66 @@ const GROUP = new URLSearchParams(window.location.search).get("group") === "1";
  * and twelve lines of each author, a bubble with a thread chip) in a pane
  * with a header and a composer, `?width=<px>` wide when given.
  */
+/**
+ * `?mention=1`: the side scene also ends on two of the person's messages that
+ * mention a task: a short one, and a long one clamped under "Show more" whose
+ * mention is below the fold.
+ */
+const MENTION =
+  new URLSearchParams(window.location.search).get("mention") === "1";
 const SIDE_SCENE =
   new URLSearchParams(window.location.search).get("scene") === "side";
+/** `?extra=1`: a one-word bot bubble and a bot bubble with a link after the first bot bubble, and a long bot bubble last. */
+const EXTRA_ROWS =
+  new URLSearchParams(window.location.search).get("extra") === "1";
 const PANE_WIDTH = Number.parseInt(
   new URLSearchParams(window.location.search).get("width") ?? "",
   10,
 );
+/**
+ * `?scope=late`: the bot's chat is not known to the session until
+ * `bindScope()`, so the bubbles stand drawn with no actions and gain them
+ * all at once, as a conversation does when its chat is found.
+ */
+const LATE_SCOPE =
+  new URLSearchParams(window.location.search).get("scope") === "late";
+/**
+ * `?blank=1`: a person's message with no text that the host has not stored,
+ * which has nothing to copy and so no actions.
+ */
+const BLANK_UNSTORED =
+  new URLSearchParams(window.location.search).get("blank") === "1";
+/**
+ * `?scope=none`: the list without a bot's conversation scope around it, as a
+ * conversation whose messages draw no actions is.
+ */
+const NO_SCOPE =
+  new URLSearchParams(window.location.search).get("scope") === "none";
+/**
+ * `?toolswitch=1`: a sandbox tools update timed at the first message, drawn
+ * above it in the same virtual-list item.
+ */
+const TOOL_SWITCH =
+  new URLSearchParams(window.location.search).get("toolswitch") === "1";
 const TEAMMATE_ID = "courier-bubble-line-room-teammate";
 const TEAMMATE_NAME = "Dana Okafor";
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 /** Noon, so a few minutes either way stay on one local day. */
 const START = Date.UTC(2026, 5, 10, 12, 0, 0);
+const TOOL_SWITCH_TRANSCRIPT: SandboxSetupTranscript | null = TOOL_SWITCH
+  ? {
+      cards: null,
+      binding: null,
+      toolSwitches: [
+        {
+          switchId: "fixture-tool-switch",
+          createdAt: START,
+          changes: [{ tool: "node", previous: "20.11", current: "22.0" }],
+        },
+      ],
+    }
+  : null;
 
 function toolSegment(
   id: string,
@@ -319,13 +389,62 @@ function long(name: string): string {
   return `${name}: ${Array.from({ length: 6 }, () => say("again")).join(" ")}`;
 }
 
+/** The person's two messages that mention a task, by the words each opens with. */
+function mentionRows(at: number): ChatMessage[] {
+  const mention = mentionAttachmentFromAttrs({
+    contextType: "epic",
+    epicId: "task-2",
+    id: "task-2",
+    label: "Release task",
+    description: "Release task",
+  });
+  if (mention === null) throw new Error("not a mention");
+  return [
+    {
+      ...personRow(30, at, `Mention short: see @${mention.path}.`),
+      attachments: [mention],
+    },
+    {
+      ...personRow(
+        31,
+        at + MINUTE_MS,
+        `${long("Mention long")} See @${mention.path}`,
+      ),
+      attachments: [mention],
+    },
+  ];
+}
+
 /** The bubbles of `?scene=side`, in the order the list draws them. */
 function sideConversation(): ChatMessage[] {
   const at = (minutes: number): number => START + minutes * MINUTE_MS;
   return [
     personRow(0, at(0), "Own one: ok."),
     botRow(1, at(1), [bubble("bot-one", at(1), "Bot one: done.")]),
-    personRow(2, at(2), lines("Own twelve", 12)),
+    ...(EXTRA_ROWS
+      ? [
+          botRow(8, at(1), [bubble("bot-hi", at(1), "Hi")]),
+          botRow(9, at(1), [
+            bubble(
+              "bot-link",
+              at(1),
+              "Linked: read [the notes](https://example.com/notes) first.\n\nThen the next part of the answer.\n\nAnd the last part.",
+            ),
+          ]),
+          // A link on the only line of a message.
+          botRow(12, at(1), [
+            bubble(
+              "bot-linkline",
+              at(1),
+              "Linkline: see [the page](https://example.com/page)",
+            ),
+          ]),
+        ]
+      : []),
+    {
+      ...personRow(2, at(2), lines("Own twelve", 12)),
+      persistentMessageId: OWN_TWELVE_RECORD,
+    },
     botRow(3, at(3), [bubble("bot-twelve", at(3), lines("Bot twelve", 12))]),
     botRow(4, at(4), [
       bubble("threaded", at(4), "Threaded: the notes match the changelog."),
@@ -334,7 +453,18 @@ function sideConversation(): ChatMessage[] {
     // Long enough to reach the widest a bubble may be, in either author's.
     botRow(6, at(6), [bubble("cap-bot", at(6), long("Cap bot"))]),
     personRow(7, at(7), long("Cap own")),
+    ...(MENTION ? mentionRows(at(9)) : []),
+    ...(EXTRA_ROWS
+      ? [
+          // Plain text above the last bubble, so no control sits next to it.
+          botRow(11, at(9), [bubble("plain", at(9), lines("Plain", 3))]),
+          botRow(10, at(9), [bubble("tail", at(9), long("Tail"))]),
+        ]
+      : []),
     ...(GROUP ? groupRows(at(8)) : []),
+    ...(BLANK_UNSTORED
+      ? [{ ...personRow(13, at(10), ""), statusLabel: "Sent" }]
+      : []),
   ];
 }
 
@@ -516,12 +646,15 @@ const BOT_CHATS = [
       ]
     : []),
 ];
-SESSION.store.setState({
-  chats: {
-    allIds: BOT_CHATS.map((chat) => chat.id),
-    byId: Object.fromEntries(BOT_CHATS.map((chat) => [chat.id, chat])),
-  },
-});
+function bindChats(): void {
+  SESSION.store.setState({
+    chats: {
+      allIds: BOT_CHATS.map((chat) => chat.id),
+      byId: Object.fromEntries(BOT_CHATS.map((chat) => [chat.id, chat])),
+    },
+  });
+}
+if (!LATE_SCOPE) bindChats();
 
 // The side scene's bot offers Create thread once its computer takes thread creation.
 if (SIDE_SCENE) {
@@ -541,6 +674,9 @@ const messengerFactory = createFixtureMessengerFactory({
 
 function Conversation(): ReactNode {
   const [messages, setMessages] = useState<ChatMessage[]>(conversation);
+  const [editable, setEditable] = useState(false);
+  const [ownActions, setOwnActions] = useState<OwnActions>("four");
+  const [inset, setInset] = useState(0);
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
@@ -553,6 +689,22 @@ function Conversation(): ReactNode {
       },
       replyText: () =>
         readCourierReply({ hostId: HOST_ID, chatId: CHAT_ID })?.text ?? null,
+      setEditable,
+      bindScope: bindChats,
+      setOwnActions: (mode) => {
+        setOwnActions(mode);
+        setMessages((before) =>
+          before.map((message) =>
+            message.persistentMessageId === OWN_TWELVE_RECORD
+              ? {
+                  ...message,
+                  statusLabel: mode === "copy-only" ? "Sent" : null,
+                }
+              : message,
+          ),
+        );
+      },
+      setComposerInset: setInset,
       appendSend: () => {
         setMessages((before) =>
           before.map((message) =>
@@ -565,6 +717,61 @@ function Conversation(): ReactNode {
     };
   }, []);
   const noop = useCallback(() => undefined, []);
+  // Edit is offered on a message the host has stored and the person may edit.
+  const getMessageActions = useCallback(
+    (message: ChatMessage): ChatMessageActions | null =>
+      (editable && message.role === "user") ||
+      (ownActions === "five" &&
+        message.persistentMessageId === OWN_TWELVE_RECORD)
+        ? {
+            type: "user",
+            deliveryPhase: null,
+            enabled: true,
+            confirmingDelete: false,
+            editing: null,
+            onEdit: noop,
+            onDeleteRequest: noop,
+            onDeleteConfirm: noop,
+            onDeleteCancel: noop,
+          }
+        : null,
+    [editable, noop, ownActions],
+  );
+  const list = (
+    <ChatMessages
+      taskTitle={BOT_NAME}
+      taskId={CHAT_ID}
+      epicId={EPIC_ID}
+      hostId={null}
+      payerHostId={null}
+      messages={messages}
+      transcriptWindow={null}
+      onVisibleOrdinalRangeChange={noop}
+      onFindReadOrdinalChange={noop}
+      baselineEpoch={0}
+      hydrationSequence={0}
+      coldRewrittenMessageIds={new Set()}
+      backgroundItems={undefined}
+      getMessageActions={getMessageActions}
+      nextStepActions={null}
+      instanceId={INSTANCE_ID}
+      visible
+      systemOverlayActive={false}
+      scrollRequest={null}
+      onScrollRequestSettled={null}
+      onReaderMoved={null}
+      layoutHandleRef={null}
+      composerOverlayHeight={inset}
+      subagentDrillIn={subagentDrillIn}
+    />
+  );
+  const content = TOOL_SWITCH ? (
+    <SandboxSetupTranscriptContext value={TOOL_SWITCH_TRANSCRIPT}>
+      {list}
+    </SandboxSetupTranscriptContext>
+  ) : (
+    list
+  );
   return (
     <CourierSkinContext value>
       <div
@@ -573,42 +780,21 @@ function Conversation(): ReactNode {
         data-active="true"
       >
         <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-          <CourierConversationScope
-            taskId={EPIC_ID}
-            chatId={CHAT_ID}
-            sessionHostId={HOST_ID}
-            messageInput
-            loaded
-            messages={messages}
-            transcriptWindow={null}
-          >
-            <ChatMessages
-              taskTitle={BOT_NAME}
-              taskId={CHAT_ID}
-              epicId={EPIC_ID}
-              hostId={null}
-              payerHostId={null}
+          {NO_SCOPE ? (
+            content
+          ) : (
+            <CourierConversationScope
+              taskId={EPIC_ID}
+              chatId={CHAT_ID}
+              sessionHostId={HOST_ID}
+              messageInput
+              loaded
               messages={messages}
               transcriptWindow={null}
-              onVisibleOrdinalRangeChange={noop}
-              onFindReadOrdinalChange={noop}
-              baselineEpoch={0}
-              hydrationSequence={0}
-              coldRewrittenMessageIds={new Set()}
-              backgroundItems={undefined}
-              getMessageActions={() => null}
-              nextStepActions={null}
-              instanceId={INSTANCE_ID}
-              visible
-              systemOverlayActive={false}
-              scrollRequest={null}
-              onScrollRequestSettled={null}
-              onReaderMoved={null}
-              layoutHandleRef={null}
-              composerOverlayHeight={0}
-              subagentDrillIn={subagentDrillIn}
-            />
-          </CourierConversationScope>
+            >
+              {content}
+            </CourierConversationScope>
+          )}
         </TileMinimapScope>
       </div>
     </CourierSkinContext>

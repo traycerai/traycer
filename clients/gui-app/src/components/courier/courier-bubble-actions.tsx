@@ -16,10 +16,13 @@ import {
 } from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
+import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
 import {
   CourierActionLineContext,
   useCourierActionLine,
   useCourierTouchLine,
+  actionTabIndex,
+  ownHitArea,
   type CourierActionLine,
 } from "@/components/courier/use-courier-touch-line";
 import { Button } from "@/components/ui/button";
@@ -44,45 +47,26 @@ import {
 } from "@/stores/courier/courier-reply-store";
 
 /**
- * On the touch line: shown while its bubble holds focus or one of its menus
- * is open.
- */
-const OPEN_ON_POINT =
-  "pointer-events-none opacity-0 transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100";
-
-/**
- * Off a touch screen: shown while the pointer is over the bubble
- * (`data-courier-bubble-box`) or over the strip and the 8px between them,
- * while a key's focus is on the bubble or on one of its actions, and while a
- * menu opened from one of them is open; not over the rest of the row, the
- * thread's chip or the cards under the bubble. A click leaves nothing that
- * shows them: the bubble takes focus from a click, and only a key's focus
+ * Off a touch screen: shown while the pointer is anywhere on the bubble's row
+ * of the list ({@link ROW_BOX}), over the bubble (`data-courier-bubble-box`)
+ * or over the strip and the 8px between them, unless a menu opened from
+ * another bubble's actions is open in the pane ({@link MENU_OPEN}); while a
+ * key's focus is on the bubble or on one of its actions; and while a menu
+ * opened from one of them is open. A click leaves nothing that shows them:
+ * the bubble takes focus from a click, and only a key's focus
  * (`:focus-visible`) counts; a card the pointer opened hands no focus back as
  * it closes. They fade in over 150ms and out over 100ms, and stop taking the
  * pointer at once.
  */
-const SHOWN_WHILE_POINTED = [
+const SHOWN_WHILE_POINTED = cn(
   "pointer-events-none opacity-0 transition-opacity duration-100 ease-in motion-reduce:transition-none",
-  "group-has-[[data-courier-bubble-box]:hover]/courier-bubble:pointer-events-auto group-has-[[data-courier-bubble-box]:hover]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:hover]/courier-bubble:duration-150 group-has-[[data-courier-bubble-box]:hover]/courier-bubble:ease-out",
-  "hover:pointer-events-auto hover:opacity-100 hover:duration-150 hover:ease-out",
+  "not-in-[[data-courier-menu-open]]:group-has-[[data-courier-bubble-box]:hover]/courier-bubble:pointer-events-auto not-in-[[data-courier-menu-open]]:group-has-[[data-courier-bubble-box]:hover]/courier-bubble:opacity-100 not-in-[[data-courier-menu-open]]:group-has-[[data-courier-bubble-box]:hover]/courier-bubble:duration-150 not-in-[[data-courier-menu-open]]:group-has-[[data-courier-bubble-box]:hover]/courier-bubble:ease-out",
+  "not-in-[[data-courier-menu-open]]:in-[[data-courier-row-box]:hover]:pointer-events-auto not-in-[[data-courier-menu-open]]:in-[[data-courier-row-box]:hover]:opacity-100 not-in-[[data-courier-menu-open]]:in-[[data-courier-row-box]:hover]:duration-150 not-in-[[data-courier-menu-open]]:in-[[data-courier-row-box]:hover]:ease-out",
+  "not-in-[[data-courier-menu-open]]:hover:pointer-events-auto not-in-[[data-courier-menu-open]]:hover:opacity-100 not-in-[[data-courier-menu-open]]:hover:duration-150 not-in-[[data-courier-menu-open]]:hover:ease-out",
   "group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:pointer-events-auto group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:duration-150 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:ease-out",
   "has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[:focus-visible]:duration-150 has-[:focus-visible]:ease-out",
   "has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100 has-data-[state=open]:duration-150 has-data-[state=open]:ease-out",
-].join(" ");
-
-/**
- * The touch line: no room while its bubble holds no focus and none of its
- * menus is open, and a finger's height while either is. Its buttons stay in
- * the tab order, so tabbing into one opens it. It gives its room back 300ms
- * after the bubble lets go of focus, not at once: a tap on what is drawn under
- * it takes focus as the finger lands, and the item must not move up from under
- * the finger before the tap ends there.
- */
-const OPEN_ON_TAP =
-  "h-0 overflow-hidden transition-[height,margin-top] delay-300 duration-0 group-focus-within/courier-bubble:mt-0.5 group-focus-within/courier-bubble:h-8 group-focus-within/courier-bubble:overflow-visible group-focus-within/courier-bubble:delay-0 has-data-[state=open]:mt-0.5 has-data-[state=open]:h-8 has-data-[state=open]:overflow-visible has-data-[state=open]:delay-0";
-
-const LINE =
-  "flex max-w-full min-w-0 shrink-0 items-center gap-2 px-1 text-ui-xs text-muted-foreground";
+);
 
 /**
  * The strip beside the bubble: 28px buttons with no gap, transparent, quiet
@@ -113,30 +97,44 @@ const BUBBLE_GROUP = "[data-courier-bubble-group]";
 /** The bubble's own box, the part of the group the pointer shows them from. */
 const BUBBLE_BOX = "[data-courier-bubble-box]";
 
+/**
+ * The box around a row of a bot's conversation (`ChatTimelineRow`), which
+ * {@link SHOWN_WHILE_POINTED} reads hovered (`in-[…]`): as wide as the list
+ * and with no gap to the next row's, so the pointer is on one row wherever it
+ * is level with it, beside the reading column too. A row holds at most one
+ * bubble: a bot's turn is cut into a row per text block
+ * (`assistantTurnPartCuts`).
+ */
+const ROW_BOX = "[data-courier-row-box]";
+
+/**
+ * Set on the pane while a menu opened from a bubble's actions is open there:
+ * that bubble's actions stay shown, and no other bubble's show from the
+ * pointer until it closes.
+ */
+const MENU_OPEN = "data-courier-menu-open";
+
+/** A menu opened from a bubble's actions, open now. */
+const OPEN_MENU = "[data-courier-line] [data-state=open]";
+
 /** Where a bubble's actions stand off a touch screen. */
 type EdgePlacement = "beside" | "edge";
 
-/** What the touch line tells its actions. */
-const TOUCH_LINE: CourierActionLine = { size: "icon", tooltipBoundary: null };
-
 /**
- * A bubble's actions, shown while the bubble is pointed at, holds a key's
- * focus or has one of its menus open, inside the `group/courier-bubble`
- * element (marked `data-courier-bubble-group`) that holds them both. The
- * bubble's time is inside the bubble, so nothing shows at rest.
- *
- * Driven by a mouse they are a strip beside the bubble, on the side away from
- * its sender's edge, 8px from it and centred on it, where the room the bubble
+ * A bubble's actions. Driven by a mouse they show while the bubble is pointed
+ * at, holds a key's focus or has one of its menus open, inside the
+ * `group/courier-bubble` element (marked `data-courier-bubble-group`) that
+ * holds them both: a strip beside the bubble, on the side away from its
+ * sender's edge, 8px from it and centred on it, where the room the bubble
  * leaves in its column fits the strip; otherwise a float on the bubble's
- * bottom edge. Neither takes room, so nothing moves when they show. The line
- * is drawn at the `edge`: inside the box that holds just the bubble
- * (`bubble`), whose room is measured in `column`. On the touch line
- * ({@link useCourierTouchLine}) it is drawn `below` the bubble and its thread
- * instead, and opens on a tap, in place, growing its row while it is open. A
- * bubble draws both places; each draws only its own.
+ * bottom edge. On a touch screen ({@link useCourierTouchLine}) a tap on the
+ * bubble shows them over the conversation instead
+ * ({@link CourierBubbleTouchLine}). None of them takes room, so nothing moves
+ * when they show. The bubble's time is inside the bubble, so nothing shows at
+ * rest. The line is drawn inside the box that holds just the bubble
+ * (`bubble`), whose room is measured in `column`.
  */
 export function CourierBubbleLine(props: {
-  readonly place: "edge" | "below";
   readonly align: "start" | "end";
   readonly actions: ReactNode;
   /**
@@ -149,37 +147,22 @@ export function CourierBubbleLine(props: {
 }): ReactNode {
   const touch = useCourierTouchLine();
   if (props.actions === null) return null;
-  if (touch !== (props.place === "below")) return null;
-  if (!touch) {
+  if (touch) {
     return (
-      <CourierBubbleEdgeLine
+      <CourierBubbleTouchLine
         align={props.align}
         actions={props.actions}
         bubble={props.bubble}
-        column={props.column}
       />
     );
   }
   return (
-    <CourierActionLineContext value={TOUCH_LINE}>
-      <div
-        data-testid="courier-bubble-line"
-        // On touch its actions get a finger-sized hit area.
-        data-mobile-shell-touch-scope=""
-        className={cn(
-          LINE,
-          props.align === "end" ? "flex-row-reverse self-end" : "self-start",
-          OPEN_ON_TAP,
-        )}
-      >
-        <div
-          data-testid="courier-bubble-actions"
-          className={cn("flex items-center gap-0.5", OPEN_ON_POINT)}
-        >
-          {props.actions}
-        </div>
-      </div>
-    </CourierActionLineContext>
+    <CourierBubbleEdgeLine
+      align={props.align}
+      actions={props.actions}
+      bubble={props.bubble}
+      column={props.column}
+    />
   );
 }
 
@@ -197,7 +180,8 @@ function CourierBubbleEdgeLine(props: {
   useLayoutEffect(() => {
     const line = lineRef.current;
     if (line === null || bubble === null || column === null) return;
-    setPane(line.closest(COURIER_CHAT_TILE_SELECTOR));
+    const tile = line.closest(COURIER_CHAT_TILE_SELECTOR);
+    setPane(tile);
     let scroller: HTMLElement | null = null;
     let current: EdgePlacement = "beside";
     // Measured, never read from the window's width: the strip stands beside
@@ -226,8 +210,11 @@ function CourierBubbleEdgeLine(props: {
     const observer = new ResizeObserver(placeNow);
     observer.observe(bubble);
     observer.observe(column);
-    // Its buttons change with what the message offers (Edit comes and goes).
-    observer.observe(line);
+    // Its buttons change with what the message offers (Edit comes and goes):
+    // watched by which buttons it holds, not by its size, which a change of
+    // place itself changes inside the size observer's own notification.
+    const buttons = new MutationObserver(placeNow);
+    buttons.observe(line, { childList: true, subtree: true });
     // While it shows, a tall bubble's strip keeps to the part of the bubble
     // in view as the list scrolls, resizes or changes the message box over
     // its foot (`--transcript-end-inset` on the list).
@@ -258,11 +245,34 @@ function CourierBubbleEdgeLine(props: {
       inset = new MutationObserver(follow);
       inset.observe(scroller, { attributes: true, attributeFilter: ["style"] });
     };
+    // The pointer shows them from anywhere on the row, which it enters before
+    // the bubble.
+    const rowBox = line.closest(ROW_BOX);
+    rowBox?.addEventListener("pointerenter", begin);
     box?.addEventListener("pointerenter", begin);
     box?.addEventListener("focusin", begin);
     line.addEventListener("focusin", begin);
+    // A menu opening or closing here, as its trigger's `data-state` says,
+    // gives the pane to this bubble's actions or hands it back.
+    const markMenuOpen = (): void => {
+      tile?.toggleAttribute(MENU_OPEN, tile.querySelector(OPEN_MENU) !== null);
+    };
+    const menus = new MutationObserver(markMenuOpen);
+    menus.observe(line, {
+      attributes: true,
+      attributeFilter: ["data-state"],
+      subtree: true,
+    });
+    // Drawn while they already show, as when a bubble finishes streaming
+    // under the pointer: no pointer enters, so it follows from here.
+    if (showing(group, line)) begin();
     return () => {
       observer.disconnect();
+      buttons.disconnect();
+      menus.disconnect();
+      // A line removed with its menu open hands the pane back once it is gone.
+      queueMicrotask(markMenuOpen);
+      rowBox?.removeEventListener("pointerenter", begin);
       box?.removeEventListener("pointerenter", begin);
       box?.removeEventListener("focusin", begin);
       line.removeEventListener("focusin", begin);
@@ -407,9 +417,14 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
 /** Whether the actions show now, as {@link SHOWN_WHILE_POINTED} decides. */
 function showing(group: Element | null, line: HTMLElement): boolean {
   const box = group?.querySelector(BUBBLE_BOX) ?? null;
+  const pointed =
+    line.closest(`[${MENU_OPEN}]`) === null &&
+    (line.closest(`${ROW_BOX}:hover`) !== null ||
+      box?.matches(":hover") === true ||
+      line.matches(":hover"));
   return (
-    box?.matches(":hover, :focus-visible") === true ||
-    line.matches(":hover") ||
+    pointed ||
+    box?.matches(":focus-visible") === true ||
     line.querySelector(":focus-visible") !== null ||
     line.querySelector("[data-state=open]") !== null
   );
@@ -419,11 +434,11 @@ function showing(group: Element | null, line: HTMLElement): boolean {
  * Between a bubble's conversation actions (Reply, the thread) and its
  * utility ones (details, copy, Edit): a 1px rule with 4px clear on each side
  * in the strip beside the bubble, a wider gap in the float on its edge, and
- * nothing on the touch line.
+ * nothing among a touch screen's 44px targets.
  */
 function CourierActionDivider(): ReactNode {
   const { size } = useCourierActionLine();
-  if (size === "icon") return null;
+  if (size === "icon-sm-touch") return null;
   return (
     <span
       aria-hidden
@@ -449,8 +464,8 @@ export interface CourierBubbleMoreEntry {
 /**
  * The actions on a bubble, the bot's or the person's, for the line under it:
  * reply with a quote that names `author` and carries `quoted`, so the reply's
- * quote leads back to this bubble, start a thread from it or open the one it
- * has, open the message's details as `details` draws them, and the entries
+ * quote leads back to this bubble, react to a bot's bubble (`react`), start a
+ * thread from it or open the one it has, open the message's details as `details` draws them, and the entries
  * of its More.
  */
 export function CourierBubbleActions(props: {
@@ -460,6 +475,8 @@ export function CourierBubbleActions(props: {
   readonly quoted: CourierQuotedMessage;
   readonly details: ReactNode;
   readonly more: ReadonlyArray<CourierBubbleMoreEntry>;
+  /** React, after Reply, on a bubble the person may react to; else `null`. */
+  readonly react: ReactNode;
 }): ReactNode {
   const { scope, anchor } = props;
   const hasThread = useEpicStore(
@@ -480,6 +497,7 @@ export function CourierBubbleActions(props: {
       >
         <Reply className="size-3.5" aria-hidden />
       </BubbleActionButton>
+      {props.react}
       {scope.canCreateThread ? (
         <BubbleActionButton
           label={hasThread ? "Open thread" : "Create thread"}
@@ -529,7 +547,14 @@ export function CourierBubbleMore(props: {
         collisionBoundary={tooltipBoundary}
       >
         <DropdownMenuTrigger asChild>
-          <Button type="button" variant="ghost" size={size} aria-label="More">
+          <Button
+            type="button"
+            variant="ghost"
+            size={size}
+            aria-label="More"
+            data-own-hit-area={ownHitArea(size)}
+            tabIndex={actionTabIndex(size)}
+          >
             <MoreHorizontal className="size-3.5" aria-hidden />
           </Button>
         </DropdownMenuTrigger>
@@ -599,6 +624,8 @@ export function BubbleActionButton(props: {
         variant="ghost"
         size={size}
         aria-label={props.label}
+        data-own-hit-area={ownHitArea(size)}
+        tabIndex={actionTabIndex(size)}
         onMouseDown={(event) => {
           event.preventDefault();
         }}

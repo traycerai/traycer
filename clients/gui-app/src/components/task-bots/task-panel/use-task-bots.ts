@@ -138,6 +138,14 @@ const outsideByRows = new WeakMap<
     readonly result: ReadonlyArray<TaskAgentRow>;
   }
 >();
+const archivedByRows = new WeakMap<
+  ReadonlyArray<TaskChatRow>,
+  {
+    readonly inputs: readonly unknown[];
+    readonly result: ReadonlyArray<ArchivedTaskBot>;
+  }
+>();
+const NO_ARCHIVED_BOTS: ReadonlyArray<ArchivedTaskBot> = [];
 
 function sharedTaskDerivation<T>(
   cache: WeakMap<
@@ -189,8 +197,11 @@ export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
 }
 
 /**
- * The classic per-chat failure of each of a task's chats, each read under its
- * own host; a chat with no host is not read. Keyed by `chatFailureKey`.
+ * The classic per-chat failure of each of a task's chats that is not
+ * archived, each read under its own host; a chat with no host is not read.
+ * Keyed by `chatFailureKey`. Every reader of a task's bots reads the failure
+ * of a chat that is not archived alone: a bot, a thread and a worker each
+ * leave an archived chat out with what is under it.
  */
 export function useTaskChatFailures(
   taskId: string,
@@ -206,14 +217,47 @@ export function useTaskChatFailures(
     const cached = byTask.get(taskId);
     if (cached !== undefined) return cached;
     const result = chats.flatMap((chat): ChatFailureEntity[] =>
-      chat.hostId === null
+      chat.hostId === null || chat.archivedAt !== null
         ? []
         : [{ epicId: taskId, chatId: chat.id, originHostId: chat.hostId }],
     );
     byTask.set(taskId, result);
     return result;
   }, [chats, taskId]);
-  return useChatFailures(entities);
+  return heldFailures(entities, useChatFailures(entities));
+}
+
+/**
+ * The last failures read for each entity list. A surface mounted again reads
+ * them under indicators of its own, so an answer equal to the last is the
+ * last, and every derivation keyed on it is shared rather than redone.
+ */
+const failuresByEntities = new WeakMap<
+  ReadonlyArray<ChatFailureEntity>,
+  ReadonlyMap<string, boolean>
+>();
+
+function heldFailures(
+  entities: ReadonlyArray<ChatFailureEntity>,
+  failures: ReadonlyMap<string, boolean>,
+): ReadonlyMap<string, boolean> {
+  if (entities.length === 0) return failures;
+  const held = failuresByEntities.get(entities);
+  if (held !== undefined && sameFailures(held, failures)) return held;
+  failuresByEntities.set(entities, failures);
+  return failures;
+}
+
+function sameFailures(
+  left: ReadonlyMap<string, boolean>,
+  right: ReadonlyMap<string, boolean>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const [key, failed] of left) {
+    if (right.get(key) !== failed) return false;
+  }
+  return true;
 }
 
 /** The open task's bots, with their states and the threads written in. */
@@ -416,12 +460,18 @@ export function useArchivedTaskBots(
   return useMemo(
     () =>
       enabled
-        ? archivedTaskBots({
-            chats: rows,
-            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-            uncheckedChatIds,
-          })
-        : [],
+        ? sharedTaskDerivation(
+            archivedByRows,
+            rows,
+            [artifacts, deletedArtifacts, uncheckedChatIds],
+            () =>
+              archivedTaskBots({
+                chats: rows,
+                artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+                uncheckedChatIds,
+              }),
+          )
+        : NO_ARCHIVED_BOTS,
     [artifacts, deletedArtifacts, enabled, rows, uncheckedChatIds],
   );
 }

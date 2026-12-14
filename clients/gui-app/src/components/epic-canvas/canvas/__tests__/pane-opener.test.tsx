@@ -1,3 +1,18 @@
+/**
+ * The pane opener's focus contract on a synthetic root, held by this file:
+ *
+ * - Initial focus: an active pane focuses its search input on a fine pointer
+ *   and leaves focus alone on a coarse one (no software keyboard).
+ * - An explicit focus request reaches an already-mounted or later-mounted
+ *   active pane, the newer request wins, and a canceled mount (StrictMode)
+ *   never steals focus.
+ * - A pane that is not the active group never takes focus.
+ * - The global palette is untouched: its search placeholder and its sub-page
+ *   views carry none of the opener's styling or "No matches" notice.
+ *
+ * The categorized grid is in `pane-opener-grid.test.tsx`; the keyboard, filter
+ * and legacy-query repros are in `pane-opener-chat-filters.test.tsx`.
+ */
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -8,30 +23,46 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { Command, CommandInput, CommandList } from "@/components/ui/command";
+import { SubpageView } from "@/components/command-palette/palette-cmdk";
 import type {
   CommandContext,
   CommandItem,
   CommandSubpage,
 } from "@/lib/commands/types";
+import {
+  resetOpenerFixture,
+  searchInput,
+  spies,
+  stubCoarsePointer,
+  stubRouter,
+  type OpenTileArgs,
+} from "./pane-opener-test-fixture";
 
-const spies = vi.hoisted(() => ({
-  deletedArtifactsAvailable: false,
-  openTileIntoTargetGroup:
-    vi.fn<
-      (args: {
-        readonly tabId: string | null;
-        readonly groupId: string | null;
-      }) => void
-    >(),
-}));
+vi.mock("@/lib/commands/actions", async (importOriginal) => {
+  const { spies } = await import("./pane-opener-test-fixture");
+  return {
+    ...(await importOriginal<typeof import("@/lib/commands/actions")>()),
+    openTileIntoTargetGroup: (args: OpenTileArgs) =>
+      spies.openTileIntoTargetGroup(args),
+  };
+});
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => "host-1",
 }));
 
-vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({
-  useDeletedArtifactsAvailable: () => spies.deletedArtifactsAvailable,
-}));
+vi.mock("@/hooks/epic/use-deleted-artifacts-available", async () => {
+  const { spies } = await import("./pane-opener-test-fixture");
+  return {
+    useDeletedArtifactsAvailable: () => spies.deletedArtifactsAvailable,
+  };
+});
+
+vi.mock("@/components/command-palette/command-palette-context", async () => {
+  const { stubRouter } = await import("./pane-opener-test-fixture");
+  return { useCommandPaletteRouter: () => stubRouter };
+});
 
 const DEEPEST_SUBPAGE: CommandSubpage = {
   id: "open:cat:nested",
@@ -114,7 +145,12 @@ const INNER_SUBPAGE: CommandSubpage = {
 };
 
 vi.mock("@/lib/commands/registry", () => ({
-  getOpenerItems: (ctx: CommandContext): ReadonlyArray<CommandItem> => [
+  getOpenerItems: (ctx: CommandContext): ReadonlyArray<CommandItem> =>
+    fixtureOpenerItems(ctx),
+}));
+
+function fixtureOpenerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
+  return [
     {
       id: "open:leaf",
       label: "Open Leaf",
@@ -143,26 +179,8 @@ vi.mock("@/lib/commands/registry", () => ({
       subpage: INNER_SUBPAGE,
       run: () => undefined,
     },
-  ],
-}));
-
-vi.mock("@/components/command-palette/command-palette-context", () => ({
-  useCommandPaletteRouter: () => ({
-    getPathname: () => "/",
-    navigateHome: () => undefined,
-    navigateSettings: () => undefined,
-    navigateToEpic: () => undefined,
-    navigateToEpicTab: () => undefined,
-    navigateToEpicList: () => undefined,
-    navigateSettingsSection: () => undefined,
-    navigateToTabIntent: () => undefined,
-    goBack: () => undefined,
-    goForward: () => undefined,
-    isHistoryNavAvailable: () => false,
-    canGoBack: () => false,
-    canGoForward: () => false,
-  }),
-}));
+  ];
+}
 
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import {
@@ -173,38 +191,10 @@ import {
 afterEach(() => {
   cleanup();
   resetPaneOpenerFocusForTests();
-  stubCoarsePointer(false);
+  resetOpenerFixture();
   vi.useRealTimers();
   vi.clearAllMocks();
-  spies.deletedArtifactsAvailable = false;
 });
-
-/**
- * The opener's search box. cmdk renders its input as a combobox (same accessor
- * shape the modal palette's tests use), named by the `aria-label` the opener
- * sets.
- */
-function searchInput(): HTMLElement {
-  return screen.getByRole("combobox", { name: "Open into pane" });
-}
-
-/** Keep the global media-query shim deterministic across focus tests. */
-function stubCoarsePointer(coarse: boolean): void {
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: (query: string) => ({
-      matches: coarse && query === "(pointer: coarse)",
-      media: query,
-      onchange: null,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-      addListener: () => undefined,
-      removeListener: () => undefined,
-      dispatchEvent: () => false,
-    }),
-  });
-}
 
 describe("PaneOpener", () => {
   it("renders the opener categories inline in the pane", () => {
@@ -824,5 +814,70 @@ describe("PaneOpener", () => {
       .getByText("Inner Leaf")
       .closest('[data-slot="command-item"]');
     expect(innerLeafRow?.textContent).not.toContain("Remote Box");
+  });
+});
+
+describe("the global palette stays unchanged", () => {
+  it("gives the standalone search input no unconditional placeholder color", () => {
+    const { container } = render(
+      <Command>
+        <CommandInput placeholder="Search" />
+      </Command>,
+    );
+
+    const input = container.querySelector('[data-slot="command-input"]');
+    expect(input).not.toBeNull();
+    expect((input?.getAttribute("class") ?? "").split(/\s+/)).not.toContain(
+      "placeholder:text-muted-foreground",
+    );
+    expect((input?.getAttribute("class") ?? "").split(/\s+/)).toContain(
+      "group-data-[variant=opener]/command:placeholder:text-muted-foreground",
+    );
+  });
+
+  it("shows no No matches notice for a standalone sub-page whose search has no hits", () => {
+    const subpage: CommandSubpage = {
+      id: "global:theme",
+      title: "Change theme",
+      useItems: (): ReadonlyArray<CommandItem> => [
+        {
+          id: "global:theme:a",
+          label: "Alpha theme",
+          description: null,
+          keywords: [],
+          group: "open",
+          scope: "actions",
+          shortcut: null,
+          actionId: null,
+          subpage: null,
+          run: () => undefined,
+        },
+      ],
+    };
+    render(
+      <Command>
+        <CommandInput
+          value="zzzzqx"
+          onValueChange={() => undefined}
+          aria-label="Search commands"
+        />
+        <CommandList>
+          <SubpageView
+            subpage={subpage}
+            ctx={{
+              pathname: "/",
+              router: stubRouter,
+              activeTabId: "tab-1",
+              activeEpicId: null,
+              focusedComposerKind: null,
+              targetGroupId: null,
+            }}
+            onSelect={() => undefined}
+          />
+        </CommandList>
+      </Command>,
+    );
+
+    expect(screen.queryByText("No matches")).toBeNull();
   });
 });

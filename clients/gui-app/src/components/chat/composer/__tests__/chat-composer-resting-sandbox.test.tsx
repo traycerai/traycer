@@ -220,9 +220,13 @@ vi.mock("@/providers/use-runner-host", () => ({
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => ({ getActiveHostId: () => answers.tabHostId }),
 }));
-vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
-  useTabHostId: () => answers.tabHostId,
-}));
+vi.mock(
+  import("@/components/epic-canvas/hooks/use-tab-host-id"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useTabHostId: () => answers.tabHostId,
+  }),
+);
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => [],
 }));

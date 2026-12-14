@@ -158,17 +158,37 @@ async function scrollTopOf(page: Page): Promise<number> {
 
 /**
  * A keyboard jump hands focus to the bubble it landed on, so the next Tab
- * goes to that bubble's own Reply, not to the top of the conversation, and
- * the list does not move under the reader.
+ * goes to that bubble's own Reply, not to the top of the conversation (on a
+ * phone, Enter on the bubble opens its actions with Reply focused), and the
+ * list does not move under the reader.
  */
-async function expectFocusLandedOn(page: Page, root: Locator): Promise<void> {
-  const bubble = root.locator('[tabindex="-1"]').first();
+async function expectFocusLandedOn(
+  page: Page,
+  root: Locator,
+  touch: boolean,
+): Promise<void> {
+  const bubble = root.locator('[tabindex="-1"], [tabindex="0"]').first();
   await expect(bubble).toBeFocused();
   const before = await scrollTopOf(page);
 
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(touch ? "Enter" : "Tab");
   await nextFrames(page, 10);
 
+  if (touch) {
+    // On a phone its actions are the strip over the list: Reply is in it.
+    const onReply = await page.evaluate(() => {
+      const active = document.activeElement;
+      return (
+        active?.getAttribute("aria-label") === "Reply" &&
+        document
+          .querySelector('[data-testid="courier-touch-layer"]')
+          ?.contains(active) === true
+      );
+    });
+    expect(onReply).toBe(true);
+    expect(Math.abs((await scrollTopOf(page)) - before)).toBeLessThanOrEqual(1);
+    return;
+  }
   const onItsReply = await bubble.evaluate((node, selector) => {
     const scroller = node.closest(selector);
     if (scroller === null) throw new Error("no scroller");
@@ -276,7 +296,11 @@ for (const layout of LAYOUTS) {
       await page.keyboard.press("Enter");
 
       await expectLandedAndHeld(page, blockOf(page, MIDDLE_SEND_ID));
-      await expectFocusLandedOn(page, blockOf(page, MIDDLE_SEND_ID));
+      await expectFocusLandedOn(
+        page,
+        blockOf(page, MIDDLE_SEND_ID),
+        layout.touch,
+      );
     });
 
     test("Enter on the bot's focused strip lands on the person's message, and focus with it", async ({
@@ -290,7 +314,11 @@ for (const layout of LAYOUTS) {
       await page.keyboard.press("Enter");
 
       await expectLandedAndHeld(page, rowOf(page, PERSON_QUESTION_ROW));
-      await expectFocusLandedOn(page, rowOf(page, PERSON_QUESTION_ROW));
+      await expectFocusLandedOn(
+        page,
+        rowOf(page, PERSON_QUESTION_ROW),
+        layout.touch,
+      );
     });
 
     test("a strip keeps the same size at rest, on hover and with focus", async ({
@@ -345,7 +373,7 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
   const SPLIT_SEND_ID = "send-split";
   const SPLIT_RECORD = "record-split";
 
-  async function openSplit(page: Page, mode = "1"): Promise<void> {
+  async function openSplit(page: Page, mode: string): Promise<void> {
     await page.goto(`${fixture("courier-quote-jump")}?split=${mode}`);
     await page.waitForFunction(() => window.__quoteJumpProbe?.ready === true);
     await expect(page.locator(SCROLLER)).toBeVisible();
@@ -355,7 +383,7 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
   test("a person-reply jump lands on the send, with the prose not drawn", async ({
     page,
   }) => {
-    await openSplit(page);
+    await openSplit(page, "1");
     await page.evaluate(
       ([messageId, snippet]) => {
         window.__quoteJumpProbe?.requestJump({
@@ -414,7 +442,7 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
   test("a plain message jump to the same record lands on its trailing row", async ({
     page,
   }) => {
-    await openSplit(page);
+    await openSplit(page, "1");
     await page.evaluate((messageId) => {
       window.__quoteJumpProbe?.requestJump({ kind: "message", messageId });
     }, SPLIT_RECORD);
@@ -425,5 +453,50 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
     expect(
       await page.evaluate(() => window.__quoteJumpProbe?.landings()),
     ).toEqual([SPLIT_TRAILING_ROW]);
+  });
+});
+
+test.describe("a reply to a bot message starting with bold markdown", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("shows clean text in the reply strip and reply bar and still jumps to the answered message", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("courier-quote-jump")}?markdown=bold`);
+    await page.waitForFunction(() => window.__quoteJumpProbe?.ready === true);
+    await expect(page.locator(SCROLLER)).toBeVisible();
+    await expect(page.locator(STRIP)).toHaveCount(2);
+    await nextFrames(page, 4);
+
+    const personStrip = stripOf(page, PERSON_STRIP_TEXT);
+    const replyBar = page.getByTestId("courier-reply-bar");
+
+    await expect(personStrip).toBeVisible();
+    await expect(personStrip).toContainText(
+      "The database change (cloud, staging first):",
+    );
+    await expect(personStrip).not.toContainText("*");
+
+    await expect(replyBar).toBeVisible();
+    await expect(replyBar).toContainText(
+      "The database change (cloud, staging first):",
+    );
+    await expect(replyBar).not.toContainText("*");
+
+    // The quoted turn is far above the reader, not on screen.
+    await expect(rowOf(page, BOT_TURN_ROW)).toHaveCount(0);
+
+    await personStrip.click();
+
+    await expect(
+      page.getByText("The database change", { exact: false }).first(),
+    ).toBeVisible();
+    await expectLandedAndHeld(page, blockOf(page, MIDDLE_SEND_ID));
+    expect(await page.evaluate(() => window.__quoteJumpProbe?.jumps())).toEqual(
+      [{ kind: "block", blockId: MIDDLE_SEND_ID }],
+    );
+    expect(
+      await page.evaluate(() => window.__quoteJumpProbe?.landings()),
+    ).toEqual([BOT_TURN_ROW]);
   });
 });

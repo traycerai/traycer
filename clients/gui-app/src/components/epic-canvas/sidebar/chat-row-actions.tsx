@@ -75,8 +75,8 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   describeTreeDeleteDisclosure,
-  type TreeDeleteDisclosure,
   selectNestedAgentsKnown,
+  type TreeDeleteDisclosure,
 } from "@/lib/epic-tree-cascade";
 import { useEpicNodeArchived, useEpicNodeHostId } from "@/lib/epic-selectors";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";

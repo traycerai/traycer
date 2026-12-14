@@ -191,6 +191,7 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
         selection: null,
         setSelection: () => undefined,
         resolvedHostId: landingTarget.resolvedHostId,
+        readResolvedHostId: () => landingTarget.resolvedHostId,
         isPinned: testState.composerIsPinned,
         latchOnFirstUse: () => undefined,
       },
@@ -550,11 +551,21 @@ vi.mock("@/hooks/epic/use-epic-create-mutation", () => ({
   useEpicCreateForClient: () => ({ isPending: testState.createPending }),
 }));
 // Nothing is staged in this suite: the staged send takes no submit.
-vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
-  useStagedSandboxHandoff: () => undefined,
-  useOpenLandingStagedTerminal: () => vi.fn(),
-}));
+vi.mock(
+  "@/components/composer/use-staged-sandbox-send",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/composer/use-staged-sandbox-send")
+      >();
+    return {
+      useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+      useStagedSandboxHandoff: () => undefined,
+      useOpenLandingStagedTerminal: () => vi.fn(),
+      stagedHandoffRetryBusy: actual.stagedHandoffRetryBusy,
+    };
+  },
+);
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
   useHostClient: () => null,

@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -19,17 +19,34 @@ import {
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
+  setLandingDraftDesktopProjectionBridge,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import * as landingSendsPort from "@/lib/persist/landing-sends-port";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import * as landingImageStore from "@/lib/composer/landing-image-store";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
+import {
   LANDING_SURFACE,
   TYPED,
   WORK_PROFILE,
   clickComposerSend,
+  composerPlacedHostId,
+  editComposerContent,
   mountComposer,
+  prepareComposerContent,
   payloadAt,
   payloadProfileId,
   recordedProfiles,
   sharedComposerMocks,
   submitShownProfile,
   selectCodexHarness,
+  setComposerPlacementFollowsEffective,
   setComposerPlacementHostless,
   setCodexProviderQuery,
   typeComposerContent,
@@ -40,6 +57,126 @@ import {
 const { host, createEpic } = sharedComposerMocks();
 
 describe("a signed-out Terminal login submitted from the landing composer", () => {
+  it("does not time a desktop press out while main's copy of the draft catches up", async () => {
+    const flushStarted = Promise.withResolvers<void>();
+    const flushGate = Promise.withResolvers<void>();
+    const desktopSends = vi
+      .spyOn(landingSendsPort, "desktopLandingSends")
+      .mockReturnValue(true);
+    setLandingDraftDesktopProjectionBridge({
+      update: () => Promise.resolve(),
+      flush: () => {
+        flushStarted.resolve();
+        return flushGate.promise;
+      },
+      dispose: () => undefined,
+    });
+
+    try {
+      mountComposer(null, null);
+      await prepareComposerContent();
+      vi.useFakeTimers();
+      vi.setSystemTime(10_000);
+
+      fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+      await flushStarted.promise;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
+      });
+      // The Send's deadline starts at its create, after this wait.
+      expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    } finally {
+      flushGate.resolve();
+      setLandingDraftDesktopProjectionBridge(null);
+      desktopSends.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("creates a web task whose image read outlasts the Send deadline, which starts only once the content is final", async () => {
+    const imageReadGate = Promise.withResolvers<void>();
+    const imageReadStarted = Promise.withResolvers<void>();
+    const desktopSends = vi
+      .spyOn(landingSendsPort, "desktopLandingSends")
+      .mockReturnValue(false);
+    installFreshIndexedDb();
+    const bytes = new Uint8Array([3, 5, 8, 13]);
+    const imageWrite = landingImageStore.startImageWrite();
+    const hash = await imageWrite.put(bytes);
+    imageWrite.end();
+    landingImageStore.releaseSession(hash);
+    const imageContent: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "deadline-image",
+                fileName: "deadline-image.png",
+                hash,
+                mimeType: "image/png",
+                size: bytes.byteLength,
+                byHashEligible: true,
+              },
+            },
+            { type: "text", text: "send this image" },
+          ],
+        },
+      ],
+    };
+    const readImageBytes = landingImageStore.getImageBytes;
+    const imageReadCompleted = Promise.withResolvers<void>();
+    const readSpy = vi
+      .spyOn(landingImageStore, "getImageBytes")
+      .mockImplementation(async (requestedHash) => {
+        imageReadStarted.resolve();
+        await imageReadGate.promise;
+        // Settled either way; a rejected read still reaches the Send.
+        try {
+          return await readImageBytes(requestedHash);
+        } finally {
+          imageReadCompleted.resolve();
+        }
+      });
+
+    try {
+      mountComposer(null, null);
+      await prepareComposerContent();
+      editComposerContent(imageContent);
+      await waitFor(() =>
+        expect(useLandingDraftStore.getState().drafts[0]?.content).toEqual(
+          imageContent,
+        ),
+      );
+      const sendButton = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Submit landing",
+      });
+      await waitFor(() => expect(sendButton.disabled).toBe(false));
+      vi.useFakeTimers({ toFake: ["Date"] });
+
+      fireEvent.click(sendButton);
+      await imageReadStarted.promise;
+      vi.setSystemTime(Date.now() + HELD_LANDING_SEND_DEADLINE_MS + 1);
+
+      await act(async () => {
+        imageReadGate.resolve();
+        await imageReadCompleted.promise;
+      });
+      await waitFor(() => expect(createEpic).toHaveBeenCalledOnce());
+      expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+    } finally {
+      imageReadGate.resolve();
+      readSpy.mockRestore();
+      desktopSends.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("runs the first message on the signed-in profile and stores Terminal as last-run", async () => {
     mountComposer(null, null);
     const request = await submitShownProfile(WORK_PROFILE);
@@ -60,6 +197,28 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
       globalProfileId: null,
       epicProfileId: null,
     });
+  });
+
+  it("dispatches a placement that follows the effective host on that host", async () => {
+    // The effective computer is not the harness's default placement host.
+    const computer = {
+      hostId: "effective-computer",
+      kind: "remote",
+      teamOwned: false,
+      route: "relay",
+    } as const;
+    setComposerPlacementFollowsEffective(true);
+    const authority = mountTestSelectionAuthority({
+      hosts: [computer],
+      readyComputers: [computer.hostId],
+    });
+    expect(authority.snapshot().effectiveHostId).toBe(computer.hostId);
+    expect(host.placementHostId).not.toBe(computer.hostId);
+    mountComposer(null, null);
+    await submitShownProfile(WORK_PROFILE);
+
+    expect(composerPlacedHostId()).toBe(computer.hostId);
+    expect(host.createDispatchHostIds).toEqual([computer.hostId]);
   });
 
   it("records the profile in last-run when the person picked it", async () => {
@@ -156,6 +315,15 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
   });
 
   it("holds a staged send on an uncached source error until the named account is available", async () => {
+    // The harness signs user-a in; a staged send is handed to its task only
+    // while this window's account stores are that account's too, as they are
+    // once a person is signed in.
+    const previousTarget = boundAccountPreferences();
+    bindAccountPreferences({
+      accountId: "user-a",
+      legacyEmail: "user-a@example.com",
+    });
+    onTestFinished(() => bindAccountPreferences(previousTarget));
     updateProvidersQuery({
       providers: undefined,
       status: "error",

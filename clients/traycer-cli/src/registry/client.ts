@@ -9,11 +9,15 @@ import {
 } from "./download-cache";
 import {
   downloadToFile,
+  fetchBytesFromOrigins,
+  fetchOptionalSidecarText,
   fetchText,
-  fetchTextFromOrigins,
+  type FetchOptions,
   type NetworkHeartbeat,
   type NetworkHeartbeatListener,
 } from "./fetch-resource";
+import type { MldsaSidecarCheck } from "./minisign";
+import { MLDSA_SIDECAR_SUFFIX } from "@traycer-clients/shared/release-verify/mldsa";
 import { resolveCliVersion } from "../cli-version";
 import {
   evaluateHostClientFloor,
@@ -390,7 +394,39 @@ export async function createRegistryClient(
             emitRegistryHeartbeat(opts.onProgress, "archive", heartbeat),
         });
         transferred = true;
-        const verified = await fetchTextFromOrigins(
+        const fetchDocument =
+          opts.transport === null
+            ? null
+            : (url: string, options: FetchOptions) =>
+                transport.fetchText({ url, onHeartbeat: options.onHeartbeat });
+        const onSignatureHeartbeat = (heartbeat: NetworkHeartbeat): void =>
+          emitRegistryHeartbeat(opts.onProgress, "signature", heartbeat);
+        // The countersignature comes from the origin that served the
+        // minisign signature it covers.
+        const mldsaSidecarCheck = (
+          signatureUrl: string,
+          signal: AbortSignal,
+        ): MldsaSidecarCheck | null => {
+          const keys = trustedKeySet.mldsaKeys;
+          if (keys === null) return null;
+          const sidecarUrl = mldsaSidecarUrl(signatureUrl);
+          return {
+            readSidecar: () =>
+              fetchOptionalSidecarText(
+                sidecarUrl,
+                { signal, onHeartbeat: onSignatureHeartbeat },
+                fetchDocument,
+              ),
+            sidecarSourceLabel: sidecarUrl,
+            keys,
+          };
+        };
+        // One origin's trust verdict outlives another origin's outage,
+        // whichever order the origins are tried in: the verdict condemns the
+        // archive, the outage says nothing about it. A terminal error
+        // (shutdown, the budget) still ends the search as itself.
+        let trustFailure: unknown = null;
+        const verified = await fetchBytesFromOrigins(
           [
             asset.signatureUrl,
             ...(asset.mirrors ?? []).map((mirror) => mirror.signatureUrl),
@@ -398,23 +434,28 @@ export async function createRegistryClient(
           {
             signal: null,
             resource: "metadata",
-            onHeartbeat: (heartbeat) =>
-              emitRegistryHeartbeat(opts.onProgress, "signature", heartbeat),
+            onHeartbeat: onSignatureHeartbeat,
           },
-          async (signatureText, signatureSourceLabel) =>
-            verifyLocalAsset({
-              archivePath,
-              sizeBytes: asset.sizeBytes,
-              sha256: asset.sha256,
-              publicKeyId: asset.publicKeyId,
-              signatureText,
-              signatureSourceLabel,
-              trustedKeys: trustedKeySet.keys,
-            }),
-          opts.transport === null
-            ? null
-            : (url, options) =>
-                transport.fetchText({ url, onHeartbeat: options.onHeartbeat }),
+          async (signature, signatureSourceLabel, signal) => {
+            try {
+              return await verifyLocalAsset({
+                archivePath,
+                sizeBytes: asset.sizeBytes,
+                sha256: asset.sha256,
+                publicKeyId: asset.publicKeyId,
+                signature,
+                signatureSourceLabel,
+                trustedKeys: trustedKeySet.keys,
+                mldsa: mldsaSidecarCheck(signatureSourceLabel, signal),
+              });
+            } catch (err) {
+              if (isTrustFailure(err)) trustFailure = err;
+              throw trustFailure !== null && isOriginUnavailable(err)
+                ? trustFailure
+                : err;
+            }
+          },
+          fetchDocument,
         );
         succeeded = true;
         logger.info("Registry download and verification completed", {
@@ -594,12 +635,30 @@ function registryHeartbeatMessage(
 // Whether a post-transfer failure condemns the bytes on disk. The verify
 // chain reports `HOST_VERIFY_FAILED` for everything that makes an archive
 // untrustworthy (a signature that does not check out, a keyId the manifest
-// does not pin); a network failure fetching the signature reports
-// `REGISTRY_UNAVAILABLE` and says nothing about the archive itself.
+// does not pin, a required ML-DSA sidecar the origin does not have); a
+// network failure fetching a signature reports `REGISTRY_UNAVAILABLE` and
+// says nothing about the archive itself.
 function isTrustFailure(err: unknown): boolean {
   return (
     err instanceof CliError && err.code === CLI_ERROR_CODES.HOST_VERIFY_FAILED
   );
+}
+
+function isOriginUnavailable(err: unknown): boolean {
+  return (
+    err instanceof CliError && err.code === CLI_ERROR_CODES.REGISTRY_UNAVAILABLE
+  );
+}
+
+// The countersignature is the signature resource's sibling: the suffix goes
+// on the URL's path, never into its host, query or fragment. Appending the
+// suffix to the URL's own bytes is kept whenever it names exactly that
+// sibling, so a URL ending in its path is requested byte for byte as before.
+function mldsaSidecarUrl(signatureUrl: string): string {
+  const sibling = new URL(signatureUrl);
+  sibling.pathname = `${sibling.pathname}${MLDSA_SIDECAR_SUFFIX}`;
+  const appended = `${signatureUrl}${MLDSA_SIDECAR_SUFFIX}`;
+  return URL.parse(appended)?.href === sibling.href ? appended : sibling.href;
 }
 
 function archiveBasenameFromUrl(url: string): string {

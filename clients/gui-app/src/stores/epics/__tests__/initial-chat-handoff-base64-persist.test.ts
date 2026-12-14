@@ -6,7 +6,6 @@ import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   migrateInitialChatHandoffState,
   useInitialChatHandoffStore,
-  type InitialChatHandoff,
 } from "../initial-chat-handoff-store";
 
 const STORAGE_KEY = persistKey(STORE_KEYS.initialChatHandoff);
@@ -94,9 +93,7 @@ describe("initial-chat-handoff store: base64 strip at the persist boundary", () 
     );
     expect(rawPartialized).toBeDefined();
     if (rawPartialized === undefined) return;
-    const partialized = rawPartialized as {
-      readonly handoffs: Readonly<Record<string, InitialChatHandoff>>;
-    };
+    const partialized = rawPartialized;
 
     const handoffs = partialized.handoffs;
     const keys = Object.keys(handoffs);

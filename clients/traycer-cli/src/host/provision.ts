@@ -1369,6 +1369,7 @@ async function commitInstall(
       : undefined;
   const handle = opts.registerService
     ? createServiceInstallLifecycle({
+        stagedUpdate: false,
         environment: opts.runtime.environment,
         command: "host ensure",
         bootstrap: {

@@ -584,7 +584,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
       const stopped =
         operation === "restart"
           ? controller.restart(label)
-          : controller[operation](label, { force: false });
+          : controller[operation](label, { force: false, stagedUpdate: false });
 
       await expect(stopped).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_BUSY,
@@ -615,6 +615,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
 
       await expect(
         controller.stopForRestart(labelFor("ai.traycer.host.dev"), {
+          stagedUpdate: false,
           force: false,
           shutdownMode: "require-cooperative",
         }),
@@ -648,7 +649,11 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
 
     const stopping = controller.stopForRestart(
       labelFor("ai.traycer.host.dev"),
-      { force: false, shutdownMode: "require-cooperative" },
+      {
+        stagedUpdate: false,
+        force: false,
+        shutdownMode: "require-cooperative",
+      },
     );
     await started;
     expect(commands.map((call) => call.join(" "))).toEqual([
@@ -671,6 +676,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     const label = labelFor("ai.traycer.host.dev");
 
     const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
       force: false,
       shutdownMode: "require-cooperative",
     });
@@ -710,6 +716,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     const label = labelFor("ai.traycer.host.dev");
 
     const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
       force: false,
       shutdownMode: "require-cooperative",
     });
@@ -767,6 +774,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     const label = labelFor("ai.traycer.host.dev");
 
     const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
       force: false,
       shutdownMode: "require-cooperative",
     });
@@ -804,7 +812,10 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     });
     const label = labelFor("ai.traycer.host.dev");
 
-    const stopped = await controller.stopForRestart(label, { force: false });
+    const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
+      force: false,
+    });
     await controller.relaunchAfterRestart(label, stopped);
 
     expect(stopped).toEqual({ forcedRecycle: false });
@@ -835,6 +846,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     const { controller, commands } = recordingController();
 
     await controller.stopForRestart(labelFor("ai.traycer.host.dev"), {
+      stagedUpdate: false,
       force: false,
     });
 
@@ -855,7 +867,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
 
     const stopped = await controller.stopForRestart(
       labelFor("ai.traycer.host.dev"),
-      { force: false },
+      { stagedUpdate: false, force: false },
     );
 
     const flat = commands.map((c) => c.join(" "));
@@ -887,7 +899,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
 
     const stopped = await controller.stopForRestart(
       labelFor("ai.traycer.host.dev"),
-      { force: false },
+      { stagedUpdate: false, force: false },
     );
 
     expect(stopped.forcedRecycle).toBe(true);
@@ -922,7 +934,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     const tornStartedAt = Date.now();
     const tornStop = await torn.controller.stopForRestart(
       labelFor("ai.traycer.host.dev"),
-      { force: false },
+      { stagedUpdate: false, force: false },
     );
     const tornElapsedMs = Date.now() - tornStartedAt;
 
@@ -932,7 +944,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     const goneStartedAt = Date.now();
     const goneStop = await gone.controller.stopForRestart(
       labelFor("ai.traycer.host.dev"),
-      { force: false },
+      { stagedUpdate: false, force: false },
     );
     const goneElapsedMs = Date.now() - goneStartedAt;
 
@@ -969,7 +981,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
 
     const stopped = await controller.stopForRestart(
       labelFor("ai.traycer.host.dev"),
-      { force: false },
+      { stagedUpdate: false, force: false },
     );
 
     // Proven gone from the identity captured BEFORE the signal.
@@ -997,6 +1009,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     function stopInScope(controller: ServiceController): Promise<unknown> {
       return withStopTarget("host restart", "dev", CONFIRMED_HOST, () =>
         controller.stopForRestart(labelFor("ai.traycer.host.dev"), {
+          stagedUpdate: false,
           force: false,
         }),
       );
@@ -1216,7 +1229,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
 
       const stopped = await controller.stopForRestart(
         labelFor("ai.traycer.host.dev"),
-        { force: false },
+        { stagedUpdate: false, force: false },
       );
 
       const flat = commands.map((c) => c.join(" "));
@@ -1234,7 +1247,10 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     // is the true proposition.
     const { controller, commands } = recordingController();
 
-    await controller.stop(labelFor("ai.traycer.host.dev"), { force: false });
+    await controller.stop(labelFor("ai.traycer.host.dev"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     const flat = commands.map((c) => c.join(" "));
     expect(flat.some((c) => /systemctl --user stop\b/.test(c))).toBe(true);

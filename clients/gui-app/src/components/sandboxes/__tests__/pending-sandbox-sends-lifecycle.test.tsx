@@ -3277,44 +3277,141 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     return wake;
   }
 
-  it.each(["queue", "Details"])(
+  async function loseQueuedResume() {
+    const wake = await observeRealWake();
+    await seedClaim("chat", "uncertain", SANDBOX_ID);
+    answerSandboxRows([unresumedRow()], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mocks.listSandboxes.mockImplementation(() =>
+      Promise.resolve(listAnswers([unresumedRow()])),
+    );
+    mocks.runSandboxVerb.mockResolvedValue({
+      kind: "network-error",
+      detail: "the request never completed (TimeoutError)",
+    });
+    mount();
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+    await screen.findByText("Cannot confirm yet");
+    answerSandboxRows([unresumedRow()], FRESH + 1);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    return wake.mock.calls[0];
+  }
+
+  async function joinFromTerminal() {
+    const [{ client }, binding] = await loseQueuedResume();
+    if (!binding) throw new Error("Expected the queue's binding");
+    const key = newConversationSurfaceKey("other-task");
+    const staged = useStagedSandboxStore.getState();
+    staged.stage(key, RESUME_TARGET);
+    staged.report(key, { openTerminal: true });
+    const real = await vi.importActual<typeof sandboxWake>(
+      "@/lib/sandboxes/sandbox-wake",
+    );
+    const { runStagedSandbox } =
+      await import("@/lib/sandboxes/staged-sandbox-run");
+    const run = () =>
+      runStagedSandbox(
+        key,
+        false,
+        { taskId: null, resume: false, press: true },
+        {
+          auth: binding.auth,
+          directory: binding.directory,
+          queryClient: client,
+          userId: useAuthStore.getState().contextMetadata?.userId ?? null,
+          wake: (host, gesture, signal) =>
+            real.startSandboxWake({ client, signal }, binding, host, gesture),
+          readSettings: () => Promise.resolve(appliedSettings),
+          refreshFleet: vi.fn(),
+          sleep: () => Promise.reject(new Error("unexpected poll")),
+          windowSurfaceKey: () => key,
+          now: Date.now,
+        },
+      );
+    await act(run);
+    expect(readStagedSandbox(key)?.failure).toMatchObject({
+      kind: "unconfirmed",
+      source: "suspended",
+      previousAt: 100,
+    });
+    expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(1);
+    return run;
+  }
+
+  it("keeps a joined Resume available when the queue cannot save its repeat", async () => {
+    const check = await joinFromTerminal();
+    const sendKey = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      SEND_ID,
+    );
+    const write = localStorage.setItem.bind(localStorage);
+    let refused = false;
+    const storage = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === sendKey && value.includes('"resent":true')) {
+          refused = true;
+          throw new DOMException("full", "QuotaExceededError");
+        }
+        write(key, value);
+      });
+    try {
+      await act(check);
+      expect(refused).toBe(true);
+      expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(1);
+    } finally {
+      storage.mockRestore();
+    }
+    await act(check);
+    expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares a joined Resume between a pending terminal check and the queue", async () => {
+    const check = await joinFromTerminal();
+    const answer = deferred<{ kind: "network-error"; detail: string }>();
+    mocks.runSandboxVerb.mockReturnValueOnce(answer.promise);
+    const checking = check();
+    await waitFor(() => expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(2));
+    const before = mocks.refetchSandboxes.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(mocks.refetchSandboxes.mock.calls.length).toBeGreaterThan(before);
+    await act(async () => {
+      answer.resolve({ kind: "network-error", detail: "offline" });
+      await checking;
+    });
+    expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(2);
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it.each(["queue", "Details", "Open terminal"])(
     "checks a timed-out queued Resume once via %s and retains the check across a reload",
     async (surface) => {
-      const wake = await observeRealWake();
-      await seedClaim("chat", "uncertain", SANDBOX_ID);
-      answerSandboxRows([unresumedRow()], FRESH);
-      answerHost(SANDBOX_HOST, CODEX_READY);
-      mocks.listSandboxes.mockResolvedValue(listAnswers([unresumedRow()]));
-      mocks.runSandboxVerb.mockResolvedValue({
-        kind: "network-error",
-        detail: "the request never completed (TimeoutError)",
-      });
-      mount();
-      fireEvent.click(
-        await screen.findByTestId("pending-sandbox-dispatch-retry"),
-      );
-      await screen.findByText("Cannot confirm yet");
-      answerSandboxRows([unresumedRow()], FRESH + 1);
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-      if (surface === "Details") {
-        const { client } = wake.mock.calls[0][0];
-        const repeat = vi.fn();
-        const view = renderHook(
-          () => useSandboxActionCheck(SANDBOX_ID, "resume", repeat),
-          {
-            wrapper: ({ children }) => (
-              <QueryClientProvider client={client}>
-                {children}
-              </QueryClientProvider>
-            ),
-          },
-        );
-        await act(() => view.result.current());
-        expect(repeat).not.toHaveBeenCalled();
+      if (surface === "Open terminal") {
+        const check = await joinFromTerminal();
+        await act(check);
       } else {
-        const check = screen.getByRole("button", { name: "Check again" });
-        fireEvent.click(check);
-        fireEvent.click(check);
+        const [{ client }] = await loseQueuedResume();
+        if (surface === "Details") {
+          const repeat = vi.fn();
+          const view = renderHook(
+            () => useSandboxActionCheck(SANDBOX_ID, "resume", repeat),
+            {
+              wrapper: ({ children }) => (
+                <QueryClientProvider client={client}>
+                  {children}
+                </QueryClientProvider>
+              ),
+            },
+          );
+          await act(() => view.result.current());
+          expect(repeat).not.toHaveBeenCalled();
+        } else {
+          const check = screen.getByRole("button", { name: "Check again" });
+          fireEvent.click(check);
+          fireEvent.click(check);
+        }
       }
       await waitFor(() =>
         expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(2),
@@ -3322,9 +3419,13 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       expect(mocks.runSandboxVerb.mock.calls[1]?.slice(0, 3)).toEqual([
         SANDBOX_ID,
         "resume",
-        "send",
+        surface === "Open terminal" ? "open-terminal" : "send",
       ]);
       await reloadPendingSandboxStores();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID].dispatch
+          ?.wakeUnconfirmed?.resent,
+      ).toBe(true);
       mount();
       const before = mocks.refetchSandboxes.mock.calls.length;
       fireEvent.click(
@@ -5955,7 +6056,9 @@ describe("the queued-send strip once its sandbox is proved gone", () => {
       const id = await useStagedSandboxStore
         .getState()
         .requestRetry(SURFACE, "user-1", action);
-      if (id === null) throw new Error("the request was not recorded");
+      // A retry aimed at a sandbox proved gone is never recorded.
+      if (gone) expect(id).toBeNull();
+      else if (id === null) throw new Error("the request was not recorded");
       mount();
       await settleAsyncWork();
 

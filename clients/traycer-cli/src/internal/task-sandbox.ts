@@ -12,14 +12,13 @@ import {
   createSandboxViaHttp,
   ensureSandboxAwake,
   sandboxWakeCapacityRefusalMessage,
-  SANDBOX_WAKE_TIMEOUT_DETAIL,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
   isSandboxAsleep,
   isSandboxTerminalState,
   listSandboxesViaHttpWithSignal,
   runSandboxVerbViaHttpWithSignal,
-  type SandboxWakeBudget,
+  type SandboxWaitOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { fetchTeamEnvironmentViaHttp } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import { sandboxDefaultsOf } from "@traycer-clients/shared/sandboxes/sandbox-defaults";
@@ -35,22 +34,28 @@ import {
 import { stagedSandboxName } from "@traycer-clients/shared/sandboxes/staged-sandbox-name";
 import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
 import { config } from "../config";
-import { CliError, cliError, CLI_ERROR_CODES } from "../runner/errors";
+import {
+  CliError,
+  cliError,
+  CLI_ERROR_CODES,
+  CommandCancelled,
+  type CancelSignal,
+} from "../runner/errors";
+import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { CommandContext } from "../runner/runner";
 import { flushStdio, writeStderr } from "../runner/std-write";
 import type { TaskSandboxPlan } from "../store/task-create-keys";
 import { cliIapProxyToken } from "./iap-proxy-token";
 import {
   checkedTaskBearer,
+  signInChanged,
   unreachableTaskHost,
   waitForTaskHost,
   type TaskCloud,
 } from "./task-placement";
 
-const WAKE_TIMEOUT_MS = 120_000;
-const CREATE_READY_TIMEOUT_MS = 360_000;
-const WINDOWS_CREATE_READY_TIMEOUT_MS = 18 * 60_000;
 const WAKE_POLL_INTERVAL_MS = 2_000;
+const CANCEL_SIGNALS: readonly CancelSignal[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 
 interface SandboxRunSelection {
   readonly harnessId: string;
@@ -120,7 +125,7 @@ export async function planTaskSandbox(
   if (catalogue.kind !== "ok") {
     throw sandboxError("couldn't read sandbox sizes and prices. Try again.");
   }
-  await checkTraycerSandboxModel(cloud, proxy, selection);
+  await checkTraycerSandboxModel(cloud, selection);
   const environmentId = environment?.environmentId ?? null;
   const defaultsEnvironment = environmentId ?? cloud.user.environments.personal;
   await checkedTaskBearer(cloud);
@@ -175,15 +180,18 @@ export async function planTaskSandbox(
 
 async function checkTraycerSandboxModel(
   cloud: TaskCloud,
-  proxy: string | null,
   selection: SandboxRunSelection,
 ): Promise<void> {
   if (selection.harnessId !== "traycer" || selection.model === null) return;
   const models = await cloud.sendTask({
     signal: null,
     bearer: null,
-    send: (token) =>
-      fetchTraycerModelsViaHttp(config.serverBaseUrl, token, proxy),
+    send: async (token) =>
+      fetchTraycerModelsViaHttp(
+        config.serverBaseUrl,
+        token,
+        await cliIapProxyToken(),
+      ),
     isUnauthorized: isUnauthorized401,
   });
   if (models.kind !== "ok") {
@@ -244,9 +252,7 @@ export async function createTaskSandbox(
     case "ok": {
       const sandbox = answer.accepted.sandbox;
       if (isSandboxTerminalState(sandbox.state)) {
-        throw new TaskSandboxNeedsFreshKeyError(
-          "the sandbox is no longer available.",
-        );
+        throw terminalSandboxError(sandbox);
       }
       return sandbox;
     }
@@ -263,7 +269,7 @@ export async function createTaskSandbox(
         "couldn't create the sandbox with this sign-in. Sign in and retry.",
       );
     case "refused": {
-      const message = `couldn't create the sandbox (${answer.code}).`;
+      const message = `couldn't create the sandbox (${answer.failureCode ?? answer.code}).`;
       if (createAnswerNeedsFreshKey(answer)) {
         throw new TaskSandboxNeedsFreshKeyError(message);
       }
@@ -284,22 +290,27 @@ export async function readyTaskSandbox(
   accepted: SandboxSummary | null,
   selection: SandboxRunSelection | null,
 ): Promise<HostListItem> {
-  const proxy = await cliIapProxyToken();
-  const wakeLifetime = new AbortController();
   const read = async (signal: AbortSignal | null) => {
-    if (isAborted(signal)) return undefined;
     const result = await cloud.sendTask({
       signal,
       bearer: null,
-      send: (token) =>
-        listSandboxesViaHttpWithSignal(
+      send: async (token) => {
+        const proxy = await cliIapProxyToken();
+        signal?.throwIfAborted();
+        return listSandboxesViaHttpWithSignal(
           config.serverBaseUrl,
           token,
           proxy,
           signal,
-        ),
+        );
+      },
       isUnauthorized: isUnauthorized401,
     });
+    if (
+      result.kind === "unauthorized" ||
+      (result.kind === "refused" && result.status === 403)
+    )
+      throw signInChanged();
     return result.kind === "ok"
       ? (result.response.sandboxes.find(
           (sandbox) => sandbox.hostId === hostId,
@@ -309,60 +320,91 @@ export async function readyTaskSandbox(
   const initial = accepted ?? (await read(null));
   if (initial === null || initial === undefined) throw unreachableTaskHost();
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
-    await checkTraycerSandboxModel(cloud, proxy, selection);
+    await checkTraycerSandboxModel(cloud, selection);
   }
   let last = initial;
-  const createReadyTimeoutMs =
-    initial.os === "windows"
-      ? WINDOWS_CREATE_READY_TIMEOUT_MS
-      : CREATE_READY_TIMEOUT_MS;
-  const answer = await ensureSandboxAwake({
-    initial: {
-      sandboxId: initial.id,
-      state: initial.state,
-      frozen: initial.frozen,
-    },
-    wake: async (sandboxId, verb, timeoutMs) => {
-      const deadline = Date.now() + timeoutMs;
-      return cloud.sendTask({
-        signal: wakeLifetime.signal,
-        bearer: null,
-        send: (token) => {
-          const remaining = deadline - Date.now();
-          if (remaining <= 0 || wakeLifetime.signal.aborted)
-            return Promise.resolve({
-              kind: "network-error",
-              detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
-            });
-          return runSandboxVerbViaHttpWithSignal(
-            config.serverBaseUrl,
-            token,
-            proxy,
-            sandboxId,
-            verb,
-            "send",
-            remaining,
-            wakeLifetime.signal,
-          );
-        },
-        isUnauthorized: isUnauthorized401,
-      });
-    },
-    readFacts: async () => {
-      const row = await read(wakeLifetime.signal);
-      if (row === null) return null;
-      if (row !== undefined) last = row;
-      return { sandboxId: last.id, state: last.state, frozen: last.frozen };
-    },
-    sleep: delay,
-    now: Date.now,
-    pollIntervalMs: WAKE_POLL_INTERVAL_MS,
-    timeoutMs: Math.max(
-      initial.state === "creating" ? createReadyTimeoutMs : WAKE_TIMEOUT_MS,
-      initial.wakeBudgetMs ?? 0,
-    ),
-    startBudget: (ms) => startWakeBudget(ms, wakeLifetime),
+  let lastState = initial.state;
+  let reported: SandboxSummary["state"] | null = null;
+  const reportWaiting = ({ state, frozen }: SandboxSummary): void => {
+    if (
+      state === reported ||
+      state === "awake" ||
+      frozen ||
+      isSandboxTerminalState(state)
+    )
+      return;
+    reported = state;
+    reportBoundedWait(`waiting for the sandbox to be ready (${state})`);
+  };
+  const waiting = new AbortController();
+  const stoppedBy: { signal: CancelSignal | null } = { signal: null };
+  const listeners = CANCEL_SIGNALS.map((signal) => {
+    const onSignal = (): void => {
+      stoppedBy.signal = signal;
+      waiting.abort();
+    };
+    process.on(signal, onSignal);
+    return () => process.off(signal, onSignal);
   });
+  let answer: SandboxWaitOutcome;
+  try {
+    reportWaiting(initial);
+    answer = await ensureSandboxAwake({
+      initial,
+      wake: async (sandboxId, verb, timeoutMs) => {
+        const result = await cloud.sendTask({
+          signal: waiting.signal,
+          bearer: null,
+          send: async (token) => {
+            const proxy = await cliIapProxyToken();
+            waiting.signal.throwIfAborted();
+            return runSandboxVerbViaHttpWithSignal(
+              config.serverBaseUrl,
+              token,
+              proxy,
+              sandboxId,
+              verb,
+              "send",
+              timeoutMs,
+              waiting.signal,
+            );
+          },
+          isUnauthorized: isUnauthorized401,
+        });
+        if (result.kind === "unauthorized") throw signInChanged();
+        // The reply can inform Ctrl-C before the first poll. Only a list
+        // read can establish that the host is ready to dial.
+        if (result.kind === "ok" && result.state !== null)
+          lastState = result.state;
+        return result;
+      },
+      readFacts: async () => {
+        const row = await read(waiting.signal).catch((error: unknown) => {
+          if (
+            error instanceof CliError &&
+            error.code === CLI_ERROR_CODES.AUTH_NETWORK
+          )
+            return undefined;
+          throw error;
+        });
+        if (row === null || row === undefined) return row;
+        if (row.lastTransitionAt < last.lastTransitionAt) return undefined;
+        if (
+          row.lastTransitionAt > last.lastTransitionAt ||
+          row.state !== last.state
+        )
+          lastState = row.state;
+        last = row;
+        reportWaiting(last);
+        return last;
+      },
+      sleep: delay,
+      pollIntervalMs: WAKE_POLL_INTERVAL_MS,
+      signal: waiting.signal,
+    });
+  } finally {
+    for (const remove of listeners) remove();
+  }
   switch (answer.kind) {
     case "awake":
       if (last.guestConfigured === false) {
@@ -371,29 +413,68 @@ export async function readyTaskSandbox(
         );
       }
       return waitForTaskHost(cloud, hostId);
+    case "stopped":
+      writeStderr(`${stoppedWaitingLine(last.displayName, lastState)}\n`);
+      throw new CommandCancelled(stoppedBy.signal ?? "SIGINT");
     case "refused":
       throw sandboxError(answer.message);
     case "credit-gate":
       throw sandboxError("there aren't enough credits to wake the sandbox.");
     case "not-wakeable":
       if (isSandboxTerminalState(answer.state)) {
-        throw new TaskSandboxNeedsFreshKeyError(
-          "the sandbox is no longer available.",
-        );
+        throw terminalSandboxError(last);
       }
       throw unreachableTaskHost();
     case "failed":
-      if (answer.detail === SANDBOX_WAKE_TIMEOUT_DETAIL) {
-        throw sandboxError(
-          "the sandbox didn't become ready in time. Run the same command to check again.",
-        );
-      }
       throw sandboxError(
         sandboxWakeCapacityRefusalMessage(answer.failureCode) ??
-          "couldn't wake the sandbox.",
+          (answer.failureCode === undefined
+            ? "couldn't wake the sandbox."
+            : `couldn't wake the sandbox (${answer.failureCode}).`),
       );
     case "wake-not-available":
       throw sandboxError("couldn't wake the sandbox.");
+  }
+}
+
+function terminalSandboxError(
+  sandbox: SandboxSummary,
+): TaskSandboxNeedsFreshKeyError {
+  return new TaskSandboxNeedsFreshKeyError(
+    sandbox.failureCode === null
+      ? "the sandbox is no longer available."
+      : `the sandbox failed (${sandbox.failureCode}).`,
+  );
+}
+
+function stoppedWaitingLine(
+  displayName: string,
+  state: SandboxSummary["state"],
+): string {
+  const name = displayName.replace(/[\r\n\u2028\u2029]+/g, " ");
+  switch (state) {
+    case "creating":
+      return `Stopped waiting. ${name} is still being created.`;
+    case "starting":
+      return `Stopped waiting. ${name} is still starting.`;
+    case "resuming":
+      return `Stopped waiting. ${name} is still resuming.`;
+    case "suspending":
+      return `Stopped waiting. ${name} is still suspending.`;
+    case "stopping":
+      return `Stopped waiting. ${name} is still stopping.`;
+    case "awake":
+      return `Stopped waiting. ${name} is ready.`;
+    case "suspended":
+      return `Stopped waiting. ${name} is suspended.`;
+    case "stopped":
+    case "released":
+      return `Stopped waiting. ${name} is stopped.`;
+    case "destroying":
+    case "destroyed":
+      return `Stopped waiting. ${name} is being deleted.`;
+    case "failed":
+      return `Stopped waiting. ${name} failed.`;
   }
 }
 
@@ -429,30 +510,6 @@ function isUnauthorized401(answer: {
   readonly status?: number;
 }): boolean {
   return answer.kind === "unauthorized" && answer.status === 401;
-}
-
-function isAborted(signal: AbortSignal | null): boolean {
-  return signal?.aborted === true;
-}
-
-function startWakeBudget(
-  ms: number,
-  lifetime: AbortController,
-): SandboxWakeBudget {
-  let timer: NodeJS.Timeout | undefined;
-  const elapsed = new Promise<void>((resolve) => {
-    timer = setTimeout(() => {
-      resolve();
-      lifetime.abort();
-    }, ms);
-  });
-  return {
-    elapsed,
-    cancel: () => {
-      clearTimeout(timer);
-      lifetime.abort();
-    },
-  };
 }
 
 function sandboxError(message: string) {

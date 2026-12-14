@@ -30,7 +30,6 @@ import {
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import {
-  DIALABLE,
   PERSONAL_NEW,
   ScriptedDirectory,
   listOf,
@@ -210,20 +209,18 @@ export function startKnownSandboxCreate(
 } {
   const waitingState = Promise.withResolvers<void>();
   const releaseState = Promise.withResolvers<void>();
-  const directory = new ScriptedDirectory(
-    scriptFor({
-      lists: [listOf(row({ state: options?.listState ?? "creating" }))],
-      entries: [DIALABLE],
-    }),
+  const listed = listOf(
+    options?.listState === "awake"
+      ? row({ state: "awake", guestConfigured: true })
+      : row({ state: "creating" }),
   );
+  const directory = new ScriptedDirectory(scriptFor({ lists: [listed] }));
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
     },
   });
-  vi.spyOn(host, "listSandboxes").mockResolvedValue(
-    listOf(row({ state: options?.listState ?? "creating" })),
-  );
+  vi.spyOn(host, "listSandboxes").mockResolvedValue(listed);
   let now = 1_000_000;
   let firstSleep = true;
   const deps: StagedSandboxRunDeps = {

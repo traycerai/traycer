@@ -202,6 +202,7 @@ function renderMinimapCodeBlock({
 
 interface RenderProfileOptions {
   readonly density: ComposerInlineChipDensity;
+  readonly openMentions: boolean;
   readonly root: ComposerContentRenderProfile["renderRoot"];
   readonly topLevelNode: ComposerContentRenderProfile["renderTopLevelNode"];
   readonly hardBreak: ComposerContentRenderProfile["renderHardBreak"];
@@ -224,6 +225,7 @@ function renderProfile(
         ? COMPACT_CHIP_CLASS_NAMES
         : REGULAR_CHIP_CLASS_NAMES,
     inlineChipDensity: options.density,
+    openMentions: options.openMentions,
     renderRoot: options.root,
     renderTopLevelNode: options.topLevelNode,
     renderParagraph: options.block.paragraph,
@@ -260,6 +262,7 @@ const RENDER_PROFILES: Record<
 > = {
   message: renderProfile({
     density: "regular",
+    openMentions: true,
     root: renderMessageRoot,
     topLevelNode: renderDefaultTopLevelNode,
     hardBreak: renderLineBreak,
@@ -267,6 +270,7 @@ const RENDER_PROFILES: Record<
   }),
   minimap: renderProfile({
     density: "compact",
+    openMentions: false,
     root: renderMinimapRoot,
     topLevelNode: renderInlineTopLevelNode,
     hardBreak: renderInlineSpace,
@@ -274,6 +278,7 @@ const RENDER_PROFILES: Record<
   }),
   preview: renderProfile({
     density: "regular",
+    openMentions: false,
     root: renderPreviewRoot,
     topLevelNode: renderDefaultTopLevelNode,
     hardBreak: renderLineBreak,

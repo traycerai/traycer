@@ -147,6 +147,7 @@ import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox
 import {
   confirmPendingSandboxSendEpic,
   handPendingSandboxSend,
+  returnPendingSandboxSend,
   returnPendingSandboxSendToDraft,
   pendingSandboxRecoveryDraftId,
 } from "@/lib/sandboxes/pending-sandbox-send";
@@ -165,9 +166,11 @@ import * as epicChatMutations from "@/hooks/epic/use-epic-chat-mutations";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   handoffOwnerLive,
+  handOverStagedSandbox,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandboxFailure,
+  type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
@@ -193,6 +196,7 @@ import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversatio
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
+  type PendingSandboxSend,
   type PendingSandboxSendDispatch,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
@@ -2081,6 +2085,328 @@ describe("a send that survives a reload", () => {
     expect(JSON.parse(newStorage.getItem(name) ?? "{}")).toMatchObject({
       state: { bySurface: { [pendingKey]: pending, [composerKey]: composer } },
     });
+  });
+});
+
+async function reloadAdoption(
+  target: StagedSandboxTarget,
+  send: PendingSandboxSend,
+): Promise<void> {
+  const source = newConversationSurfaceKey(send.epicId);
+  const store = useStagedSandboxStore.getState();
+  store.stage(source, target);
+  const stage = readStagedSandbox(source);
+  if (stage === null) throw new Error("missing initial sandbox pick");
+  const transfer = handOverStagedSandbox({
+    fromSurfaceKey: source,
+    toSurfaceKey: pendingSendSurfaceKey(send.id),
+    userId: send.userId,
+    stage,
+    current: () => readStagedSandbox(source) === stage,
+    patch: {
+      clientRequestId: null,
+      ownerId: null,
+      sendTaken: false,
+      openTerminal: false,
+    },
+    restoreCurrent: null,
+  });
+  if (transfer === null || transfer.uncertain)
+    throw new Error("sandbox pick was not handed off");
+  usePendingSandboxSendStore.getState().add(send);
+  transfer.complete();
+  await reloadPendingSandboxStores();
+}
+
+describe("a pending send restored with only its initial sandbox pick", () => {
+  it("returns the message without its New pick only after the draft is saved", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    await reloadAdoption(
+      NEW_TARGET,
+      pendingSend({ id: SEND_ID, observationRequestedAt: Date.now() }),
+    );
+    const write = localStorage.setItem.bind(localStorage);
+    let refused = false;
+    const drop = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === NEW_CONVERSATION_DRAFTS_KEY) refused = true;
+        else write(key, value);
+      });
+    try {
+      mount();
+      await waitFor(() => expect(refused).toBe(true));
+    } finally {
+      drop.mockRestore();
+    }
+
+    await reloadPendingSandboxStores();
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toMatchObject({
+      content: MESSAGE_CONTENT,
+      settings: PICKED_SETTINGS,
+    });
+    expect(readStagedSandbox(SURFACE)).toMatchObject({
+      phase: "staged",
+      clientRequestId: null,
+    });
+    mount();
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    const draft =
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
+    expect(draft).toMatchObject({
+      content: MESSAGE_CONTENT,
+      settings: PICKED_SETTINGS,
+    });
+    expect(draft?.returnedSandbox).toBeUndefined();
+    expect(mocks.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it.each(["task", "landing"] as const)(
+    "finds the saved %s draft after a lost queue deletion and a stale lock grant",
+    async (destination) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      await reloadAdoption(
+        NEW_TARGET,
+        pendingSend({ id: SEND_ID, observationRequestedAt: Date.now() }),
+      );
+      const modal = useNewConversationModalStore;
+      const landing = useLandingDraftStore;
+      if (destination === "landing")
+        modal.getState().setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
+      const key = recordMapStorageKey(
+        persistKey(STORE_KEYS.pendingSandboxSend),
+        SEND_ID,
+      );
+      const write = localStorage.setItem.bind(localStorage);
+      let refused = false;
+      const spy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((name, value) => {
+          if (name === key && value === "null") refused = true;
+          else write(name, value);
+        });
+      try {
+        mount();
+        await waitFor(() => expect(refused).toBe(true));
+      } finally {
+        spy.mockRestore();
+      }
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+      expect(readStagedSandbox(SURFACE)?.clientRequestId).toBeNull();
+      await reloadPendingSandboxStores();
+      // The waiting tab was open before the previous owner saved the draft.
+      const landingKey = persistKey(STORE_KEYS.landingDraft);
+      const taskRow = localStorage.getItem(NEW_CONVERSATION_DRAFTS_KEY);
+      const landingRow = localStorage.getItem(landingKey);
+      if (taskRow === null || landingRow === null)
+        throw new Error("Missing draft stores");
+      if (destination === "task") {
+        modal.getState().setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
+      } else {
+        modal.setState({ draftPatchesByEpicId: {} });
+        landing.setState({ drafts: [] });
+      }
+      write(NEW_CONVERSATION_DRAFTS_KEY, taskRow);
+      write(landingKey, landingRow);
+      mount();
+      await waitFor(() =>
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
+      );
+      expect(localStorage.getItem(NEW_CONVERSATION_DRAFTS_KEY)).toBe(taskRow);
+      expect(localStorage.getItem(landingKey)).toBe(landingRow);
+      await modal.persist.rehydrate();
+      await landing.persist.rehydrate();
+      const task = modal.getState().draftPatchesByEpicId["epic-1"];
+      if (destination === "task") {
+        expect(task?.content).toEqual(MESSAGE_CONTENT);
+        expect(landing.getState().drafts).toEqual([]);
+      } else {
+        expect(task?.content).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
+        expect(landing.getState().drafts).toMatchObject([
+          { content: MESSAGE_CONTENT },
+        ]);
+      }
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a possible Create queued without an exclusive lock, even on a fresh run", async () => {
+    await reloadAdoption(
+      NEW_TARGET,
+      pendingSend({ id: SEND_ID, observationRequestedAt: Date.now() }),
+    );
+    const ownership = holdPendingSandboxSendOwnership(SEND_ID);
+    onTestFinished(ownership.release);
+    await ownership.ready;
+    const run = harness(
+      { createSandbox: () => Promise.resolve(CREDITS_REFUSED) },
+      true,
+      Date.now(),
+    );
+    onTestFinished(() => run.directory.dispose());
+    mount();
+    await runStagedSandbox(
+      SURFACE,
+      true,
+      { taskId: "epic-1", resume: false },
+      run.deps,
+    );
+    expect(run.auth.requests).toEqual([]);
+    expect(mocks.createSandbox).not.toHaveBeenCalled();
+    expect(readStagedSandbox(SURFACE)?.clientRequestId).toBeNull();
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.content,
+    ).toEqual(MESSAGE_CONTENT);
+  });
+
+  it.each(["newer task draft", "deleted sibling", "removed store"] as const)(
+    "respects another tab's %s before the lock arrived",
+    async (change) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      const send = pendingSend({
+        id: SEND_ID,
+        observationRequestedAt: Date.now(),
+      });
+      await reloadAdoption(NEW_TARGET, send);
+      const modal = useNewConversationModalStore;
+      if (change === "newer task draft") {
+        modal.getState().setContent(send.epicId, OCCUPIED_NEW_CHAT_CONTENT);
+        const newer = localStorage.getItem(NEW_CONVERSATION_DRAFTS_KEY);
+        if (!newer) throw new Error("Missing saved task draft");
+        modal.setState({ draftPatchesByEpicId: {} });
+        localStorage.setItem(NEW_CONVERSATION_DRAFTS_KEY, newer);
+      } else {
+        const before = localStorage.getItem(NEW_CONVERSATION_DRAFTS_KEY);
+        modal.getState().setContent("sibling", OCCUPIED_NEW_CHAT_CONTENT);
+        if (change === "removed store")
+          localStorage.removeItem(NEW_CONVERSATION_DRAFTS_KEY);
+        else {
+          if (!before) throw new Error("Missing empty draft store");
+          localStorage.setItem(NEW_CONVERSATION_DRAFTS_KEY, before);
+        }
+      }
+      const durable = localStorage.getItem(NEW_CONVERSATION_DRAFTS_KEY);
+      mount();
+      await waitFor(() =>
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
+      );
+      expect(localStorage.getItem(NEW_CONVERSATION_DRAFTS_KEY)).toBe(durable);
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        { content: MESSAGE_CONTENT, closed: true, returnedSandbox: null },
+      ]);
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["task", "landing"] as const)(
+    "keeps the send if the saved %s record has its ID but no document",
+    async (destination) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      const send = pendingSend({
+        id: SEND_ID,
+        observationRequestedAt: Date.now(),
+      });
+      await reloadAdoption(NEW_TARGET, send);
+      const ownership = holdPendingSandboxSendOwnership(SEND_ID);
+      onTestFinished(ownership.release);
+      await ownership.ready;
+      const draftId = pendingSandboxRecoveryDraftId(SEND_ID);
+      if (destination === "task")
+        localStorage.setItem(
+          NEW_CONVERSATION_DRAFTS_KEY,
+          JSON.stringify({
+            state: {
+              draftPatchesByEpicId: {
+                [send.epicId]: { draftId, content: { type: "paragraph" } },
+              },
+            },
+          }),
+        );
+      else
+        localStorage.setItem(
+          persistKey(STORE_KEYS.landingDraft),
+          JSON.stringify({
+            state: { drafts: [{ id: draftId, content: {} }] },
+          }),
+        );
+      returnPendingSandboxSend(SEND_ID);
+      await reloadPendingSandboxStores();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.content,
+      ).toEqual(MESSAGE_CONTENT);
+    },
+  );
+
+  it("leaves a newer keyed record alone before its storage event arrives", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    await reloadAdoption(
+      NEW_TARGET,
+      pendingSend({ id: SEND_ID, observationRequestedAt: Date.now() }),
+    );
+    const ownership = holdPendingSandboxSendOwnership(SEND_ID);
+    onTestFinished(ownership.release);
+    await ownership.ready;
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      SURFACE,
+    );
+    const keyed = JSON.stringify({
+      ...readStagedSandbox(SURFACE),
+      clientRequestId: "original-key",
+      sendTaken: true,
+    });
+    localStorage.setItem(key, keyed);
+    mount();
+    expect(localStorage.getItem(key)).toBe(keyed);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.content,
+    ).toEqual(MESSAGE_CONTENT);
+    expect(mocks.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it("replays the stored create key when an observed pick has one", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    await reloadAdoption(
+      NEW_TARGET,
+      pendingSend({ id: SEND_ID, observationRequestedAt: Date.now() }),
+    );
+    useStagedSandboxStore.getState().report(SURFACE, {
+      clientRequestId: "original-key",
+      sendTaken: true,
+    });
+    mocks.createSandbox.mockResolvedValue(CREDITS_REFUSED);
+    mount();
+    await screen.findByTestId("sandbox-refusal-line");
+    expect(
+      mocks.createSandbox.mock.calls.map(
+        ([request]) => request.clientRequestId,
+      ),
+    ).toEqual(["original-key"]);
+  });
+
+  it("starts the first create when no request left before reload", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    await reloadAdoption(NEW_TARGET, pendingSend({ id: SEND_ID }));
+    mocks.createSandbox.mockResolvedValue(CREDITS_REFUSED);
+    mount();
+    await screen.findByTestId("sandbox-refusal-line");
+    expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+  });
+
+  it("can still wake an observed existing sandbox", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    await reloadAdoption(
+      RESUME_TARGET,
+      pendingSend({ id: SEND_ID, observationRequestedAt: Date.now() }),
+    );
+    mount();
+    await waitFor(() => expect(mocks.wake).toHaveBeenCalledTimes(1));
+    expect(mocks.createSandbox).not.toHaveBeenCalled();
   });
 });
 
@@ -4726,6 +5052,66 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       send: { request: captureRequest(capture) },
     });
   }
+
+  it.each(["empty", "occupied"] as const)(
+    "recovers a keyless New send with its attachment and annotation once with an %s task draft",
+    async (slot) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      const capture = await capturedMessage("webp");
+      const hash = await putAndEnd(
+        landingImageStore.startImageWrite(),
+        IMAGE_BYTES,
+      );
+      const content = withImage(hash);
+      const send = pendingSend({
+        id: SEND_ID,
+        content,
+        request: {
+          kind: "chat",
+          parentId: null,
+          placement: null,
+          browserAnnotations: [capture],
+        },
+        observationRequestedAt: Date.now(),
+      });
+      await reloadAdoption(NEW_TARGET, send);
+      if (slot === "occupied") {
+        useNewConversationModalStore
+          .getState()
+          .setContent(send.epicId, OCCUPIED_NEW_CHAT_CONTENT);
+      }
+      mount();
+      await untilLanded(
+        () =>
+          !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
+      );
+      await reloadPendingSandboxStores();
+      await useNewConversationModalStore.persist.rehydrate();
+      await useLandingDraftStore.persist.rehydrate();
+      mount();
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+      const draft =
+        useNewConversationModalStore.getState().draftPatchesByEpicId[
+          send.epicId
+        ];
+      const { drafts } = useLandingDraftStore.getState();
+      if (slot === "occupied")
+        expect(draft?.content).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
+      else expect(draft).toBeUndefined();
+      expect(readNewConversationAnnotations(send.epicId)).toEqual([]);
+      expect(drafts).toMatchObject([
+        {
+          closed: true,
+          returnedSandbox: null,
+          wholeDraftAnnotations: [capture],
+        },
+      ]);
+      expect(
+        imageNodes(drafts[0].content).map((node) => node.attrs?.hash),
+      ).toEqual([hash]);
+      expect(landingDraftImageHashes(drafts[0])).toContain(capture.imageHash);
+    },
+  );
 
   it("delivers the first chat message with its capture sidecar and crop to the sandbox", async () => {
     const capture = await capturedMessage("png");

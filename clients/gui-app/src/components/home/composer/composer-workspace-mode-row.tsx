@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ComposerNarrowProvider } from "@/components/home/composer/composer-narrow-context";
 import { useComposerNarrowObserver } from "@/components/home/composer/composer-narrow-hooks";
+import { ViewEyeSlot } from "@/components/courier/view-eye-slot";
 
 interface ComposerWorkspaceRowProps {
   /**
@@ -50,21 +51,23 @@ export function ComposerReadonlyWorkspaceModeRow(
 }
 
 /**
- * The footer row's leading cell: its pickers at the left and, at its right
- * end, hard against the row's trailing cell (the context ring), the view eye.
- * The eye opens to the left, into the pickers' room: they shrink and are
- * clipped while the eye's right edge, and the ring beyond it, stay put.
+ * The footer row's leading cell: its pickers at the left, as wide as their
+ * content up to the cell less the eye at rest, and the view eye at its right
+ * end, hard against the row's trailing cell (the context ring). The eye opens
+ * to the left only into the room the pickers leave (`ViewEyeSlot`), so the
+ * pickers' width never depends on it. A size container: the pickers measure
+ * their caps against this cell, whose width the eye does not change.
  */
 export function ComposerRowLead(props: {
   readonly children: ReactNode;
   readonly eye: ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+    <div className="@container flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-[0_1_auto] items-center gap-2 overflow-hidden">
         {props.children}
       </div>
-      {props.eye}
+      <ViewEyeSlot>{props.eye}</ViewEyeSlot>
     </div>
   );
 }

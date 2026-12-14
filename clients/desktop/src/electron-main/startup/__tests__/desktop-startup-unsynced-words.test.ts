@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   afterAll,
   afterEach,
@@ -21,14 +22,23 @@ import { FakeRenderer, type BootWindow } from "./boot-fixtures";
 // quit transaction and close handling run; only Electron, the OS and the host
 // processes are replaced.
 
-// Every path the boot derives from the data root lands in this throwaway
-// folder, never in a real profile.
-const sandboxRoot = await vi.hoisted(async () => {
+// Every path the boot derives from the data root lands in a throwaway folder,
+// never in a real profile. Each case boots in a fresh folder of its own, so no
+// case reads state another saved, nor one still running after its timeout.
+const sandbox = await vi.hoisted(async () => {
   const { mkdtempSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  return mkdtempSync(join(tmpdir(), "traycer-boot-"));
+  const base = mkdtempSync(join(tmpdir(), "traycer-boot-"));
+  return { base, root: mkdtempSync(join(base, "case-")) };
 });
+
+// Each case boots the whole app on real disk, which a loaded machine can slow
+// past the default 5 s. A wait polls for its condition until the case's own
+// budget runs out, never against a shorter clock of its own.
+const BOOT_CASE_BUDGET_MS = 30_000;
+const UNTIL_SETTLED = { timeout: BOOT_CASE_BUDGET_MS - 5_000 } as const;
+vi.setConfig({ testTimeout: BOOT_CASE_BUDGET_MS });
 
 const shell = vi.hoisted(() => ({
   appListeners: new Map<string, Array<(...args: unknown[]) => void>>(),
@@ -79,7 +89,7 @@ const shell = vi.hoisted(() => ({
 vi.mock("electron", () => ({
   app: {
     getName: () => "Traycer",
-    getPath: () => sandboxRoot,
+    getPath: () => sandbox.root,
     getVersion: () => "0.0.0-test",
     isPackaged: true,
     isInApplicationsFolder: () => false,
@@ -203,8 +213,8 @@ vi.mock("../../host/host-lifecycle", async () => {
 vi.mock("../../host/host-paths", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../host/host-paths")>()),
   getHostFsLayout: () => ({
-    rootDir: `${sandboxRoot}/host`,
-    pidMetadataFile: `${sandboxRoot}/host/pid.json`,
+    rootDir: `${sandbox.root}/host`,
+    pidMetadataFile: `${sandbox.root}/host/pid.json`,
   }),
 }));
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => ({
@@ -213,7 +223,7 @@ vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => ({
   >()),
   currentDataRootResolution: () => ({
     kind: "default" as const,
-    root: sandboxRoot,
+    root: sandbox.root,
   }),
 }));
 vi.mock("../../host/host-controller", async () => {
@@ -311,7 +321,7 @@ vi.mock("../../windows/desktop-state-store", async (importOriginal) => {
     await importOriginal<typeof import("../../windows/desktop-state-store")>();
   return {
     ...actual,
-    resolveDesktopStateFilePath: () => `${sandboxRoot}/state.json`,
+    resolveDesktopStateFilePath: () => `${sandbox.root}/state.json`,
   };
 });
 vi.mock("../../windows/window-geometry", () => ({
@@ -611,12 +621,9 @@ async function bootOneWindow(
 
 /** What the person ends up with once the quit has been decided. */
 async function quitOutcome(): Promise<"app quit" | "app stayed open"> {
-  await vi.waitFor(
-    () => {
-      expect(shell.quitCompleted + shell.quitStayedOpen).toBeGreaterThan(0);
-    },
-    { timeout: 5_000 },
-  );
+  await vi.waitFor(() => {
+    expect(shell.quitCompleted + shell.quitStayedOpen).toBeGreaterThan(0);
+  }, UNTIL_SETTLED);
   return shell.quitCompleted > 0 ? "app quit" : "app stayed open";
 }
 
@@ -626,6 +633,7 @@ beforeAll(async () => {
 }, 60_000);
 
 beforeEach(() => {
+  sandbox.root = mkdtempSync(join(sandbox.base, "case-"));
   vi.resetModules();
   shell.windows.length = 0;
   shell.appListeners.clear();
@@ -661,7 +669,7 @@ afterEach(() => {
 });
 
 afterAll(() => {
-  rmSync(sandboxRoot, { recursive: true, force: true });
+  rmSync(sandbox.base, { recursive: true, force: true });
 });
 
 describe("quit with several windows", () => {
@@ -693,12 +701,9 @@ describe("quit with several windows", () => {
     // B is the most recently used window; it is asked and answers `proceed`
     // from its own empty registry. A's question is the only thing that may
     // decide the quit: wait until either A is asked or the quit has gone ahead.
-    await vi.waitFor(
-      () => {
-        expect(a.quitQuestions.length + shell.quitCompleted).toBeGreaterThan(0);
-      },
-      { timeout: 2_000 },
-    );
+    await vi.waitFor(() => {
+      expect(a.quitQuestions.length + shell.quitCompleted).toBeGreaterThan(0);
+    }, UNTIL_SETTLED);
     expect(shell.quitCompleted).toBe(0);
     expect(a.quitQuestions).toHaveLength(1);
 
@@ -806,12 +811,9 @@ describe("closing a window", () => {
       a.window.close();
 
       expect(a.window.isDestroyed()).toBe(false);
-      await vi.waitFor(
-        () => {
-          expect(a.quitQuestions).toHaveLength(1);
-        },
-        { timeout: 3_000 },
-      );
+      await vi.waitFor(() => {
+        expect(a.quitQuestions).toHaveLength(1);
+      }, UNTIL_SETTLED);
       expect(a.window.isDestroyed()).toBe(false);
     });
 
@@ -834,7 +836,7 @@ describe("closing a window", () => {
 describe("a relaunch", () => {
   /** What the macOS move-to-Applications prompt does once the person accepts. */
   async function acceptMoveToApplications(): Promise<void> {
-    const resourcesPath = `${sandboxRoot}/resources`;
+    const resourcesPath = `${sandbox.root}/resources`;
     mkdirSync(resourcesPath, { recursive: true });
     writeFileSync(`${resourcesPath}/app-update.yml`, "");
     Object.defineProperty(process, "resourcesPath", {
@@ -858,12 +860,9 @@ describe("a relaunch", () => {
     await acceptMoveToApplications();
     // The veto comes before Electron's move: no move has been started.
     expect(shell.relocationMoves).toBe(0);
-    await vi.waitFor(
-      () => {
-        expect(a.answers).toEqual(["userCancelled"]);
-      },
-      { timeout: 3_000 },
-    );
+    await vi.waitFor(() => {
+      expect(a.answers).toEqual(["userCancelled"]);
+    }, UNTIL_SETTLED);
 
     expect(shell.relocationMoves).toBe(0);
     expect(shell.quitCompleted).toBe(0);
@@ -888,12 +887,9 @@ describe("a relaunch", () => {
     // Cancelled: nothing was handed to the updater and the app is still open.
     // The app-wide check below is a round trip through every window, so by the
     // time it answers the cancelled install has had its say.
-    await vi.waitFor(
-      () => {
-        expect(b.answers).toEqual(["userCancelled"]);
-      },
-      { timeout: 3_000 },
-    );
+    await vi.waitFor(() => {
+      expect(b.answers).toEqual(["userCancelled"]);
+    }, UNTIL_SETTLED);
     expect(
       await invoke(RunnerHostInvoke.unsyncableWorkAcrossWindows, b.window),
     ).toEqual({ epics: [UNSYNCABLE_WORDS], otherWindowsUnknown: false });
@@ -936,26 +932,20 @@ describe("a renderer that acknowledges the close question and then wedges", () =
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
     a.window.close();
-    await vi.waitFor(
-      () => {
-        expect(a.heldCount).toBe(1);
-      },
-      { timeout: 3_000 },
-    );
+    await vi.waitFor(() => {
+      expect(a.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
     // The renderer is alive but never answers. Give main five minutes.
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     const askedBefore = a.quitQuestions.length + shell.dialogCalls.length;
 
     a.window.close();
 
-    await vi.waitFor(
-      () => {
-        expect(
-          a.quitQuestions.length + shell.dialogCalls.length,
-        ).toBeGreaterThan(askedBefore);
-      },
-      { timeout: 3_000 },
-    );
+    await vi.waitFor(() => {
+      expect(a.quitQuestions.length + shell.dialogCalls.length).toBeGreaterThan(
+        askedBefore,
+      );
+    }, UNTIL_SETTLED);
     expect(a.window.isDestroyed()).toBe(false);
   });
 });
@@ -971,24 +961,18 @@ describe("words that appear after the last unsynced check", () => {
     shell.quit();
     // Both windows were clean, so the gate passed, and the host question (main
     // asks it natively here: no window listens for the modal) is now open.
-    await vi.waitFor(
-      () => {
-        expect(shell.pendingDialogs).toHaveLength(1);
-      },
-      { timeout: 3_000 },
-    );
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(1);
+    }, UNTIL_SETTLED);
     await b.push([WORDS]);
     // The person approves the host question: keep the host running and quit.
     shell.pendingDialogs[0].resolve({ response: 0 });
 
     // The last check finds words nobody was asked about, so the attempt shows
     // the one system box instead of quitting on the earlier clean answer.
-    await vi.waitFor(
-      () => {
-        expect(shell.pendingDialogs).toHaveLength(2);
-      },
-      { timeout: 3_000 },
-    );
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(2);
+    }, UNTIL_SETTLED);
     expect(shell.dialogCalls.at(-1)).toMatchObject({
       type: "warning",
       message: "Traycer could not check for unsaved changes.",
@@ -1009,31 +993,22 @@ describe("words that appear after the last unsynced check", () => {
     b.typeAfterFreshReply = [WORDS];
 
     b.window.close();
-    await vi.waitFor(
-      () => {
-        expect(b.quitQuestions.length > 0 || b.window.isDestroyed()).toBe(true);
-      },
-      { timeout: 3_000 },
-    );
+    await vi.waitFor(() => {
+      expect(b.quitQuestions.length > 0 || b.window.isDestroyed()).toBe(true);
+    }, UNTIL_SETTLED);
     // Teardown may only follow the last answer.
     expect(shell.captureStarted).toBe(0);
     expect(b.window.isDestroyed()).toBe(false);
-    await vi.waitFor(
-      () => {
-        expect(b.heldCount).toBe(1);
-      },
-      { timeout: 3_000 },
-    );
+    await vi.waitFor(() => {
+      expect(b.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
     await b.answerHeld("userCancelled");
     // A close made while the refused one is still finishing only joins it, so
     // the person's question reaching them again is the settle point.
-    await vi.waitFor(
-      () => {
-        b.window.close();
-        expect(b.heldCount).toBe(1);
-      },
-      { timeout: 3_000 },
-    );
+    await vi.waitFor(() => {
+      b.window.close();
+      expect(b.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
 
     expect(shell.captureStarted).toBe(0);
     expect(b.window.isDestroyed()).toBe(false);

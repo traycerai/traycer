@@ -493,7 +493,7 @@ describe("a review opened from the bell onto the Skills page", () => {
     await waitFor(() =>
       expect(shell.callsTo("list").length).toBeGreaterThan(before),
     );
-    await user.click(screen.getByRole("tab", { name: "Built-in" }));
+    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
     release();
     await waitFor(() =>
       expect(mounted.harness.queryClient.isFetching()).toBe(0),

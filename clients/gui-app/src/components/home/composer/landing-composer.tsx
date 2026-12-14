@@ -4,6 +4,7 @@ import {
   accountPreferencesServedByMainProcess,
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
+  captureStagedHandoffLifetime,
   type AccountWriteLifetime,
   boundAccountPreferences,
   isPreferenceServed,
@@ -17,8 +18,17 @@ import { PoolComposerActions } from "@/components/composer/pool-composer-actions
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
-import { SupersededAuthEraError } from "@/lib/auth/auth-service";
-import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
+import {
+  SupersededAuthEraError,
+  type AuthService,
+  type LocalCredentialRemovalFact,
+} from "@/lib/auth/auth-service";
+import {
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { useHostBinding as useWriteHostBinding } from "@/lib/host/runtime";
 import { captureComposerSubmitGeneration } from "@/lib/composer/composer-submit-generation";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
@@ -134,6 +144,7 @@ import {
   draftRuntimeRegistry,
   EMPTY_DRAFT_RUNTIME_CONTENT,
   imageHashes,
+  type DraftRuntime,
   type DraftRuntimeState,
 } from "@/stores/home/draft-runtime-registry";
 import { useResolvedWorkspaceFolders } from "@/hooks/workspace/use-resolved-workspace-folders-query";
@@ -142,6 +153,7 @@ import {
   useLandingComposerActions,
   type LandingComposerSubmitArgs,
   type LandingPlacementRefusal,
+  type LandingStagedSandboxResult,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import { useLandingNewChatPrestart } from "@/components/home/hooks/use-landing-new-chat-prestart";
 import {
@@ -155,18 +167,28 @@ import {
   type ComposerPlacement,
 } from "@/hooks/host/use-composer-placement";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
+import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
 import {
   useStagedSandboxHandoff,
   useStagedSandboxSend,
   useOpenLandingStagedTerminal,
+  stagedHandoffRetryBusy,
+  stagedScopeRetryCurrent,
   type StagedResubmit,
+  type StagedRetryAuthority,
+  type StagedSendScope,
 } from "@/components/composer/use-staged-sandbox-send";
 import { useStagedWorkspaceGate } from "@/components/composer/use-staged-workspace-gate";
 import {
+  handoffOwnerLive,
   readStagedSandbox,
+  stagedSandboxMoveInFlight,
+  stagedSandboxLineage,
+  stagedSandboxLaunchToken,
   useStagedSandboxStore,
   type StagedSandbox,
+  type StagedSandboxLineage,
   type StagedChatLaunch,
 } from "@/stores/composer/staged-sandbox-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
@@ -176,8 +198,23 @@ import {
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
-import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
-import { stagedChatAgentReadiness } from "@/lib/sandboxes/pending-sandbox-send";
+import { startLandingSendDeadline } from "@/lib/epics/held-landing-sends";
+import { captureSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
+import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
+import { prepareDesktopLandingSource } from "@/components/home/hooks/prepare-desktop-landing-source";
+import type { PreparedDesktopLandingSource } from "@/components/home/hooks/desktop-landing-handoff";
+import type { GuardedDraftSnapshotLease } from "@/lib/drafts/guarded-draft-snapshot-lease";
+import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
+import {
+  pendingSendLosesDisplayText,
+  pendingSendLosesInlineImage,
+  stagedChatAgentReadiness,
+} from "@/lib/sandboxes/pending-sandbox-send";
+import {
+  captureDesktopStagedLandingRemovalCapability,
+  desktopPendingLandingReturn,
+  desktopUndeliveredSends,
+} from "@/lib/persist/undelivered-sends-port";
 import {
   buildChatRunSettings,
   permissionFromChatRunSettings,
@@ -210,10 +247,6 @@ import {
 import { newTaskSendHold } from "@/components/task-bots/new-conversation-actions";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
-import {
-  selectLandingSendStamp,
-  useLandingSendStamps,
-} from "@/lib/persist/landing-sends-port";
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -233,27 +266,15 @@ interface LandingComposerProps {
   readonly workspaceControls: (disabled: boolean) => ReactNode;
 }
 
-/**
- * A Send of this draft in flight, from this window or another: main's stamp
- * is the only gate, and the draft is not sent again meanwhile.
- */
-function useLandingDraftStamped(draftId: string | null): boolean {
-  return useLandingSendStamps(
-    (state) =>
-      draftId !== null && selectLandingSendStamp(state, draftId) !== null,
-  );
-}
-
-/** This window's create, or a Send of the draft stamped in any window. */
-function landingDraftSubmitting(
-  runtimeSubmitting: boolean,
-  createPending: boolean,
-  stamped: boolean,
-): boolean {
-  return runtimeSubmitting || createPending || stamped;
-}
-
 type LandingSubmitToolbar = LandingComposerSubmitArgs["toolbar"];
+
+/** Both preparation and the create itself hold this window's Send. */
+function landingSubmissionInFlight(
+  runtime: DraftRuntimeState,
+  createPending: boolean,
+): boolean {
+  return runtime.isSubmitting || createPending;
+}
 
 /** Under a greeting the box reads as the chat's own message box does. */
 const GREETING_COMPOSER_PLACEHOLDER =
@@ -313,11 +334,15 @@ function landingSendRefusal(
 interface LandingDraftRunOwner {
   readonly accountId: string | null | undefined;
   readonly followsDefault: boolean;
+  readonly authProfile: object | null;
+  readonly authStatus: string;
 }
 
 function useLandingDraftRunOwner(draftId: string | null): LandingDraftRunOwner {
   const desktop = accountPreferencesServedByMainProcess();
-  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
+  const authProfile = useAuthStore((state) => state.profile);
+  const authStatus = useAuthStore((state) => state.status);
+  const accountId = authProfile?.userId ?? null;
   const scoped = useLandingDraftRunSelection(draftId);
   const legacyFollowsDefault = useLandingDraftStore(
     (state) =>
@@ -326,6 +351,8 @@ function useLandingDraftRunOwner(draftId: string | null): LandingDraftRunOwner {
         ?.accountFollowsDefault === true,
   );
   return {
+    authProfile,
+    authStatus,
     accountId: desktop ? accountId : undefined,
     followsDefault: desktop
       ? (scoped?.followsDefault ?? true)
@@ -367,6 +394,7 @@ interface StagedLandingModelReadiness {
   readonly model: string | null;
   readonly canRetryModel: boolean;
   readonly retryHandoff: () => Promise<void> | null;
+  readonly retryReadIdentity: string;
 }
 
 /** Executable and model readiness for a captured Start Page send. */
@@ -417,6 +445,7 @@ function useStagedLandingChatReadiness(input: {
     model,
     canRetryModel,
     retryHandoff,
+    retryReadIdentity: defaultModel.readIdentity,
   };
 }
 
@@ -434,6 +463,7 @@ function useLandingStagedHandoffReadiness(input: {
   readonly canSubmit: boolean;
   readonly canRetryModel: boolean;
   readonly retryHandoff: () => Promise<void> | null;
+  readonly retryReadIdentity: string;
 } {
   const { surfaceKey, ownerId, hostId, client, toolbarStore } = input;
   const handoff = useStagedSandboxStore((state) => {
@@ -467,6 +497,7 @@ function useLandingStagedHandoffReadiness(input: {
     model: chat.model,
     canRetryModel: chat.canRetryModel,
     retryHandoff: chat.retryHandoff,
+    retryReadIdentity: chat.retryReadIdentity,
     canSubmit:
       chatLaunch === null
         ? catalogSettled && input.canSubmit
@@ -556,6 +587,184 @@ function hasPendingDictation({
   );
 }
 
+interface ManualSendAuthority extends StagedSendScope {
+  readonly press: WritePress;
+  readonly current: () => boolean;
+  readonly draftCurrent?: (() => boolean) | undefined;
+  readonly stagedSource?:
+    | {
+        readonly draftId: string;
+        readonly runtime: DraftRuntime;
+        readonly revision: number;
+        readonly editor: ComposerEditorIncarnation;
+        readonly token: symbol | null;
+      }
+    | null
+    | undefined;
+  readonly issueCurrent: () => boolean;
+  readonly freshStagedSend: boolean;
+}
+
+function removalBlocksStagedSend(
+  fact: LocalCredentialRemovalFact | null,
+): boolean {
+  return (
+    fact !== null &&
+    (fact.pending !== null ||
+      fact.outcome === "removed" ||
+      fact.outcome === "revoked")
+  );
+}
+
+/** One submit of the draft, as a Send press or a staged resend asks for it. */
+interface LandingDraftSubmitRequest {
+  /** The resend's own toolbar; `null` sends with the composer's live one. */
+  readonly capturedToolbar: LandingSubmitToolbar | null;
+  readonly settled: ((dispatched: boolean) => void) | null;
+  readonly current: () => boolean;
+  readonly scope: ManualSendAuthority | null;
+}
+
+/** A Send that went nowhere; the draft keeps its message. */
+const MESSAGE_NOT_SENT_NOTICE = {
+  kind: "refused" as const,
+  message: "Message not sent. Try again.",
+  action: null,
+};
+
+/** The inline notice for a send's refusal; `null` clears it. */
+function refusalNotice(refusal: LandingPlacementRefusal | null) {
+  return refusal === null
+    ? null
+    : { kind: "refused" as const, message: refusal.message, action: null };
+}
+
+const stagedLaunchScopes = new WeakMap<object, StagedSendScope>();
+
+function readStagedLaunchScope(
+  launch: StagedChatLaunch,
+): StagedSendScope | null {
+  return stagedLaunchScopes.get(stagedSandboxLaunchToken(launch)) ?? null;
+}
+
+/** The scope a stage's launch was sent under: `null` with no launch, `undefined` when its scope is gone. */
+function stagedLaunchScopeOf(
+  stage: StagedSandbox,
+): StagedSendScope | null | undefined {
+  const chatLaunch = stage.chatLaunch ?? null;
+  if (chatLaunch === null) return null;
+  return readStagedLaunchScope(chatLaunch) ?? undefined;
+}
+
+function findLandingDraft(draftId: string | null): LandingDraftTab | undefined {
+  if (draftId === null) return undefined;
+  return useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId);
+}
+
+function surfaceSelection(surfaceKey: string): string | null {
+  return useSurfaceHostSelectionStore.getState().selections[surfaceKey] ?? null;
+}
+
+/** The draft a send was pressed on, as later currency checks compare it. */
+interface PressedDraft {
+  readonly draftId: string | null;
+  readonly draft: LandingDraftTab | undefined;
+  readonly ownershipEpoch: string | null;
+}
+
+/**
+ * Whether the live draft is still the pressed one: unbound, none or the draft
+ * minted for it; bound, the same id under the same ownership epoch.
+ */
+function draftStillPressed(
+  pressed: PressedDraft,
+  liveDraftId: string | null,
+  liveDraft: LandingDraftTab | undefined,
+  unboundDraftId: string | null,
+): boolean {
+  if (pressed.draftId === null)
+    return liveDraftId === null || liveDraftId === unboundDraftId;
+  return (
+    liveDraftId === pressed.draftId &&
+    (pressed.draft === undefined ||
+      (liveDraft !== undefined &&
+        (liveDraft.ownershipEpoch ?? null) === pressed.ownershipEpoch))
+  );
+}
+
+/** Whether a retry's draft, if it has one, is still open under the pressed ownership epoch. */
+function retryDraftStillOpen(
+  pressed: PressedDraft,
+  liveDraft: LandingDraftTab | undefined,
+): boolean {
+  if (pressed.draftId === null) return true;
+  return (
+    liveDraft !== undefined &&
+    (liveDraft.ownershipEpoch ?? null) === pressed.ownershipEpoch &&
+    landingDraftOpenNow(pressed.draftId)
+  );
+}
+
+/** The draft a retry of `ownerId`'s handoff is pressed on; `null` once that draft is gone. */
+function retryPressedDraft(ownerId: string | null): PressedDraft | null {
+  const draft = findLandingDraft(ownerId);
+  if (ownerId !== null && draft === undefined) return null;
+  return {
+    draftId: ownerId,
+    draft,
+    ownershipEpoch: draft?.ownershipEpoch ?? null,
+  };
+}
+
+/** Whether the stage is the pressed lineage at the pressed retry epoch, or still absent when none was. */
+function stageLineageHolds(
+  lineage: StagedSandboxLineage | null,
+  retryEpoch: StagedSandboxLineage["retryEpoch"] | null,
+  liveStage: StagedSandbox | null,
+): boolean {
+  if (lineage === null) return liveStage === null;
+  return (
+    liveStage !== null &&
+    stagedSandboxLineage(liveStage) === lineage &&
+    lineage.retryEpoch === retryEpoch
+  );
+}
+
+function handoffStageHolds(
+  stage: StagedSandbox | null,
+  ownerId: string | null,
+  lineage: StagedSandboxLineage,
+): boolean {
+  return (
+    stage !== null &&
+    stage.phase === "handoff" &&
+    stage.ownerId === ownerId &&
+    stagedSandboxLineage(stage) === lineage
+  );
+}
+
+/** The signed-in identity a handoff retry issues under; `null` when it is not admitted to issue. */
+function captureRetryIssue(auth: AuthService | null, account: string | null) {
+  const lifetime = captureStagedHandoffLifetime();
+  const fact = auth?.captureLocalCredentialRemoval() ?? null;
+  if (
+    auth === null ||
+    account === null ||
+    lifetime.accountId !== account ||
+    fact === null ||
+    !auth.isCommittedLocalIdentityAdmitted(account)
+  )
+    return null;
+  return { auth, account, lifetime, fact };
+}
+
+/** The auth this composer's writes are admitted under; `null` with no write binding. */
+function useWriteAdmissionAuth() {
+  return useWriteHostBinding()?.auth ?? null;
+}
+
 function ComputerLandingComposer(
   props: LandingComposerProps & {
     readonly composerSurfaceKey: string;
@@ -567,6 +776,7 @@ function ComputerLandingComposer(
   const unboundRunPick = useRef<PendingLandingPick | null>(null);
   const [pickerStore] = useState(() => createComposerPickerStore());
   const { placement } = props;
+  const admissionAuth = useWriteAdmissionAuth();
   // READ target for this surface's queries; SUBMIT target (host-frozen client)
   // for anything that creates - see `useComposerPlacement`.
   const placementTarget = placement.target;
@@ -620,9 +830,9 @@ function ComputerLandingComposer(
 
   useEffect(() => {
     return () => {
-      draftRuntimeRegistry.flush(props.draftId);
+      draftRuntimeRegistry.flushRuntime(runtime);
     };
-  }, [props.draftId]);
+  }, [runtime]);
 
   // [B2] The landing surface is gated on windows-bridge hydration, so its mount
   // means the authoritative draft snapshot is in and the live-editor + draft
@@ -876,10 +1086,9 @@ function ComputerLandingComposer(
   // re-pointed: they also cost two live mutation subscriptions for an answer
   // they could not give.
   const actions = useLandingComposerActions(submitTarget);
-  const isSubmitting = landingDraftSubmitting(
-    runtimeState.isSubmitting,
+  const isSubmitting = landingSubmissionInFlight(
+    runtimeState,
     actions.isPending,
-    useLandingDraftStamped(draftId),
   );
   const mutationsDisabled = isSubmitting;
 
@@ -889,7 +1098,7 @@ function ComputerLandingComposer(
     Boolean(browserAnnotations?.length);
   const sendHeld = useSendHeld(draftId);
   // An idea fills the box only while it is empty and free to edit - no send
-  // in flight, held or stamped from elsewhere - as the person's own edit,
+  // in flight or held - as the person's own edit,
   // and leaves the caret after it so they can finish the sentence. Checked
   // again on the press, so a stale row never writes into a box that changed.
   const pickIdea = useCallback(
@@ -983,6 +1192,9 @@ function ComputerLandingComposer(
     activityEnabled && !workspaceGate.stagedAhead,
   );
   const runnerHost = useRunnerHost();
+  const desktopShell = useRef(
+    resolveDesktopPlatform(runnerHost) !== null,
+  ).current;
   const putFileBlob = useDraftsPutFileBlob();
   // The draft the node went into: this page's, or the one the first edit of
   // an unbound page minted.
@@ -1203,9 +1415,18 @@ function ComputerLandingComposer(
   // A send on a staged sandbox (the sandboxes plan). Phase 2 resets the
   // draft's workspace to the new host's, which starts empty, then resubmits it
   // there. The latest resubmit, which is declared below and reads this hook.
-  const stagedSubmitRef = useRef<() => StagedResubmit>(() => false);
+  const stagedSubmitRef = useRef<
+    (
+      retry: StagedRetryAuthority | null,
+      current: () => boolean,
+      issueCurrent: () => boolean,
+    ) => StagedResubmit
+  >(() => false);
+  const retryAuthorityRef = useRef<
+    (ownerId: string | null) => StagedRetryAuthority | null
+  >(() => null);
   const prepareSandboxHandoff = useCallback(
-    (hostId: string): void => {
+    (hostId: string): boolean => {
       // A terminal asked for on the stage (a row's Open terminal, the
       // panel's `+`) besides this send, now that its sandbox is awake. Asked
       // once, so the mark is cleared: a composer that remounts mid-handoff
@@ -1222,13 +1443,29 @@ function ComputerLandingComposer(
           .report(composerSurfaceKey, { openTerminal: false });
       }
       const id = draftId ?? createdUnboundDraftIdRef.current;
-      if (id === null) return;
+      if (id === null) return false;
+      const draft = useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === id);
+      if (draft === undefined || !isOpenLandingDraft(draft)) return false;
       useLandingDraftStore.getState().restoreDraftWorkspaceForHost(id, hostId);
+      const prepared = useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === id);
+      return (
+        prepared !== undefined &&
+        isOpenLandingDraft(prepared) &&
+        (prepared.ownershipEpoch ?? null) === (draft.ownershipEpoch ?? null)
+      );
     },
     [composerSurfaceKey, draftId, windowSurfaceKey],
   );
   const submitOnSandbox = useCallback(
-    (): StagedResubmit => stagedSubmitRef.current(),
+    (
+      retry: StagedRetryAuthority | null,
+      current: () => boolean,
+      issueCurrent: () => boolean,
+    ): StagedResubmit => stagedSubmitRef.current(retry, current, issueCurrent),
     [],
   );
   const {
@@ -1237,6 +1474,7 @@ function ComputerLandingComposer(
     canSubmit: canSubmitOnSandbox,
     canRetryModel: canRetryStagedModel,
     retryHandoff,
+    retryReadIdentity,
   } = useLandingStagedHandoffReadiness({
     surfaceKey: composerSurfaceKey,
     ownerId: stagedOwnerId,
@@ -1259,6 +1497,12 @@ function ComputerLandingComposer(
     resolvedHostId,
     canSubmit: canSubmitOnSandbox,
     submit: submitOnSandbox,
+    admissionWake: draftRunOwner.authProfile,
+    admissionStatus: draftRunOwner.authStatus,
+    admissionAuth,
+    readLaunchScope: readStagedLaunchScope,
+    retryHandoff,
+    retryReadIdentity,
     prepareHandoff: prepareSandboxHandoff,
     ownerId: stagedOwnerId,
     watchOwner: watchStagedOwner,
@@ -1273,6 +1517,7 @@ function ComputerLandingComposer(
     // Each draft is its own: a line action here never sends another's.
     claimsSend: false,
     retryHandoff,
+    captureRetryAuthority: (ownerId) => retryAuthorityRef.current(ownerId),
     chooseAnotherHostLabel,
   });
 
@@ -1425,13 +1670,16 @@ function ComputerLandingComposer(
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       if (runtime !== null) {
+        if (!runtime.acceptsEdits()) return;
         runtime.setSnapshot(content, selection);
+        if (!runtime.acceptsEdits()) return;
         // After the write, in the same handler: a fork flushes the runtime
         // first, so the copy carries this keystroke, and the old row (never
         // written through - it is foreign) is retired locally underneath.
         noteEdit();
         return;
       }
+      if (draftId !== null) return;
       unboundRuntime.setState((current) => ({
         content,
         selection,
@@ -1443,8 +1691,14 @@ function ComputerLandingComposer(
         .getState()
         .setDraftContent(ensureBoundDraftId(), content, selection);
     },
-    [ensureBoundDraftId, noteEdit, runtime, unboundRuntime],
+    [draftId, ensureBoundDraftId, noteEdit, runtime, unboundRuntime],
   );
+
+  const notePrestartEdit = prestart.noteEdit;
+  const handleAuthoredDocumentChange = useCallback(() => {
+    if (runtime === null ? draftId !== null : !runtime.acceptsEdits()) return;
+    notePrestartEdit();
+  }, [draftId, notePrestartEdit, runtime]);
 
   const handleSelectionChange = useCallback(
     (selection: { from: number; to: number }) => {
@@ -1452,6 +1706,7 @@ function ComputerLandingComposer(
         runtime.setSelection(selection);
         return;
       }
+      if (draftId !== null) return;
       unboundRuntime.setState({ selection });
       const existingDraftId = createdUnboundDraftIdRef.current;
       if (existingDraftId === null) return;
@@ -1459,10 +1714,11 @@ function ComputerLandingComposer(
         .getState()
         .setDraftSelection(existingDraftId, selection);
     },
-    [runtime, unboundRuntime],
+    [draftId, runtime, unboundRuntime],
   );
 
   const stagedSubmitAttempt = useRef<symbol | null>(null);
+  const stagedIssueOwners = useRef(new WeakMap<DraftRuntime, symbol>());
   const takeStagedWritePress = useWritePress();
   const captureSetupTaskOrigin = useRecordSandboxSetupTask(draftId);
   useEffect(
@@ -1474,11 +1730,34 @@ function ComputerLandingComposer(
 
   /** Hands this draft to its task, preserving the staged sandbox and owner. */
   const submitStagedSandbox = useCallback(
-    (staged: StagedSandbox): Promise<boolean> => {
+    (
+      staged: StagedSandbox,
+      current: () => boolean,
+      scope: ManualSendAuthority | null,
+    ): Promise<boolean> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve(false);
       const attempt = Symbol();
       stagedSubmitAttempt.current = attempt;
+      const leases: GuardedDraftSnapshotLease[] = [];
       const press = takeStagedWritePress();
+      const stagedDesktop =
+        desktopShell ||
+        accountPreferencesServedByMainProcess() ||
+        desktopUndeliveredSends();
+      const pressedSource = scope?.stagedSource ?? null;
+      // The press whose attempt runs owns the issue. One made while an earlier
+      // attempt held it could not claim its token then (`claimIssueToken`).
+      if (pressedSource !== null && pressedSource.token !== null)
+        stagedIssueOwners.current.set(
+          pressedSource.runtime,
+          pressedSource.token,
+        );
+      const sourceAtPressCurrent = (): boolean =>
+        pressedSource !== null &&
+        editorRef.current?.getEditorIncarnation() === pressedSource.editor &&
+        draftRuntimeRegistry.isCurrentRuntime(pressedSource.runtime) &&
+        pressedSource.runtime.store.getState().contentRevision ===
+          pressedSource.revision;
       const account = signedInUserId();
       const toolbar = toolbarStore.getState();
       const settings = buildChatRunSettings(toolbar);
@@ -1488,31 +1767,206 @@ function ComputerLandingComposer(
       const generation = captureComposerSubmitGeneration(
         () => runtimeStore.getState().contentRevision,
       );
-      const content = buildSubmittedChatJSONContent(
+      const { content, command } = captureSubmittedChatJSONContent(
         editorRef.current?.getJSON() ?? EMPTY_DRAFT_RUNTIME_CONTENT,
         pickerStore.getState().knownSlashCommands,
       );
+      const sameAnnotations = (): boolean => {
+        const row = findLandingDraft(
+          draftId ?? createdUnboundDraftIdRef.current,
+        );
+        return (
+          row?.wholeDraftAnnotations === browserAnnotations &&
+          (row?.wholeDraftAnnotations === undefined ||
+            row.wholeDraftOwnerId === account)
+        );
+      };
       const stillCurrent = (): boolean =>
         stagedSubmitAttempt.current === attempt &&
+        current() &&
         !writePressEnded(press) &&
         readStagedSandbox(composerSurfaceKey) === staged &&
         signedInUserId() === account &&
-        useLandingDraftStore
-          .getState()
-          .drafts.find((draft) => draft.id === draftId)
-          ?.wholeDraftAnnotations === browserAnnotations &&
+        sameAnnotations() &&
         JSON.stringify(toolbarStore.getState().values) === settingsKey &&
-        generation.stillCurrent();
+        generation.stillCurrent() &&
+        (!stagedDesktop || sourceAtPressCurrent());
+
+      const ownerForSend = () =>
+        introDraftPinsOwner(draftId)
+          ? introDraftOwnerNow(draftId, placementOwner)
+          : actions.resolveOwnerForCreate(
+              introDraftOwnerNow(draftId, placementOwner),
+            );
+      const scopeRemovalRefuses = (): boolean =>
+        scope !== null &&
+        (removalBlocksStagedSend(scope.removal) ||
+          removalBlocksStagedSend(
+            scope.auth?.captureLocalCredentialRemoval() ?? null,
+          ));
+      // No host here can take the task (none at all, or only a resting
+      // sandbox): the sandbox the stage provides comes up first, and this
+      // draft is sent on it then, as the person left it.
+      const interceptOnStagedSandbox = (): false => {
+        const launch: StagedChatLaunch = {
+          settings,
+          accountChosen: toolbar.accountChosen,
+          profileIdForHistory: profileIdForRunHistory(toolbar),
+        };
+        if (scope !== null) {
+          const { auth, signIn, accountId, lifetime } = scope;
+          const takesLaunch =
+            !stagedSandboxMoveInFlight(composerSurfaceKey) &&
+            (staged.phase === "staged" ||
+              staged.failure !== null ||
+              !staged.sendTaken);
+          const removal =
+            scope.freshStagedSend &&
+            takesLaunch &&
+            auth !== null &&
+            accountId !== null &&
+            lifetime.accountId === accountId &&
+            accountWriteLifetimeCurrent(lifetime)
+              ? auth.beginLocalCredentialRemovalInterval(accountId)
+              : scope.removal;
+          if (takesLaunch && removalBlocksStagedSend(removal)) return false;
+          stagedLaunchScopes.set(stagedSandboxLaunchToken(launch), {
+            auth,
+            signIn,
+            accountId,
+            lifetime,
+            removal,
+          });
+        }
+        stagedSend.intercept(launch);
+        return false;
+      };
+      /** Whether a desktop send would lose part of the message; raises why. */
+      const desktopPreparationRefused = (text: string): boolean => {
+        if (pendingSendLosesInlineImage(content)) {
+          raiseHostNotice({
+            kind: "refused",
+            message:
+              "Wait for the image to finish preparing, or remove or replace it, then try again.",
+            action: null,
+          });
+          return true;
+        }
+        if (
+          pendingSendLosesDisplayText(
+            content,
+            text,
+            introDraftMarker(draftId) !== null,
+          )
+        ) {
+          raiseHostNotice({
+            kind: "refused",
+            message:
+              "Your message couldn't be prepared. Check it and try again.",
+            action: null,
+          });
+          return true;
+        }
+        return false;
+      };
+      /** The issue check for this send, under the credential fact read now. */
+      const captureIssueCurrent = (): (() => boolean) => {
+        const issuingAuth = scope?.auth ?? null;
+        const issuingFact =
+          issuingAuth?.captureLocalCredentialRemoval() ?? null;
+        return () =>
+          !writePressEnded(press) &&
+          (scope?.issueCurrent() ?? true) &&
+          (issuingAuth === null ||
+            (issuingFact !== null &&
+              issuingAuth.localCredentialIssueCurrent(issuingFact)));
+      };
+      /** The desktop source this send removes once its task exists; refused when the press no longer owns it. */
+      const prepareDesktopSource = (
+        issueCurrent: () => boolean,
+      ): {
+        readonly refused: boolean;
+        readonly source: PreparedDesktopLandingSource | null;
+      } => {
+        if (!stagedDesktop) return { refused: false, source: null };
+        const sourceId = draftId ?? createdUnboundDraftIdRef.current;
+        if (
+          sourceId === null ||
+          account === null ||
+          scope === null ||
+          pressedSource === null ||
+          pressedSource.token === null ||
+          pressedSource.draftId !== sourceId ||
+          !sourceAtPressCurrent() ||
+          stagedIssueOwners.current.get(pressedSource.runtime) !==
+            pressedSource.token
+        )
+          return { refused: true, source: null };
+        // Without main's source removal the handoff cannot take the
+        // message; say so rather than leave the press with no answer.
+        if (
+          captureDesktopStagedLandingRemovalCapability()?.() !== true ||
+          desktopPendingLandingReturn() === null
+        ) {
+          if (stillCurrent()) raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
+          return { refused: true, source: null };
+        }
+        const source = prepareDesktopLandingSource({
+          draftId: sourceId,
+          runtime: pressedSource.runtime,
+          accountId: account,
+          command,
+          prepareCurrent: () => stillCurrent() && issueCurrent(),
+          consumeCurrent: () =>
+            scope.draftCurrent?.() === true &&
+            sameAnnotations() &&
+            generation.stillCurrent() &&
+            sourceAtPressCurrent() &&
+            issueCurrent(),
+          postCurrent: () =>
+            issueCurrent() &&
+            stagedScopeRetryCurrent(scope, scope.auth, signedInUserId()),
+          operationCurrent: () => stagedSubmitAttempt.current === attempt,
+          ownLease: (lease) => {
+            leases.push(lease);
+          },
+        });
+        return { refused: source === null, source };
+      };
+      const settlePlacement = (
+        placement: LandingStagedSandboxResult,
+        handed: boolean,
+        handRefused: boolean,
+      ): boolean => {
+        // The handoff owns the message independently of this editor. A slow
+        // launch must not keep the next draft's submit gate closed.
+        if (placement instanceof Promise) void placement.catch(() => undefined);
+        const refusal = placement instanceof Promise ? null : placement;
+        // A handoff refused once it began leaves the message here; the
+        // press holds only while its stage has come back.
+        if (!handed && handRefused && refusal === null && stillCurrent())
+          raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
+        if (!handed && (refusal === null || !stillCurrent())) return false;
+        // A storage refusal leaves this exact stage and its draft in place.
+        if (
+          refusal === null &&
+          readStagedSandbox(composerSurfaceKey) === staged
+        )
+          return false;
+        raiseHostNotice(refusalNotice(refusal));
+        if (refusal === null) setComposerExpanded(false);
+        return refusal === null;
+      };
+      const sandboxTeamId =
+        staged.target.configuration.kind === "team"
+          ? staged.target.configuration.teamId
+          : null;
 
       // Check the selected model and credits before creating or waking the sandbox.
       const run = async (): Promise<boolean> => {
         try {
           // A draft opened for an environment keeps that environment's owner.
-          const ownerResolution = introDraftPinsOwner(draftId)
-            ? introDraftOwnerNow(draftId, placementOwner)
-            : actions.resolveOwnerForCreate(
-                introDraftOwnerNow(draftId, placementOwner),
-              );
+          const ownerResolution = ownerForSend();
           const resolvedOwner =
             ownerResolution instanceof Promise
               ? await ownerResolution
@@ -1524,31 +1978,53 @@ function ComputerLandingComposer(
             raiseSendRefusal();
             return false;
           }
+          if (scopeRemovalRefuses()) return false;
           const text = composerDisplayPlainText(content);
-          // No host here can take the task (none at all, or only a resting
-          // sandbox): the sandbox the stage provides comes up first, and this
-          // draft is sent on it then, as the person left it.
-          if (!actions.placementAdmitsTask()) {
-            stagedSend.intercept({
-              settings,
-              accountChosen: toolbar.accountChosen,
-              profileIdForHistory: profileIdForRunHistory(toolbar),
-            });
-            return false;
-          }
-          const refusal = actions.startTaskOnStagedSandbox({
+          if (!actions.placementAdmitsTask()) return interceptOnStagedSandbox();
+          if (stagedDesktop && desktopPreparationRefused(text)) return false;
+          const handoff = { handed: false, refused: false };
+          const issueCurrent = captureIssueCurrent();
+          const desktop = prepareDesktopSource(issueCurrent);
+          if (desktop.refused) return false;
+          const desktopSource = desktop.source;
+          const placement = actions.startTaskOnStagedSandbox({
+            stagedDesktop,
+            stagedCurrent: () => stillCurrent() && issueCurrent(),
+            stagedIssueCurrent: issueCurrent,
+            stagedConsumeCurrent: () =>
+              scope?.draftCurrent?.() === true &&
+              sameAnnotations() &&
+              generation.stillCurrent() &&
+              (!stagedDesktop || sourceAtPressCurrent()),
+            onTransferStopped: () => {
+              handoff.handed = false;
+            },
+            stagedRecoveryCurrent: () =>
+              scope !== null &&
+              stagedScopeRetryCurrent(scope, scope.auth, signedInUserId()),
             draftId: draftId ?? createdUnboundDraftIdRef.current,
             onCreated: captureSetupTaskOrigin(staged),
             owner: resolvedOwner,
-            sandboxTeamId:
-              staged.target.configuration.kind === "team"
-                ? staged.target.configuration.teamId
-                : null,
+            sandboxTeamId,
             text,
-            hand: (epicId) =>
-              handLandingSandboxSend({
+            hand: (epicId, taskHostId) => {
+              const result = handLandingSandboxSend({
+                landingMode: stagedDesktop ? "desktop" : "browser",
+                desktopSource,
                 fromSurfaceKey: composerSurfaceKey,
+                expectedStage: staged,
+                stageCurrent: () => stillCurrent() && issueCurrent(),
+                unwindCurrent: () =>
+                  scope !== null &&
+                  scope.draftCurrent?.() === true &&
+                  generation.stillCurrent() &&
+                  stagedScopeRetryCurrent(scope, scope.auth, signedInUserId()),
+                recoveryCurrent: () =>
+                  scope !== null &&
+                  issueCurrent() &&
+                  stagedScopeRetryCurrent(scope, scope.auth, signedInUserId()),
                 epicId,
+                taskHostId,
                 content,
                 ...landingDraftSetupFields(draftId),
                 browserAnnotations,
@@ -1558,28 +2034,24 @@ function ComputerLandingComposer(
                 text,
                 settings,
                 now: Date.now(),
-              }),
+                refused: () => {
+                  handoff.refused = true;
+                },
+              });
+              handoff.handed = result !== null;
+              return result;
+            },
           });
-          // A storage refusal leaves the same stage and its draft in place.
-          if (
-            refusal === null &&
-            readStagedSandbox(composerSurfaceKey) === staged
-          )
-            return false;
-          raiseHostNotice(
-            refusal === null
-              ? null
-              : { kind: "refused", message: refusal.message, action: null },
-          );
-          if (refusal === null) setComposerExpanded(false);
-          return refusal === null;
+          return settlePlacement(placement, handoff.handed, handoff.refused);
         } catch (error) {
           if (error instanceof SupersededAuthEraError) return false;
           throw error;
         }
       };
       return run().finally(() => {
-        stagedSubmitAttempt.current = null;
+        if (stagedSubmitAttempt.current === attempt)
+          stagedSubmitAttempt.current = null;
+        for (const lease of leases) lease.releaseOperation();
       });
     },
     [
@@ -1587,6 +2059,7 @@ function ComputerLandingComposer(
       browserAnnotations,
       captureSetupTaskOrigin,
       composerSurfaceKey,
+      desktopShell,
       draftId,
       placementOwner,
       pickerStore,
@@ -1603,10 +2076,13 @@ function ComputerLandingComposer(
 
   /** Whether the submit went ahead. */
   const submitDraft = useCallback(
-    (
-      capturedToolbar: LandingSubmitToolbar | null,
-      settled: ((dispatched: boolean) => void) | null,
-    ) => {
+    ({
+      capturedToolbar,
+      settled,
+      current,
+      scope,
+    }: LandingDraftSubmitRequest) => {
+      if (!current()) return false;
       const staged = readStagedSandbox(composerSurfaceKey);
       if (
         capturedToolbar === null &&
@@ -1619,7 +2095,10 @@ function ComputerLandingComposer(
       // until the agent the person picked is ready on the sandbox. It runs
       // on that agent and model, never one this host would swap in.
       if (staged !== null && staged.phase !== "handoff") {
-        return capturedToolbar === null && submitStagedSandbox(staged);
+        return (
+          capturedToolbar === null &&
+          submitStagedSandbox(staged, current, scope)
+        );
       }
       // An agent that cannot run on this sandbox is refused at Send, with the
       // configuration's Providers; the draft and the chip stay as they were.
@@ -1627,48 +2106,51 @@ function ComputerLandingComposer(
         raiseSendRefusal();
         return false;
       }
-      const liveToolbar = toolbarStore.getState();
-      const toolbar = capturedToolbar ?? {
-        selection: liveToolbar.selection,
-        reasoning: liveToolbar.reasoning,
-        serviceTier: liveToolbar.serviceTier,
-        permission: liveToolbar.permission,
-        ultracode: liveToolbar.ultracode,
-        accountChosen: liveToolbar.accountChosen,
-        profileIdForHistory: profileIdForRunHistory(liveToolbar),
+      const submitOnHost = (handoffStage: StagedSandbox | null): boolean => {
+        const liveToolbar = toolbarStore.getState();
+        const toolbar = capturedToolbar ?? {
+          selection: liveToolbar.selection,
+          reasoning: liveToolbar.reasoning,
+          serviceTier: liveToolbar.serviceTier,
+          permission: liveToolbar.permission,
+          ultracode: liveToolbar.ultracode,
+          accountChosen: liveToolbar.accountChosen,
+          profileIdForHistory: profileIdForRunHistory(liveToolbar),
+        };
+        if (toolbar.selection.modelSlug.length === 0) return false;
+        // Submit is "delete the draft here, create the chat". A draft this host
+        // does not own is sent as it is: its retirement receipt keeps the row
+        // from being ingested back here, and its cloud row is retracted on the
+        // user's authority underneath. Nothing waits on ownership.
+        const refusal = actions.submit({
+          // `handleDocumentChange` mints the unbound draft the moment the first
+          // edit becomes submittable, but `props.draftId` only catches up on the
+          // parent's next render - so a type-then-Enter still reads `null` here.
+          // Without this fallback `ensureSubmissionDraft` would mint a SECOND
+          // draft and strand the one already holding the user's content.
+          draftId: draftId ?? createdUnboundDraftIdRef.current,
+          ...(handoffStage?.phase === "handoff"
+            ? {
+                onCreated: captureSetupTaskOrigin(handoffStage),
+                stagedCurrent: current,
+                stagedIssueCurrent: scope?.issueCurrent,
+              }
+            : {}),
+          editor: editorRef.current,
+          browserAnnotations,
+          slashCatalog: pickerStore.getState().knownSlashCommands,
+          toolbar,
+          owner: introDraftOwnerNow(draftId, placementOwner),
+          settled,
+        });
+        // Nothing was created when a refusal comes back - the draft, its content
+        // and its staged workspace are exactly as the user left them, and the
+        // reason is stated inline above the composer rather than as a toast.
+        raiseHostNotice(refusalNotice(refusal));
+        if (refusal === null) setComposerExpanded(false);
+        return refusal === null;
       };
-      if (toolbar.selection.modelSlug.length === 0) return false;
-      // Submit is "delete the draft here, create the chat". A draft this host
-      // does not own is sent as it is: its retirement receipt keeps the row
-      // from being ingested back here, and its cloud row is retracted on the
-      // user's authority underneath. Nothing waits on ownership.
-      const refusal = actions.submit({
-        // `handleDocumentChange` mints the unbound draft the moment the first
-        // edit becomes submittable, but `props.draftId` only catches up on the
-        // parent's next render - so a type-then-Enter still reads `null` here.
-        // Without this fallback `ensureSubmissionDraft` would mint a SECOND
-        // draft and strand the one already holding the user's content.
-        draftId: draftId ?? createdUnboundDraftIdRef.current,
-        ...(staged?.phase === "handoff"
-          ? { onCreated: captureSetupTaskOrigin(staged) }
-          : {}),
-        editor: editorRef.current,
-        browserAnnotations,
-        slashCatalog: pickerStore.getState().knownSlashCommands,
-        toolbar,
-        owner: introDraftOwnerNow(draftId, placementOwner),
-        settled,
-      });
-      // Nothing was created when a refusal comes back - the draft, its content
-      // and its staged workspace are exactly as the user left them, and the
-      // reason is stated inline above the composer rather than as a toast.
-      raiseHostNotice(
-        refusal === null
-          ? null
-          : { kind: "refused", message: refusal.message, action: null },
-      );
-      if (refusal === null) setComposerExpanded(false);
-      return refusal === null;
+      return submitOnHost(staged);
     },
     [
       actions,
@@ -1697,7 +2179,12 @@ function ComputerLandingComposer(
     (
       sendingDraftId: string | null,
       send: () => boolean | Promise<boolean>,
+      signal: AbortSignal | null,
+      current: () => boolean,
     ): boolean | Promise<boolean> => {
+      if (!current()) return false;
+      const openBeforeAdmission =
+        sendingDraftId !== null && landingDraftOpenNow(sendingDraftId);
       const staged = readStagedSandbox(composerSurfaceKey);
       const admission = actions.admitIntroDraft(
         sendingDraftId,
@@ -1713,6 +2200,14 @@ function ComputerLandingComposer(
       const admitted = (
         refusal: LandingPlacementRefusal | null,
       ): boolean | Promise<boolean> => {
+        if (
+          !current() ||
+          signal?.aborted === true ||
+          (admission instanceof Promise &&
+            openBeforeAdmission &&
+            !landingDraftOpenNow(sendingDraftId))
+        )
+          return false;
         if (refusal === null) return send();
         raiseHostNotice({
           kind: "refused",
@@ -1729,44 +2224,375 @@ function ComputerLandingComposer(
   );
   /** Whether this composer is mounted: a held send goes on only while it is. */
   const composerMountedRef = useRef(false);
+  const noticePlacement = useRef({ hostId: resolvedHostId });
+  const currentDraftId = useRef(draftId);
+  useLayoutEffect(() => {
+    currentDraftId.current = draftId;
+  }, [draftId]);
+  useLayoutEffect(() => {
+    noticePlacement.current = { hostId: resolvedHostId };
+  }, [resolvedHostId]);
   useEffect(() => {
     composerMountedRef.current = true;
     return () => {
       composerMountedRef.current = false;
     };
   }, []);
+  const placementPin = placement.pin;
+  const captureManualAuthority = useCallback(
+    (freshStagedSend: boolean): ManualSendAuthority => {
+      const press = takeStagedWritePress();
+      const account = signedInUserId();
+      const issuingFact =
+        admissionAuth?.captureLocalCredentialRemoval() ?? null;
+      const lifetime = captureStagedHandoffLifetime();
+      const placement = noticePlacement.current;
+      const pressedDraftId = draftId ?? createdUnboundDraftIdRef.current;
+      const pressedDraft = findLandingDraft(pressedDraftId);
+      const captureStagedSource = (
+        token: symbol | null,
+      ): NonNullable<ManualSendAuthority["stagedSource"]> | null => {
+        const sourceRuntime =
+          pressedDraftId !== null &&
+          pressedDraft !== undefined &&
+          (desktopShell ||
+            accountPreferencesServedByMainProcess() ||
+            desktopUndeliveredSends())
+            ? (runtime ?? draftRuntimeRegistry.getOrHydrate(pressedDraftId))
+            : null;
+        const editor = editorRef.current?.getEditorIncarnation() ?? null;
+        return sourceRuntime !== null &&
+          sourceRuntime.draftId === pressedDraftId &&
+          draftRuntimeRegistry.isCurrentRuntime(sourceRuntime) &&
+          editor !== null
+          ? {
+              draftId: sourceRuntime.draftId,
+              runtime: sourceRuntime,
+              revision: sourceRuntime.store.getState().contentRevision,
+              editor,
+              token,
+            }
+          : null;
+      };
+      const claimIssueToken = (
+        source: NonNullable<ManualSendAuthority["stagedSource"]> | null,
+        token: symbol | null,
+      ): void => {
+        // A press the in-flight staged attempt will refuse must not take that attempt's issue token.
+        if (
+          source !== null &&
+          token !== null &&
+          stagedSubmitAttempt.current === null
+        )
+          stagedIssueOwners.current.set(source.runtime, token);
+      };
+      const token = freshStagedSend ? Symbol() : null;
+      const stagedSource = captureStagedSource(token);
+      claimIssueToken(stagedSource, token);
+      const pressed: PressedDraft = {
+        draftId: pressedDraftId,
+        draft: pressedDraft,
+        ownershipEpoch: pressedDraft?.ownershipEpoch ?? null,
+      };
+      const pressedNamedHostId = pressedDraft?.namedHostId ?? null;
+      const pressedSelection = surfaceSelection(windowSurfaceKey);
+      const pressedStage = readStagedSandbox(composerSurfaceKey);
+      const lineage =
+        pressedStage === null ? null : stagedSandboxLineage(pressedStage);
+      const retryEpoch = lineage?.retryEpoch ?? null;
+      const draftCurrent = (): boolean => {
+        const liveDraftId =
+          currentDraftId.current ?? createdUnboundDraftIdRef.current;
+        return (
+          composerMountedRef.current &&
+          draftStillPressed(
+            pressed,
+            liveDraftId,
+            findLandingDraft(liveDraftId),
+            createdUnboundDraftIdRef.current,
+          ) &&
+          (pressedDraftId === null ||
+            pressedDraft === undefined ||
+            landingDraftOpenNow(pressedDraftId))
+        );
+      };
+      return {
+        press,
+        stagedSource,
+        auth: admissionAuth,
+        signIn: press.signIn,
+        accountId: account,
+        lifetime,
+        removal: admissionAuth?.captureLocalCredentialRemoval() ?? null,
+        issueCurrent: () =>
+          !writePressEnded(press) &&
+          signedInUserId() === account &&
+          (stagedSource === null ||
+            stagedSource.token === null ||
+            stagedIssueOwners.current.get(stagedSource.runtime) ===
+              stagedSource.token) &&
+          accountWriteLifetimeCurrent(lifetime) &&
+          (account === null || lifetime.accountId === account) &&
+          (admissionAuth === null ||
+            account === null ||
+            (issuingFact !== null &&
+              admissionAuth.localCredentialIssueCurrent(issuingFact))),
+        freshStagedSend,
+        draftCurrent,
+        current: () => {
+          const liveDraftId =
+            currentDraftId.current ?? createdUnboundDraftIdRef.current;
+          const liveDraft = findLandingDraft(liveDraftId);
+          const liveNamedHostId = liveDraft?.namedHostId ?? null;
+          return (
+            composerMountedRef.current &&
+            !stagedHandoffRetryBusy(composerSurfaceKey) &&
+            !writePressEnded(press) &&
+            signedInUserId() === account &&
+            noticePlacement.current === placement &&
+            liveNamedHostId === pressedNamedHostId &&
+            (liveNamedHostId ?? placementPin.readResolvedHostId()) ===
+              placement.hostId &&
+            (pressedNamedHostId !== null ||
+              surfaceSelection(windowSurfaceKey) === pressedSelection) &&
+            draftStillPressed(
+              pressed,
+              liveDraftId,
+              liveDraft,
+              createdUnboundDraftIdRef.current,
+            ) &&
+            stageLineageHolds(
+              lineage,
+              retryEpoch,
+              readStagedSandbox(composerSurfaceKey),
+            )
+          );
+        },
+      };
+    },
+    [
+      admissionAuth,
+      composerSurfaceKey,
+      desktopShell,
+      draftId,
+      placementPin,
+      runtime,
+      takeStagedWritePress,
+      windowSurfaceKey,
+    ],
+  );
+  const captureRetryAuthority = useCallback(
+    (ownerId: string | null): StagedRetryAuthority | null => {
+      const stage = readStagedSandbox(composerSurfaceKey);
+      if (
+        stage === null ||
+        stage.phase !== "handoff" ||
+        stage.ownerId !== ownerId
+      )
+        return null;
+      const press = takeStagedWritePress();
+      const account = signedInUserId();
+      const original = stagedLaunchScopeOf(stage);
+      if (original === undefined) return null;
+      const originalCurrent = (): boolean =>
+        original === null ||
+        stagedScopeRetryCurrent(original, admissionAuth, account);
+      if (!originalCurrent()) return null;
+      const retry = captureRetryIssue(admissionAuth, account);
+      if (retry === null) return null;
+      const lineage = stagedSandboxLineage(stage);
+      const pressed = retryPressedDraft(ownerId);
+      if (pressed === null) return null;
+      const namedHost = pressed.draft?.namedHostId ?? null;
+      const pressedHost = namedHost ?? placementPin.readResolvedHostId();
+      const selection = surfaceSelection(windowSurfaceKey);
+      return {
+        press,
+        auth: retry.auth,
+        signIn: press.signIn,
+        accountId: retry.account,
+        lifetime: original?.lifetime ?? retry.lifetime,
+        removal:
+          original?.removal ?? retry.auth.captureLocalCredentialRemoval(),
+        issueCurrent: () =>
+          !writePressEnded(press) &&
+          signedInUserId() === retry.account &&
+          accountWriteLifetimeCurrent(retry.lifetime) &&
+          retry.auth.localCredentialIssueCurrent(retry.fact),
+        current: () => {
+          const liveStage = readStagedSandbox(composerSurfaceKey);
+          const liveDraft = findLandingDraft(ownerId);
+          const liveNamedHost = liveDraft?.namedHostId ?? null;
+          return (
+            !writePressEnded(press) &&
+            signedInUserId() === retry.account &&
+            accountWriteLifetimeCurrent(retry.lifetime) &&
+            originalCurrent() &&
+            handoffStageHolds(liveStage, ownerId, lineage) &&
+            handoffOwnerLive(composerSurfaceKey, ownerId) &&
+            retryDraftStillOpen(pressed, liveDraft) &&
+            liveNamedHost === namedHost &&
+            (liveNamedHost ?? placementPin.readResolvedHostId()) ===
+              pressedHost &&
+            (namedHost !== null ||
+              surfaceSelection(windowSurfaceKey) === selection)
+          );
+        },
+      };
+    },
+    [
+      admissionAuth,
+      composerSurfaceKey,
+      placementPin,
+      takeStagedWritePress,
+      windowSurfaceKey,
+    ],
+  );
+  useLayoutEffect(() => {
+    retryAuthorityRef.current = captureRetryAuthority;
+  }, [captureRetryAuthority]);
   /** `send`, admitted (`admitAndSend`) once its draft may go. */
   const admitThenSend = useCallback(
-    (send: () => boolean | Promise<boolean>): boolean | Promise<boolean> => {
+    (
+      send: () => boolean | Promise<boolean>,
+      signal: AbortSignal | null,
+      current: () => boolean,
+    ): boolean | Promise<boolean> => {
+      if (!current()) return false;
       const sendingDraftId = draftId ?? createdUnboundDraftIdRef.current;
       // A new task whose environment is still provisional waits for the
       // environment directory first, a few seconds at most, so it is created
       // under the environment it answers. Its text stays in the box; a second
       // send while it waits sends nothing more, and one closed meanwhile is
       // not sent.
+      if (sendingDraftId !== null && sendHeldNow(sendingDraftId)) return false;
       const hold = newTaskSendHold(sendingDraftId);
       if (hold !== null && sendingDraftId !== null) {
-        if (sendHeldNow(sendingDraftId)) return false;
         setSendHeld(sendingDraftId, true);
         return hold.then(() => {
           setSendHeld(sendingDraftId, false);
           // A composer gone meanwhile has no editor to send from: nothing is
           // sent, and the draft keeps its text for the next send.
           return composerMountedRef.current &&
-            landingDraftOpenNow(sendingDraftId)
-            ? admitAndSend(sendingDraftId, send)
+            landingDraftOpenNow(sendingDraftId) &&
+            signal?.aborted !== true &&
+            current()
+            ? admitAndSend(sendingDraftId, send, signal, current)
             : false;
         });
       }
-      return admitAndSend(sendingDraftId, send);
+      return admitAndSend(sendingDraftId, send, signal, current);
     },
     [admitAndSend, draftId],
   );
+  const sendWithDeadline = useCallback(
+    (
+      toolbar: LandingSubmitToolbar | null,
+      showTimeout: boolean,
+      authority: ManualSendAuthority | null,
+    ): Promise<boolean> => {
+      // The press's deadline covers only its admission. Once the submission
+      // begins, its upload is not timed: the create starts its own deadline
+      // when its content is final.
+      const deadline = startLandingSendDeadline(Date.now());
+      const pressedPlacement = noticePlacement.current;
+      const noticePress = showTimeout
+        ? (authority?.press ?? takeStagedWritePress())
+        : null;
+      const account = signedInUserId();
+      let submitting = false;
+      return new Promise<boolean>((resolve) => {
+        const disarm = (): void => {
+          deadline.signal.removeEventListener("abort", expired);
+          deadline.stop();
+        };
+        const finish = (accepted: boolean): void => {
+          if (
+            !submitting &&
+            !accepted &&
+            !deadline.signal.aborted &&
+            deadline.pastDeadline()
+          ) {
+            deadline.expire();
+            return;
+          }
+          disarm();
+          resolve(accepted);
+        };
+        const expired = (): void => {
+          if (
+            showTimeout &&
+            composerMountedRef.current &&
+            noticePlacement.current === pressedPlacement &&
+            noticePress !== null &&
+            !writePressEnded(noticePress) &&
+            (authority === null || authority.current()) &&
+            signedInUserId() === account
+          ) {
+            raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
+          }
+          finish(false);
+        };
+        deadline.signal.addEventListener("abort", expired, { once: true });
+        try {
+          const outcome = admitThenSend(
+            () =>
+              new Promise<boolean>((settle, reject) => {
+                submitting = true;
+                disarm();
+                const submitted = submitDraft({
+                  capturedToolbar: toolbar,
+                  settled: settle,
+                  current: () => authority === null || authority.current(),
+                  scope: authority,
+                });
+                if (submitted instanceof Promise) {
+                  void submitted.then(settle, reject);
+                } else if (!submitted) settle(false);
+              }),
+            deadline.signal,
+            () =>
+              (authority === null || authority.current()) &&
+              !deadline.pastDeadline(),
+          );
+          void Promise.resolve(outcome).then(finish, () => finish(false));
+        } catch {
+          finish(false);
+        }
+      });
+    },
+    [admitThenSend, raiseHostNotice, submitDraft, takeStagedWritePress],
+  );
   /** Whether the submit went ahead. */
   const handleSubmit = useCallback((): boolean | Promise<boolean> => {
-    if (!canSubmit) return false;
-    return admitThenSend(() => submitDraft(null, null));
-  }, [admitThenSend, canSubmit, submitDraft]);
+    if (!canSubmit || stagedHandoffRetryBusy(composerSurfaceKey)) return false;
+    const authority = captureManualAuthority(true);
+    const stage = readStagedSandbox(composerSurfaceKey);
+    return stage !== null && stage.phase !== "handoff"
+      ? admitThenSend(
+          () => {
+            const current = readStagedSandbox(composerSurfaceKey);
+            return current === null || current.phase === "handoff"
+              ? sendWithDeadline(null, true, authority)
+              : submitDraft({
+                  capturedToolbar: null,
+                  settled: null,
+                  current: authority.current,
+                  scope: authority,
+                });
+          },
+          null,
+          authority.current,
+        )
+      : sendWithDeadline(null, true, authority);
+  }, [
+    admitThenSend,
+    canSubmit,
+    captureManualAuthority,
+    composerSurfaceKey,
+    sendWithDeadline,
+    submitDraft,
+  ]);
 
   const introPlaceholder = useIntroChoiceSubmit({
     key: props.draftId,
@@ -1781,7 +2607,7 @@ function ComputerLandingComposer(
   // here could take a task for is resubmitted on the sandbox; any other send
   // handed its message to its task (`startTaskOnStagedSandbox`).
   useLayoutEffect(() => {
-    stagedSubmitRef.current = () => {
+    stagedSubmitRef.current = (retry, current, issueCurrent) => {
       const stage = readStagedSandbox(composerSurfaceKey);
       if (
         stage?.phase !== "handoff" ||
@@ -1810,21 +2636,28 @@ function ComputerLandingComposer(
               accountChosen: stagedChatLaunch.accountChosen,
               profileIdForHistory: stagedChatLaunch.profileIdForHistory,
             };
-      return admitThenSend(
-        () =>
-          new Promise<boolean>((resolve) => {
-            if (!submitDraft(toolbar, resolve)) resolve(false);
-          }),
+      const captured = retry ?? captureManualAuthority(false);
+      const issueSignIn = captured.press.signIn;
+      const authority = {
+        ...captured,
+        freshStagedSend: false,
+        current: () => current() && captured.current(),
+        issueCurrent: () =>
+          issueCurrent() && (issueSignIn === null || issueSignIn.isCurrent()),
+      };
+      return sendWithDeadline(toolbar, false, authority).then(
+        (accepted): boolean | "stale" =>
+          accepted || authority.current() ? accepted : "stale",
       );
     };
   }, [
-    admitThenSend,
+    captureManualAuthority,
     canSubmit,
     canRetryStagedModel,
     composerSurfaceKey,
     stagedChatLaunch,
     stagedModel,
-    submitDraft,
+    sendWithDeadline,
   ]);
 
   const handleRemoveImage = useCallback(
@@ -1962,9 +2795,9 @@ function ComputerLandingComposer(
         // re-validation refuses before any create runs.
         hostId={resolvedHostId}
         terminalLoginSurface={terminalLoginSurface}
-        onSubmit={() => void handleSubmit()}
+        onSubmit={handleSubmit}
         onDocumentChange={handleDocumentChange}
-        onAuthoredDocumentChange={prestart.noteEdit}
+        onAuthoredDocumentChange={handleAuthoredDocumentChange}
         onSelectionChange={handleSelectionChange}
       />
     </ComposerStagedSurfaceKeyProvider>

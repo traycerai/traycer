@@ -241,7 +241,7 @@ describe("BrowserPeekTile on a coarse pointer", () => {
     expect(framesOfKind(stream, "goBack")).toHaveLength(1);
   });
 
-  it("asks the soft keyboard for an Enter key on both of the page's key inputs", () => {
+  it("asks the soft keyboard for an Enter key on the page's key input", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -255,11 +255,6 @@ describe("BrowserPeekTile on a coarse pointer", () => {
     );
 
     expect(imeInput().getAttribute("enterkeyhint")).toBe("enter");
-    expect(
-      screen
-        .getByRole("textbox", { name: "Browser IME input 2" })
-        .getAttribute("enterkeyhint"),
-    ).toBe("enter");
   });
 
   it.each([true, false])(

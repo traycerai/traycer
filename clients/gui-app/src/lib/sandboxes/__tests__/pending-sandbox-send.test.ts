@@ -888,6 +888,7 @@ describe("returnPendingSandboxSend", () => {
 
   it("puts a setup task stopped in the background in Drafts with its origin and opener target", async () => {
     const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    // Like the Web Locks API, the grant runs after the requesting call returns.
     Object.defineProperty(navigator, "locks", {
       configurable: true,
       value: {
@@ -895,7 +896,7 @@ describe("returnPendingSandboxSend", () => {
           _name: string,
           _options: LockOptions,
           callback: () => Promise<void>,
-        ) => callback(),
+        ) => Promise.resolve().then(callback),
       },
     });
     let release: (() => void) | null = null;
@@ -1048,14 +1049,14 @@ describe("returnPendingSandboxSend", () => {
     try {
       signInAsPendingSendOwner();
       const intro = {
-        kind: "factory" as const,
+        kind: "task" as const,
         environment: {
           id: "personal",
           bucket: "personal" as const,
           ownerId: null,
           hostId: null,
         },
-        badgeColor: "green" as const,
+        badgeColor: null,
         openedAt: 7,
         accountId: "user-1",
         hostId: "host-a",
@@ -1080,6 +1081,65 @@ describe("returnPendingSandboxSend", () => {
       expect(returned.kind).toBe("landing-draft");
       expect(useLandingDraftStore.getState().drafts).toMatchObject([
         { content: MESSAGE_CONTENT, closed: true, intro },
+      ]);
+    } finally {
+      usePendingSandboxSendStore.setState({ sends: {} });
+      useStagedSandboxStore.setState({ bySurface: {} });
+      if (originalLocks === undefined) {
+        Reflect.deleteProperty(navigator, "locks");
+      } else {
+        Object.defineProperty(navigator, "locks", originalLocks);
+      }
+    }
+  });
+
+  it("gives a New factory's message back as a New task under the same environment", () => {
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Reflect.deleteProperty(navigator, "locks");
+    try {
+      signInAsPendingSendOwner();
+      const environment = {
+        id: "personal",
+        bucket: "personal" as const,
+        ownerId: null,
+        hostId: null,
+      };
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+      const id = handPendingSandboxSend({
+        fromSurfaceKey: SURFACE,
+        epicId: "epic-1",
+        request: { kind: "chat", parentId: null, placement: null },
+        content: MESSAGE_CONTENT,
+        intro: {
+          kind: "factory",
+          environment,
+          badgeColor: "green",
+          openedAt: 7,
+          accountId: "user-1",
+          hostId: "host-a",
+        },
+        text: "fix the login bug",
+        settings: PICKED_SETTINGS,
+        epicConfirmed: false,
+        now: 5_000,
+      });
+      if (id === null) throw new Error("expected the message handed");
+
+      const returned = returnPendingSandboxSendToDraft(id);
+
+      expect(returned.kind).toBe("landing-draft");
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        {
+          content: MESSAGE_CONTENT,
+          intro: {
+            kind: "task",
+            environment,
+            badgeColor: null,
+            openedAt: 7,
+            accountId: "user-1",
+            hostId: "host-a",
+          },
+        },
       ]);
     } finally {
       usePendingSandboxSendStore.setState({ sends: {} });

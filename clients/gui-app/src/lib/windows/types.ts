@@ -75,6 +75,7 @@ export interface DesktopPerWindowStateCapabilities {
 export interface DesktopPerWindowStateUpdateAcknowledgement {
   readonly capabilities: DesktopPerWindowStateCapabilities;
   readonly revision: number;
+  readonly landingRejected?: true;
 }
 
 export interface DesktopPerWindowLandingDraft {
@@ -129,13 +130,41 @@ export interface DesktopPerWindowLandingDraft {
   readonly sandboxSetupStage?: DesktopJsonValue;
 }
 
+/** The renderer's identity for one marked move of a source incarnation. */
+export interface DesktopMarkedDraftMoveRequest {
+  readonly attemptId: string;
+  readonly recoveryDraftId: string;
+  readonly ownershipEpoch: string | null;
+  readonly clearRevision: number;
+}
+
+/** Source-only evidence from the row main handed over, never a saved field. */
+export interface DesktopMarkedDraftMove {
+  readonly attemptId: string;
+  readonly witnessId: string;
+  readonly deviceOnly: DesktopJsonValue;
+  readonly selection: DesktopJsonValue | null;
+  readonly runSettingsKey: string;
+}
+
+export interface DesktopMarkedDraftMoveCompletion {
+  readonly witnessId: string;
+  readonly draft: DesktopPerWindowLandingDraft;
+  /** A missing pick stays default-derived under the independent key. */
+  readonly runSelection: DesktopJsonValue | null;
+}
+
 export interface DesktopPerWindowSnapshot {
   readonly revision?: number;
   /** The last clear of local app state main applied to the landing drafts. */
   readonly landingClearRevision?: number;
   readonly landingDraftLineage?: LandingDraftLineage;
   readonly landingDraftLineageOnly?: boolean;
+  readonly landingAccountChanged?: boolean;
+  readonly landingAdmissionId?: number;
+  readonly landingRoutePending?: boolean;
   readonly landingDraftOwnershipChange?: string;
+  readonly landingDraftMove?: DesktopMarkedDraftMove;
   readonly pendingLandingDraftId?: string;
   /**
    * The drafts main let back after holding them while the import ledger
@@ -143,6 +172,7 @@ export interface DesktopPerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
+  readonly landingDraftsRestoredIfMissing?: boolean;
   /** Content the existing fallback must still have for a recovery upgrade. */
   readonly landingRecoveryUpgrades?: Readonly<
     Record<string, LandingRecoveryUpgrade>
@@ -154,6 +184,7 @@ export interface DesktopPerWindowSnapshot {
   readonly canvasByTabId: Readonly<Record<string, DesktopJsonValue>>;
   readonly landingDrafts: readonly DesktopPerWindowLandingDraft[];
   readonly activeLandingDraftId: string | null;
+  readonly landingPlacements?: readonly DesktopJsonValue[];
   readonly organizationLayoutRevision?: number;
   /** An account-authority notice reconciles just the organization fields. */
   readonly organizationLayoutOnly?: boolean;
@@ -162,6 +193,7 @@ export interface DesktopPerWindowSnapshot {
 }
 
 export interface DesktopPerWindowStatePatch {
+  readonly landingAdmissionId?: number;
   readonly epicTabs?: readonly DesktopPerWindowEpicViewTab[];
   readonly activeTabId?: string | null;
   readonly canvasByTabId?: Readonly<Record<string, DesktopJsonValue>>;
@@ -282,13 +314,28 @@ export type DesktopOpenEpicInNewWindowResult =
   | { readonly result: "queued-discard"; readonly windowId: string };
 
 /**
- * `not-found`: the main process's copy of the source window's snapshot holds
- * no such draft - the projection flush did not land, or the draft closed
- * mid-flight. Treated as a refused move; nothing was created.
+ * A not-found reply can follow a committed transfer if the initiating
+ * document or admission expired. It cannot establish source ownership.
  */
 export type DesktopOpenDraftInNewWindowResult =
-  | { readonly result: "moved"; readonly windowId: string }
-  | { readonly result: "not-found"; readonly windowId: string };
+  | {
+      readonly result: "moved";
+      readonly windowId: string;
+      readonly landingDraftMove?: DesktopMarkedDraftMove;
+    }
+  | {
+      /** Rollback assigns a fresh epoch. A closing destination returns the moved epoch. */
+      readonly result: "rolled-back" | "returned";
+      readonly windowId: string;
+      readonly landingDraftMove: DesktopMarkedDraftMove;
+      readonly ownershipEpoch: string;
+    }
+  | {
+      readonly result: "not-found";
+      readonly windowId: string;
+      /** Only a positive refusal before transfer, scoped to this request. */
+      readonly notTransferredAttemptId?: string;
+    };
 
 export type DesktopMenuCommandId =
   | "app.openSettings"
@@ -1031,7 +1078,13 @@ export interface DesktopWindowsBridge {
    */
   requestOpenDraftInNewWindow?(
     draftId: string,
+    admissionId: number | undefined,
+    marked: DesktopMarkedDraftMoveRequest | undefined,
   ): Promise<DesktopOpenDraftInNewWindowResult>;
+  finishMarkedDraftMove?(
+    attemptId: string,
+    completion: DesktopMarkedDraftMoveCompletion | null,
+  ): Promise<boolean>;
   ownership: {
     snapshot(): Promise<readonly DesktopOwnershipEntry[]>;
     claim(tabId: string, epicId: string): Promise<DesktopOwnershipClaimResult>;

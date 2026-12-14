@@ -8,6 +8,10 @@ import type {
   TaskEnvironmentAttachmentResult,
 } from "../host-client/task-environment-attachment";
 import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "../host-client/bot-connector-settings";
+import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "../host-client/skills-request";
@@ -587,6 +591,14 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult>;
+  /**
+   * One call to a bot's connector settings on traycer-server
+   * (`/api/connector-bindings/**`) with the user bearer. Never throws.
+   */
+  botConnectorSettings(
+    bearerToken: string,
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult>;
   /**
    * `POST /api/skills/<route>` with `body` as JSON: the Skills settings page's
    * one call to the team's skill store. The shell checks `route` against the

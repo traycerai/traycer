@@ -2,19 +2,39 @@
  * Shared cmdk list views used by BOTH the modal command palette
  * (`command-palette-shell.tsx`) and the inline in-pane opener
  * (`components/epic-canvas/canvas/pane-opener.tsx`): the sub-page view and the
- * opener root view. Non-component helpers (filter, row value, controller hook)
- * live in `palette-cmdk-controller.ts`.
+ * opener root/search views. Non-component helpers (filter, row value,
+ * controller hook) live in `palette-cmdk-controller.ts`.
  */
 import {
-  Fragment,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type MouseEvent,
   type ReactNode,
 } from "react";
 import { useCommandState } from "cmdk";
-import { Folder, FolderOpen, MessageSquare } from "lucide-react";
+import {
+  Bot,
+  BotMessageSquare,
+  Building2,
+  ChevronRight,
+  Files,
+  Folder,
+  FolderOpen,
+  FolderTree,
+  GitBranch,
+  Globe2,
+  MessageSquare,
+  MessagesSquare,
+  Plus,
+  Search,
+  Smartphone,
+  Terminal,
+  Trash2,
+  type LucideIcon,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
@@ -26,6 +46,9 @@ import {
   STATUS_LABELS,
   computeArtifactNodeStatusDot,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
+import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { cn } from "@/lib/utils";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import { GitStatusBadge } from "@/components/epic-canvas/git-diff/git-status-badge";
@@ -36,12 +59,56 @@ import {
 } from "@/stores/file-tree/opener-file-tree-store";
 import { CommandEmpty, CommandGroup } from "@/components/ui/command";
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
-import { buildCmdkValue } from "@/components/command-palette/palette-cmdk-controller";
+import {
+  buildCmdkValue,
+  rankRows,
+  rankScore,
+  type RankHaystack,
+} from "@/components/command-palette/palette-cmdk-controller";
+import {
+  openerFilterQuery,
+  useOpenerRows,
+  type OpenerRows,
+} from "@/components/command-palette/opener-rows";
+import { usePaletteLiveQuery } from "@/lib/commands/palette-query-context";
+import { OPENER_ROOT_GROUPS } from "@/lib/commands/sources/open.source";
+import {
+  useAgentsOpenerItems,
+  useBotsOpenerItems,
+  useThreadsOpenerItems,
+} from "@/lib/commands/sources/open/agents-subpage";
+import {
+  OpenerChatPartitionProvider,
+  useSharedOpenerChatPartition,
+  type OpenerChatPartition,
+} from "@/lib/commands/sources/open/chats-subpage";
 import type {
   CommandContext,
   CommandItem as CommandItemShape,
   CommandSubpage,
+  OpenerChatRowMeta,
 } from "@/lib/commands/types";
+
+const OPENER_ROOT_ICONS: Readonly<Record<string, LucideIcon>> = {
+  "open:category:bots": Bot,
+  "open:category:threads": MessagesSquare,
+  "open:category:agents": BotMessageSquare,
+  "open:comm-graph": Building2,
+  "open:category:files": FolderTree,
+  "open:category:diff": GitBranch,
+  "open:category:artifacts": Files,
+  "open:deleted-artifacts": Trash2,
+  "open:category:terminals": Terminal,
+  "open:category:browser": Globe2,
+  "open:category:search": Search,
+  "open:category:simulators": Smartphone,
+};
+
+const MOVED_CHAT_SUBPAGE_IDS: ReadonlySet<string> = new Set([
+  "open:bots",
+  "open:threads",
+  "open:agents",
+]);
 
 /**
  * Renders a sub-page row label. File/diff openers use the workspace-relative
@@ -74,7 +141,7 @@ function AgentTreeIndent(props: {
 }) {
   if (props.depth === 0) return props.children;
   return (
-    <span className="flex min-w-0 border-l border-border/60 pl-3">
+    <span className="flex min-w-0 flex-1 border-l border-border/60 pl-3">
       <AgentTreeIndent depth={props.depth - 1}>
         {props.children}
       </AgentTreeIndent>
@@ -104,68 +171,492 @@ function treeDescendantKeywords(
   return keywords;
 }
 
+function chatRowAccessibleName(
+  item: CommandItemShape,
+  meta: OpenerChatRowMeta,
+  deepPath: ReadonlyArray<string> | null,
+  showArchivedQualifier: boolean,
+): string {
+  const base =
+    deepPath === null ? item.label : [...deepPath, item.label].join(" → ");
+  const parts: string[] = [base];
+  if (meta.ownerLabel !== null) parts.push(meta.ownerLabel);
+  if (item.hostBadge !== undefined) parts.push(item.hostBadge);
+  if (meta.parentBot !== null) parts.push(meta.parentBot.label);
+  if (meta.kind === "legacy-chat") parts.push("Chat");
+  if (showArchivedQualifier && meta.archived) parts.push("Archived");
+  if (meta.activity === "turn") parts.push("Working");
+  if (meta.activity === "background") parts.push("Working in background");
+  return parts.join(" · ");
+}
+
+function OpenerChatActivityMark(props: {
+  readonly itemId: string;
+  readonly activity: OpenerChatRowMeta["activity"];
+}) {
+  if (props.activity === "turn") {
+    return (
+      <TooltipWrapper
+        label="Working"
+        side="right"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <span
+          className="inline-flex size-3.5 shrink-0 items-center justify-center text-primary"
+          role="status"
+          aria-label="Working"
+        >
+          <AgentSpinningDots
+            className="size-3.5"
+            testId={`agent-opener-running-${props.itemId}`}
+            variant="dots2"
+          />
+        </span>
+      </TooltipWrapper>
+    );
+  }
+  if (props.activity === "background") {
+    return (
+      <TooltipWrapper
+        label="Working in background"
+        side="right"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <span
+          className="inline-flex size-3.5 shrink-0 items-center justify-center"
+          role="status"
+          aria-label="Working in background"
+        >
+          <StatusGlyph
+            status="background"
+            className="size-3.5"
+            testId={`agent-opener-background-${props.itemId}`}
+            label={null}
+          />
+        </span>
+      </TooltipWrapper>
+    );
+  }
+  return null;
+}
+
+function OpenerChatIdentityMark(props: { readonly meta: OpenerChatRowMeta }) {
+  const { meta } = props;
+  if (meta.kind === "bot") {
+    return (
+      <BotMascot chatId={meta.chatId} appearance={meta.appearance} size="xs" />
+    );
+  }
+  if (meta.kind === "thread") {
+    return (
+      <ThreadMark className="size-4 group-data-[selected=true]/command-item:text-foreground" />
+    );
+  }
+  if (meta.kind === "worker") {
+    return (
+      <WorkerMark className="size-4 group-data-[selected=true]/command-item:text-foreground" />
+    );
+  }
+  return (
+    <MessageSquare
+      aria-hidden
+      className="size-4 shrink-0 text-muted-foreground group-data-[selected=true]/command-item:text-foreground"
+    />
+  );
+}
+
+function chatRowSecondaryLine(
+  item: CommandItemShape,
+  meta: OpenerChatRowMeta,
+  showArchivedQualifier: boolean,
+): string {
+  const rightSlotOccupied =
+    meta.kind === "thread" || meta.kind === "legacy-chat";
+  const parts: string[] = [];
+  if (meta.ownerLabel !== null) parts.push(meta.ownerLabel);
+  if (rightSlotOccupied && item.hostBadge !== undefined) {
+    parts.push(item.hostBadge);
+  }
+  if (showArchivedQualifier && meta.archived) parts.push("Archived");
+  return parts.join(" · ");
+}
+
+function OpenerHostBadge({ children }: { readonly children: string }) {
+  return (
+    <TooltipWrapper
+      label={children}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span className="ml-auto flex max-w-[42%] min-w-0 shrink items-center">
+        <Badge
+          variant="muted"
+          className="max-w-full min-w-0 shrink border-border/70 bg-background/60"
+        >
+          <span className="min-w-0 truncate">{children}</span>
+        </Badge>
+      </span>
+    </TooltipWrapper>
+  );
+}
+
+function OpenerChatRowTrailing(props: {
+  readonly item: CommandItemShape;
+  readonly meta: OpenerChatRowMeta;
+}) {
+  const { item, meta } = props;
+  if (meta.kind === "thread" && meta.parentBot !== null) {
+    return (
+      <TooltipWrapper
+        label={meta.parentBot.label}
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <span className="ml-auto flex max-w-[42%] min-w-0 shrink items-center gap-1.5 text-ui-xs text-muted-foreground">
+          {meta.parentBot.botChatId !== null ? (
+            <BotMascot
+              chatId={meta.parentBot.botChatId}
+              appearance={meta.parentBot.appearance}
+              size="xs"
+            />
+          ) : null}
+          <span className="min-w-0 truncate">{meta.parentBot.label}</span>
+        </span>
+      </TooltipWrapper>
+    );
+  }
+  if (meta.kind === "legacy-chat") {
+    return (
+      <span className="ml-auto shrink-0 text-ui-xs text-muted-foreground">
+        Chat
+      </span>
+    );
+  }
+  if (item.hostBadge !== undefined) {
+    return <OpenerHostBadge>{item.hostBadge}</OpenerHostBadge>;
+  }
+  return null;
+}
+
+function OpenerChatRowContent(props: {
+  readonly item: CommandItemShape;
+  readonly meta: OpenerChatRowMeta;
+  readonly deepPath: ReadonlyArray<string> | null;
+  readonly showArchivedQualifier: boolean;
+}) {
+  const { item, meta, deepPath, showArchivedQualifier } = props;
+  const secondaryLine = chatRowSecondaryLine(item, meta, showArchivedQualifier);
+
+  return (
+    <>
+      <OpenerChatActivityMark itemId={item.id} activity={meta.activity} />
+      <OpenerChatIdentityMark meta={meta} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        {deepPath !== null ? (
+          <span className="flex min-w-0 items-baseline gap-1">
+            <span className="max-w-[50%] min-w-0 shrink-0 truncate text-muted-foreground">
+              {deepPath.join(" → ")} →
+            </span>
+            <TooltipWrapper
+              label={item.label}
+              side="top"
+              sideOffset={undefined}
+              align={undefined}
+            >
+              <span className="min-w-0 truncate">{item.label}</span>
+            </TooltipWrapper>
+          </span>
+        ) : (
+          <TooltipWrapper
+            label={item.label}
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <span className="min-w-0 truncate">{item.label}</span>
+          </TooltipWrapper>
+        )}
+        {secondaryLine.length > 0 ? (
+          <TooltipWrapper
+            label={secondaryLine}
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+              {secondaryLine}
+            </span>
+          </TooltipWrapper>
+        ) : null}
+      </span>
+      <OpenerChatRowTrailing item={item} meta={meta} />
+    </>
+  );
+}
+
+function OpenerCreateBotRowContent(props: {
+  readonly label: string;
+  readonly deepPath: ReadonlyArray<string> | null;
+}) {
+  return (
+    <>
+      <Plus
+        aria-hidden
+        className="size-4 shrink-0 text-muted-foreground group-data-[selected=true]/command-item:text-foreground"
+      />
+      {props.deepPath !== null ? (
+        <DeepPathLabel path={props.deepPath} label={props.label} />
+      ) : (
+        <span className="min-w-0 truncate">{props.label}</span>
+      )}
+    </>
+  );
+}
+
+function OpenerEmptyStatusMessage(props: { readonly label: string }) {
+  return (
+    <p
+      role="status"
+      className="px-2 py-6 text-center text-ui-sm text-muted-foreground"
+    >
+      {props.label}
+    </p>
+  );
+}
+
+/**
+ * A filtered chat page with no matching row. A read that is still loading or
+ * has failed keeps its notice: "No matches" waits for the read to settle.
+ */
+function FilteredEmptyState(props: {
+  readonly statusItem: CommandItemShape | undefined;
+}) {
+  const { statusItem } = props;
+  if (statusItem !== undefined && statusItem.statusNotice !== "empty") {
+    return <OpenerEmptyStatusMessage label={statusItem.label} />;
+  }
+  return <CommandEmpty>No matches</CommandEmpty>;
+}
+
+/**
+ * A row's cmdk value: in the pane opener, which owns selection, the item's id,
+ * so the selection stays on a row whose title or parent changes; elsewhere the
+ * id and label that cmdk's filter matches.
+ */
+function rowValue(
+  openerRows: OpenerRows | null,
+  item: CommandItemShape,
+): string {
+  return openerRows === null ? buildCmdkValue(item) : item.id;
+}
+
+function itemHaystack(item: CommandItemShape): RankHaystack {
+  return { value: buildCmdkValue(item), keywords: item.keywords };
+}
+
+/**
+ * Whether a view shows its flat results list. The opener decides by its own
+ * query; elsewhere the live query switches the layout on the same render that
+ * cmdk's search catches up with one effect later.
+ */
+function useFlatResults(openerRows: OpenerRows | null): boolean {
+  const liveQuery = usePaletteLiveQuery();
+  const cmdkSearch = useCommandState((state) => state.search);
+  if (openerRows !== null) return openerFilterQuery(openerRows) !== null;
+  return liveQuery.trim().length > 0 || cmdkSearch.trim().length > 0;
+}
+
+/** `rows` ranked by the opener's query, or unchanged when it is not filtering. */
+function rankForOpener<T>(
+  openerRows: OpenerRows | null,
+  rows: ReadonlyArray<T>,
+  haystack: (row: T) => RankHaystack,
+): ReadonlyArray<T> {
+  const query = openerFilterQuery(openerRows);
+  return query === null ? rows : rankRows(rows, query, haystack);
+}
+
+function OpenerChatSubpageView(props: {
+  readonly heading: string;
+  readonly items: ReadonlyArray<CommandItemShape>;
+  readonly onSelect: (item: CommandItemShape) => void;
+}) {
+  const openerRows = useOpenerRows();
+  const filtering = useFlatResults(openerRows);
+  const statusItem = props.items.find(
+    (item) => item.statusNotice !== undefined,
+  );
+  const selectable = props.items.filter(
+    (item) => item.statusNotice === undefined,
+  );
+  const activeItems = selectable.filter(
+    (item) => item.openerChatRow?.archived !== true,
+  );
+  const archivedItems = selectable.filter(
+    (item) => item.openerChatRow?.archived === true,
+  );
+
+  const renderRow = (
+    item: CommandItemShape,
+    showArchivedQualifier: boolean,
+  ): ReactNode => {
+    const meta = item.openerChatRow;
+    if (meta !== undefined) {
+      return (
+        <PaletteItemRow
+          key={item.id}
+          value={rowValue(openerRows, item)}
+          keywords={[...item.keywords]}
+          aria-label={chatRowAccessibleName(
+            item,
+            meta,
+            null,
+            showArchivedQualifier,
+          )}
+          disabled={item.disabled === true}
+          onSelect={() => props.onSelect(item)}
+        >
+          <OpenerChatRowContent
+            item={item}
+            meta={meta}
+            deepPath={null}
+            showArchivedQualifier={showArchivedQualifier}
+          />
+        </PaletteItemRow>
+      );
+    }
+    return (
+      <PaletteItemRow
+        key={item.id}
+        value={rowValue(openerRows, item)}
+        keywords={[...item.keywords]}
+        disabled={item.disabled === true}
+        onSelect={() => props.onSelect(item)}
+      >
+        {item.id === "open:chats:new" ? (
+          <OpenerCreateBotRowContent label={item.label} deepPath={null} />
+        ) : (
+          <SubpageItemLabel label={item.label} />
+        )}
+        {item.hostBadge !== undefined ? (
+          <OpenerHostBadge>{item.hostBadge}</OpenerHostBadge>
+        ) : null}
+        {item.statusBadge !== undefined ? (
+          <RowStatusBadge>{item.statusBadge}</RowStatusBadge>
+        ) : null}
+      </PaletteItemRow>
+    );
+  };
+
+  if (filtering) {
+    const results = rankForOpener(
+      openerRows,
+      [...activeItems, ...archivedItems],
+      itemHaystack,
+    );
+    return (
+      <>
+        {results.length > 0 ? (
+          <CommandGroup>
+            {results.map((item) => renderRow(item, true))}
+          </CommandGroup>
+        ) : null}
+        <FilteredEmptyState statusItem={statusItem} />
+      </>
+    );
+  }
+
+  if (activeItems.length === 0 && archivedItems.length === 0) {
+    return (
+      <>
+        <div className="px-2 py-1.5 text-ui-xs font-medium text-muted-foreground">
+          {props.heading}
+        </div>
+        {statusItem !== undefined ? (
+          <OpenerEmptyStatusMessage label={statusItem.label} />
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {activeItems.length > 0 ? (
+        <CommandGroup heading={props.heading}>
+          {activeItems.map((item) => renderRow(item, false))}
+        </CommandGroup>
+      ) : null}
+      {statusItem !== undefined ? (
+        <OpenerEmptyStatusMessage label={statusItem.label} />
+      ) : null}
+      {archivedItems.length > 0 ? (
+        <CommandGroup
+          heading="Archived"
+          className={activeItems.length > 0 ? "mt-2" : undefined}
+        >
+          {archivedItems.map((item) => renderRow(item, false))}
+        </CommandGroup>
+      ) : null}
+    </>
+  );
+}
+
 function AgentTreeItemLabel(props: {
   readonly item: CommandItemShape;
   readonly expanded: boolean;
   readonly onToggle: ((event: MouseEvent<HTMLSpanElement>) => void) | undefined;
+  readonly showArchivedQualifier: boolean;
 }) {
   const row = props.item.agentTreeRow;
+  const meta = props.item.openerChatRow;
   if (row === undefined) return <SubpageItemLabel label={props.item.label} />;
-  let statusLabel = "Worker idle";
-  let icon = (
-    <MessageSquare aria-hidden className="size-3.5 text-muted-foreground" />
-  );
-  if (row.activity === "turn") {
-    statusLabel = "Worker in progress";
-    icon = (
-      <span className="inline-flex text-primary">
-        <AgentSpinningDots
-          className="size-3.5"
-          testId={`agent-opener-running-${props.item.id}`}
-          variant="dots2"
-        />
-      </span>
-    );
-  } else if (row.activity === "background") {
-    statusLabel = "Worker working in background";
-    icon = (
-      <StatusGlyph
-        status="background"
-        className="size-3.5"
-        testId={`agent-opener-background-${props.item.id}`}
-        label={null}
-      />
+  if (meta !== undefined) {
+    return (
+      <AgentTreeIndent depth={row.depth}>
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          {row.hasChildren ? (
+            <TreeChevron expanded={props.expanded} onToggle={props.onToggle} />
+          ) : (
+            <TreeChevronSpacer />
+          )}
+          <OpenerChatRowContent
+            item={props.item}
+            meta={meta}
+            deepPath={null}
+            showArchivedQualifier={props.showArchivedQualifier}
+          />
+        </span>
+      </AgentTreeIndent>
     );
   }
   return (
     <AgentTreeIndent depth={row.depth}>
-      <span className="flex min-w-0 items-center gap-2">
+      <span className="flex min-w-0 flex-1 items-center gap-2">
         {row.hasChildren ? (
           <TreeChevron expanded={props.expanded} onToggle={props.onToggle} />
         ) : (
           <TreeChevronSpacer />
         )}
-        <TooltipWrapper
-          label={statusLabel}
-          side="right"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <span
-            className="flex size-4 shrink-0 items-center justify-center"
-            role="status"
-            aria-label={statusLabel}
-          >
-            {icon}
-          </span>
-        </TooltipWrapper>
+        <OpenerChatActivityMark
+          itemId={props.item.id}
+          activity={row.activity}
+        />
+        <WorkerMark className="size-4 group-data-[selected=true]/command-item:text-foreground" />
         <SubpageItemLabel label={props.item.label} />
+        {props.item.hostBadge !== undefined ? (
+          <OpenerHostBadge>{props.item.hostBadge}</OpenerHostBadge>
+        ) : null}
       </span>
     </AgentTreeIndent>
   );
 }
 
-function AgentSubpageRows(props: {
+function AgentSubpageView(props: {
+  readonly heading: string;
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly onSelect: (item: CommandItemShape) => void;
 }) {
@@ -178,9 +669,15 @@ function AgentSubpageRows(props: {
   const [userCollapsedIds, setUserCollapsedIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
-  const search = useCommandState((state) => state.search);
-  const selectedValue = useCommandState((state) => state.value);
+  const openerRows = useOpenerRows();
+  const filtering = useFlatResults(openerRows);
   const ownerMarkerRef = useRef<HTMLSpanElement>(null);
+  const statusItem = props.items.find(
+    (item) => item.statusNotice !== undefined,
+  );
+  const selectable = props.items.filter(
+    (item) => item.statusNotice === undefined,
+  );
   const isExpanded = (row: NonNullable<CommandItemShape["agentTreeRow"]>) =>
     !userCollapsedIds.has(row.nodeId) &&
     (row.depth === 0 || userExpandedIds.has(row.nodeId));
@@ -202,7 +699,7 @@ function AgentSubpageRows(props: {
     });
   };
   const rowByNodeId = new Map(
-    props.items.flatMap((item) =>
+    selectable.flatMap((item) =>
       item.agentTreeRow === undefined
         ? []
         : [[item.agentTreeRow.nodeId, item.agentTreeRow] as const],
@@ -219,8 +716,13 @@ function AgentSubpageRows(props: {
       ) {
         return;
       }
-      const item = props.items.find(
-        (candidate) => buildCmdkValue(candidate) === selectedValue,
+      // Read at the key press rather than subscribed: a subscription would
+      // re-render every row of this page on each selection move.
+      const selectedValue = ownerRoot
+        .querySelector('[cmdk-item=""][aria-selected="true"]')
+        ?.getAttribute("data-value");
+      const item = selectable.find(
+        (candidate) => rowValue(openerRows, candidate) === selectedValue,
       );
       const row = item?.agentTreeRow;
       if (row?.hasChildren !== true) return;
@@ -239,13 +741,19 @@ function AgentSubpageRows(props: {
     return () => document.removeEventListener("keydown", onKeyDown, true);
   });
   const descendantKeywords = treeDescendantKeywords(
-    props.items,
+    selectable,
     (item) => item.agentTreeRow,
   );
-  const visibleItems =
-    search.length > 0
-      ? props.items
-      : props.items.filter(
+  const rowKeywords = (item: CommandItemShape): ReadonlyArray<string> => [
+    ...item.keywords,
+    ...(descendantKeywords.get(item.agentTreeRow?.nodeId ?? "") ?? []),
+  ];
+  const filterVisible = (
+    list: ReadonlyArray<CommandItemShape>,
+  ): ReadonlyArray<CommandItemShape> =>
+    filtering
+      ? list
+      : list.filter(
           (item) =>
             item.agentTreeRow === undefined ||
             item.agentTreeRow.ancestorIds.every((id) => {
@@ -253,43 +761,100 @@ function AgentSubpageRows(props: {
               return ancestor !== undefined && isExpanded(ancestor);
             }),
         );
-  const rows = visibleItems.map((item) => {
-    const row = item.agentTreeRow;
-    const expanded = row !== undefined && isExpanded(row);
-    return (
-      <PaletteItemRow
-        key={item.id}
-        value={buildCmdkValue(item)}
-        keywords={[
-          ...item.keywords,
-          ...(descendantKeywords.get(row?.nodeId ?? "") ?? []),
-        ]}
-        disabled={item.disabled === true}
-        onSelect={() => props.onSelect(item)}
-      >
-        <AgentTreeItemLabel
-          item={item}
-          expanded={expanded}
-          onToggle={
-            row?.hasChildren === true
-              ? (event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setRowExpanded(row, !expanded);
-                }
+
+  const renderRows = (
+    list: ReadonlyArray<CommandItemShape>,
+    showArchivedQualifier: boolean,
+  ) =>
+    filterVisible(list).map((item) => {
+      const row = item.agentTreeRow;
+      const meta = item.openerChatRow;
+      const expanded = row !== undefined && isExpanded(row);
+      return (
+        <PaletteItemRow
+          key={item.id}
+          value={rowValue(openerRows, item)}
+          keywords={[...rowKeywords(item)]}
+          aria-label={
+            meta !== undefined
+              ? chatRowAccessibleName(item, meta, null, showArchivedQualifier)
               : undefined
           }
-        />
-        {item.hostBadge !== undefined ? (
-          <RowStatusBadge>{item.hostBadge}</RowStatusBadge>
-        ) : null}
-      </PaletteItemRow>
+          disabled={item.disabled === true}
+          onSelect={() => props.onSelect(item)}
+        >
+          <AgentTreeItemLabel
+            item={item}
+            expanded={expanded}
+            showArchivedQualifier={showArchivedQualifier}
+            onToggle={
+              row?.hasChildren === true
+                ? (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setRowExpanded(row, !expanded);
+                  }
+                : undefined
+            }
+          />
+        </PaletteItemRow>
+      );
+    });
+
+  const activeItems = selectable.filter(
+    (item) => item.openerChatRow?.archived !== true,
+  );
+  const archivedItems = selectable.filter(
+    (item) => item.openerChatRow?.archived === true,
+  );
+
+  if (filtering) {
+    const results = rankForOpener(
+      openerRows,
+      [...activeItems, ...archivedItems],
+      (item) => ({ value: buildCmdkValue(item), keywords: rowKeywords(item) }),
     );
-  });
+    return (
+      <>
+        <span ref={ownerMarkerRef} className="hidden" />
+        {results.length > 0 ? (
+          <CommandGroup>{renderRows(results, true)}</CommandGroup>
+        ) : null}
+        <FilteredEmptyState statusItem={statusItem} />
+      </>
+    );
+  }
+
+  if (activeItems.length === 0 && archivedItems.length === 0) {
+    return (
+      <>
+        <span ref={ownerMarkerRef} className="hidden" />
+        <div className="px-2 py-1.5 text-ui-xs font-medium text-muted-foreground">
+          {props.heading}
+        </div>
+        {statusItem !== undefined ? (
+          <OpenerEmptyStatusMessage label={statusItem.label} />
+        ) : null}
+      </>
+    );
+  }
+
   return (
     <>
       <span ref={ownerMarkerRef} className="hidden" />
-      {rows}
+      {activeItems.length > 0 ? (
+        <CommandGroup heading={props.heading}>
+          {renderRows(activeItems, false)}
+        </CommandGroup>
+      ) : null}
+      {archivedItems.length > 0 ? (
+        <CommandGroup
+          heading="Archived"
+          className={activeItems.length > 0 ? "mt-2" : undefined}
+        >
+          {renderRows(archivedItems, false)}
+        </CommandGroup>
+      ) : null}
     </>
   );
 }
@@ -351,7 +916,9 @@ function ArtifactSubpageRows(props: {
   const [userCollapsedIds, setUserCollapsedIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
+  const openerRows = useOpenerRows();
   const search = useCommandState((state) => state.search);
+  const searching = openerFilterQuery(openerRows) !== null || search.length > 0;
   const selectedValue = useCommandState((state) => state.value);
   const ownerMarkerRef = useRef<HTMLSpanElement>(null);
   const isExpanded = (row: NonNullable<CommandItemShape["artifactTreeRow"]>) =>
@@ -393,7 +960,7 @@ function ArtifactSubpageRows(props: {
         return;
       }
       const item = props.items.find(
-        (candidate) => buildCmdkValue(candidate) === selectedValue,
+        (candidate) => rowValue(openerRows, candidate) === selectedValue,
       );
       const row = item?.artifactTreeRow;
       if (row?.hasChildren !== true) return;
@@ -415,24 +982,23 @@ function ArtifactSubpageRows(props: {
     props.items,
     (item) => item.artifactTreeRow,
   );
-  const visibleItems =
-    search.length > 0
-      ? props.items
-      : props.items.filter(
-          (item) =>
-            item.artifactTreeRow === undefined ||
-            item.artifactTreeRow.ancestorIds.every((id) => {
-              const ancestor = rowByNodeId.get(id);
-              return ancestor !== undefined && isExpanded(ancestor);
-            }),
-        );
+  const visibleItems = searching
+    ? props.items
+    : props.items.filter(
+        (item) =>
+          item.artifactTreeRow === undefined ||
+          item.artifactTreeRow.ancestorIds.every((id) => {
+            const ancestor = rowByNodeId.get(id);
+            return ancestor !== undefined && isExpanded(ancestor);
+          }),
+      );
   const rows = visibleItems.map((item) => {
     const row = item.artifactTreeRow;
     const expanded = row !== undefined && isExpanded(row);
     return (
       <PaletteItemRow
         key={item.id}
-        value={buildCmdkValue(item)}
+        value={rowValue(openerRows, item)}
         keywords={[
           ...item.keywords,
           ...(descendantKeywords.get(row?.nodeId ?? "") ?? []),
@@ -517,7 +1083,9 @@ function PathSubpageRows(props: {
       ?.treeId ?? "";
   const expandedPaths = useOpenerFileTreeExpandedPaths(treeId);
   const togglePath = useOpenerFileTreeStore((state) => state.toggle);
+  const openerRows = useOpenerRows();
   const search = useCommandState((state) => state.search);
+  const searching = openerFilterQuery(openerRows) !== null || search.length > 0;
   const selectedValue = useCommandState((state) => state.value);
   const ownerMarkerRef = useRef<HTMLSpanElement>(null);
   const isExpanded = (row: NonNullable<CommandItemShape["pathTreeRow"]>) =>
@@ -544,7 +1112,7 @@ function PathSubpageRows(props: {
         return;
       }
       const item = props.items.find(
-        (candidate) => buildCmdkValue(candidate) === selectedValue,
+        (candidate) => rowValue(openerRows, candidate) === selectedValue,
       );
       const row = item?.pathTreeRow;
       if (row?.hasChildren !== true) return;
@@ -561,24 +1129,23 @@ function PathSubpageRows(props: {
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
   });
-  const visibleItems =
-    search.length > 0
-      ? props.items
-      : props.items.filter(
-          (item) =>
-            item.pathTreeRow === undefined ||
-            item.pathTreeRow.ancestorIds.every((id) => {
-              const ancestor = rowByNodeId.get(id);
-              return ancestor !== undefined && isExpanded(ancestor);
-            }),
-        );
+  const visibleItems = searching
+    ? props.items
+    : props.items.filter(
+        (item) =>
+          item.pathTreeRow === undefined ||
+          item.pathTreeRow.ancestorIds.every((id) => {
+            const ancestor = rowByNodeId.get(id);
+            return ancestor !== undefined && isExpanded(ancestor);
+          }),
+      );
   const rows = visibleItems.map((item) => {
     const row = item.pathTreeRow;
     const expanded = row !== undefined && isExpanded(row);
     return (
       <PaletteItemRow
         key={item.id}
-        value={buildCmdkValue(item)}
+        value={rowValue(openerRows, item)}
         keywords={[...item.keywords]}
         disabled={item.disabled === true}
         onSelect={() => {
@@ -625,10 +1192,11 @@ function FlatSubpageRows(props: {
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly onSelect: (item: CommandItemShape) => void;
 }) {
+  const openerRows = useOpenerRows();
   return props.items.map((item) => (
     <PaletteItemRow
       key={item.id}
-      value={buildCmdkValue(item)}
+      value={rowValue(openerRows, item)}
       keywords={[...item.keywords]}
       disabled={item.disabled === true}
       onSelect={() => props.onSelect(item)}
@@ -658,22 +1226,37 @@ const BROWSER_ACTION_IDS: ReadonlySet<string> = new Set([
 function BrowserSubpageView(props: {
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly onSelect: (item: CommandItemShape) => void;
+  readonly emptySearchMessage: string | undefined;
 }) {
-  const browserActions = props.items.filter((item) =>
-    BROWSER_ACTION_IDS.has(item.id),
+  const openerRows = useOpenerRows();
+  const query = openerFilterQuery(openerRows);
+  const search = useCommandState((state) => state.search);
+  const browserActions = rankForOpener(
+    openerRows,
+    props.items.filter((item) => BROWSER_ACTION_IDS.has(item.id)),
+    itemHaystack,
   );
-  const inventoryItems = props.items.filter(
-    (item) => !BROWSER_ACTION_IDS.has(item.id),
+  const inventoryItems = rankForOpener(
+    openerRows,
+    props.items.filter((item) => !BROWSER_ACTION_IDS.has(item.id)),
+    itemHaystack,
   );
-  const hostLabel = browserActions.find(
+  const hostLabel = props.items.find(
     (item) => item.id === "open:browser:host",
   )?.statusBadge;
-  return (
-    <>
-      <CommandGroup heading="Browser">
+  const bestScore = (list: ReadonlyArray<CommandItemShape>): number =>
+    query === null || list.length === 0
+      ? 0
+      : rankScore(itemHaystack(list[0]), query);
+  const groups = [
+    query === null || browserActions.length > 0 ? (
+      <CommandGroup key="browser" heading="Browser">
         <FlatSubpageRows items={browserActions} onSelect={props.onSelect} />
       </CommandGroup>
+    ) : null,
+    query === null || inventoryItems.length > 0 ? (
       <CommandGroup
+        key="open-tabs"
         heading={
           hostLabel === undefined ? "Open tabs" : `Open tabs on ${hostLabel}`
         }
@@ -681,6 +1264,17 @@ function BrowserSubpageView(props: {
       >
         <FlatSubpageRows items={inventoryItems} onSelect={props.onSelect} />
       </CommandGroup>
+    ) : null,
+  ];
+  // While filtering, the group holding the best match leads, as cmdk orders
+  // groups by their best score.
+  if (bestScore(inventoryItems) > bestScore(browserActions)) groups.reverse();
+  return (
+    <>
+      {props.emptySearchMessage !== undefined && search.trim().length > 0 ? (
+        <CommandEmpty>{props.emptySearchMessage}</CommandEmpty>
+      ) : null}
+      {groups}
     </>
   );
 }
@@ -689,30 +1283,83 @@ interface SubpageViewProps {
   readonly subpage: CommandSubpage;
   readonly ctx: CommandContext;
   readonly onSelect: (item: CommandItemShape) => void;
+  /**
+   * Shown via `CommandEmpty` when a non-empty search matches zero rows.
+   * Provided by the inline pane opener; omitted by the global command palette
+   * so global sub-pages keep their existing empty-filter behavior.
+   */
+  readonly emptySearchMessage?: string;
 }
 
 export function SubpageView(props: SubpageViewProps) {
-  const { subpage, ctx, onSelect } = props;
+  const { subpage, ctx, onSelect, emptySearchMessage } = props;
   const items = subpage.useItems(ctx);
+  const openerRows = useOpenerRows();
+  const search =
+    useCommandState((state): string | undefined => state.search) ?? "";
   if (subpage.id === "open:browser") {
-    return <BrowserSubpageView items={items} onSelect={onSelect} />;
+    return (
+      <BrowserSubpageView
+        items={items}
+        onSelect={onSelect}
+        emptySearchMessage={emptySearchMessage}
+      />
+    );
+  }
+  if (subpage.id === "open:bots" || subpage.id === "open:threads") {
+    return (
+      <OpenerChatSubpageView
+        heading={subpage.title}
+        items={items}
+        onSelect={onSelect}
+      />
+    );
+  }
+  if (subpage.id === "open:agents") {
+    return (
+      <AgentSubpageView
+        heading={subpage.title}
+        items={items}
+        onSelect={onSelect}
+      />
+    );
   }
   let rows: ReactNode;
-  if (subpage.id === "open:agents") {
-    rows = <AgentSubpageRows items={items} onSelect={onSelect} />;
-  } else if (subpage.id === "open:artifacts") {
-    rows = <ArtifactSubpageRows items={items} onSelect={onSelect} />;
+  let shown: ReadonlyArray<CommandItemShape>;
+  if (subpage.id === "open:artifacts") {
+    const descendantKeywords = treeDescendantKeywords(
+      items,
+      (item) => item.artifactTreeRow,
+    );
+    shown = rankForOpener(openerRows, items, (item) => ({
+      value: buildCmdkValue(item),
+      keywords: [
+        ...item.keywords,
+        ...(descendantKeywords.get(item.artifactTreeRow?.nodeId ?? "") ?? []),
+      ],
+    }));
+    rows = <ArtifactSubpageRows items={shown} onSelect={onSelect} />;
   } else if (items.some((item) => item.pathTreeRow !== undefined)) {
-    rows = <PathSubpageRows items={items} onSelect={onSelect} />;
+    shown = rankForOpener(openerRows, items, itemHaystack);
+    rows = <PathSubpageRows items={shown} onSelect={onSelect} />;
   } else {
-    rows = <FlatSubpageRows items={items} onSelect={onSelect} />;
+    shown = rankForOpener(openerRows, items, itemHaystack);
+    rows = <FlatSubpageRows items={shown} onSelect={onSelect} />;
+  }
+  let emptyMessage: string | null = null;
+  if (items.length === 0) {
+    emptyMessage = "Nothing available.";
+  } else if (emptySearchMessage !== undefined && search.trim().length > 0) {
+    emptyMessage = emptySearchMessage;
   }
   return (
     <>
-      {items.length === 0 ? (
-        <CommandEmpty>Nothing available.</CommandEmpty>
+      {emptyMessage === null ? null : (
+        <CommandEmpty>{emptyMessage}</CommandEmpty>
+      )}
+      {shown.length > 0 || openerFilterQuery(openerRows) === null ? (
+        <CommandGroup heading={subpage.title}>{rows}</CommandGroup>
       ) : null}
-      <CommandGroup heading={subpage.title}>{rows}</CommandGroup>
     </>
   );
 }
@@ -722,7 +1369,7 @@ interface OpenerRootViewProps {
   readonly onSelect: (item: CommandItemShape) => void;
 }
 
-/** The full "Workers → New agent (messages)" trail a deep row represents. */
+/** The full "Bots → New bot" trail a deep row represents. */
 function deepRowName(
   path: ReadonlyArray<string>,
   label: string,
@@ -734,7 +1381,7 @@ function deepRowName(
 }
 
 /**
- * Deep-row label: the sub-page path dimmed ("Workers → "), then the leaf label
+ * Deep-row label: the sub-page path dimmed ("Bots → "), then the leaf label
  * through `SubpageItemLabel` so file-path labels keep their directory dimming.
  * The row carries an explicit `aria-label` (see `deepRowName`) because the
  * separators here are split across elements and styled with a flex `gap` - the
@@ -762,120 +1409,488 @@ function DeepPathLabel(props: {
  */
 const OPENER_DEEP_MAX_DEPTH = 4;
 
-interface OpenerDeepRowsProps {
-  readonly subpage: CommandSubpage;
-  readonly ctx: CommandContext;
+type SharedChatSlice = keyof OpenerChatPartition;
+
+function sharedChatSliceForSubpage(
+  subpage: CommandSubpage,
+): SharedChatSlice | null {
+  if (subpage.useItems === useBotsOpenerItems) return "bots";
+  if (subpage.useItems === useThreadsOpenerItems) return "threads";
+  if (subpage.useItems === useAgentsOpenerItems) return "workers";
+  return null;
+}
+
+/** A sub-page leaf found by a root query, any number of levels down. */
+interface OpenerDeepRow {
+  /** The sub-page and item ids: the row's key and cmdk value. */
+  readonly key: string;
+  /** Position in the category tree; equal scores keep this order. */
+  readonly order: ReadonlyArray<number>;
+  readonly item: CommandItemShape;
   readonly path: ReadonlyArray<string>;
-  readonly onSelect: (item: CommandItemShape) => void;
+  readonly haystack: RankHaystack;
+}
+
+function compareTreeOrder(
+  left: ReadonlyArray<number>,
+  right: ReadonlyArray<number>,
+): number {
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index += 1) {
+    if (left[index] !== right[index]) return left[index] - right[index];
+  }
+  return left.length - right.length;
 }
 
 /**
- * One sub-page's rows for the deep view, recursing into nested sub-pages.
- * Recursion is per-component (one `useItems` hook call each), so a dynamic
- * number of nested sub-pages stays rules-of-hooks safe. The path segments are
- * appended to the row's keywords so combined queries like "workers new" match.
+ * Gathers the deep rows that nested sub-page components read through their own
+ * `useItems` hooks, so the results list ranks them with the root destinations
+ * in one place.
  */
-function OpenerDeepRows(props: OpenerDeepRowsProps) {
-  const { subpage, ctx, path, onSelect } = props;
-  const items = subpage.useItems(ctx);
+interface OpenerDeepRowStore {
+  readonly report: (
+    source: string,
+    rows: ReadonlyArray<OpenerDeepRow> | null,
+  ) => void;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly snapshot: () => ReadonlyArray<OpenerDeepRow>;
+}
+
+function sameDeepRows(
+  left: ReadonlyArray<OpenerDeepRow> | undefined,
+  right: ReadonlyArray<OpenerDeepRow>,
+): boolean {
+  return (
+    left !== undefined &&
+    left.length === right.length &&
+    left.every(
+      (row, index) =>
+        row.key === right[index].key &&
+        row.item === right[index].item &&
+        row.path.join("\u0000") === right[index].path.join("\u0000") &&
+        compareTreeOrder(row.order, right[index].order) === 0,
+    )
+  );
+}
+
+function createOpenerDeepRowStore(): OpenerDeepRowStore {
+  const rowsBySource = new Map<string, ReadonlyArray<OpenerDeepRow>>();
+  const listeners = new Set<() => void>();
+  let snapshot: ReadonlyArray<OpenerDeepRow> = [];
+  return {
+    report: (source, rows) => {
+      if (rows === null) {
+        if (!rowsBySource.delete(source)) return;
+      } else {
+        if (sameDeepRows(rowsBySource.get(source), rows)) return;
+        rowsBySource.set(source, rows);
+      }
+      snapshot = [...rowsBySource.values()]
+        .flat()
+        .sort((left, right) => compareTreeOrder(left.order, right.order));
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    snapshot: () => snapshot,
+  };
+}
+
+interface OpenerDeepSourceProps {
+  readonly subpage: CommandSubpage;
+  readonly ctx: CommandContext;
+  readonly path: ReadonlyArray<string>;
+  readonly order: ReadonlyArray<number>;
+  readonly store: OpenerDeepRowStore;
+}
+
+/**
+ * Reports one sub-page's deep rows and mounts its nested sub-pages. Path
+ * segments and legacy "agents"/"agent" aliases precede the item's title in the
+ * matched text (and stay in its keywords for reverse-order queries) because
+ * the fuzzy matcher is order-sensitive and would otherwise drop combined
+ * queries like "agents maple" or "agent apricot".
+ */
+function OpenerDeepItemList(
+  props: OpenerDeepSourceProps & {
+    readonly items: ReadonlyArray<CommandItemShape>;
+  },
+) {
+  const { subpage, items, ctx, path, order, store } = props;
+  const source = order.join(".");
+  const pathSegments = path.map((segment) => segment.toLowerCase());
+  const legacyAliases = MOVED_CHAT_SUBPAGE_IDS.has(subpage.id)
+    ? ["agents", "agent"]
+    : [];
+  const leaves = items.filter(
+    (item) =>
+      item.statusNotice === undefined && item.pathTreeRow?.kind !== "directory",
+  );
+  const rows = leaves.map((item, index): OpenerDeepRow => {
+    const key = `${subpage.id}:${item.id}`;
+    return {
+      key,
+      order: [...order, index],
+      item,
+      path,
+      haystack: {
+        value: [
+          key,
+          ...pathSegments,
+          ...legacyAliases,
+          buildCmdkValue(item),
+        ].join(" "),
+        keywords: [...item.keywords, ...pathSegments, ...legacyAliases],
+      },
+    };
+  });
+  useLayoutEffect(() => {
+    store.report(source, rows);
+  });
+  useLayoutEffect(() => () => store.report(source, null), [store, source]);
+  return leaves.map((item, index) =>
+    item.subpage !== null && path.length < OPENER_DEEP_MAX_DEPTH ? (
+      <OpenerDeepRows
+        key={item.id}
+        subpage={item.subpage}
+        ctx={ctx}
+        path={[...path, item.label]}
+        order={[...order, index]}
+        store={store}
+      />
+    ) : null,
+  );
+}
+
+/**
+ * One sub-page's deep rows, recursing into nested sub-pages. Recursion is
+ * per-component (one `useItems` hook call each), so a dynamic number of nested
+ * sub-pages stays rules-of-hooks safe.
+ */
+function OpenerDeepRows(props: OpenerDeepSourceProps) {
+  const items = props.subpage.useItems(props.ctx);
+  return <OpenerDeepItemList {...props} items={items} />;
+}
+
+function OpenerSharedChatDeepRows(
+  props: OpenerDeepSourceProps & { readonly slice: SharedChatSlice },
+) {
+  const partition = useSharedOpenerChatPartition();
+  return <OpenerDeepItemList {...props} items={partition[props.slice]} />;
+}
+
+/**
+ * Mounts every category's deep-row source while a root query is typed. Shares
+ * one `OpenerChatPartitionProvider` pass across the real Bots, Threads, and
+ * Workers pickers.
+ */
+function OpenerDeepSources(props: {
+  readonly items: ReadonlyArray<CommandItemShape>;
+  readonly ctx: CommandContext;
+  readonly store: OpenerDeepRowStore;
+}) {
+  const { items, ctx, store } = props;
+  const categories = items.filter(
+    (item): item is CommandItemShape & { readonly subpage: CommandSubpage } =>
+      item.subpage !== null,
+  );
+  const hasSharedChatCategory = categories.some(
+    (item) => sharedChatSliceForSubpage(item.subpage) !== null,
+  );
+  const sources = categories.map((item, index) => {
+    const sharedSlice = sharedChatSliceForSubpage(item.subpage);
+    if (sharedSlice !== null) {
+      return (
+        <OpenerSharedChatDeepRows
+          key={item.id}
+          subpage={item.subpage}
+          slice={sharedSlice}
+          ctx={ctx}
+          path={[item.label]}
+          order={[index]}
+          store={store}
+        />
+      );
+    }
+    return (
+      <OpenerDeepRows
+        key={item.id}
+        subpage={item.subpage}
+        ctx={ctx}
+        path={[item.label]}
+        order={[index]}
+        store={store}
+      />
+    );
+  });
+  if (hasSharedChatCategory) {
+    return (
+      <OpenerChatPartitionProvider ctx={ctx}>
+        {sources}
+      </OpenerChatPartitionProvider>
+    );
+  }
+  return <>{sources}</>;
+}
+
+function OpenerDeepRowContent(props: {
+  readonly item: CommandItemShape;
+  readonly path: ReadonlyArray<string>;
+}) {
+  const { item, path } = props;
+  if (item.openerChatRow !== undefined) {
+    return (
+      <OpenerChatRowContent
+        item={item}
+        meta={item.openerChatRow}
+        deepPath={path}
+        showArchivedQualifier
+      />
+    );
+  }
+  if (item.id === "open:chats:new") {
+    return <OpenerCreateBotRowContent label={item.label} deepPath={path} />;
+  }
   return (
     <>
-      {items
-        .filter((item) => item.pathTreeRow?.kind !== "directory")
-        .map((item) => {
-          const rowIdentity = `${subpage.id}:${item.id}`;
-          return (
-            <Fragment key={rowIdentity}>
-              <PaletteItemRow
-                value={`${rowIdentity} ${buildCmdkValue(item)}`}
-                keywords={[
-                  ...item.keywords,
-                  ...path.map((segment) => segment.toLowerCase()),
-                ]}
-                aria-label={deepRowName(path, item.label, item.statusBadge)}
-                disabled={item.disabled === true}
-                onSelect={() => onSelect(item)}
-              >
-                <DeepPathLabel
-                  path={path}
-                  label={item.pathTreeRow?.displayPath ?? item.label}
-                />
-                {item.statusBadge !== undefined ? (
-                  <RowStatusBadge>{item.statusBadge}</RowStatusBadge>
-                ) : null}
-              </PaletteItemRow>
-              {item.subpage !== null && path.length < OPENER_DEEP_MAX_DEPTH ? (
-                <OpenerDeepRows
-                  subpage={item.subpage}
-                  ctx={ctx}
-                  path={[...path, item.label]}
-                  onSelect={onSelect}
-                />
-              ) : null}
-            </Fragment>
-          );
-        })}
+      <DeepPathLabel
+        path={path}
+        label={item.pathTreeRow?.displayPath ?? item.label}
+      />
+      {item.statusBadge !== undefined ? (
+        <RowStatusBadge>{item.statusBadge}</RowStatusBadge>
+      ) : null}
     </>
   );
 }
 
-interface OpenerDeepViewProps {
+function OpenerDeepResultRow(props: {
+  readonly row: OpenerDeepRow;
+  readonly onSelect: (item: CommandItemShape) => void;
+}) {
+  const { row, onSelect } = props;
+  const { item, path } = row;
+  const meta = item.openerChatRow;
+  return (
+    <PaletteItemRow
+      value={row.key}
+      aria-label={
+        meta !== undefined
+          ? chatRowAccessibleName(item, meta, path, true)
+          : deepRowName(path, item.label, item.statusBadge)
+      }
+      disabled={item.disabled === true}
+      onSelect={() => onSelect(item)}
+    >
+      <OpenerDeepRowContent item={item} path={path} />
+    </PaletteItemRow>
+  );
+}
+
+function OpenerRootOption(props: {
+  readonly item: CommandItemShape;
+  readonly col: number | null;
+  readonly gridCell: boolean;
+  readonly onSelect: (item: CommandItemShape) => void;
+}) {
+  const { item, col, gridCell, onSelect } = props;
+  const openerRows = useOpenerRows();
+  const Icon = Object.hasOwn(OPENER_ROOT_ICONS, item.id)
+    ? OPENER_ROOT_ICONS[item.id]
+    : null;
+  return (
+    <PaletteItemRow
+      value={rowValue(openerRows, item)}
+      keywords={[...item.keywords]}
+      disabled={item.disabled === true}
+      data-opener-grid-cell={gridCell ? "true" : undefined}
+      data-opener-col={col === null ? undefined : String(col)}
+      onSelect={() => onSelect(item)}
+    >
+      {Icon !== null ? (
+        <Icon
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground group-data-[selected=true]/command-item:text-foreground"
+        />
+      ) : null}
+      <span className={gridCell ? "min-w-0 wrap-anywhere" : "truncate"}>
+        {item.label}
+      </span>
+      {item.subpage !== null ? (
+        <ChevronRight
+          aria-hidden
+          data-opener-chevron=""
+          className="ml-auto shrink-0 text-muted-foreground opacity-80 group-data-[selected=true]/command-item:text-foreground group-data-[selected=true]/command-item:opacity-100"
+        />
+      ) : null}
+    </PaletteItemRow>
+  );
+}
+
+/**
+ * Opener root: categorized two-column destination grid (`Conversations`,
+ * `Workspace`, `Tools`) when standard opener items are present, falling back
+ * to a single group for synthetic items.
+ */
+export function OpenerRootView(props: OpenerRootViewProps) {
+  const { items, onSelect } = props;
+  if (items.length === 0) {
+    return <CommandEmpty>Nothing to open.</CommandEmpty>;
+  }
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const placedIds = new Set<string>();
+  const sections: {
+    readonly id: string;
+    readonly heading: string;
+    readonly entries: ReadonlyArray<{
+      readonly item: CommandItemShape;
+      readonly col: number;
+    }>;
+  }[] = [];
+
+  for (const group of OPENER_ROOT_GROUPS) {
+    const entries: { readonly item: CommandItemShape; readonly col: number }[] =
+      [];
+    group.itemIds.forEach((id) => {
+      const item = byId.get(id);
+      if (item === undefined) return;
+      placedIds.add(id);
+      entries.push({ item, col: entries.length % 2 });
+    });
+    if (entries.length > 0) {
+      sections.push({ id: group.id, heading: group.heading, entries });
+    }
+  }
+
+  const ungrouped = items.filter((item) => !placedIds.has(item.id));
+  if (sections.length === 0) {
+    return (
+      <CommandGroup heading="Open into pane">
+        {ungrouped.map((item) => (
+          <OpenerRootOption
+            key={item.id}
+            item={item}
+            col={null}
+            gridCell={false}
+            onSelect={onSelect}
+          />
+        ))}
+      </CommandGroup>
+    );
+  }
+
+  return (
+    <>
+      {sections.map((section) => (
+        <CommandGroup
+          key={section.id}
+          heading={section.heading}
+          data-opener-grid-group="true"
+        >
+          {section.entries.map(({ item, col }) => (
+            <OpenerRootOption
+              key={item.id}
+              item={item}
+              col={col}
+              gridCell
+              onSelect={onSelect}
+            />
+          ))}
+        </CommandGroup>
+      ))}
+      {ungrouped.length > 0 ? (
+        <CommandGroup heading="More">
+          {ungrouped.map((item) => (
+            <OpenerRootOption
+              key={item.id}
+              item={item}
+              col={null}
+              gridCell={false}
+              onSelect={onSelect}
+            />
+          ))}
+        </CommandGroup>
+      ) : null}
+    </>
+  );
+}
+
+interface OpenerRootSearchViewProps {
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly ctx: CommandContext;
   readonly onSelect: (item: CommandItemShape) => void;
 }
 
-/**
- * Flattened deep matches for the opener root: every sub-page leaf, any number
- * of levels down, rendered with its full category path so a root query like
- * "create" surfaces "Workers → New agent (messages)" without drilling in. Mounted
- * only while a query is typed (the empty-query root shows categories alone);
- * cmdk's filter owns which rows actually show.
- */
-export function OpenerDeepView(props: OpenerDeepViewProps) {
-  const { items, ctx, onSelect } = props;
-  const categories = items.filter(
-    (item): item is CommandItemShape & { readonly subpage: CommandSubpage } =>
-      item.subpage !== null,
+type OpenerSearchResult =
+  | { readonly kind: "root"; readonly item: CommandItemShape }
+  | { readonly kind: "deep"; readonly row: OpenerDeepRow };
+
+function OpenerRootSearchResults(props: {
+  readonly items: ReadonlyArray<CommandItemShape>;
+  readonly store: OpenerDeepRowStore;
+  readonly onSelect: (item: CommandItemShape) => void;
+}) {
+  const { items, store, onSelect } = props;
+  const deepRows = useSyncExternalStore(store.subscribe, store.snapshot);
+  const query = openerFilterQuery(useOpenerRows()) ?? "";
+  const results = rankRows<OpenerSearchResult>(
+    [
+      ...items.map((item) => ({ kind: "root" as const, item })),
+      ...deepRows.map((row) => ({ kind: "deep" as const, row })),
+    ],
+    query,
+    (result) =>
+      result.kind === "root" ? itemHaystack(result.item) : result.row.haystack,
   );
   return (
-    <CommandGroup>
-      {categories.map((item) => (
-        <OpenerDeepRows
-          key={item.id}
-          subpage={item.subpage}
-          ctx={ctx}
-          path={[item.label]}
-          onSelect={onSelect}
-        />
-      ))}
-    </CommandGroup>
+    <>
+      <CommandEmpty>No matches</CommandEmpty>
+      {results.length > 0 ? (
+        <CommandGroup data-opener-results-group="true">
+          {results.map((result) =>
+            result.kind === "root" ? (
+              <OpenerRootOption
+                key={result.item.id}
+                item={result.item}
+                col={null}
+                gridCell={false}
+                onSelect={onSelect}
+              />
+            ) : (
+              <OpenerDeepResultRow
+                key={result.row.key}
+                row={result.row}
+                onSelect={onSelect}
+              />
+            ),
+          )}
+        </CommandGroup>
+      ) : null}
+    </>
   );
 }
 
 /**
- * Opener root: the category entries (each pushes a sub-page). Used by the
- * in-pane opener; the modal palette's global root lives in the shell.
+ * Single ranked flat list rendered while typing at the opener root: matching
+ * root destinations and every sub-page leaf, any number of levels down, with
+ * its full category path, so a root query like "create" surfaces
+ * "Bots → New bot" without drilling in.
  */
-export function OpenerRootView(props: OpenerRootViewProps) {
-  const { items, onSelect } = props;
+export function OpenerRootSearchView(props: OpenerRootSearchViewProps) {
+  const { items, ctx, onSelect } = props;
+  const [store] = useState(createOpenerDeepRowStore);
   return (
     <>
-      {items.length === 0 ? (
-        <CommandEmpty>Nothing to open.</CommandEmpty>
-      ) : null}
-      <CommandGroup heading="Open into pane">
-        {items.map((item) => (
-          <PaletteItemRow
-            key={item.id}
-            value={buildCmdkValue(item)}
-            keywords={[...item.keywords]}
-            onSelect={() => onSelect(item)}
-          >
-            <span className="truncate">{item.label}</span>
-          </PaletteItemRow>
-        ))}
-      </CommandGroup>
+      <OpenerDeepSources items={items} ctx={ctx} store={store} />
+      <OpenerRootSearchResults
+        items={items}
+        store={store}
+        onSelect={onSelect}
+      />
     </>
   );
 }

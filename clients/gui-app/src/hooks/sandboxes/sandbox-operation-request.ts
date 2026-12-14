@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from "uuid";
 import type { QueryClient } from "@tanstack/react-query";
 import type {
   SandboxListResponse,
@@ -20,7 +21,10 @@ import {
 } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 import { SandboxOperationError } from "./sandbox-failure-copy";
 
-export class SandboxUnansweredError extends SandboxOperationError {}
+export class SandboxUnansweredError extends SandboxOperationError {
+  /** All followers of this lost reply share one press, even on an unchanged row. */
+  readonly pressId = uuidv4();
+}
 
 /** Only a dispatched verb can lose its answer. Batch eligibility reads stay outside. */
 export async function sendSandboxOperation<T extends SandboxVerbFetchResult>(
@@ -52,7 +56,9 @@ export async function sendSandboxOperation<T extends SandboxVerbFetchResult>(
   const after = sandboxReadBoundary();
   if (result.kind === "network-error") {
     if (!sandboxVerbUnanswered(result)) throw new SandboxOperationError(result);
+    const error = new SandboxUnansweredError(result);
     rememberSandboxOperation(client, userId, sandboxId, {
+      pressId: error.pressId,
       name: row?.displayName ?? sandboxId,
       evidence: { verb, result: "unproved", cause: null },
       after,
@@ -61,7 +67,7 @@ export async function sendSandboxOperation<T extends SandboxVerbFetchResult>(
         ? { previousAt: row.operation?.at ?? null, source: row.state }
         : null,
     });
-    throw new SandboxUnansweredError(result);
+    throw error;
   }
   if (
     result.kind === "ok" &&

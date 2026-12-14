@@ -6,14 +6,19 @@ import {
   bootShell as shell,
   bootWindows,
   invoke,
+  loadAccount,
+  signIn,
   useBootHarness,
+  writeAdmission,
   writeDraft,
+  UNTIL_SETTLED,
 } from "./boot-harness";
 
 useBootHarness();
 
 it("keeps the window of a failed draft move open, and usable, when a draft is saved in it during its close", async () => {
   const source = await bootOneWindow([]);
+  await signIn(source);
   await writeDraft(source, "moved");
   const capture = Promise.withResolvers<void>();
   const opened = Promise.withResolvers<FakeRenderer>();
@@ -23,6 +28,7 @@ it("keeps the window of a failed draft move open, and usable, when a draft is sa
     const renderer = new FakeRenderer(window, invoke);
     renderer.fenceCapable = true;
     await renderer.push([]);
+    await loadAccount(renderer);
     shell.nativeTabWindows.add(window.windowId);
     opened.resolve(renderer);
     throw new Error("the page did not load");
@@ -32,11 +38,13 @@ it("keeps the window of a failed draft move open, and usable, when a draft is sa
     RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
     source.window,
     "moved",
+    await writeAdmission(source.window),
   );
   const destination = await opened.promise;
-  await vi.waitFor(() => expect(shell.profileCaptures).toHaveLength(1), {
-    timeout: 10_000,
-  });
+  await vi.waitFor(
+    () => expect(shell.profileCaptures).toHaveLength(1),
+    UNTIL_SETTLED,
+  );
   await writeDraft(destination, "saved-during-the-close");
   capture.resolve();
   expect(await move).toMatchObject({ runnerHostFault: { name: "Error" } });
@@ -50,4 +58,4 @@ it("keeps the window of a failed draft move open, and usable, when a draft is sa
   expect(
     await invoke(RunnerHostInvoke.perWindowStateGet, source.window),
   ).toMatchObject({ landingDrafts: [{ id: "moved" }] });
-}, 30_000);
+});

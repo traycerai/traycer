@@ -608,6 +608,21 @@ describe("<AllowedTab />", () => {
       expect(screen.getByText("ls")).toBeTruthy();
     });
 
+    it("offers no Remove on a host that lists allows without the method to remove one", async () => {
+      const page = renderWith(twoRows(), true, neverRemoved);
+      act(() => {
+        recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
+          "permissionAllows.list",
+        ]);
+      });
+
+      const button = await screen.findByRole("button", {
+        name: "Remove: rm -rf build",
+      });
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
+      fireEvent.click(button);
+      expect(page.removes).toEqual([]);
+    });
     it("shows no removed note, and re-reads the list, when the host says nothing was removed", async () => {
       const page = renderPage({
         negotiated: BOTH_METHODS,

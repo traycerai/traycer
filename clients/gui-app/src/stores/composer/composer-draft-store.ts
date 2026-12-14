@@ -1048,6 +1048,12 @@ function parsePersistedComposerDrafts(
       continue;
     }
     const draftId = persistedComposerDraftId(value, address.chatId);
+    const hostRevision = normalizedNonNegative(value.hostRevision);
+    const savedGeneration = normalizedNonNegative(value.generation);
+    const hostAcknowledged =
+      hostRevision > 0 &&
+      savedGeneration === value.generation &&
+      savedGeneration === value.syncedGeneration;
     drafts[key] = {
       content: value.content,
       selection: value.selection,
@@ -1059,15 +1065,13 @@ function parsePersistedComposerDrafts(
       draftId,
       draftEditId:
         typeof value.draftEditId === "string" ? value.draftEditId : undefined,
-      hostRevision: normalizedNonNegative(value.hostRevision),
+      hostRevision,
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
       generation: 1,
-      // A row saved without an id owes the host nothing: an edit mints an id,
-      // and the send or host delete that clears a row takes it off. Loaded
-      // unsent, the next listing would put a host draft's id on the row and
-      // keep the row's empty content, which would then be uploaded over the
-      // host's draft.
-      syncedGeneration: draftId === null ? 1 : 0,
+      // A cleared row owes no write. A saved, acknowledged row must take a
+      // newer host copy or tombstone without replaying its old content.
+      // Records without acknowledgement still retry their local changes.
+      syncedGeneration: draftId === null || hostAcknowledged ? 1 : 0,
       ownerHostId: normalizedNullableId(value.ownerHostId),
       origin: normalizedOrigin(value.origin),
       supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
@@ -1583,9 +1587,21 @@ function composerHostTouchedAt(current: DraftState, hostTime: number): number {
 /** Clears the row holding `draftId`, and returns whether a row held it. */
 export function applyComposerHostDelete(draftId: string): boolean {
   const key = findComposerDraftKeyByDraftId(draftId);
-  if (key === null) return false;
+  return key !== null && clearComposerDraftLine(key, draftId);
+}
+
+/** Clears the selected chat's copy of a deleted draft. */
+export function applyComposerHostDeleteAtAddress(
+  address: ChatDraftAddress,
+  draftId: string,
+): boolean {
+  return clearComposerDraftLine(chatDraftKey(address), draftId);
+}
+
+function clearComposerDraftLine(key: string, draftId: string): boolean {
   const drafts = useComposerDraftStore.getState().drafts;
-  const current = ensureDraft(drafts, key);
+  const current = drafts[key];
+  if (current?.draftId !== draftId) return false;
   useComposerDraftStore.setState({
     drafts: withRowAt(drafts, key, {
       ...current,

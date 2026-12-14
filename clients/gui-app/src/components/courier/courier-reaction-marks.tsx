@@ -1,5 +1,26 @@
-import { memo, type ComponentProps, type ReactNode } from "react";
+import {
+  memo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { SmilePlus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  actionTabIndex,
+  useCourierActionLine,
+} from "@/components/courier/use-courier-touch-line";
 import { isPersonReactionEmoji } from "@traycer/protocol/host/courier/person-reaction";
 import { cn } from "@/lib/utils";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
@@ -11,6 +32,7 @@ import {
 } from "@/components/courier/courier-reactions-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
+  COURIER_REACTION_EMOJI,
   courierReactionName,
   type CourierReactionEmoji,
 } from "./courier-reactions";
@@ -89,22 +111,27 @@ export function CourierBotReactionMark(props: {
 
 /**
  * The people's reactions under a bot's bubble, on its side: the viewer's own
- * first, filled (outlined and faded while it is on its way), then each other
- * person's as a picture named for who left it, in its label and in a hover. Draws nothing, and takes no room, without one.
+ * first, filled (outlined and faded while it is on its way), and a button that
+ * takes it back where they may react (`onRemove`, given the pressed pill),
+ * then each other person's as a picture named for who left it, in its label
+ * and in a hover. Draws nothing, and takes no room, without one.
  */
 export function CourierPersonReactionMarks(props: {
   readonly own: CourierReactionEmoji | null;
   readonly ownPending: boolean;
   readonly others: ReadonlyArray<CourierOtherReaction>;
+  readonly onRemove: ((pressed: HTMLElement) => void) | null;
 }): ReactNode {
-  const { own, ownPending, others } = props;
+  const { own, ownPending, others, onRemove } = props;
   if (own === null && others.length === 0) return null;
   return (
     <div
       data-testid="courier-person-reactions"
       className="flex max-w-[86%] min-w-0 flex-wrap items-center gap-1 self-start"
     >
-      {own === null ? null : <OwnReaction emoji={own} pending={ownPending} />}
+      {own === null ? null : (
+        <OwnReaction emoji={own} pending={ownPending} onRemove={onRemove} />
+      )}
       {others.map((reaction) => (
         <TooltipWrapper
           key={reaction.userId}
@@ -118,7 +145,10 @@ export function CourierPersonReactionMarks(props: {
             label={otherReactionLabel(reaction)}
             className={cn(
               OTHERS_PILL,
-              "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+              // Above the viewer's own pill's touch area, which may reach
+              // under it from the row before: a tap on this emoji is never a
+              // tap on Remove.
+              "relative z-10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
             )}
             testId="courier-other-reaction"
             // Reachable by keyboard, so the hover naming who reacted opens
@@ -131,20 +161,194 @@ export function CourierPersonReactionMarks(props: {
   );
 }
 
-/** The viewer's own reaction: a picture, faded while it is on its way. */
+/** The viewer's own reaction: a button that takes it back, or a picture. */
 function OwnReaction(props: {
   readonly emoji: CourierReactionEmoji;
   readonly pending: boolean;
+  readonly onRemove: ((pressed: HTMLElement) => void) | null;
 }): ReactNode {
-  const { emoji, pending } = props;
+  const { emoji, pending, onRemove } = props;
+  const said = `You reacted with ${courierReactionName(emoji)}${pending ? ", sending" : ""}`;
+  const className = pending ? OWN_PENDING_PILL : OWN_PILL;
+  if (onRemove === null) {
+    return (
+      <ReactionPicture
+        emoji={emoji}
+        label={said}
+        className={className}
+        testId="courier-person-reaction"
+      />
+    );
+  }
   return (
-    <ReactionPicture
-      emoji={emoji}
-      label={`You reacted with ${courierReactionName(emoji)}${pending ? ", sending" : ""}`}
-      className={pending ? OWN_PENDING_PILL : OWN_PILL}
-      testId="courier-person-reaction"
-    />
+    <button
+      type="button"
+      aria-label={`${said}. Remove`}
+      aria-pressed
+      data-testid="courier-person-reaction"
+      data-pending={pending ? "true" : undefined}
+      onClick={(event) => {
+        onRemove(event.currentTarget);
+      }}
+      className={cn(
+        className,
+        // On touch the pill keeps its size; a hit area around it takes the tap,
+        // taller than the pill but no wider than half the gap to the next one.
+        "relative cursor-pointer transition-colors hover:bg-primary/25 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:after:absolute pointer-coarse:after:-inset-x-0.5 pointer-coarse:after:-inset-y-3 pointer-coarse:after:content-['']",
+      )}
+    >
+      <span aria-hidden>{emoji}</span>
+    </button>
   );
+}
+
+/** Marks a bubble's React button, so taking a reaction back can focus it. */
+const REACT_TRIGGER_ATTRIBUTE = "data-courier-react-trigger";
+
+/**
+ * The React button of the bubble whose send is `blockId`, nearest `from`: the
+ * closest enclosing element that holds one, so another tile drawing the same
+ * chat is never reached.
+ */
+function nearestReactTrigger(
+  from: HTMLElement,
+  blockId: string,
+): HTMLElement | null {
+  const selector = `[${REACT_TRIGGER_ATTRIBUTE}="${CSS.escape(blockId)}"]`;
+  for (
+    let scope = from.parentElement;
+    scope !== null;
+    scope = scope.parentElement
+  ) {
+    const trigger = scope.querySelector<HTMLElement>(selector);
+    if (trigger !== null) return trigger;
+  }
+  return null;
+}
+
+/**
+ * React buttons being handed the focus back after a reaction changed: after a
+ * pick in the menu, or the person's own pill taken away. Their label stays
+ * shut for that focus: it was the app's doing, not the person pointing at or
+ * tabbing to the button, and the label would sit over the bubble saying what
+ * they just used. A hover or a key's focus afterwards still opens it.
+ */
+const focusReturning = new WeakSet<HTMLElement>();
+
+function returnFocusTo(trigger: HTMLElement): void {
+  focusReturning.add(trigger);
+  try {
+    trigger.focus();
+  } finally {
+    focusReturning.delete(trigger);
+  }
+}
+
+/**
+ * React, in a bot's bubble's actions after Reply: the set as a menu, one named
+ * row each, the reaction already left marked as the current choice. Picking
+ * another replaces it; picking the current one again, or Remove reaction,
+ * takes it back. Sized and named like the line's other buttons.
+ */
+export function CourierReactionPicker(props: {
+  /** The bot's send the bubble draws, which names this button for focus. */
+  readonly blockId: string;
+  readonly current: CourierReactionEmoji | null;
+  readonly onPick: (emoji: CourierReactionEmoji | null) => void;
+}): ReactNode {
+  const { size, tooltipBoundary } = useCourierActionLine();
+  const { blockId, current, onPick } = props;
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const picked = useRef(false);
+  const [labelOpen, setLabelOpen] = useState(false);
+  // One opening sends at most once: a second click or Enter while the menu
+  // closes would otherwise send again and undo the first (set, then clear).
+  const choose = (emoji: CourierReactionEmoji | null): void => {
+    if (picked.current) return;
+    picked.current = true;
+    onPick(emoji);
+  };
+  return (
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) picked.current = false;
+      }}
+    >
+      <TooltipWrapper
+        label="React"
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+        collisionBoundary={tooltipBoundary}
+        open={labelOpen}
+        onOpenChange={(next) => {
+          const trigger = buttonRef.current;
+          if (next && trigger !== null && focusReturning.has(trigger)) return;
+          setLabelOpen(next);
+        }}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button
+            ref={buttonRef}
+            type="button"
+            variant="ghost"
+            size={size}
+            tabIndex={actionTabIndex(size)}
+            aria-label="React"
+            data-courier-react-trigger={blockId}
+          >
+            <SmilePlus className="size-3.5" aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+      </TooltipWrapper>
+      <DropdownMenuContent
+        align="start"
+        aria-label="Reactions"
+        onCloseAutoFocus={(event) => {
+          const trigger = buttonRef.current;
+          if (!picked.current || trigger === null) return;
+          picked.current = false;
+          event.preventDefault();
+          returnFocusTo(trigger);
+        }}
+      >
+        <DropdownMenuRadioGroup value={current ?? ""}>
+          {COURIER_REACTION_EMOJI.map((emoji) => (
+            <DropdownMenuRadioItem
+              key={emoji}
+              value={emoji}
+              data-testid="courier-reaction-choice"
+              onSelect={() => {
+                choose(emoji === current ? null : emoji);
+              }}
+            >
+              <span aria-hidden>{emoji}</span>
+              <span className="whitespace-nowrap">
+                {capitalized(courierReactionName(emoji))}
+              </span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        {current === null ? null : (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              data-testid="courier-reaction-remove"
+              onSelect={() => {
+                choose(null);
+              }}
+            >
+              Remove reaction
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**
@@ -248,15 +452,46 @@ export const CourierSendReactions = memo(function CourierSendReactions(props: {
   readonly blockId: string;
 }): ReactNode {
   const { blockId } = props;
-  const { own, ownPending, others } = useCourierSendReactions(blockId);
+  const { own, ownPending, others, pick } = useCourierSendReactions(blockId);
   return (
     <CourierPersonReactionMarks
       own={own}
       ownPending={ownPending}
       others={others}
+      onRemove={
+        pick === null || own === null
+          ? null
+          : (pressed) => {
+              // The pill goes with the reaction: focus moves to the bubble's
+              // React button first, so it never falls to the page.
+              const trigger = nearestReactTrigger(pressed, blockId);
+              if (trigger !== null) returnFocusTo(trigger);
+              pick(null);
+            }
+      }
     />
   );
 });
+
+/**
+ * React, for the bot's send `blockId`, in the bubble's actions; or nothing
+ * where the person may not react to it.
+ */
+export const CourierSendReactPicker = memo(
+  function CourierSendReactPicker(props: {
+    readonly blockId: string;
+  }): ReactNode {
+    const { own, pick } = useCourierSendReactions(props.blockId);
+    if (pick === null) return null;
+    return (
+      <CourierReactionPicker
+        blockId={props.blockId}
+        current={own}
+        onPick={pick}
+      />
+    );
+  },
+);
 
 /**
  * The bot's reaction under the person's message `messageId`, on the bubble's

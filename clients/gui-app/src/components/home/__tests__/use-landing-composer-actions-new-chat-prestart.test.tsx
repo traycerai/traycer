@@ -4,7 +4,9 @@ import {
   createdEpicIdFromRequests,
   deferred,
   foldedChatIdFromCreateEpicPayload,
+  jsonContentForPrompt,
   setGlobalWorkspaceFolders,
+  SUBMITTED_PROMPT,
   TEST_HOST_ID,
 } from "./use-landing-composer-actions.fixture";
 import {
@@ -23,7 +25,7 @@ import {
 } from "./landing-prestart-harness";
 
 import { act, cleanup, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -31,6 +33,7 @@ import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import { toast } from "sonner";
 
 const DRAFT_ID = "draft-prestart";
 
@@ -271,19 +274,40 @@ describe("the Start page's early agent through Send", () => {
     harness.queryClient.clear();
   });
 
-  it("closes the stream, and releases its transport retain, when the Send throws after taking its ids and before the create", () => {
-    const { harness, session } = startPrestartedDraft();
+  it("refuses a failed handoff write, retains the submitted draft and closes its stream", () => {
+    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(DRAFT_ID, jsonContentForPrompt(SUBMITTED_PROMPT), null);
+    const { harness, session } = openPrestartedStream(DRAFT_ID);
     expect(prestartHost.pins.held).toBe(1);
     // The first write the Send makes after taking the ids.
     const stop = useInitialChatHandoffStore.subscribe(() => {
       throw new Error("the handoff write failed");
     });
+    const settled = vi.fn();
     try {
-      expect(() => {
-        harness.send(null);
-      }).toThrow("the handoff write failed");
+      harness.send(settled);
 
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't create task.",
+        expect.objectContaining({
+          description: "Your message couldn't be saved. Try again.",
+        }),
+      );
+      expect(settled).toHaveBeenCalledWith(false);
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === DRAFT_ID)?.content,
+      ).toEqual(jsonContentForPrompt(SUBMITTED_PROMPT));
+      expect(
+        Object.values(useInitialChatHandoffStore.getState().handoffs).filter(
+          (handoff) => handoff.epicId === session.params.epicId,
+        ),
+      ).toEqual([]);
       expect(session.closed).toBe(true);
+      expect(prestartHost.client.live).toEqual([]);
       expect(prestartHost.pins.held).toBe(0);
       expect(
         landingMocks.request.mock.calls.filter(

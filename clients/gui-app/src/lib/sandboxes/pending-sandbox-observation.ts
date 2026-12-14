@@ -7,6 +7,8 @@ export type UnconfirmedWake = Extract<
   /** Names the held wake request by equality, never by order. The row's
    * operation identifies the attempt the server made. */
   readonly requestedAt: number;
+  /** Main elects one saved send to spend a press shared by several chats. */
+  readonly repeatOwnerId?: string;
 };
 
 // Read order is a renderer's own sequence, never the device clock, so a

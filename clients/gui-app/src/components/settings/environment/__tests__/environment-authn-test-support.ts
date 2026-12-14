@@ -859,6 +859,10 @@ async function routeRequest(
       200,
     );
   }
+  if (resource === "connector-services" && request.method === "GET") {
+    // The released no-service case: no catalogue row is uncertain.
+    return answer({ connectors: [] }, 200);
+  }
   if (resource === "mcp-servers") {
     return routeMcpServers(request, path, environmentId, context);
   }

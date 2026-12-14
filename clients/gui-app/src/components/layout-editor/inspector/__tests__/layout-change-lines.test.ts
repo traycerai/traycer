@@ -325,26 +325,11 @@ describe("sessionChangeLines", () => {
         revert: { kind: "preset" },
       });
 
-      // Timestamps and Microphone are both Shown under Default and Hidden
-      // under Compact - values the switch visibly moved.
-      expect(lines.styles).toContainEqual({
-        key: "timestamps.display",
-        label: "Timestamps",
-        before: "Shown",
-        after: "Hidden",
-        revert: {
-          kind: "changes",
-          changes: [
-            {
-              kind: "value",
-              region: "timestamps",
-              key: "shown",
-              current: "hidden",
-              baseline: "shown",
-            },
-          ],
-        },
-      });
+      // Microphone is Shown under Default and Hidden under Compact - a value
+      // the switch visibly moved. Timestamps are Shown under both.
+      expect(
+        lines.styles.some((line) => line.key === "timestamps.display"),
+      ).toBe(false);
       expect(lines.styles).toContainEqual({
         key: "mic.display",
         label: "Microphone",
@@ -562,14 +547,12 @@ describe("revertSessionLine", () => {
   describe("a value line reverted after the preset changed mid-session", () => {
     it("writes the entry's value as an override against the CURRENT preset, leaving the preset switch and the other moved values in place", () => {
       const entry = sessionSnapshot("default", {}, DEFAULT_ARRANGEMENT);
-      // A pure preset switch: Compact's own `timestamps.shown` is "hidden",
-      // which differs from Default's "shown" - the entry's value.
+      // A pure preset switch: Compact's own `mic.shown` is "hidden", which
+      // differs from Default's "shown" - the entry's value.
       const current = sessionSnapshot("compact", {}, DEFAULT_ARRANGEMENT);
       const lines = sessionChangeLines(entry, current);
-      const line = lines.styles.find(
-        (entry) => entry.key === "timestamps.display",
-      );
-      if (line === undefined) throw new Error("expected a timestamps line");
+      const line = lines.styles.find((entry) => entry.key === "mic.display");
+      if (line === undefined) throw new Error("expected a mic line");
 
       const result = revertSessionLine(current, entry, line.revert);
 
@@ -577,14 +560,14 @@ describe("revertSessionLine", () => {
       // ("shown"), so the revert has to WRITE an override rather than merely
       // dropping one.
       expect(result.basePreset).toBe("compact");
-      expect(result.overrides.timestamps).toEqual({ shown: "shown" });
+      expect(result.overrides.mic).toEqual({ shown: "shown" });
 
       const afterKeys = styleKeys(result, entry);
-      expect(afterKeys).not.toContain("timestamps.display");
+      expect(afterKeys).not.toContain("mic.display");
       // The preset switch itself, and the other value it visibly moved,
       // survive this one line's revert untouched.
       expect(afterKeys).toContain("preset");
-      expect(afterKeys).toContain("mic.display");
+      expect(afterKeys).toContain("runningAgents.display");
     });
   });
 

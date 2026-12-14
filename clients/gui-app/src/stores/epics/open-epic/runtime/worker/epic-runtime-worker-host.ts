@@ -346,6 +346,8 @@ export function startEpicRuntimeWorkerHost(
   // before the first push. Both mean the same thing to the projector, which
   // hides chats owned by a different user and shows none while unknown.
   let currentUserId: string | null = null;
+  let viewerEpoch = 0;
+  let externalFactsEpoch: number | null = null;
   let stopped = false;
   // A repeated prepare can arrive while equality still awaits coverage, or
   // after its answer was lost. Both deliveries share the original ruling.
@@ -680,6 +682,13 @@ export function startEpicRuntimeWorkerHost(
     bridge.emit(event, NO_TRANSFER);
   });
 
+  function applyRuntimeCommand(command: RuntimeCommand): void {
+    if (core !== null && command.kind === "apply-chat-records") {
+      externalFactsEpoch = currentUserId === null ? null : viewerEpoch;
+    }
+    core?.applyCommand(command);
+  }
+
   const onEvent = (event: MainToWorkerEvent): void => {
     if (stopped) return;
     switch (event.kind) {
@@ -751,6 +760,8 @@ export function startEpicRuntimeWorkerHost(
       }
       case "current-user": {
         currentUserId = event.userId;
+        viewerEpoch = event.viewerEpoch;
+        externalFactsEpoch = null;
         return;
       }
       case "body/awareness-out": {
@@ -770,7 +781,7 @@ export function startEpicRuntimeWorkerHost(
         // that will re-drive them (an auth change, a record push, a user
         // gesture), and a queue replayed after `installCore` would apply a
         // viewer's records to a session that has since changed viewer.
-        core?.applyCommand(event.command);
+        applyRuntimeCommand(event.command);
         return;
       }
       case "accounting/demote": {
@@ -879,7 +890,14 @@ export function startEpicRuntimeWorkerHost(
         dirtyProjectionRevision = projectionRevision;
       }
       bridge.emit(
-        { kind: "projection", revision: projectionRevision, value },
+        {
+          kind: "projection",
+          revision: projectionRevision,
+          value:
+            typeof value === "object" && value !== null
+              ? { ...value, externalFactsEpoch }
+              : value,
+        },
         NO_TRANSFER,
       );
     },

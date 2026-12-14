@@ -149,8 +149,16 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Escape in the composer drops the message a bot reply is quoting. A named
   // key, not a registered chord.
   "gui-app/src/components/courier/courier-reply-bar.tsx": 1,
+  // A phone's message actions are a toolbar a key opens: Enter and Space on a
+  // message show them (a held key's repeats are ignored), and inside the bar
+  // the arrows, Home and End move along the buttons while Escape and Tab take
+  // it away. Named keys with no modifier, not registered chords.
+  "gui-app/src/components/courier/courier-touch-actions.tsx": 10,
   "gui-app/src/components/diff/use-diff-click-to-edit.ts": 1,
-  "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 1,
+  // Arrow, Home, End, Page, Enter, Escape and Space name the same key on every
+  // layout; Ctrl+N/J/P/K move the opener's list on the letters' labels, as
+  // cmdk's own list keys do. A convention, not a registered chord.
+  "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 3,
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
   "gui-app/src/components/epic-canvas/document-preview/document-search-bar.tsx": 2,
@@ -220,9 +228,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // whether it typed or began a composition, and is then sent as the typed
   // character. A key's release is matched to its press by the character it
   // typed where the browser reports no code (an Android soft keyboard), and
-  // the key goes to the page under its own name. Typed text and page input,
-  // not a registered chord.
-  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 12,
+  // the key goes to the page under its own name. A mirrored field lets a typed
+  // character, Backspace, Delete or a multiline Enter edit its local copy, and
+  // leaves an unidentified or input-method key to the keyboard's own text.
+  // Typed text and page input, not a registered chord.
+  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 18,
   // Four for the paste chord and history-key translation, plus
   // screencastKeyCode: a named editing key the browser reports with no code
   // (every key from an Android soft keyboard) is sent under its own name, so

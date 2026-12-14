@@ -10,6 +10,7 @@ import {
 } from "@traycer-clients/shared/host-transport/remote/pool-stream-client";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 
 /**
  * Streaming-transport seam. The single `IHostStreamClient<HostStreamRpcRegistry>`
@@ -65,6 +66,10 @@ const identityByStreamClient = new WeakMap<
   IHostStreamClient<HostStreamRpcRegistry>,
   string
 >();
+const generationByStreamClient = new WeakMap<
+  IHostStreamClient<HostStreamRpcRegistry>,
+  number
+>();
 
 export function recordStreamClientIdentity(
   client: IHostStreamClient<HostStreamRpcRegistry>,
@@ -85,6 +90,13 @@ export function recordStreamClientViewer(
   userId: string,
 ): void {
   viewerByStreamClient.set(client, userId);
+  generationByStreamClient.set(client, currentViewerGeneration());
+}
+
+export function readStreamClientViewerGeneration(
+  client: IHostStreamClient<HostStreamRpcRegistry>,
+): number | null {
+  return generationByStreamClient.get(client) ?? null;
 }
 
 /** The user a stream client was built for; `null` when its builder recorded none. */

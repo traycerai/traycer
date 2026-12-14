@@ -26,6 +26,9 @@ import { cleanup } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
+import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
+import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, vi } from "vitest";
@@ -34,6 +37,11 @@ import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { resetCloudDraftImageRecoveryForTests } from "@/lib/drafts/cloud-draft-image-recovery";
+import {
+  holdDraftMirrorSession,
+  type AcquireDraftMirrorArgs,
+} from "@/lib/drafts/draft-mirror-coordinator";
+import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 
 interface CapturedNavigation {
@@ -43,6 +51,7 @@ interface CapturedNavigation {
 }
 
 const landingMocks = vi.hoisted(() => ({
+  imagePartition: "default",
   request: vi.fn<(method: string, payload: unknown) => Promise<unknown>>(),
   ambientRequests: new Array<{
     readonly hostId: string;
@@ -61,7 +70,15 @@ const landingMocks = vi.hoisted(() => ({
     readonly version: string;
     readonly transportDialability: "dialable";
   } | null,
-  writePressBinding: null as HostRuntimeBinding<HostRpcRegistry> | null,
+  writePressBinding: null as {
+    readonly auth: {
+      currentAuthEra(): AuthEra;
+      readHostOwnership(
+        hostId: string,
+        era: AuthEra,
+      ): Promise<HostOwnershipResult>;
+    };
+  } | null,
   navigate: vi.fn<(options: CapturedNavigation) => void>(),
   getActiveHostId: vi.fn(() => "host-landing"),
   getRequestContextUserId: vi.fn<() => string | null>(() => "user-landing"),
@@ -76,6 +93,15 @@ const landingMocks = vi.hoisted(() => ({
     readonly method: string;
     readonly options: unknown;
   }>(),
+  draftBlobRequests: new Array<{
+    readonly hostId: string;
+    readonly method: string;
+    readonly params: unknown;
+  }>(),
+  draftBlobRequest:
+    vi.fn<
+      (hostId: string, method: string, params: unknown) => Promise<unknown>
+    >(),
   getActiveHost: vi.fn(() => ({
     hostId: "host-landing",
     label: "Local",
@@ -118,6 +144,13 @@ vi.mock("@/lib/host", async (importOriginal) => ({
       };
       return {
         request: requestFromClient,
+        // Deadline lookup calls this. The signal is not applied here: a test
+        // can still answer a create the deadline has already cancelled.
+        requestWithSignal: (
+          method: string,
+          payload: unknown,
+          _signal: AbortSignal | undefined,
+        ): Promise<unknown> => requestFromClient(method, payload),
         requestWithSignalRequiringHostMethodVersion: (
           method: string,
           payload: unknown,
@@ -197,6 +230,44 @@ export function useNamedTestPlacementTarget(
   return useTestPlacementTargetFor(namedHostId);
 }
 
+export function holdRecordingDraftBlobClient(
+  args: Omit<AcquireDraftMirrorArgs, "client">,
+): () => void {
+  const recordRequest = (method: string, params: unknown): Promise<unknown> => {
+    landingMocks.draftBlobRequests.push({
+      hostId: args.hostId,
+      method,
+      params,
+    });
+    if (method === "drafts.list") {
+      return Promise.resolve({
+        drafts: [],
+        tombstones: [],
+        snapshotSeq: 0,
+        scopeId: null,
+      });
+    }
+    return landingMocks.draftBlobRequest(args.hostId, method, params);
+  };
+  const request = recordRequest as HostRequester<HostRpcRegistry>["request"];
+  const requestWithOptions = ((
+    method: string,
+    params: unknown,
+    _options: unknown,
+  ) =>
+    recordRequest(
+      method,
+      params,
+    )) as HostRequester<HostRpcRegistry>["requestWithOptions"];
+  return holdDraftMirrorSession({
+    ...args,
+    client: withDraftTestRequestMethods({
+      request,
+      requestWithOptions,
+    }) as never,
+  });
+}
+
 function useTestPlacementTargetFor(
   namedHostId: string | undefined,
 ): LandingPlacementTarget {
@@ -251,6 +322,7 @@ vi.mock("@/lib/epics/epic-existence-poll", async (importOriginal) => {
 
 const imageStoreMocks = vi.hoisted(() => ({
   sessionImageBytes: vi.fn<(hash: string) => Uint8Array | null>(() => null),
+  sessionObjectUrl: vi.fn<(hash: string) => string | null>(() => null),
   getImageBytes: vi.fn<(hash: string) => Promise<Uint8Array | undefined>>(() =>
     Promise.resolve(undefined),
   ),
@@ -293,6 +365,7 @@ const imageStoreMocks = vi.hoisted(() => ({
 // here too, and a from-scratch factory that omits one makes vitest warn and the
 // importer read `undefined` at call time.
 vi.mock("@/lib/composer/landing-image-store", () => ({
+  landingImagePartition: () => landingMocks.imagePartition,
   onLandingImagesDeleted: vi.fn(),
   // The real digest: recovery verifies a fetched reply against the requested
   // hash before it consults the residency budget.
@@ -303,6 +376,7 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
     ).join("");
   },
   sessionImageBytes: imageStoreMocks.sessionImageBytes,
+  sessionObjectUrl: imageStoreMocks.sessionObjectUrl,
   getImageBytes: imageStoreMocks.getImageBytes,
   imageHashKeys: imageStoreMocks.imageHashKeys,
   sessionHashKeys: imageStoreMocks.sessionHashKeys,
@@ -419,6 +493,7 @@ export function setGlobalWorkspaceFolders(input: {
 
 export function setupLandingComposerActions(): void {
   beforeEach(() => {
+    landingMocks.imagePartition = "default";
     landingMocks.writePressBinding = null;
     __resetTabNavigationControllerForTesting();
     draftRuntimeRegistry.resetForTesting();
@@ -463,6 +538,9 @@ export function setupLandingComposerActions(): void {
     // later by-hash case asserts "no putBlob went out", reading as a false
     // failure that has nothing to do with that later case's own behavior.
     landingMocks.dispatchOptions.length = 0;
+    landingMocks.draftBlobRequests.length = 0;
+    landingMocks.draftBlobRequest.mockReset();
+    landingMocks.draftBlobRequest.mockResolvedValue({ ok: false });
     landingMocks.request.mockResolvedValue({ roomInfo: null });
     landingMocks.getActiveHostId.mockReset();
     landingMocks.getActiveHostId.mockReturnValue("host-landing");
@@ -481,6 +559,8 @@ export function setupLandingComposerActions(): void {
     vi.mocked(toast.info).mockClear();
     imageStoreMocks.sessionImageBytes.mockReset();
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    imageStoreMocks.sessionObjectUrl.mockReset();
+    imageStoreMocks.sessionObjectUrl.mockReturnValue(null);
     imageStoreMocks.getImageBytes.mockReset();
     imageStoreMocks.getImageBytes.mockResolvedValue(undefined);
     pollMocks.pollEpicExistence.mockReset();

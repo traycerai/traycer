@@ -1,3 +1,5 @@
+import { storedJsonEquals } from "@/lib/json-values-equal";
+import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import type {
   SandboxOperationEvidence,
   SandboxSummary,
@@ -326,16 +328,6 @@ interface StagedSandboxStoreState {
     ownerId: string | null,
   ) => StagedSandboxTarget | null;
   /**
-   * Moves a surface's stage, as it stands, to another key: a send handed to
-   * its task takes the composer's stage (its key included, so a create the
-   * server may have accepted is named again) and the composer stages nothing.
-   */
-  readonly adopt: (
-    fromSurfaceKey: string,
-    toSurfaceKey: string,
-    userId: string | null,
-  ) => void;
-  /**
    * Starts an action: a new `clientRequestId` when `fresh`
    * ({@link stagedCreateNeedsFreshKey}, or Retry creation after a terminal
    * failure) or when the stage has none, else the one it holds. Returns the
@@ -423,6 +415,67 @@ interface TrackedStageCreates {
 
 const stageCreates = new WeakMap<StagedSandbox, TrackedStageCreates>();
 
+/** An in-memory claim on one continuous staged selection and handoff. */
+export interface StagedSandboxLineage {
+  readonly preparation: { preparedHostId: string | null };
+  retryEpoch: object;
+}
+
+const stageLineages = new WeakMap<StagedSandbox, StagedSandboxLineage>();
+const launchTokens = new WeakMap<StagedChatLaunch, object>();
+
+/** One transient Send claim, retained only while its staged launch survives. */
+export function stagedSandboxLaunchToken(launch: StagedChatLaunch): object {
+  const current = launchTokens.get(launch);
+  if (current !== undefined) return current;
+  const token = {};
+  launchTokens.set(launch, token);
+  return token;
+}
+
+function forgetStageLaunch(stage: StagedSandbox | undefined): void {
+  const launch = stage?.chatLaunch ?? null;
+  if (launch !== null) launchTokens.delete(launch);
+}
+
+/** Ordinary reports keep the claim; a different selection or send does not. */
+function sameStagedSandboxLineage(a: StagedSandbox, b: StagedSandbox): boolean {
+  return (
+    a.phase === b.phase &&
+    a.target === b.target &&
+    a.ownerId === b.ownerId &&
+    a.clientRequestId === b.clientRequestId &&
+    a.createdSandboxId === b.createdSandboxId &&
+    a.createdHostId === b.createdHostId &&
+    a.sendTaken === b.sendTaken &&
+    (a.chatLaunch ?? null) === (b.chatLaunch ?? null)
+  );
+}
+
+/**
+ * A token exists only in memory and is invalidated when the stage is detached;
+ * a handed-over stage given back keeps its token.
+ */
+export function stagedSandboxLineage(
+  stage: StagedSandbox,
+): StagedSandboxLineage {
+  const current = stageLineages.get(stage);
+  if (current !== undefined) return current;
+  const lineage: StagedSandboxLineage = {
+    preparation: { preparedHostId: null },
+    retryEpoch: {},
+  };
+  stageLineages.set(stage, lineage);
+  return lineage;
+}
+
+function forgetStageLineage(stage: StagedSandbox | undefined): void {
+  if (stage !== undefined) {
+    stageLineages.delete(stage);
+    forgetStageLaunch(stage);
+  }
+}
+
 async function retireStageCreates(
   stage: StagedSandbox | undefined,
   reason: StageCreateRetirement,
@@ -449,6 +502,40 @@ async function retireStageCreates(
 // restart must find the last failure, never an automatically runnable retry.
 const pendingRetries = new WeakMap<StagedSandbox, StagedSandbox>();
 
+const savedApplying = new WeakSet<StagedSandbox>();
+
+/** A stored step proves identity to main. Only a live report proves progress. */
+export function hasSavedApplyingStep(stage: StagedSandbox): boolean {
+  return savedApplying.has(stage);
+}
+
+function transferStageLineage(stage: StagedSandbox, next: StagedSandbox): void {
+  if (next === stage) return;
+  // Naming a New pick keeps the same launch. Replacing the selection
+  // retires its lineage at the picker, outside a progress update.
+  if (
+    next.chatLaunch !== stage.chatLaunch ||
+    next.ownerId !== stage.ownerId ||
+    !next.sendTaken
+  )
+    forgetStageLaunch(stage);
+  const lineage = stageLineages.get(stage);
+  stageLineages.delete(stage);
+  if (lineage !== undefined && sameStagedSandboxLineage(stage, next)) {
+    // A refusal or Retry is a new send attempt, but does not re-prepare the
+    // same sandbox or reset the workspace the person already edited there.
+    stageLineages.set(
+      next,
+      stage.failure === next.failure
+        ? lineage
+        : {
+            preparation: lineage.preparation,
+            retryEpoch: lineage.retryEpoch,
+          },
+    );
+  }
+}
+
 function withStage(
   bySurface: StagedSandboxStoreState["bySurface"],
   surfaceKey: string,
@@ -469,6 +556,9 @@ function withStage(
   const prior = pendingRetries.get(stage);
   if (prior !== undefined && next.phase === "creating" && next.failure === null)
     pendingRetries.set(next, prior);
+  if (next.step === "applying" && savedApplying.has(stage))
+    savedApplying.add(next);
+  transferStageLineage(stage, next);
   const creates = stageCreates.get(stage);
   if (creates !== undefined && next.phase !== "handoff") {
     if (next.ownerId !== null) creates.ownerId = next.ownerId;
@@ -494,7 +584,7 @@ function freshStage(target: StagedSandboxTarget): StagedSandbox {
   };
 }
 
-export const PENDING_SEND_SURFACE_PREFIX = "pending-send:";
+export { PENDING_SEND_SURFACE_PREFIX };
 const COMPOSER_CREATE_PREFIX = "composer-create:";
 type Stages = StagedSandboxStoreState["bySurface"];
 
@@ -773,12 +863,14 @@ function saveStart(
   surfaceKey: string,
   id: string,
 ): boolean {
+  const current = useStagedSandboxStore.getState().bySurface;
   try {
     writeStages(next);
     if (stageRecordSaved(next, surfaceKey, id)) return true;
   } catch {
     // A full browser and a silently dropped write both refuse this action.
   }
+  if (useStagedSandboxStore.getState().bySurface !== current) return false;
   try {
     writeStages(before);
   } catch {
@@ -1011,11 +1103,13 @@ export function takeComposerStage(
     if (persist) notifySandboxDraftSaveFailed();
     return false;
   }
-  if (replacing)
+  if (replacing) {
+    forgetStageLineage(before[surfaceKey]);
     void retireStageCreates(before[surfaceKey], {
       kind: "pick",
       pickedHostId: selected.kind === "existing" ? selected.hostId : null,
     });
+  }
   return true;
 }
 
@@ -1054,10 +1148,12 @@ function publishStageStart(
   bySurface: Stages,
   unsaved: boolean,
 ): boolean {
+  if (useStagedSandboxStore.getState().bySurface !== before) return false;
   try {
     publishStages(before, bySurface, unsaved);
     return true;
   } catch {
+    if (useStagedSandboxStore.getState().bySurface !== bySurface) return false;
     try {
       useStagedSandboxStore.setState({ bySurface: before });
     } catch {
@@ -1096,6 +1192,26 @@ function prepareStageStart(
   return saveStart(before, saved, surfaceKey, clientRequestId) ? saved : null;
 }
 
+function commitStageStart(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  before: Stages,
+  next: Stages,
+): boolean {
+  const start = prepareStageStart(surfaceKey, stage, before, next);
+  if (start === null || !publishStageStart(before, start, unsavedWake(stage)))
+    return false;
+  const active = start[surfaceKey];
+  if (
+    active === undefined ||
+    (desktopUndeliveredSends() &&
+      !stagedCreateKeySaved(surfaceKey, active.clientRequestId))
+  )
+    return false;
+  // A synchronous subscriber can replace the pick during publication.
+  return readStagedSandbox(surfaceKey) === active;
+}
+
 export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
   persist(
     (set, get) => ({
@@ -1107,6 +1223,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           get().restore(surfaceKey, saved);
           return;
         }
+        forgetStageLineage(get().bySurface[surfaceKey]);
         set((state) => ({
           bySurface: {
             ...withoutComposerRecord(state.bySurface, surfaceKey),
@@ -1114,17 +1231,20 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           },
         }));
       },
-      restore: (surfaceKey, saved) =>
+      restore: (surfaceKey, saved) => {
+        forgetStageLineage(get().bySurface[surfaceKey]);
         set((state) => ({
           bySurface: {
             ...state.bySurface,
             [surfaceKey]: recoveredStage(saved),
           },
-        })),
+        }));
+      },
       clear: (surfaceKey) => {
         const before = get().bySurface;
         const remaining = withoutComposerRecord(before, surfaceKey);
         if (before[surfaceKey] === undefined && remaining === before) return;
+        forgetStageLineage(before[surfaceKey]);
         const next = { ...remaining };
         delete next[surfaceKey];
         publishStages(before, next, unsavedWake(before[surfaceKey]));
@@ -1166,19 +1286,6 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         void retireStageCreates(stage, { kind: "close" });
         return stage.target;
       },
-      adopt: (fromSurfaceKey, toSurfaceKey, userId) =>
-        set((state) => {
-          const stage = state.bySurface[fromSurfaceKey];
-          if (stage === undefined) return state;
-          // A pending send takes ownership even if its draft is later returned.
-          stageCreates.delete(stage);
-          const next = {
-            ...state.bySurface,
-            [toSurfaceKey]: { ...stage, userId },
-          };
-          delete next[fromSurfaceKey];
-          return { bySurface: next };
-        }),
       begin: (surfaceKey, fresh, now, resume) => {
         const stage = get().bySurface[surfaceKey];
         if (stage === undefined) return null;
@@ -1193,6 +1300,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
             : stage.clientRequestId);
         const resumed = resume && !fresh && stage.startedAt !== null;
         const before = get().bySurface;
+        if (before[surfaceKey] !== stage) return null;
         const next = withStage(before, surfaceKey, (current) => ({
           ...current,
           phase: "creating",
@@ -1205,17 +1313,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           step: resumed ? current.step : "creating",
           failure: null,
         }));
-        const start = prepareStageStart(surfaceKey, stage, before, next);
-        if (
-          start === null ||
-          !publishStageStart(before, start, unsavedWake(stage))
-        )
-          return null;
-        if (
-          desktopUndeliveredSends() &&
-          !stagedCreateKeySaved(surfaceKey, clientRequestId)
-        )
-          return null;
+        if (!commitStageStart(surfaceKey, stage, before, next)) return null;
         if (creates !== undefined && clientRequestId !== stage.clientRequestId)
           delete creates.request;
         return clientRequestId;
@@ -1237,6 +1335,8 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           ...patch,
         }));
         const updated = bySurface[surfaceKey];
+        if (patch.step !== undefined && updated !== undefined)
+          savedApplying.delete(updated);
         if (patch.openTerminal === false)
           bySurface = retireOpen(bySurface, surfaceKey);
         else if (updated?.failure && stagedCreateNeedsFreshKey(updated))
@@ -1249,6 +1349,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
             retireOpen(state.bySurface, surfaceKey),
             surfaceKey,
             (stage) => {
+              forgetStageLaunch(stage);
               // The key stays while a create may have been accepted, so the next
               // send names it again rather than billing a second sandbox; so do
               // its times, for a send that takes up the run still on its way.
@@ -1295,31 +1396,50 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         return id;
       },
       clearAll: () =>
-        set((state) => ({
-          bySurface: persistedStages(state.bySurface),
-          teardowns: state.teardowns + 1,
-        })),
+        set((state) => {
+          for (const stage of Object.values(state.bySurface))
+            forgetStageLineage(stage);
+          return {
+            bySurface: persistedStages(state.bySurface),
+            teardowns: state.teardowns + 1,
+          };
+        }),
     }),
     {
       ...stageOptions,
       storage: createJSONStorage(() => stageStorage),
       partialize: (state) => ({ bySurface: persistedStages(state.bySurface) }),
-      merge: (persisted, current) => ({
-        ...current,
-        bySurface: {
-          // A different window must never replace this window's live picks.
-          ...Object.fromEntries(
-            Object.entries(current.bySurface).filter(
-              ([key]) => !durableKey(key),
+      merge: (persisted, current) => {
+        const restored = (
+          persisted as
+            | Partial<Pick<StagedSandboxStoreState, "bySurface">>
+            | undefined
+        )?.bySurface;
+        if (restored !== undefined) {
+          for (const stage of Object.values(restored)) {
+            if (stage?.step === "applying") savedApplying.add(stage);
+          }
+        }
+        for (const [key, stage] of Object.entries(current.bySurface)) {
+          if (
+            durableKey(key) ||
+            (restored !== undefined && Object.hasOwn(restored, key))
+          )
+            forgetStageLineage(stage);
+        }
+        return {
+          ...current,
+          bySurface: {
+            // A cross-window reload must keep unsubmitted composer picks.
+            ...Object.fromEntries(
+              Object.entries(current.bySurface).filter(
+                ([key]) => !durableKey(key),
+              ),
             ),
-          ),
-          ...(
-            persisted as
-              | Partial<Pick<StagedSandboxStoreState, "bySurface">>
-              | undefined
-          )?.bySurface,
-        },
-      }),
+            ...restored,
+          },
+        };
+      },
     },
   ),
 );
@@ -1364,6 +1484,7 @@ export function trackStagedCreate(
 }
 
 interface StagedSandboxMove {
+  readonly releaseReturned: () => void;
   readonly current: () => boolean;
   readonly finish: (moved: boolean) => void;
 }
@@ -1392,11 +1513,18 @@ export function holdStagedSandboxMove(
     const active = readStagedSandbox(surfaceKey);
     return active !== null && stageCreates.get(active) === creates;
   };
+  const current = (): boolean =>
+    attached() &&
+    readStagedSandbox(surfaceKey)?.clientRequestId === stage.clientRequestId;
   return {
-    current: () =>
-      attached() &&
-      readStagedSandbox(surfaceKey)?.clientRequestId === stage.clientRequestId,
+    current,
+    // Only the stage this hold took gets it back. A stage picked or closed
+    // meanwhile is no longer this hold's to return.
+    releaseReturned: () => {
+      if (creates.move === move && current()) delete creates.move;
+    },
     finish: (transferred) => {
+      if (creates.move !== move) return;
       delete creates.move;
       if (!transferred) {
         void move.stopOnFailure?.();
@@ -1520,48 +1648,167 @@ function stageRecordSaved(
 }
 
 /**
- * Moves a surface's stage under a pending send's key, keeping what is needed
- * to put it back: the returned function restores the stage, and its create
- * tracking, on the surface it came from.
+ * Keep the original create key when a pending send takes the stage.
+ * Restoration must not replace a newer choice on either surface.
  */
-export function handOverStagedSandbox(
-  fromSurfaceKey: string,
-  toSurfaceKey: string,
-  userId: string | null,
-): { readonly restore: () => void; readonly complete: () => void } {
-  const stage = readStagedSandbox(fromSurfaceKey);
-  const creates = stage === null ? undefined : stageCreates.get(stage);
-  const restore = (): void => {
-    if (stage === null) return;
-    if (creates !== undefined) stageCreates.set(stage, creates);
+export function handOverStagedSandbox(input: {
+  readonly fromSurfaceKey: string;
+  readonly toSurfaceKey: string;
+  readonly userId: string | null;
+  readonly stage: StagedSandbox;
+  readonly current: () => boolean;
+  readonly patch: Pick<
+    StagedSandbox,
+    "clientRequestId" | "ownerId" | "sendTaken" | "openTerminal"
+  >;
+  readonly restoreCurrent: (() => boolean) | null;
+}): {
+  readonly restore: () => boolean;
+  readonly isCurrent: () => boolean;
+  readonly canRestore: () => boolean;
+  readonly complete: () => void;
+  readonly uncertain: boolean;
+} | null {
+  const {
+    fromSurfaceKey,
+    toSurfaceKey,
+    userId,
+    stage,
+    current,
+    patch,
+    restoreCurrent,
+  } = input;
+  const creates = stageCreates.get(stage);
+  const launch = stage.chatLaunch ?? null;
+  let launchToken: object | undefined;
+  const source = useStagedSandboxStore.getState().bySurface;
+  const key = composerRecordKey(
+    source,
+    reservedStarts.get(stage) ?? stage.clientRequestId,
+  );
+  const record = key === undefined ? undefined : source[key];
+  // Written inside the store update: a holder, so a check before the update
+  // does not narrow what is read after it.
+  const handover: {
+    adopted: StagedSandbox | null;
+    adoptedMap: StagedSandboxStoreState["bySurface"] | null;
+    lineage: StagedSandboxLineage | undefined;
+  } = { adopted: null, adoptedMap: null, lineage: undefined };
+  const isCurrent = (): boolean =>
+    handover.adopted !== null &&
+    useStagedSandboxStore.getState().bySurface[toSurfaceKey] ===
+      handover.adopted;
+  const canRestore = (): boolean => {
+    const bySurface = useStagedSandboxStore.getState().bySurface;
+    return (
+      handover.adopted !== null &&
+      bySurface === handover.adoptedMap &&
+      bySurface[toSurfaceKey] === handover.adopted &&
+      bySurface[fromSurfaceKey] === undefined
+    );
+  };
+  const complete = (): void => {
+    if (key === undefined || record === undefined) return;
+    const state = useStagedSandboxStore.getState();
+    const saved = state.bySurface[key];
+    if (restoreCurrent !== null) {
+      if (saved !== record || !canRestore()) return;
+      // Only this retirement may advance the guarded handoff. Bind its map
+      // before publication so a subscriber's newer pick still blocks undo.
+      const next = { ...state.bySurface };
+      delete next[key];
+      handover.adoptedMap = next;
+      forgetStageLineage(record);
+      useStagedSandboxStore.setState({ bySurface: next });
+      return;
+    }
+    if (
+      saved === record ||
+      (record.pressId !== undefined && saved?.pressId === record.pressId)
+    )
+      state.clear(key);
+  };
+  const restore = (): boolean => {
+    const result = { restored: false };
     try {
       useStagedSandboxStore.setState((state) => {
-        const next = { ...state.bySurface, [fromSurfaceKey]: stage };
+        if (
+          handover.adopted === null ||
+          state.bySurface[toSurfaceKey] !== handover.adopted
+        )
+          return state;
+        const sourceEmpty = state.bySurface[fromSurfaceKey] === undefined;
+        const exact = state.bySurface === handover.adoptedMap && sourceEmpty;
+        if (restoreCurrent !== null && (!exact || !restoreCurrent()))
+          return state;
+        const next = { ...state.bySurface };
         delete next[toSurfaceKey];
+        // Without an owner check, a write to another surface does not cost the
+        // stage its way back; a newer choice on the source still keeps it out.
+        if (restoreCurrent === null ? sourceEmpty : exact) {
+          if (creates !== undefined) stageCreates.set(stage, creates);
+          // The stage comes back as the same selection, so whoever pressed Send
+          // on it still holds it.
+          if (handover.lineage !== undefined)
+            stageLineages.set(stage, handover.lineage);
+          if (launch !== null && launchToken !== undefined)
+            launchTokens.set(launch, launchToken);
+          next[fromSurfaceKey] = stage;
+          if (
+            restoreCurrent !== null &&
+            key !== undefined &&
+            record !== undefined
+          )
+            next[key] = record;
+          result.restored = true;
+        }
         return { bySurface: next };
       });
-    } catch {
-      // The original stage is back in memory even if storage is still full.
+    } catch (error) {
+      if (restoreCurrent !== null) throw error;
+      // A full browser may still have published the original pick in memory.
     }
+    return (
+      result.restored &&
+      readStagedSandbox(fromSurfaceKey) === stage &&
+      readStagedSandbox(toSurfaceKey) === null
+    );
   };
   try {
-    useStagedSandboxStore
-      .getState()
-      .adopt(fromSurfaceKey, toSurfaceKey, userId);
+    useStagedSandboxStore.setState((state) => {
+      if (
+        state.bySurface[fromSurfaceKey] !== stage ||
+        state.bySurface[toSurfaceKey] !== undefined ||
+        stageCreates.get(stage)?.move !== undefined ||
+        !current()
+      )
+        return state;
+      handover.lineage = stageLineages.get(stage);
+      if (launch !== null) launchToken = launchTokens.get(launch);
+      forgetStageLineage(stage);
+      stageCreates.delete(stage);
+      handover.adopted = {
+        ...stage,
+        ...(patch.ownerId !== stage.ownerId ? { chatLaunch: null } : {}),
+        ...patch,
+        userId,
+      };
+      const next = { ...state.bySurface, [toSurfaceKey]: handover.adopted };
+      delete next[fromSurfaceKey];
+      handover.adoptedMap = next;
+      return { bySurface: next };
+    });
   } catch (error) {
+    // A guarded write can throw after publishing. Keep its exact stage until
+    // its caller has fresh source authority and an exact settlement witness.
+    if (restoreCurrent !== null && handover.adopted !== null)
+      return { restore, isCurrent, canRestore, complete, uncertain: true };
     restore();
     throw error;
   }
-  const complete = (): void => {
-    if (stage === null) return;
-    const stages = useStagedSandboxStore.getState().bySurface;
-    const key = composerRecordKey(
-      stages,
-      reservedStarts.get(stage) ?? stage.clientRequestId,
-    );
-    if (key !== undefined) useStagedSandboxStore.getState().clear(key);
-  };
-  return { restore, complete };
+  return handover.adopted === null
+    ? null
+    : { restore, isCurrent, canRestore, complete, uncertain: false };
 }
 
 /** A terminal can open directly while the stage is still waiting on setup. */
@@ -1596,6 +1843,8 @@ interface HandoffOwner {
   mounted: number;
   /** Set while it is unmounted but not gone. */
   stopWatching: (() => void) | null;
+  /** Mounted phase-2 claimants, removed with their owning effect. */
+  claimants: Set<() => void>;
 }
 
 const handoffOwners = new Map<string, HandoffOwner>();
@@ -1631,6 +1880,29 @@ export function handoffOwnerLive(
   return handoffOwners.has(handoffOwnerKey(surfaceKey, ownerId));
 }
 
+/** Attach only while this exact owner has a mounted phase-2 consumer. */
+export function attachHandoffOwnerClaimant(
+  surfaceKey: string,
+  ownerId: string | null,
+  claimant: () => void,
+): () => void {
+  const owner = handoffOwners.get(handoffOwnerKey(surfaceKey, ownerId));
+  if (owner === undefined) return () => undefined;
+  owner.claimants.add(claimant);
+  return () => {
+    owner.claimants.delete(claimant);
+  };
+}
+
+/** Ask one mounted owner to read its pending explicit Retry. */
+export function wakeHandoffOwner(
+  surfaceKey: string,
+  ownerId: string | null,
+): void {
+  const owner = handoffOwners.get(handoffOwnerKey(surfaceKey, ownerId));
+  owner?.claimants.values().next().value?.();
+}
+
 /**
  * Holds a draft's phase 2 mounted for a surface. Once none is mounted and the
  * draft is gone (`watch`), its send is abandoned, the draft kept: a handoff
@@ -1646,7 +1918,11 @@ export function holdHandoffOwner(
   watch: HandoffOwnerWatch,
 ): () => void {
   const key = handoffOwnerKey(surfaceKey, ownerId);
-  const owner = handoffOwners.get(key) ?? { mounted: 0, stopWatching: null };
+  const owner = handoffOwners.get(key) ?? {
+    mounted: 0,
+    stopWatching: null,
+    claimants: new Set<() => void>(),
+  };
   handoffOwners.set(key, owner);
   owner.mounted += 1;
   owner.stopWatching?.();
@@ -1693,4 +1969,13 @@ export function useStagedSandbox(surfaceKey: string): StagedSandbox | null {
 
 export function readStagedSandbox(surfaceKey: string): StagedSandbox | null {
   return useStagedSandboxStore.getState().bySurface[surfaceKey] ?? null;
+}
+
+/** Whether main's stored text `raw` holds this stage, compared as stored; a Retry request is not stored. */
+export function stagedSandboxRecordMatches(
+  raw: string | null,
+  stage: StagedSandbox,
+): boolean {
+  const { retryRequest: _retryRequest, ...stored } = stage;
+  return storedJsonEquals(raw, stored);
 }

@@ -1,7 +1,15 @@
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
+import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-panel-resize";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import * as m from "motion/react-m";
 import { Bot, Box, FileDiff, ListChecks, type LucideIcon } from "lucide-react";
 import { MessageSquareClock } from "@/components/notifications/message-square-clock";
@@ -9,7 +17,10 @@ import {
   ChatDockChipArrival,
   ChatDockCompactChip,
 } from "@/components/chat/chat-dock-compact-chip";
-import { CHAT_DOCK_SECTION_NAME } from "@/lib/chat/chat-dock-sections";
+import {
+  CHAT_DOCK_SECTION_NAME,
+  type ChatDockSection,
+} from "@/lib/chat/chat-dock-sections";
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/region-drag";
 import { LayoutClusterContextMenu } from "@/components/layout-editor/region-quick-verbs";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
@@ -253,6 +264,56 @@ function ChatDockCompactPill(props: {
   );
 }
 
+function ChatDockCompactPillItem(props: {
+  readonly chip: ChatDockCompactChipModel;
+  readonly editing: boolean;
+  readonly expanded: boolean;
+  readonly controls: string | null;
+  readonly motionEnabled: boolean;
+  readonly settled: boolean;
+  readonly onToggle: (section: ChatDockSection) => void;
+}): ReactNode {
+  const { chip, expanded, onToggle } = props;
+  const itemRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    const node = itemRef.current;
+    if (node === null || !expanded) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (cancelActiveDockPanelResize()) {
+        event.preventDefault();
+        return;
+      }
+      if (useEpicDndStore.getState().activeSource !== null) return;
+      event.preventDefault();
+      onToggle(chip.section);
+    };
+    node.addEventListener("keydown", onKeyDown);
+    return () => {
+      node.removeEventListener("keydown", onKeyDown);
+    };
+  }, [expanded, onToggle, chip.section]);
+  return (
+    <m.span
+      ref={itemRef}
+      className="pointer-events-auto inline-flex shrink-0 items-center"
+      initial={props.motionEnabled && props.settled ? PILL_HIDDEN : false}
+      animate={PILL_SHOWN}
+      transition={PILL_ENTER_TRANSITION}
+    >
+      <ChatDockCompactPill
+        chip={chip}
+        editing={props.editing}
+        expanded={expanded}
+        controls={props.controls}
+        onToggle={() => {
+          onToggle(chip.section);
+        }}
+      />
+    </m.span>
+  );
+}
+
 /**
  * The compact chips, side by side ABOVE the composer at its left edge (A12,
  * L-97) - the one thing the owner kept from the artifact's compact composer.
@@ -271,9 +332,9 @@ function ChatDockCompactPill(props: {
  *
  * The pills are a SWITCHER (L-142): at most one of them has its panel attached
  * above the composer, clicking another replaces it, and clicking the open one
- * closes it. `actionsRef` is the node that open panel's actions are portalled
- * into - it holds the row's right end, so pills never move when actions appear
- * and never move back when they go.
+ * closes it. The open panel's actions stand in a bar at the top of the panel
+ * itself (`chat-dock-attached-panel.tsx`), so pills never move when actions
+ * appear and never move back when they go.
  *
  * ONE quick-verb menu for the whole row (L-115, L-144), naming whichever pill
  * the pointer was over. The pills are regions like any other piece of
@@ -282,7 +343,6 @@ function ChatDockCompactPill(props: {
  * handful of times a session.
  */
 export function ChatDockCompactStrip(props: {
-  readonly actionsRef: (node: HTMLDivElement | null) => void;
   /**
    * Whether this chat's snapshot has landed - the dock's hydration signal,
    * passed down rather than read here because the dock owns it already.
@@ -299,9 +359,6 @@ export function ChatDockCompactStrip(props: {
    */
   readonly onSettled: () => void;
 }): ReactNode {
-  // Destructured before it reaches a `ref=`: `react-hooks/refs` reads a ref
-  // callback taken off a props BAG as a ref access during render.
-  const { actionsRef } = props;
   const editing = useLayoutEditorStore((state) => state.session !== null);
   const value = useChatDockCompactStrip();
   const atRowEnd = useCourierSkin();
@@ -368,36 +425,20 @@ export function ChatDockCompactStrip(props: {
               `flex-wrap` directly above the composer, so a layout animation
               across a wrap boundary would move the input. */}
           {value.chips.map((chip) => (
-            <m.span
+            <ChatDockCompactPillItem
               key={chip.section}
-              className="pointer-events-auto inline-flex shrink-0 items-center"
-              initial={motionEnabled && settled ? PILL_HIDDEN : false}
-              animate={PILL_SHOWN}
-              transition={PILL_ENTER_TRANSITION}
-            >
-              <ChatDockCompactPill
-                chip={chip}
-                editing={editing}
-                expanded={value.openSection === chip.section}
-                controls={
-                  value.openSection === chip.section ? value.panelId : null
-                }
-                onToggle={() => {
-                  value.onToggle(chip.section);
-                }}
-              />
-            </m.span>
+              chip={chip}
+              editing={editing}
+              expanded={value.openSection === chip.section}
+              controls={
+                value.openSection === chip.section ? value.panelId : null
+              }
+              motionEnabled={motionEnabled}
+              settled={settled}
+              onToggle={value.onToggle}
+            />
           ))}
         </ChatDockChipArrival>
-        {/* Always mounted, empty while nothing is open: `ml-auto` on an empty
-            box takes the row's slack and nothing else, so the pills sit where
-            they sat before the panel opened. It wraps with the pills on a
-            narrow tile rather than squeezing them. */}
-        <div
-          ref={actionsRef}
-          data-testid="chat-dock-pill-actions"
-          className="pointer-events-auto ml-auto flex shrink-0 items-center gap-1"
-        />
       </div>
     </LayoutClusterContextMenu>
   );

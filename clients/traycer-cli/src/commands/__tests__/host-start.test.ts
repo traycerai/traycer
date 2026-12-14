@@ -9870,7 +9870,7 @@ describe("runHostStart - run-state removal scope and successor inheritance", () 
 
     await withStopIntent(fakeStopOnlyController()).stop(
       serviceLabelFor("production"),
-      { force: false },
+      { stagedUpdate: false, force: false },
     );
 
     const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);

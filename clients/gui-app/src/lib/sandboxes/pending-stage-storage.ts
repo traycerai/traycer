@@ -1,3 +1,4 @@
+import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import type { PersistOptions, StateStorage } from "zustand/middleware";
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
@@ -16,6 +17,7 @@ import {
 } from "@/lib/persist/undelivered-sends-port";
 import {
   dispatchRetryHolds,
+  stageRetryHolds,
   type UndeliveredSendStoreName,
   type UndeliveredSendWrite,
 } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -143,6 +145,32 @@ function normalizeSavedStage(
     : stage;
 }
 
+/** Main checks both a marked send and its stage against the stored bytes.
+ * Only legacy records can be upgraded as part of a read. */
+function hydratedRecord(
+  field: "bySurface" | "sends",
+  key: string,
+  stored: Record<string, unknown>,
+  read: (key: string) => string | null,
+): Record<string, unknown> {
+  if (field === "sends") {
+    if (Object.hasOwn(stored, "landingSource") || !record(stored.stopStage))
+      return stored;
+    return { ...stored, stopStage: normalizeSavedStage(stored.stopStage) };
+  }
+  const normalized = normalizeSavedStage(stored);
+  if (normalized === stored || !key.startsWith(PENDING_SEND_SURFACE_PREFIX))
+    return normalized;
+  const sendKey = recordMapStorageKey(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+    key.slice(PENDING_SEND_SURFACE_PREFIX.length),
+  );
+  const send = parse(read(sendKey));
+  return record(send) && Object.hasOwn(send, "landingSource")
+    ? stored
+    : normalized;
+}
+
 /**
  * Retry is a mailbox, not permission to mutate the owner's stage. Its separate
  * record survives stale stage writes and never overwrites creation progress.
@@ -176,13 +204,7 @@ function createPendingRetryStorage(
       const records = snapshot.state[field];
       for (const [key, stored] of Object.entries(records)) {
         if (key.startsWith(RETRY_REGISTER_PREFIX) || !record(stored)) continue;
-        let stage = stored;
-        if (field === "bySurface") stage = normalizeSavedStage(stored);
-        else if (record(stored.stopStage))
-          stage = {
-            ...stored,
-            stopStage: normalizeSavedStage(stored.stopStage),
-          };
+        const stage = hydratedRecord(field, key, stored, read);
         const retry = records[`${RETRY_REGISTER_PREFIX}${key}`];
         stages[key] = matches(stage, retry)
           ? { ...stage, retryRequest: retry }
@@ -326,26 +348,21 @@ export function requestPendingStageRetry(input: {
       sendId,
     );
     const send: unknown = parse(localStorage.getItem(sendKey));
-    if (
-      !record(send) ||
-      send.userId !== userId ||
-      send.delivery !== null ||
-      (send.dispatch !== null && send.dispatch !== undefined) ||
-      send.ended === true ||
-      send.stopRequested === true
-    )
-      return null;
     const stage: unknown = parse(
       localStorage.getItem(recordMapStorageKey(name, surfaceKey)),
     );
-    if (!record(stage) || stage.clientRequestId !== clientRequestId)
-      return null;
-    const request: PendingStageRetryRequest = {
+    const request = {
       id: uuidv4(),
       action: input.action,
       userId,
       clientRequestId,
-    };
+    } satisfies PendingStageRetryRequest;
+    if (
+      !record(send) ||
+      !record(stage) ||
+      !stageRetryHolds(send, stage, userId, clientRequestId, request)
+    )
+      return null;
     const key = recordMapStorageKey(
       name,
       `${RETRY_REGISTER_PREFIX}${surfaceKey}`,

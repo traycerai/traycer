@@ -26,7 +26,6 @@ import {
   BOT_MARK,
   expectSavedLook,
   markCounts,
-  MarkTask,
   NO_MARK,
   THREAD_ID,
   THREAD_MARK,
@@ -35,6 +34,7 @@ import {
   WORKER_MARK,
   type MarkCounts,
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import type {
   BrowserSessionInfo,
   BrowserTabDriver,

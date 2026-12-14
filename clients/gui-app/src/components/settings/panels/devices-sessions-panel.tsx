@@ -2,7 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import type { ReactNode } from "react";
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { UserSessionListItem } from "@traycer/protocol/auth/devices-sessions";
+import type {
+  RevokeUserSessionResponse,
+  UserSessionListItem,
+} from "@traycer/protocol/auth/devices-sessions";
 import {
   Clock,
   Globe,
@@ -49,7 +52,9 @@ import { savedEmailOrNull, useAuthStore } from "@/stores/auth/auth-store";
 
 interface SessionMutation {
   readonly isPending: boolean;
-  readonly mutateAsync: (input: RevokeUserSessionInput) => Promise<unknown>;
+  readonly mutateAsync: (
+    input: RevokeUserSessionInput,
+  ) => Promise<RevokeUserSessionResponse>;
 }
 
 function sessionClientLabel(session: UserSessionListItem): string {
@@ -256,7 +261,7 @@ export function DevicesSessionsPanel() {
         session.familyId,
       );
       try {
-        await runStepUpProtectedAction({
+        const response = await runStepUpProtectedAction({
           getCredential: () => stepUpCredentialRef.current,
           setCredential: (credential) => {
             stepUpCredentialRef.current = credential;
@@ -270,6 +275,7 @@ export function DevicesSessionsPanel() {
             }),
           nowMs: () => Date.now(),
         });
+        if (response.familyId === session.familyId) revocation.confirmRevoked();
         if (session.current)
           await useSignOutConfirmStore
             .getState()
@@ -300,6 +306,7 @@ export function DevicesSessionsPanel() {
         await requestStepUpCredential("global-revoke");
         await revokeAllSessions.mutateAsync(revocation.isCurrent);
       }
+      revocation.confirmRevoked();
       await useSignOutConfirmStore
         .getState()
         .signOut(queryClient, revocation.finishSignOut);

@@ -480,6 +480,7 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           inputDetail={segment.inputDetail}
           error={segment.error}
           agentMessageSend={segment.agentMessageSend}
+          externalReply={segment.externalReply}
           managedCommand={segment.managedCommand}
           agentMessageReceipt={segment.agentMessageReceipt}
           agentMessageDelivery={segment.agentMessageDelivery}
@@ -495,6 +496,7 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           artifact={segment.artifact}
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
+          connectorProposal={segment.connectorProposal}
           sandbox={segment.sandbox ?? null}
           variant="row"
           headerFindUnitId={

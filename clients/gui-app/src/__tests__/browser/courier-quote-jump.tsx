@@ -15,6 +15,7 @@ import {
 } from "@/components/chat/chat-quote-jump";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -38,6 +39,11 @@ import {
   type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import {
+  clearCourierReply,
+  setCourierReply,
+} from "@/stores/courier/courier-reply-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -116,8 +122,30 @@ const SEND_TEXT = (exchange: number, part: string): string =>
  * holds a refused send of the same text in the first row, and its completed
  * retry, after the steer, in the second.
  */
-const SPLIT_MODE = new URLSearchParams(window.location.search).get("split");
+const PARAMS = new URLSearchParams(window.location.search);
+const THEME = PARAMS.get("theme");
+if (THEME === "dark" || THEME === "light") {
+  useSettingsStore.getState().setTheme(THEME);
+}
+const SPLIT_MODE = PARAMS.get("split");
 const SPLIT = SPLIT_MODE === "1" || SPLIT_MODE === "retry";
+/** `?blockquote=1` appends a person bubble holding a plain markdown blockquote. */
+const WITH_BLOCKQUOTE = PARAMS.get("blockquote") === "1";
+/**
+ * `?markdown=bold|link|code|list` puts markdown in `MIDDLE_SEND_ID`, quotes it
+ * raw in the late reply bubble, and arms `CourierReplyBar` for that send.
+ */
+const MARKDOWN_SAMPLES: Readonly<Record<string, string | undefined>> = {
+  bold: "**The database change** (cloud, staging first): check the migration notes before rolling out.",
+  link: "Follow [the runbook](https://example.com/runbook) before starting the rollout.",
+  code: "Run `bun run setup` in the workspace root before starting.",
+  list: "- first step\n- second step",
+};
+const MARKDOWN_PARAM = PARAMS.get("markdown");
+const MARKDOWN_SAMPLE =
+  MARKDOWN_PARAM !== null && Object.hasOwn(MARKDOWN_SAMPLES, MARKDOWN_PARAM)
+    ? (MARKDOWN_SAMPLES[MARKDOWN_PARAM] ?? null)
+    : null;
 const SPLIT_EXCHANGE = 5;
 const SPLIT_RECORD = "record-split";
 const SPLIT_SEND_ID = "send-split";
@@ -226,7 +254,13 @@ function conversation(): ChatMessage[] {
     const sends =
       exchange === MULTI_SEND_EXCHANGE
         ? MULTI_SEND_IDS.map((id) =>
-            bubbleSend(id, SEND_TEXT(exchange, id.slice(-1)), undefined),
+            bubbleSend(
+              id,
+              id === MIDDLE_SEND_ID && MARKDOWN_SAMPLE !== null
+                ? MARKDOWN_SAMPLE
+                : SEND_TEXT(exchange, id.slice(-1)),
+              undefined,
+            ),
           )
         : [
             bubbleSend(
@@ -248,7 +282,7 @@ function conversation(): ChatMessage[] {
       content: [
         courierReplyQuoteNode({
           author: BOT_NAME,
-          text: SEND_TEXT(MULTI_SEND_EXCHANGE, "b"),
+          text: MARKDOWN_SAMPLE ?? SEND_TEXT(MULTI_SEND_EXCHANGE, "b"),
           quoted: { kind: "block", blockId: MIDDLE_SEND_ID },
         }),
         { type: "paragraph", content: [{ type: "text", text: typed }] },
@@ -269,6 +303,30 @@ function conversation(): ChatMessage[] {
       ),
     ]),
   );
+  if (WITH_BLOCKQUOTE) {
+    rows.push({
+      ...makeMessageAt(EXCHANGES * 2 + 2, "user", at + 20),
+      content: "> A quoted sentence.\n\nMy reply below it.",
+      structuredContent: {
+        type: "doc",
+        content: [
+          {
+            type: "blockquote",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "A quoted sentence." }],
+              },
+            ],
+          },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "My reply below it." }],
+          },
+        ],
+      },
+    });
+  }
   return rows;
 }
 
@@ -353,6 +411,20 @@ function Conversation(): ReactNode {
 
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
+  }, []);
+  useLayoutEffect(() => {
+    if (MARKDOWN_SAMPLE === null) return undefined;
+    setCourierReply(
+      { hostId: HOST_ID, chatId: CHAT_ID },
+      {
+        author: BOT_NAME,
+        text: MARKDOWN_SAMPLE,
+        quoted: { kind: "block", blockId: MIDDLE_SEND_ID },
+      },
+    );
+    return () => {
+      clearCourierReply({ hostId: HOST_ID, chatId: CHAT_ID });
+    };
   }, []);
   // What `chat-tile.tsx` provides: the jump parks a request for this tile,
   // and the value reads the rows this tile holds.
@@ -459,6 +531,14 @@ function Conversation(): ReactNode {
                 composerOverlayHeight={0}
                 subagentDrillIn={subagentDrillIn}
               />
+              {MARKDOWN_SAMPLE !== null ? (
+                <div
+                  className="border-t border-border bg-background px-4 py-3"
+                  data-chat-composer=""
+                >
+                  <CourierReplyBar hostId={HOST_ID} chatId={CHAT_ID} />
+                </div>
+              ) : null}
             </CourierConversationScope>
           </TileMinimapScope>
         </div>

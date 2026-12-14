@@ -2,9 +2,17 @@ import type { QueryObserverResult } from "@tanstack/react-query";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
-import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   userSubscription,
   userWith,
@@ -35,7 +43,10 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
-import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-landing-composer-actions";
+import type {
+  LandingComposerSubmitArgs,
+  LandingStagedSandboxTaskArgs,
+} from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
@@ -49,6 +60,10 @@ import { useSandboxStaging } from "@/components/composer/use-sandbox-staging";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  draftRuntimeRegistry,
+  type DraftRuntimeSourceDraft,
+} from "@/stores/home/draft-runtime-registry";
 import { TerminalAccountFirstMention } from "@/components/home/pickers/terminal-account-first-mention";
 import { useTerminalAccountMentionStore } from "@/stores/onboarding/terminal-account-mention-store";
 import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
@@ -73,7 +88,7 @@ const DIRTY_CONTENT: JsonContent = {
 const PLACEMENT_CLIENT = vi.hoisted(() => ({ hostId: "host-test" }));
 
 const testState = vi.hoisted(() => ({
-  submit: vi.fn((_args: unknown): unknown => null),
+  submit: vi.fn((_args: LandingComposerSubmitArgs): unknown => null),
   resolveOwnerForCreate: vi.fn<
     (
       owner: LandingOwnerTeam | null,
@@ -95,7 +110,7 @@ const testState = vi.hoisted(() => ({
             "No device is available right now. Connect a device before starting a task.",
         };
       }
-      args.hand("epic-new");
+      args.hand("epic-new", testState.placementHostId);
       return null;
     },
   ),
@@ -359,6 +374,12 @@ vi.mock("@/stores/home/landing-draft-store", async () => {
     useLandingDraftStore,
     withLandingDraftWrite: <T,>(_id: string, write: () => T): T => write(),
     isOpenLandingDraft: (draft: { readonly closed: boolean }) => !draft.closed,
+    // Every draft in this suite is this window's own: none is another
+    // host's replica, so an edit never forks it.
+    landingRowIsForeign: () => false,
+    // No desktop projection bridge is installed: the draft mirror's sign-in
+    // watcher reads this when a case signs the window in.
+    landingDraftsUseDesktopProjection: () => false,
     // Every draft in this suite is an ordinary one: none was opened for a host.
     useLandingDraftNamedHostId: () => testState.namedDraftHostId,
     // Off desktop no draft holds an account-scoped run selection.
@@ -715,6 +736,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
       const settled = testState.modelCatalogEnabled;
       return {
         ...query,
+        entryHash: query.entryHash,
         data: settled ? { harnessId, models: models ?? [] } : undefined,
         error: null,
         isError: false,
@@ -773,9 +795,7 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     return {
       resolveOwnerForCreate: testState.resolveOwnerForCreate,
       admitIntroDraft: () => null,
-      submit: (args: {
-        readonly settled: ((dispatched: boolean) => void) | null;
-      }) => {
+      submit: (args: LandingComposerSubmitArgs) => {
         const refusal: unknown = testState.submit(args);
         // The real submit tells `settled` once its create went out.
         if (refusal === null) args.settled?.(true);
@@ -929,6 +949,7 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
         selection: null,
         setSelection: () => undefined,
         resolvedHostId: testState.placementHostId,
+        readResolvedHostId: () => testState.placementHostId,
         isPinned: false,
         latchOnFirstUse: () => undefined,
       },
@@ -980,7 +1001,10 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
 }));
 // The setup line prices a resting sandbox from the account's list.
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
   useSandboxList: () => ({ data: undefined }),
 }));
 
@@ -1018,18 +1042,73 @@ vi.mock("@/hooks/providers/use-refresh-providers-list-on-turn", () => ({
   useRefreshProvidersListOnTurn: () => undefined,
 }));
 
+/** The window's host binding while a case has signed it in. */
+let signedInBinding: HostRuntimeBinding<HostRpcRegistry> | null = null;
+
 // `useDraftAuthorityControl` no longer claims anything (the fork rule is a
 // synchronous local re-key, no host RPC) - the Query client here is kept
 // for the other host-RPC hooks `LandingComposer` still uses. Shadows RTL's
-// `render` so each case below keeps reading as a plain render.
+// `render` so each case below keeps reading as a plain render, under the
+// signed-in binding when a case has one.
 function render(ui: ReactElement): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  const binding = signedInBinding;
   return renderComponent(ui, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        {binding === null ? (
+          children
+        ) : (
+          <HostRuntimeContext.Provider value={binding}>
+            {children}
+          </HostRuntimeContext.Provider>
+        )}
+      </QueryClientProvider>
     ),
+  });
+}
+
+/**
+ * Signs this window in as `user-a` on a real `AuthService`, with its account
+ * stores bound to that account, as the app is before a person can press Send.
+ * A staged handoff resubmits, and Send Again retries, only under the sign-in
+ * that pressed Send, so a case that reaches either needs it. Undone when the
+ * case finishes.
+ */
+async function signInWindow(): Promise<void> {
+  const previousAuth = useAuthStore.getState();
+  const previousTarget = boundAccountPreferences();
+  const signIn = await createRealSignInBinding();
+  onTestFinished(() => {
+    signedInBinding = null;
+    signIn.dispose();
+    vi.unstubAllGlobals();
+    bindAccountPreferences(previousTarget);
+    useAuthStore.setState(previousAuth, true);
+  });
+  bindAccountPreferences({
+    accountId: "user-a",
+    legacyEmail: "user-a@example.com",
+  });
+  signedInBinding = signIn.binding;
+}
+
+/**
+ * The Start page's first edit creates its draft under the pending id, as the
+ * real store does, and that draft is open: a staged handoff prepares and
+ * resubmits only a draft that is still open.
+ */
+function openPendingDraft(): void {
+  const createDraftWithId = vi.mocked(
+    useLandingDraftStore.getState().createDraftWithId,
+  );
+  createDraftWithId.mockImplementationOnce((id) => id);
+  landingDrafts.drafts = [{ id: "pending-test", closed: false }];
+  onTestFinished(() => {
+    createDraftWithId.mockReset();
+    landingDrafts.drafts = [];
   });
 }
 
@@ -1039,14 +1118,41 @@ function recordUncaughtError(event: ErrorEvent): void {
   uncaughtErrors.push(event.error);
 }
 
+/**
+ * The durable rows a bound draft's runtime reads and writes. The landing draft
+ * store is mocked here, so it never wires the registry: without this source a
+ * bound draft has no runtime and the composer refuses its edits.
+ */
+const boundDraftRows = new Map<string, DraftRuntimeSourceDraft>();
+
+/** Opens a durable, empty row for a draft id a case mounts the composer on. */
+function openBoundDraftRow(draftId: string): void {
+  boundDraftRows.set(draftId, {
+    content: { type: "doc", content: [{ type: "paragraph" }] },
+    selection: null,
+  });
+}
+
 beforeEach(() => {
   uncaughtErrors.length = 0;
   window.addEventListener("error", recordUncaughtError);
   testState.refetchAuthUser.mockResolvedValue({ data: null, isError: false });
+  draftRuntimeRegistry.configure({
+    read: (draftId) => boundDraftRows.get(draftId) ?? null,
+    write: (draftId, content, selection) => {
+      boundDraftRows.set(draftId, { content, selection });
+    },
+    writeSelection: (draftId, selection) => {
+      const row = boundDraftRows.get(draftId);
+      if (row !== undefined) boundDraftRows.set(draftId, { ...row, selection });
+    },
+  });
 });
 
 afterEach(() => {
   cleanup();
+  draftRuntimeRegistry.resetForTesting();
+  boundDraftRows.clear();
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
   testState.startTask.mockClear();
@@ -1332,6 +1438,7 @@ describe("LandingComposer direct submit gate", () => {
         "Workstation is offline. Start this from another device, or try again once it's back.",
     });
     testState.submit.mockReturnValue(null);
+    openBoundDraftRow("named-draft");
 
     const view = render(landingComposerForDraft("named-draft"));
     const installEditor = testState.installEditor;
@@ -1632,6 +1739,7 @@ describe("LandingComposer direct submit gate", () => {
       sendTaken: false,
     });
 
+    openBoundDraftRow("draft-b");
     const draftB = (
       <LandingComposer
         draftId="draft-b"
@@ -1807,8 +1915,16 @@ describe("LandingComposer direct submit gate", () => {
     // No host at all, or only a resting sandbox: the placement refuses a
     // task, and the stage is the host the send needs.
     it("carries the shown account through staged chat submit before destination providers.list is read", async () => {
+      await signInWindow();
+      openPendingDraft();
       testState.placementAdmits = false;
-      testState.submit.mockReturnValueOnce(null);
+      testState.submit.mockImplementationOnce(
+        (args: LandingComposerSubmitArgs) => {
+          if (args.settled === null)
+            throw new Error("staged resubmit did not provide settlement");
+          return null;
+        },
+      );
       testState.pickHarness = "codex";
       testState.pickModel = "gpt-6.1-sol";
       testState.displayedHarness = "codex";
@@ -1888,6 +2004,9 @@ describe("LandingComposer direct submit gate", () => {
           selection: { harnessId: "codex", profileId: "codex-named" },
         },
       });
+      await waitFor(() =>
+        expect(readStagedSandbox("landing:window-test")).toBeNull(),
+      );
     });
 
     it("blocks a second Send while the captured chat waits for its sandbox handoff", async () => {
@@ -1896,7 +2015,6 @@ describe("LandingComposer direct submit gate", () => {
         landingDrafts.drafts = [];
       });
       testState.placementAdmits = false;
-      testState.submit.mockReturnValueOnce(null);
       testState.pickHarness = "codex";
       testState.pickModel = "gpt-6.1-sol";
       testState.displayedHarness = "codex";
@@ -1947,12 +2065,16 @@ describe("LandingComposer direct submit gate", () => {
     });
 
     it("re-reads empty named and harness catalogs on Send Again and creates with the captured account", async () => {
-      landingDrafts.drafts = [{ id: "pending-test", closed: false }];
-      onTestFinished(() => {
-        landingDrafts.drafts = [];
-      });
+      await signInWindow();
+      openPendingDraft();
       testState.placementAdmits = false;
-      testState.submit.mockReturnValueOnce(null);
+      testState.submit.mockImplementationOnce(
+        (args: LandingComposerSubmitArgs) => {
+          if (args.settled === null)
+            throw new Error("staged resubmit did not provide settlement");
+          return null;
+        },
+      );
       testState.pickHarness = "codex";
       testState.pickModel = "";
       testState.displayedHarness = "codex";
@@ -2451,9 +2573,10 @@ describe("LandingComposer direct submit gate", () => {
     expect(testState.submit).toHaveBeenCalledTimes(1);
   });
 
-  // Last in this file: once a window keeps its landing Sends in main, it
-  // keeps them for the rest of its life, as on the desktop.
-  it("keeps Send off on a draft another window's Send stamped, until that Send is given up", async () => {
+  // Another open window does not block Send. This window's own pending
+  // create does. That pending flag is only the button; the action test
+  // covers a second press while create is actually unanswered.
+  it("sends while another window is open, and holds Send for this window's own create", async () => {
     landingDrafts.drafts = [{ id: "draft-held", closed: false }];
     const main = await LandingSendsTestMain.start(null);
     onTestFinished(async () => {
@@ -2461,8 +2584,6 @@ describe("LandingComposer direct submit gate", () => {
       await main.remove();
     });
     installDesktopLandingSends(main.openWindow("w1").landingSends);
-    // Another window shows the same draft and presses Send; its host has
-    // not answered.
     const sibling = main.openWindow("w2");
     const row = {
       id: "draft-held",
@@ -2476,13 +2597,7 @@ describe("LandingComposer direct submit gate", () => {
     await sibling.updateWindowState({
       landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
     });
-    const stamp = {
-      epicId: "epic-1",
-      hostId: "host-test",
-      accountId: "user-1",
-      sentAt: 1,
-      fingerprint: landingDraftContentFingerprint(row.content),
-    };
+    openBoundDraftRow("draft-held");
     const view = render(
       <LandingComposer
         draftId="draft-held"
@@ -2504,27 +2619,21 @@ describe("LandingComposer direct submit gate", () => {
     const send = (): HTMLElement =>
       screen.getByRole("button", { name: "Submit landing" });
     expect(send()).toHaveProperty("disabled", false);
+    fireEvent.click(send());
+    expect(testState.submit).toHaveBeenCalledTimes(1);
 
-    act(() => {
-      sibling.landingSends.call({
-        kind: "stamp",
-        draftId: "draft-held",
-        stamp,
-      });
-    });
+    testState.createPending = true;
+    view.rerender(
+      <LandingComposer
+        draftId="draft-held"
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
     expect(send()).toHaveProperty("disabled", true);
-
-    // Its deadline passed with no epic: the draft is an ordinary draft again.
-    act(() => {
-      sibling.landingSends.call({
-        kind: "settle",
-        draftId: "draft-held",
-        epicId: stamp.epicId,
-        sentAt: stamp.sentAt,
-        outcome: "given-up",
-      });
-    });
-    expect(send()).toHaveProperty("disabled", false);
+    fireEvent.click(send());
+    expect(testState.submit).toHaveBeenCalledTimes(1);
   });
 });
 

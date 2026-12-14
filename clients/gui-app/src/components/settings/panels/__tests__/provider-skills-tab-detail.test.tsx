@@ -31,13 +31,7 @@ type SkillsListMutateResult = {
 // A host from before environments: `use-skill-environment-route.test.tsx` has
 // the other kind.
 vi.mock("../use-skill-environment-route", () => ({
-  useSkillEnvironmentRoute: () => ({
-    hostRunsEnvironments: false,
-    served: null,
-    hostClient: null,
-    writing: false,
-    write: () => Promise.resolve(null),
-  }),
+  useSkillEnvironmentRoute: () => ({ hostRunsEnvironments: false }),
 }));
 
 // Holds the save's hash of its baseline open while a test changes the list
@@ -66,6 +60,12 @@ vi.mock("@/lib/workspace/file-content-revision", async (importOriginal) => {
 const skillMocks = vi.hoisted(() => ({
   skills: [] as ProviderSkill[],
   readOnly: false,
+  /**
+   * What the list's query is doing. `refetch-failed` is TanStack's state for
+   * a refresh that failed over a list already read: its data is kept,
+   * `isError` is set and nothing is pending.
+   */
+  listStatus: "loaded" as "loaded" | "loading" | "refetch-failed",
   removeScopes: [] as string[],
   editScopes: [] as string[],
   updateScopes: [] as string[],
@@ -119,11 +119,17 @@ vi.mock("@/components/settings/panels/use-provider-native-scope", async () => {
 
 vi.mock("@/hooks/providers/use-providers-skills-list-query", () => ({
   useProvidersSkillsList: () => ({
-    data: { skills: skillMocks.skills, readOnly: skillMocks.readOnly },
-    isLoading: false,
-    isPending: false,
-    isError: false,
-    error: null,
+    data:
+      skillMocks.listStatus === "loading"
+        ? undefined
+        : { skills: skillMocks.skills, readOnly: skillMocks.readOnly },
+    isLoading: skillMocks.listStatus === "loading",
+    isPending: skillMocks.listStatus === "loading",
+    isError: skillMocks.listStatus === "refetch-failed",
+    error:
+      skillMocks.listStatus === "refetch-failed"
+        ? new Error("no answer")
+        : null,
   }),
 }));
 
@@ -293,6 +299,19 @@ function nativeError(
   });
 }
 
+/** A `SKILL.md` read that succeeded: where each test starts. */
+const SUCCESSFUL_READ = {
+  data: {
+    content:
+      '---\nname: find-skills\ndescription: "Helps"\n---\n\n# When to use\n\nAsk for a skill.\n',
+    truncated: false,
+    error: null,
+  },
+  isPending: false,
+  isError: false,
+  error: null,
+} as const;
+
 const FIND_SKILLS: ProviderSkill = {
   name: "find-skills",
   description: "Helps users discover and install agent skills.",
@@ -304,6 +323,7 @@ describe("<ProviderSkillsTab /> skill detail", () => {
   beforeEach(() => {
     skillMocks.skills = [FIND_SKILLS];
     skillMocks.readOnly = false;
+    skillMocks.listStatus = "loaded";
     hashGate.held = null;
     hashGate.waiting = 0;
     skillMocks.removeScopes = [];
@@ -318,17 +338,7 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     vi.mocked(toast.success).mockClear();
     vi.mocked(toast.error).mockClear();
     skillMocks.readFileCalls = [];
-    skillMocks.readFile = {
-      data: {
-        content:
-          '---\nname: find-skills\ndescription: "Helps"\n---\n\n# When to use\n\nAsk for a skill.\n',
-        truncated: false,
-        error: null,
-      },
-      isPending: false,
-      isError: false,
-      error: null,
-    };
+    skillMocks.readFile = SUCCESSFUL_READ;
   });
 
   afterEach(() => {
@@ -393,7 +403,8 @@ describe("<ProviderSkillsTab /> skill detail", () => {
   // Asserted through a strict role query, which THROWS on an ambiguous match -
   // a `getAllBy` length check here would pass just as well with both labels
   // identical.
-  it("distinguishes same-named skills from different roots by accessible name", () => {
+  it("distinguishes same-named skills from different roots by accessible name, and names a provider-folder skill by the provider alone in its filter option", async () => {
+    const user = userEvent.setup();
     skillMocks.skills = [
       FIND_SKILLS,
       {
@@ -408,12 +419,16 @@ describe("<ProviderSkillsTab /> skill detail", () => {
       name: "Open find-skills (Shared)",
     });
     const providerRow = screen.getByRole("button", {
-      name: "Open find-skills (Codex only)",
+      name: "Open find-skills (Codex)",
     });
-    expect(sharedRow).toBeDefined();
-    expect(providerRow).toBeDefined();
     expect(within(sharedRow).getByText("Shared")).toBeDefined();
-    expect(within(providerRow).getByText("Codex only")).toBeDefined();
+    expect(within(providerRow).getByText("Codex")).toBeDefined();
+    await user.click(
+      screen.getByRole("button", { name: "Filter skills by type" }),
+    );
+    expect(
+      await screen.findByRole("menuitemcheckbox", { name: "Codex" }),
+    ).toBeDefined();
   });
 
   it("does not mount the file read until a row is opened", () => {
@@ -509,20 +524,24 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     ).toBe(true);
   });
 
-  it("draws no Updates writer in a plain provider skill's dialog, which has no configuration policy to set", () => {
-    // `ProviderSkillsTab` hardcodes `policyControl`/`policyFeedback` to
-    // `null`: a skill opened here is the provider's own, with no environment
-    // configuration behind it to carry a sync policy, unlike the one the
-    // Skills page's own detail opens with a live `policyControl`.
+  it("shows the empty-instructions message in a writable skill's preview", async () => {
+    const user = userEvent.setup();
+    skillMocks.editScopes = ["global"];
+    skillMocks.readFile = {
+      ...SUCCESSFUL_READ,
+      data: { ...SUCCESSFUL_READ.data, content: "" },
+    };
     renderTab();
 
-    fireEvent.click(screen.getByRole("button", { name: /^Open find-skills/ }));
+    await user.click(
+      screen.getByRole("button", { name: "Open find-skills (Shared)" }),
+    );
+    const dialog = await screen.findByRole("dialog");
 
-    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Edit" })).toBeTruthy();
     expect(
-      within(dialog).queryByRole("group", { name: /^Updates for/ }),
-    ).toBeNull();
-    expect(within(dialog).queryByText("Updates")).toBeNull();
+      await within(dialog).findByText("This skill has no instructions."),
+    ).toBeTruthy();
   });
 
   it("reports a readFile that resolves with an error instead of rendering blank", () => {
@@ -689,23 +708,28 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     );
   });
 
-  it("says so when a skill is frontmatter with no instructions", () => {
-    skillMocks.readFile = {
-      data: {
-        content: "---\nname: find-skills\ndescription: x\n---\n",
-        truncated: false,
-        error: null,
-      },
-      isPending: false,
-      isError: false,
-      error: null,
-    };
-    renderTab();
+  it.each([
+    {
+      file: "frontmatter only",
+      content: "---\nname: find-skills\ndescription: x\n---\n",
+    },
+    { file: "a blank file", content: "" },
+  ])(
+    "says a skill has no instructions when its SKILL.md is $file",
+    ({ content }) => {
+      skillMocks.readFile = {
+        ...SUCCESSFUL_READ,
+        data: { ...SUCCESSFUL_READ.data, content },
+      };
+      renderTab();
 
-    fireEvent.click(screen.getByRole("button", { name: /^Open find-skills/ }));
+      fireEvent.click(
+        screen.getByRole("button", { name: /^Open find-skills/ }),
+      );
 
-    expect(screen.getByRole("dialog").textContent).toContain("no instructions");
-  });
+      expect(screen.getByText("This skill has no instructions.")).toBeDefined();
+    },
+  );
 
   it("shows a Conflict badge and tooltip on a conflict row", async () => {
     const user = userEvent.setup();
@@ -1279,5 +1303,44 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     expect(screen.getByRole("dialog").textContent).toMatch(
       /occupies the provider link/i,
     );
+  });
+  describe("the search's spoken result", () => {
+    function searchFor(text: string): void {
+      fireEvent.change(screen.getByRole("textbox", { name: "Search skills" }), {
+        target: { value: text },
+      });
+    }
+
+    it("announces nothing while the list is loading", () => {
+      skillMocks.listStatus = "loading";
+      renderTab();
+
+      searchFor("zzzz-nope");
+
+      expect(screen.getByRole("status").textContent).toBe("");
+    });
+
+    it("stops announcing a result once a refresh of the list failed", () => {
+      const view = render(<ProviderSkillsTab state={skillsState()} />);
+      searchFor("zzzz-nope");
+      expect(screen.getByRole("status").textContent).toBe("No skills match.");
+
+      skillMocks.listStatus = "refetch-failed";
+      view.rerender(<ProviderSkillsTab state={skillsState()} />);
+
+      expect(screen.getByRole("status").textContent).toBe("");
+    });
+
+    it("announces nothing while an Antigravity account is not selected", () => {
+      render(
+        <ProviderSkillsTab
+          state={{ ...skillsState(), providerId: "antigravity" }}
+        />,
+      );
+
+      searchFor("zzzz-nope");
+
+      expect(screen.getByRole("status").textContent).toBe("");
+    });
   });
 });

@@ -672,7 +672,7 @@ describe("PoolComposerActions", () => {
       region: "us-east",
     });
     expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
-      "Couldn't verify your balance.",
+      "Couldn't reach Traycer. Try again in a moment.",
     );
     expect(harness.activate).not.toHaveBeenCalled();
   });

@@ -28,6 +28,8 @@ export function DeleteBotDialog(props: {
   readonly bot: ChatProjection;
   readonly onOpenChange: (open: boolean) => void;
   readonly onDeleted: () => void;
+  /** The button that opened the confirmation, which closing returns focus to. */
+  readonly returnFocusTo: HTMLElement | null;
 }): ReactNode {
   const { epicId, bot } = props;
   const botName = displayTitle(bot.title, "bot");
@@ -68,6 +70,7 @@ export function DeleteBotDialog(props: {
   return (
     <ConfirmDestructiveDialog
       open
+      returnFocusTo={props.returnFocusTo}
       onOpenChange={(open) => {
         if (!open) deletion.mutation.reset();
         props.onOpenChange(open);

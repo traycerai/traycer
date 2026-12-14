@@ -12,6 +12,7 @@ import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
 import { RequestPermissionCard } from "./segments/request-permission-card";
+import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
@@ -92,6 +93,7 @@ import {
 } from "@/components/courier/courier-cards";
 import {
   CourierBotReactionCallLine,
+  CourierSendReactPicker,
   CourierSendReactions,
 } from "@/components/courier/courier-reaction-marks";
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
@@ -112,7 +114,7 @@ import {
   CourierBubbleActions,
   CourierBubbleLine,
 } from "@/components/courier/courier-bubble-actions";
-import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
+import { useCourierBesideActions } from "@/components/courier/use-courier-touch-line";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
@@ -693,8 +695,8 @@ function courierTurnDetails(input: {
 
 /**
  * A text block in a bot's conversation: the bot's bubble with its time in
- * its corner, the thread opened from it, the pull requests opened just before
- * it, and the line under them with its actions.
+ * its corner and its actions, the thread opened from it, and the pull
+ * requests opened just before it.
  */
 function CourierTextItem({
   id,
@@ -724,7 +726,7 @@ function CourierTextItem({
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
-  const touch = useCourierTouchLine();
+  const besideActions = useCourierBesideActions();
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const actions =
@@ -733,6 +735,7 @@ function CourierTextItem({
         scope={scope}
         author={scope.botName}
         more={[copyText]}
+        react={<CourierSendReactPicker blockId={segment.id} />}
         anchor={{ messageId: segment.id, at, text: segment.markdown }}
         quoted={{ kind: "block", blockId: segment.id }}
         details={
@@ -773,7 +776,7 @@ function CourierTextItem({
           <ChatBlockNavigationAnchor blockId={id}>
             <CourierBotBubble
               focusable={actions !== null}
-              besideActions={!touch}
+              besideActions={besideActions}
               ref={setBubble}
             >
               <CourierStampedBubble side="bot" time={time} faded={false}>
@@ -789,13 +792,17 @@ function CourierTextItem({
             </CourierBotBubble>
           </ChatBlockNavigationAnchor>
           <CourierBubbleLine
-            place="edge"
             align="start"
             actions={actions}
             bubble={bubble}
             column={column}
           />
         </div>
+        {segment.externalReply === undefined ? null : (
+          <div className="self-start">
+            <ExternalReplyStatus status={segment.externalReply.status} />
+          </div>
+        )}
         <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
           <CourierThreadChip
@@ -815,13 +822,6 @@ function CourierTextItem({
               />
             ))}
       </div>
-      <CourierBubbleLine
-        place="below"
-        align="start"
-        actions={actions}
-        bubble={bubble}
-        column={column}
-      />
     </div>
   );
 }
@@ -1918,13 +1918,18 @@ export function AssistantSegment({
         );
       }
       return (
-        <TextSegment
-          findUnitId={findUnitId}
-          markdown={segment.markdown}
-          isStreaming={segment.isStreaming}
-          nextStepActions={nextStepActions}
-          imageContext={segment.assistantImageContext}
-        />
+        <>
+          <TextSegment
+            findUnitId={findUnitId}
+            markdown={segment.markdown}
+            isStreaming={segment.isStreaming}
+            nextStepActions={nextStepActions}
+            imageContext={segment.assistantImageContext}
+          />
+          {segment.externalReply === undefined ? null : (
+            <ExternalReplyStatus status={segment.externalReply.status} />
+          )}
+        </>
       );
     case "reasoning":
       // Unreachable from the timeline - `isActivitySegment` admits reasoning
@@ -1983,6 +1988,7 @@ export function AssistantSegment({
           inputDetail={segment.inputDetail}
           error={segment.error}
           agentMessageSend={segment.agentMessageSend}
+          externalReply={segment.externalReply}
           managedCommand={segment.managedCommand}
           agentMessageReceipt={segment.agentMessageReceipt}
           agentMessageDelivery={segment.agentMessageDelivery}
@@ -1998,6 +2004,7 @@ export function AssistantSegment({
           artifact={segment.artifact}
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
+          connectorProposal={segment.connectorProposal}
           sandbox={segment.sandbox ?? null}
           variant="card"
           headerFindUnitId={

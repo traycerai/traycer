@@ -273,8 +273,10 @@ describe("drainQuitState", () => {
     await savePick(main, "sent", "picked");
     await main.service.flush();
     const stop = main.windows.onDurableLandingLineage(() =>
-      main.service.pruneRetiredLandingPicks(() =>
-        main.windows.retiredLandingPickKeys(),
+      main.service.pruneRetiredLandingPicks((owner, accountId) =>
+        accountId === null
+          ? main.windows.retiredLandingPickKeysForOwner(owner)
+          : main.windows.retiredLandingPickKeys(accountId),
       ),
     );
     const removed = main.windows.update(WINDOW, {
@@ -385,8 +387,10 @@ describe("drainQuitState", () => {
 
     const main = await launch();
     const stop = main.windows.onDurableLandingLineage(() =>
-      main.service.pruneRetiredLandingPicks(() =>
-        main.windows.retiredLandingPickKeys(),
+      main.service.pruneRetiredLandingPicks((owner, accountId) =>
+        accountId === null
+          ? main.windows.retiredLandingPickKeysForOwner(owner)
+          : main.windows.retiredLandingPickKeys(accountId),
       ),
     );
     const waiting = Promise.withResolvers<void>();

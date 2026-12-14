@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 
 /** The strip's own frame, the same whether it is a control or only text. */
 const STRIP =
-  "-mx-2 -mt-1 mb-2 flex w-[calc(100%+--spacing(4))] min-w-0 flex-col gap-px rounded-md border-l-3 border-(--qc) px-2.5 py-1.5 text-left text-ui-sm";
+  "-mx-2 -mt-1 mb-2 flex w-[calc(100%+--spacing(4))] min-w-0 flex-col gap-px rounded-md px-2.5 py-1.5 text-left text-ui-sm";
 
 /** Its ground: the bot bubble's fill, or the chat's ground inside the person's. */
 const GROUND = {
@@ -77,7 +77,7 @@ export function CourierQuoteStrip(props: {
               fallback={null}
             />
           ) : null}
-          <b className="min-w-0 truncate font-semibold text-foreground">
+          <b className="min-w-0 truncate font-semibold text-[var(--qc)]">
             {author}
           </b>
         </span>
@@ -193,5 +193,6 @@ function landedBubble(
       : scroller.querySelector(
           `[data-block-id="${CSS.escape(highlighted.blockId)}"]`,
         );
-  return root?.querySelector<HTMLElement>('[tabindex="-1"]') ?? null;
+  // The bubble's own box, a tab stop or not (it is one on a touch screen).
+  return root?.querySelector<HTMLElement>("[data-courier-bubble-box]") ?? null;
 }

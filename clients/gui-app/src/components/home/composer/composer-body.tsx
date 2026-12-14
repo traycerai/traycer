@@ -94,7 +94,8 @@ export interface ComposerBodyProps {
    * of its own (the in-epic new-conversation modal). See the type's doc.
    */
   readonly terminalLoginSurface: ProviderTerminalLoginSurface | null;
-  readonly onSubmit: () => void;
+  /** Sends the draft. The body ignores what it returns. */
+  readonly onSubmit: () => unknown;
   readonly onAuthoredDocumentChange?: (() => void) | undefined;
   readonly onDocumentChange: (
     content: JsonContent,

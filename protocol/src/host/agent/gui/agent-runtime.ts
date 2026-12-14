@@ -52,11 +52,13 @@ import {
   toolCallArtifactStampSchema,
   toolCallQuotedPersonMessageSchema,
   toolCallPersonReactionSchema,
+  externalReplyStampSchema,
   workflowActivityEntrySchema,
   type AgentFailureReason,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HostNotificationStoppedReason } from "@traycer/protocol/host/notifications/payloads";
 import { imageResolutionEntrySchema } from "@traycer/protocol/persistence/epic/messages";
+import { connectorProposalStampSchema } from "@traycer/protocol/persistence/epic/connector-proposal";
 
 export {
   agentFailureSchema,
@@ -629,11 +631,21 @@ export const toolCallCompletedEventSchemaPrePersonReaction = lazySchema(() =>
     quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+export const toolCallCompletedEventSchemaPreExternalReply = lazySchema(() =>
   toolCallCompletedEventSchemaPrePersonReaction.extend({
     // The bot's reaction this call made, host-stamped on an accepted
     // `traycer_react` (`chat.subscribe@1.53`). Optional for the same reason.
     personReaction: toolCallPersonReactionSchema.optional(),
+  }),
+);
+export const toolCallCompletedEventSchemaPreConnectorProposal = lazySchema(() =>
+  toolCallCompletedEventSchemaPreExternalReply.extend({
+    externalReply: externalReplyStampSchema.optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreConnectorProposal.extend({
+    connectorProposal: connectorProposalStampSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.

@@ -16,6 +16,7 @@ import type {
   InterviewSegment,
   MessageSegment,
   SubagentChildSegment,
+  TextSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
 
@@ -59,7 +60,7 @@ export interface CourierTranscriptInput {
  * notice of its own: the bot's empty start is drawn in its place, and the
  * error stays in the Detailed view. A warning that a command ran unchecked is kept.
  *
- * Dropped: everything else, including every plain text the agent wrote,
+ * Dropped: everything else, including plain text with no external reply stamp,
  * reasoning, subagent cards, every other tool call, a question or an approval
  * still open (the lower surface draws those), an approval still with the
  * judge, and messages other agents sent this chat. An assistant row left with
@@ -235,8 +236,7 @@ function projectSegment(
     case "subagent":
       return nestedKeptCalls(segment.children, segment.id);
     case "text":
-      // The agent's own prose: the person sees only what it sent them.
-      return [];
+      return projectStampedRecoveryText(segment);
     case "interview":
       return isSettledQuestion(segment) ? [segment] : [];
     case "approval":
@@ -270,6 +270,19 @@ function isDecidedApproval(segment: ApprovalSegment): boolean {
   return segment.decision !== null && !isRepeatWaitingOnRequest(segment);
 }
 
+/**
+ * The agent's own prose stays out of Courier. A recovery stamp stays, at the
+ * block's own time, so a later status does not move the bubble.
+ */
+function projectStampedRecoveryText(
+  segment: TextSegment,
+): ReadonlyArray<MessageSegment> {
+  if (segment.externalReply === undefined) return [];
+  return segment.sentAt === undefined
+    ? [segment]
+    : [timed(segment, segment.sentAt)];
+}
+
 function projectToolSegment(
   segment: ToolSegment,
 ): ReadonlyArray<MessageSegment> {
@@ -286,6 +299,9 @@ function projectToolSegment(
                 kind: "text",
                 markdown: send.message,
                 isStreaming: false,
+                ...(segment.externalReply === undefined
+                  ? {}
+                  : { externalReply: segment.externalReply }),
               },
               segment.startedAt,
             ),

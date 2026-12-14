@@ -1,8 +1,10 @@
 import { EventEmitter } from "node:events";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-lifecycle-types";
+import type { DesktopStateAdmission } from "../../../ipc-contracts/desktop-state-types";
 import { FakeRenderer, type BootWindow } from "./boot-fixtures";
 
 // The real boot (`runDesktopStartup`): the real window registry, bridge,
@@ -10,13 +12,15 @@ import { FakeRenderer, type BootWindow } from "./boot-fixtures";
 // processes are replaced. Importing this module installs those replacements
 // for the importing test file; `useBootHarness()` installs the per-test reset.
 
-// Every path the boot derives from the data root lands in this throwaway
-// folder, never in a real profile.
-const sandboxRoot = await vi.hoisted(async () => {
+// Every path the boot derives from the data root lands in a throwaway folder,
+// never in a real profile. Each case boots in a fresh folder of its own, so no
+// case reads state another saved, nor one still running after its timeout.
+const sandbox = await vi.hoisted(async () => {
   const { mkdtempSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  return mkdtempSync(join(tmpdir(), "traycer-boot-"));
+  const base = mkdtempSync(join(tmpdir(), "traycer-boot-"));
+  return { base, root: mkdtempSync(join(base, "case-")) };
 });
 
 const shell = vi.hoisted(() => ({
@@ -82,7 +86,7 @@ const shell = vi.hoisted(() => ({
 vi.mock("electron", () => ({
   app: {
     getName: () => "Traycer",
-    getPath: () => sandboxRoot,
+    getPath: () => sandbox.root,
     getVersion: () => "0.0.0-test",
     isPackaged: true,
     isInApplicationsFolder: () => false,
@@ -212,8 +216,8 @@ vi.mock("../../host/host-lifecycle", async () => {
 vi.mock("../../host/host-paths", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../host/host-paths")>()),
   getHostFsLayout: () => ({
-    rootDir: `${sandboxRoot}/host`,
-    pidMetadataFile: `${sandboxRoot}/host/pid.json`,
+    rootDir: `${sandbox.root}/host`,
+    pidMetadataFile: `${sandbox.root}/host/pid.json`,
   }),
 }));
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => ({
@@ -222,7 +226,7 @@ vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => ({
   >()),
   currentDataRootResolution: () => ({
     kind: "default" as const,
-    root: sandboxRoot,
+    root: sandbox.root,
   }),
 }));
 vi.mock("../../host/host-controller", async () => {
@@ -333,7 +337,7 @@ vi.mock("../../windows/desktop-state-store", async (importOriginal) => {
     await importOriginal<typeof import("../../windows/desktop-state-store")>();
   return {
     ...actual,
-    resolveDesktopStateFilePath: () => `${sandboxRoot}/state.json`,
+    resolveDesktopStateFilePath: () => `${sandbox.root}/state.json`,
   };
 });
 vi.mock("../../windows/window-geometry", () => ({
@@ -547,6 +551,14 @@ vi.mock("../../host/host-key-pins", () => ({
   installDesktopHostKeyPins: () => undefined,
   setHostKeyPinMismatchEmitter: () => undefined,
 }));
+// A sign-in's bearer is checked against authn's published keys, over the
+// network; here every bearer is authentic for the account it names.
+vi.mock("../../auth/bearer-verifier", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../auth/bearer-verifier")>()),
+  createDesktopBearerVerifier: () => ({
+    verify: () => Promise.resolve(null),
+  }),
+}));
 
 // The quit's stay-open branches all lower the shell's quitting mark, which is
 // how a test sees "the app stayed open" without waiting for nothing.
@@ -569,9 +581,13 @@ const originalResourcesPath = Object.getOwnPropertyDescriptor(
   "resourcesPath",
 );
 
-// A hoisted variable cannot be exported itself; these are the same objects.
+// A hoisted variable cannot be exported itself; this is the same object.
 export const bootShell = shell;
-export const bootSandboxRoot = sandboxRoot;
+
+/** The current case's data root. */
+export function bootSandboxRoot(): string {
+  return sandbox.root;
+}
 
 export function bootWindows(): readonly BootWindow[] {
   return shell.windows as BootWindow[];
@@ -659,38 +675,100 @@ export async function bootUnreadyWindow(): Promise<FakeRenderer> {
   return new FakeRenderer(window, invoke);
 }
 
+const ACCOUNT_ID = "synthetic-account";
+
+async function admissionOf(window: BootWindow): Promise<DesktopStateAdmission> {
+  return (await invoke(
+    RunnerHostInvoke.desktopStateAdmission,
+    window,
+  )) as DesktopStateAdmission;
+}
+
+/** The admission a window's account writes are made under, as its renderer reads it. */
+export async function writeAdmission(window: BootWindow): Promise<number> {
+  const admission = await admissionOf(window);
+  return admission.writeAdmissionId ?? admission.admissionId;
+}
+
+/** The window loads the signed-in account's records, as its renderer does once mounted. */
+export async function loadAccount(renderer: FakeRenderer): Promise<void> {
+  const admission = await admissionOf(renderer.window);
+  expect(
+    await invoke(RunnerHostInvoke.desktopStateLoadAccount, renderer.window, {
+      accountId: ACCOUNT_ID,
+      admissionId: admission.admissionId,
+      appliedClearRevision: admission.clearRevision ?? 0,
+      requestId: `load-${renderer.window.windowId}`,
+      importReport: { kind: "complete", values: {} },
+      emailImport: null,
+    }),
+  ).toMatchObject({ kind: "loaded", accountId: ACCOUNT_ID });
+}
+
+/**
+ * The person signs in from the window, which then loads their records: a
+ * window's landing drafts are its account's, so only a window bound to the
+ * signed-in account keeps any.
+ */
+export async function signIn(renderer: FakeRenderer): Promise<void> {
+  expect(
+    await invoke(RunnerHostInvoke.authSessionSet, renderer.window, {
+      status: "signed-in",
+      token: "synthetic-bearer",
+      profile: {
+        userId: ACCOUNT_ID,
+        userName: "Synthetic account",
+        email: "synthetic test identity",
+      },
+      credentialVersion: 0,
+    }),
+  ).toMatchObject({ outcome: "accepted" });
+  await loadAccount(renderer);
+}
+
 /** Saves a new landing draft in the window, as its renderer does. */
 export async function writeDraft(
   renderer: FakeRenderer,
   id: string,
 ): Promise<void> {
-  await invoke(RunnerHostInvoke.perWindowStateUpdate, renderer.window, {
-    landingDraftEdits: [
-      {
-        kind: "create",
-        clearRevision: 0,
-        draft: {
-          id,
-          content: { type: "doc" },
-          selection: null,
-          lastTouchedAt: 1,
-          settings: null,
-          workspace: null,
-          closed: false,
+  const answer = await invoke(
+    RunnerHostInvoke.perWindowStateUpdate,
+    renderer.window,
+    {
+      landingAdmissionId: await writeAdmission(renderer.window),
+      landingDraftEdits: [
+        {
+          kind: "create",
+          clearRevision: 0,
+          draft: {
+            id,
+            content: { type: "doc" },
+            selection: null,
+            lastTouchedAt: 1,
+            settings: null,
+            workspace: null,
+            closed: false,
+          },
         },
-      },
-    ],
-  });
+      ],
+    },
+  );
+  expect(answer).not.toHaveProperty("landingRejected");
 }
+
+/**
+ * Each case boots the whole app on real disk, which a loaded machine can slow
+ * past the default 5 s. A wait polls for its condition until the case's own
+ * budget runs out, never against a shorter clock of its own.
+ */
+const BOOT_CASE_BUDGET_MS = 30_000;
+export const UNTIL_SETTLED = { timeout: BOOT_CASE_BUDGET_MS - 5_000 } as const;
 
 /** What the person ends up with once the quit has been decided. */
 export async function quitOutcome(): Promise<"app quit" | "app stayed open"> {
-  await vi.waitFor(
-    () => {
-      expect(shell.quitCompleted + shell.quitStayedOpen).toBeGreaterThan(0);
-    },
-    { timeout: 5_000 },
-  );
+  await vi.waitFor(() => {
+    expect(shell.quitCompleted + shell.quitStayedOpen).toBeGreaterThan(0);
+  }, UNTIL_SETTLED);
   return shell.quitCompleted > 0 ? "app quit" : "app stayed open";
 }
 
@@ -699,12 +777,14 @@ export async function quitOutcome(): Promise<"app quit" | "app stayed open"> {
  * `shell` before each case, the original process fields restored after.
  */
 export function useBootHarness(): void {
+  vi.setConfig({ testTimeout: BOOT_CASE_BUDGET_MS });
   // The first import of the whole app is the slow part, and no case's to time.
   beforeAll(async () => {
     await import("../desktop-startup");
   }, 60_000);
 
   beforeEach(() => {
+    sandbox.root = mkdtempSync(join(sandbox.base, "case-"));
     vi.resetModules();
     shell.windows.length = 0;
     shell.appListeners.clear();
@@ -747,7 +827,7 @@ export function useBootHarness(): void {
   });
 
   afterAll(() => {
-    rmSync(sandboxRoot, { recursive: true, force: true });
+    rmSync(sandbox.base, { recursive: true, force: true });
   });
 }
 

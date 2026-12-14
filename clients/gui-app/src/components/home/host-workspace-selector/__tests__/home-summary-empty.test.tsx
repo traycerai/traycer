@@ -965,6 +965,7 @@ describe("landing workspace summary empty state", () => {
     expect(stagedRuns.run).toHaveBeenCalledWith(surfaceKey, true, {
       taskId: null,
       resume: false,
+      press: true,
     });
     expect(readStagedSandbox(surfaceKey)?.openTerminal).toBe(true);
     // Not opened here: the terminal waits for the sandbox to be awake.

@@ -65,6 +65,31 @@ export function rowOf(page: Page, title: string): Locator {
   return page.locator("[data-task-list-row]").filter({ hasText: title });
 }
 
+/** A hold of a finger on a point, as the browser delivers it, then its lift. */
+export async function holdFinger(
+  page: Page,
+  point: { readonly x: number; readonly y: number },
+  holdMs: number,
+): Promise<{ readonly lift: () => Promise<void> }> {
+  const cdp = await page.context().newCDPSession(page);
+  const touch = [{ x: point.x, y: point.y, id: 1 }];
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: touch,
+  });
+  // Past the long press that opens a menu: the wait is the claim.
+  await page.waitForTimeout(holdMs);
+  return {
+    lift: async () => {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await cdp.detach();
+    },
+  };
+}
+
 /** The tabs store's open tab count and active item, read in the page. */
 export async function tabsState(
   page: Page,

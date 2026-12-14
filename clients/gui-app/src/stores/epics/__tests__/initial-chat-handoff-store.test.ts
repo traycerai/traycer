@@ -3,12 +3,15 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
+import { resetUndeliveredSendsForTests } from "@/lib/persist/undelivered-sends-port";
 import {
   initialChatHandoffKey,
   migrateInitialChatHandoffState,
+  registerInitialChatHandoff,
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
+  type RegisterInitialChatHandoffInput,
 } from "../initial-chat-handoff-store";
 
 const SCOPE: InitialChatHandoffScope = {
@@ -29,8 +32,10 @@ const SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-function register(): void {
-  useInitialChatHandoffStore.getState().register({
+function registration(
+  overrides: Partial<RegisterInitialChatHandoffInput>,
+): RegisterInitialChatHandoffInput {
+  return {
     ...SCOPE,
     chatId: CHAT_ID,
     content: CONTENT,
@@ -41,7 +46,12 @@ function register(): void {
     messageId: "msg-1",
     clientActionId: "cai-1",
     createdAt: 1,
-  });
+    ...overrides,
+  };
+}
+
+function register(): void {
+  useInitialChatHandoffStore.getState().register(registration({}));
 }
 
 function statusOf(): string | null {
@@ -53,6 +63,7 @@ function statusOf(): string | null {
 
 describe("handoff identity is the epic, not the host", () => {
   beforeEach(() => {
+    resetUndeliveredSendsForTests();
     useInitialChatHandoffStore.getState().resetForTests();
   });
 
@@ -84,6 +95,47 @@ describe("handoff identity is the epic, not the host", () => {
     );
 
     expect(otherUser).toBeNull();
+  });
+
+  it("preserves the accepted handoff in memory and Local Storage when a replacement registration throws", () => {
+    const accepted = registration({
+      chatId: "accepted-chat",
+      messageId: "accepted-message",
+      clientActionId: "accepted-action",
+    });
+    expect(registerInitialChatHandoff(accepted)).toBe(true);
+    const key = initialChatHandoffKey(SCOPE);
+    const saved = useInitialChatHandoffStore.getState().handoffs[key];
+    expect(saved).toBeDefined();
+    const durableBefore = localStorage.getItem(
+      persistKey(STORE_KEYS.initialChatHandoff),
+    );
+    expect(durableBefore).not.toBeNull();
+
+    const stop = useInitialChatHandoffStore.subscribe(() => {
+      throw new Error("the replacement write failed");
+    });
+    try {
+      expect(() =>
+        registerInitialChatHandoff(
+          registration({
+            chatId: "replacement-chat",
+            messageId: "replacement-message",
+            clientActionId: "replacement-action",
+            createdAt: 2,
+          }),
+        ),
+      ).toThrow("the replacement write failed");
+
+      expect(useInitialChatHandoffStore.getState().handoffs[key]).toEqual(
+        saved,
+      );
+      expect(
+        localStorage.getItem(persistKey(STORE_KEYS.initialChatHandoff)),
+      ).toBe(durableBefore);
+    } finally {
+      stop();
+    }
   });
 });
 

@@ -170,6 +170,7 @@ import type {
   CreateChatMutationInput,
   DeleteChatMutationInput,
   DeleteChatMutationOptions,
+  PendingChatMutationInput,
   RenameChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 
@@ -180,7 +181,7 @@ interface CapturedMutationArgs {
   readonly mapVariables: ((variables: never) => unknown) | undefined;
   readonly resolveResponse?: (
     response: CreateChatResponseV12,
-    variables: CreateChatMutationInput,
+    variables: CreateChatMutationInput | PendingChatMutationInput,
     redispatch: () => Promise<CreateChatResponseV12>,
     press: WritePress,
   ) => Promise<CreateChatResponseV12>;
@@ -244,6 +245,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   EPIC_CREATE_SEED_HOLD_TIMEOUT_MS,
@@ -363,6 +365,12 @@ function resolveCapturedClient(method: string, hostId: string | null): unknown {
 function isCreateChatMapper(
   mapper: CapturedMutationArgs["mapVariables"],
 ): mapper is (variables: CreateChatMutationInput) => unknown {
+  return mapper !== undefined;
+}
+
+function isPendingChatMapper(
+  mapper: CapturedMutationArgs["mapVariables"],
+): mapper is (variables: PendingChatMutationInput) => unknown {
   return mapper !== undefined;
 }
 
@@ -781,28 +789,14 @@ function currentPress(): WritePress {
   return pressOf(true);
 }
 
-function pendingCreateVariables(): CreateChatMutationInput {
+function pendingCreateVariables(): PendingChatMutationInput {
   return {
-    epicId: "epic-2",
-    hostId: "host-test",
-    parentId: null,
-    title: "",
-    chatId: "chat-2",
-    settings: {
-      ultracode: false,
-      harnessId: "codex",
-      model: "gpt-6.1-sol",
-      permissionMode: "supervised",
-      reasoningEffort: "high",
-      serviceTier: null,
-      agentMode: "regular",
-      profileId: null,
-    },
-    initialMessage: {
-      messageId: "message-2",
-      clientActionId: "action-2",
-      content: hashOnlyAttachmentDoc("a".repeat(64)),
-      sender: { type: "user", userId: "user-1" },
+    request: {
+      epicId: "epic-2",
+      hostId: "host-test",
+      parentId: null,
+      title: "",
+      chatId: "chat-2",
       settings: {
         ultracode: false,
         harnessId: "codex",
@@ -813,10 +807,27 @@ function pendingCreateVariables(): CreateChatMutationInput {
         agentMode: "regular",
         profileId: null,
       },
-      accountContext: { type: "PERSONAL" },
-      attachmentsByHash: true,
-      sentFromHostId: null,
+      initialMessage: {
+        messageId: "message-2",
+        clientActionId: "action-2",
+        content: hashOnlyAttachmentDoc("a".repeat(64)),
+        sender: { type: "user", userId: "user-1" },
+        settings: {
+          ultracode: false,
+          harnessId: "codex",
+          model: "gpt-6.1-sol",
+          permissionMode: "supervised",
+          reasoningEffort: "high",
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        },
+        accountContext: { type: "PERSONAL" },
+        attachmentsByHash: true,
+        sentFromHostId: null,
+      },
     },
+    issueCurrent: null,
   };
 }
 
@@ -836,13 +847,13 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     );
     const mutation = getCapturedMutation("epic.createChat");
     const mapVariables = mutation.mapVariables;
-    if (!isCreateChatMapper(mapVariables)) {
+    if (!isPendingChatMapper(mapVariables)) {
       throw new Error("expected createChat mapVariables");
     }
     const callbacks = mutation.options as {
       readonly onSuccess: (
         data: CreateChatResponseV12,
-        variables: CreateChatMutationInput,
+        variables: PendingChatMutationInput,
         context: {
           readonly hostId: string | null;
           readonly ownerUserId: string | null;
@@ -850,7 +861,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
       ) => void;
       readonly onError: (
         error: HostRpcError,
-        variables: CreateChatMutationInput,
+        variables: PendingChatMutationInput,
       ) => void;
     };
     const variables = pendingCreateVariables();
@@ -945,7 +956,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     const mutation = getCapturedMutation("epic.createChat");
     const mapVariables = mutation.mapVariables;
     const resolveResponse = mutation.resolveResponse;
-    if (!isCreateChatMapper(mapVariables) || resolveResponse === undefined) {
+    if (!isPendingChatMapper(mapVariables) || resolveResponse === undefined) {
       throw new Error("expected createChat mapVariables and response repair");
     }
     return { dispatchHost, mapVariables, resolveResponse };
@@ -1265,6 +1276,7 @@ describe("useEpicDeleteChat", () => {
         hostId: "host-test",
         viewerHostId: "host-test",
         viewerUserId: null,
+        viewerGeneration: currentViewerGeneration(),
         ownerUserId: null,
         servingHostId: "host-test",
         cloudDeletionToken: null,
@@ -1314,6 +1326,7 @@ describe("useEpicDeleteChat", () => {
         hostId: null,
         viewerHostId: "host-test",
         viewerUserId: null,
+        viewerGeneration: currentViewerGeneration(),
         ownerUserId: null,
         servingHostId: null,
         cloudDeletionToken: null,
@@ -1555,6 +1568,7 @@ describe("useEpicArchiveChat", () => {
       hostId: "host-test",
       viewerHostId: "host-test",
       viewerUserId: null,
+      viewerGeneration: currentViewerGeneration(),
       servingHostId: "host-test",
     });
     opts.onSuccess({ updated: false, outcome: "applied" }, variables, ctx, {
@@ -1596,6 +1610,7 @@ describe("useEpicArchiveChat", () => {
       hostId: "remote-host",
       viewerHostId: "host-test",
       viewerUserId: null,
+      viewerGeneration: currentViewerGeneration(),
       servingHostId: "remote-host",
     });
     opts.onSuccess({ updated: true, outcome: "applied" }, variables, ctx, {

@@ -68,10 +68,10 @@ describe("what each preset ships", () => {
       size: "chip",
     });
     expect(PRESET_VALUES.default.timestamps).toEqual({ shown: "shown" });
-    // Compact: thinking and timestamps hidden, toolActivity still chip.
+    // Compact: thinking hidden, timestamps still shown, toolActivity still chip.
     expect(PRESET_VALUES.compact.toolActivity).toEqual({ size: "chip" });
     expect(PRESET_VALUES.compact.thinking.shown).toBe("hidden");
-    expect(PRESET_VALUES.compact.timestamps.shown).toBe("hidden");
+    expect(PRESET_VALUES.compact.timestamps.shown).toBe("shown");
     // Detailed: toolActivity and thinking both full, thinking shown.
     expect(PRESET_VALUES.detailed.toolActivity).toEqual({ size: "full" });
     expect(PRESET_VALUES.detailed.thinking).toEqual({

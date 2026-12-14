@@ -24,6 +24,7 @@ function MentionNodeViewBase(props: NodeViewProps) {
         mention={mention}
         density="regular"
         clipboardTwin={null}
+        openable={false}
       />
     </NodeViewWrapper>
   );

@@ -49,8 +49,17 @@ const windowHost = vi.hoisted(
   (): {
     client: HostClient<HostRpcRegistry> | null;
     auth: {
+      currentAuthEra: () => {
+        readonly identity: string | null;
+        readonly credentialGeneration: number;
+      };
       environmentCloud: () => EnvironmentCloud;
       listEnvironments: () => Promise<EnvironmentDirectoryResult>;
+      skillsRequest: (
+        route: SkillsRoute,
+        body: object,
+        expectedUserId: string,
+      ) => Promise<SkillsRequestResult>;
     } | null;
     fakeAuthn: FakeEnvironmentAuthn | null;
   } => ({ client: null, auth: null, fakeAuthn: null }),
@@ -106,6 +115,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
+import type {
+  SkillsRequestResult,
+  SkillsRoute,
+} from "@traycer-clients/shared/host-client/skills-request";
 import {
   MockHostMessenger,
   type MockHandlerMap,
@@ -136,7 +149,7 @@ import {
   provider,
 } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
+import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
@@ -159,7 +172,6 @@ let windowScopeStatus: "ready" | "unreachable" | "vanished" = "ready";
 const WINDOW_METHODS = [
   "environment.status",
   "environment.configuration.mcpServers.list",
-  "environment.configuration.skills.list",
   "config.shell.get",
   "config.shell.set",
   "config.shell.reset",
@@ -279,6 +291,11 @@ interface Mounted {
   readonly queryClient: QueryClient;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly sent: (method: string) => unknown[];
+  readonly skillsRequests: () => {
+    readonly route: SkillsRoute;
+    readonly body: object;
+    readonly expectedUserId: string;
+  }[];
   readonly rerender: () => void;
 }
 
@@ -319,13 +336,6 @@ function mountSection(options: {
       source: "own",
     }),
     "environment.configuration.mcpServers.list": () => ({ servers: [] }),
-    "environment.configuration.skills.list": () => ({
-      outcome: "listed" as const,
-      revision: null,
-      policyRevision: null,
-      skills: [],
-      deletedBundled: [],
-    }),
     "environment.host.list": () => ({ hosts: [] }),
     "providers.list": () => PROVIDERS_LIST,
     "environment.members": () => ({
@@ -355,9 +365,15 @@ function mountSection(options: {
   const client = spine.createRequester(entry);
   windowHost.client = client;
   const listed: unknown[] = [];
+  const skillsRequests: {
+    readonly route: SkillsRoute;
+    readonly body: object;
+    readonly expectedUserId: string;
+  }[] = [];
   // The fake authn has no route for this read, so it is answered and recorded here.
   const hostLists: unknown[] = [];
   windowHost.auth = {
+    currentAuthEra: () => ({ identity: "user-me", credentialGeneration: 0 }),
     environmentCloud: () => ({
       ...fakeAuthn.cloud,
       transport: (request) => {
@@ -376,6 +392,16 @@ function mountSection(options: {
     listEnvironments: () => {
       listed.push({});
       return Promise.resolve({ kind: "ok" as const, list: environments });
+    },
+    skillsRequest: (route, body, expectedUserId) => {
+      skillsRequests.push({ route, body, expectedUserId });
+      const answer =
+        route === "list" ? { reviewer: false, skills: [] } : { skills: [] };
+      return Promise.resolve({
+        kind: "answered",
+        status: 200,
+        text: JSON.stringify(answer),
+      });
     },
   };
   windowHost.fakeAuthn = fakeAuthn;
@@ -396,7 +422,10 @@ function mountSection(options: {
     status: windowScopeStatus,
     client,
   };
-  useAuthStore.setState({ status: "signed-in" });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-me", username: "user-me" },
+  });
   useSettingsEnvironmentPickStore.setState({ pick: options.pick });
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://example.invalid/signin",
@@ -423,6 +452,7 @@ function mountSection(options: {
   return {
     queryClient,
     messenger,
+    skillsRequests: () => skillsRequests,
     rerender: () => rendered.rerender(view()),
     sent: (method) => [
       ...(method === "environment.list" ? listed : []),
@@ -1114,7 +1144,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
     { section: "mcp-servers" as const, page: <EnvironmentMcpServersPage /> },
     {
       section: "skills" as const,
-      page: <EnvironmentSkillsPage environmentId="env-personal" />,
+      page: <SkillsSettingsPage environmentId="env-personal" />,
     },
   ])(
     "reads the $section page from the cloud for Personal even when the window's host runs Personal",
@@ -1133,14 +1163,34 @@ describe("PersonalPageFrame's source, one per pick", () => {
       });
       expect(screen.queryByTestId("personal-source-loading")).toBeNull();
       expectNoHostReads(mounted);
-      // MCP servers lists the configuration; Skills looks for its viewing host.
-      const read =
-        section === "mcp-servers"
-          ? "environment.configuration.mcpServers.list"
-          : "environment.host.list";
-      await waitFor(() => {
-        expect(mounted.sent(read)).toEqual([{ environmentId: "env-personal" }]);
-      });
+      if (section === "mcp-servers") {
+        await waitFor(() => {
+          expect(
+            mounted.sent("environment.configuration.mcpServers.list"),
+          ).toEqual([{ environmentId: "env-personal" }]);
+        });
+      } else {
+        await waitFor(() => {
+          expect(mounted.skillsRequests()).toEqual(
+            expect.arrayContaining([
+              {
+                route: "list",
+                body: {
+                  caller: { as: "person", environmentId: "env-personal" },
+                },
+                expectedUserId: "user-me",
+              },
+              {
+                route: "deleted",
+                body: {
+                  caller: { as: "person", environmentId: "env-personal" },
+                },
+                expectedUserId: "user-me",
+              },
+            ]),
+          );
+        });
+      }
     },
   );
 });

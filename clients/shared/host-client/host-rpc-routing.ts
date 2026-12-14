@@ -111,9 +111,19 @@ export type HostRpcRoute =
   | "target-host-live-pool-at-rest";
 
 export type HostUnaryRpcMethod = keyof HostRpcRegistry & string;
+
+/** Retained in the protocol for older peers; these have no client route. */
+export const RETAINED_SKILL_CONFIGURATION_METHODS = [
+  "environment.configuration.skills.list",
+  "environment.configuration.skills.remove",
+  "environment.configuration.skills.setPolicy",
+  "environment.configuration.skills.setProviders",
+] as const;
+
 export type ClientHostUnaryRpcMethod = Exclude<
   HostUnaryRpcMethod,
-  keyof typeof PROFILE_SYNC_LINK_RPC_METHODS
+  | keyof typeof PROFILE_SYNC_LINK_RPC_METHODS
+  | (typeof RETAINED_SKILL_CONFIGURATION_METHODS)[number]
 >;
 export type HostStreamRpcMethod = keyof HostStreamRpcRegistry & string;
 
@@ -240,10 +250,6 @@ const TEAM_COMPUTER_ENVIRONMENT_METHODS: ReadonlySet<string> = new Set([
   "environment.configuration.guide.get",
   "environment.configuration.guide.reset",
   "environment.configuration.guide.set",
-  "environment.configuration.skills.list",
-  "environment.configuration.skills.remove",
-  "environment.configuration.skills.setPolicy",
-  "environment.configuration.skills.setProviders",
   "environment.configuration.skills.upload",
 ]);
 
@@ -659,6 +665,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "browser.savedLoginSites": "target-host",
   // The sandbox host the person continues a removed sandbox's chat on.
   "chat.continueHere": "target-host",
+  "chat.connectorProposal": "target-host",
   "chat.give": "target-host",
   "chat.prestartRuntime": "target-host",
   "chat.fallback.cancel": "target-host",
@@ -722,8 +729,11 @@ export const HOST_UNARY_RPC_ROUTES = {
   // list and the host scope read every row's binding here,
   // without a connection to each host.
   "environment.binding.read": "account-wide",
-  // The configuration's room: its guide and skills, read and written with no
-  // host running the configuration.
+  // Built-in skill reads go to the computer the caller targets.
+  "environment.builtInSkills.list": "target-host",
+  "environment.builtInSkills.read": "target-host",
+  // The configuration's room: its guide, read and written with no host running
+  // the configuration.
   "environment.configuration.guide.get": "account-wide",
   "environment.configuration.guide.reset": "account-wide",
   "environment.configuration.guide.set": "account-wide",
@@ -740,25 +750,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.configuration.mcpServers.put": "account-wide",
   "environment.configuration.mcpServers.setEnabled": "account-wide",
   "environment.configuration.policy.put": "account-wide",
-  // An import fetches a skill's source and writes it, which only a host
-  // serving the configuration does: the page sends it to its viewing host.
   "environment.configuration.skills.import": "target-host",
-  "environment.configuration.skills.list": "account-wide",
-  "environment.configuration.skills.remove": "account-wide",
-  // A built-in's restore writes this host build's skill files, which only a
-  // host serving the configuration holds: the page sends it to its viewing
-  // host.
   "environment.configuration.skills.restoreBundled": "target-host",
-  // A search of the public skills directory, from the host the page reads
-  // from: the directory answers no browser's cross-origin read.
   "environment.configuration.skills.search": "target-host",
-  "environment.configuration.skills.setPolicy": "account-wide",
-  "environment.configuration.skills.setProviders": "account-wide",
-  // What only the serving host knows of the skills (its build, its checks of
-  // each skill's source), beside the pool's list: its viewing host.
   "environment.configuration.skills.state": "target-host",
-  // A skill's update writes its upstream's files, which only a host serving
-  // the configuration holds: the page sends it to its viewing host.
   "environment.configuration.skills.update": "target-host",
   "environment.configuration.skills.upload": "account-wide",
   "environment.history": "account-wide",

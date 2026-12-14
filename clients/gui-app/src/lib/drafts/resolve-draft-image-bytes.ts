@@ -52,7 +52,7 @@ import {
 export interface DraftImageByteTarget {
   readonly hostId: string | null;
   readonly client: DraftBlobClient | null;
-  /** Ends this caller's wait for the shared cloud transfer. */
+  /** Stops later read legs and ends this caller's shared cloud wait. */
   readonly waitSignal?: AbortSignal;
 }
 
@@ -73,11 +73,19 @@ export async function resolveDraftImageBytes(
   hash: string,
   target: DraftImageByteTarget,
 ): Promise<ImageBytes | null> {
+  if (draftImageByteWaitEnded(target)) return null;
   const local = await readLocalDraftImageBytes(hash);
+  if (draftImageByteWaitEnded(target)) return null;
   if (local !== null) return local;
   const fromHost = await readHostDraftImageBytes(hash, target);
+  if (draftImageByteWaitEnded(target)) return null;
   if (fromHost !== null) return fromHost;
   return readCloudDraftImageBytes(hash, target.waitSignal);
+}
+
+/** A caller can end while an earlier image-read leg is awaiting. */
+export function draftImageByteWaitEnded(target: DraftImageByteTarget): boolean {
+  return target.waitSignal?.aborted === true;
 }
 
 /**

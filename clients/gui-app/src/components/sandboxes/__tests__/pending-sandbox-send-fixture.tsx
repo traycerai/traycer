@@ -63,7 +63,10 @@ import type {
   SandboxFetchResult,
   SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
-import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import type {
+  CreateChatMutationInput,
+  PendingChatMutationInput,
+} from "@/hooks/epic/use-epic-chat-mutations";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type {
   EpicStreamClientFactory,
@@ -345,6 +348,8 @@ interface CreateChatCall {
   /** The host the client the create went out on addresses. */
   readonly clientHostId: string | null;
   readonly input: CreateChatMutationInput;
+  /** Whether the create carried an issue guard for its frames. */
+  readonly issueGuarded: boolean;
 }
 
 export interface HostAnswers {
@@ -369,6 +374,8 @@ const mocks = vi.hoisted(() => ({
   createChatCalls: [] as unknown[],
   createChatError: null as Error | null,
   createChatDeferred: null as Promise<CreateChatResponseV12> | null,
+  /** Holds every pending-send create, then answers each with its own chat. */
+  createChatGate: null as Promise<void> | null,
   createChatRefusal: null as CreateChatResponseV12["refusal"] | null,
   openTile:
     vi.fn<(intent: unknown, provenance: NestedFocusProvenance) => void>(),
@@ -440,6 +447,14 @@ const mocks = vi.hoisted(() => ({
         before: string | null,
       ) => Promise<SandboxSetupServerResult<SandboxSetupBuildLogPage>>
     >(),
+  /**
+   * What `taskLookupHost` answers when a task is looked up (null: it cannot
+   * tell); every other host has never held it.
+   */
+  taskLookup: "confirmed-absent" as "found" | "confirmed-absent" | null,
+  taskLookupHost: "task-host",
+  /** The hosts asked, in order. */
+  taskLookups: [] as string[],
   /** Hosts whose client is not available here, as a host not dialled yet. */
   nullClientHosts: new Set<string>(),
   /** The account every host client's requests go out under; null: the signed-in one. */
@@ -545,6 +560,22 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     if (known !== undefined) return known;
     const created = {
       hostId,
+      request: (method: string, params: { readonly taskIds: string[] }) => {
+        if (method !== "epic.getTaskContexts")
+          return Promise.reject(new Error(`unexpected ${method}`));
+        mocks.taskLookups.push(hostId);
+        const status =
+          hostId === mocks.taskLookupHost
+            ? mocks.taskLookup
+            : "confirmed-absent";
+        if (status === null)
+          return Promise.reject(new Error("the lookup could not tell"));
+        return Promise.resolve({
+          tasks: Object.fromEntries(
+            params.taskIds.map((taskId) => [taskId, { status }]),
+          ),
+        });
+      },
       getRequestContextUserId: () =>
         mocks.requestContextUserId ??
         useAuthStore.getState().contextMetadata?.userId ??
@@ -717,6 +748,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
       mocks.createChatCalls.push({
         clientHostId: client === null ? null : client.hostId,
         input,
+        issueGuarded: false,
       });
       if (mocks.createChatError !== null) {
         return Promise.reject(mocks.createChatError);
@@ -735,16 +767,25 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     client: FakeClient | null,
     _ownerUserId: string | null,
   ) => ({
-    mutateAsync: (input: CreateChatMutationInput) => {
+    mutateAsync: ({
+      request: input,
+      issueCurrent,
+    }: PendingChatMutationInput) => {
       mocks.wire.push("epic.createChat");
       mocks.createChatCalls.push({
         clientHostId: client === null ? null : client.hostId,
         input,
+        issueGuarded: issueCurrent !== null,
       });
       if (mocks.createChatError !== null) {
         return Promise.reject(mocks.createChatError);
       }
       if (mocks.createChatDeferred !== null) return mocks.createChatDeferred;
+      if (mocks.createChatGate !== null)
+        return mocks.createChatGate.then(() => ({
+          chatId: input.chatId,
+          initialTurnStarted: true,
+        }));
       return Promise.resolve({
         chatId: input.chatId,
         initialTurnStarted: true,
@@ -1291,6 +1332,20 @@ export function mount() {
   );
 }
 
+/** The app's driver alone: no task tab shows a strip. */
+export function mountWithoutTask() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  return render(
+    <RunnerHostContext.Provider value={RUNNER_HOST}>
+      <QueryClientProvider client={client}>
+        <PendingSandboxSendsDriver />
+      </QueryClientProvider>
+    </RunnerHostContext.Provider>,
+  );
+}
+
 function billingEnvironmentAnswer(): SandboxBillingEnvironmentAnswer {
   if (environmentListAnswer.loading) return { kind: "loading" };
   if (environmentListAnswer.failed) return { kind: "failed" };
@@ -1531,7 +1586,10 @@ export async function resolvePendingCreate(
   });
 }
 
-/** Grants a real per-send exclusive reservation for withdrawal-specific cases. */
+/**
+ * Grants a real per-send exclusive reservation for withdrawal-specific cases.
+ * Like the Web Locks API, the grant runs after the requesting call returns.
+ */
 export function installImmediateExclusiveLocks(): () => void {
   const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
   Object.defineProperty(navigator, "locks", {
@@ -1541,7 +1599,7 @@ export function installImmediateExclusiveLocks(): () => void {
         _name: string,
         _options: LockOptions,
         callback: () => Promise<void>,
-      ) => callback(),
+      ) => Promise.resolve().then(callback),
     },
   });
   return () => {
@@ -1630,6 +1688,7 @@ beforeEach(() => {
   mocks.createChatCalls.length = 0;
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
+  mocks.createChatGate = null;
   mocks.createChatRefusal = null;
   mocks.openTile.mockReset();
   mocks.createSandbox.mockReset();
@@ -1684,6 +1743,9 @@ beforeEach(() => {
   mocks.rejectFilePut = false;
   mocks.readSetupLog.mockReset();
   mocks.nullClientHosts.clear();
+  mocks.taskLookup = "confirmed-absent";
+  mocks.taskLookupHost = "task-host";
+  mocks.taskLookups.length = 0;
   mocks.requestContextUserId = null;
   mocks.hostClient = null;
   mocks.modelsByHost.clear();

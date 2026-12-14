@@ -1,9 +1,6 @@
 import type { DesktopJsonValue } from "@/lib/windows/types";
-import { isRecord } from "@/lib/editor/prosemirror-json";
-import {
-  parseStagedTarget,
-  stagedTargetToJson,
-} from "@/lib/sandboxes/returned-sandbox";
+import { stagedTargetToJson } from "@/lib/sandboxes/returned-sandbox";
+export { parseSandboxSetupStage } from "./sandbox-setup-stage-parse";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 
 /**
@@ -79,22 +76,5 @@ export function sandboxSetupStageToJson(
             target: stagedTargetToJson(record.picked.target),
             userId: record.picked.userId,
           },
-  };
-}
-
-/** Rebuilds a saved record field by field: storage is untrusted. */
-export function parseSandboxSetupStage(
-  value: unknown,
-): SandboxSetupDraftStage | null {
-  if (!isRecord(value)) return null;
-  const opened = parseStagedTarget(value.opened);
-  if (opened?.kind !== "new") return null;
-  const picked = value.picked;
-  if (!isRecord(picked) || typeof picked.userId !== "string")
-    return { opened, picked: null };
-  const target = parseStagedTarget(picked.target);
-  return {
-    opened,
-    picked: target === null ? null : { target, userId: picked.userId },
   };
 }

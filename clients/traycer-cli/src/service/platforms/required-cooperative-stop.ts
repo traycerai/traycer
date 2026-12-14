@@ -11,6 +11,7 @@ import {
   ReleasedHostShutdownIdentityError,
   requestStrictCooperativeShutdown,
 } from "./desktop-agent-shutdown";
+import { updateRefused } from "./update-refusal";
 
 /** Keep the shutdown decision with a running host below the compatibility floor. */
 export async function releasedHostUpdateShutdown(
@@ -61,5 +62,6 @@ export async function requireCooperativeShutdown(
   if (outcome.kind === "stopped" || outcome.kind === "no-host") {
     return outcome.kind;
   }
+  if (outcome.kind === "update-refused") throw updateRefused(outcome);
   throw updateShutdownDeferred();
 }

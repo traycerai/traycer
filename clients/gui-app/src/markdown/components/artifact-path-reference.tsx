@@ -38,6 +38,7 @@ export function ArtifactPathReference(props: Record<string, unknown>) {
             typeof props["data-line"] === "number" ? props["data-line"] : null,
           col: typeof props["data-col"] === "number" ? props["data-col"] : null,
           isDirectory: /[/\\]$/u.test(path),
+          mustExist: false,
         });
         if (!opened) toast("Couldn’t open link");
       }}

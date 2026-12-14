@@ -172,6 +172,10 @@ const buttonVariants = cva(
         // A filter chip in a short row of them, at body weight: one choice of
         // a toggle group over the list beneath it.
         pill: "h-6 gap-1 rounded-full px-2.5 text-ui-xs font-normal",
+        // An icon that opens into words beside it (the chat's view eye):
+        // round at rest, a pill while the words show. No gap, because the
+        // words' own margin opens the space and animates with them.
+        "icon-pill": "h-6 gap-0 rounded-full px-1.25",
         sm: "h-7 gap-1 rounded-sm px-2.5 text-ui-sm in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
         // No box at all: a control that sits INSIDE a line of text (a `link`

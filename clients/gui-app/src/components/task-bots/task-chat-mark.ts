@@ -56,13 +56,7 @@ export function taskChatMarkKind(
 ): TaskChatMarkKind | null {
   const record = chatRow(state.chats.byId, chat.chatId);
   if (record === null) return null;
-  const surfaceHost = knownHost(chat.hostId);
-  const recordHost = knownHost(record.hostId);
-  if (
-    surfaceHost !== null &&
-    recordHost !== null &&
-    recordHost !== surfaceHost
-  ) {
+  if (!sameTaskChatHost(chat.hostId, record.hostId)) {
     return null;
   }
   if (chat.ownerUserId !== null && record.userId !== chat.ownerUserId) {
@@ -70,6 +64,22 @@ export function taskChatMarkKind(
   }
   const role = taskChatRole(state, chat.chatId);
   return role === "bot" || role === "thread" || role === "agent" ? role : null;
+}
+
+/**
+ * Whether a surface's host id and a chat record's host id can describe the
+ * same chat: unknown or placeholder ids on either side do not conflict, while
+ * two distinct known hosts name separate clones.
+ */
+export function sameTaskChatHost(
+  surfaceHostId: string | null,
+  recordHostId: string | null,
+): boolean {
+  const surfaceHost = knownHost(surfaceHostId);
+  const recordHost = knownHost(recordHostId);
+  return (
+    surfaceHost === null || recordHost === null || recordHost === surfaceHost
+  );
 }
 
 /**

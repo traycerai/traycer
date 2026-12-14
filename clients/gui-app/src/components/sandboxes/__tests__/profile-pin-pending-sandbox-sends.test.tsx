@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -29,22 +29,14 @@ function refusal(code: "removed-by-person" | "RPC_ERROR", message: string) {
   });
 }
 
-function toastTitles(calls: ReadonlyArray<readonly unknown[]>): unknown[] {
-  return calls.map((call) => call[0]);
-}
-
 describe("pending sandbox create and a removed account", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("a removed-by-person refusal refuses the send and toasts Was removed", async () => {
     seed(SEEDED);
     mocks.createChatError = refusal(
       "removed-by-person",
       "The send was refused.",
     );
-    const toastError = vi.spyOn(toast, "error");
+    const historyStart = toast.getHistory().length;
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
@@ -57,13 +49,15 @@ describe("pending sandbox create and a removed account", () => {
         name: "Retry",
       }),
     ).toBeDefined();
-    expect(toastTitles(toastError.mock.calls)).toContain("Was removed");
+    expect(toast.getHistory().slice(historyStart)).toContainEqual(
+      expect.objectContaining({ type: "error", title: "Was removed" }),
+    );
   });
 
   it("an RPC_ERROR keeps today's uncertain dispatch", async () => {
     seed(SEEDED);
     mocks.createChatError = refusal("RPC_ERROR", "Chat create failed.");
-    const toastError = vi.spyOn(toast, "error");
+    const historyStart = toast.getHistory().length;
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
@@ -73,7 +67,9 @@ describe("pending sandbox create and a removed account", () => {
         screen.getByTestId("pending-sandbox-dispatch").textContent,
       ).toContain("Couldn't confirm the agent was created.");
     });
-    expect(toastTitles(toastError.mock.calls)).not.toContain("Was removed");
+    expect(toast.getHistory().slice(historyStart)).not.toContainEqual(
+      expect.objectContaining({ title: "Was removed" }),
+    );
   });
 
   it("keeps a removed profile id when the sandbox lists no row", async () => {

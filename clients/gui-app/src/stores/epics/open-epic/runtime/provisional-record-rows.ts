@@ -39,6 +39,12 @@ export interface ProvisionalRecordRows<
   /** The first list answer landed, or the list read failed: drop them all. */
   retire(): boolean;
   /**
+   * The table observed `viewerUserId` as a new viewer: drop the held rows
+   * unless they were carried for it. Later carries stay open; only the list
+   * answer ends them.
+   */
+  dropUnlessFor(viewerUserId: string | null): void;
+  /**
    * Drop one row for good: its chat was removed, deleted, served, or never
    * created. Remembered even when no row is held, so no later carry brings it
    * back. Whether a held row went.
@@ -89,6 +95,9 @@ export function createProvisionalRecordRows<
       if (held.size === 0) return false;
       held = new Map();
       return true;
+    },
+    dropUnlessFor(viewerUserId) {
+      if (viewerUserId !== viewer) held = new Map();
     },
     drop(id) {
       if (!retired) dropped.add(id);

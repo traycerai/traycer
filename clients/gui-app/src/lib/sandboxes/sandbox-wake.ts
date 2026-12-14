@@ -68,6 +68,7 @@ export type SandboxWakeAnswer =
       readonly previousAt?: number;
       /** Present for a locally dispatched wake, including a lost connection. */
       readonly source?: SandboxSummary["state"];
+      readonly pressId?: string;
       readonly resent?: true;
       readonly name: string;
       readonly evidence: SandboxOperationEvidence;
@@ -303,6 +304,7 @@ function joinExistingWake(
       evidence: held.evidence,
       previousAt: held.press?.previousAt ?? held.observedAt,
       source: held.press?.source,
+      pressId: held.pressId,
       resent: held.resent,
     };
   const verb = wakeVerbFor(first.state);
@@ -342,6 +344,7 @@ function wakeError(
       evidence: { verb, result: "unproved", cause: null },
       previousAt: first.operation?.at,
       source: first.state,
+      pressId: error.pressId,
     };
   if (error instanceof SandboxOperationError)
     return outcomeOfWakeFailure(error.failure);

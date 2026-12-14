@@ -276,7 +276,7 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
-function Page(): ReactNode {
+export function Page(): ReactNode {
   return (
     <FixtureProviders
       queryClient={queryClient}

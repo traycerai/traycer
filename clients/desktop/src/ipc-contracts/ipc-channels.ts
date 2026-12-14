@@ -109,6 +109,8 @@ export const RunnerHostInvoke = {
   saveAutoPolicy: "runnerHost:autoPolicy:save",
   // A task's team-environment attachment (`/api/tasks/environment-attachment`), same reason.
   attachTaskEnvironment: "runnerHost:tasks:attachEnvironment",
+  // A bot's connector settings (`/api/connector-bindings/**`), same reason.
+  botConnectorSettings: "runnerHost:bots:connectorSettings",
   // The Skills settings page's calls to the skill store (`/api/skills/<route>`), same reason.
   skillsRequest: "runnerHost:skills:request",
   getSandboxCosts: "runnerHost:sandboxes:costs",
@@ -218,6 +220,7 @@ export const RunnerHostInvoke = {
     "runnerHost:windows:requestOpenEpicInNewWindow",
   windowsRequestOpenDraftInNewWindow:
     "runnerHost:windows:requestOpenDraftInNewWindow",
+  windowsFinishMarkedDraftMove: "runnerHost:windows:finishMarkedDraftMove",
   ownershipSnapshot: "runnerHost:windows:ownership:snapshot",
   ownershipClaim: "runnerHost:windows:ownership:claim",
   ownershipRelease: "runnerHost:windows:ownership:release",
@@ -229,6 +232,7 @@ export const RunnerHostInvoke = {
   perWindowStateCapabilities: "runnerHost:windows:perWindowState:capabilities",
   perWindowStateUpdate: "runnerHost:windows:perWindowState:update",
   perWindowStateClear: "runnerHost:windows:perWindowState:clear",
+  pendingLandingReturnPrepare: "runnerHost:pendingLandingReturn:prepare",
   draftImagesPut: "runnerHost:draftImages:put",
   draftImagesGet: "runnerHost:draftImages:get",
   draftImagesList: "runnerHost:draftImages:list",
@@ -772,6 +776,7 @@ export const RunnerHostSync = {
   // The desktop's only copy of a message sent before it was delivered
   // (`undelivered-sends-store.ts`): every read and write is one synchronous
   // call, answered once the change is on disk.
+  pendingLandingReturn: "runnerHost:sync:pendingLandingReturn",
   undeliveredSends: "runnerHost:sync:undeliveredSends",
   // The landing drafts with a Send in flight (`landing-send-store.ts`): a
   // stamp or a settlement is answered once it is on disk.

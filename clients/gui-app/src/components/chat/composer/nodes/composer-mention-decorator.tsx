@@ -1,3 +1,5 @@
+import { MentionOpenButton } from "@/components/chat/mention-open-button";
+import { mentionTarget } from "@/components/chat/mention-target";
 import {
   Bot,
   CircleDot,
@@ -36,6 +38,8 @@ interface ComposerMentionDecoratorProps {
   readonly density: ComposerInlineChipDensity;
   /** A sent message's `ComposerChipClipboardTwin`; `null` in a prompt box. */
   readonly clipboardTwin: ReactNode;
+  /** A sent message's chip opens what it names; a prompt box's does not. */
+  readonly openable: boolean;
 }
 
 interface DecoratorIconProps {
@@ -151,6 +155,7 @@ export function ComposerMentionDecorator({
   clipboardTwin,
   density,
   mention,
+  openable,
 }: ComposerMentionDecoratorProps): ReactElement {
   if (mention.contextType === "browser-tab") {
     return (
@@ -158,6 +163,7 @@ export function ComposerMentionDecorator({
         density={density}
         mention={mention}
         clipboardTwin={clipboardTwin}
+        openable={openable}
       />
     );
   }
@@ -166,6 +172,7 @@ export function ComposerMentionDecorator({
       density={density}
       mention={mention}
       clipboardTwin={clipboardTwin}
+      openable={openable}
     />
   );
 }
@@ -187,10 +194,12 @@ function BrowserTabMentionDecorator({
   clipboardTwin,
   density,
   mention,
+  openable,
 }: {
   readonly density: ComposerInlineChipDensity;
   readonly mention: BrowserTabMentionAttachment;
   readonly clipboardTwin: ReactNode;
+  readonly openable: boolean;
 }): ReactElement {
   const classNames = composerInlineChipClassNames(density);
   const session = useLiveBrowserSession(mention.sessionId);
@@ -199,6 +208,13 @@ function BrowserTabMentionDecorator({
   const missing = liveTab === null;
   const label = liveTab !== null ? resolveTabTitle(liveTab) : mention.label;
   const tooltip = liveTab !== null ? liveTab.url : mention.url;
+  const body = (
+    <>
+      <BrowserFavicon isolated={false} className={classNames.icon} />
+      <span className={classNames.text}>{label}</span>
+      {clipboardTwin}
+    </>
+  );
   return (
     <TooltipWrapper
       label={tooltip}
@@ -206,18 +222,34 @@ function BrowserTabMentionDecorator({
       sideOffset={undefined}
       align={undefined}
     >
-      <span
-        className={cn(
-          classNames.root,
-          missing && "opacity-60 text-muted-foreground",
-        )}
-        data-composer-chip="mention"
-        contentEditable={false}
-      >
-        <BrowserFavicon isolated={false} className={classNames.icon} />
-        <span className={classNames.text}>{label}</span>
-        {clipboardTwin}
-      </span>
+      {openable ? (
+        <MentionOpenButton
+          target={{
+            kind: "browser-tab",
+            sessionId: mention.sessionId,
+            tabId: mention.tabId,
+          }}
+          title={label}
+          className={cn(
+            classNames.root,
+            missing && "opacity-60 text-muted-foreground",
+          )}
+          data-composer-chip="mention"
+        >
+          {body}
+        </MentionOpenButton>
+      ) : (
+        <span
+          className={cn(
+            classNames.root,
+            missing && "opacity-60 text-muted-foreground",
+          )}
+          data-composer-chip="mention"
+          contentEditable={false}
+        >
+          {body}
+        </span>
+      )}
     </TooltipWrapper>
   );
 }
@@ -226,8 +258,10 @@ function StaticMentionDecorator({
   clipboardTwin,
   density,
   mention,
+  openable,
 }: ComposerMentionDecoratorProps): ReactElement {
   const classNames = composerInlineChipClassNames(density);
+  const target = openable ? mentionTarget(mention) : null;
   const isPathMention =
     mention.contextType === "file" || mention.contextType === "folder";
   const label = isPathMention
@@ -237,6 +271,17 @@ function StaticMentionDecorator({
     ? (mention.absolutePath ?? mention.path)
     : mention.description;
   const filename = basenameOfPath(mention.path) || mention.path;
+  const body = (
+    <>
+      <DecoratorIcon
+        mention={mention}
+        filename={filename}
+        className={classNames.icon}
+      />
+      <span className={classNames.text}>{label}</span>
+      {clipboardTwin}
+    </>
+  );
   return (
     <TooltipWrapper
       label={tooltip}
@@ -244,19 +289,24 @@ function StaticMentionDecorator({
       sideOffset={undefined}
       align={undefined}
     >
-      <span
-        className={classNames.root}
-        data-composer-chip="mention"
-        contentEditable={false}
-      >
-        <DecoratorIcon
-          mention={mention}
-          filename={filename}
-          className={classNames.icon}
-        />
-        <span className={classNames.text}>{label}</span>
-        {clipboardTwin}
-      </span>
+      {target !== null ? (
+        <MentionOpenButton
+          target={target}
+          title={mention.label}
+          className={classNames.root}
+          data-composer-chip="mention"
+        >
+          {body}
+        </MentionOpenButton>
+      ) : (
+        <span
+          className={classNames.root}
+          data-composer-chip="mention"
+          contentEditable={false}
+        >
+          {body}
+        </span>
+      )}
     </TooltipWrapper>
   );
 }

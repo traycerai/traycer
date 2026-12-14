@@ -15,10 +15,8 @@ import type {
   ChatTileUiAction,
   InlineEditState,
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
-import {
-  COURIER_REPLY_TO_ATTR,
-  courierReplyQuoteNode,
-} from "@/components/courier/courier-reply-quote";
+import { COURIER_REPLY_TO_ATTR } from "@traycer/protocol/host/courier/reply-quote";
+import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { windowWithAGap } from "@/lib/chat/__tests__/transcript-window-fixtures";
 import {
   clearCourierReply,
@@ -490,9 +488,11 @@ describe("a reply the message box holds when an edit is sent", () => {
       result.current.revertOnEdit.onDontRevert();
     });
     expect(editUserMessage).toHaveBeenCalledTimes(1);
-    const clientActionId =
-      editUserMessage.mock.results[0]?.value?.clientActionId;
-    if (clientActionId === undefined) throw new Error("the edit was not sent");
+    const sent = editUserMessage.mock.results.at(0);
+    if (sent?.type !== "return" || sent.value === null) {
+      throw new Error("the edit was not sent");
+    }
+    const { clientActionId } = sent.value;
     rerender({
       input: inputFor({
         pendingActions: { [clientActionId]: pendingEdit(clientActionId) },

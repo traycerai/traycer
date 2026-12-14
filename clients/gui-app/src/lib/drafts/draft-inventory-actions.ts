@@ -16,6 +16,8 @@ import type { UseNavigateResult } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { PoolDraftRow } from "@/lib/drafts/pool-drafts";
 import type { HostRpcRegistry } from "@/lib/host";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
@@ -27,7 +29,10 @@ import {
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
 import {
+  accountWriteLifetimeCurrent,
   accountPreferencesServedByMainProcess,
+  captureAccountWriteLifetime,
+  currentDesktopClearRevision,
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
@@ -43,7 +48,9 @@ import {
   composerDraftWrite,
   newChatTarget,
   requiredChatTarget,
+  runSettingsFromDraftEcho,
 } from "@/lib/drafts/draft-write-codec";
+import { dropLeftMarkedSendsForDraft } from "@/lib/sandboxes/pending-sandbox-send";
 import { returnedSandboxFor } from "@/lib/sandboxes/returned-sandbox";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import {
@@ -51,6 +58,7 @@ import {
   resourceEpicTabIntent,
 } from "@/lib/tab-navigation/intents";
 import {
+  applyComposerHostDeleteAtAddress,
   applyComposerHostDocument,
   readComposerDraftSnapshot,
   useComposerDraftStore,
@@ -60,14 +68,19 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
+  applyNewChatHostDelete,
   applyNewChatHostDocument,
+  findNewChatByDraftId,
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   draftHasWorkInFlight,
   offerDesktopLandingUndo,
+  sameLandingDraftWorkspace,
+  sameNullableChatRunSettings,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -253,43 +266,64 @@ export function deleteLandingDraftRow(
   client: DraftClient,
 ): DraftRowDeleteOutcome {
   const draftId = draft.id;
-  // Undo restores what the person had: the edit the editor has not written
-  // yet is written first (`deleteLandingDraftWithUndo` reads the row after
-  // it). A draft with work still on its way into it (an upload, a dictation,
-  // a send, one waiting for a sandbox to start) is not deleted, by the same
-  // guard a close uses (`draftHasWorkInFlight`): that work would land in a
-  // draft that is gone, or be dropped with it, and Undo could not bring it
-  // back.
-  draftRuntimeRegistry.flush(draftId);
-  const stored = useLandingDraftStore
-    .getState()
-    .drafts.find((entry) => entry.id === draftId);
-  if (draftHasWorkInFlight(stored ?? draft)) {
-    return { deleted: false, busy: true };
-  }
-  const removeLocal = (): void =>
-    useLandingDraftStore.getState().deleteDraft(draftId);
-  // With no resolved host there is nowhere to route a delete or a retract, and
-  // a local-only delete of a row with a cloud copy would leave that copy to be
-  // ingested straight back. Only a row nobody else owns is safe.
+  // A row with a cloud copy needs its host to delete or retract it.
   if (
     !canDeleteLandingDraft(
       draft.ownerHostId !== null || draft.origin === "replica",
       hostId,
     )
-  ) {
+  )
     return { deleted: false };
+  const lifetime = captureAccountWriteLifetime();
+  const owner = currentDraftBlobOwnerId();
+  const current = (): boolean =>
+    owner === currentDraftBlobOwnerId() &&
+    accountWriteLifetimeCurrent(lifetime);
+  const desktop = accountPreferencesServedByMainProcess();
+  const canRestore = (): boolean =>
+    current() &&
+    (!desktop ||
+      (currentDesktopClearRevision() === lifetime.clearRevision && current()));
+  // Undo restores what the person had: the edit the editor has not written
+  // yet is written first, then the stored row is captured for Undo. A draft
+  // with work still on its way into it (an upload, a dictation,
+  // a send, one waiting for a sandbox to start) is not deleted, by the same
+  // guard a close uses (`draftHasWorkInFlight`): that work would land in a
+  // draft that is gone, or be dropped with it, and Undo could not bring it
+  // back.
+  draftRuntimeRegistry.flush(draftId);
+  if (!current()) return { deleted: false };
+  const stored = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
+  if (
+    stored === undefined ||
+    (stored.ownershipEpoch ?? null) !== (draft.ownershipEpoch ?? null) ||
+    stored.origin !== draft.origin ||
+    stored.ownerHostId !== draft.ownerHostId
+  )
+    return { deleted: false };
+  if (draftHasWorkInFlight(stored)) {
+    return { deleted: false, busy: true };
   }
+  // A send this draft left must not give its message back once it is gone.
+  // One this window cannot drop now does not hold up the delete.
+  dropLeftMarkedSendsForDraft(draftId);
+  const removeLocal = (): void =>
+    useLandingDraftStore.getState().deleteDraft(draftId);
   if (hostId === null) {
-    return deleteLandingDraftWithUndo(draft, removeLocal);
+    return deleteLandingDraftWithUndo(stored, removeLocal, current, canRestore);
   }
-  if (draft.origin !== "replica" && draft.ownerHostId === hostId) {
-    return deleteLandingDraftWithUndo(draft, () =>
-      deleteLandingDraftThroughHost(draftId, hostId, client),
+  if (stored.origin !== "replica" && stored.ownerHostId === hostId) {
+    return deleteLandingDraftWithUndo(
+      stored,
+      () => deleteLandingDraftThroughHost(draftId, hostId, client),
+      current,
+      canRestore,
     );
   }
-  if (draft.origin !== "replica" && draft.ownerHostId === null) {
-    return deleteLandingDraftWithUndo(draft, removeLocal);
+  if (stored.origin !== "replica" && stored.ownerHostId === null) {
+    return deleteLandingDraftWithUndo(stored, removeLocal, current, canRestore);
   }
   removeLocal();
   return {
@@ -301,38 +335,35 @@ export function deleteLandingDraftRow(
 }
 
 function deleteLandingDraftWithUndo(
-  listed: LandingDraftTab,
+  draft: LandingDraftTab,
   remove: () => void,
+  current: () => boolean,
+  canRestore: () => boolean,
 ): DraftRowDeleteOutcome {
-  // The row as stored now, with the edit the delete just wrote: what Undo
-  // puts back.
-  const draft =
-    useLandingDraftStore
-      .getState()
-      .drafts.find((entry) => entry.id === listed.id) ?? listed;
   const key = accountPreferencesServedByMainProcess()
     ? (draft.runSettingsKey ?? draft.id)
     : undefined;
   const retirement =
     key === undefined ? undefined : offerDesktopLandingUndo(draft);
+  if (!current()) return { deleted: false };
   try {
     remove();
     if (
       useLandingDraftStore.getState().drafts.some(({ id }) => id === draft.id)
     ) {
-      retirement?.cancel();
+      if (current()) retirement?.cancel();
       return { deleted: false };
     }
   } catch (error) {
-    retirement?.cancel();
+    if (current()) retirement?.cancel();
     throw error;
   }
   let undoAvailable = true;
   return {
     deleted: true,
     undo: untilCleared(() => {
-      if (!undoAvailable) return false;
-      const restoredId = restoreLandingDraft(draft, key);
+      if (!undoAvailable || !canRestore()) return false;
+      const restoredId = restoreLandingDraft(draft, key, canRestore);
       if (restoredId === null) return false;
       undoAvailable = false;
       retirement?.restore(restoredId);
@@ -358,8 +389,10 @@ function deleteLandingDraftWithUndo(
 function restoreLandingDraft(
   draft: LandingDraftTab,
   runSettingsKey: string | undefined,
+  canRestore: () => boolean,
 ): string | null {
   const id = allocateLandingDraftId();
+  if (!canRestore()) return null;
   const restored = useLandingDraftStore.getState().installLandingDraft({
     ...(runSettingsKey === undefined ? {} : { runSettingsKey }),
     ...(draft.workspaceSeedPending === undefined
@@ -385,10 +418,119 @@ function restoreLandingDraft(
     // And the environment it was started under: a New task or New factory
     // comes back as one, so it stays on this device and sends where it did.
     ...(draft.intro === undefined ? {} : { intro: draft.intro }),
+    undoStillCurrent: canRestore,
     // The deleted row is gone: memory is the last copy of it.
     durability: "in-memory",
   });
   return restored ? id : null;
+}
+
+type OrdinaryDraftMirror = DraftState | NewConversationModalDraftPatch;
+
+/**
+ * Reconcile a confirmed ordinary pool delete against clean local content.
+ * A new-chat head read started before the delete can still be in flight.
+ */
+export function capturePoolDraftMirrorDeletion(
+  row: PoolDraftRow,
+): (() => void) | null {
+  if (row.kind === "landing" || row.ownerHostId === POOL_HOST_ID) return null;
+  const read =
+    row.kind === "chat"
+      ? () => readComposerDraftSnapshot(row)
+      : () =>
+          useNewConversationModalStore.getState().draftPatchesByEpicId[
+            row.epicId
+          ];
+  const atPress = read();
+  if (
+    atPress?.draftId === row.id &&
+    !poolDeleteMatchesMirror(row, atPress, undefined)
+  ) {
+    return null;
+  }
+  return () => {
+    // The live mirror is responsible for its own tombstones and successors.
+    if (hasDraftMirrorSession(row.ownerHostId)) return;
+    const current = read();
+    if (
+      current?.draftId === row.id &&
+      !poolDeleteMatchesMirror(row, current, atPress)
+    ) {
+      return;
+    }
+    if (row.kind === "chat") {
+      if (current?.draftId === row.id) {
+        applyComposerHostDeleteAtAddress(row, row.id);
+      }
+      return;
+    }
+    const held = findNewChatByDraftId(row.id);
+    if (held === null || held.epicId === row.epicId) {
+      applyNewChatHostDelete(row.id);
+    }
+  };
+}
+
+function poolDeleteStillMatchesPress(
+  row: PoolDraftRow,
+  atPress: OrdinaryDraftMirror,
+  current: OrdinaryDraftMirror,
+): boolean {
+  // A caret change or a refreshed copy of the published head can land
+  // while Delete is in flight without adding a local edit.
+  return (
+    current.generation === atPress.generation &&
+    ((current.revision === atPress.revision &&
+      current.hostRevision === atPress.hostRevision &&
+      current.content === atPress.content) ||
+      poolDraftMirrorHasPublishedContent(row, current))
+  );
+}
+
+function poolDeleteMatchesMirror(
+  row: PoolDraftRow,
+  mirror: OrdinaryDraftMirror,
+  atPress: OrdinaryDraftMirror | undefined,
+): boolean {
+  if (
+    mirror.ownerHostId !== row.ownerHostId ||
+    mirror.generation > mirror.syncedGeneration
+  ) {
+    return false;
+  }
+  if (atPress?.draftId === row.id) {
+    return poolDeleteStillMatchesPress(row, atPress, mirror);
+  }
+  // A caret move also advances recency, without changing the draft.
+  return (
+    mirror.lastTouchedAt <= row.lastTouchedAt ||
+    poolDraftMirrorHasPublishedContent(row, mirror)
+  );
+}
+
+function poolDraftMirrorHasPublishedContent(
+  row: PoolDraftRow,
+  mirror: OrdinaryDraftMirror,
+): boolean {
+  if (
+    mirror.content === null ||
+    !sameDraftHostContent(mirror.content, row.poolDraft.portable.content)
+  ) {
+    return false;
+  }
+  if (!("settings" in mirror)) return true;
+  const { workspace, portable } = row.poolDraft;
+  return (
+    sameNullableChatRunSettings(
+      mirror.settings,
+      runSettingsFromDraftEcho(portable.runSettings, mirror.settings),
+    ) &&
+    (mirror.workspace === workspace ||
+      (mirror.workspace !== null &&
+        workspace !== null &&
+        sameLandingDraftWorkspace(mirror.workspace, workspace)))
+  );
 }
 
 /**

@@ -112,7 +112,7 @@ const navigate = (() =>
 function hostDocument(
   id: string,
   revision: number,
-  overrides: Partial<DraftDocument> = {},
+  overrides: Partial<DraftDocument>,
 ): Extract<DraftDocument, { kind: "landing" }> {
   const base = landingDocument(id, revision, "");
   return {
@@ -141,7 +141,9 @@ function markedRows(): LandingDraftTab[] {
 }
 
 /** The synced draft is this device's open, active, resumed draft and its tab. */
-function openAdoptedAsResume(document = hostDocument(ADOPTED, 3)): void {
+function openAdoptedAsResume(
+  document: Extract<DraftDocument, { kind: "landing" }>,
+): void {
   expect(applyLandingHostDocuments([document])).toEqual([{ taken: true }]);
   const ref = { kind: "draft" as const, id: document.draftId };
   useLandingDraftStore.setState({
@@ -204,7 +206,7 @@ describe.each(["task", "factory"] as const)(
   "New %s over an empty synced draft on the mobile app",
   (kind) => {
     it("marks a fresh draft, and the synced one is closed on this device", () => {
-      openAdoptedAsResume();
+      openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
 
       press(kind);
 
@@ -221,7 +223,7 @@ describe.each(["task", "factory"] as const)(
     });
 
     it("keeps the marker and the upload when the synced draft's document is replayed while it is held", () => {
-      openAdoptedAsResume();
+      openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
       press(kind);
       const fresh = markedRows().at(0);
       if (fresh === undefined) throw new Error("expected a marked draft");
@@ -232,12 +234,12 @@ describe.each(["task", "factory"] as const)(
 
       const release = runtime.beginWork();
       runtime.setSnapshot(PENDING_FILE, null);
-      expect(applyLandingHostDocuments([hostDocument(ADOPTED, 3)])).toEqual([
-        { taken: true },
-      ]);
+      expect(applyLandingHostDocuments([hostDocument(ADOPTED, 3, {})])).toEqual(
+        [{ taken: true }],
+      );
       expect(
         applyLandingHostDocument(
-          hostDocument(ADOPTED, 3),
+          hostDocument(ADOPTED, 3, {}),
           EMPTY_LANDING_DRAFT_CONTENT,
         ),
       ).toBe(true);
@@ -257,7 +259,7 @@ describe.each(["task", "factory"] as const)(
     });
 
     it("keeps the marker and the upload when the replay comes before anything is typed", () => {
-      openAdoptedAsResume();
+      openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
       press(kind);
       const fresh = markedRows().at(0);
       if (fresh === undefined) throw new Error("expected a marked draft");
@@ -265,7 +267,7 @@ describe.each(["task", "factory"] as const)(
       const runtime = draftRuntimeRegistry.getOrHydrate(fresh.id);
       if (runtime === null) throw new Error("expected a runtime");
 
-      applyLandingHostDocuments([hostDocument(ADOPTED, 3)]);
+      applyLandingHostDocuments([hostDocument(ADOPTED, 3, {})]);
       runtime.setSnapshot(COMPLETE_FILE, null);
       draftRuntimeRegistry.flushAll();
 
@@ -277,7 +279,7 @@ describe.each(["task", "factory"] as const)(
     });
 
     it("pressing it again lands on the same marked draft, and a plain new-draft activation resumes it", () => {
-      openAdoptedAsResume();
+      openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
       press(kind);
       const fresh = markedRows().at(0);
       if (fresh === undefined) throw new Error("expected a marked draft");
@@ -299,7 +301,7 @@ describe.each(["task", "factory"] as const)(
     });
 
     it("lists no empty closed synced draft in the Drafts list", () => {
-      openAdoptedAsResume();
+      openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
       press(kind);
 
       const listed = [
@@ -326,7 +328,7 @@ describe.each(["task", "factory"] as const)(
   "New %s over a synced empty draft that work is still reaching",
   (kind) => {
     it("resumes it for an edit the editor has not written yet, keeping the edit", () => {
-      openAdoptedAsResume();
+      openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
       const runtime = draftRuntimeRegistry.getOrHydrate(ADOPTED);
       if (runtime === null) throw new Error("expected a runtime");
       runtime.setSnapshot(TYPED, null);
@@ -341,7 +343,7 @@ describe.each(["task", "factory"] as const)(
     });
 
     it("resumes it while an upload is held, keeping what lands", () => {
-      openAdoptedAsResume();
+      openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
       const runtime = draftRuntimeRegistry.getOrHydrate(ADOPTED);
       if (runtime === null) throw new Error("expected a runtime");
       const release = runtime.beginWork();
@@ -372,7 +374,7 @@ describe("what the press still does as before", () => {
   });
 
   it("resumes a synced draft that has text, and does not mark it", () => {
-    const document = hostDocument(ADOPTED, 3);
+    const document = hostDocument(ADOPTED, 3, {});
     openAdoptedAsResume({
       ...document,
       portable: { ...document.portable, content: TYPED },
@@ -387,7 +389,7 @@ describe("what the press still does as before", () => {
 
   it("mints a fresh marked draft off mobile, as before", () => {
     setMobileApp(false);
-    openAdoptedAsResume();
+    openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
 
     press("task");
 
@@ -457,7 +459,7 @@ describe.each(["task", "factory"] as const)(
     });
 
     it("opens a fresh Personal draft and leaves the synced Team one to the mirror", async () => {
-      openAdoptedAsResume();
+      openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
       markAsTeam(ADOPTED);
       await rehydrate();
       const before = rowOf(ADOPTED);
@@ -511,7 +513,7 @@ describe.each(["task", "factory"] as const)(
     it.each(["an unwritten edit", "an upload hold"] as const)(
       "reopens a synced Team draft with %s in place",
       (work) => {
-        openAdoptedAsResume();
+        openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
         markAsTeam(ADOPTED);
         const runtime = draftRuntimeRegistry.getOrHydrate(ADOPTED);
         if (runtime === null) throw new Error("expected a runtime");

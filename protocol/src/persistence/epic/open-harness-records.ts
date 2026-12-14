@@ -56,8 +56,11 @@ import {
   steerBlockSchema,
   subAgentBlockSchema,
   textBlockSchema,
+  textBlockSchemaPreExternalReply,
   todoBlockSchema,
   toolCallBlockSchema,
+  toolCallBlockSchemaPreExternalReply,
+  toolCallBlockSchemaPreConnectorProposal,
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreQuotedPerson,
@@ -75,6 +78,7 @@ import {
   assistantMessageSchemaPreFeedbackOrigin,
   assistantMessageSchemaPreMultiSelect,
   userMessageSchema,
+  userMessageSchemaPreExternal,
   userMessageSchemaPreCanvas,
   userMessageSchemaPreConversation,
   userMessageSchemaPreSlack,
@@ -144,6 +148,12 @@ export const openTextBlockSchema = lazySchema(() =>
 );
 export type OpenTextBlock = z.infer<typeof openTextBlockSchema>;
 
+export const openTextBlockSchemaPreExternalReply = lazySchema(() =>
+  textBlockSchemaPreExternalReply.extend({
+    providerNotice: openProviderNoticeMetadataSchema.nullable().default(null),
+  }),
+);
+
 export const openPlanSourceSchema = lazySchema(() =>
   planSourceSchema.extend({
     harnessId: openHarnessIdSchema,
@@ -168,7 +178,7 @@ export type OpenSteerBlock = z.infer<typeof openSteerBlockSchema>;
 
 export const openContentBlockSchemaPreHtml = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreArtifact,
     fileChangeBlockSchemaPreRequest,
@@ -188,7 +198,7 @@ export const openContentBlockSchemaPreHtml = lazySchema(() =>
 
 export const openContentBlockSchemaPreArtifact = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreArtifact,
     fileChangeBlockSchemaPreRequest,
@@ -208,7 +218,7 @@ export const openContentBlockSchemaPreArtifact = lazySchema(() =>
 /** Open blocks before the not-applied outcome flag. */
 export const openContentBlockSchemaPreNotApplied = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreBotSendReceipt,
     fileChangeBlockSchemaPreRequest,
@@ -229,7 +239,7 @@ export const openContentBlockSchemaPreNotApplied = lazySchema(() =>
 /** Open blocks `chat.subscribe@1.44` ships: a tool call without 1.45's feedback draft origin. */
 export const openContentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackOrigin,
     fileChangeBlockSchemaPreRequest,
@@ -252,7 +262,7 @@ export const openContentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
  * which `open-harness-wire.test.ts` enforces by comparing member sets.
  */
 const openBlockOptionsBeforeToolCall = [
-  openTextBlockSchema,
+  openTextBlockSchemaPreExternalReply,
   reasoningBlockSchema,
 ] as const;
 const openBlockOptionsBeforeApprovalPreRequest = [
@@ -331,9 +341,29 @@ const openContentBlockSchemaPreRequest = lazySchema(() =>
     ...openBlockOptionsAfterApproval,
   ]),
 );
-export const openContentBlockSchema = lazySchema(() =>
+const openContentBlockSchemaPreExternalReply = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPreExternalReply,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApproval,
+  ]),
+);
+const openContentBlockSchemaPreConnectorProposal = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchemaPreConnectorProposal,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApproval,
+  ]),
+);
+export const openContentBlockSchema = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
     toolCallBlockSchema,
     ...openBlockOptionsBeforeApproval,
     approvalBlockSchema,
@@ -349,7 +379,7 @@ export type OpenContentBlock = z.infer<typeof openContentBlockSchema>;
  */
 const openContentBlockSchemaPreConversationImages = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackOrigin,
     fileChangeBlockSchemaPreRequest,
@@ -373,7 +403,7 @@ const openContentBlockSchemaPreConversationImages = lazySchema(() =>
  */
 export const openContentBlockSchemaPreConversationMessage = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackOrigin,
     fileChangeBlockSchemaPreRequest,
@@ -394,7 +424,7 @@ export const openContentBlockSchemaPreConversationMessage = lazySchema(() =>
 /** Open blocks through `chat.subscribe@1.41`, before the feedback-draft stamp. */
 export const openContentBlockSchemaPreFeedbackDraft = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackDraft,
     fileChangeBlockSchemaPreRequest,
@@ -420,7 +450,7 @@ export const openContentBlockSchemaPreFeedbackDraft = lazySchema(() =>
  */
 export const openContentBlockSchemaPreDelivery = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreDelivery,
     fileChangeBlockSchemaPreRequest,
@@ -478,6 +508,25 @@ export const openUserMessageSchema = lazySchema(() =>
   z
     .object({
       ...userMessageSchema.shape,
+      sender: openUserMessageSenderSchema,
+    })
+    .superRefine((message, ctx) => {
+      if (
+        message.sender.type === userMessageSenderTypeFor(message.message.kind)
+      )
+        return;
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["message", "kind"],
+        message: "User message sender.type must match message.kind.",
+      });
+    }),
+);
+/** The user row through chat.subscribe 1.54, before external senders. */
+export const openUserMessageSchemaPreExternal = lazySchema(() =>
+  z
+    .object({
+      ...userMessageSchemaPreExternal.shape,
       sender: openUserMessageSenderSchema,
     })
     .superRefine((message, ctx) => {
@@ -586,14 +635,14 @@ export const openMessageSchemaPreNotApplied = lazySchema(() =>
 /** The open row `chat.subscribe@1.44` ships: images on a resume trigger, no feedback draft leaves. */
 export const openMessageSchemaPreFeedbackOrigin = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreExternal,
     openAssistantMessageSchemaPreFeedbackOrigin,
   ]),
 );
 /** The open rows through chat.subscribe@1.47. */
 export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreExternal,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreSandboxSetupProposal),
     }),
@@ -602,7 +651,7 @@ export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
 /** The open rows `chat.subscribe@1.48` and `@1.49` ship: no sandbox created stamp, no quoted person message. */
 export const openMessageSchemaPreSandbox = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreExternal,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreSandbox),
     }),
@@ -611,7 +660,7 @@ export const openMessageSchemaPreSandbox = lazySchema(() =>
 /** The open rows `chat.subscribe@1.50` ships: the shell stamp names no host, and no quoted person message. */
 export const openMessageSchemaPreRemoteShell = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreExternal,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreRemoteShell),
     }),
@@ -620,7 +669,7 @@ export const openMessageSchemaPreRemoteShell = lazySchema(() =>
 /** The open rows `chat.subscribe@1.51` ships: shell stamps that name their host, and no quoted person message. */
 export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreExternal,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreQuotedPerson),
     }),
@@ -629,7 +678,7 @@ export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
 /** The open rows `chat.subscribe@1.52` ships: the quoted person message, and no reaction stamp. */
 export const openMessageSchemaPrePersonReaction = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreExternal,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPrePersonReaction),
     }),
@@ -638,9 +687,25 @@ export const openMessageSchemaPrePersonReaction = lazySchema(() =>
 /** The open rows `chat.subscribe@1.53` ships: the reaction stamp, and no request stamp. */
 export const openMessageSchemaPreRequest = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreExternal,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreRequest),
+    }),
+  ]),
+);
+export const openMessageSchemaPreExternal = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchemaPreExternal,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreExternalReply),
+    }),
+  ]),
+);
+export const openMessageSchemaPreConnectorProposal = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreConnectorProposal),
     }),
   ]),
 );
@@ -653,7 +718,7 @@ export const openMessageSchema = lazySchema(() =>
 /** The open row `chat.subscribe@1.43` ships: no images on a resume trigger. */
 export const openMessageSchemaPreConversationImages = lazySchema(() =>
   z.discriminatedUnion("role", [
-    openUserMessageSchema,
+    openUserMessageSchemaPreExternal,
     openAssistantMessageSchemaPreConversationImages,
   ]),
 );

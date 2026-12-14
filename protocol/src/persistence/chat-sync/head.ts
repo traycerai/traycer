@@ -425,8 +425,21 @@ export const CHAT_SYNC_SLACK_MESSAGE_READER_FLOOR: SchemaVersion = {
   minor: 13,
 };
 
+/** Older readers cannot decode the external sender payload in a message or queue. */
+export const CHAT_SYNC_EXTERNAL_MESSAGE_READER_FLOOR: SchemaVersion = {
+  major: 1,
+  minor: 22,
+};
+
 /** The floor a user payload demands, or `null` when every supported reader decodes it. */
 function readerFloorForUserPayload(payload: unknown): SchemaVersion | null {
+  if (
+    typeof payload === "object" &&
+    payload !== null &&
+    "kind" in payload &&
+    payload.kind === "external"
+  )
+    return CHAT_SYNC_EXTERNAL_MESSAGE_READER_FLOOR;
   if (
     typeof payload === "object" &&
     payload !== null &&

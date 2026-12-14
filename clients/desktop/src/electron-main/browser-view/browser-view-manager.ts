@@ -984,7 +984,7 @@ export class BrowserViewManager {
   }
 
   async startPipCapture(
-    windowId: string,
+    _windowId: string,
     input: PipCaptureStartInput,
     onFrame: (payload: PipCaptureIpcPayload) => void,
   ): Promise<boolean> {

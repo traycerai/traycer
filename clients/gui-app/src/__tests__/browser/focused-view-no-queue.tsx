@@ -103,7 +103,7 @@ declare global {
 }
 useSettingsStore.getState().setTheme("dark");
 
-function FocusedViewNoQueueFixture(): ReactElement {
+export function FocusedViewNoQueueFixture(): ReactElement {
   const [pickerStore] = useState(() => createComposerPickerStore());
   const [queue, setQueue] = useState<OpenChatQueueState>(
     PAUSED

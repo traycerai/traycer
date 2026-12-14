@@ -1,3 +1,4 @@
+import { stageRetryTargetsGone } from "@traycer-clients/shared/undelivered-sends-operations";
 import type { PendingSandboxObservation } from "./pending-sandbox-observation";
 
 /** Durable intent and its current blocker are separate: repair never changes identity. */
@@ -135,6 +136,7 @@ export interface PendingSendFacts {
   readonly stageStatus: "missing" | "staged" | "creating" | "handoff";
   /** The stage's sandbox rested on its own while its delivery waited. */
   readonly stageRested: boolean;
+  readonly stageGone: boolean;
 }
 /** Missing observations grant no authority and authorize no network operation. */
 export const UNKNOWN_PENDING_SEND_FACTS: PendingSendFacts = {
@@ -164,6 +166,7 @@ export const UNKNOWN_PENDING_SEND_FACTS: PendingSendFacts = {
   epicConfirmed: false,
   stageStatus: "missing",
   stageRested: false,
+  stageGone: false,
 };
 export type PendingSendEffect =
   | "confirm-epic"
@@ -1065,6 +1068,7 @@ function stageRetryAllowed(
   if (
     state.phase !== "waiting" ||
     state.blocker === "stop" ||
+    stageRetryTargetsGone(action, facts.stageGone) ||
     facts.durableClaim
   )
     return false;
@@ -1122,11 +1126,13 @@ function retryStage(
   );
 }
 
-/** A refused mailbox intent is acknowledged and cannot replace the real observation. */
+/** An obsolete target never consumes a mailbox. Other refusals still acknowledge it. */
 function consumeRetry(
   state: PendingSendState,
   facts: PendingSendFacts,
 ): PendingSendTransition {
+  if (stageRetryTargetsGone(facts.retryAction, facts.stageGone))
+    return activeTransition(state, facts.retryObservation, facts);
   const event = PENDING_STAGE_RETRY_EVENTS[facts.retryAction];
   const requested = activeTransition(state, event, facts);
   const decision = requested.effects.includes("retry")

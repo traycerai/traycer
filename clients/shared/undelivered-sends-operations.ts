@@ -267,6 +267,7 @@ export function applyUndeliveredSendWrites(
                 parseRecord(next.get(write.guard.stageKey)),
                 write.guard.userId,
                 write.guard.clientRequestId,
+                request,
               );
         return holds ? set(write.key, write.value) : "refused";
       }
@@ -384,6 +385,11 @@ export function dispatchRetryHolds(
   );
 }
 
+/** Only attempts aimed at the vanished sandbox lose their Retry action. */
+export function stageRetryTargetsGone(action: unknown, gone: boolean): boolean {
+  return gone && (action === "retry-stage" || action === "retry-creation");
+}
+
 /**
  * A stage retry is for this account's undispatched, unended, unstopped send,
  * on the create the stage still holds.
@@ -393,15 +399,26 @@ export function stageRetryHolds(
   stage: JsonRecord | null,
   userId: string | null,
   clientRequestId: string | null,
+  request: JsonRecord | null,
 ): boolean {
+  if (stage === null || request === null) return false;
+  const failure = asRecord(stage.failure);
+  const gone = failure?.kind === "failed" && failure.gone === true;
   return (
+    typeof request.id === "string" &&
+    request.id.length > 0 &&
+    request.clientRequestId === clientRequestId &&
+    (request.userId === undefined || request.userId === userId) &&
+    !stageRetryTargetsGone(request.action, gone) &&
     send !== null &&
+    send.returnRequested === undefined &&
+    (!Object.hasOwn(send, "landingSource") ||
+      (send.epicConfirmed === true && request.userId === userId)) &&
     send.userId === userId &&
     send.delivery === null &&
     (send.dispatch === null || send.dispatch === undefined) &&
     send.ended !== true &&
     send.stopRequested !== true &&
-    stage !== null &&
     stage.clientRequestId === clientRequestId
   );
 }

@@ -896,7 +896,7 @@ async function executeAction(
         contenderOptions,
         createServiceController(),
         serviceLabelFor(environment),
-        { force: false },
+        { stagedUpdate: false, force: false },
         "unconditional",
       );
       return;

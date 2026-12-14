@@ -75,6 +75,7 @@ function answer(situation: Situation): ChatPowers {
       : { ...DONE, ...(situation.result ?? {}) };
   return chatPowersIn(
     {
+      epicId: "epic-answer",
       chats: { byId: rows, allIds: Object.keys(rows) },
       chatMigration: {
         generation: result === null ? null : "generation-1",

@@ -6,6 +6,7 @@ interface LandingDraftRetirement {
   readonly sequence: number;
   readonly hostDeleteConfirmedAt: number | null;
   readonly taken?: TakenDraftHostFence;
+  readonly stagedScopeHash?: string;
 }
 
 export interface TakenDraftHostFence {
@@ -33,7 +34,7 @@ export const EMPTY_LANDING_DRAFT_RETIREMENTS: LandingDraftRetirements = {
 export function retireLandingDraftId(
   ledger: LandingDraftRetirements,
   draftId: string,
-  taken: TakenDraftHostFence | undefined,
+  proof: TakenDraftHostFence | { readonly stagedScopeHash: string } | undefined,
 ): LandingDraftRetirements {
   if (ledger.entries.has(draftId)) return ledger;
   const sequence = ledger.sequence + 1;
@@ -41,7 +42,11 @@ export function retireLandingDraftId(
   entries.set(draftId, {
     sequence,
     hostDeleteConfirmedAt: null,
-    ...(taken === undefined ? {} : { taken }),
+    ...(proof === undefined
+      ? {}
+      : "stagedScopeHash" in proof
+        ? { stagedScopeHash: proof.stagedScopeHash }
+        : { taken: proof }),
   });
   return { ...ledger, sequence, entries };
 }
@@ -170,6 +175,13 @@ function readEntry(value: unknown, now: number): LandingDraftRetirement | null {
       sequence: value.sequence,
       hostDeleteConfirmedAt: confirmedAt,
       ...readTakenFence(value.taken),
+      // An unknown or damaged extension still fences the retired ID, but
+      // cannot establish that a particular staged send retired it.
+      ...(value.taken === undefined &&
+      typeof value.stagedScopeHash === "string" &&
+      /^[a-f0-9]{64}$/.test(value.stagedScopeHash)
+        ? { stagedScopeHash: value.stagedScopeHash }
+        : {}),
     };
   if (
     confirmedAt === undefined &&

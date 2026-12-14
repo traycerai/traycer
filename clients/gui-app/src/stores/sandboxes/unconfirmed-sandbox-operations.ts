@@ -11,19 +11,20 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 
-interface Press {
+export interface SandboxOperationPress {
   /** The server identifies an attempt by its own start, independent of this device's clock. */
   readonly previousAt: number | null;
   readonly source: SandboxSummary["state"];
 }
 
 interface Unconfirmed {
+  readonly pressId?: string;
   readonly name: string;
   readonly evidence: SandboxOperationEvidence;
   /** A read already on the wire cannot settle a later press. */
   readonly after: number;
   /** A server observation has no local press. An unreadable source has no baseline. */
-  readonly press: Press | null;
+  readonly press: SandboxOperationPress | null;
   /** The observed operation's start, for a hold the server reported. */
   readonly observedAt?: number;
   /** A row cannot repeat a guarded batch request as an ordinary Destroy. */
@@ -40,7 +41,7 @@ interface Moving {
   readonly previousAt: number | undefined;
 }
 
-export type Tracked = Unconfirmed | Moving;
+type Tracked = Unconfirmed | Moving;
 type Operations = ReadonlyMap<string, Tracked>;
 
 let readSequence = 0;
@@ -123,15 +124,16 @@ export function takeSandboxResend(
 /** A saved wake can outlive the in-memory row. Restore its claim on a
  * restart, but never replace a different operation observed in this window. */
 export function takeWakeResend(
-  client: QueryClient,
-  userId: string | null,
+  { client, userId }: { client: QueryClient; userId: string | null },
   row: SandboxSummary,
   wake: {
     readonly evidence?: SandboxOperationEvidence;
+    readonly pressId?: string;
     readonly source?: SandboxSummary["state"];
     readonly previousAt?: number;
     readonly resent?: true;
   },
+  reserve: (verb: "start" | "resume", press: SandboxOperationPress) => boolean,
 ): "start" | "resume" | null {
   const { evidence, source } = wake;
   if (
@@ -143,18 +145,20 @@ export function takeWakeResend(
   )
     return null;
   const held = operations(client).getState().get(key(userId, row.id));
+  if (held && !sameLostWake(held, evidence.verb, source, wake)) return null;
+  // A queue and a composer can check the same loss. Reserve durably before
+  // spending the in-memory repeat so a refused save can be checked again.
+  const press = { previousAt: wake.previousAt ?? null, source };
+  if (!reserve(evidence.verb, press)) return null;
   if (held) {
-    if (
-      !sameLostWake(held, evidence.verb, source, wake.previousAt) ||
-      !takeSandboxResend(client, userId, row.id, held)
-    )
-      return null;
+    if (!takeSandboxResend(client, userId, row.id, held)) return null;
   } else {
     rememberSandboxOperation(client, userId, row.id, {
       name: row.displayName,
+      pressId: wake.pressId,
       evidence,
       after: sandboxReadBoundary(),
-      press: { previousAt: wake.previousAt ?? null, source },
+      press,
       resent: true,
     });
   }
@@ -165,13 +169,15 @@ function sameLostWake(
   held: Tracked,
   verb: "start" | "resume",
   source: SandboxSummary["state"],
-  previousAt: number | undefined,
+  wake: { readonly pressId?: string; readonly previousAt?: number },
 ): boolean {
   return (
     held.evidence !== null &&
+    !held.resent &&
+    (!held.pressId || !wake.pressId || held.pressId === wake.pressId) &&
     held.evidence.verb === verb &&
     held.press?.source === source &&
-    held.press.previousAt === (previousAt ?? null)
+    held.press.previousAt === (wake.previousAt ?? null)
   );
 }
 

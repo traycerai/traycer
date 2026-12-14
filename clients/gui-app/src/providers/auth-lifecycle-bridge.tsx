@@ -6,6 +6,7 @@ import { disposeAllTerminalSessions } from "@/lib/registries/terminal-session-re
 import { disposeAllOpenEpicSessions } from "@/lib/registries/epic-session-registry";
 import { clearSessionCreatedEpics } from "@/lib/epics/session-created-epics";
 import { clearLandedInitialChats } from "@/lib/epics/landed-initial-chats";
+import { clearNewTaskBots } from "@/lib/bots-in-tasks/new-task-bot";
 import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { forgetLocalDiscovery } from "@traycer-clients/shared/host-transport/remote/local-fallback-stream-client";
@@ -89,6 +90,7 @@ export function EpicSessionLifecycleBridge(
       // identity's create markers.
       clearSessionCreatedEpics();
       clearLandedInitialChats();
+      clearNewTaskBots();
       // An agent started for a draft runs as the outgoing account.
       closeAllNewChatPrestarts();
       // A released computer this window remembered was the outgoing person's.

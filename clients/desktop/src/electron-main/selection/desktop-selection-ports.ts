@@ -1373,7 +1373,6 @@ export interface DesktopLocalHostOutageSignalOptions {
  * never reports completion cannot pin a host in `restarting-expected`.
  */
 export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
-  private readonly options: DesktopLocalHostOutageSignalOptions;
   private busy = false;
   /**
    * Whether a live broadcast tick has landed. The initial `readStatus()` is a
@@ -1388,7 +1387,6 @@ export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
   private readonly unsubscribe: () => void;
 
   constructor(options: DesktopLocalHostOutageSignalOptions) {
-    this.options = options;
     this.unsubscribe = options.subscribe((status) => {
       this.observedBroadcast = true;
       this.apply(status.mutation !== null);

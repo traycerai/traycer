@@ -1,6 +1,5 @@
-import { z } from "zod";
+import { landingDraftIntroSchema } from "@traycer-clients/shared/landing-draft-intro";
 import {
-  TASK_LIST_BADGE_COLORS,
   type TaskListBadgeColor,
   type TaskListBucket,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
@@ -41,27 +40,20 @@ export interface LandingDraftIntro {
   readonly provisional?: true;
 }
 
-const landingDraftIntroSchema = z.object({
-  kind: z.enum(["task", "factory"]),
-  environment: z.object({
-    id: z.string(),
-    bucket: z.enum(["personal", "team", "local"]),
-    ownerId: z.string().nullable(),
-    hostId: z.string().nullable(),
-  }),
-  badgeColor: z.enum(TASK_LIST_BADGE_COLORS).nullable(),
-  openedAt: z.number(),
-  accountId: z.string().nullable(),
-  hostId: z.string().nullable(),
-  provisional: z.literal(true).optional(),
-});
-
-/** A stored marker, or `null` for one that does not read as one. */
+/**
+ * A stored marker, or `null` for one that does not read as one. A new
+ * factory's marker, which no control starts any longer, reads as a new task
+ * under the same environment: a factory is a task with its Factory label
+ * ticked.
+ */
 export function parseLandingDraftIntro(
   value: unknown,
 ): LandingDraftIntro | null {
   const parsed = landingDraftIntroSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success) return null;
+  return parsed.data.kind === "factory"
+    ? { ...parsed.data, kind: "task", badgeColor: null }
+    : parsed.data;
 }
 
 /**

@@ -4,7 +4,7 @@ import type {
   BrowserTabInfo,
 } from "@traycer/protocol/host/browser/contracts";
 
-import { annotationStalenessHint } from "@/lib/browser-view/annotation/browser-annotation-staleness";
+import { annotationStalenessHint } from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   sessionInfo,

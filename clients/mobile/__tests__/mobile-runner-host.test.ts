@@ -865,6 +865,7 @@ describe("MobileRunnerHost", () => {
         environmentId: "env-1",
         serverId: "mcp-test-server",
       },
+      null,
     );
     expect(environmentOutcome).toEqual({ outcome: "saved", reason: null });
 

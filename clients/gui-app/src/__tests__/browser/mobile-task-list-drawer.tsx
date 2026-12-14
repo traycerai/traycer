@@ -22,6 +22,7 @@ import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { MobileTaskListDrawer } from "@/components/layout/shell/mobile-task-list-drawer";
+import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -86,6 +87,13 @@ declare global {
     __mobileTaskListDrawerProbe?: {
       readonly ready: boolean;
       readonly setTheme: (mode: "light" | "dark", preset: ThemePreset) => void;
+      /** The open draft's marker: its kind, and the environment it was started under. */
+      readonly activeDraftIntro: () => {
+        readonly kind: string;
+        readonly environmentId: string;
+        readonly bucket: string;
+        readonly ownerId: string | null;
+      } | null;
     };
   }
 }
@@ -398,6 +406,22 @@ window.__mobileTaskListDrawerProbe = {
     useSettingsStore.getState().setTheme(mode);
     useSettingsStore.getState().setThemePreset(preset);
   },
+  activeDraftIntro: () => {
+    const draftId = useTabsStore
+      .getState()
+      .activeItemId?.replace(/^tab:draft:/, "");
+    const intro = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId)?.intro;
+    return intro === undefined
+      ? null
+      : {
+          kind: intro.kind,
+          environmentId: intro.environment.id,
+          bucket: intro.environment.bucket,
+          ownerId: intro.environment.ownerId,
+        };
+  },
 };
 
 export function Fixture(): ReactNode {
@@ -405,6 +429,7 @@ export function Fixture(): ReactNode {
     <FixtureOrganizationContext>
       <RootDndProvider>
         <TabNavigationRouteBridge />
+        <NewTaskActionHost />
         <AppColumnFrame
           placement="top"
           titleBand="header"
@@ -471,8 +496,18 @@ function buildRouter() {
     path: "/epics/$epicId/$tabId",
     component: () => null,
   });
+  const draftRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/draft/$draftId",
+    component: () => null,
+  });
   return createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, epicRoute, epicTabRoute]),
+    routeTree: rootRoute.addChildren([
+      indexRoute,
+      epicRoute,
+      epicTabRoute,
+      draftRoute,
+    ]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
 }

@@ -1560,15 +1560,9 @@ describe("<NewTerminalPicker /> focus-loss dismissal (MED4)", () => {
     expect(screen.queryByTestId("new-terminal-picker-popover")).not.toBeNull();
     const surfaceKey = tabSurfaceKey("new-terminal", tabId);
     const settingsRequested = Promise.withResolvers<void>();
-    const settingsAnswer = Promise.withResolvers<"unsupported">();
-    onTestFinished(() => settingsAnswer.resolve("unsupported"));
-    const { auth, deps } = stagedSandboxHarness(
-      {
-        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
-      },
-      true,
-      Date.now(),
-    );
+    const settingsAnswer = Promise.withResolvers<void>();
+    onTestFinished(() => settingsAnswer.resolve());
+    const { auth, deps } = stagedSandboxHarness({}, true, Date.now());
     const stop = vi.spyOn(auth, "runSandboxVerb");
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
     useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
@@ -1578,9 +1572,10 @@ describe("<NewTerminalPicker /> focus-loss dismissal (MED4)", () => {
       { taskId: null, resume: false },
       {
         ...deps,
-        readSettings: () => {
+        readSettings: async (hostId) => {
           settingsRequested.resolve();
-          return settingsAnswer.promise;
+          await settingsAnswer.promise;
+          return deps.readSettings(hostId);
         },
       },
     );
@@ -1599,7 +1594,7 @@ describe("<NewTerminalPicker /> focus-loss dismissal (MED4)", () => {
     );
     expect(stop).not.toHaveBeenCalled();
     await act(async () => {
-      settingsAnswer.resolve("unsupported");
+      settingsAnswer.resolve();
       await running;
     });
     await vi.waitFor(() => {

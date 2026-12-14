@@ -20,6 +20,10 @@ import { createComposerPickerStore } from "@/components/chat/composer/picker/com
 import type { ComposerExpansion } from "@/components/home/composer/composer-shell";
 import { ComposerShell } from "../composer-shell";
 import { ComposerFocusLayoutContext } from "../composer-focus-layout-context";
+import {
+  ComposerTopJoinContext,
+  type ComposerTopJoin,
+} from "../composer-top-join-context";
 import type { FileTransferDragOverlayVariant } from "@/lib/files/file-transfer-paths";
 
 afterEach(cleanup);
@@ -688,5 +692,56 @@ describe("ComposerShell browser keyboard", () => {
     installKeyboardOverBrowser();
     renderShellWithEditor(makeExpansion(true), FITTING_EDITOR);
     expect(slotOf()?.style.bottom).toBe("calc(300px + 1rem)");
+  });
+});
+
+describe("ComposerShell top join", () => {
+  afterEach(() => {
+    viewportMock.phone = false;
+  });
+
+  function renderWithTopJoin(
+    topJoin: ComposerTopJoin,
+    expansion: ComposerExpansion | null,
+  ): HTMLElement {
+    render(
+      <ComposerTopJoinContext value={topJoin}>
+        <ComposerShell
+          pickerStore={createComposerPickerStore()}
+          onDragOver={() => undefined}
+          onDrop={() => undefined}
+          onDragEnter={() => undefined}
+          onDragLeave={() => undefined}
+          dragOverlayVariant={null}
+          utilityRail={null}
+          attachmentsStrip={null}
+          editor={<div data-testid="composer-editor" />}
+          toolbar={<div />}
+          expansion={expansion}
+        />
+      </ComposerTopJoinContext>,
+    );
+    const el = document.querySelector("[data-composer-shell]");
+    if (!(el instanceof HTMLElement)) {
+      throw new Error("expected [data-composer-shell]");
+    }
+    return el;
+  }
+
+  it("squares the top corners when joined to the dock frame", () => {
+    const el = renderWithTopJoin("frame", null);
+    expect(classTokens(el)).toContain("rounded-t-none");
+  });
+
+  it("keeps rounded top corners when top join is null", () => {
+    const el = renderWithTopJoin(null, null);
+    expect(classTokens(el)).not.toContain("rounded-t-none");
+  });
+
+  it("keeps rounded top corners when joined to the dock frame while the phone sheet is expanded", () => {
+    viewportMock.phone = true;
+    const el = renderWithTopJoin("frame", makeExpansion(true));
+    expect(el.hasAttribute("data-composer-expanded")).toBe(true);
+    expect(classTokens(el)).not.toContain("rounded-t-none");
   });
 });

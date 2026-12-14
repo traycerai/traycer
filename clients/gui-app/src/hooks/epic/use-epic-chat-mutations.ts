@@ -20,8 +20,10 @@ import type {
   UpdateChatRunSettingsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   HostMethodVersionUnsatisfiedError,
+  HostRequestAbortedError,
   HostRpcError,
   toHostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -88,6 +90,7 @@ import {
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-targets";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -110,6 +113,22 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
  * on the wrong machine.
  */
 export type CreateChatMutationInput = CreateChatRequestV16;
+
+/**
+ * A durable sandbox dispatch's create. Only `request` is sent.
+ *
+ * `issueCurrent` is asked, with the client this mutation executes on, each
+ * time a frame could leave: at the host's queue and again at the attachment
+ * redispatch. `false` sends nothing and rejects as not sent. `null` adds no
+ * check.
+ */
+export interface PendingChatMutationInput {
+  readonly request: CreateChatMutationInput;
+  readonly issueCurrent:
+    | ((executing: HostClient<HostRpcRegistry> | null) => boolean)
+    | null;
+}
+
 interface CreateChatMutationContext {
   readonly hostId: string | null;
   /**
@@ -147,6 +166,7 @@ interface ChatRecordMutationContext {
   readonly hostId: string | null;
   readonly viewerHostId: string | null;
   readonly viewerUserId: string | null;
+  readonly viewerGeneration: number;
   /** Where the call went: the owner, or a live host standing in for it. */
   readonly servingHostId: string | null;
 }
@@ -188,7 +208,8 @@ function getChatMutationViewer(
 ): OpenEpicStoreHandle | null {
   if (
     ctx.viewerUserId === null ||
-    ctx.viewerUserId !== currentProfileUserId()
+    ctx.viewerUserId !== currentProfileUserId() ||
+    ctx.viewerGeneration !== currentViewerGeneration()
   ) {
     return null;
   }
@@ -280,7 +301,11 @@ export function useEpicCreateChatForHostClient(
   CreateChatMutationInput,
   CreateChatMutationContext
 > {
-  return useCreateChatForClient(client, null);
+  return useCreateChatForClient(
+    client,
+    null,
+    (request: CreateChatMutationInput) => ({ request, issueCurrent: null }),
+  );
 }
 
 /**
@@ -294,12 +319,17 @@ export function useEpicCreateChatForPendingSandbox(
   client: HostClient<HostRpcRegistry> | null,
   ownerUserId: string | null,
 ) {
-  return useCreateChatForClient(client, { ownerUserId });
+  return useCreateChatForClient(
+    client,
+    { ownerUserId },
+    (variables: PendingChatMutationInput) => variables,
+  );
 }
 
-function useCreateChatForClient(
+function useCreateChatForClient<TVariables>(
   client: HostClient<HostRpcRegistry> | null,
   ownerFence: { readonly ownerUserId: string | null } | null,
+  asPending: (variables: TVariables) => PendingChatMutationInput,
 ) {
   const queryClient = useQueryClient();
   // Read with no await before the send it guards takes its context.
@@ -309,20 +339,21 @@ function useCreateChatForClient(
     HostRpcRegistry,
     "epic.createChat",
     CreateChatMutationContext,
-    CreateChatMutationInput
+    TVariables
   >({
     client,
     method: "epic.createChat",
     // A thread needs 1.6 (which covers the annotations' 1.5): an older
     // host's schema strips `thread` and would make a plain chat instead.
-    requiredHostMethodVersion: (params) => {
+    requiredHostMethodVersion: (variables) => {
+      const params = asPending(variables).request;
       if ((params.thread ?? null) !== null)
         return CREATE_CHAT_THREAD_REQUIREMENT;
       return (params.initialMessage?.browserAnnotations?.length ?? 0) > 0
         ? CREATE_CHAT_ANNOTATION_REQUIREMENT
         : null;
     },
-    mapVariables: (params) => {
+    mapVariables: (variables) => {
       if (ownerAway()) {
         throw new HostRpcError({
           code: "RPC_ERROR",
@@ -333,6 +364,7 @@ function useCreateChatForClient(
           fatalDetails: null,
         });
       }
+      const params = asPending(variables).request;
       const clientHostId = client?.getActiveHostId() ?? null;
       refuseChatOnOlderComputer(params.epicId, params.hostId);
       if (clientHostId !== params.hostId) {
@@ -378,7 +410,8 @@ function useCreateChatForClient(
       };
       const hostId = client?.getActiveHostId() ?? null;
       if (client === null || hostId === null) return finish(response);
-      const content = variables.initialMessage?.content ?? null;
+      const content =
+        asPending(variables).request.initialMessage?.content ?? null;
       if (content === null) return finish(response);
       const hashes = hashOnlyImageHashes(content);
       if (hashes.length === 0) return finish(response);
@@ -387,6 +420,7 @@ function useCreateChatForClient(
       // wrong, and a hash whose re-upload fails here must not keep reading as
       // confirmed to the next message that carries it.
       invalidateDraftBlobConfirmations(hostId, hashes);
+      refuseStaleIssue(asPending(variables), client);
       // The press's own legs: once its sign-in ends, no image goes out.
       try {
         await putDraftBlobs(
@@ -403,14 +437,24 @@ function useCreateChatForClient(
       if (ownerAway()) return response;
       return finish(await redispatch());
     },
+    // Read by the transport at its queue and again before the frame is
+    // written, for the first send and for the redispatch above. The create
+    // carries no signal of its own, so the check rides a fresh one.
+    dispatchSignalFor: (variables) => {
+      const { issueCurrent } = asPending(variables);
+      return issueCurrent === null
+        ? undefined
+        : guardHostDispatch(AbortSignal.any([]), () => issueCurrent(client));
+    },
     options: {
       mutationKey: epicMutationKeys.createChat(),
       onMutate: () => ({
         hostId: client?.getActiveHostId() ?? null,
         ownerUserId: currentProfileUserId(),
       }),
-      onSuccess: (data, params, ctx) => {
+      onSuccess: (data, variables, ctx) => {
         if (ownerAway()) return;
+        const params = asPending(variables).request;
         // A REFUSAL ARRIVES HERE, not in `onError`, and it has to be read
         // BEFORE anything treats this body as a created chat. `@1.2` gave
         // `epic.createChat` a `refusal` key it has never had, and the released
@@ -454,8 +498,9 @@ function useCreateChatForClient(
         // is the one whose registry changed.
         invalidateEpicChatRecords(queryClient, ctx.hostId);
       },
-      onError: (error, variables) => {
+      onError: (error, input) => {
         if (ownerAway()) return;
+        const variables = asPending(input).request;
         releaseCreatedChat(variables);
         // Beside `releaseCreatedChat` and for the same reason: nothing else
         // would ever remove a deferred modal create's marker entry. No tile
@@ -505,6 +550,25 @@ function useCreateChatForClient(
       },
     },
   });
+}
+
+/**
+ * A stale issue sends no image bytes either: its draft may have been cleared
+ * or moved to another account. The host refused the first frame and created
+ * nothing, so this is the same not-sent result a fenced frame gets.
+ */
+function refuseStaleIssue(
+  input: PendingChatMutationInput,
+  client: HostClient<HostRpcRegistry>,
+): void {
+  if (input.issueCurrent?.(client) === false) {
+    throw new HostRequestAbortedError({
+      message: "This send is no longer current.",
+      requestId: "client-cancelled",
+      method: "epic.createChat",
+      mayHaveDispatched: false,
+    });
+  }
 }
 
 /**
@@ -806,6 +870,7 @@ function useEpicArchiveChatMutation(
         hostId: variables.hostId,
         viewerHostId: sessionClient?.getActiveHostId() ?? null,
         viewerUserId: currentProfileUserId(),
+        viewerGeneration: currentViewerGeneration(),
         servingHostId: route.servingHostId(variables),
       }),
       onSuccess: async (data, variables, ctx) => {
@@ -1189,6 +1254,7 @@ function useEpicDeleteChatMutation(
           hostId,
           viewerHostId,
           viewerUserId,
+          viewerGeneration: currentViewerGeneration(),
           ownerUserId,
           servingHostId: route.servingHostId(variables),
           cloudDeletionToken:
@@ -1278,7 +1344,8 @@ function useEpicDeleteChatMutation(
           handle !== null &&
           ownerHostId !== null &&
           ctx.ownerUserId !== null &&
-          ctx.viewerUserId === currentProfileUserId()
+          ctx.viewerUserId === currentProfileUserId() &&
+          ctx.viewerGeneration === currentViewerGeneration()
         ) {
           handle.store.getState().applyConfirmedChatMutation({
             kind: "remove",

@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useId, useMemo, type ReactNode } from "react";
 import { Paintbrush } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
@@ -8,6 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuShortcut,
 } from "@/components/ui/dropdown-menu";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
 import {
   namesHostOutsideSurface,
@@ -142,6 +143,73 @@ function EpicSweepLabelledButtonBody(props: {
         <span className="tabular-nums">{sweep.entryCount}</span>
       ) : null}
     </Button>
+  );
+}
+
+/**
+ * The task's worktree cleanup as an icon button with its name as its label,
+ * unavailable on the same terms as {@link EpicSweepMenuItem}, the count of
+ * worktrees it would list as a badge. It opens {@link EpicSweepMenuFlow},
+ * which its caller mounts.
+ */
+export function EpicSweepIconButton(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly onSelect: () => void;
+}): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="sweep icon button">
+      <EpicSweepIconButtonBody
+        epicId={props.epicId}
+        tabId={props.tabId}
+        onSelect={props.onSelect}
+      />
+    </StatusRowChromeBoundary>
+  );
+}
+
+function EpicSweepIconButtonBody(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly onSelect: () => void;
+}): ReactNode {
+  const sweep = useEpicSweep(props.epicId, props.tabId);
+  const countId = useId();
+  const counted = sweep.entryCount > 0;
+  return (
+    <TooltipWrapper
+      label="Clean up worktrees"
+      side="bottom"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      {/* A disabled button takes no pointer, so the label opens from here. */}
+      <span className="inline-flex">
+        <Button
+          type="button"
+          variant="muted"
+          size="icon-sm"
+          aria-label="Clean up worktrees"
+          aria-describedby={counted ? countId : undefined}
+          aria-haspopup={sweep.canSweep ? "dialog" : undefined}
+          data-testid="epic-sweep-icon-button"
+          disabled={!sweep.canSweep}
+          onClick={props.onSelect}
+          className="relative"
+        >
+          <Paintbrush />
+          {counted ? (
+            <span
+              id={countId}
+              data-testid="epic-sweep-icon-count"
+              className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-foreground/10 px-0.5 text-[0.625rem] leading-none text-foreground tabular-nums"
+            >
+              {sweep.entryCount}
+            </span>
+          ) : null}
+        </Button>
+      </span>
+    </TooltipWrapper>
   );
 }
 

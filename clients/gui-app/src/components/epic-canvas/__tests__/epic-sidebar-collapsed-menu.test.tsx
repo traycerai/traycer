@@ -114,11 +114,13 @@ vi.mock("@/components/epic-canvas/panels/epic-durability-plane", async () => ({
 
 vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", () => ({
   EpicUsageMenuItem: () => null,
+  EpicUsageIconButton: () => null,
   EpicUsageMenuDialog: () => null,
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-sweep-action", () => ({
   EpicSweepMenuItem: () => null,
+  EpicSweepIconButton: () => null,
   EpicSweepMenuFlow: () => null,
 }));
 
@@ -128,6 +130,7 @@ vi.mock("@/components/epic-canvas/panels/epic-write-commands-dialog", () => ({
 
 vi.mock("@/components/soundtrack/soundtrack-playback-controls", () => ({
   SoundtrackMenuItems: () => null,
+  SoundtrackMenuButton: () => null,
 }));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
@@ -358,6 +361,23 @@ describe("EpicSidebarColumn collapsed strip task menu", () => {
     expect(
       expandedStatuses.some((el) => el.textContent === recoveryWarning),
     ).toBe(true);
+    handle.dispose();
+  });
+
+  it("renders column header icons only when expanded, never in the collapsed strip", () => {
+    const handle = buildSessionHandle();
+    renderColumn(handle);
+
+    expect(screen.getByTestId("task-column-header-icons")).not.toBeNull();
+    expect(screen.getAllByTestId("task-panel-more")).toHaveLength(1);
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+
+    act(() => {
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
+    expect(screen.queryByTestId("task-column-header-icons")).toBeNull();
+    expect(screen.getAllByTestId("task-panel-more")).toHaveLength(1);
+    expect(screen.getAllByRole("status")).toHaveLength(1);
     handle.dispose();
   });
 });

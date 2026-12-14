@@ -36,12 +36,17 @@ import {
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
+// A marked send's record is written through main; legacy sends reach the store as before.
 import {
   pendingSandboxStageRunAllowed,
+  markedStageWakeRepeatSaved,
   holdPendingSandboxStageObservation,
   pendingSandboxStageObservation,
   recordPendingSandboxStageCreated,
   markPendingSandboxStageRowSeen,
+} from "@/lib/sandboxes/pending-stage-authority";
+import {
+  reserveStageWakeRepeat,
   usePendingSandboxSendStore,
   type PendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
@@ -94,6 +99,7 @@ import {
 } from "@/stores/home/landing-draft-owner-watch";
 import {
   handoffOwnerLive,
+  hasSavedApplyingStep,
   holdHandoffOwner,
   onHandoffOwnerGone,
   markStagedSandboxInUse,
@@ -124,7 +130,8 @@ export interface StagedSandboxRunDeps {
     | "getTeamEnvironment"
     | "listSandboxes"
     | "runSandboxVerb"
-  >;
+  > &
+    Partial<Pick<AuthService, "getStagedCreateCleanupOwner">>;
   readonly directory: HostDirectoryService;
   /** Tells the shell this account's host fleet changed (`requestFleetRefresh`). */
   readonly refreshFleet: () => void;
@@ -381,11 +388,16 @@ async function startRun(
 
 async function drivePreparedRun(
   run: Omit<StagedRun, "environmentId">,
-  stage: StagedSandbox,
+  previous: StagedSandbox,
   fresh: boolean,
   deps: StagedSandboxRunDeps,
 ): Promise<void> {
   const { surfaceKey, clientRequestId } = run;
+  // begin names a blank target and clears the previous run's failure.
+  // Keep that failure for recovery and guard the named target across the await.
+  const active = readStagedSandbox(surfaceKey);
+  if (active?.clientRequestId !== clientRequestId) return;
+  const stage = { ...previous, target: active.target };
   const environmentId =
     stage.target.kind === "new" &&
     sandboxAlreadyMade(stage, fresh, run.resume) === null
@@ -681,7 +693,8 @@ function stillCurrent(surfaceKey: string, clientRequestId: string): boolean {
 
 function report(surfaceKey: string, step: StagedSandboxStep): void {
   const stage = readStagedSandbox(surfaceKey);
-  if (stage === null || stage.step === step) return;
+  if (stage === null || (stage.step === step && !hasSavedApplyingStep(stage)))
+    return;
   useStagedSandboxStore.getState().report(surfaceKey, { step });
 }
 
@@ -742,6 +755,20 @@ async function startStagedRun(
   return made;
 }
 
+/** The stage is still creating this exact target for this request. */
+function creatingStageHolds(
+  stage: StagedSandbox | null,
+  clientRequestId: string,
+  target: StagedSandboxTarget,
+): boolean {
+  return (
+    stage !== null &&
+    stage.phase === "creating" &&
+    stage.clientRequestId === clientRequestId &&
+    stage.target === target
+  );
+}
+
 async function startTarget(
   run: StagedRun,
   target: StagedSandboxTarget,
@@ -771,12 +798,13 @@ async function startTarget(
       missingRowAfter: null,
     };
   }
-  // begin resolves a blank name before saving the request key.
-  const active = readStagedSandbox(surfaceKey);
-  if (active?.clientRequestId !== clientRequestId) return null;
+  if (
+    !creatingStageHolds(readStagedSandbox(surfaceKey), clientRequestId, target)
+  )
+    return null;
   const request = stagedSandboxCreateRequest(
     target.shape,
-    active.target.name,
+    target.name,
     environmentId,
     taskId,
     clientRequestId,
@@ -922,6 +950,14 @@ function retainCreateForCleanup(
   request: SandboxCreateRequest,
   deps: StagedSandboxRunDeps,
 ): Promise<SandboxCreateFetchResult> {
+  const cleanupOwner =
+    deps.auth.getStagedCreateCleanupOwner?.(session.userId) ?? null;
+  const currentForCleanup = (signingOut: boolean): boolean =>
+    sandboxSessionCurrent(session, deps.auth) ||
+    (signingOut &&
+      cleanupOwner !== null &&
+      settledForStartingAccount(session) &&
+      deps.auth.getStagedCreateCleanupOwner?.(session.userId) === cleanupOwner);
   const observe = trackStagedCreate(
     surfaceKey,
     clientRequestId,
@@ -931,7 +967,7 @@ function retainCreateForCleanup(
         return;
       const { sandboxId, hostId, state } = created;
       const orphaned = () =>
-        sandboxSessionCurrent(session, deps.auth) &&
+        currentForCleanup(signingOut) &&
         !sandboxPickedForUse(sandboxId, hostId);
       if (!orphaned()) return;
       if (signingOut) {
@@ -1143,13 +1179,25 @@ async function recheckStageWake(
   const verb =
     input.resume || row.hostId !== started.hostId
       ? null
-      : takeWakeResend(deps.queryClient, session.userId, row, held);
+      : takeWakeResend(
+          { client: deps.queryClient, userId: session.userId },
+          row,
+          held,
+          (verb, press) =>
+            reserveStageWakeRepeat(session.userId, row, verb, press),
+        );
   if (!verb) {
     fail(surfaceKey, held);
     return "finished";
   }
   started.checking = { ...held, resent: true };
   fail(surfaceKey, started.checking);
+  if (
+    !markedStageWakeRepeatSaved(surfaceKey, started.checking) ||
+    !stillCurrent(surfaceKey, input.clientRequestId) ||
+    !sandboxSessionCurrent(session, deps.auth)
+  )
+    return "finished";
   const answer = await deps.auth
     .runSandboxVerb(
       row.id,

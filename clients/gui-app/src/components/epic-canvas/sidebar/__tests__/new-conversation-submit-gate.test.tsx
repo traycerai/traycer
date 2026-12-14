@@ -755,7 +755,13 @@ describe("NewConversationModalBody direct submit gate", () => {
         catalog: { hostId: "host-1", harnesses: [], modelsLoaded: true },
       });
     });
-    expect(staged().submit()).toBe(false);
+    expect(
+      staged().submit(
+        null,
+        () => true,
+        () => true,
+      ),
+    ).toBe(false);
     expect(testState.createChat).not.toHaveBeenCalled();
   });
 

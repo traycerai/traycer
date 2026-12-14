@@ -1343,6 +1343,28 @@ function named(secret: string, variable: string): EnvironmentAnswer {
 }
 
 describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () => {
+  it("distinguishes a failed read from an empty list after Retry", async () => {
+    cloudReads.environments[PERSONAL.environmentId] = {
+      hosts: [hostRow("host-a", "LOG_LEVEL")],
+      secrets: [],
+      removed: [],
+    };
+    cloudReads.namesFailures = 1;
+    mountBound("host-a", PERSONAL);
+    renderPanelPersistent();
+    await screen.findByTestId("host-overview-tab-secrets");
+    await selectHostOverviewTab("secrets");
+    const pane = within(screen.getByTestId("host-overview-tab-panel-secrets"));
+    await pane.findByText("Couldn't load secrets and variables.");
+    expect(pane.queryByText("No secrets listed.")).toBeNull();
+
+    fireEvent.click(pane.getByRole("button", { name: "Retry" }));
+
+    const names = await pane.findByRole("region", { name: "Secret names" });
+    expect(within(names).getByText("No secrets listed.")).toBeTruthy();
+    expect(pane.getByText("LOG_LEVEL")).toBeTruthy();
+  });
+
   it("lists a Personal computer's live names on a visit, and shows none once its host row is gone", async () => {
     const personal: EnvironmentAnswer = {
       hosts: [hostRow("host-a", "LOG_LEVEL")],
@@ -1394,7 +1416,8 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     await within(pane).findByText("LIVE_KEY");
     expect(within(pane).queryByRole("button")).toBeNull();
     for (const shown of [
-      "Environment secrets",
+      "Secret names",
+      "Viewing these names doesn’t grant this host access.",
       "Applied variables",
       "LOG_LEVEL",
       "LIVE_VAR",
@@ -1425,7 +1448,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       cloudReads.environments["env-personal"] = { ...personal, hosts };
       await refetchCloud(view.queryClient, "env-personal");
       await within(body).findByText(
-        "Environment details are unavailable for this host.",
+        "Secrets and variables are unavailable for this computer.",
       );
       for (const gone of ["LIVE_KEY", "LIVE_VAR", "LOG_LEVEL"]) {
         expect(body.textContent).not.toContain(gone);
@@ -1595,7 +1618,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       expect(body.textContent).not.toContain("TEAM_KEY");
     });
 
-    it("offers Retry environment read after an initial ownership failure, and recovers without a remount", async () => {
+    it("retries a failed ownership check and recovers without a remount", async () => {
       cloudReads.environments = { "env-team": named("TEAM_KEY", "TEAM_VAR") };
       cloudReads.ownershipFailures = 1;
       mountBound("host-a", TEAM);
@@ -1603,8 +1626,11 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       renderPanelPersistent();
 
       const retry = await screen.findByRole("button", {
-        name: "Retry environment read",
+        name: "Retry loading settings",
       });
+      expect(
+        screen.getByText("Couldn’t confirm the settings for this computer."),
+      ).toBeTruthy();
       expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
       expect(cloudReads.requests).toEqual([]);
 
@@ -1636,13 +1662,13 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       await entered.promise;
       expectOldNamesWithheld(body, seen);
       act(() => refresh.resolve());
-      await screen.findByRole("button", { name: "Retry environment read" });
+      await screen.findByRole("button", { name: "Retry loading settings" });
       // Re-reading the same binding must not restart the ownership refresh.
       await act(() =>
         view.queryClient.invalidateQueries({ queryKey, exact: true }),
       );
       const retry = await screen.findByRole("button", {
-        name: "Retry environment read",
+        name: "Retry loading settings",
       });
       expectOldNamesWithheld(body, seen);
       expect(cloudReads.ownershipReads).toBe(before + 1);
@@ -1670,7 +1696,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       await entered;
       failed.reject(new Error("binding read failed"));
       const retry = await screen.findByRole("button", {
-        name: "Retry environment read",
+        name: "Retry loading settings",
       });
       expectOldNamesWithheld(body, seen);
       expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
@@ -1807,7 +1833,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
           expectOldNamesWithheld(body, seen);
           if ("sharingGeneration" in patch) {
             const retry = await screen.findByRole("button", {
-              name: "Retry environment read",
+              name: "Retry loading settings",
             });
             const read = bound.change(
               { ...TEAM, sharingGeneration: 2 },
@@ -1882,6 +1908,8 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       });
       expect(cloudReads.requests).toEqual([environmentId]);
 
+      expect(screen.getByText("Loading secrets and variables…")).toBeTruthy();
+
       // The retry is pending. Hold the membership refresh across it.
       const gate = Promise.withResolvers<void>();
       const entered = Promise.withResolvers<void>();
@@ -1904,7 +1932,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       await advance(3 * retryDelayMs);
       const body = screen.getByTestId("host-overview-tab-body");
       expect(body.textContent).toContain(
-        "Environment details are unavailable for this host.",
+        "Secrets and variables are unavailable for this computer.",
       );
       expect(cloudReads.requests).toEqual([environmentId]);
 

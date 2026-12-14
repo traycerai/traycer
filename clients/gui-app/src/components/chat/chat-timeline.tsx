@@ -25,7 +25,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
   type RefObject,
@@ -43,7 +42,6 @@ import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierPullRequestCard } from "@/components/courier/courier-cards";
-import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
   CourierSkinContext,
@@ -309,9 +307,8 @@ export interface ChatTimelineProps {
   /** Fires for every mounted virtual row, including cached equal-size rows. */
   readonly onRowMount?: (messageId: string) => void;
   /**
-   * The list's measured space above its first row: the header, plus the pad
-   * that holds a bot's short conversation at the bottom of its pane. The
-   * free-scrolling save path needs it as the top-offset adjustment that
+   * The list's measured space above its first row: its header, as the list
+   * pads nothing above its rows. The free-scrolling save path needs it as the top-offset adjustment that
    * `initialScrollIndex` / `scrollToIndex` re-add on restore (the
    * exact-pixel contract) - `positionAtIndex` is content-relative and does
    * not include it.
@@ -371,9 +368,6 @@ export const ChatTimeline = memo(function ChatTimeline({
   // A bot's last group keeps its own spacing above what is docked under the
   // transcript, so the list adds no footer of its own.
   const courierSkin = useCourierSkin();
-  const courierScope = useCourierChatScope();
-  const thread =
-    courierScope !== null && courierScope.botChatId !== courierScope.chatId;
 
   const keySequenceChanged = useCommittedKeySequenceChanged(listRef, rows);
 
@@ -506,9 +500,6 @@ export const ChatTimeline = memo(function ChatTimeline({
     [courierSkin, setupRows],
   );
 
-  // Whether the list anchors a bot's conversation to the bottom; the effect
-  // that switches it is with the pad it brings, below.
-  const [alignAtEnd, setAlignAtEnd] = useState(false);
   const sharedState = useMemo<ChatTimelineRowSharedState>(
     () => ({
       taskTitle,
@@ -516,12 +507,6 @@ export const ChatTimeline = memo(function ChatTimeline({
       getMessageActions,
       nextStepActions,
       onRowMount,
-      leadingHeader: alignAtEnd ? (
-        <>
-          {header}
-          {setupHeader}
-        </>
-      ) : null,
     }),
     [
       taskTitle,
@@ -529,9 +514,6 @@ export const ChatTimeline = memo(function ChatTimeline({
       getMessageActions,
       nextStepActions,
       onRowMount,
-      alignAtEnd,
-      header,
-      setupHeader,
     ],
   );
   const rowSharedStore = useChatTimelineRowSharedStore(sharedState);
@@ -554,24 +536,18 @@ export const ChatTimeline = memo(function ChatTimeline({
   // through ChatTimelineRowCtx (`chat-timeline-row-share.ts`), past
   // LegendList's memo.
   const renderTranscriptRow = useCallback(
-    (
-      item: Exclude<TranscriptListRow, { readonly kind: "fold" }>,
-      leading: ReactNode,
-    ) => {
+    (item: Exclude<TranscriptListRow, { readonly kind: "fold" }>) => {
       // A placeholder reserves its row's last measured height and paints none
       // of the setup rows. That height holds them only if they were drawn at
       // that measure; otherwise the row grows by their height once when it
       // hydrates, and the list holds the reader's position.
       if (item.kind === "placeholder") {
         return (
-          <>
-            {leading}
-            <ChatTranscriptPlaceholderRow
-              entry={item.entry}
-              ordinal={item.ordinal}
-              heightMemory={rowHeightMemory}
-            />
-          </>
+          <ChatTranscriptPlaceholderRow
+            entry={item.entry}
+            ordinal={item.ordinal}
+            heightMemory={rowHeightMemory}
+          />
         );
       }
       const row = (
@@ -586,7 +562,6 @@ export const ChatTimeline = memo(function ChatTimeline({
       const updates = setupRows?.beforeRows.get(item.key);
       return (
         <>
-          {leading}
           {updates === undefined ? null : (
             <SandboxSetupSwitchRows switches={updates} />
           )}
@@ -623,33 +598,27 @@ export const ChatTimeline = memo(function ChatTimeline({
   }, []);
 
   const renderItem = useCallback(
-    ({ item, index }: { item: TranscriptListRow; index: number }) => {
-      const leading = index === 0 ? <ChatTimelineLeadingHeader /> : null;
+    ({ item }: { item: TranscriptListRow }) => {
       if (item.kind === "fold") {
-        return (
-          <>
-            {leading}
-            {oldHistory === null ? null : (
-              <OldHistoryFoldRow
-                open={item.open}
-                onToggle={oldHistory.onToggleFold}
-                messageCount={item.messageCount}
-                takeArrival={takeFoldArrival}
-              />
-            )}
-          </>
+        return oldHistory === null ? null : (
+          <OldHistoryFoldRow
+            open={item.open}
+            onToggle={oldHistory.onToggleFold}
+            messageCount={item.messageCount}
+            takeArrival={takeFoldArrival}
+          />
         );
       }
       if (oldHistory?.isOldRow(item) === true) {
         return (
           <CourierSkinContext value={false}>
             <CourierThreadContext value={null}>
-              {renderTranscriptRow(item, leading)}
+              {renderTranscriptRow(item)}
             </CourierThreadContext>
           </CourierSkinContext>
         );
       }
-      return renderTranscriptRow(item, leading);
+      return renderTranscriptRow(item);
     },
     [oldHistory, renderTranscriptRow, takeFoldArrival],
   );
@@ -728,51 +697,16 @@ export const ChatTimeline = memo(function ChatTimeline({
     [],
   );
 
-  const headerSizeRef = useRef(0);
-  const endPaddingRef = useRef(0);
-  const reportTopOffsetAdjustment = useCallback((): void => {
-    onListMetricsChange?.({
-      topOffsetAdjustment: headerSizeRef.current + endPaddingRef.current,
-    });
-  }, [onListMetricsChange]);
+  // A conversation reads from the top, a short one included: the list pads
+  // nothing above its rows, so its header's size is all a restore re-adds
+  // above row one.
   const handleMetricsChange = useCallback(
     (metrics: { readonly headerSize: number; readonly footerSize: number }) => {
       followLatch.followEndIfPermitted();
-      headerSizeRef.current = metrics.headerSize;
-      reportTopOffsetAdjustment();
+      onListMetricsChange?.({ topOffsetAdjustment: metrics.headerSize });
     },
-    [followLatch, reportTopOffsetAdjustment],
+    [followLatch, onListMetricsChange],
   );
-
-  // A bot's short conversation sits at the bottom of its pane, above the
-  // message box, where a long one ends once it fills the pane. The list pads
-  // between its header and its rows for that, so the conversation's own
-  // header moves to the first row. A thread reads from the top, its start and
-  // then its messages, so it has no pad. Every restore and landing re-adds
-  // the pad, so the list computes it and the timeline reports what the list
-  // says. The list announces only changes, and measures before this effect
-  // could listen, so the pad is switched on here once listening: its first
-  // value then arrives as a change.
-  const hasRows = rows.length > 0;
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (!courierSkin || thread || !hasRows || list === null) {
-      setAlignAtEnd(false);
-      if (endPaddingRef.current !== 0) {
-        endPaddingRef.current = 0;
-        reportTopOffsetAdjustment();
-      }
-      return;
-    }
-    const unlisten = list
-      .getState()
-      .listen("alignItemsAtEndPadding", (padding) => {
-        endPaddingRef.current = padding;
-        reportTopOffsetAdjustment();
-      });
-    setAlignAtEnd(true);
-    return unlisten;
-  }, [courierSkin, hasRows, listRef, reportTopOffsetAdjustment, thread]);
 
   // The geometry half of reattach suppression. A commit that changes the row
   // shape - a row's key or its kind, so a placeholder replaced by its hydrated
@@ -997,11 +931,8 @@ export const ChatTimeline = memo(function ChatTimeline({
             } as CSSProperties
           }
           {...TRANSCRIPT_LAYOUT_PASSIVE}
-          ListHeaderComponent={
-            alignAtEnd ? CHAT_TIMELINE_LIST_HEADER : listHeader
-          }
+          ListHeaderComponent={listHeader}
           ListFooterComponent={listFooter}
-          alignItemsAtEnd={alignAtEnd}
           {...rest}
         />
       </ChatTimelineRowCtx>
@@ -1190,18 +1121,6 @@ function useCommittedKeySequenceChanged(
  * So LegendList's measured heights survive the freeze untouched and one
  * reflow on release restores content at the final width.
  */
-/** The header the first row draws while the list anchors to the bottom. */
-function ChatTimelineLeadingHeader(): ReactNode {
-  const store = use(ChatTimelineRowCtx);
-  const subscribe = store?.subscribe ?? subscribeToNothing;
-  const read = useCallback(() => store?.get().leadingHeader ?? null, [store]);
-  return useSyncExternalStore(subscribe, read, read);
-}
-
-function subscribeToNothing(): () => void {
-  return () => undefined;
-}
-
 const ChatTimelineRow = memo(function ChatTimelineRow({
   rowKey,
   message,
@@ -1234,15 +1153,20 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   }, [message.id, onRowMount]);
 
   if (marks !== null) {
+    // What the pointer shows the row's actions from: as wide as the list, as
+    // tall as the row, and without what the list draws beside the row in the
+    // same item, such as a sandbox tools update.
     return (
-      <CourierTimelineRow
-        rowKey={rowKey}
-        message={message}
-        part={part}
-        marks={marks}
-        highlightRow={highlightRow}
-        share={share}
-      />
+      <div data-courier-row-box="">
+        <CourierTimelineRow
+          rowKey={rowKey}
+          message={message}
+          part={part}
+          marks={marks}
+          highlightRow={highlightRow}
+          share={share}
+        />
+      </div>
     );
   }
 
@@ -1305,7 +1229,7 @@ function courierRowEnding(input: {
  * turn has between items when it is drawn whole. A run never ends mid-turn.
  * Off a phone, a row ending on a closed line keeps the line's height instead,
  * for the line to open in: a list item paints nothing outside its own box. A
- * phone's line opens in place, and its rows stand closer.
+ * phone's rows stand closer.
  */
 function courierRowBottomPaddingClassName(
   endsRun: boolean,
@@ -1421,7 +1345,7 @@ function CourierTimelineRow({
 }) {
   const pullRequestCards = use(CourierPullRequestCardsContext);
   const readingWidth = useReadingWidthStyle();
-  // A phone's line opens in place, growing its row while it is open.
+  // A phone's rows stand closer.
   const phone = useIsMobileViewport();
   const day = marks.dayBefore.get(rowKey);
   // Follows the Timestamps setting, as every bubble's own time does.

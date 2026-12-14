@@ -1,6 +1,13 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
@@ -12,7 +19,7 @@ import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
-import { TaskPanel } from "../task-panel";
+import { TaskPanel, TaskPanelMoreMenu } from "../task-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -429,7 +436,7 @@ describe("the task panel's More menu, its groups", () => {
     recordNegotiatedHostMethods("host-test", ["host.usage.summary"]);
   });
 
-  async function openMenu(snapshotLoaded: boolean): Promise<HTMLElement> {
+  async function mountPanel(snapshotLoaded: boolean): Promise<void> {
     const controlled = installControlledFactory();
     renderTask(
       <>
@@ -451,6 +458,10 @@ describe("the task panel's More menu, its groups", () => {
         handle.store.setState({ snapshotLoaded: false });
       });
     }
+  }
+
+  async function openMenu(snapshotLoaded: boolean): Promise<HTMLElement> {
+    await mountPanel(snapshotLoaded);
     await userEvent.setup().click(await screen.findByTestId("task-panel-more"));
     return screen.findByRole("menu");
   }
@@ -458,6 +469,19 @@ describe("the task panel's More menu, its groups", () => {
   function separators(menu: HTMLElement): HTMLElement[] {
     return Array.from(menu.querySelectorAll<HTMLElement>('[role="separator"]'));
   }
+
+  it("returns focus to More, pressed without focus, when its menu closes on Escape", async () => {
+    await mountPanel(true);
+    const filter = await screen.findByTestId("task-panel-bots-filter");
+    act(() => filter.focus());
+    expect(document.activeElement).toBe(filter);
+    const more = screen.getByTestId("task-panel-more");
+    fireEvent.pointerDown(more, { button: 0 });
+    await screen.findByRole("menu");
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(more));
+  });
 
   it("draws one separator, last, before the music while the snapshot is not loaded", async () => {
     const menu = await openMenu(false);
@@ -474,5 +498,49 @@ describe("the task panel's More menu, its groups", () => {
     expect(separators(menu)[0].nextElementSibling).toBe(
       screen.getByTestId("epic-usage-menu-item"),
     );
+  });
+});
+
+describe("the task column header's Usage icon", () => {
+  it("opens the task's Usage dialog when host.usage.summary is supported", async () => {
+    recordNegotiatedHostMethods("host-test", ["host.usage.summary"]);
+    const controlled = installControlledFactory();
+    renderTask(
+      <>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSessionGate fallback={null}>
+          <EpicViewTabContext.Provider value={TAB_ID}>
+            <TaskPanelMoreMenu epicId={EPIC_ID} tabId={TAB_ID} inColumnHeader />
+          </EpicViewTabContext.Provider>
+        </EpicSessionGate>
+      </>,
+    );
+    await liveSession(controlled);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByTestId("epic-usage-icon-button"));
+    await waitFor(() => {
+      expect(usageDialogs()).toHaveLength(1);
+    });
+  });
+
+  it("is hidden when host.usage.summary is not supported", async () => {
+    recordNegotiatedHostMethods("host-test", []);
+    const controlled = installControlledFactory();
+    renderTask(
+      <>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSessionGate fallback={null}>
+          <EpicViewTabContext.Provider value={TAB_ID}>
+            <TaskPanelMoreMenu epicId={EPIC_ID} tabId={TAB_ID} inColumnHeader />
+          </EpicViewTabContext.Provider>
+        </EpicSessionGate>
+      </>,
+    );
+    await liveSession(controlled);
+
+    expect(screen.getByTestId("task-column-header-icons")).not.toBeNull();
+    expect(screen.queryByTestId("epic-usage-icon-button")).toBeNull();
   });
 });

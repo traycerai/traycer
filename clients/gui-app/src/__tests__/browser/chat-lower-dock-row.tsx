@@ -13,6 +13,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
+import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import {
   type BackgroundItem,
   type ChatQueuedPromptItem,
@@ -20,6 +21,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import {
+  NO_QUEUED_MESSAGE_STAGES,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
 import type { CourierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
   CourierBotDoingContext,
@@ -35,6 +40,7 @@ import {
   SAMPLE_BACKGROUND_ITEMS,
   SAMPLE_NO_PENDING_STOPS,
   SAMPLE_RESTORE,
+  SAMPLE_SANDBOXES,
   SAMPLE_TODO,
   sampleNoop,
 } from "@/components/sample-workspace/sample-workspace-scene";
@@ -44,6 +50,7 @@ import { cn } from "@/lib/utils";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
+  useHostBinding,
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
@@ -52,6 +59,7 @@ import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
@@ -148,6 +156,7 @@ interface DockState {
   readonly view: ViewState;
   readonly question: boolean;
   readonly queue: boolean;
+  readonly reconnecting: boolean;
   readonly tintTranscript: boolean;
 }
 
@@ -255,9 +264,7 @@ function agentSettings(index: number, mixed: boolean): ChatRunSettings | null {
     return { ...SETTINGS, harnessId: index % 2 === 0 ? "claude" : "codex" };
   }
   const harnessId = MIXED_HARNESSES[index % 3];
-  return harnessId === null || harnessId === undefined
-    ? null
-    : { ...SETTINGS, harnessId };
+  return harnessId === null ? null : { ...SETTINGS, harnessId };
 }
 
 /** The bot's chat and the agents it started, as the task's session holds them. */
@@ -484,14 +491,34 @@ function startState(): DockState {
     view: view === "detailed" ? "detailed" : "bots",
     question: query.get("question") === "1",
     queue: query.get("queue") === "1",
+    reconnecting: query.get("reconnecting") === "1",
     tintTranscript: query.get("tintTranscript") === "1",
   };
 }
 
 export function LowerDockRowFixture(): ReactElement {
   const [state, setState] = useState(startState);
+  const binding = useHostBinding();
   const { setElement, element, height } = useMeasuredElementHeight(false);
   const transcript = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("sandboxes") !== "1") {
+      return;
+    }
+    const response: SandboxListResponse = {
+      sandboxes: SAMPLE_SANDBOXES.map((sandbox) => ({
+        ...sandbox,
+        createdByTaskId: EPIC_ID,
+        createdByAgentId: CHAT_ID,
+      })),
+    };
+    queryClient.setQueryData(
+      binding === null
+        ? sandboxQueryKeys.listMissing()
+        : sandboxQueryKeys.list(binding.auth, null),
+      response,
+    );
+  }, [binding]);
   useEffect(() => {
     seedTask(state.agents, state.failed);
     reportWorking(
@@ -520,7 +547,11 @@ export function LowerDockRowFixture(): ReactElement {
     }
   }, [state.failed]);
   useEffect(() => {
-    setWorkerListOpen(CHAT_ID, state.list === "none" ? null : state.list);
+    setWorkerListOpen(
+      EPIC_ID,
+      CHAT_ID,
+      state.list === "none" ? null : state.list,
+    );
   }, [state.list]);
   useEffect(() => {
     probeWindow.__lowerDock = {
@@ -579,7 +610,18 @@ export function LowerDockRowFixture(): ReactElement {
                 data-chat-lower-surfaces-overlay=""
               >
                 <div className="pointer-events-none">
-                  <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+                  <QueuedMessageStagesContext
+                    value={
+                      state.reconnecting
+                        ? {
+                            ...NO_QUEUED_MESSAGE_STAGES,
+                            streamReconnecting: true,
+                          }
+                        : NO_QUEUED_MESSAGE_STAGES
+                    }
+                  >
+                    <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+                  </QueuedMessageStagesContext>
                 </div>
               </div>
             </CourierBotDoingContext>

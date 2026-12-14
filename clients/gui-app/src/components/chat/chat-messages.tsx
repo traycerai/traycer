@@ -1,3 +1,5 @@
+import { holdChatNotificationPresence } from "@/lib/notifications/notification-presence";
+import { CourierTouchLayer } from "@/components/courier/courier-touch-actions";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
@@ -1027,6 +1029,9 @@ const SPACE_ACTIVATED_SELECTOR = [
   '[role="radio"]',
   '[role="tab"]',
   '[role="link"]',
+  // An element that takes Space itself: a bot's bubble on a touch screen,
+  // where Space shows or hides its actions.
+  "[data-space-activates]",
 ].join(",");
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -1105,7 +1110,12 @@ function ownsArrowKeys(target: EventTarget | null): boolean {
  */
 function ownsBoundaryKeys(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
-  return target.closest(CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR) !== null;
+  // A toolbar moves along its items on Home/End, as a message's actions do
+  // on a touch screen.
+  return (
+    target.closest(CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR) !== null ||
+    target.closest('[role="toolbar"]') !== null
+  );
 }
 
 /**
@@ -3908,6 +3918,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // synchronously; this is purely a render-time mirror of it.
   const [scrollMode, setScrollMode] =
     useState<ChatTimelineScrollMode>(initialScrollMode);
+  useLayoutEffect(() => {
+    if (visible && scrollMode === "free-scrolling")
+      return holdChatNotificationPresence(instanceId);
+  }, [instanceId, scrollMode, visible]);
   const [showScrollToBottom, setShowScrollToBottom] = useState(!initialIsAtEnd);
   // A turn completed while the reader was away from the tail and they have
   // not returned since - drives the pill's "New reply" state. Reset on
@@ -4756,8 +4770,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const onListMetricsChange = useCallback(
     (metrics: { readonly topOffsetAdjustment: number }): void => {
-      // The header plus the list's alignItemsAtEndPadding (the timeline sets
-      // no stylePaddingTop): the getTopOffsetAdjustment pad restore re-adds.
+      // The list header's size (the timeline sets no stylePaddingTop and no
+      // alignItemsAtEnd): the getTopOffsetAdjustment pad restore re-adds.
       listTopOffsetAdjustmentRef.current = metrics.topOffsetAdjustment;
     },
     [],
@@ -7382,7 +7396,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       hostId={hostId}
                       chatId={taskId}
                     >
-                      {timeline}
+                      <CourierTouchLayer>{timeline}</CourierTouchLayer>
                     </CourierThreadProvider>
                   ) : (
                     timeline

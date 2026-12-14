@@ -19,16 +19,13 @@ import {
 import { newTaskSpecIn } from "./intro-draft-list";
 
 /**
- * What only the task list can do: start a factory under the environments
- * ticked in it, and bring a task forward. The task list registers these
- * (`NewConversationActionsHost`). While it is not mounted they do nothing,
- * which leaves no control unanswered: the controls that start a factory are
- * in the list. A new task is started by every window, list or not
+ * What only the task list can do: bring a task forward, and say the colour a
+ * task takes as a factory among its environment's factories. The task list
+ * registers these (`NewConversationActionsHost`). While it is not mounted
+ * they do nothing. A new task is started by every window, list or not
  * (`startNewTask`).
  */
 export interface TaskListActions {
-  /** Under `environmentId`, or with `null` where the list's ticks say. */
-  readonly startNewFactory: (environmentId: string | null) => void;
   /** Bring `taskId` forward, opening it if it is not open. */
   readonly openTask: (taskId: string) => void;
   /** The colour a new factory in an environment takes, from the list as drawn. */
@@ -219,15 +216,6 @@ export function markNewDraftAsNewTask(draftId: string): void {
 
 // A window landing on a new draft from outside these controls is a new task.
 onNewDraftOpened(markNewDraftAsNewTask);
-
-/**
- * Open the person's new factory: a draft whose bot asks what it should keep
- * doing, under `environmentId`, or with `null` where the task list's ticks
- * say.
- */
-export function startNewFactory(environmentId: string | null): void {
-  currentActions()?.startNewFactory(environmentId);
-}
 
 /**
  * The colour a new factory in `environmentId` takes, read when it is created

@@ -9,6 +9,9 @@ import type {
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { epicDisplayTitle, displayTitle } from "@/lib/display-title";
 import { hostNameFromLabel } from "@/lib/host/host-name";
+import { TASK_LIST_BADGE_COLORS } from "@traycer-clients/shared/landing-draft-intro";
+
+export { TASK_LIST_BADGE_COLORS } from "@traycer-clients/shared/landing-draft-intro";
 
 /** Switcher id of the person's own environment. Stable across directory ids. */
 export const TASK_LIST_PERSONAL_ID = "personal";
@@ -42,16 +45,6 @@ const SHARED_HEADING = "Shared with me";
 export const TASK_LIST_SHARED_KEY = "shared";
 
 export type TaskListBucket = "personal" | "team" | "local";
-
-/** The factory tile colours the app draws, in the order new factories take them. */
-export const TASK_LIST_BADGE_COLORS = [
-  "blue",
-  "green",
-  "amber",
-  "purple",
-  "pink",
-  "red",
-] as const;
 
 export type TaskListBadgeColor = (typeof TASK_LIST_BADGE_COLORS)[number];
 

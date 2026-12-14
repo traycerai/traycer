@@ -124,6 +124,8 @@ function renderTile(): void {
       new Uint8Array([1, 2, 3]),
     );
   });
+  // The cursor draws over a presented picture only.
+  fireEvent.load(screen.getByAltText("Browser screencast"));
 }
 
 function emitCursor(input: {

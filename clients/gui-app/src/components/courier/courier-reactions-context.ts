@@ -1,5 +1,8 @@
 import { createContext, useContext, useMemo } from "react";
-import type { PersonReactionEmoji } from "@traycer/protocol/host/courier/person-reaction";
+import type {
+  PersonReactionEmoji,
+  PersonReactionWrite,
+} from "@traycer/protocol/host/courier/person-reaction";
 import {
   courierSendKey,
   NO_COURIER_REACTIONS,
@@ -13,11 +16,18 @@ export interface CourierReactionsValue {
   readonly reactions: CourierReactions;
   /** The signed-in person, whose reaction under a bot's bubble is their own. */
   readonly viewerUserId: string | null;
+  /**
+   * Sends the person's reaction (`emoji: null` takes it back), or `null`
+   * where they may not react here: then no bubble offers one and their own
+   * mark is only a picture.
+   */
+  readonly react: ((reaction: PersonReactionWrite) => void) | null;
 }
 
 const NO_REACTIONS_VALUE: CourierReactionsValue = {
   reactions: NO_COURIER_REACTIONS,
   viewerUserId: null,
+  react: null,
 };
 
 export const CourierReactionsContext =
@@ -43,6 +53,11 @@ export interface CourierSendReactions {
   readonly ownPending: boolean;
   /** Every other person's, in the order they reacted. */
   readonly others: ReadonlyArray<CourierOtherReaction>;
+  /**
+   * Picks the viewer's reaction (`null` takes it back), or `null` where they
+   * may not: they may not react here, or the bubble's turn is not stored yet.
+   */
+  readonly pick: ((emoji: PersonReactionEmoji | null) => void) | null;
 }
 
 /**
@@ -50,7 +65,7 @@ export interface CourierSendReactions {
  * (`ChatRowSendRecordContext`).
  */
 export function useCourierSendReactions(blockId: string): CourierSendReactions {
-  const { reactions, viewerUserId } = useCourierReactions();
+  const { reactions, viewerUserId, react } = useCourierReactions();
   const recordOf = useChatRowSendRecord();
   const onMessageId = recordOf === null ? null : recordOf(blockId);
   return useMemo(() => {
@@ -75,12 +90,19 @@ export function useCourierSendReactions(blockId: string): CourierSendReactions {
         name: reactions.personNames.get(userId) ?? null,
         emoji,
       }));
+    const pick =
+      react === null || onMessageId === null
+        ? null
+        : (emoji: PersonReactionEmoji | null) => {
+            react({ onMessageId, onBlockId: blockId, emoji });
+          };
     return {
       own: ownEntry?.[1] ?? null,
       ownPending: ownEntry !== undefined && pending?.has(ownEntry[0]) === true,
       others,
+      pick,
     };
-  }, [blockId, onMessageId, reactions, viewerUserId]);
+  }, [blockId, onMessageId, react, reactions, viewerUserId]);
 }
 
 /**

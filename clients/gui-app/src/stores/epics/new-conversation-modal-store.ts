@@ -281,7 +281,8 @@ const mergePatch = (
   readonly draftId: string;
 } => {
   const current = draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-  const draftId = current.draftId ?? mintSendableComposerDraftId();
+  const draftId =
+    partial.draftId ?? current.draftId ?? mintSendableComposerDraftId();
   return {
     draftId,
     next: {
@@ -607,6 +608,49 @@ export function useNewConversationAnnotations(epicId: string) {
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   return useNewConversationModalStore((state) =>
     annotationsFor(state.draftPatchesByEpicId[epicId], userId),
+  );
+}
+
+/** The send lock refreshes only the queue and the pick. A browser writes
+ * all task drafts together, so a stale window must not replace a newer row. */
+export function newConversationRecoverySlot(
+  epicId: string,
+  draftId: string,
+): "saved" | "available" | "occupied" | "unavailable" {
+  const { name, storage, partialize } =
+    useNewConversationModalStore.persist.getOptions();
+  if (!name || !storage || !partialize) return "unavailable";
+  const stored = storage.getItem(name);
+  if (stored instanceof Promise) return "unavailable";
+  const state = stored === null ? { draftPatchesByEpicId: {} } : stored.state;
+  if (!isRecord(state) || !isRecord(state.draftPatchesByEpicId))
+    return "unavailable";
+  const rows = state.draftPatchesByEpicId;
+  const saved = rows[epicId];
+  if (isRecord(saved) && saved.draftId === draftId)
+    return isJsonContent(saved.content, 0) && saved.content.type === "doc"
+      ? "saved"
+      : "unavailable";
+  const current = partialize(useNewConversationModalStore.getState());
+  if (!isRecord(current)) return "unavailable";
+  return JSON.stringify(rows) === JSON.stringify(current.draftPatchesByEpicId)
+    ? "available"
+    : "occupied";
+}
+
+/** Write the recovery identity with the entire prompt. A restart must never
+ * mistake a partly restored draft for the send's only remaining copy. */
+export function recoverNewConversationDraft(
+  epicId: string,
+  draft: Pick<
+    NewConversationModalDraftPatch,
+    "content" | "settings" | "captures"
+  > & {
+    readonly draftId: string;
+  },
+): void {
+  notifyDraftLocalEdit(
+    applyNewChatLocalPatch(epicId, { ...draft, selection: null }, true),
   );
 }
 

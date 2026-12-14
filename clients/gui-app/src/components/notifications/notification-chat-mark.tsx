@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
+import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
 import {
-  ResolvedTaskChatMarkIcon,
   useOpenTaskSessionHandle,
   useResolvedTaskChatMark,
-} from "@/components/task-bots/task-chat-mark-icon";
+} from "@/components/task-bots/use-task-chat-mark";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { BotMascotSize } from "@/components/task-bots/bot-mascot-frame";
 import { ThreadMark } from "@/components/task-bots/thread-mark";

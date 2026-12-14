@@ -303,6 +303,7 @@ describe("ChatMarkdownLinkProvider", () => {
             line: null,
             col: null,
             isDirectory: false,
+            mustExist: false,
           }}
         />
         <LinkButton
@@ -312,6 +313,7 @@ describe("ChatMarkdownLinkProvider", () => {
             line: null,
             col: null,
             isDirectory: false,
+            mustExist: false,
           }}
         />
       </>,
@@ -356,6 +358,7 @@ describe("ChatMarkdownLinkProvider", () => {
               line: null,
               col: null,
               isDirectory: false,
+              mustExist: false,
             }}
           />
         </ChatMarkdownLinkProvider>
@@ -383,6 +386,7 @@ describe("ChatMarkdownLinkProvider", () => {
           line: null,
           col: null,
           isDirectory: false,
+          mustExist: false,
         }}
       />,
     );
@@ -564,6 +568,7 @@ describe("ChatMarkdownLinkProvider", () => {
           line: null,
           col: null,
           isDirectory: false,
+          mustExist: false,
         }}
       />,
     );
@@ -613,6 +618,7 @@ describe("ChatMarkdownLinkProvider", () => {
           line: null,
           col: null,
           isDirectory: false,
+          mustExist: false,
         }}
       />,
     );
@@ -645,6 +651,7 @@ describe("ChatMarkdownLinkProvider", () => {
           line: null,
           col: null,
           isDirectory: false,
+          mustExist: false,
         }}
       />,
     );
@@ -664,7 +671,13 @@ describe("ChatMarkdownLinkProvider", () => {
       tabId,
       <LinkButton
         label="Open app"
-        link={{ path: "src/app.ts", line: null, col: null, isDirectory: false }}
+        link={{
+          path: "src/app.ts",
+          line: null,
+          col: null,
+          isDirectory: false,
+          mustExist: false,
+        }}
       />,
     );
 
@@ -696,6 +709,7 @@ describe("ChatMarkdownLinkProvider", () => {
           line: null,
           col: null,
           isDirectory: false,
+          mustExist: false,
         }}
       />,
     );
@@ -720,6 +734,7 @@ describe("ChatMarkdownLinkProvider", () => {
           line: null,
           col: null,
           isDirectory: false,
+          mustExist: false,
         }}
       />,
     );
@@ -741,7 +756,13 @@ describe("ChatMarkdownLinkProvider", () => {
       tabId,
       <LinkButton
         label="Open line"
-        link={{ path: "src/app.ts", line: 1177, col: 5, isDirectory: false }}
+        link={{
+          path: "src/app.ts",
+          line: 1177,
+          col: 5,
+          isDirectory: false,
+          mustExist: false,
+        }}
       />,
     );
 
@@ -767,7 +788,13 @@ describe("ChatMarkdownLinkProvider", () => {
       tabId,
       <LinkButton
         label="Open plain"
-        link={{ path: "src/app.ts", line: null, col: null, isDirectory: false }}
+        link={{
+          path: "src/app.ts",
+          line: null,
+          col: null,
+          isDirectory: false,
+          mustExist: false,
+        }}
       />,
     );
 
@@ -785,11 +812,23 @@ describe("ChatMarkdownLinkProvider", () => {
       <>
         <LinkButton
           label="Line 10"
-          link={{ path: "src/app.ts", line: 10, col: null, isDirectory: false }}
+          link={{
+            path: "src/app.ts",
+            line: 10,
+            col: null,
+            isDirectory: false,
+            mustExist: false,
+          }}
         />
         <LinkButton
           label="Line 20"
-          link={{ path: "src/app.ts", line: 20, col: null, isDirectory: false }}
+          link={{
+            path: "src/app.ts",
+            line: 20,
+            col: null,
+            isDirectory: false,
+            mustExist: false,
+          }}
         />
       </>,
     );

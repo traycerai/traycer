@@ -108,6 +108,7 @@ export interface ChatNotificationPayload {
   readonly hostId?: string;
   /** Optional transcript row associated with the notification occurrence. */
   readonly messageId?: string;
+  readonly personReply?: { readonly blockId?: string };
   /** Optional durable event associated with an inline transcript occurrence. */
   readonly eventId?: string;
   /** Explicit current-state navigation. Final Done always supersedes an older
@@ -249,14 +250,24 @@ function parseChatPayload(
   const hostId = readString(value.hostId);
   const messageId = readString(value.messageId);
   const eventId = readString(value.eventId);
+  const reply =
+    value.outcome !== "errored" && isRecord(value.personReply)
+      ? value.personReply
+      : null;
+  const blockId = readString(reply?.blockId);
   const scrollToEnd =
-    value.outcome === "completed" && value.backgroundWorkRunning !== true;
+    reply === null &&
+    value.outcome === "completed" &&
+    value.backgroundWorkRunning !== true;
   const includeTranscriptAnchor = !scrollToEnd;
   return {
     kind: "chat",
     epicId,
     chatId: chatId === null ? undefined : chatId,
     ...(hostId === null ? {} : { hostId }),
+    ...(reply === null
+      ? {}
+      : { personReply: blockId === null ? {} : { blockId } }),
     messageId:
       includeTranscriptAnchor && messageId !== null ? messageId : undefined,
     eventId: includeTranscriptAnchor && eventId !== null ? eventId : undefined,
@@ -956,6 +967,9 @@ interface ChatNotificationRouteContext {
 function chatNotificationTranscriptTarget(
   payload: ChatNotificationPayload,
 ): ChatTranscriptJumpTarget | null {
+  if (payload.personReply?.blockId !== undefined) {
+    return { kind: "block", blockId: payload.personReply.blockId };
+  }
   if (payload.scrollToEnd === true) {
     return { kind: "end" };
   }
@@ -965,7 +979,7 @@ function chatNotificationTranscriptTarget(
   if (payload.messageId !== undefined) {
     return { kind: "message", messageId: payload.messageId };
   }
-  return null;
+  return payload.personReply === undefined ? null : { kind: "end" };
 }
 
 function parkChatTranscriptJump(

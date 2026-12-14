@@ -241,9 +241,13 @@ vi.mock("@/providers/use-runner-host", () => ({
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => answers.client,
 }));
-vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
-  useTabHostId: () => answers.tabHostId,
-}));
+vi.mock(
+  import("@/components/epic-canvas/hooks/use-tab-host-id"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useTabHostId: () => answers.tabHostId,
+  }),
+);
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
   useReactiveLocalHostId: () => answers.localHostId,
 }));

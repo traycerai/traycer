@@ -117,7 +117,7 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     }
   });
 
-  it("Providers: selecting another provider in the rail and opening Env, MCP, Skills tabs in the window", async () => {
+  it("Providers: selecting another provider in the rail and opening Env, MCP and Plans & limits tabs in the window", async () => {
     const user = userEvent.setup();
     const view = await renderSection("providers");
     assertCleanCloud(view.container, true);
@@ -127,7 +127,7 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     await settle();
     assertCleanCloud(view.container, true);
 
-    for (const tabName of ["Env", "MCP", "Skills", "Plans & limits"]) {
+    for (const tabName of ["Env", "MCP", "Plans & limits"]) {
       await user.click(screen.getByRole("tab", { name: tabName }));
       await settle();
       assertCleanCloud(view.container, true);

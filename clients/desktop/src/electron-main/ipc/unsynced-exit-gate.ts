@@ -541,7 +541,7 @@ export class UnsyncedExitGate {
               scope.kind,
               rows.map(({ row }) => row),
             )
-            .catch(async (error: unknown) => {
+            .catch(async () => {
               return (await scope.askNatively())
                 ? "native-close"
                 : "userCancelled";

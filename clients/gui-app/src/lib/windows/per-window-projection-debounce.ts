@@ -44,16 +44,30 @@ type ProjectedValue =
  */
 export function createDesktopPerWindowProjectionBridge(
   target: DesktopPerWindowProjectionTarget,
-): DesktopPerWindowProjectionBridge {
+): DesktopPerWindowProjectionBridge & {
+  setLandingAdmission(id: number | null): void;
+} {
   let pendingPatch: DesktopPerWindowStatePatch | null = null;
   let pendingSend: PromiseWithResolvers<void> | null = null;
   let disposed = false;
   let sendCount = 0;
+  let landingAdmission: number | null = null;
+  let accountScoped = false;
+  let refusalVersion = 0;
+  let unresolvedRefusal: number | null = null;
   /**
    * The latest value of each projected key that main has not applied, and the
    * send that carried it.
    */
-  const owed = new Map<string, { value: ProjectedValue; send: number }>();
+  const owed = new Map<
+    string,
+    {
+      value: ProjectedValue;
+      send: number;
+      admission: number | null;
+      landing: boolean;
+    }
+  >();
   /**
    * The last send main applied but could not write. Main keeps the applied
    * value and writes its whole state, so any acknowledged send after it
@@ -66,7 +80,12 @@ export function createDesktopPerWindowProjectionBridge(
     sendCount += 1;
     const sent = sendCount;
     for (const value of projectedValues(patch)) {
-      owed.set(projectedId(value, sent), { value, send: sent });
+      owed.set(projectedId(value, sent), {
+        value,
+        send: sent,
+        admission: patch.landingAdmissionId ?? null,
+        landing: isLandingValue(value),
+      });
     }
     const settle = (): void => {
       for (const [id, entry] of owed) {
@@ -78,12 +97,21 @@ export function createDesktopPerWindowProjectionBridge(
       // could undo a later change, but a confirmation can safely be sent
       // again even if the failure happened before main received it.
       settle();
-      if (confirmations !== undefined && confirmations.length > 0) {
+      if (
+        confirmations !== undefined &&
+        confirmations.length > 0 &&
+        (patch.landingAdmissionId ?? null) === landingAdmission
+      ) {
         const value = {
           key: "landingDraftEdits",
           patch: { landingDraftEdits: confirmations },
         } as const;
-        owed.set(projectedId(value, sent), { value, send: sent });
+        owed.set(projectedId(value, sent), {
+          value,
+          send: sent,
+          admission: patch.landingAdmissionId ?? null,
+          landing: true,
+        });
       }
       unwrittenSend = Math.max(unwrittenSend ?? 0, sent);
       throw error;
@@ -94,7 +122,25 @@ export function createDesktopPerWindowProjectionBridge(
     const attempt = target.update(patch).then((acknowledgement) => {
       if (!acknowledgement)
         throw new Error("main did not apply the projection");
+      if (
+        typeof acknowledgement === "object" &&
+        "landingRejected" in acknowledgement &&
+        acknowledgement.landingRejected === true
+      ) {
+        settle();
+        if ((patch.landingAdmissionId ?? null) === landingAdmission) {
+          refusalVersion += 1;
+          unresolvedRefusal = sent;
+        }
+        throw new Error("main refused the landing projection");
+      }
       settle();
+      if (
+        (patch.landingAdmissionId ?? null) === landingAdmission &&
+        unresolvedRefusal !== null &&
+        sent > unresolvedRefusal
+      )
+        unresolvedRefusal = null;
       if (unwrittenSend !== null && unwrittenSend < sent) {
         unwrittenSend = null;
       }
@@ -114,21 +160,87 @@ export function createDesktopPerWindowProjectionBridge(
     send(patch).then(waiter.resolve, waiter.reject);
   };
 
+  // A send settled during the flush's awaits can record a refusal.
+  const refusalUnresolved = (): boolean => unresolvedRefusal !== null;
+
   const flush = async (): Promise<void> => {
+    const admission = landingAdmission;
+    const observedRefusal = refusalVersion;
+    const refusedBeforeFlush =
+      unresolvedRefusal !== null &&
+      sendCount <= unresolvedRefusal &&
+      pendingPatch === null;
     sendPending();
     await Promise.all(inFlight);
+    if (
+      admission !== landingAdmission ||
+      observedRefusal !== refusalVersion ||
+      refusedBeforeFlush ||
+      unresolvedRefusal !== null
+    )
+      throw new Error("landing projection admission changed or was refused");
     if (owed.size > 0) {
-      const unsent = [...owed.values()].map((entry) => entry.value);
-      owed.clear();
-      await send(patchOf(unsent));
+      const entries = [...owed.entries()].filter(
+        ([, entry]) => !entry.landing || entry.admission === admission,
+      );
+      for (const [key] of entries) owed.delete(key);
+      if (entries.length > 0)
+        await send({
+          ...patchOf(entries.map(([, entry]) => entry.value)),
+          ...(admission === null ? {} : { landingAdmissionId: admission }),
+        });
     } else if (unwrittenSend !== null) {
       await send({});
     }
+    if (
+      admission !== landingAdmission ||
+      observedRefusal !== refusalVersion ||
+      refusalUnresolved()
+    )
+      throw new Error("landing projection admission changed or was refused");
   };
 
-  const bridge: DesktopPerWindowProjectionBridge = {
+  const bridge: DesktopPerWindowProjectionBridge & {
+    setLandingAdmission(id: number | null): void;
+  } = {
+    setLandingAdmission: (id) => {
+      if (accountScoped && id === landingAdmission) return;
+      sendPending();
+      accountScoped = true;
+      landingAdmission = id;
+      for (const [key, entry] of owed)
+        if (entry.landing && entry.admission !== id) owed.delete(key);
+      unresolvedRefusal = null;
+    },
     update: (patch) => {
       if (disposed) return Promise.resolve();
+      if (
+        accountScoped &&
+        landingAdmission === null &&
+        ("landingDrafts" in patch ||
+          "landingDraftEdits" in patch ||
+          "landingLineageEdits" in patch ||
+          "activeLandingDraftId" in patch)
+      ) {
+        const {
+          landingDrafts: _rows,
+          landingDraftEdits: _edits,
+          landingLineageEdits: _lineage,
+          activeLandingDraftId: _active,
+          ...neutral
+        } = patch;
+        if (Object.keys(neutral).length > 0)
+          void bridge.update(neutral).catch(() => undefined);
+        refusalVersion += 1;
+        unresolvedRefusal = sendCount;
+        const refusal = Promise.reject(
+          new Error("The window has no admitted draft account"),
+        );
+        void refusal.catch(() => undefined);
+        return refusal;
+      }
+      if (landingAdmission !== null)
+        patch = { ...patch, landingAdmissionId: landingAdmission };
       pendingPatch =
         pendingPatch === null
           ? patch
@@ -155,6 +267,15 @@ export function createDesktopPerWindowProjectionBridge(
       [...owed.values()].some(({ value }) => blocksClear(value)),
   );
   return bridge;
+}
+
+function isLandingValue(value: ProjectedValue): boolean {
+  return (
+    value.key === "landingDrafts" ||
+    value.key === "activeLandingDraftId" ||
+    value.key === "landingDraftEdits" ||
+    value.key === "landingLineageEdits"
+  );
 }
 
 function blocksClear(value: ProjectedValue): boolean {
@@ -276,6 +397,8 @@ function mergePerWindowPatches(
   next: DesktopPerWindowStatePatch,
 ): DesktopPerWindowStatePatch {
   const merged: DesktopPerWindowStatePatch = {};
+  if (next.landingAdmissionId !== undefined)
+    Object.assign(merged, { landingAdmissionId: next.landingAdmissionId });
   for (const key of SCALAR_PATCH_KEYS) {
     mergeScalarKey(merged, current, next, key);
   }

@@ -1663,7 +1663,7 @@ function HomeWorkspaceSummaryControl(props: {
       {props.hostSlot === null ? null : (
         <div
           data-testid="host-workspace-selector-host-slot"
-          className="w-fit min-w-0 flex-[0_1_auto] max-w-[min(50%,50vw)] overflow-hidden"
+          className="w-fit min-w-0 flex-[0_1_auto] max-w-[min(50cqw,50vw)] overflow-hidden"
         >
           {props.hostSlot}
         </div>
@@ -3350,7 +3350,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       >
         <div
           data-testid="host-workspace-selector-host-slot"
-          className="w-fit min-w-0 flex-[0_1_auto] max-w-[min(50%,50vw)] overflow-hidden"
+          className="w-fit min-w-0 flex-[0_1_auto] max-w-[min(50cqw,50vw)] overflow-hidden"
         >
           {hostSwitcherSlot}
         </div>

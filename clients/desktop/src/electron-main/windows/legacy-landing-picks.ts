@@ -15,7 +15,15 @@ type LegacyLandingWindows = Pick<
 >;
 
 export type LandingPreferenceWindows = LegacyLandingWindows &
-  Pick<PerWindowState, "onDurableLandingLineage" | "clearLandingDrafts">;
+  Pick<
+    PerWindowState,
+    | "onDurableLandingLineage"
+    | "onDurableLandingClaim"
+    | "retiredLandingPickKeysForOwner"
+    | "requiresLandingAdmission"
+    | "clearLandingDrafts"
+    | "bindLandingAccount"
+  >;
 
 const RETRY_DELAY_MS = 250;
 
@@ -116,7 +124,7 @@ export class LegacyLandingPickMigration {
 
   private async copy(account: BoundLegacyLandingAccount): Promise<boolean> {
     await this.windows.prepareLegacyLandingSnapshots();
-    if (this.disposed) return false;
+    if (this.disposed || !account.admitted()) return false;
     const sources = legacySources(this.windows);
     if (sources.size === 0) {
       await this.windows.clearLegacyLandingSources(sources);
@@ -140,7 +148,7 @@ export class LegacyLandingPickMigration {
     const result = await this.preferences.importLegacyLandingPicks(
       account.accountId,
       { version: 2, fields: importFields(sources) },
-      () => this.windows.retiredLandingPickKeys(),
+      () => this.windows.retiredLandingPickKeys(account.accountId),
       account.admitted,
     );
     if (!account.admitted() || result === "stale") return false;
