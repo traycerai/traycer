@@ -533,7 +533,7 @@ test.describe("wide pane", () => {
           () => window.__paneOpenerGridProbe?.tiles().map((t) => t.id) ?? [],
         ),
       )
-      .toEqual(["post-1"]);
+      .toEqual(["published-chat:pane-opener-grid-epic:viewer-1:post-1"]);
 
     await page.evaluate(() => window.__paneOpenerGridProbe?.reset());
     await expect(option(page, "Bots")).toBeVisible();
