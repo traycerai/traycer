@@ -83,7 +83,10 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import {
   authQueryKeys,
@@ -2349,6 +2352,65 @@ describe("runStagedSandbox on a resting sandbox", () => {
       createdSandboxId: SANDBOX_ID,
     });
   });
+
+  it.each([
+    ["rests", "idle", { kind: "rested" }],
+    [
+      "fails with its code",
+      "failure",
+      {
+        kind: "failed",
+        code: "wake",
+        step: "booting",
+        failureCode: "boot-failed",
+        verb: "resume",
+      },
+    ],
+  ] as const)(
+    "ends Check again on a lost wake when a newer operation settles at rest without evidence: %s",
+    async (_title, outcomeCause, failure) => {
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, RESTING);
+      store.begin(surfaceKey, false, 1_000_000, false);
+      store.report(surfaceKey, {
+        createdSandboxId: "sbx_resting",
+        createdHostId: "host-resting",
+        step: "booting",
+        failure: {
+          kind: "unconfirmed",
+          evidence: { verb: "resume", result: "unproved", cause: null },
+          previousAt: 1_000,
+          source: "suspended",
+        },
+      });
+      const { wake, deps } = harness(
+        {
+          lists: [
+            listOf(
+              row({
+                id: "sbx_resting",
+                hostId: "host-resting",
+                state: "stopped",
+                failureCode: "boot-failed",
+                operation: sandboxOperationFixture({
+                  at: 2_000,
+                  fromState: "suspended",
+                  state: "stopped",
+                  outcomeCause,
+                }),
+              }),
+            ),
+          ],
+        },
+        true,
+      );
+
+      await run(false, deps);
+
+      expect(stageOf().failure).toEqual(failure);
+      expect(wake).not.toHaveBeenCalled();
+    },
+  );
 
   it("records the start a Retry sent after a resume rolled back to stopped", async () => {
     const store = useStagedSandboxStore.getState();

@@ -1,5 +1,9 @@
 import type { SandboxWakeAnswer } from "./sandbox-wake";
-import { sandboxStartEvidence, wakeBaseline } from "./sandbox-start-evidence";
+import {
+  restedWithoutEvidence,
+  sandboxStartEvidence,
+  wakeBaseline,
+} from "./sandbox-start-evidence";
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
@@ -1217,9 +1221,33 @@ function wakeReportFailure(
   }
   if (baseline === "unchanged")
     return { kind: "failed", code: "wake", step: "booting" };
+  const ended = row && checkEndedAtRest(row, started.checking);
+  if (ended) return ended;
   if (row === undefined || (row && isSandboxAtRest(row.state)))
     return started.checking;
   return null;
+}
+
+/** A checked wake's newer operation settled at rest with no proof of its
+ * own: a rolled-back wake failed with its code, any other rest rested. */
+function checkEndedAtRest(
+  row: SandboxSummary,
+  checking: UnconfirmedWake | null,
+): StagedSandboxFailure | null {
+  if (checking?.previousAt === undefined) return null;
+  const ended = restedWithoutEvidence(row, checking.previousAt);
+  if (ended === null) return null;
+  if (ended === "rested") return { kind: "rested" };
+  const operation = row.operation;
+  const verb = operation ? wakeVerbFor(operation.fromState) : null;
+  const failureCode = row.failureCode ?? operation?.outcomeDetail ?? null;
+  return {
+    kind: "failed",
+    code: "wake",
+    step: "booting",
+    ...(failureCode === null ? {} : { failureCode }),
+    ...(verb === null ? {} : { verb }),
+  };
 }
 
 /** Applies one fresh lifecycle answer, waking retained sandboxes before handoff. */

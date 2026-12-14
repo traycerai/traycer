@@ -325,7 +325,7 @@ describe("a resting sandbox's slot line", () => {
       name: summary.displayName,
       evidence: { verb: "start", result: "unproved", cause: null },
       after: sandboxReadBoundary(),
-      press: { previousAt: null, source: "stopped" },
+      press: { previousAt: null, source: "stopped", mayHaveReached: true },
     });
     render(
       <QueryClientProvider client={client}>

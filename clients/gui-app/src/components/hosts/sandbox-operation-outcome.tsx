@@ -10,7 +10,12 @@ import {
   type SandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import { useSandboxRecheck } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  useSandboxRecheck,
+  useSandboxSnapshot,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
+import { useTrackedSandboxOperation } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 import {
   CANNOT_CONFIRM_YET,
   CHECK_AGAIN,
@@ -79,13 +84,46 @@ export function SandboxRowOutcome({
 export function SandboxOperationOutcome(props: OutcomeProps): ReactNode {
   const verb = useSandboxVerb(props.sandboxId);
   const { checkAgain } = useSandboxRecheck(props.sandboxId);
+  const resend = useTimedOutResend(props.sandboxId, props.name);
   return (
     <SandboxOutcomeLine
       {...props}
-      onCheck={() => void checkAgain()}
+      onCheck={() => {
+        if (!resend()) void checkAgain();
+      }}
       onRetry={(action) => verb.mutate(action)}
     />
   );
+}
+
+/**
+ * A request that timed out may never have reached the server, which then
+ * leaves nothing newer to read. Check again sends the same verb once more;
+ * the server answers a repeat without acting twice, and the hold follows
+ * that answer. Returns whether it sent.
+ */
+function useTimedOutResend(sandboxId: string, name: string): () => boolean {
+  const verb = useSandboxVerb(sandboxId);
+  const list = useSandboxSnapshot();
+  const row = list.data?.sandboxes.find((item) => item.id === sandboxId);
+  const destroy = useSandboxDestroy({
+    id: sandboxId,
+    hostId: row?.hostId ?? "",
+    displayName: name,
+  });
+  const held = useTrackedSandboxOperation(sandboxId);
+  return () => {
+    if (held === null || held.evidence === null || !held.press?.mayHaveReached)
+      return false;
+    const timedOut = held.evidence.verb;
+    if (timedOut !== "destroy") {
+      verb.mutate(timedOut);
+      return true;
+    }
+    if (row === undefined) return false;
+    destroy.mutate();
+    return true;
+  };
 }
 
 /** A receipt keeps its own retry flow and can render outside the host provider. */

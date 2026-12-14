@@ -5,6 +5,7 @@ import {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { UnconfirmedStartLine } from "@/components/sandboxes/unconfirmed-start-line";
 import {
+  restedWithoutEvidence,
   sandboxStartEvidence,
   wakeBaseline,
 } from "@/lib/sandboxes/sandbox-start-evidence";
@@ -2340,13 +2341,13 @@ function usePendingDispatchLifecycle(
     wakeInFlight: dispatch.wakeUnconfirmed !== undefined,
     inFlight: dispatchesInFlight.has(send.id),
   });
-  const { evidence, unchanged } = dispatchWakeEvidence(send, row);
+  const { evidence, ended } = dispatchWakeEvidence(send, row);
   const observation = sandboxObservation(
     dispatch.blocker ?? "none",
     environment,
   );
   const event =
-    dispatch.wakeUnconfirmed && (evidence?.result === "failed" || unchanged)
+    dispatch.wakeUnconfirmed && (evidence?.result === "failed" || ended)
       ? "wake-failed"
       : observation;
   const plan = transitionPendingSend(
@@ -2882,7 +2883,7 @@ function wakeResultEvent(
 function dispatchWakeEvidence(
   send: PendingSandboxSend,
   { row, observation }: PendingSandboxRowFacts,
-): { evidence: SandboxOperationEvidence | null; unchanged: boolean } {
+): { evidence: SandboxOperationEvidence | null; ended: boolean } {
   const held = send.dispatch?.wakeUnconfirmed;
   const baseline = wakeBaseline(row, held ?? null);
   if (
@@ -2890,10 +2891,15 @@ function dispatchWakeEvidence(
     baseline === "older" ||
     (held && observation.kind !== "wake-result")
   )
-    return { evidence: null, unchanged: false };
+    return { evidence: null, ended: false };
   return {
     evidence: sandboxStartEvidence(row),
-    unchanged: baseline === "unchanged",
+    // An unchanged row proves the wake never began. A newer operation that
+    // settled at rest without proof ends it too; only Retry wakes it again.
+    ended:
+      baseline === "unchanged" ||
+      (held?.previousAt !== undefined &&
+        restedWithoutEvidence(row, held.previousAt) !== null),
   };
 }
 

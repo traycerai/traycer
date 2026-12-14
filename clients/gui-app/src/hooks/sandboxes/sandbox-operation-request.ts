@@ -5,6 +5,7 @@ import type {
   SandboxOperationEvidence,
 } from "@traycer/protocol/host/sandbox-control";
 import {
+  sandboxRequestNeverReached,
   sandboxVerbUnanswered,
   type SandboxVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -55,7 +56,11 @@ export async function sendSandboxOperation<T extends SandboxVerbFetchResult>(
       evidence: { verb, result: "unproved", cause: null },
       after,
       press: row
-        ? { previousAt: row.operation?.at ?? null, source: row.state }
+        ? {
+            previousAt: row.operation?.at ?? null,
+            source: row.state,
+            mayHaveReached: !sandboxRequestNeverReached(result),
+          }
         : null,
     });
     throw new SandboxUnansweredError(result);

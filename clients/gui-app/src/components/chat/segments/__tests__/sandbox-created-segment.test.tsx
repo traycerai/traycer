@@ -1495,7 +1495,7 @@ describe("the sandbox card of a create call", () => {
     serveList([row(sandboxId, { state: "awake" })]);
     auth.destroySandbox.mockResolvedValueOnce({
       kind: "network-error",
-      detail: "offline",
+      detail: "the request never completed (TypeError)",
     });
     mount(<CreateCallRegion sandboxId={sandboxId} />);
     await confirmOnCard("destroy", sandboxId);

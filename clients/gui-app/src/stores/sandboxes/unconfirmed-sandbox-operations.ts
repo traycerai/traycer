@@ -1,3 +1,4 @@
+import { settledNewerOperation } from "@/lib/sandboxes/sandbox-start-evidence";
 import { recordListedDestroys } from "./ended-sandbox-hosts-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -11,6 +12,8 @@ interface Press {
   /** The server identifies an attempt by its own start, independent of this device's clock. */
   readonly previousAt: number | null;
   readonly source: SandboxSummary["state"];
+  /** The request may still be running at the server: a timeout or an abort. */
+  readonly mayHaveReached: boolean;
 }
 
 interface Unconfirmed {
@@ -20,6 +23,8 @@ interface Unconfirmed {
   readonly after: number;
   /** A server observation has no local press. An unreadable source has no baseline. */
   readonly press: Press | null;
+  /** The observed operation's start, for a hold the server reported. */
+  readonly observedAt?: number;
 }
 
 interface Moving {
@@ -74,15 +79,34 @@ export function rememberSandboxOperation(
   );
 }
 
-/** Only the identical operation on the original row proves no new attempt began.
- * Missing history cannot establish that. */
+/** Only the identical operation on the original row proves no new attempt began,
+ * and only for a request that never reached the server. Missing history, or a
+ * request still able to run there, cannot establish that. */
 function unchangedSource(held: Tracked, row: SandboxSummary): boolean {
   return (
     held.evidence !== null &&
     held.press !== null &&
+    !held.press.mayHaveReached &&
     row.state === held.press.source &&
     row.operation !== null &&
     row.operation.at === held.press.previousAt
+  );
+}
+
+/**
+ * A later operation ends the hold once it settles with no unproved evidence
+ * of its own, so the row's own outcome shows. A hold the server reported
+ * ends on any other operation that carries none.
+ */
+function supersededBySettled(held: Tracked, row: SandboxSummary): boolean {
+  if (!held.evidence || row.operation?.evidence?.result === "unproved")
+    return false;
+  if (held.press !== null)
+    return settledNewerOperation(row, held.press.previousAt);
+  return (
+    held.observedAt !== undefined &&
+    row.operation !== null &&
+    row.operation.at !== held.observedAt
   );
 }
 
@@ -150,10 +174,17 @@ function observedOperation(
 ): Tracked | undefined {
   if (held && sequence <= held.after) return held;
   if (held && unchangedSource(held, row)) return undefined;
+  if (held && supersededBySettled(held, row)) return undefined;
   if (held && evidencePredatesPress(held, row)) return held;
   const evidence = row.operation?.evidence;
   if (evidence?.result === "unproved")
-    return { name: row.displayName, evidence, after: sequence, press: null };
+    return {
+      name: row.displayName,
+      evidence,
+      after: sequence,
+      press: null,
+      observedAt: row.operation?.at,
+    };
   return held && resolvesAttempt(held, row) ? undefined : held;
 }
 

@@ -74,6 +74,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
     ended: false,
     checkAgain: () => Promise.resolve(),
   }),
+  useSandboxSnapshot: () => ({ data: list.data }),
 }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({

@@ -3246,6 +3246,56 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     expect(createChatCalls()).toEqual([]);
   });
 
+  it.each(["mounted", "restarted"] as const)(
+    "ends a lost wake whose sandbox woke and idle-suspended before the next read, while %s",
+    async (owner) => {
+      const { wake } = await startClaimedWake("chat");
+      await act(async () => {
+        wake.resolve({
+          kind: "unconfirmed",
+          name: rowIn("suspended").displayName,
+          previousAt: 100,
+          source: "suspended",
+          evidence: { verb: "resume", result: "unproved", cause: null },
+        });
+        await wake.promise;
+      });
+      expect(await screen.findByText("Cannot confirm yet")).toBeTruthy();
+      if (owner === "restarted") {
+        await reloadPendingSandboxStores();
+        mount();
+      }
+      answerSandboxRows(
+        [
+          {
+            ...rowIn("suspended"),
+            operation: sandboxOperationFixture({
+              at: 900,
+              fromState: "awake",
+              state: "suspended",
+              cause: "idle",
+              outcomeCause: "idle",
+              actor: null,
+            }),
+          },
+        ],
+        FRESH + 1,
+      );
+      await waitFor(() => {
+        expect(screen.queryByText("Cannot confirm yet")).toBeNull();
+      });
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch
+          ?.wakeUnconfirmed,
+      ).toBeUndefined();
+      expect(
+        await screen.findByTestId("pending-sandbox-dispatch-retry"),
+      ).toBeTruthy();
+      expect(mocks.wake).toHaveBeenCalledTimes(1);
+      expect(createChatCalls()).toEqual([]);
+    },
+  );
+
   it.each(KINDS)(
     "latches the wake remedy when the %s claim's own wake fails",
     async (kind) => {

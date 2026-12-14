@@ -118,7 +118,10 @@ describe("a row whose operation outcome is not proved", () => {
       ]),
     );
     await act(async () => {
-      answer.resolve({ kind: "network-error", detail: "offline" });
+      answer.resolve({
+        kind: "network-error",
+        detail: "the request never completed (TypeError)",
+      });
       await answer.promise;
     });
     const check = within(await outcome()).getByRole("button", {
@@ -337,7 +340,10 @@ describe("Check again and Retry on a lost reply", () => {
       const { answer, binding, main } = setup(testCase, null);
       await press(testCase);
       await act(async () => {
-        answer.resolve({ kind: "network-error", detail: "offline" });
+        answer.resolve({
+          kind: "network-error",
+          detail: "the request never completed (TypeError)",
+        });
         await answer.promise;
       });
       const alert = await outcome();
@@ -392,7 +398,10 @@ describe("Check again and Retry on a lost reply", () => {
       });
       await press(testCase);
       await act(async () => {
-        answer.resolve({ kind: "network-error", detail: "offline" });
+        answer.resolve({
+          kind: "network-error",
+          detail: "the request never completed (TypeError)",
+        });
         await answer.promise;
       });
       await userEvent.click(
@@ -453,7 +462,10 @@ describe("Check again and Retry on a lost reply", () => {
     const next = Promise.withResolvers<SandboxListFetchResult>();
     binding.auth.listSandboxes.mockReturnValue(next.promise);
     await act(async () => {
-      answer.resolve({ kind: "network-error", detail: "offline" });
+      answer.resolve({
+        kind: "network-error",
+        detail: "the request never completed (TypeError)",
+      });
       await answer.promise;
     });
     expect(buttonsOf(await outcome())).toEqual(["Check again", "Details"]);
@@ -645,7 +657,10 @@ describe("Check again and Retry on a lost reply", () => {
           kind: "ok",
           response: { sandboxes: [{ ...main, operation: null }] },
         });
-        answer.resolve({ kind: "network-error", detail: "offline" });
+        answer.resolve({
+          kind: "network-error",
+          detail: "the request never completed (TypeError)",
+        });
         await answer.promise;
       });
       const check = within(await outcome()).getByRole("button", {
@@ -669,7 +684,9 @@ describe("Check again and Retry on a lost reply", () => {
     },
   );
 
-  it("restores the previous failure only after a fresh read confirms Retry never began", async () => {
+  /** Retry on a failed Resume whose reply is lost, then a fresh read shows
+   * the row unchanged with that older failure. */
+  async function lostRetryOnUnchangedRow(detail: string) {
     const testCase = caseOf("resume");
     const { binding, main, answer, client } = setup(testCase, null);
     const operation = sandboxOperationFixture({
@@ -688,7 +705,7 @@ describe("Check again and Retry on a lost reply", () => {
     });
     await act(async () => {
       await client.refetchQueries({ type: "active" });
-      answer.resolve({ kind: "network-error", detail: "offline" });
+      answer.resolve({ kind: "network-error", detail });
       await answer.promise;
     });
     const check = within(await outcome()).getByRole("button", {
@@ -697,20 +714,85 @@ describe("Check again and Retry on a lost reply", () => {
     binding.auth.listSandboxes.mockResolvedValue({
       kind: "ok",
       response: {
-        sandboxes: [
-          {
-            ...main,
-            displayName: "renamed",
-            operation,
-          },
-        ],
+        sandboxes: [{ ...main, displayName: "renamed", operation }],
       },
     });
     await userEvent.click(check);
     const row = within(await screen.findByRole("region", { name: "renamed" }));
+    return { binding, main, client, operation, row };
+  }
+
+  it("restores the previous failure only after a fresh read confirms a Retry that never reached the server never began", async () => {
+    const { binding, row } = await lostRetryOnUnchangedRow(
+      "the request never completed (TypeError)",
+    );
     expect(row.queryByText("Cannot confirm yet")).toBeNull();
     expect(row.getByRole("button", { name: "Retry" })).toBeDefined();
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-sends a timed-out Resume once from Check again, and keeps it unconfirmed until its own operation lands", async () => {
+    const { binding, main, client, operation, row } =
+      await lostRetryOnUnchangedRow("the request never completed (AbortError)");
+    await waitFor(() =>
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
+    );
+    expect(binding.auth.runSandboxVerb.mock.calls[1]?.[1]).toBe("resume");
+    expect(row.getByText("Cannot confirm yet")).toBeDefined();
+    expect(row.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          {
+            ...main,
+            displayName: "renamed",
+            state: "awake",
+            operation: {
+              ...operation,
+              at: operation.at + 1,
+              fromState: "suspended",
+              state: "awake",
+              evidence: null,
+            },
+          },
+        ],
+      },
+    });
+    await act(async () => {
+      await client.refetchQueries({ type: "active" });
+    });
+    await waitFor(() =>
+      expect(row.queryByText("Cannot confirm yet")).toBeNull(),
+    );
+    expect(row.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
+  });
+
+  it("re-sends a timed-out Destroy once from Check again and keeps it unconfirmed", async () => {
+    const testCase = caseOf("destroy");
+    const { binding, answer } = setup(testCase, null);
+    await press(testCase);
+    await act(async () => {
+      answer.resolve({
+        kind: "network-error",
+        detail: "the request never completed (AbortError)",
+      });
+      await answer.promise;
+    });
+    await userEvent.click(
+      within(await outcome()).getByRole("button", { name: "Check again" }),
+    );
+    await waitFor(() =>
+      expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(2),
+    );
+    expect(
+      within(await outcome()).getByText("Cannot confirm yet"),
+    ).toBeDefined();
+    expect(
+      within(await outcome()).queryByRole("button", { name: "Retry" }),
+    ).toBeNull();
   });
 
   it("turns a lost reply into a proved failure when the list reports one, and Retry re-sends only that verb", async () => {
@@ -718,7 +800,10 @@ describe("Check again and Retry on a lost reply", () => {
     const { answer, binding, main } = setup(testCase, null);
     await press(testCase);
     await act(async () => {
-      answer.resolve({ kind: "network-error", detail: "offline" });
+      answer.resolve({
+        kind: "network-error",
+        detail: "the request never completed (TypeError)",
+      });
       await answer.promise;
     });
     binding.auth.listSandboxes.mockResolvedValue({

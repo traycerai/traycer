@@ -360,14 +360,29 @@ async function callWithSignal(
   return { kind: "response", status: response.status, body };
 }
 
+const NEVER_COMPLETED = "the request never completed";
+
 function neverCompleted(error: unknown): RawCall {
   return {
     kind: "network-error",
     detail:
       error instanceof Error
-        ? `the request never completed (${error.name})`
-        : "the request never completed",
+        ? `${NEVER_COMPLETED} (${error.name})`
+        : NEVER_COMPLETED,
   };
+}
+
+/**
+ * A fetch that failed to connect never reached the server. A timeout, an
+ * abort, a body cut short or a gateway's untyped answer may have.
+ */
+export function sandboxRequestNeverReached(
+  failure: SandboxControlFailure,
+): boolean {
+  return (
+    failure.kind === "network-error" &&
+    failure.detail === `${NEVER_COMPLETED} (TypeError)`
+  );
 }
 
 /** Classifies a non-2xx answer. */
