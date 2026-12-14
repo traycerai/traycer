@@ -45,12 +45,12 @@ export function HostOptionRow(
 ): ReactNode {
   if ("choiceName" in props) {
     return (
-      <span className="flex min-w-0 flex-1 items-center gap-2 text-start">
+      <span className="flex min-w-0 items-center gap-2 text-start">
         <HostGlyph
           host={props.host}
           className="size-3.5 text-muted-foreground"
         />
-        <span data-slot="host-choice-name" className="min-w-0 flex-1 truncate">
+        <span data-slot="host-choice-name" className="min-w-0 truncate">
           {props.choiceName}
         </span>
       </span>

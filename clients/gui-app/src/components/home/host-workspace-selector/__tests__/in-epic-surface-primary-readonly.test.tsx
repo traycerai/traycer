@@ -1782,11 +1782,8 @@ describe("the chat chip is the composer's picker", () => {
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
   }
 
-  /**
-   * Supplemental facts are already inside the option. There is no disclosure
-   * to open, and reading them does not pick the row or wake the sandbox.
-   */
-  function openHostDetails(row: HTMLElement): HTMLElement {
+  /** Reading the row's accessible facts must not pick it or wake its sandbox. */
+  function readHostRowFacts(row: HTMLElement): HTMLElement {
     expect(row.querySelector("details")).toBeNull();
     expect(onForkOnHost).not.toHaveBeenCalled();
     expect(onForkOnNewSandbox).not.toHaveBeenCalled();
@@ -1875,7 +1872,7 @@ describe("the chat chip is the composer's picker", () => {
       true,
     );
     expect(row.textContent).toContain("e2e-sbx-agent-1");
-    expect(openHostDetails(row).textContent).toContain(
+    expect(readHostRowFacts(row).textContent).toContain(
       "Personal · Agent sandbox · Awake",
     );
     expect(row.textContent).toContain(
@@ -1884,6 +1881,26 @@ describe("the chat chip is the composer's picker", () => {
     expect(
       screen.queryByTestId("settings-host-switcher-option-box-automations"),
     ).toBeNull();
+  });
+
+  it("inspects a task sandbox without choosing it or waking it", () => {
+    openChip();
+
+    const infoButton = screen.getByRole("button", {
+      name: "Details for e2e-sbx-agent-1",
+    });
+    expect(infoButton.getAttribute("data-slot")).toBe("host-choice-info");
+    fireEvent.click(infoButton);
+
+    const card = document.querySelector('[data-slot="host-choice-card"]');
+    expect(card?.textContent).toContain("e2e-sbx-agent-1");
+    expect(card?.textContent).toContain("StatusAwake");
+    expect(card?.textContent).toContain("$0.12 / hour");
+    expect(card?.textContent).toContain("Your credits");
+    expect(card?.textContent).not.toContain("box-agent");
+    expect(onForkOnHost).not.toHaveBeenCalled();
+    expect(onForkOnNewSandbox).not.toHaveBeenCalled();
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
   });
 
   it("lists an agent sandbox created for the task even before the task's hosts include it", () => {
@@ -1899,7 +1916,7 @@ describe("the chat chip is the composer's picker", () => {
     expect(screen.getByRole("listbox", { name: "Hosts" }).contains(row)).toBe(
       true,
     );
-    expect(openHostDetails(row).textContent).toContain(
+    expect(readHostRowFacts(row).textContent).toContain(
       "Personal · Agent sandbox · Awake",
     );
     expect(row.textContent).toContain(
@@ -1919,7 +1936,7 @@ describe("the chat chip is the composer's picker", () => {
       }),
     ).toBe(computer);
     expect(within(computer).getByText("windows-test-machine")).toBeDefined();
-    expect(openHostDetails(computer).textContent).toContain("This computer");
+    expect(readHostRowFacts(computer).textContent).toContain("This computer");
     expect(
       screen.getByTestId("host-switcher-new-sandbox").textContent,
     ).toContain("New Personal sandbox");
@@ -1962,7 +1979,7 @@ describe("the chat chip is the composer's picker", () => {
     });
 
     const row = screen.getByTestId("settings-host-switcher-option-box-started");
-    expect(openHostDetails(row).textContent).toContain(
+    expect(readHostRowFacts(row).textContent).toContain(
       "Personal · Sandbox · Awake",
     );
     expect(row.textContent).toContain("$0.03 today");

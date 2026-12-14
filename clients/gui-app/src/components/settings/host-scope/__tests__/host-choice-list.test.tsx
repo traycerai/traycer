@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
 import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
@@ -10,6 +16,7 @@ import {
   PickerPopoverTrigger,
 } from "@/components/home/pickers/picker-popover";
 import { Button } from "@/components/ui/button";
+import { HOVER_CARD_OPEN_DELAY_MS } from "@/components/ui/hover-card";
 
 function choice(
   overrides: Partial<HostChoice> & Pick<HostChoice, "hostId" | "name">,
@@ -66,6 +73,14 @@ function row(id: string): HTMLElement {
   return screen.getByTestId(`settings-host-switcher-option-${id}`);
 }
 
+function infoButton(name: string): HTMLElement {
+  return screen.getByRole("button", { name: `Details for ${name}` });
+}
+
+function infoCard(name: string): HTMLElement {
+  return screen.getByRole("dialog", { name: `Details for ${name}` });
+}
+
 function markWakeOverflow(id: string): void {
   const wake = row(id).querySelector<HTMLElement>("[data-host-wake]");
   if (wake === null) throw new Error("Expected a structured wake label");
@@ -98,7 +113,10 @@ function displayedHostIds(): string[] {
     );
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("HostChoiceList", () => {
   it("lets keyboard users inspect a disabled exact result before choosing a distinct match", () => {
@@ -127,7 +145,16 @@ describe("HostChoiceList", () => {
     expect(onChoose).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "ArrowDown" });
     expect(input.getAttribute("aria-activedescendant")).toBe(row("linux").id);
-    expect(screen.getByRole("tooltip").textContent).toContain(
+    expect(row("linux").getAttribute("aria-keyshortcuts")).toBe("ArrowRight");
+    input.setSelectionRange(input.value.length, input.value.length);
+    fireEvent.keyDown(input, { key: "ArrowRight" });
+    const card = infoCard("Linux");
+    expect(card.getAttribute("data-slot")).toBe("host-choice-card");
+    const descriptionId = input.getAttribute("aria-describedby");
+    if (descriptionId === null)
+      throw new Error("Expected the search to reference the host details");
+    const description = document.getElementById(descriptionId);
+    expect(description?.textContent).toContain(
       "Frozen while its owner reviews access",
     );
     fireEvent.keyDown(input, { key: "Enter" });
@@ -174,7 +201,8 @@ describe("HostChoiceList", () => {
     });
     fireEvent.keyDown(input, { key: "ArrowDown" });
     expect(input.getAttribute("aria-activedescendant")).toBe(row("linux").id);
-    expect(screen.getByRole("tooltip").textContent).toContain(
+    fireEvent.keyDown(input, { key: "ArrowRight" });
+    expect(infoCard("Linux workstation").textContent).toContain(
       "Frozen while its owner reviews access",
     );
     fireEvent.keyDown(input, { key: "Enter" });
@@ -499,6 +527,303 @@ describe("HostChoiceList", () => {
     expect(wakeReviewPanel().textContent).toContain("Wake · $0.30/h · Acme");
     expect(wakeReviewPanel().textContent).toContain(pointer.name);
     fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+
+  it("adds Local only when another permitted computer exists, including unavailable computers", () => {
+    const local = choice({
+      hostId: "local",
+      name: "Pro",
+      local: true,
+      compactLabel: "This computer",
+    });
+    const sandbox = choice({
+      hostId: "sandbox",
+      name: "Build box",
+      kind: "sandbox",
+    });
+    const unavailableComputer = choice({
+      hostId: "unavailable",
+      name: "Old Mac",
+      ready: false,
+      disabled: true,
+      offline: true,
+    });
+    const { rerenderChoices } = renderList([local], "local", null, null);
+
+    expect(
+      row("local").querySelector('[data-slot="host-choice-local"]'),
+    ).toBeNull();
+    rerenderChoices([local, sandbox]);
+    expect(
+      row("local").querySelector('[data-slot="host-choice-local"]'),
+    ).toBeNull();
+
+    rerenderChoices([local, sandbox, unavailableComputer]);
+    expect(
+      row("local").querySelector('[data-slot="host-choice-local"]')
+        ?.textContent,
+    ).toBe("Local");
+    expect(
+      row("local").querySelector('[data-slot="host-choice-cue"]'),
+    ).toBeNull();
+    expect(screen.getByRole("option", { name: /Pro.*This computer/ })).toBe(
+      row("local"),
+    );
+  });
+
+  it("opens host details after 500 ms over the info icon only and keeps the card open while crossing into it", () => {
+    vi.useFakeTimers();
+    const { onChoose } = renderList(
+      [choice({ hostId: "host", name: "Work Mac", detail: "Remote · Online" })],
+      null,
+      null,
+      null,
+    );
+
+    fireEvent.pointerEnter(row("host"), { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(HOVER_CARD_OPEN_DELAY_MS);
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Details for Work Mac" }),
+    ).toBeNull();
+
+    const icon = infoButton("Work Mac");
+    fireEvent.pointerEnter(icon, {
+      pointerType: "mouse",
+      clientX: 20,
+      clientY: 30,
+    });
+    act(() => {
+      vi.advanceTimersByTime(HOVER_CARD_OPEN_DELAY_MS - 1);
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Details for Work Mac" }),
+    ).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    const card = infoCard("Work Mac");
+    expect(card.getAttribute("data-slot")).toBe("host-choice-card");
+    expect(onChoose).not.toHaveBeenCalled();
+
+    fireEvent.pointerLeave(icon, {
+      pointerType: "mouse",
+      clientX: 20,
+      clientY: 30,
+    });
+    fireEvent.pointerEnter(card, {
+      pointerType: "mouse",
+      clientX: 34,
+      clientY: 35,
+    });
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(infoCard("Work Mac")).toBe(card);
+
+    fireEvent.pointerLeave(card, {
+      pointerType: "mouse",
+      clientX: 360,
+      clientY: 35,
+    });
+    act(() => {
+      vi.advanceTimersByTime(149);
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Details for Work Mac" }),
+    ).not.toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Details for Work Mac" }),
+    ).toBeNull();
+  });
+
+  it("keeps info controls out of row tab order and inspection of B clears A's Enter intent", () => {
+    const { onChoose } = renderList(
+      [
+        choice({ hostId: "host-a", name: "Build box A" }),
+        choice({ hostId: "host-b", name: "Build box B" }),
+      ],
+      null,
+      null,
+      null,
+    );
+    const detailsButtons = screen.getAllByRole("button", {
+      name: /^Details for /,
+    });
+    expect(detailsButtons.map((button) => button.tabIndex)).toEqual([-1, -1]);
+    const input = screen.getByRole<HTMLInputElement>("combobox", {
+      name: "Search hosts",
+    });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe(row("host-a").id);
+
+    fireEvent.pointerEnter(row("host-a"), { pointerType: "mouse" });
+    fireEvent.click(infoButton("Build box B"));
+    expect(infoCard("Build box B")).toBeTruthy();
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+
+  it("opens disabled host details with ArrowRight and gives Escape to the card before the picker", () => {
+    const { onChoose, onDismiss } = renderList(
+      [
+        choice({
+          hostId: "blocked",
+          name: "Offline Mac",
+          disabled: true,
+          offline: true,
+          ready: false,
+          compactLabel: "Offline",
+          detail: "Offline · Last seen yesterday",
+        }),
+      ],
+      "blocked",
+      null,
+      null,
+    );
+    const input = screen.getByRole<HTMLInputElement>("combobox", {
+      name: "Search hosts",
+    });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe(row("blocked").id);
+    fireEvent.keyDown(input, { key: "ArrowRight" });
+    const card = infoCard("Offline Mac");
+    expect(card.getAttribute("data-slot")).toBe("host-choice-card");
+    expect(card.textContent).toContain("Offline Mac");
+    expect(card.textContent).toContain("Last seen yesterday");
+    const descriptionId = input.getAttribute("aria-describedby");
+    if (descriptionId === null)
+      throw new Error("Expected the search to reference host facts");
+    expect(document.getElementById(descriptionId)?.textContent).toContain(
+      "Last seen yesterday",
+    );
+    expect(row("blocked").getAttribute("aria-keyshortcuts")).toBe("ArrowRight");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChoose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "Details for Offline Mac" }),
+    ).toBeNull();
+    expect(onDismiss).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("pages through the open facts and dismisses inspection on Tab or window blur", () => {
+    const { onChoose } = renderList(
+      [
+        choice({
+          hostId: "facts",
+          name: "Build Mac",
+          detail: "Remote · Online",
+        }),
+      ],
+      null,
+      null,
+      null,
+    );
+    const input = screen.getByRole<HTMLInputElement>("combobox", {
+      name: "Search hosts",
+    });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "ArrowRight" });
+    const card = infoCard("Build Mac");
+    Object.defineProperty(card, "clientHeight", {
+      configurable: true,
+      value: 100,
+    });
+    fireEvent.keyDown(input, { key: "PageDown" });
+    expect(card.scrollTop).toBe(90);
+    fireEvent.keyDown(input, { key: "PageUp" });
+    expect(card.scrollTop).toBe(0);
+    expect(onChoose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(
+      screen.queryByRole("dialog", { name: "Details for Build Mac" }),
+    ).toBeNull();
+    fireEvent.click(infoButton("Build Mac"));
+    fireEvent.blur(window);
+    expect(
+      screen.queryByRole("dialog", { name: "Details for Build Mac" }),
+    ).toBeNull();
+  });
+
+  it("updates live facts, resets scroll when the inspected host changes, and cancels a removed hover target", () => {
+    vi.useFakeTimers();
+    const first = choice({
+      hostId: "host-a",
+      name: "Build Mac A",
+      detail: "Host fact · Original A",
+    });
+    const second = choice({
+      hostId: "host-b",
+      name: "Build Mac B",
+      detail: "Host fact · Original B",
+    });
+    const { onChoose, rerenderChoices } = renderList(
+      [first, second],
+      null,
+      null,
+      null,
+    );
+
+    fireEvent.click(infoButton("Build Mac A"));
+    const firstCard = infoCard("Build Mac A");
+    firstCard.scrollTop = 37;
+    fireEvent.click(infoButton("Build Mac B"));
+    const secondCard = infoCard("Build Mac B");
+    expect(secondCard.scrollTop).toBe(0);
+    expect(secondCard.getAttribute("data-slot")).toBe("host-choice-card");
+
+    const updated = { ...second, detail: "Host fact · Updated B" };
+    rerenderChoices([first, updated]);
+    expect(infoCard("Build Mac B").textContent).toContain("Updated B");
+    rerenderChoices([
+      {
+        ...updated,
+        ownerKey: "team:replacement",
+        ownerLabel: "Replacement team",
+      },
+    ]);
+    expect(
+      screen.queryByRole("dialog", { name: "Details for Build Mac B" }),
+    ).toBeNull();
+
+    fireEvent.pointerEnter(infoButton("Build Mac B"), { pointerType: "mouse" });
+    rerenderChoices([]);
+    act(() => {
+      vi.advanceTimersByTime(HOVER_CARD_OPEN_DELAY_MS);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+
+  it("lets touch toggle details without choosing the host", () => {
+    const { onChoose } = renderList(
+      [choice({ hostId: "touch", name: "Touch Mac" })],
+      null,
+      null,
+      null,
+    );
+    const trigger = infoButton("Touch Mac");
+    fireEvent.pointerDown(trigger, { pointerId: 1, pointerType: "touch" });
+    fireEvent.click(trigger, { detail: 1 });
+    expect(infoCard("Touch Mac")).toBeTruthy();
+    expect(onChoose).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(trigger, { pointerId: 1, pointerType: "touch" });
+    fireEvent.click(trigger, { detail: 1 });
+    expect(
+      screen.queryByRole("dialog", { name: "Details for Touch Mac" }),
+    ).toBeNull();
     expect(onChoose).not.toHaveBeenCalled();
   });
 

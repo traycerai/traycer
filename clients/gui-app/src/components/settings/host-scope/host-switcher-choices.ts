@@ -126,6 +126,7 @@ function switcherRow(
     disabled,
     surfaceState,
     mode,
+    stageWakeHint: scope.composer?.stageWakeHint,
     immediate:
       mode === "fork" || (mode === "wake" && isSleepingSandboxPick(host)),
     consequence: disabled ? null : hostChoiceConsequence(host, mode),

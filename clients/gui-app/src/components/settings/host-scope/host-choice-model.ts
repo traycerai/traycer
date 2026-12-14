@@ -36,6 +36,14 @@ export interface HostChoice {
   readonly compactLabel?: string | null;
   /** Immediate wake terms take precedence over a status or identity cue. */
   readonly wakeLabel?: string | null;
+  /** Reuse the scoped row. Only the inspected choice needs its facts formatted. */
+  readonly info?: {
+    readonly host: HostScopeOption;
+    readonly mode: HostChoiceMode | undefined;
+    readonly stageWakeHint: string | null;
+    readonly surfaceState: HostRowSurfaceState;
+    readonly baseDetail: string;
+  };
   readonly wakeTermsKey?: string | null;
   /** A confirmed, wakeable sandbox can fill an otherwise empty shortlist. */
   readonly sleeping?: boolean;
@@ -53,6 +61,7 @@ type ChoiceFlags = Pick<
 > & {
   readonly surfaceState?: HostRowSurfaceState;
   readonly mode?: HostChoiceMode;
+  readonly stageWakeHint?: string | null;
 };
 
 function choiceOwner(host: HostScopeOption): {
@@ -191,6 +200,14 @@ export function hostChoice(
   };
   const inert = surfaceState.kind === "inert";
   const showOffline = availability.offline && !inert;
+  const detail = joinDetail([
+    owner.caption,
+    descriptions[kind],
+    showOffline ? qualifiers.platform : null,
+    status,
+    showOffline ? dateCue(dateTime, "Last seen", qualifiers.lastSeenAt) : null,
+    host.sandbox?.frozen && !inert ? HOST_FROZEN_WORD : null,
+  ]);
   return {
     inTask,
     disabled,
@@ -213,16 +230,14 @@ export function hostChoice(
       immediate && !disabled && consequence !== null
         ? hostChoiceWakeLabel(host)
         : null,
-    detail: joinDetail([
-      owner.caption,
-      descriptions[kind],
-      showOffline ? qualifiers.platform : null,
-      status,
-      showOffline
-        ? dateCue(dateTime, "Last seen", qualifiers.lastSeenAt)
-        : null,
-      host.sandbox?.frozen && !inert ? HOST_FROZEN_WORD : null,
-    ]),
+    detail,
+    info: {
+      host,
+      mode: flags.mode,
+      stageWakeHint: flags.stageWakeHint ?? null,
+      surfaceState,
+      baseDetail: detail,
+    },
     qualifiers,
     wakeTermsKey: hostChoiceWakeTermsKey(host),
   };

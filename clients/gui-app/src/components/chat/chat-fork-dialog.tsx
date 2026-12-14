@@ -117,7 +117,10 @@ import {
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { usePrimaryActionShortcut } from "@/hooks/use-primary-action-shortcut";
-import { useInTaskSandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
+import {
+  useInTaskSandboxStagingSurface,
+  type SandboxStagingSurface,
+} from "@/components/composer/use-sandbox-staging";
 import {
   handPendingSandboxSend,
   pickedRunSettings,
@@ -429,10 +432,14 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     null,
     null,
   );
-  const sandboxStaging =
-    target !== null && target.onlyHostIds !== null
-      ? null
-      : sandboxStagingSurface;
+  const teamOnly = target !== null && target.onlyHostIds !== null;
+  const sandboxStaging = useMemo<SandboxStagingSurface | null>(
+    () =>
+      teamOnly || sandboxStagingSurface === null
+        ? null
+        : { ...sandboxStagingSurface, stageAction: "fork" },
+    [teamOnly, sandboxStagingSurface],
+  );
   // A fork refused at Fork, said in the dialog as `forkRefusal` reads now, so
   // it follows the pick; any other host pick or stage, or the dialog closing,
   // retires it.

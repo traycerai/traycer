@@ -1146,9 +1146,12 @@ describe("<HostSwitcher /> environment labels (Tracy Bots)", () => {
         environmentLabelForHost={resolver}
       />,
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Settings host: none selected" }),
-    );
+    const trigger = screen.getByRole("button", {
+      name: "Settings host: none selected",
+    });
+    expect(trigger.querySelector('[data-slot="host-choice-info"]')).toBeNull();
+    expect(trigger.textContent).not.toContain("Local");
+    fireEvent.click(trigger);
     const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
     if (browse !== null) fireEvent.click(browse);
   }

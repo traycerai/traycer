@@ -128,6 +128,38 @@ async function readGear(page: Page, label: string): Promise<GearBoxes> {
   }, label);
 }
 
+async function boxOf(locator: Locator): Promise<{
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}> {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error(`no layout box for ${locator.toString()}`);
+  return box;
+}
+
+function hostRow(page: Page, hostId: string): Locator {
+  const option = page.getByTestId(`settings-host-switcher-option-${hostId}`);
+  return page.locator('[data-slot="host-choice-row"]').filter({ has: option });
+}
+
+async function openDemoPicker(
+  page: Page,
+  viewport: { readonly width: number; readonly height: number },
+  rightAligned: boolean,
+): Promise<void> {
+  await page.setViewportSize(viewport);
+  await page.emulateMedia({ colorScheme: "dark" });
+  const alignment = rightAligned ? "&right=1" : "";
+  await page.goto(
+    `${fixture("host-switcher-picker-viewport")}?demo=1${alignment}`,
+  );
+  await page.getByTestId("settings-host-switcher").click();
+  await page.getByRole("button", { name: "Browse all hosts" }).click();
+  await expect(page.getByRole("listbox", { name: "Hosts" })).toBeVisible();
+}
+
 test.use({ viewport: VIEWPORT });
 
 test("a long staged label truncates beside the gear, which stays inside the row", async ({
@@ -331,6 +363,180 @@ test("a pointer pick selects the row under the pointer", async ({ page }) => {
   );
 });
 
+test("hovering a host info button opens the right card after 500ms without moving the row", async ({
+  page,
+}, testInfo) => {
+  await openDemoPicker(page, { width: 900, height: 600 }, false);
+
+  const sandbox = hostRow(page, "compact-sandbox");
+  const info = sandbox.getByRole("button", {
+    name: "Details for Preview sandbox",
+  });
+  const card = page.locator('[data-slot="host-choice-card"]');
+  const selected = hostRow(page, "compact-pro");
+  const before = await boxOf(sandbox);
+
+  await sandbox.hover();
+  await expect(info).toHaveCSS("opacity", "1");
+  await expect(card).toBeHidden();
+  await info.hover();
+  await page.waitForTimeout(400);
+  await expect(card).toBeHidden();
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("role", "dialog");
+  await expect(card).toHaveAccessibleName("Details for Preview sandbox");
+  await expect(card).toContainText("Paid from");
+  await expect(card).toContainText("Your credits");
+
+  const sandboxBox = await boxOf(sandbox);
+  const cardBox = await boxOf(card);
+  expect(sandboxBox).toEqual(before);
+  expect(cardBox.x).toBeGreaterThanOrEqual(sandboxBox.x + sandboxBox.width);
+  expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(900);
+  expect(cardBox.y).toBeGreaterThanOrEqual(0);
+  expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(600);
+  await expect(
+    sandbox.getByRole("option", { name: "Preview sandbox" }),
+  ).toHaveAttribute("aria-selected", "false");
+  await expect(selected.getByRole("option", { name: "Pro" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(selected.locator("svg.lucide-check")).toHaveCount(1);
+  await expect(page.getByTestId("host-switcher-picker-last-action")).toHaveText(
+    "none",
+  );
+
+  await card.hover();
+  await page.waitForTimeout(200);
+  await expect(card).toBeVisible();
+  await expect(
+    sandbox.getByRole("option", { name: "Preview sandbox" }),
+  ).toHaveAttribute("aria-selected", "false");
+  await expect(selected.locator("svg.lucide-check")).toHaveCount(1);
+
+  const local = hostRow(page, "compact-pro");
+  const localBadge = local.locator('[data-slot="host-choice-local"]');
+  await expect(localBadge).toHaveText("Local");
+  await expect(
+    hostRow(page, "compact-air").locator('[data-slot="host-choice-local"]'),
+  ).toHaveCount(0);
+  const localNameBox = await boxOf(
+    local.locator('[data-slot="host-choice-name"]'),
+  );
+  const localBadgeBox = await boxOf(localBadge);
+  expect(localBadgeBox.x).toBeGreaterThanOrEqual(
+    localNameBox.x + localNameBox.width,
+  );
+
+  await nextFrames(page, 3);
+  const screenshotPath = testInfo.outputPath("info-host-choice-right-dark.png");
+  await page.screenshot({ path: screenshotPath });
+  await testInfo.attach("info-host-choice-right-dark", {
+    path: screenshotPath,
+    contentType: "image/png",
+  });
+});
+
+test("the card flips to the left of a right-edge host row and stays in the viewport", async ({
+  page,
+}, testInfo) => {
+  await openDemoPicker(page, { width: 1000, height: 700 }, true);
+  const row = hostRow(page, "compact-sandbox");
+  const info = row.getByRole("button", { name: "Details for Preview sandbox" });
+  await info.hover();
+  await expect(page.locator('[data-slot="host-choice-card"]')).toBeVisible({
+    timeout: 1000,
+  });
+
+  const rowBox = await boxOf(row);
+  const card = page.locator('[data-slot="host-choice-card"]');
+  const cardBox = await boxOf(card);
+  expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(rowBox.x);
+  expect(cardBox.x).toBeGreaterThanOrEqual(0);
+  expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(1000);
+  expect(cardBox.y).toBeGreaterThanOrEqual(0);
+  expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(700);
+
+  await nextFrames(page, 3);
+  const screenshotPath = testInfo.outputPath("info-host-choice-left-dark.png");
+  await page.screenshot({ path: screenshotPath });
+  await testInfo.attach("info-host-choice-left-dark", {
+    path: screenshotPath,
+    contentType: "image/png",
+  });
+});
+
+test("ArrowRight opens details for a highlighted disabled row and Escape closes details first", async ({
+  page,
+}) => {
+  await openDemoPicker(page, { width: 800, height: 600 }, false);
+  const option = page.getByTestId(
+    "settings-host-switcher-option-compact-offline",
+  );
+  const row = hostRow(page, "compact-offline");
+  await expect(option).toBeDisabled();
+  await expect(option).toHaveAttribute("aria-disabled", "true");
+
+  const search = page.getByRole("combobox", { name: "Search hosts" });
+  await search.fill("Build Mac");
+  await page.keyboard.press("ArrowDown");
+  const optionId = await option.getAttribute("id");
+  if (optionId === null) throw new Error("the offline option has no id");
+  await expect(search).toHaveAttribute("aria-activedescendant", optionId);
+  await expect(row).toHaveAttribute("data-highlighted", "true");
+  await page.keyboard.press("ArrowRight");
+
+  const card = page.getByRole("dialog", { name: "Details for Build Mac" });
+  await expect(card).toBeVisible();
+  await expect(search).toBeFocused();
+  await expect(page.getByTestId("host-switcher-picker-last-action")).toHaveText(
+    "none",
+  );
+  await page.keyboard.press("Escape");
+  await expect(card).toBeHidden();
+  await expect(page.getByRole("listbox", { name: "Hosts" })).toBeVisible();
+  await expect(search).toBeFocused();
+  await expect(page.getByTestId("host-switcher-picker-last-action")).toHaveText(
+    "none",
+  );
+});
+
+test.describe("touch host info", () => {
+  test.use({
+    viewport: { width: 800, height: 600 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test("tapping the info button toggles details without selecting the host", async ({
+    page,
+  }) => {
+    await openDemoPicker(page, { width: 800, height: 600 }, false);
+    const sandbox = hostRow(page, "compact-sandbox");
+    const info = sandbox.getByRole("button", {
+      name: "Details for Preview sandbox",
+    });
+    const card = page.getByRole("dialog", {
+      name: "Details for Preview sandbox",
+    });
+    await expect(info).toBeVisible();
+    await info.tap();
+    await expect(card).toBeVisible();
+    await info.tap();
+    await expect(card).toBeHidden();
+    await expect(
+      sandbox.getByRole("option", { name: "Preview sandbox" }),
+    ).toHaveAttribute("aria-selected", "false");
+    await expect(
+      hostRow(page, "compact-pro").getByRole("option", { name: "Pro" }),
+    ).toHaveAttribute("aria-selected", "true");
+    await expect(
+      page.getByTestId("host-switcher-picker-last-action"),
+    ).toHaveText("none");
+  });
+});
+
 test("compact rows keep full accessible names, one cue and a selected-only check", async ({
   page,
 }, testInfo) => {
@@ -340,11 +546,12 @@ test("compact rows keep full accessible names, one cue and a selected-only check
   await page.getByRole("button", { name: "Browse all hosts" }).click();
 
   const rows = page.getByRole("listbox", { name: "Hosts" }).getByRole("option");
-  await expect(rows).toHaveCount(4);
+  await expect(rows).toHaveCount(5);
   const cases = [
     { id: "compact-pro", name: "Pro", selected: true },
     { id: "compact-air", name: "Air", selected: false },
     { id: "compact-sandbox", name: "Preview sandbox", selected: false },
+    { id: "compact-offline", name: "Build Mac", selected: false },
     {
       id: "compact-long",
       name: "Remote workstation · East region · Preview environment",
@@ -362,6 +569,10 @@ test("compact rows keep full accessible names, one cue and a selected-only check
       "aria-selected",
       String(choice.selected),
     );
+    if (choice.id === "compact-offline") {
+      await expect(option).toBeDisabled();
+      await expect(option).toHaveAttribute("aria-disabled", "true");
+    }
     expect(
       await option.locator('[data-slot="host-choice-cue"]').count(),
     ).toBeLessThanOrEqual(1);
@@ -381,9 +592,10 @@ test("compact rows keep full accessible names, one cue and a selected-only check
   }
 
   const local = page.getByTestId("settings-host-switcher-option-compact-pro");
-  await expect(local.locator('[data-slot="host-choice-cue"]')).toHaveText(
-    "This computer",
+  await expect(local.locator('[data-slot="host-choice-local"]')).toHaveText(
+    "Local",
   );
+  await expect(local).toHaveAccessibleName(/This computer/);
   const sandbox = page.getByTestId(
     "settings-host-switcher-option-compact-sandbox",
   );

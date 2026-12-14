@@ -112,6 +112,7 @@ export interface HostSwitcherComposerMode {
   readonly stagedHostId?: string | null;
   /** A chat opens a fork on every host pick, including an awake computer. */
   readonly pickMode?: "stage" | "fork";
+  readonly stageWakeHint?: string | null;
   /** A refused pick keeps the menu open. True confirms an existing-host stage. */
   readonly onPickHost: (host: HostScopeOption) => boolean | void;
   /** `false` keeps the chooser open when the pick could not be staged. */

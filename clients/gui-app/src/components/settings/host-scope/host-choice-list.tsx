@@ -2,8 +2,10 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -17,6 +19,7 @@ import {
   Monitor,
   X,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Command, CommandInput } from "@/components/ui/command";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
@@ -26,6 +29,7 @@ import { HostChoiceFilters } from "./host-choice-filters";
 import type { HostChoice, HostTypeFilter } from "./host-choice-model";
 import { HostChoiceResults } from "./host-choice-results";
 import { sameChoice, useHostChoiceGestures } from "./use-host-choice-gestures";
+import { useHostChoiceInfo } from "./use-host-choice-info";
 import { useHostChoiceRows } from "./use-host-choice-rows";
 
 interface HostChoiceListProps {
@@ -59,20 +63,31 @@ function DefaultHostContent({
       <Laptop aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
     );
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-2">
+    <span className="flex min-w-0 items-center gap-2">
       {glyph}
-      <span data-slot="host-choice-name" className="min-w-0 flex-1 truncate">
+      <span data-slot="host-choice-name" className="min-w-0 truncate">
         {choice.name}
       </span>
     </span>
   );
 }
 
+function localComputerId(choices: readonly HostChoice[]): string | null {
+  const local = choices.find((row) => row.kind === "computer" && row.local);
+  if (!local) return null;
+  return choices.some(
+    (row) => row.kind === "computer" && row.hostId !== local.hostId,
+  )
+    ? local.hostId
+    : null;
+}
+
 function compactCue(choice: HostChoice): string | null {
+  if (choice.local && choice.compactLabel === "This computer") return null;
   if (choice.compactLabel !== undefined) return choice.compactLabel;
   if (choice.offline) return "Offline";
   if (choice.disabled) return "Unavailable";
-  return choice.local ? "This computer" : null;
+  return null;
 }
 
 function HostChoiceCue(props: {
@@ -82,7 +97,17 @@ function HostChoiceCue(props: {
   const { choice, extra } = props;
   const wake = choice.wakeLabel;
   const cue = wake ?? compactCue(choice);
-  const detail = [choice.detail, choice.consequence ?? wake, extra]
+  const detail = [
+    choice.local &&
+    choice.kind === "computer" &&
+    !choice.detail?.includes("This computer") &&
+    choice.name !== "This computer"
+      ? "This computer"
+      : null,
+    choice.detail,
+    choice.consequence ?? wake,
+    extra,
+  ]
     .filter(Boolean)
     .join(" · ");
   return (
@@ -136,6 +161,23 @@ function revealChoice(viewport: HTMLElement, id: string): void {
 function printableKey(event: KeyboardEvent<HTMLElement>): boolean {
   return (
     event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey
+  );
+}
+
+function canInspect(event: KeyboardEvent<HTMLDivElement>): boolean {
+  if (
+    event.key !== "ArrowRight" ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  )
+    return false;
+  const target = event.target;
+  return (
+    !(target instanceof HTMLInputElement) ||
+    (target.selectionStart === target.value.length &&
+      target.selectionEnd === target.value.length)
   );
 }
 
@@ -213,7 +255,8 @@ function HostChoiceListFeedback(props: {
 
 /** Inner picker only. The enclosing popover, sheet or menu owns open state and focus restoration. */
 export function HostChoiceList(props: HostChoiceListProps): ReactNode {
-  const { choices, selectedId, recentIds } = props;
+  const { choices, selectedId, recentIds, getRowDetails } = props;
+  const localId = useMemo(() => localComputerId(choices), [choices]);
   const [search, setSearch] = useState("");
   const [browse, setBrowse] = useState(false);
   const [filter, setFilter] = useState<HostTypeFilter>("all");
@@ -245,6 +288,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
   }
 
   function choose(hostId: string): void {
+    info.dismiss();
     const option = list.current?.ownerDocument.getElementById(optionId(hostId));
     const wake = option?.querySelector<HTMLElement>("[data-host-wake]");
     // Only a disclosure that cannot fit needs a second gesture. Check the
@@ -271,6 +315,21 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
     selectedId,
     shortlist: !expanded,
     onChoose: choose,
+  });
+  // Composer details can scan the full inventory. The option and its card
+  // share one lookup per displayed choice, independent of hover and focus.
+  const readDetails = useMemo(() => {
+    if (!getRowDetails) return undefined;
+    const details = new Map(rows.map((row) => [row, getRowDetails(row)]));
+    return (row: HostChoice) => details.get(row) ?? null;
+  }, [rows, getRowDetails]);
+  const info = useHostChoiceInfo({
+    rows,
+    getRowDetails: readDetails,
+    onInspect: () => {
+      gestures.clearIntent();
+      setReview(null);
+    },
   });
   const { active } = gestures;
   const activeId = active && optionId(active.hostId);
@@ -310,19 +369,46 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
   }, []);
 
   function changeSearch(value: string): void {
+    info.dismiss();
     setReview(null);
     gestures.editSearch();
     setSearch(value);
   }
 
-  function resetFilters(toBrowse: boolean): void {
+  function resetInteraction(): void {
+    info.dismiss();
     setReview(null);
     gestures.clearIntent();
+  }
+
+  function resetFilters(toBrowse: boolean): void {
+    resetInteraction();
     setSearch("");
     setFilter("all");
     setOwnerKey(null);
     setBrowse(toBrowse);
     focusResults.current = true;
+  }
+
+  function dismissTopLayer(): void {
+    info.dismiss();
+    if (info.inspecting) return;
+    if (review) setReview(null);
+    else if (expanded) resetFilters(false);
+    else props.onDismiss();
+  }
+
+  function handleBlur(event: FocusEvent<HTMLDivElement>): void {
+    if (event.target !== input.current && event.target !== list.current) return;
+    const next = event.relatedTarget;
+    if (
+      next instanceof Element &&
+      next.closest(
+        '[data-slot="host-choice-info"], [data-slot="host-choice-card"]',
+      )
+    )
+      return;
+    info.dismiss();
   }
 
   function handleKeys(event: KeyboardEvent<HTMLDivElement>): void {
@@ -336,22 +422,43 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
       return;
     if (event.key === "Escape") {
       event.preventDefault();
-      if (review) setReview(null);
-      else if (expanded) resetFilters(false);
-      else props.onDismiss();
+      dismissTopLayer();
       return;
     }
     if (event.target !== input.current && event.target !== list.current) return;
 
+    if (event.key === "Tab") {
+      info.dismiss();
+      return;
+    }
+    if (
+      info.inspecting &&
+      (event.key === "PageUp" || event.key === "PageDown")
+    ) {
+      event.preventDefault();
+      info.scrollPage(event.key);
+      return;
+    }
+    handleResultKey(event);
+  }
+
+  function handleResultKey(event: KeyboardEvent<HTMLDivElement>): void {
+    if (active && canInspect(event)) {
+      event.preventDefault();
+      info.showForKeyboard(active);
+      return;
+    }
     if (event.key === "Enter") {
-      gestures.enter(event);
+      if (info.inspecting) event.preventDefault();
+      else gestures.enter(event);
       return;
     }
     const key = navigationKey(event, event.target === list.current);
     if (key !== null) {
       event.preventDefault();
+      info.dismiss();
       setReview(null);
-      const row = gestures.navigate(key);
+      const row = gestures.navigate(key, info.keyboardOrigin);
       if (row !== null && list.current)
         revealChoice(list.current, optionId(row.hostId));
     } else if (event.target === list.current && printableKey(event)) {
@@ -374,6 +481,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
         ref={root}
         role="presentation"
         className="contents"
+        onBlur={handleBlur}
         onKeyDown={handleKeys}
         onKeyUp={(event) => event.stopPropagation()}
       >
@@ -390,7 +498,11 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
             onValueChange={changeSearch}
             placeholder="Search computers and sandboxes"
           >
-            <input aria-controls={listId} aria-activedescendant={activeId} />
+            <input
+              aria-controls={listId}
+              aria-activedescendant={activeId}
+              aria-describedby={info.detailsId}
+            />
           </CommandInput>
         ) : null}
         {expanded ? (
@@ -400,14 +512,12 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
             ownerKey={ownerKey}
             countLabel={countLabel}
             onFilter={(next) => {
-              setReview(null);
-              gestures.clearIntent();
+              resetInteraction();
               setBrowse(true);
               setFilter(next);
             }}
             onOwner={(next) => {
-              setReview(null);
-              gestures.clearIntent();
+              resetInteraction();
               setBrowse(true);
               setOwnerKey(next);
             }}
@@ -417,54 +527,91 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
           list={list}
           listId={listId}
           activeId={activeId}
+          detailsId={info.detailsId}
           showSearch={showSearch}
           rows={rows}
           review={review}
-          cancelPointer={() => gestures.cancelPointer()}
+          onScroll={info.dismiss}
         >
-          {rows.map((choice) => (
-            <button
-              key={choice.hostId}
-              id={optionId(choice.hostId)}
-              role="option"
-              aria-selected={choice.hostId === selectedId}
-              aria-current={choice.hostId === selectedId || undefined}
-              aria-disabled={choice.disabled}
-              data-scoped={choice.hostId === selectedId}
-              data-reviewing={review?.hostId === choice.hostId || undefined}
-              data-checked={choice.hostId === selectedId || undefined}
-              data-testid={`settings-host-switcher-option-${choice.hostId}`}
-              className={cn(
-                "flex min-h-9 w-full min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-start text-ui-sm whitespace-nowrap pointer-coarse:min-h-11",
-                choice.disabled
-                  ? "cursor-not-allowed opacity-60"
-                  : "cursor-pointer hover:bg-foreground/5",
-                active?.hostId === choice.hostId && "bg-foreground/8",
-                review?.hostId === choice.hostId &&
-                  "bg-foreground/8 ring-1 ring-inset ring-primary/40",
-              )}
-              tabIndex={-1}
-              type="button"
-              onMouseDown={(event) => event.preventDefault()}
-              onPointerDown={() => gestures.pointerDown(choice)}
-              onPointerCancel={() => gestures.cancelPointer()}
-              onClick={(event) => gestures.click(choice, event.detail)}
-            >
-              {props.renderRow ? (
-                props.renderRow(choice)
-              ) : (
-                <DefaultHostContent choice={choice} />
-              )}{" "}
-              <HostChoiceCue
-                choice={choice}
-                extra={props.getRowDetails?.(choice) ?? null}
-              />
-              {choice.hostId === selectedId && (
-                <Check aria-hidden className="size-4 shrink-0 text-primary" />
-              )}
-            </button>
-          ))}
+          {rows.map((choice) => {
+            const selected = choice.hostId === selectedId;
+            const current = selected || undefined;
+            const highlighted = active?.hostId === choice.hostId;
+            const reviewing = review?.hostId === choice.hostId;
+            return (
+              <div
+                key={choice.hostId}
+                data-slot="host-choice-row"
+                data-highlighted={highlighted || undefined}
+                className={cn(
+                  "group/host-choice flex min-w-0 items-center rounded-md pe-0.5 hover:bg-foreground/5 focus-within:bg-foreground/5 has-[[aria-expanded=true]]:bg-foreground/5",
+                  selected && "bg-primary/10",
+                  highlighted && "bg-foreground/8",
+                )}
+              >
+                <button
+                  id={optionId(choice.hostId)}
+                  role="option"
+                  aria-keyshortcuts="ArrowRight"
+                  aria-selected={selected}
+                  aria-current={current}
+                  aria-disabled={choice.disabled}
+                  data-scoped={selected}
+                  data-reviewing={reviewing || undefined}
+                  data-checked={current}
+                  data-testid={`settings-host-switcher-option-${choice.hostId}`}
+                  className={cn(
+                    "flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-sm py-1.5 ps-2 pe-0.5 text-start text-ui-sm whitespace-nowrap pointer-coarse:min-h-11",
+                    choice.disabled
+                      ? "cursor-not-allowed opacity-60"
+                      : "cursor-pointer",
+                    reviewing &&
+                      "bg-foreground/8 ring-1 ring-inset ring-primary/40",
+                  )}
+                  tabIndex={-1}
+                  type="button"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onPointerDown={() => {
+                    info.dismiss();
+                    gestures.pointerDown(choice);
+                  }}
+                  onPointerCancel={() => gestures.cancelPointer()}
+                  onClick={(event) => gestures.click(choice, event.detail)}
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    {props.renderRow ? (
+                      props.renderRow(choice)
+                    ) : (
+                      <DefaultHostContent choice={choice} />
+                    )}
+                    {choice.hostId === localId ? (
+                      <Badge
+                        data-slot="host-choice-local"
+                        aria-hidden
+                        variant="muted"
+                        size="sm"
+                      >
+                        Local
+                      </Badge>
+                    ) : null}
+                  </span>{" "}
+                  <HostChoiceCue
+                    choice={choice}
+                    extra={readDetails?.(choice) ?? null}
+                  />
+                  {selected ? (
+                    <Check
+                      aria-hidden
+                      className="size-4 shrink-0 text-primary"
+                    />
+                  ) : null}
+                </button>
+                {info.trigger(choice)}
+              </div>
+            );
+          })}
         </HostChoiceResults>
+        {info.card}
         <HostChoiceListFeedback
           empty={rows.length === 0}
           expanded={expanded}

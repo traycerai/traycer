@@ -1318,10 +1318,17 @@ permitted list, including offline computers and agent sandboxes. The check
 marks the host whose settings are shown. A partial list failure keeps known
 hosts available and offers **Try again**.
 
-The open host picker shows a device icon and name on one line, with room
-for one cue such as **This computer**, **Offline** or a detail that tells
-matching names apart. Hover over a row, move to it with the arrow keys or
-press and hold to read a clipped name and any environment or update details.
+The open picker keeps each host on one line. **Local** marks this computer
+when the picker offers more than one computer. The check marks the current
+choice. A short cue shows availability or distinguishes matching names.
+
+To inspect a host without choosing it, hover over its information button
+for half a second or tap it. With the keyboard, highlight a row with ↑ or ↓
+and press → at the end of the search text. This also works on disabled
+hosts. The card shows the full name and available details. Page Up and
+Page Down scroll the card. Escape closes it first. During keyboard
+inspection, ↑ and ↓ move from the inspected host to the previous or next
+row. Enter only chooses a host after a fresh selection.
 
 Viewing a sandbox in Settings leaves it asleep. When choosing a host would
 wake a sandbox, the picker shows the cost and who pays. If those terms do

@@ -65,7 +65,8 @@ export function hostChoiceOwner(host: HostScopeOption): HostChoiceOwner {
   );
 }
 
-function wakePayer(
+/** Null means an explicitly free automation. Unknown billing still has a payer record. */
+export function hostChoicePayer(
   host: HostScopeOption,
   sandbox: HostScopeSandbox,
 ): HostChoiceOwner | null {
@@ -97,7 +98,7 @@ function compactRate(sandbox: HostScopeSandbox): string {
 export function hostChoiceWakeLabel(host: HostScopeOption): string | null {
   const sandbox = host.sandbox;
   if (sandbox === null || !isSleepingSandboxPick(host)) return null;
-  const payer = wakePayer(host, sandbox);
+  const payer = hostChoicePayer(host, sandbox);
   return payer === null
     ? "Wake · No charge"
     : `Wake · ${compactRate(sandbox)} · ${compactPayer(payer)}`;
@@ -107,7 +108,7 @@ export function hostChoiceWakeCost(
   host: HostScopeOption,
   sandbox: HostScopeSandbox,
 ): string {
-  const payer = wakePayer(host, sandbox);
+  const payer = hostChoicePayer(host, sandbox);
   if (payer === null) return "No charge";
   const price = sandbox.summary?.priceMcPerHour ?? null;
   const rate =

@@ -226,9 +226,20 @@ export interface SandboxStagingSurface {
   /**
    * The staged block's `Open terminal instead`, beside Send: a terminal on
    * the same staged sandbox, with the same credit checks and no agent
-   * sign-in. `null` where the surface's own action is the terminal.
+   * sign-in. Terminal and fork surfaces have no such alternative.
    */
   readonly openTerminalInstead: (() => void) | null;
+  readonly stageAction?: "terminal" | "fork";
+}
+
+function stageWakeHint(surface: SandboxStagingSurface | null): string | null {
+  if (surface?.stageAction === "fork")
+    return "Choosing Fork wakes this sandbox.";
+  if (surface?.stageAction === "terminal")
+    return "Opening the terminal wakes this sandbox.";
+  if (surface?.openTerminalInstead)
+    return "Sending the draft wakes this sandbox.";
+  return null;
 }
 
 /**
@@ -518,6 +529,7 @@ export function useSandboxStaging(input: {
   const costs = useSandboxCosts().data ?? null;
   const now = useSampledNow();
 
+  const wakeHint = stageWakeHint(surface);
   const composer = useMemo<HostSwitcherComposerMode>(() => {
     // The picker's own rule: an agent's burst sandbox and Automations are
     // offered only under In this task, and a teammate's team sandbox stays on
@@ -595,6 +607,7 @@ export function useSandboxStaging(input: {
       stagedHostId:
         stage?.target.kind === "existing" ? stage.target.hostId : null,
       pickMode: forkOnNew === null ? "stage" : "fork",
+      stageWakeHint: wakeHint,
       stagedLabel:
         stage === null ? null : stagedLabel(stage, stagedFacts, input.hosts),
       // Running, not settled: a refusal or a failure ends the wait.
@@ -666,6 +679,7 @@ export function useSandboxStaging(input: {
     surfaceKey,
     task,
     viewerUserId,
+    wakeHint,
   ]);
 
   const sheetFacts = newRowOf(rows, sheetKey);

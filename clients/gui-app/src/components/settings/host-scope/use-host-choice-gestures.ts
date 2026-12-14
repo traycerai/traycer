@@ -121,10 +121,16 @@ export function useHostChoiceGestures({
     setShowHint(false);
   }
 
-  function navigate(key: Navigation): HostChoice | null {
+  function navigate(
+    key: Navigation,
+    keyboardOrigin: HostChoice | undefined,
+  ): HostChoice | null {
     clearIntent();
     if (rows.length === 0) return null;
-    const index = rows.findIndex((row) => row.hostId === active?.hostId);
+    // Inspection revokes activation. Only a fresh move can use the inspected
+    // row as its starting point, and only while the same row is still live.
+    const origin = active ?? keyboardOrigin;
+    const index = origin ? rows.findIndex((row) => sameRow(origin, row)) : -1;
     const row =
       rows[
         nextIndex(

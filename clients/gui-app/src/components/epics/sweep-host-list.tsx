@@ -186,8 +186,10 @@ const SweepHostRow = memo(function SweepHostRow(props: {
     [observe],
   );
   return (
-    <span ref={rowRef} className="flex min-w-0 flex-1 items-center gap-2">
-      <HostOptionRow host={props.row.host} choiceName={props.name} />
+    <>
+      <span ref={rowRef} className="flex min-w-0 items-center">
+        <HostOptionRow host={props.row.host} choiceName={props.name} />
+      </span>
       {props.row.isDefault ? (
         <SweepCount count={props.currentHostCount} />
       ) : null}
@@ -199,7 +201,7 @@ const SweepHostRow = memo(function SweepHostRow(props: {
           reportRequester={props.reportRequester}
         />
       ) : null}
-    </span>
+    </>
   );
 });
 
@@ -244,7 +246,7 @@ function SweepCount(props: { readonly count: number | null }): ReactNode {
   const label = sweepHostCountLabel(props.count);
   return label === null ? null : (
     <span
-      className="shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
+      className="order-last ms-auto shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
       data-testid="sweep-host-count"
     >
       {label}

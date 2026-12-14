@@ -5,6 +5,7 @@ import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-o
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -62,6 +63,19 @@ const DEMO_HOSTS: readonly HostScopeOption[] = [
     },
   }),
   hostScopeOptionFixture({
+    hostId: "compact-offline",
+    name: "Build Mac",
+    isLocalMachine: false,
+    isActive: false,
+    connectable: false,
+    health: {
+      state: "offline",
+      label: "Offline",
+      detail: null,
+      tone: "idle",
+    },
+  }),
+  hostScopeOptionFixture({
     hostId: "compact-long",
     name: "Remote workstation · East region · Preview environment",
     isLocalMachine: false,
@@ -71,7 +85,9 @@ const DEMO_HOSTS: readonly HostScopeOption[] = [
 
 /** A real HostSwitcher with enough long rows to force a bounded, scrollable menu. */
 export function Fixture(): ReactElement {
-  const demo = new URLSearchParams(window.location.search).has("demo");
+  const params = new URLSearchParams(window.location.search);
+  const demo = params.has("demo");
+  const rightAligned = params.has("right");
   const hosts = demo ? DEMO_HOSTS : HOSTS;
   const [selected, setSelected] = useState<HostScopeOption>(hosts[0]);
   const [lastAction, setLastAction] = useState("none");
@@ -81,7 +97,7 @@ export function Fixture(): ReactElement {
       <main className="p-3">
         <div
           data-testid="host-switcher-picker-stage"
-          className="w-full max-w-sm"
+          className={cn("w-full max-w-sm", rightAligned && "ms-auto")}
         >
           <HostSwitcher
             refusalByHostId={NO_HOST_OPTION_REFUSALS}
@@ -111,7 +127,10 @@ export function Fixture(): ReactElement {
             composer={null}
           />
         </div>
-        <output data-testid="host-switcher-picker-last-action">
+        <output
+          data-testid="host-switcher-picker-last-action"
+          className={demo ? "sr-only" : undefined}
+        >
           {lastAction}
         </output>
       </main>
