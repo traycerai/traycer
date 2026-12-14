@@ -105,6 +105,8 @@ export interface FocusedSliceLayout {
  * - `missing-input`: a block a row selects, or a slice's model, is missing;
  * - `envelope`: a record's envelope cannot be copied
  *   (`assistantEnvelopeCopy`);
+ * - `folded-edits`: a slice holding two asking edits of one approval, whose
+ *   other edits the app folds into one of them by a rule not mirrored here;
  * - `uncopyable-steer`: a steered record the body cannot copy
  *   (`personRecordCopy`: another agent's message), which a steer row draws;
  * - `nested-reaction`: the bot's reaction, or its clear, on a call nested
@@ -116,6 +118,7 @@ export type FocusedTurnDeclineReason =
   | "missing-input"
   | "envelope"
   | "uncopyable-steer"
+  | "folded-edits"
   | "nested-reaction"
   | "unkept-request";
 
@@ -176,22 +179,41 @@ export function focusedTurnBody(
       stubs.add(id);
     }
   }
-  if (input.slices.some((slice) => !input.models.has(slice.chunkIndex))) {
+  if (
+    input.slices.some(
+      (slice) =>
+        !input.models.has(slice.chunkIndex) ||
+        slice.blockIds.some((id) => !byId.has(id)),
+    )
+  ) {
     return { declined: "missing-input" };
   }
+  const folded = foldedSiblingIds(input.slices, blocks, parts);
+  if (folded === "ambiguous") return { declined: "folded-edits" };
   const foldedEditIds: string[] = [];
-  for (const id of foldedSiblingIds(input.slices, blocks, parts)) {
+  for (const id of folded) {
     const block = byId.get(id);
-    if (block !== undefined && block.type === "file_change") {
-      parts.set(id, fileEditCopy(block));
-      foldedEditIds.push(id);
+    if (block === undefined || block.type !== "file_change") {
+      return { declined: "missing-input" };
+    }
+    parts.set(id, fileEditCopy(block));
+    foldedEditIds.push(id);
+    // The cards it nests under, so the app homes it to the same card's
+    // slice as on the full turn.
+    for (
+      let parent = block.parentBlockId ?? null;
+      parent !== null;
+      parent = byId.get(parent)?.parentBlockId ?? null
+    ) {
+      if (!byId.has(parent)) return { declined: "missing-input" };
+      if (!parts.has(parent)) stubs.add(parent);
     }
   }
   const shape = declinedShape(blocks, parts);
   if (shape !== null) return { declined: shape };
   const emptied = firstBlocksOfEmptiedRuns(blocks, parts, stubs);
   const leadingResume = leadingAutonomousResumeId(blocks);
-  const details = turnDetails(input, byId, turnEnded);
+  const details = turnDetails(input, byId);
 
   const envelopes = input.records.map((record) =>
     assistantEnvelopeCopy(
@@ -402,13 +424,14 @@ function fileEditApprovalPrefix(blockId: string): string | null {
 /**
  * The edits a kept request card lists: its approval's other edits without a
  * request, in the same slice as drawn (folding is per homed slice,
- * `dedupeAndFoldRequestRows`).
+ * `dedupeAndFoldRequestRows`); `"ambiguous"` when a slice holds two asking
+ * edits of one approval.
  */
 function foldedSiblingIds(
   slices: readonly FocusedTurnSlice[],
   blocks: readonly OpenContentBlock[],
   parts: ReadonlyMap<string, OpenContentBlock>,
-): readonly string[] {
+): readonly string[] | "ambiguous" {
   const ordered = [...slices].sort((a, b) => a.chunkIndex - b.chunkIndex);
   const indexOf = new Map(blocks.map((block, index) => [block.blockId, index]));
   const entries = ordered.map((slice) => ({
@@ -432,12 +455,18 @@ function foldedSiblingIds(
     const members = (homed.get(entry.chunkIndex) ?? entry.blockIndices).map(
       (index) => blocks[index],
     );
+    const stamped = new Set<string>();
     const prefixes = new Set<string>();
     for (const block of members) {
-      if (block.type !== "file_change" || !parts.has(block.blockId)) continue;
+      if (block.type !== "file_change") continue;
       if ((block.request ?? null) === null) continue;
       const prefix = fileEditApprovalPrefix(block.blockId);
-      if (prefix !== null) prefixes.add(prefix);
+      if (prefix === null) continue;
+      // Two asking edits of one approval in a slice: the app folds the
+      // others into one of them by a rule the copy does not mirror.
+      if (stamped.has(prefix)) return "ambiguous";
+      stamped.add(prefix);
+      if (parts.has(block.blockId)) prefixes.add(prefix);
     }
     for (const block of members) {
       if (block.type !== "file_change" || (block.request ?? null) !== null) {
@@ -578,13 +607,12 @@ type AssistantProfile = NonNullable<AssistantRecord["turnProfile"]>;
 /**
  * The turn's details (`FocusedTurnDetails`), chosen from all its records as
  * the app's turn accumulator chooses them, or `null` when none of its rows
- * draws a bubble the person can open details on. Its cost rides once the turn
- * has ended, as its records' does.
+ * draws a bubble the person can open details on. Its latest recorded cost
+ * rides whether the turn runs or not, as the app shows it.
  */
 function turnDetails(
   input: FocusedTurnInput,
   byId: ReadonlyMap<string, OpenContentBlock>,
-  turnEnded: boolean,
 ): FocusedTurnDetails | null {
   const first = input.records.at(0);
   const showsBubble = [...input.models.values()].some(
@@ -615,7 +643,7 @@ function turnDetails(
     serviceTier,
     envCredentialVar,
     profileLabel: recorded === null ? null : profileLabelFromSnapshot(recorded),
-    costUsd: turnEnded ? costUsd : null,
+    costUsd,
   };
 }
 
