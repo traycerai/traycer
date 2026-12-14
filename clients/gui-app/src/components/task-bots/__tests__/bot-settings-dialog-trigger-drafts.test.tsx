@@ -81,6 +81,22 @@ async function chooseScope(
   await user.click(await screen.findByRole("option", { name: optionName }));
 }
 
+async function fillNewGithubTrigger(
+  user: UserEvent,
+  card: HTMLElement,
+): Promise<void> {
+  const g1 = within(card);
+  await chooseScope(
+    user,
+    await g1.findByRole("combobox", { name: "Scope" }),
+    "Repo One",
+  );
+  await user.click(g1.getByTestId("bot-trigger-kind-new-github-push"));
+  fireEvent.change(g1.getByTestId("bot-trigger-param-new-github-push-branch"), {
+    target: { value: "g1-followup" },
+  });
+}
+
 async function refreshBindings(): Promise<void> {
   await act(async () => {
     await dialogState.queryClient.invalidateQueries({
@@ -527,6 +543,28 @@ describe("bot settings dialog trigger drafts", () => {
     expect(opsOf(server, "bindings.create")).toEqual([]);
   });
 
+  const g1Update = {
+    binding: {
+      id: "g1",
+      installKey: "G1",
+      triggers: [{ kind: "push", parameters: { branch: "g1-release" } }],
+    },
+  };
+  const g2Update = {
+    binding: {
+      id: "g2",
+      installKey: "G2",
+      triggers: [{ kind: "push", parameters: { branch: "g2-release" } }],
+    },
+  };
+  const g1Create = {
+    binding: {
+      installKey: "G1",
+      scopeKey: "repo:1",
+      triggers: [{ kind: "push", parameters: { branch: "g1-followup" } }],
+    },
+  };
+
   it.each(["removal", "update"] as const)(
     "holds missing G2 edits and continues G1 writes after a refresh during a G1 %s",
     async (first) => {
@@ -550,11 +588,9 @@ describe("bot settings dialog trigger drafts", () => {
       const user = userEvent.setup();
       openDialog(server, OWNER_ID, false);
       const dialog = await screen.findByRole("dialog");
-      const g1 = within(
-        nth(
-          await within(dialog).findAllByTestId("bot-trigger-service-github"),
-          0,
-        ),
+      const g1 = nth(
+        await within(dialog).findAllByTestId("bot-trigger-service-github"),
+        0,
       );
       fireEvent.change(triggerInput("bot-trigger-param-g2-push-branch"), {
         target: { value: "g2-release" },
@@ -569,18 +605,7 @@ describe("bot settings dialog trigger drafts", () => {
       } else {
         server.state.bindingUpdateGate = held.promise;
       }
-      await chooseScope(
-        user,
-        await g1.findByRole("combobox", { name: "Scope" }),
-        "Repo One",
-      );
-      await user.click(g1.getByTestId("bot-trigger-kind-new-github-push"));
-      fireEvent.change(
-        g1.getByTestId("bot-trigger-param-new-github-push-branch"),
-        {
-          target: { value: "g1-followup" },
-        },
-      );
+      await fillNewGithubTrigger(user, g1);
       await user.click(saveButton());
       const firstOp = removing ? "bindings.remove" : "bindings.update";
       await waitFor(() => expect(opsOf(server, firstOp)).toHaveLength(1));
@@ -599,27 +624,12 @@ describe("bot settings dialog trigger drafts", () => {
       );
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
       expect(saveButton().disabled).toBe(true);
-      const g1Update = {
-        binding: {
-          id: "g1",
-          installKey: "G1",
-          triggers: [{ kind: "push", parameters: { branch: "g1-release" } }],
-        },
-      };
       const g1Removal = { query: { bindingId: "old-g1" } };
       expect(opsOf(server, "bindings.remove")).toMatchObject(
         removing ? [g1Removal] : [],
       );
       expect(opsOf(server, "bindings.update")).toMatchObject([g1Update]);
-      expect(opsOf(server, "bindings.create")).toMatchObject([
-        {
-          binding: {
-            installKey: "G1",
-            scopeKey: "repo:1",
-            triggers: [{ kind: "push", parameters: { branch: "g1-followup" } }],
-          },
-        },
-      ]);
+      expect(opsOf(server, "bindings.create")).toMatchObject([g1Create]);
 
       server.state.listedInstall = null;
       await refreshBindings();
@@ -633,15 +643,96 @@ describe("bot settings dialog trigger drafts", () => {
       );
       expect(opsOf(server, "bindings.update")).toMatchObject([
         g1Update,
-        {
-          binding: {
-            id: "g2",
-            installKey: "G2",
-            triggers: [{ kind: "push", parameters: { branch: "g2-release" } }],
-          },
-        },
+        g2Update,
       ]);
       expect(opsOf(server, "bindings.create")).toHaveLength(1);
+    },
+  );
+
+  it.each(["update", "removal"] as const)(
+    "keeps the G2 update and new G1 trigger pending when the list fails during a G1 %s",
+    async (first) => {
+      const held = deferred();
+      const updating = first === "update";
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        bindings: [G1_ROW, G2_ROW],
+        descriptors: [GITHUB_DESCRIPTOR],
+        options: [{ key: "repo:1", label: "Repo One" }],
+      });
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, false);
+      const dialog = await screen.findByRole("dialog");
+      const g1 = nth(
+        await within(dialog).findAllByTestId("bot-trigger-service-github"),
+        0,
+      );
+      fireEvent.change(triggerInput("bot-trigger-param-g2-push-branch"), {
+        target: { value: "g2-release" },
+      });
+      if (updating) {
+        fireEvent.change(triggerInput("bot-trigger-param-g1-push-branch"), {
+          target: { value: "g1-release" },
+        });
+        server.state.bindingUpdateGate = held.promise;
+      } else {
+        await user.click(within(g1).getByTestId("bot-trigger-remove-g1"));
+        server.state.removeGate = held.promise;
+      }
+      await fillNewGithubTrigger(user, g1);
+      await user.click(saveButton());
+      const firstOp = updating ? "bindings.update" : "bindings.remove";
+      await waitFor(() => expect(opsOf(server, firstOp)).toHaveLength(1));
+
+      server.state.bindingsFailure = { kind: "unavailable" };
+      await refreshBindings();
+      const triggers = within(dialog).getByRole("region", { name: "Triggers" });
+      await within(triggers).findByText("Couldn't load Triggers.");
+      expect(triggers.getAttribute("aria-busy")).toBe("true");
+      const reads = opsOf(server, "bindings.list").length;
+      held.resolve();
+      await waitFor(() => {
+        expect(opsOf(server, "bindings.list").length).toBeGreaterThan(reads);
+        expect(
+          screen.queryByRole("region", { name: "Triggers", busy: true }),
+        ).toBeNull();
+      });
+      const g1Updates = updating ? [g1Update] : [];
+      const g1Removals = updating ? [] : [{ query: { bindingId: "g1" } }];
+      expect(opsOf(server, "bindings.update")).toMatchObject(g1Updates);
+      expect(opsOf(server, "bindings.remove")).toMatchObject(g1Removals);
+      expect(opsOf(server, "bindings.create")).toEqual([]);
+      expect(saveButton().disabled).toBe(true);
+
+      if (updating) {
+        // A later change would expose a replay of the acknowledged G1 edit.
+        server.state.bindings = [
+          {
+            ...G1_ROW,
+            updatedAt: "2026-12-12T11:00:00.000Z",
+            triggers: [{ kind: "push", parameters: { branch: "g1-newer" } }],
+          },
+          G2_ROW,
+        ];
+      }
+      server.state.bindingsFailure = null;
+      await user.click(within(triggers).getByRole("button", { name: "Retry" }));
+      await within(dialog).findByDisplayValue("g2-release");
+      await within(dialog).findByDisplayValue("g1-followup");
+      if (updating) await within(dialog).findByDisplayValue("g1-newer");
+      await waitFor(() => expect(saveButton().disabled).toBe(false));
+      expect(opsOf(server, "bindings.update")).toMatchObject(g1Updates);
+      expect(opsOf(server, "bindings.create")).toEqual([]);
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      });
+      expect(opsOf(server, "bindings.remove")).toMatchObject(g1Removals);
+      expect(opsOf(server, "bindings.update")).toMatchObject([
+        ...g1Updates,
+        g2Update,
+      ]);
+      expect(opsOf(server, "bindings.create")).toMatchObject([g1Create]);
     },
   );
 });

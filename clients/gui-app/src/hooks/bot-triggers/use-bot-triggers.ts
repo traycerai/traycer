@@ -1414,15 +1414,21 @@ function holdBindings(
     list: readonly ConnectorBindingRead[],
   ) => readonly ConnectorBindingRead[],
 ): void {
-  if (!bindingsUnchangedSince(io, seen)) {
+  const key = botConnectorQueryKeys.bindings(io.scope, io.bot);
+  const state = io.queryClient.getQueryState(key);
+  // A failed refresh can leave the same data and revision. Patching it would
+  // clear the error and invalidation, allowing later writes on a stale list.
+  if (
+    state?.status !== "success" ||
+    state.isInvalidated ||
+    !bindingsUnchangedSince(io, seen)
+  ) {
     io.cacheBehind.current = true;
     return;
   }
-  const key = botConnectorQueryKeys.bindings(io.scope, io.bot);
   // A read still in flight began after this write was sent, so its answer may
   // predate the write and would replace the row patched here.
-  const state = io.queryClient.getQueryState(key);
-  if (state !== undefined && state.fetchStatus !== "idle") {
+  if (state.fetchStatus !== "idle") {
     io.cacheBehind.current = true;
   }
   io.queryClient.setQueryData<readonly ConnectorBindingRead[]>(

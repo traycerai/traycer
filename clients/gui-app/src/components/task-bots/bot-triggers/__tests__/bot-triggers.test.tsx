@@ -2372,6 +2372,56 @@ describe("Triggers page, save, and conflict races", () => {
     ).toBeNull();
   });
 
+  it("stops before creating when a removal lands on an invalidated list with no fetch in flight", async () => {
+    const held = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      removeHold: held.promise,
+    });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await scopeLoaded();
+    await user.click(screen.getByTestId("bot-trigger-remove-b1"));
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    await user.click(screen.getByRole("checkbox", { name: "Push" }));
+    fireEvent.change(branchInput(), { target: { value: "replacement" } });
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(only(server, "bindings.remove")).toHaveLength(1),
+    );
+
+    const queryKey = bindingsKey(server);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey, refetchType: "none" });
+    });
+    expect(queryClient.getQueryState(queryKey)).toMatchObject({
+      status: "success",
+      isInvalidated: true,
+      fetchStatus: "idle",
+    });
+    const reads = only(server, "bindings.list").length;
+    held.resolve();
+    await waitFor(() => {
+      expect(only(server, "bindings.list").length).toBeGreaterThan(reads);
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+    });
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    expect(branchInput().value).toBe("replacement");
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.create")).toMatchObject([
+        {
+          binding: {
+            triggers: [{ kind: "push", parameters: { branch: "replacement" } }],
+          },
+        },
+      ]);
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+    });
+    expect(only(server, "bindings.remove")).toHaveLength(1);
+  });
+
   it("does not send a later update after bindings leave the settled state", async () => {
     const removeHeld = deferred();
     const listHeld = deferred();
