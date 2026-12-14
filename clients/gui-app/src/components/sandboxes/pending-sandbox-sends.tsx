@@ -209,6 +209,7 @@ import {
   canWithdrawPendingSandboxSend,
   landingGiveBackShape,
   returnMarkedPendingSandboxSend,
+  stagedSandboxDestination,
   returnPendingSandboxSend,
   resumePendingSandboxMessageReturn,
   resumePendingSandboxMessageReturnAfterCurrent,
@@ -264,7 +265,13 @@ import {
   holdPendingSandboxSendOwnership,
   ownsPendingSandboxSend,
   ownsPendingSandboxSendExclusively,
+  pendingSandboxLandingInFlight,
+  subscribePendingSandboxLandings,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
+import {
+  getHostBindingSnapshot,
+  subscribeHostBindingSnapshot,
+} from "@/lib/host/runtime";
 import {
   settleVerdict,
   stagedRunActive,
@@ -558,8 +565,45 @@ function PendingSendDriver(props: { readonly id: string }): ReactNode {
     (send.dispatch ?? null) === null &&
     !send.epicConfirmed
   )
-    return null;
+    return <UnconfirmedMarkedSendReturn send={send} />;
   return <ActivePendingSendDriver {...props} />;
+}
+
+/**
+ * An unconfirmed marked send no landing is finishing, whose source main
+ * proves gone, goes back to Drafts. A held return is tried again whenever the
+ * record, its stage, the window's binding or the landing changes.
+ */
+function UnconfirmedMarkedSendReturn(props: {
+  readonly send: PendingSandboxSend;
+}): ReactNode {
+  const { send } = props;
+  const landing = useSyncExternalStore(subscribePendingSandboxLandings, () =>
+    pendingSandboxLandingInFlight(send.id),
+  );
+  const binding = useSyncExternalStore(
+    subscribeHostBindingSnapshot,
+    getHostBindingSnapshot,
+  );
+  const stage = useStagedSandbox(pendingSendSurfaceKey(send.id));
+  useEffect(() => {
+    if (
+      binding === null ||
+      landing ||
+      !canCancelMarkedPendingSandboxSend(send.id)
+    )
+      return;
+    const accountId = send.userId;
+    void returnMarkedPendingSandboxSend(
+      send.id,
+      {
+        ended: null,
+        destination: stage === null ? null : stagedSandboxDestination(stage),
+      },
+      () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
+    );
+  }, [binding, landing, send, stage]);
+  return null;
 }
 
 function awaitsLandingReturnAdmission(
@@ -3417,8 +3461,7 @@ function usePendingCaptureNeedsHostUpdate(input: {
   readonly initialMessage?:
     | {
         readonly browserAnnotations?:
-          | readonly BrowserAnnotationRecord[]
-          | undefined;
+          readonly BrowserAnnotationRecord[] | undefined;
       }
     | null
     | undefined;

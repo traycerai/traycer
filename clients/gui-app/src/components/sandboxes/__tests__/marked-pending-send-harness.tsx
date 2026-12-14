@@ -763,6 +763,11 @@ function setPublishedBinding(binding: unknown): void {
   if (!isRecord(snapshot))
     throw new Error("the host runtime state is not reachable");
   Reflect.set(snapshot, "value", binding);
+  // The provider tells its subscribers, as a publish does in the window.
+  const listeners = isRecord(state) ? state.bindingSnapshotListeners : null;
+  const subscribers: unknown[] = listeners instanceof Set ? [...listeners] : [];
+  for (const listener of subscribers)
+    if (typeof listener === "function") Reflect.apply(listener, undefined, []);
 }
 
 /** The window's host binding, as far as a give-back's authority reads it. */
@@ -977,6 +982,14 @@ export async function reloadFromMain(): Promise<void> {
   await useStagedSandboxStore.persist.rehydrate();
 }
 
+const landingReleases = new Map<string, () => void>();
+
+/** The seeded landing ends without confirming its task, as a reload ends it. */
+export function endLanding(row: MarkedRow): void {
+  landingReleases.get(row.id)?.();
+  landingReleases.delete(row.id);
+}
+
 /**
  * A marked row whose task is not confirmed yet and whose create is not
  * claimed: the landing handoff still holds it unissued.
@@ -998,8 +1011,10 @@ export async function seedUnconfirmedMarked(): Promise<MarkedRow> {
   useStagedSandboxStore
     .getState()
     .report(pendingSendSurfaceKey(id), { failure: { kind: "not-sent" } });
-  // This window handed the send in: it is the unconfirmed send's origin.
+  // This window handed the send in: it is the unconfirmed send's origin,
+  // and its landing is still finishing the create.
   ownershipModule.markPendingSandboxSendHanded(id);
+  landingReleases.set(id, ownershipModule.holdPendingSandboxLanding(id));
   const send = sendFixtures.pendingSend({
     id,
     landingSource: LANDING_SOURCE,
