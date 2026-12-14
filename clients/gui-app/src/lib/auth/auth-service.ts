@@ -934,6 +934,61 @@ interface LocalSignOutOperation {
   classified: boolean;
 }
 
+/** Whether a projected session commits its entitlement now, and its clean continuation. */
+interface SessionProjectionMode {
+  readonly entitlement: "commit" | "defer";
+  readonly cleanContinuation: CleanCredentialContinuation | null;
+}
+
+interface PendingSignIn {
+  readonly token: string;
+  readonly accountId: string;
+}
+
+interface SignOutCommit {
+  readonly accountId: string | null;
+  readonly pendingToken: string | null;
+  readonly authnBaseUrl: string | null;
+  readonly expectedToken: string | null | undefined;
+  readonly generation: number;
+  readonly priorStatus: AuthStatus;
+  readonly priorBearer: string | null;
+  readonly priorAccountId: string | null;
+  readonly operation: LocalSignOutOperation | null;
+  readonly allowRetentionCheck: boolean;
+}
+
+type SignOutDeletion =
+  | AccountCredentialDeletion
+  | { readonly kind: "unscoped" }
+  | { readonly kind: "error"; readonly error: unknown };
+
+/** The session a refused sign-out may have kept, while its identity generation holds. */
+interface RetainedSession {
+  readonly priorBearer: string;
+  readonly priorAccountId: string;
+  readonly generation: number;
+}
+
+/** The delete removed exactly the prior session, not a pending sign-in's. */
+function removedPriorSession(
+  deletion: Exclude<SignOutDeletion, { kind: "error" }>,
+  { pendingToken, priorAccountId, priorBearer }: SignOutCommit,
+): boolean {
+  return (
+    deletion.kind === "deleted" &&
+    pendingToken === null &&
+    priorAccountId !== null &&
+    deletion.accountId === priorAccountId &&
+    priorBearer !== null &&
+    sameSignInSession(priorBearer, deletion.token)
+  );
+}
+
+function retentionUnclassified(outcome: LocalCredentialRemovalFact["outcome"]): boolean {
+  return outcome !== "removed" && outcome !== "revoked" && outcome !== "unknown";
+}
+
 /**
  * GUI-owned auth service. Drives the sign-in flow through the shell-owned
  * runner host and projects the current authenticated session into:
@@ -1002,10 +1057,7 @@ export class AuthService
    * The sign-in save still in flight, plus the pair it displaced. Sign-out
    * of that save must not delete a different account the file moved to.
    */
-  private pendingSignIn: {
-    readonly token: string;
-    readonly accountId: string;
-  } | null = null;
+  private pendingSignIn: PendingSignIn | null = null;
   /** Account presentation to resume when a sign-in attempt ends. */
   private committedPresentation: {
     readonly status: "signed-in" | "unverified";
@@ -2048,7 +2100,10 @@ export class AuthService
     if (this.mainAuthority === "unknown") return null;
     const main = this.mainVerifiedSession;
     if (main !== null && main.user.id !== stored.user.id) return null;
-    this.applySessionProjection(stored.token, snapshot, undefined, "defer", null);
+    this.applySessionProjection(stored.token, snapshot, undefined, {
+      entitlement: "defer",
+      cleanContinuation: null,
+    });
     return snapshot;
   }
 
@@ -3047,16 +3102,10 @@ export class AuthService
       if (familyId !== null &&
           this.localCredentialRemoval?.matchesKnownFamily(accountId, familyId) === true)
         this.localCredentialRemoval.markRevoked();
-      const liveIsTarget = this.currentProfile?.userId === accountId && liveBearer !== null &&
-        (familyId === null
-          ? bearer !== null && sameSignInSession(bearer, liveBearer)
-          : readAccessTokenFamilyId(liveBearer) === familyId);
-      if (liveIsTarget) this.localCredentialRemoval?.markRevoked();
-      else if (familyId !== null && !matched &&
-          this.localCredentialRemoval?.belongsToAccount(accountId) === true &&
-          !this.localCredentialRemoval.matchesKnownFamily(accountId, familyId) &&
-          (fact === null || !fact.sameIssueIdentity(this.localCredentialRemoval)))
-        this.localCredentialRemoval.invalidateCleanEvidence();
+      if (this.liveSessionIsRevocationTarget(accountId, familyId, bearer, liveBearer))
+        this.localCredentialRemoval?.markRevoked();
+      else if (familyId !== null && !matched)
+        this.invalidateUnmatchedFamilyEvidence(accountId, familyId, fact);
     };
     return {
       isCurrent: () =>
@@ -3068,6 +3117,32 @@ export class AuthService
       finishSignOut: () =>
         matched ? this.finishSignOut(false, bearer) : Promise.resolve(true),
     };
+  }
+
+  /** The live session is the one a revocation of `familyId` (or of `bearer`) ended. */
+  private liveSessionIsRevocationTarget(
+    accountId: string,
+    familyId: string | null,
+    bearer: string | null,
+    liveBearer: string | null,
+  ): boolean {
+    if (this.currentProfile?.userId !== accountId || liveBearer === null) return false;
+    return familyId === null
+      ? bearer !== null && sameSignInSession(bearer, liveBearer)
+      : readAccessTokenFamilyId(liveBearer) === familyId;
+  }
+
+  /** A revoked family this account's live fact never knew leaves its clean evidence unproven. */
+  private invalidateUnmatchedFamilyEvidence(
+    accountId: string,
+    familyId: string,
+    fact: LocalCredentialRemoval | null,
+  ): void {
+    const live = this.localCredentialRemoval;
+    if (live?.belongsToAccount(accountId) === true &&
+        !live.matchesKnownFamily(accountId, familyId) &&
+        (fact === null || !fact.sameIssueIdentity(live)))
+      live.invalidateCleanEvidence();
   }
 
   private async finishSignOut(
@@ -3085,21 +3160,9 @@ export class AuthService
     const priorStatus = useAuthStore.getState().status;
     const priorBearer = this.currentBearer;
     const priorAccountId = this.currentProfile?.userId ?? null;
-    const operation: LocalSignOutOperation | null = this.localCredentialRemoval === null
-      ? null
-      : { fact: this.localCredentialRemoval, classified: false };
-    operation?.fact.begin();
-    const pending = this.pendingSignIn;
-    const cancelling =
-      pending !== null &&
-      (pending.token === this.currentBearer || this.activeAttempt !== null)
-        ? pending
-        : null;
-    const accountId =
-      cancelling?.accountId ??
-      this.currentProfile?.userId ??
-      this.localPreferenceAccount?.accountId ??
-      null;
+    const operation = this.beginLocalSignOut();
+    const cancelling = this.pendingSignInToCancel();
+    const accountId = this.signOutAccountId(cancelling);
     this.pendingSignIn = null;
     try {
       this.advanceIdentityGeneration();
@@ -3135,56 +3198,54 @@ export class AuthService
     }
   }
 
-  private async commitSignOut({
-    accountId,
-    pendingToken,
-    authnBaseUrl,
-    expectedToken,
-    generation,
-    priorStatus,
-    priorBearer,
-    priorAccountId,
-    operation,
-    allowRetentionCheck,
-  }: {
-    accountId: string | null;
-    pendingToken: string | null;
-    authnBaseUrl: string | null;
-    expectedToken: string | null | undefined;
-    generation: number;
-    priorStatus: AuthStatus;
-    priorBearer: string | null;
-    priorAccountId: string | null;
-    operation: LocalSignOutOperation | null;
-    allowRetentionCheck: boolean;
-  }): Promise<boolean> {
-    const deletion = await (
-      accountId === null
-        ? this.tokenStore
-            .delete(authnBaseUrl, expectedToken)
-            .then<AccountCredentialDeletion | { kind: "unscoped" }>(
-              (outcome) =>
-                outcome === "kept"
-                  ? { kind: "kept", credentials: null }
-                  : { kind: "unscoped" },
-            )
-        : this.tokenStore.deleteIfAccount(
-            accountId,
-            pendingToken,
-            authnBaseUrl,
-            expectedToken,
-          )
-    ).catch((error: unknown) => ({ kind: "error" as const, error }));
-    if (operation !== null && deletion.kind === "deleted" &&
-        pendingToken === null && priorAccountId !== null &&
-        deletion.accountId === priorAccountId && priorBearer !== null &&
-        sameSignInSession(priorBearer, deletion.token)) {
-      operation.fact.record("removed");
-      operation.classified = true;
-    } else if (operation !== null && deletion.kind !== "error") {
+  /** Open the live removal fact's sign-out window, if there is a fact. */
+  private beginLocalSignOut(): LocalSignOutOperation | null {
+    const fact = this.localCredentialRemoval;
+    if (fact === null) return null;
+    fact.begin();
+    return { fact, classified: false };
+  }
+
+  /** The pending sign-in this sign-out cancels: the live one, or one still being attempted. */
+  private pendingSignInToCancel(): PendingSignIn | null {
+    const pending = this.pendingSignIn;
+    return pending !== null &&
+      (pending.token === this.currentBearer || this.activeAttempt !== null)
+      ? pending
+      : null;
+  }
+
+  private signOutAccountId(cancelling: PendingSignIn | null): string | null {
+    return (
+      cancelling?.accountId ??
+      this.currentProfile?.userId ??
+      this.localPreferenceAccount?.accountId ??
+      null
+    );
+  }
+
+  private async commitSignOut(commit: SignOutCommit): Promise<boolean> {
+    const {
+      accountId,
+      pendingToken,
+      expectedToken,
+      generation,
+      priorStatus,
+      priorBearer,
+      operation,
+    } = commit;
+    const deletion = await this.deleteForSignOut(
+      accountId,
+      pendingToken,
+      commit.authnBaseUrl,
+      expectedToken,
+    );
+    if (operation !== null && deletion.kind !== "error") {
       // Kept, absent and pending-sign-in cancellation do not prove that this
       // particular prior session survived or was removed.
-      operation.fact.record("unknown");
+      operation.fact.record(
+        removedPriorSession(deletion, commit) ? "removed" : "unknown",
+      );
       operation.classified = true;
     }
     if (this.isDisposed()) {
@@ -3210,24 +3271,7 @@ export class AuthService
       return true;
     if (deletion.kind === "error") {
       this.restoreAfterFailedSignOut(priorStatus, deletion.error);
-      const state = useAuthStore.getState();
-      if (
-        allowRetentionCheck && operation !== null && operation.fact.outcome !== "removed" &&
-        operation.fact.outcome !== "revoked" && operation.fact.outcome !== "unknown" && pendingToken === null && priorBearer !== null && priorAccountId !== null &&
-        accountId === priorAccountId && this.isIdentityCurrent(generation) &&
-        this.localCredentialRemoval === operation.fact &&
-        this.currentProfile?.userId === priorAccountId &&
-        state.contextMetadata?.userId === priorAccountId &&
-        (state.status === "signed-in" || state.status === "unverified") &&
-        sameSignInSession(priorBearer, this.currentBearer)
-      ) {
-        // A lost acknowledgement can look like a rejection. The UI's failed
-        // sign-out returns now; only this fact waits for the exact file read.
-        const owner = operation.fact.startVerification();
-        operation.classified = true;
-        if (owner === null) operation.fact.record("unknown");
-        else void this.verifyRetainedLocalCredential(operation.fact, owner, priorBearer, priorAccountId, generation);
-      }
+      this.startRetentionCheck(commit);
       return false;
     }
     this.applySignOutRemoval(deletion, pendingToken !== null);
@@ -3239,28 +3283,84 @@ export class AuthService
     return true;
   }
 
+  private deleteForSignOut(
+    accountId: string | null,
+    pendingToken: string | null,
+    authnBaseUrl: string | null,
+    expectedToken: string | null | undefined,
+  ): Promise<SignOutDeletion> {
+    return (
+      accountId === null
+        ? this.tokenStore
+            .delete(authnBaseUrl, expectedToken)
+            .then<AccountCredentialDeletion | { kind: "unscoped" }>(
+              (outcome) =>
+                outcome === "kept"
+                  ? { kind: "kept", credentials: null }
+                  : { kind: "unscoped" },
+            )
+        : this.tokenStore.deleteIfAccount(
+            accountId,
+            pendingToken,
+            authnBaseUrl,
+            expectedToken,
+          )
+    ).catch((error: unknown) => ({ kind: "error" as const, error }));
+  }
+
+  /**
+   * After a refused delete, a fact not yet classified waits for the exact
+   * file read when the prior session still looks live.
+   */
+  private startRetentionCheck(commit: SignOutCommit): void {
+    const { operation, priorBearer, priorAccountId, generation } = commit;
+    if (
+      !commit.allowRetentionCheck || operation === null ||
+      !retentionUnclassified(operation.fact.outcome) ||
+      commit.pendingToken !== null || priorBearer === null || priorAccountId === null ||
+      commit.accountId !== priorAccountId
+    )
+      return;
+    const retained: RetainedSession = { priorBearer, priorAccountId, generation };
+    if (!this.retainedSessionLive(operation.fact, retained)) return;
+    // A lost acknowledgement can look like a rejection. The UI's failed
+    // sign-out returns now; only this fact waits for the exact file read.
+    const owner = operation.fact.startVerification();
+    operation.classified = true;
+    if (owner === null) operation.fact.record("unknown");
+    else void this.verifyRetainedLocalCredential(operation.fact, owner, retained);
+  }
+
+  /** The prior session is still the live, presented one for this fact. */
+  private retainedSessionLive(
+    fact: LocalCredentialRemoval,
+    { priorBearer, priorAccountId, generation }: RetainedSession,
+  ): boolean {
+    const state = useAuthStore.getState();
+    return (
+      this.isIdentityCurrent(generation) &&
+      this.localCredentialRemoval === fact &&
+      this.currentProfile?.userId === priorAccountId &&
+      state.contextMetadata?.userId === priorAccountId &&
+      (state.status === "signed-in" || state.status === "unverified") &&
+      sameSignInSession(priorBearer, this.currentBearer)
+    );
+  }
+
   private async verifyRetainedLocalCredential(
     fact: LocalCredentialRemoval,
     owner: object,
-    priorBearer: string,
-    priorAccountId: string,
-    generation: number,
+    retained: RetainedSession,
   ): Promise<void> {
+    const { priorBearer, priorAccountId, generation } = retained;
     try {
       const latest = await this.readTokenStore("verify.get", () =>
         this.isIdentityCurrent(generation),
       );
       const stored = latest !== null && latest.token === priorBearer &&
         latest.user.id === priorAccountId;
-      const state = useAuthStore.getState();
-      if (
-        stored && this.isIdentityCurrent(generation) &&
-        this.localCredentialRemoval === fact &&
-        this.currentProfile?.userId === priorAccountId &&
-        state.contextMetadata?.userId === priorAccountId &&
-        (state.status === "signed-in" || state.status === "unverified") &&
-        sameSignInSession(priorBearer, this.currentBearer)
-      ) fact.finishVerification(owner, "retained");
+      if (stored && this.retainedSessionLive(fact, retained))
+        fact.finishVerification(owner, "retained");
       else fact.finishVerification(owner, "unknown");
     } catch {
       fact.finishVerification(owner, "unknown");
@@ -6665,7 +6765,10 @@ export class AuthService
     cleanContinuation: CleanCredentialContinuation | null,
   ): void {
     this.rememberLocalPreferenceAccount(user.user.id, user.user.email);
-    this.applySessionProjection(bearerToken, user, profileOverride, "commit", cleanContinuation);
+    this.applySessionProjection(bearerToken, user, profileOverride, {
+      entitlement: "commit",
+      cleanContinuation,
+    });
     // Cache the identity for the NEXT launch's provisional apply. Here, and
     // not at each call site, so "a validated identity was projected" and "the
     // snapshot is current" cannot drift apart. Not awaited and unable to
@@ -6713,8 +6816,7 @@ export class AuthService
     bearerToken: string,
     user: AuthenticatedUser,
     profileOverride: AuthProfile | undefined,
-    entitlement: "commit" | "defer",
-    cleanContinuation: CleanCredentialContinuation | null,
+    { entitlement, cleanContinuation }: SessionProjectionMode,
   ): void {
     if (this.disposed) {
       return;
@@ -7019,47 +7121,78 @@ export class AuthService
     const outgoingUserId = this.currentProfile?.userId ?? null;
     if (!this.disposed && profile !== null)
       this.retireLocalAuthCache(profile.userId);
-    if ((profile?.userId ?? null) !== outgoingUserId) {
-      if (
-        !this.disposed &&
-        this.currentBearer !== null &&
-        outgoingUserId !== null &&
-        useAuthStore.getState().contextMetadata?.userId === outgoingUserId
-      ) {
-        retireStagedCreatesBeforeSignOut();
-      }
-      this.accountGeneration += 1;
-    }
+    if ((profile?.userId ?? null) !== outgoingUserId)
+      this.advanceAccountGeneration(outgoingUserId);
     const sameSession = bearer !== null && profile !== null &&
       this.currentBearer !== null && outgoingUserId === profile.userId &&
       sameSignInSession(this.currentBearer, bearer);
     if (!sameSession) {
-      const previous = this.localCredentialRemoval;
       if (bearer === null || profile === null) {
         // A UI-only gap can precede a passive re-admission of this session.
         if (this.disposed) this.localCredentialRemoval = null;
-      } else if (previous !== null && previous.sameKnownSession(profile.userId, bearer)) {
-        // A passive re-admission keeps the session veto, not the old handoff's
-        // clean continuity through an unclassified blank projection.
-        this.localCredentialRemoval = previous.uncertainSessionInterval();
-      } else if (previous !== null && previous.mayBeSameSession(profile.userId, bearer)) {
-        // Opaque credentials cannot establish a replacement. Retain the session's
-        // pending/removal veto but not an older handoff's clean evidence.
-        previous.noteKnownFamily(bearer);
-        this.localCredentialRemoval = previous.uncertainSessionInterval();
-      } else if (cleanContinuation !== null && cleanContinuation.fact !== null && cleanContinuation.fact === previous &&
-          this.isIdentityCurrent(cleanContinuation.generation) &&
-          cleanContinuation.fact.cleanForInteractiveContinuation() &&
-          cleanContinuation.fact.belongsToAccount(profile.userId)) {
-        this.localCredentialRemoval = cleanContinuation.fact.continueAcrossInteractiveSession(profile.userId, bearer);
       } else {
-        this.localCredentialRemoval = new LocalCredentialRemoval(
-          newLocalCredentialSession(profile.userId, bearer), { valid: true }, {}, { recorded: "none" },
+        this.localCredentialRemoval = this.nextLocalCredentialRemoval(
+          profile.userId,
+          bearer,
+          cleanContinuation,
         );
       }
     }
     this.currentBearer = bearer;
     this.currentProfile = profile;
+  }
+
+  /** The account changes: the outgoing one's staged creates retire first. */
+  private advanceAccountGeneration(outgoingUserId: string | null): void {
+    if (
+      !this.disposed &&
+      this.currentBearer !== null &&
+      outgoingUserId !== null &&
+      useAuthStore.getState().contextMetadata?.userId === outgoingUserId
+    ) {
+      retireStagedCreatesBeforeSignOut();
+    }
+    this.accountGeneration += 1;
+  }
+
+  /** The removal fact a newly committed session (not the live one) carries. */
+  private nextLocalCredentialRemoval(
+    userId: string,
+    bearer: string,
+    cleanContinuation: CleanCredentialContinuation | null,
+  ): LocalCredentialRemoval {
+    const previous = this.localCredentialRemoval;
+    if (previous !== null && previous.sameKnownSession(userId, bearer)) {
+      // A passive re-admission keeps the session veto, not the old handoff's
+      // clean continuity through an unclassified blank projection.
+      return previous.uncertainSessionInterval();
+    }
+    if (previous !== null && previous.mayBeSameSession(userId, bearer)) {
+      // Opaque credentials cannot establish a replacement. Retain the session's
+      // pending/removal veto but not an older handoff's clean evidence.
+      previous.noteKnownFamily(bearer);
+      return previous.uncertainSessionInterval();
+    }
+    const continued = this.cleanContinuationFact(cleanContinuation, previous, userId);
+    if (continued !== null)
+      return continued.continueAcrossInteractiveSession(userId, bearer);
+    return new LocalCredentialRemoval(
+      newLocalCredentialSession(userId, bearer), { valid: true }, {}, { recorded: "none" },
+    );
+  }
+
+  /** The live fact an interactive sign-in continues cleanly, if it may. */
+  private cleanContinuationFact(
+    cleanContinuation: CleanCredentialContinuation | null,
+    previous: LocalCredentialRemoval | null,
+    userId: string,
+  ): LocalCredentialRemoval | null {
+    const fact = cleanContinuation?.fact ?? null;
+    if (cleanContinuation === null || fact === null || fact !== previous ||
+        !this.isIdentityCurrent(cleanContinuation.generation) ||
+        !fact.cleanForInteractiveContinuation() || !fact.belongsToAccount(userId))
+      return null;
+    return fact;
   }
 
   /**
@@ -7591,6 +7724,18 @@ export class AuthService
     return !withdrawn && this.currentProfile?.displayCachedAvatar !== true;
   }
 
+  /** A terminal revocation marks this account's live removal fact revoked. */
+  private markTerminalRevocation(
+    terminalRevocation: true | undefined,
+    accountId: string,
+  ): void {
+    if (
+      terminalRevocation === true &&
+      this.localCredentialRemoval?.belongsToAccount(accountId) === true
+    )
+      this.localCredentialRemoval.markRevoked();
+  }
+
   private projectUnverifiedSession(session: {
     readonly token: string;
     readonly user: StoredCredentials["user"];
@@ -7610,9 +7755,7 @@ export class AuthService
       this.committedPresentation?.status === "unverified" &&
       !this.hasNewDesktopAvatarEvidence(session.desktopAvatar)
     ) {
-      if (session.terminalRevocation === true &&
-          this.localCredentialRemoval?.belongsToAccount(session.user.id) === true)
-        this.localCredentialRemoval.markRevoked();
+      this.markTerminalRevocation(session.terminalRevocation, session.user.id);
       return false;
     }
     const profile = this.unverifiedProfile(session.user, session.desktopAvatar);
@@ -7644,9 +7787,7 @@ export class AuthService
     // listeners fetch, so every ambient auth read they can reach must already
     // hold its post-transition value.
     this.commitLiveCredential(session.token, profile, null);
-    if (session.terminalRevocation === true &&
-        this.localCredentialRemoval?.belongsToAccount(session.user.id) === true)
-      this.localCredentialRemoval.markRevoked();
+    this.markTerminalRevocation(session.terminalRevocation, session.user.id);
     // RETAIN THE LIVE CONTEXT WHEN THERE IS ONE FOR THIS SAME IDENTITY.
     //
     // `setUnverified` mints a FRESH context and aborts the previous one as
