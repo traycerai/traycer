@@ -137,9 +137,9 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
   const minWidthPx = useMinSidebarWidthPx();
   const effectiveWidthPx = Math.max(sidebarWidthPx, minWidthPx);
 
-  // The collapsed strip heads its icons with the task's menu, which the header
-  // holds while the column is open: its dot and live status keep warning
-  // about the task's sync, and its actions stay one press away.
+  // The collapsed strip heads its icons with the task's menu, whose entries
+  // the header holds while the column is open: its dot and live status keep
+  // warning about the task's sync, and its actions stay one press away.
   const collapsedRail = mainCollapsed ? (
     <div className="flex shrink-0 flex-col overflow-clip bg-background">
       {sessionReady ? (
@@ -148,7 +148,11 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
           className="flex w-12 shrink-0 justify-center pt-2"
         >
           <SidebarSnapshotScope>
-            <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+            <TaskPanelMoreMenu
+              epicId={epicId}
+              tabId={tabId}
+              inColumnHeader={false}
+            />
           </SidebarSnapshotScope>
         </div>
       ) : null}
@@ -282,8 +286,10 @@ function ColumnRail(props: {
 
 /**
  * The row at the top of the column, over the rail: the task's chip and title,
- * then the task's upkeep menu (once its session is open). The column collapses
- * to its strip of icons from the lit rail icon, its shortcut or the palette.
+ * then the task's upkeep (once its session is open), as icons where the row
+ * has room for them and as one menu where it does not; the row is the
+ * container that decides. The column collapses to its strip of icons from the
+ * lit rail icon, its shortcut or the palette.
  */
 function ColumnTaskHeader(props: {
   readonly epicId: string;
@@ -292,12 +298,12 @@ function ColumnTaskHeader(props: {
 }) {
   const { epicId, tabId } = props;
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
+    <div className="@container flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
       <div className="min-w-0 flex-1">
         <PanelTaskHeader epicId={epicId} tabId={tabId} />
       </div>
       {props.sessionReady ? (
-        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} inColumnHeader />
       ) : null}
     </div>
   );

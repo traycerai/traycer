@@ -101,13 +101,31 @@ export function SoundtrackMenuItems(): ReactNode {
 }
 
 function SoundtrackMenuItemsBody(): ReactNode {
-  const pageControlsVisible = use(SoundtrackPageControlsContext);
-  const asked = usePlaybackControlsAsked();
-  const paused = useSettingsStore((state) => state.soundtrackPaused);
-  if (!asked || !pageControlsVisible) return null;
+  if (!useSoundtrackMenuOffered()) return null;
   return (
     <DropdownMenuGroup data-testid="soundtrack-menu-items">
       <DropdownMenuSeparator />
+      <SoundtrackMenuRows />
+    </DropdownMenuGroup>
+  );
+}
+
+/** Whether {@link SoundtrackMenuItems} offers anything. */
+export function useSoundtrackMenuOffered(): boolean {
+  const pageControlsVisible = use(SoundtrackPageControlsContext);
+  const asked = usePlaybackControlsAsked();
+  return asked && pageControlsVisible;
+}
+
+/**
+ * The rows of {@link SoundtrackMenuItems} with no separator over them, for a
+ * menu that holds the music alone. Its caller offers them on the same terms
+ * ({@link useSoundtrackMenuOffered}).
+ */
+export function SoundtrackMenuRows(): ReactNode {
+  const paused = useSettingsStore((state) => state.soundtrackPaused);
+  return (
+    <>
       <DropdownMenuLabel>Music</DropdownMenuLabel>
       <DropdownMenuItem onSelect={paused ? playMusic : pauseMusic}>
         {paused ? <Play /> : <Pause />}
@@ -121,7 +139,7 @@ function SoundtrackMenuItemsBody(): ReactNode {
         <SkipBack />
         Previous track
       </DropdownMenuItem>
-    </DropdownMenuGroup>
+    </>
   );
 }
 
