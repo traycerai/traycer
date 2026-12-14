@@ -121,6 +121,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
   private nextContentsId = 1;
   private readonly windowsById = new Map<string, TestWindow>();
   private readonly registryListeners = new Set<() => void>();
+  private readonly viewWatchers = new Set<() => void>();
   readonly windowRegistry = {
     records: (): readonly { readonly windowId: string }[] =>
       [...this.windowsById.keys()].map((windowId) => ({ windowId })),
@@ -287,6 +288,8 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
   }
 
   fanOut(channel: string, payload: unknown): void {
+    if (channel === RunnerHostEvent.landingSendsChange)
+      for (const watch of [...this.viewWatchers]) watch();
     for (const windowId of this.windowsById.keys()) {
       this.notify(windowId, (window) => {
         if (channel === RunnerHostEvent.landingDraftRetirementsChange) {
@@ -404,6 +407,23 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
   loseNextReply(windowId: string, kind: LandingSendsRequest["kind"]): void {
     const window = this.windowsById.get(windowId);
     if (window !== undefined) window.loseNextReply = kind;
+  }
+
+  /**
+   * Main's view once `accepts` holds: now, or at the first landing-sends
+   * notice main publishes after which it does, however its windows hold.
+   */
+  whenView(accepts: (view: LandingSendsView) => boolean): Promise<LandingSendsView> {
+    return new Promise((resolve) => {
+      const check = (): void => {
+        const view = this.store.view();
+        if (view === null || !accepts(view)) return;
+        this.viewWatchers.delete(check);
+        resolve(view);
+      };
+      this.viewWatchers.add(check);
+      check();
+    });
   }
 
   /** Main's view right now. */
