@@ -125,7 +125,9 @@ type OutcomeKind =
   | "uncertain-driver"
   | "retry-driver"
   | "return-driver"
-  | "wake-failed-driver";
+  | "wake-failed-driver"
+  | "stop-driver"
+  | "presence-driver";
 type DriverRequest = Extract<PendingLandingReturnSync, { kind: OutcomeKind }>;
 
 /** The record a token-scoped driver write targets. */
@@ -394,6 +396,8 @@ class FakeMain {
       case "retry-driver":
       case "wake-failed-driver":
       case "return-driver":
+      case "stop-driver":
+      case "presence-driver":
         return this.driverWrite(request);
       case "finish":
         return this.commit(request.pendingId, request.token);
@@ -488,6 +492,18 @@ class FakeMain {
             ? (slot) => slot.state === "unclaimed" && slot.unissued
             : (slot) => slot.state === "claimed" && !slot.unissued,
           (raw) => this.returned(raw, request.returnedRaw),
+        );
+      case "stop-driver":
+        return this.writeProof(
+          request,
+          (slot) => slot.state === "unclaimed" && slot.unissued,
+          (raw, stage) => stopped(raw, stage),
+        );
+      case "presence-driver":
+        return this.writeProof(
+          request,
+          (slot) => (slot.state === "claimed" && !slot.unissued) || (slot.state === "unclaimed" && slot.unissued),
+          (raw, stage) => presence(raw, stage, request.sandboxId, request.rowSeen),
         );
     }
   }
@@ -719,6 +735,43 @@ class FakeMain {
     }
     return scripted.answer;
   }
+}
+
+/**
+ * Main's Stop intent, as its `stop-driver` writes it: strictly after the last
+ * boundary, on a stage that names its created sandbox.
+ */
+function stopped(raw: Record<string, unknown>, stage: Record<string, unknown>): DriverWrite | null {
+  const prior = raw.observationRequestedAt;
+  const at = Date.now();
+  if ((prior !== undefined && (typeof prior !== "number" || at <= prior)) || stage.createdSandboxId === null)
+    return null;
+  return {
+    stageRaw: null,
+    pendingRaw: JSON.stringify({ ...raw, stopRequested: true, stopRequestedAt: at, observationRequestedAt: at,
+      stopStage: stage }),
+  };
+}
+
+/**
+ * Main's presence, as its `presence-driver` writes it: the stage's own created
+ * sandbox once the stage names one, before that only on an unclaimed creating
+ * stage; a row seen only for the presence already named or the stage's own.
+ */
+function presence(
+  raw: Record<string, unknown>,
+  stage: Record<string, unknown>,
+  sandboxId: string,
+  rowSeen: boolean,
+): DriverWrite | null {
+  const prior = isRecord(raw.createdSandbox) ? raw.createdSandbox : null;
+  const priorId = typeof prior?.sandboxId === "string" ? prior.sandboxId : null;
+  const stageId = typeof stage.createdSandboxId === "string" ? stage.createdSandboxId : null;
+  const unclaimed = (raw.dispatch ?? null) === null;
+  if (stageId === null ? !unclaimed || stage.phase !== "creating" : stageId !== sandboxId) return null;
+  if (rowSeen && priorId !== sandboxId && !(priorId === null && stageId === sandboxId)) return null;
+  if (priorId === sandboxId && prior?.rowSeen === rowSeen) return null;
+  return { stageRaw: null, pendingRaw: JSON.stringify({ ...raw, createdSandbox: { sandboxId, rowSeen } }) };
 }
 
 /** main's wake failure: a plain sending dispatch now blocked on the wake. */
