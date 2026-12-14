@@ -44,8 +44,13 @@ export function phoneHistoryTaskTitle(index: number): string {
   return `Older ${String(index - 11)} · ${WORDS[index % WORDS.length] ?? ""}`;
 }
 
-/** Last use: the 3 pinned and 9 recent within a day and a half, the rest days back. */
+/**
+ * Last use: two pinned and the 9 recent within a day and a half; the third
+ * pinned is two weeks old so "pins first" is tested against recency; the rest
+ * are days back.
+ */
 function recentAt(index: number, nowMs: number): number {
+  if (index === 2) return nowMs - 14 * DAY_MS;
   if (index < 12) return nowMs - (index + 1) * 2 * HOUR_MS;
   return nowMs - (index - 9) * DAY_MS;
 }

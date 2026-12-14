@@ -52,6 +52,8 @@ test("lists History's first page only (3 pinned, Recent 1..9, Older 1..8) with n
     await expect(row).toContainText("Pinned · ");
     await expect(row.getByTestId("mobile-nav-task-pin")).toBeVisible();
   }
+  // Third pin is two weeks old, older than every Recent N, yet stays above them.
+  await expect(rows.nth(2)).toContainText("Pinned · Onboarding copy");
   for (let recent = 1; recent <= 9; recent += 1) {
     await expect(rows.nth(2 + recent)).toContainText(
       `Recent ${String(recent)} · `,
