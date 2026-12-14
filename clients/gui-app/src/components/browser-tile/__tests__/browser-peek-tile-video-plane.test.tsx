@@ -807,7 +807,8 @@ describe("BrowserPeekTile video plane", () => {
     ]);
   });
 
-  it("keeps the last decoded video picture visible while JPEG fallback starts", async () => {
+  it("keeps the last decoded Start Page picture visible while JPEG fallback starts", async () => {
+    hookState.independent = true;
     stubCanvasPrototype("data:image/jpeg;base64,HELD_VIDEO_SNAPSHOT");
     renderTile();
     await offer(1, "video");
@@ -911,6 +912,7 @@ describe("BrowserPeekTile video plane", () => {
         expect(getLastBrowserPeekFrame(key)?.src).not.toBe(beforeFallback);
       } else {
         expect(getLastBrowserPeekFrame(key)).toBeNull();
+        expect(screen.queryByAltText("")).toBeNull();
       }
     },
   );

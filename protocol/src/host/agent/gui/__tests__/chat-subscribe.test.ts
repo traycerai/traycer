@@ -2346,14 +2346,14 @@ describe("chat.subscribe@1.59 bound openings", () => {
     );
   });
 
-  it("accepts a complete opening confirmation on 1.59 and rejects it on 1.58", () => {
+  it("accepts a streamed opening confirmation on 1.59 and rejects it on 1.58", () => {
     const confirmation = {
       kind: "openViewConfirmed",
       hasBinaryPayload: false,
       binding,
       subscriberId: "subscriber-1",
       confirmationId: "confirmation-1",
-      readId: "read-1",
+      readId: null,
       cut: { revision: "1", anchor: "tail", window: 1, empty: false },
     };
     expect(chatSubscribeV159.serverFrameSchema.parse(confirmation)).toEqual(
