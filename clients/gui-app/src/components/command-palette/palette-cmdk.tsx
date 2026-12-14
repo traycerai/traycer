@@ -415,6 +415,20 @@ function OpenerEmptyStatusMessage(props: { readonly label: string }) {
   );
 }
 
+/**
+ * React key that remounts a cmdk item whenever its searchable keywords change
+ * for the same `value` (for example, a thread whose parent bot resolves late
+ * after a publication redirect). cmdk 1.1.1 ignores `keywords` changes when
+ * `value` is unchanged and skips `filterItems` on value updates, so remounting
+ * forces a fresh registration and live `filtered.count`/`groups` recomputation.
+ */
+function cmdkKeywordsKey(
+  baseKey: string,
+  keywords: ReadonlyArray<string>,
+): string {
+  return keywords.length === 0 ? baseKey : JSON.stringify([baseKey, keywords]);
+}
+
 function OpenerChatSubpageView(props: {
   readonly heading: string;
   readonly items: ReadonlyArray<CommandItemShape>;
@@ -448,7 +462,7 @@ function OpenerChatSubpageView(props: {
     if (meta !== undefined) {
       return (
         <PaletteItemRow
-          key={item.id}
+          key={cmdkKeywordsKey(item.id, item.keywords)}
           value={buildCmdkValue(item)}
           keywords={[...item.keywords]}
           aria-label={chatRowAccessibleName(
@@ -471,7 +485,7 @@ function OpenerChatSubpageView(props: {
     }
     return (
       <PaletteItemRow
-        key={item.id}
+        key={cmdkKeywordsKey(item.id, item.keywords)}
         value={buildCmdkValue(item)}
         keywords={[...item.keywords]}
         disabled={item.disabled === true}
@@ -698,14 +712,15 @@ function AgentSubpageView(props: {
       const row = item.agentTreeRow;
       const meta = item.openerChatRow;
       const expanded = row !== undefined && isExpanded(row);
+      const rowKeywords = [
+        ...item.keywords,
+        ...(descendantKeywords.get(row?.nodeId ?? "") ?? []),
+      ];
       return (
         <PaletteItemRow
-          key={item.id}
+          key={cmdkKeywordsKey(item.id, rowKeywords)}
           value={buildCmdkValue(item)}
-          keywords={[
-            ...item.keywords,
-            ...(descendantKeywords.get(row?.nodeId ?? "") ?? []),
-          ]}
+          keywords={rowKeywords}
           aria-label={
             meta !== undefined
               ? chatRowAccessibleName(item, meta, null, showArchivedQualifier)
@@ -1149,6 +1164,7 @@ const BROWSER_ACTION_IDS: ReadonlySet<string> = new Set([
 function BrowserSubpageView(props: {
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly onSelect: (item: CommandItemShape) => void;
+  readonly emptySearchMessage: string | undefined;
 }) {
   const search = useCommandState((state) => state.search);
   const browserActions = props.items.filter((item) =>
@@ -1162,8 +1178,8 @@ function BrowserSubpageView(props: {
   )?.statusBadge;
   return (
     <>
-      {search.trim().length > 0 ? (
-        <CommandEmpty>No matches</CommandEmpty>
+      {props.emptySearchMessage !== undefined && search.trim().length > 0 ? (
+        <CommandEmpty>{props.emptySearchMessage}</CommandEmpty>
       ) : null}
       <CommandGroup heading="Browser">
         <FlatSubpageRows items={browserActions} onSelect={props.onSelect} />
@@ -1198,7 +1214,13 @@ export function SubpageView(props: SubpageViewProps) {
   const search =
     useCommandState((state): string | undefined => state.search) ?? "";
   if (subpage.id === "open:browser") {
-    return <BrowserSubpageView items={items} onSelect={onSelect} />;
+    return (
+      <BrowserSubpageView
+        items={items}
+        onSelect={onSelect}
+        emptySearchMessage={emptySearchMessage}
+      />
+    );
   }
   if (subpage.id === "open:bots" || subpage.id === "open:threads") {
     return (
@@ -1333,16 +1355,22 @@ function OpenerDeepItemList(props: OpenerDeepItemListProps) {
         .map((item) => {
           const rowIdentity = `${subpage.id}:${item.id}`;
           const meta = item.openerChatRow;
+          const rowKeywords = [
+            ...item.keywords,
+            ...pathSegments,
+            ...legacyAliases,
+          ];
           return (
             <Fragment key={rowIdentity}>
               <PaletteItemRow
+                key={cmdkKeywordsKey(rowIdentity, rowKeywords)}
                 value={[
                   rowIdentity,
                   ...pathSegments,
                   ...legacyAliases,
                   buildCmdkValue(item),
                 ].join(" ")}
-                keywords={[...item.keywords, ...pathSegments, ...legacyAliases]}
+                keywords={rowKeywords}
                 aria-label={
                   meta !== undefined
                     ? chatRowAccessibleName(item, meta, path, true)

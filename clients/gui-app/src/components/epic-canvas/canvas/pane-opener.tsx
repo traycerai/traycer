@@ -14,10 +14,12 @@ import { registerPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
  */
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
 import { useCommandState } from "cmdk";
@@ -95,6 +97,20 @@ function scrollOptionIntoView(target: HTMLElement): void {
   target.scrollIntoView({ block: "nearest" });
 }
 
+let dispatchingSyntheticSelect = false;
+
+function handleSyntheticPageNavigation(
+  event: KeyboardEvent<HTMLDivElement>,
+  listRef: RefObject<HTMLDivElement | null>,
+): void {
+  dispatchingSyntheticSelect = true;
+  try {
+    handlePalettePageNavigation(event, listRef);
+  } finally {
+    dispatchingSyntheticSelect = false;
+  }
+}
+
 /**
  * Selects an arbitrary cmdk option while keeping `value`, `data-selected`,
  * `aria-selected`, and `aria-activedescendant` in sync through cmdk's own
@@ -116,9 +132,11 @@ function selectCmdkOption(target: HTMLElement): void {
     externalCmdkActive && prevActive.hasAttribute("cmdk-root");
   if (hadInputAttr) prevActive.removeAttribute("cmdk-input");
   if (hadRootAttr) prevActive.removeAttribute("cmdk-root");
+  dispatchingSyntheticSelect = true;
   try {
     target.dispatchEvent(pointerMoveEvent());
   } finally {
+    dispatchingSyntheticSelect = false;
     if (hadInputAttr) prevActive.setAttribute("cmdk-input", "");
     if (hadRootAttr) prevActive.setAttribute("cmdk-root", "");
   }
@@ -159,6 +177,95 @@ function visibleEnabledOptions(list: HTMLElement): ReadonlyArray<HTMLElement> {
       '[data-slot="command-item"]:not([aria-disabled="true"])',
     ),
   ).filter((el) => el.closest("[hidden]") === null);
+}
+
+function optionScore(
+  element: HTMLElement,
+  scores: ReadonlyMap<string, number>,
+): number {
+  const option = element.matches('[cmdk-item=""]')
+    ? element
+    : element.querySelector<HTMLElement>('[cmdk-item=""]');
+  if (option === null) return 0;
+  return scores.get(option.id) ?? 0;
+}
+
+/**
+ * Re-applies cmdk's descending score order to mounted visible options and
+ * groups when cmdk's own sort ran before returning items mounted after a
+ * zero-hit query. Stable on ties and a no-op when already ordered.
+ */
+function sortVisibleOptionsByScore(
+  list: HTMLElement,
+  scores: ReadonlyMap<string, number>,
+): boolean {
+  let reordered = false;
+
+  const containers = list.querySelectorAll<HTMLElement>(
+    '[cmdk-group-items=""]',
+  );
+  for (const container of containers) {
+    if (container.closest("[hidden]") !== null) continue;
+    const children = Array.from(container.children).filter(
+      (child): child is HTMLElement => child instanceof HTMLElement,
+    );
+    if (children.length < 2) continue;
+    const sorted = [...children].sort(
+      (left, right) => optionScore(right, scores) - optionScore(left, scores),
+    );
+    let changed = false;
+    for (let index = 0; index < children.length; index += 1) {
+      if (children[index] !== sorted[index]) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) continue;
+    for (const child of sorted) {
+      container.appendChild(child);
+    }
+    reordered = true;
+  }
+
+  const sizer = list.querySelector<HTMLElement>('[cmdk-list-sizer=""]');
+  if (sizer !== null) {
+    const groups = Array.from(sizer.children).filter(
+      (child): child is HTMLElement =>
+        child instanceof HTMLElement &&
+        child.matches('[cmdk-group=""]') &&
+        !child.hasAttribute("hidden"),
+    );
+    if (groups.length >= 2) {
+      const groupScore = (group: HTMLElement): number => {
+        let best = 0;
+        for (const item of group.querySelectorAll<HTMLElement>(
+          '[cmdk-item=""]',
+        )) {
+          const score = scores.get(item.id) ?? 0;
+          if (score > best) best = score;
+        }
+        return best;
+      };
+      const sortedGroups = [...groups].sort(
+        (left, right) => groupScore(right) - groupScore(left),
+      );
+      let changed = false;
+      for (let index = 0; index < groups.length; index += 1) {
+        if (groups[index] !== sortedGroups[index]) {
+          changed = true;
+          break;
+        }
+      }
+      if (changed) {
+        for (const group of sortedGroups) {
+          sizer.appendChild(group);
+        }
+        reordered = true;
+      }
+    }
+  }
+
+  return reordered;
 }
 
 /**
@@ -390,11 +497,18 @@ function OpenerSelectionGuard(props: {
   readonly inputRef: RefObject<HTMLInputElement | null>;
   readonly listRef: RefObject<HTMLDivElement | null>;
   readonly rootGridActive: boolean;
+  readonly shouldFilter: boolean;
   readonly activeSubpageId: string | null;
   readonly rootItems: ReadonlyArray<CommandItemShape>;
 }) {
-  const { inputRef, listRef, rootGridActive, activeSubpageId, rootItems } =
-    props;
+  const {
+    inputRef,
+    listRef,
+    rootGridActive,
+    shouldFilter,
+    activeSubpageId,
+    rootItems,
+  } = props;
   // cmdk's store sets `value` to `undefined` when zero items match a query,
   // even though its public type declares `string`.
   const selectedValue =
@@ -405,16 +519,52 @@ function OpenerSelectionGuard(props: {
     useCommandState((state): string | undefined => state.selectedItemId) ?? "";
   const filteredCount =
     useCommandState((state): number | undefined => state.filtered.count) ?? 0;
+  const filteredItems = useCommandState(
+    (state): ReadonlyMap<string, number> => state.filtered.items,
+  );
   const prevRootOrderRef = useRef<ReadonlyArray<string>>([]);
   const prevSelectedValueRef = useRef<string>("");
   const prevRootGridActiveRef = useRef<boolean>(rootGridActive);
   const prevSubpageIdRef = useRef<string | null>(activeSubpageId);
   const cmdkSearchRef = useRef<string>(cmdkSearch);
+  const shouldFilterRef = useRef<boolean>(shouldFilter);
+  const filteredItemsRef = useRef<ReadonlyMap<string, number>>(filteredItems);
   const pendingSelectFirstRef = useRef<boolean>(false);
   const pendingFallbackRef = useRef<string | null>(null);
   const fallbackFrameRef = useRef<number | null>(null);
 
   useKeepSelectedOptionInViewOnResize(listRef);
+
+  // Sync filter refs and re-rank returning options before cmdk's parent
+  // `useLayoutEffect` runs `selectFirstItem` so recovering from zero hits
+  // never selects an unsorted row even for a frame.
+  useLayoutEffect(() => {
+    cmdkSearchRef.current = cmdkSearch;
+    shouldFilterRef.current = shouldFilter;
+    filteredItemsRef.current = filteredItems;
+    const list = listRef.current;
+    if (
+      list !== null &&
+      !pendingSelectFirstRef.current &&
+      pendingFallbackRef.current === null &&
+      shouldFilter &&
+      cmdkSearch.trim().length > 0 &&
+      sortVisibleOptionsByScore(list, filteredItems)
+    ) {
+      const options = visibleEnabledOptions(list);
+      if (options.length > 0) {
+        selectCmdkOption(options[0]);
+      }
+      syncActiveDescendant(inputRef.current, list);
+    }
+  }, [
+    cmdkSearch,
+    filteredCount,
+    filteredItems,
+    inputRef,
+    listRef,
+    shouldFilter,
+  ]);
 
   useEffect(() => {
     const list = listRef.current;
@@ -422,8 +572,8 @@ function OpenerSelectionGuard(props: {
     // When entering filter mode replaces a sub-page's grouped CommandGroups
     // with a flat CommandGroup (or async items mount / groups un-hide), cmdk
     // can finish its filter pass and commit visible options without re-running
-    // selectFirstItem or refreshing selectedItemId. Reconcile selection and
-    // aria-activedescendant directly on DOM settlement.
+    // sort, selectFirstItem, or refreshing selectedItemId. Re-rank and
+    // reconcile selection and aria-activedescendant directly on DOM settlement.
     const observer = new MutationObserver(() => {
       if (pendingSelectFirstRef.current) {
         if (cmdkSearchRef.current.trim() === "") {
@@ -434,10 +584,15 @@ function OpenerSelectionGuard(props: {
           }
         }
       } else if (pendingFallbackRef.current === null) {
+        const reordered =
+          shouldFilterRef.current && cmdkSearchRef.current.trim().length > 0
+            ? sortVisibleOptionsByScore(list, filteredItemsRef.current)
+            : false;
         const options = visibleEnabledOptions(list);
         if (
           options.length > 0 &&
-          !options.some((el) => el.getAttribute("aria-selected") === "true")
+          (reordered ||
+            !options.some((el) => el.getAttribute("aria-selected") === "true"))
         ) {
           selectCmdkOption(options[0]);
         }
@@ -475,7 +630,6 @@ function OpenerSelectionGuard(props: {
   );
 
   useEffect(() => {
-    cmdkSearchRef.current = cmdkSearch;
     const list = listRef.current;
     const subpageChanged = prevSubpageIdRef.current !== activeSubpageId;
     const returnedToGrid =
@@ -515,10 +669,15 @@ function OpenerSelectionGuard(props: {
       !pendingSelectFirstRef.current &&
       pendingFallbackRef.current === null
     ) {
+      const reordered =
+        shouldFilter && cmdkSearch.trim().length > 0
+          ? sortVisibleOptionsByScore(list, filteredItems)
+          : false;
       const options = visibleEnabledOptions(list);
       if (
         options.length > 0 &&
-        !options.some((el) => el.getAttribute("aria-selected") === "true")
+        (reordered ||
+          !options.some((el) => el.getAttribute("aria-selected") === "true"))
       ) {
         selectCmdkOption(options[0]);
         nextRecordedSelected =
@@ -545,10 +704,12 @@ function OpenerSelectionGuard(props: {
     cmdkSelectedItemId,
     enabledRootValues,
     filteredCount,
+    filteredItems,
     inputRef,
     listRef,
     rootGridActive,
     selectedValue,
+    shouldFilter,
   ]);
 
   return null;
@@ -692,6 +853,10 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
     activeSubpage !== null && isFilesResultSubpageId(activeSubpage.id);
 
   const rootGridActive = activeSubpage === null && query.trim() === "";
+  // Treat whitespace-only queries as empty for cmdk filtering/sorting so
+  // typing spaces at the root keeps the full categorized grid unfiltered.
+  const shouldFilter =
+    searchRunTarget === null && !hostRankedResultSubpage && query.trim() !== "";
 
   const inputPlaceholder = (): string => {
     if (searchRunTarget !== null) return "Text search…";
@@ -775,7 +940,30 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
       }
     }
 
-    handlePalettePageNavigation(event, listRef);
+    handleSyntheticPageNavigation(event, listRef);
+  };
+
+  // Hovering an option in an inactive split (or behind another open cmdk
+  // surface such as the modal palette) must never run cmdk's pointer-move
+  // selection, which calls `focus()` on this opener's input and steals
+  // keyboard ownership. Clicking an option or input still activates it.
+  const handlePointerMoveCapture = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if (dispatchingSyntheticSelect) return;
+    if (!active) {
+      event.stopPropagation();
+      return;
+    }
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLElement &&
+      !event.currentTarget.contains(activeEl) &&
+      (activeEl.hasAttribute("cmdk-input") ||
+        activeEl.hasAttribute("cmdk-root"))
+    ) {
+      event.stopPropagation();
+    }
   };
 
   return (
@@ -783,6 +971,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
       data-testid="pane-opener"
       data-group-id={groupId}
       className="flex h-full min-h-0 w-full flex-col"
+      onPointerMoveCapture={handlePointerMoveCapture}
     >
       {/* `label` is what actually names the search box: cmdk points the input's
           `aria-labelledby` at its own hidden label element, so without this the
@@ -792,7 +981,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
         filter={paletteFilter}
         label="Open into pane"
         loop
-        shouldFilter={searchRunTarget === null && !hostRankedResultSubpage}
+        shouldFilter={shouldFilter}
         onKeyDown={handleKeyDown}
         variant="opener"
         className="h-full min-h-0"
@@ -846,6 +1035,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
               inputRef={inputRef}
               listRef={listRef}
               rootGridActive={rootGridActive}
+              shouldFilter={shouldFilter}
               activeSubpageId={activeSubpage?.id ?? null}
               rootItems={openerItems}
             />
