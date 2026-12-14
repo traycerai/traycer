@@ -22,7 +22,10 @@ import {
   activateTabIntent,
   historyTabIntent,
 } from "@/lib/tab-navigation";
-import { takeArmedHistoryModalScope } from "@/lib/history-scope-handoff";
+import {
+  armHistoryModalScope,
+  useHistoryModalScopeStore,
+} from "@/lib/history-scope-handoff";
 import {
   DEFAULT_HISTORY_SEARCH,
   historySearchParamsSchema,
@@ -122,7 +125,7 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  takeArmedHistoryModalScope();
+  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -134,7 +137,7 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  takeArmedHistoryModalScope();
+  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -191,7 +194,7 @@ describe("an /epics location on a wide window", () => {
       });
     });
     expect(useHistorySearchStore.getState().search.query).toBe("foo");
-    expect(takeArmedHistoryModalScope()).toBe("tasks");
+    expect(useHistoryModalScopeStore.getState().scope).toBe("tasks");
     expect(useTabsStore.getState().systemTabs.history).toBeNull();
     expect(router.history.canGoBack()).toBe(false);
   });
@@ -213,7 +216,7 @@ describe("an /epics location on a wide window", () => {
       });
     });
     expect(useHistorySearchStore.getState().search.query).toBe("foo");
-    expect(takeArmedHistoryModalScope()).toBe("tasks");
+    expect(useHistoryModalScopeStore.getState().scope).toBe("tasks");
 
     act(() => {
       router.history.back();
@@ -239,6 +242,6 @@ describe("an /epics location on a wide window", () => {
       });
     });
     expect(useHistorySearchStore.getState().search.query).toBe("previous");
-    expect(takeArmedHistoryModalScope()).toBe("all");
+    expect(useHistoryModalScopeStore.getState().scope).toBe("all");
   });
 });

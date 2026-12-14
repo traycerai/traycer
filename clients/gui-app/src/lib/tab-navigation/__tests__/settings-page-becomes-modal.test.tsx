@@ -35,7 +35,10 @@ import {
   DEFAULT_HISTORY_SEARCH,
   historySearchParamsSchema,
 } from "@/lib/history-search";
-import { takeArmedHistoryModalScope } from "@/lib/history-scope-handoff";
+import {
+  armHistoryModalScope,
+  useHistoryModalScopeStore,
+} from "@/lib/history-scope-handoff";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
@@ -172,7 +175,7 @@ beforeEach(() => {
   __resetTabNavigationControllerForTesting();
   hostControl.modal = null;
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  takeArmedHistoryModalScope();
+  armHistoryModalScope("all");
 });
 
 afterEach(() => {
@@ -242,7 +245,7 @@ describe("useSystemPageBecomesModal", () => {
       });
     });
     expect(useHistorySearchStore.getState().search.query).toBe("foo");
-    expect(takeArmedHistoryModalScope()).toBe("tasks");
+    expect(useHistoryModalScopeStore.getState().scope).toBe("tasks");
     expect(useTabsStore.getState().systemTabs.history).toBeNull();
   });
 
