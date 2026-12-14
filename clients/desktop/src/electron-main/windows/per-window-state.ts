@@ -1476,18 +1476,21 @@ export class PerWindowState {
     bound: () => boolean,
   ): StagedLandingRetirement {
     const { windowId, draftId, clearRevision, ownershipEpoch } = source;
-    // An unsaved retirement stays its admission's; a committed one owes its
-    // lineage to the account under whatever binding its window holds now.
-    const owned = () =>
-      this.landingBindings.get(windowId)?.accountId === accountId &&
-      this.readAcceptedClear() === clearRevision &&
-      this.landingClearRevision === clearRevision &&
-      (this.accounts?.current().clearRevision ?? 0) === clearRevision &&
+    const clearRevisions = () => [
+      this.readAcceptedClear(),
+      this.landingClearRevision,
+      this.accounts?.current().clearRevision ?? 0,
+    ];
+    const held = () =>
+      clearRevisions().every((revision) => revision === clearRevision) &&
       this.ownsLandingIncarnation(windowId, draftId, ownershipEpoch) &&
       ![...this.pendingLandingMoves.values()].includes(draftId) &&
       ![...this.snapshots.values()].some((snapshot) =>
         snapshot.landingDrafts.some((draft) => draft.id === draftId),
       );
+    // An unsaved retirement stays its admission's.
+    const owned = () =>
+      this.landingBindings.get(windowId)?.accountId === accountId && held();
     const current = () => bound() && owned();
     return {
       scopeHash,
@@ -1503,16 +1506,35 @@ export class PerWindowState {
         if (row.kind === "saved") return "stale";
         return row.kind === "absent" ? "ready" : "held";
       },
-      onCommitted: async () =>
-        owned() &&
-        this.delivered?.stagedRetirementCommitted?.(draftId, scopeHash) ===
-          true &&
-        (await this.writeStagedLineage(
-          windowId,
-          accountId,
-          draftId,
-          ownershipEpoch,
-        )),
+      onCommitted: async () => {
+        if (
+          !held() ||
+          this.delivered?.stagedRetirementCommitted?.(draftId, scopeHash) !==
+            true
+        )
+          return false;
+        // A committed retirement owes its lineage to the account: its source
+        // window writes it while bound, and another bound window after that.
+        const writer = [windowId, ...this.landingBindings.keys()].find(
+          (id) =>
+            this.landingBindings.get(id)?.accountId === accountId &&
+            this.isLandingBound(id),
+        );
+        return (
+          writer !== undefined &&
+          (await this.writeStagedLineage(
+            writer,
+            accountId,
+            draftId,
+            ownershipEpoch,
+          ))
+        );
+      },
+      // A Clear past its revision or another account signed in leaves
+      // nothing to record; the ledger keeps it for the account's next bind.
+      owesLineage: () =>
+        this.accounts?.current().accountId === accountId &&
+        clearRevisions().every((revision) => revision <= clearRevision),
     };
   }
 

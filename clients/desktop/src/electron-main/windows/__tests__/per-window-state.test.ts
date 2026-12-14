@@ -773,9 +773,30 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         () => true,
       ),
     ).toBe(true);
+    const update = windows.update.bind(windows);
     return {
       ...opened,
       draft,
+      /** Main refuses the next lineage edit, as it does a write it cannot admit. */
+      refuseLineageOnce: () =>
+        vi
+          .spyOn(windows, "update")
+          .mockImplementationOnce(async (windowId, patch) => {
+            const { landingLineageEdits: _refused, ...rest } = patch;
+            return { ...(await update(windowId, rest)), landingRejected: true };
+          }),
+      /** Whether the retirement timer runs again once its pending tick is due. */
+      retirementTimerRearms: () => {
+        const clock = opened.retryClock;
+        if (clock === null) throw new Error("missing retry clock");
+        const schedule = vi.spyOn(clock, "schedule");
+        try {
+          clock.advance(120_000);
+          return schedule.mock.calls.length > 0;
+        } finally {
+          schedule.mockRestore();
+        }
+      },
       retire: () =>
         windows.retireStagedLandingSource(
           "writer",
@@ -786,10 +807,10 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           "owed-host",
           () => true,
         ),
-      /** The driver's proof that this send's source is retired. */
-      proven: (state: typeof opened) =>
+      /** The driver's proof, from `requester`, that this send's source is retired. */
+      proven: (state: typeof opened, requester: string) =>
         state.windows.stagedLandingSourceRetired(
-          "writer",
+          requester,
           "alice",
           state.accounts.current().admissionId,
           pendingId,
@@ -816,11 +837,11 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           stop();
         }
         expect(owed.sends.retiredState(owed.draft.id)).toBe("retired");
-        expect(owed.proven(owed)).toBe(false);
+        expect(owed.proven(owed, "writer")).toBe(false);
 
         await owed.bind("writer");
         await owed.sends.flushLandingRetirementsAtQuit();
-        expect(owed.proven(owed)).toBe(true);
+        expect(owed.proven(owed, "writer")).toBe(true);
       } finally {
         await owed.close();
       }
@@ -836,21 +857,101 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     const run = async () => {
       const owed = await removeStagedSource(filePath, signal);
       try {
-        const update = owed.windows.update.bind(owed.windows);
-        // Main refuses the lineage edit once, as it does a write it cannot admit.
-        vi.spyOn(owed.windows, "update").mockImplementationOnce(
-          async (windowId, patch) => {
-            const { landingLineageEdits: _refused, ...rest } = patch;
-            return { ...(await update(windowId, rest)), landingRejected: true };
-          },
-        );
+        owed.refuseLineageOnce();
         expect(await owed.retire()).toBe(false);
-        expect(owed.proven(owed)).toBe(false);
+        expect(owed.proven(owed, "writer")).toBe(false);
         if (owed.retryClock === null) throw new Error("missing retry clock");
 
         owed.retryClock.advance(1_000);
         await owed.sends.flushLandingRetirementsAtQuit();
-        expect(owed.proven(owed)).toBe(true);
+        expect(owed.proven(owed, "writer")).toBe(true);
+      } finally {
+        await owed.close();
+      }
+    };
+    retirementRun = run();
+    await retirementRun;
+  });
+
+  it("records a staged lineage through another window of the account once its window closes", async ({
+    signal,
+  }) => {
+    const filePath = join(tempDir, "desktop-windows.json");
+    const run = async () => {
+      const owed = await removeStagedSource(filePath, signal);
+      try {
+        await owed.bind("reader");
+        owed.refuseLineageOnce();
+        expect(await owed.retire()).toBe(false);
+        // The source window closes before its lineage is written.
+        owed.windows.clear("writer");
+        owed.accounts.forgetWindow("writer");
+        if (owed.retryClock === null) throw new Error("missing retry clock");
+
+        owed.retryClock.advance(1_000);
+        await owed.sends.flushLandingRetirementsAtQuit();
+        expect(owed.proven(owed, "reader")).toBe(true);
+        expect(owed.retirementTimerRearms()).toBe(false);
+      } finally {
+        await owed.close();
+      }
+    };
+    retirementRun = run();
+    await retirementRun;
+  });
+
+  it("stops owing a staged lineage after a Clear", async ({ signal }) => {
+    const filePath = join(tempDir, "desktop-windows.json");
+    const run = async () => {
+      const owed = await removeStagedSource(filePath, signal);
+      try {
+        owed.refuseLineageOnce();
+        expect(await owed.retire()).toBe(false);
+        await owed.preferences.clear({ requestId: "clear-owed-lineage" });
+
+        expect(owed.retirementTimerRearms()).toBe(false);
+        expect(owed.proven(owed, "writer")).toBe(false);
+      } finally {
+        await owed.close();
+      }
+    };
+    retirementRun = run();
+    await retirementRun;
+  });
+
+  it("stops owing a staged lineage at sign-out and records it at the next sign-in", async ({
+    signal,
+  }) => {
+    const filePath = join(tempDir, "desktop-windows.json");
+    const run = async () => {
+      const owed = await removeStagedSource(filePath, signal);
+      try {
+        owed.refuseLineageOnce();
+        expect(await owed.retire()).toBe(false);
+        expect(owed.session.endRemovedToken("alice", "synthetic-alice")).toBe(
+          true,
+        );
+
+        expect(owed.retirementTimerRearms()).toBe(false);
+        expect(owed.proven(owed, "writer")).toBe(false);
+
+        owed.session.setVerified(
+          {
+            status: "signed-in",
+            token: "synthetic-alice",
+            profile: {
+              userId: "alice",
+              userName: "Alice",
+              email: "alice@example.test",
+            },
+            credentialVersion: 0,
+          },
+          owed.session.beginSet(),
+        );
+        await owed.bind("writer");
+        await owed.sends.flushLandingRetirementsAtQuit();
+        await owed.store.flush();
+        expect(owed.proven(owed, "writer")).toBe(true);
       } finally {
         await owed.close();
       }
@@ -866,13 +967,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     const run = async () => {
       const owed = await removeStagedSource(filePath, signal);
       try {
-        const update = owed.windows.update.bind(owed.windows);
-        vi.spyOn(owed.windows, "update").mockImplementationOnce(
-          async (windowId, patch) => {
-            const { landingLineageEdits: _refused, ...rest } = patch;
-            return { ...(await update(windowId, rest)), landingRejected: true };
-          },
-        );
+        owed.refuseLineageOnce();
         expect(await owed.retire()).toBe(false);
         expect(owed.sends.retiredState(owed.draft.id)).toBe("retired");
       } finally {
@@ -884,10 +979,10 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       try {
         cold.sends.bindDraftAccountSession(cold.session);
         cold.sends.load();
-        expect(owed.proven(cold)).toBe(false);
+        expect(owed.proven(cold, "writer")).toBe(false);
         await cold.bind("writer");
         await cold.store.flush();
-        expect(owed.proven(cold)).toBe(true);
+        expect(owed.proven(cold, "writer")).toBe(true);
       } finally {
         await cold.close();
       }
