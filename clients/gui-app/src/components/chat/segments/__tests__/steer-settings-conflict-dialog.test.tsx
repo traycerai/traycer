@@ -15,6 +15,7 @@ function renderDialog() {
       onRestart={onRestart}
       reasons={["settings"]}
       changed={["model"]}
+      waiting={null}
     />,
   );
 }
@@ -32,6 +33,7 @@ describe("<SteerSettingsConflictDialog /> reasons", () => {
         onRestart={onRestart}
         reasons={["harness", "settings", "images", "slash_command", "skills"]}
         changed={[]}
+        waiting={null}
       />,
     );
 
@@ -47,36 +49,6 @@ describe("<SteerSettingsConflictDialog /> reasons", () => {
     );
   });
 
-  it("renders the missed_turn and next_turn waiting sentences", () => {
-    const { rerender } = render(
-      <SteerSettingsConflictDialog
-        open
-        onOpenChange={onOpenChange}
-        onRestart={onRestart}
-        reasons={["missed_turn"]}
-        changed={[]}
-      />,
-    );
-
-    expect(screen.getByRole("dialog").textContent).toContain(
-      "This message missed the turn it was aimed at. It waits for the current turn to end. Ending the turn now sends it at once.",
-    );
-
-    rerender(
-      <SteerSettingsConflictDialog
-        open
-        onOpenChange={onOpenChange}
-        onRestart={onRestart}
-        reasons={["next_turn"]}
-        changed={[]}
-      />,
-    );
-
-    expect(screen.getByRole("dialog").textContent).toContain(
-      "This message was sent to run after the current turn. It waits for the current turn to end. Ending the turn now sends it at once.",
-    );
-  });
-
   it("keeps the settings wording for a settings change alone", () => {
     renderDialog();
 
@@ -87,8 +59,11 @@ describe("<SteerSettingsConflictDialog /> reasons", () => {
       screen.getByTestId("steer-settings-conflict-dialog"),
     );
     expect(screen.getByRole("dialog").textContent).toContain(
-      "The current turn is running with different model, so this message waits for it to end. Ending the turn now sends it at once, under the new settings.",
+      "The current turn uses a different model, so this message waits for it to end. Ending the turn now sends it at once, under the new settings.",
     );
+    expect(
+      screen.getByTestId("steer-settings-conflict-confirm").textContent,
+    ).toBe("End turn and send");
   });
 });
 
@@ -105,18 +80,104 @@ describe("<SteerSettingsConflictDialog /> unnamed settings", () => {
         onRestart={onRestart}
         reasons={["settings"]}
         changed={[]}
+        waiting={null}
       />,
     );
 
     const text = screen.getByRole("dialog").textContent;
     expect(text).toContain(
-      "The current turn is running with different settings, so this message waits for it to end.",
+      "The current turn uses different settings, so this message waits for it to end.",
     );
     expect(text).not.toContain("these settings");
   });
 });
 
-describe("<SteerSettingsConflictDialog /> keyboard navigation", () => {
+describe("<SteerSettingsConflictDialog /> waiting modes", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders send_now copy with default reason and optional heldReason / mayEndTurn", () => {
+    const { rerender } = render(
+      <SteerSettingsConflictDialog
+        open
+        onOpenChange={onOpenChange}
+        onRestart={onRestart}
+        reasons={[]}
+        changed={[]}
+        waiting={{ kind: "send_now", heldReason: null, mayEndTurn: false }}
+      />,
+    );
+
+    expect(screen.getByText("Send now?")).toBeDefined();
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "This message is queued for the next turn. Try sending it during this turn instead?",
+    );
+    expect(screen.getByRole("dialog").textContent).not.toContain(
+      "Sending now may end the current turn.",
+    );
+    expect(
+      screen.getByTestId("steer-settings-conflict-confirm").textContent,
+    ).toBe("Send now");
+    expect(screen.getByRole("button", { name: /^wait/i })).toBeDefined();
+
+    rerender(
+      <SteerSettingsConflictDialog
+        open
+        onOpenChange={onOpenChange}
+        onRestart={onRestart}
+        reasons={[]}
+        changed={[]}
+        waiting={{
+          kind: "send_now",
+          heldReason: "The turn was busy.",
+          mayEndTurn: true,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "The turn was busy. Try sending it during this turn instead? Sending now may end the current turn.",
+    );
+  });
+
+  it("renders explain copy with only Wait and no confirm button", () => {
+    const { rerender } = render(
+      <SteerSettingsConflictDialog
+        open
+        onOpenChange={onOpenChange}
+        onRestart={onRestart}
+        reasons={["harness"]}
+        changed={[]}
+        waiting={{ kind: "explain", heldReason: null }}
+      />,
+    );
+
+    expect(screen.getByText("Waiting for the current turn")).toBeDefined();
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "This agent can't take a message while its turn is running. It will be sent when the turn ends.",
+    );
+    expect(screen.getByRole("button", { name: /^wait/i })).toBeDefined();
+    expect(screen.queryByTestId("steer-settings-conflict-confirm")).toBeNull();
+
+    rerender(
+      <SteerSettingsConflictDialog
+        open
+        onOpenChange={onOpenChange}
+        onRestart={onRestart}
+        reasons={[]}
+        changed={[]}
+        waiting={{ kind: "explain", heldReason: "Queued by host." }}
+      />,
+    );
+
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Queued by host. It will be sent when the turn ends.",
+    );
+  });
+});
+
+describe("<SteerSettingsConflictDialog /> keyboard and press guard", () => {
   beforeEach(() => {
     onOpenChange.mockReset();
     onRestart.mockReset();
@@ -124,69 +185,40 @@ describe("<SteerSettingsConflictDialog /> keyboard navigation", () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
   });
 
-  it("confirms end turn and send with Enter", () => {
+  it("activates Wait on Enter when Wait is focused and does not call onRestart", async () => {
+    const user = userEvent.setup();
     renderDialog();
 
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter" });
+    const waitButton = screen.getByRole("button", { name: /^wait/i });
+    expect(document.activeElement).toBe(waitButton);
 
-    expect(onRestart).toHaveBeenCalledTimes(1);
-    expect(onOpenChange).not.toHaveBeenCalled();
-  });
-
-  it("also confirms with the originating Cmd+Enter chord", () => {
-    renderDialog();
-
-    fireEvent.keyDown(screen.getByRole("dialog"), {
-      key: "Enter",
-      metaKey: true,
-    });
-
-    expect(onRestart).toHaveBeenCalledTimes(1);
-    expect(onOpenChange).not.toHaveBeenCalled();
-  });
-
-  it("ignores held-key Enter repeats", () => {
-    renderDialog();
-
-    fireEvent.keyDown(screen.getByRole("dialog"), {
-      key: "Enter",
-      repeat: true,
-    });
-
+    await user.keyboard("{Enter}");
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(onRestart).not.toHaveBeenCalled();
-    expect(onOpenChange).not.toHaveBeenCalled();
   });
 
-  it("ignores Enter while an IME composition is active", () => {
-    renderDialog();
-
-    screen.getByRole("dialog").dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key: "Enter",
-        bubbles: true,
-        cancelable: true,
-        isComposing: true,
-      }),
-    );
-
-    expect(onRestart).not.toHaveBeenCalled();
-    expect(onOpenChange).not.toHaveBeenCalled();
-  });
-
-  it("keeps both actions reachable by keyboard and Escape waits", async () => {
+  it("activates confirm on Enter when confirm is focused and Escape waits", async () => {
     const user = userEvent.setup();
     renderDialog();
 
     const waitButton = screen.getByRole("button", { name: /^wait/i });
     const confirm = screen.getByRole("button", {
-      name: /^end turn and send/i,
+      name: /^end turn and send$/i,
     });
 
     expect(document.activeElement).toBe(waitButton);
     await user.tab();
     expect(document.activeElement).toBe(confirm);
+
+    await user.keyboard("{Enter}");
+    expect(onRestart).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    onRestart.mockReset();
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(waitButton);
 
@@ -195,21 +227,23 @@ describe("<SteerSettingsConflictDialog /> keyboard navigation", () => {
     expect(onRestart).not.toHaveBeenCalled();
   });
 
-  it("calls onRestart for End turn and send and onOpenChange(false) for Wait", async () => {
-    const user = userEvent.setup();
+  it("ignores a pointerdown + click on confirm within 500 ms of opening and acts after 500 ms", () => {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
     renderDialog();
 
-    await user.click(
-      screen.getByRole("button", { name: /^end turn and send/i }),
-    );
+    const confirm = screen.getByTestId("steer-settings-conflict-confirm");
+
+    now = 1499;
+    fireEvent.pointerDown(confirm);
+    fireEvent.click(confirm, { detail: 1 });
+    expect(onRestart).not.toHaveBeenCalled();
+
+    now = 1500;
+    fireEvent.pointerDown(confirm);
+    fireEvent.click(confirm, { detail: 1 });
     expect(onRestart).toHaveBeenCalledTimes(1);
     expect(onOpenChange).not.toHaveBeenCalled();
-
-    onRestart.mockReset();
-    await user.click(screen.getByRole("button", { name: /^wait/i }));
-    expect(onOpenChange).toHaveBeenCalledTimes(1);
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(onRestart).not.toHaveBeenCalled();
   });
 });
 
@@ -227,6 +261,7 @@ describe("<SteerSettingsConflictDialog /> for a person's own send", () => {
         reasons={["settings"]}
         changed={["model", "reasoning effort"]}
         runsNext
+        waiting={null}
       />,
     );
 
@@ -239,10 +274,7 @@ describe("<SteerSettingsConflictDialog /> for a person's own send", () => {
     );
     expect(
       screen.getByTestId("steer-settings-conflict-confirm").textContent,
-    ).toMatch(/^Send/);
-    expect(
-      screen.getByTestId("steer-settings-conflict-confirm").textContent,
-    ).not.toContain("End turn");
+    ).toBe("Send");
     expect(screen.getByRole("button", { name: /^cancel/i })).toBeDefined();
     expect(screen.queryByRole("button", { name: /^wait/i })).toBeNull();
   });
@@ -256,6 +288,7 @@ describe("<SteerSettingsConflictDialog /> for a person's own send", () => {
         reasons={["settings"]}
         changed={["model"]}
         runsNext={false}
+        waiting={null}
       />,
     );
 
@@ -264,6 +297,6 @@ describe("<SteerSettingsConflictDialog /> for a person's own send", () => {
     ).toBeDefined();
     expect(
       screen.getByTestId("steer-settings-conflict-confirm").textContent,
-    ).toContain("End turn");
+    ).toBe("End turn and send");
   });
 });

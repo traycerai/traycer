@@ -21,6 +21,7 @@ import {
   type RenderedMessagesDisplayContext,
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
+import { createWaitingSendHarness } from "./waiting-send-harness";
 
 /**
  * In a bot's or a thread's chat the person's messages sent while a turn ran
@@ -587,33 +588,26 @@ describe("waitingForTurn on a message held for the next turn", () => {
     expect(row?.waitingForTurn).toBeUndefined();
   });
 
-  it("drops the waiting row when the item leaves the queue", () => {
-    const item = waiting("message-waiting", "after this", 3000, {
-      delivery: "next_turn",
-      status: "pending",
-    });
-    const view = render(
-      inputWith({
-        activeTurn: ACTIVE_TURN,
-        waitingPersonSends: [item],
-      }),
-    );
+  it("omits waitingForTurn on a draining copy kept on screen after the host removes the item from the queue", () => {
+    const harness = createWaitingSendHarness();
+    harness.open(true);
+    harness.queueAdd("message-waiting", 3000);
 
-    const waitingRow = view.result.current.find(
-      (row) => row.id === "message-waiting",
-    );
+    const waitingRow = harness
+      .rows()
+      .find((row) => row.id === "message-waiting");
     expect(waitingRow?.waitingForTurn).toEqual({
       queueItemId: "queue-message-waiting",
     });
 
-    view.rerender({
-      current: inputWith({
-        activeTurn: ACTIVE_TURN,
-        waitingPersonSends: [],
-      }),
-    });
-    expect(
-      view.result.current.some((row) => row.id === "message-waiting"),
-    ).toBe(false);
+    // The host removes the item from its queue before storing the message:
+    // queueWithDrainingPrompts keeps the row on screen as a draining copy,
+    // which must not carry waitingForTurn.
+    harness.queueRemove("message-waiting");
+    const drainingRow = harness
+      .rows()
+      .find((row) => row.id === "message-waiting");
+    expect(drainingRow).toBeDefined();
+    expect(drainingRow?.waitingForTurn).toBeUndefined();
   });
 });
