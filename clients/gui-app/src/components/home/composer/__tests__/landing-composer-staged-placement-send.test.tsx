@@ -1048,33 +1048,31 @@ describe("desktop staged placement", () => {
         const sendModule = await load(
           import("@/lib/sandboxes/pending-sandbox-send"),
         );
-        const ownershipModule = await load(
-          import("@/lib/sandboxes/pending-sandbox-send-ownership"),
+        const driverModule = await load(
+          import("@/components/sandboxes/pending-sandbox-sends"),
         );
-        const ownership =
-          ownershipModule.holdPendingSandboxSendOwnership(keptId);
-        let holding = true;
-        const releaseOwnership = (): void => {
-          if (holding) ownership.release();
-          holding = false;
-        };
-        testSpies.push(releaseOwnership);
-        mark("own-kept-send");
-        expect(await wait(ownership.ready)).toBe(true);
+        const runtimeModule = await load(import("@/lib/host/runtime"));
         const owned = pendingStore.readPendingSandboxSend(keptId);
-        if (owned === null) throw new Error("the owner lost the kept send");
+        if (owned === null) throw new Error("the reload lost the kept send");
         expect(sendModule.markedSourceStillPresent(owned)).toBe(true);
+        if (requestQuery === null) throw new Error("no composer query client");
+        // The app's own driver finds the kept send and drops it.
         mark("drop-kept-send");
-        expect(
-          await wait(
-            Promise.resolve(
-              act(() =>
-                sendModule.dropSourcePresentMarkedSend(keptId, () => true),
-              ),
-            ),
-          ),
-        ).toBe(true);
-        releaseOwnership();
+        const driver = render(
+          <QueryClientProvider client={requestQuery}>
+            <runtimeModule.HostRuntimeContext.Provider value={binding}>
+              <driverModule.PendingSandboxSendsDriver />
+            </runtimeModule.HostRuntimeContext.Provider>
+          </QueryClientProvider>,
+        );
+        testSpies.push(() => driver.unmount());
+        await wait(
+          waitFor(() => {
+            expect(
+              sendsPort.listUndeliveredSends(pendingName).entries[keptKey],
+            ).toBe("null");
+          }),
+        );
         expect(
           sendsPort.listUndeliveredSends(pendingName).entries[keptKey],
         ).toBe("null");
