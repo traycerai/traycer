@@ -63,7 +63,7 @@ export interface TeamViewingHost {
   readonly hosts: UseQueryResult<EnvironmentHostListResponseV12, HostRpcError>;
   readonly viewingHost: EnvironmentHostRecordV11 | null;
   readonly client: HostClient<HostRpcRegistry> | null;
-  readonly selectHost: (hostId: string) => void;
+  readonly selectHost: (hostId: string) => boolean;
   readonly canSelectHost: (hostId: string) => boolean;
 }
 
@@ -104,6 +104,7 @@ export function useTeamViewingHostWithInventoryRetention(
       ? (environmentReadData(hosts)?.hosts ?? NO_HOSTS)
       : NO_HOSTS;
   const eligible = rows.filter((host) => isEligible(host, activeHostId));
+  const eligibleIds = new Set(eligible.map((host) => host.hostId));
   const selected =
     eligible.find((host) => host.hostId === pickedId) ??
     recent
@@ -127,11 +128,11 @@ export function useTeamViewingHostWithInventoryRetention(
     hosts,
     viewingHost: selected,
     client: selected === null ? null : requester,
-    canSelectHost: (hostId: string): boolean =>
-      eligible.some((host) => host.hostId === hostId),
-    selectHost: (hostId: string): void => {
-      if (eligible.some((host) => host.hostId === hostId))
-        pick(key, viewerId, hostId);
+    canSelectHost: (hostId: string): boolean => eligibleIds.has(hostId),
+    selectHost: (hostId: string): boolean => {
+      if (!eligibleIds.has(hostId)) return false;
+      pick(key, viewerId, hostId);
+      return true;
     },
   };
 }

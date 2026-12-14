@@ -74,7 +74,11 @@ export function TeamProviderLiveFacts(props: {
       <section className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-ui-sm font-medium">Rate limits</h3>
-          <TeamViewingHostPicker open={picking} onOpenChange={setPicking} />
+          <TeamViewingHostPicker
+            open={picking}
+            onOpenChange={setPicking}
+            configurationName={name}
+          />
         </div>
         <TeamViewingHostBinding unavailable={noHost}>
           {query?.isError === true ? (

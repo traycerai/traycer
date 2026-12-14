@@ -118,6 +118,7 @@ vi.mock(
     const membership = () => ({
       state: "ready",
       hosts: harness.members.map((hostId) => ({ hostId, name: hostId })),
+      isMemberAtDispatch: (hostId: string) => harness.members.includes(hostId),
       collisions: [],
       retry: () => undefined,
     });

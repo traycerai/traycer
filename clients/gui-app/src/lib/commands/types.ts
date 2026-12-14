@@ -148,6 +148,8 @@ export interface CommandItem {
   readonly disabled?: boolean;
   /** Recheck dispatch-time availability for an item backed by live evidence. */
   readonly readDisabled?: () => boolean;
+  /** Browser destinations keep the gesture tied to one row and its displayed wake terms. */
+  readonly browserHostGestureKey?: string;
   /** Keep the current picker mounted for an inline action such as Retry. */
   readonly keepOpen?: boolean;
   /** Resolved bot mascot for root "Bots" rows, read from the source's live projection. */

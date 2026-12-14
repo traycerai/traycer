@@ -68,6 +68,14 @@ import { BROWSER_TAB_AGENT_ACTIVITY_MS } from "@/lib/browser-view/browser-tab-di
 import { dismissPip } from "@/lib/browser-view/pip/pip-store";
 import { BrowserCatalogContext } from "@/components/epic-canvas/renderers/browser-catalog-context";
 import type { BrowserCatalogRecord } from "@traycer/protocol/host/browser/catalog-contracts";
+import type { HostHealth } from "@/components/settings/host-scope/host-health";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  hostScopeOptionFixture,
+  teamComputerOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 import { useBrowserPanelStore } from "@/stores/epics/browser-panel-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
@@ -75,6 +83,24 @@ import {
   requestSidebarNodeReveal,
   useSidebarNodeRevealStore,
 } from "@/stores/epics/sidebar-node-reveal-store";
+
+const healthFixtures = vi.hoisted(() => ({
+  online: {
+    state: "online" as const,
+    label: "Online",
+    detail: null,
+    tone: "live" as const,
+  },
+  offline: {
+    state: "offline" as const,
+    label: "Offline",
+    detail: null,
+    tone: "idle" as const,
+  },
+}));
+
+const MOCK_ONLINE_HEALTH: HostHealth = healthFixtures.online;
+const MOCK_OFFLINE_HEALTH: HostHealth = healthFixtures.offline;
 
 const dndState = vi.hoisted(() => ({
   draggables: [] as Array<{
@@ -95,25 +121,31 @@ const browserHostOptionsState = vi.hoisted(() => ({
     {
       hostId: "host-1",
       name: "Home Mac",
+      platform: null,
       connectable: true,
       sandbox: null,
       entry: null,
       item: null,
-      health: { state: "online" },
+      health: healthFixtures.online,
     },
     {
       hostId: "host-2",
       name: "Work Mac",
+      platform: null,
       connectable: true,
       sandbox: null,
       entry: null,
       item: null,
-      health: { state: "online" },
+      health: healthFixtures.online,
     },
-  ],
+  ] as HostScopeOption[],
   isLoading: false,
   listsFailed: false,
   retryLists: vi.fn(),
+}));
+
+vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
+  wakeSandboxOnPick: vi.fn(),
 }));
 
 vi.mock("@/hooks/host/use-surface-host-pin", () => ({
@@ -139,6 +171,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
     hosts: browserHostOptionsState.hosts,
+    readHosts: () => browserHostOptionsState.hosts,
     activeHostId: "host-1",
     isLoading: browserHostOptionsState.isLoading,
     listsResolved: true,
@@ -355,28 +388,35 @@ describe("BrowsersPanelBody", () => {
     browserHostPinState.selection = null;
     browserHostPinState.setSelection.mockClear();
     browserHostOptionsState.hosts = [
-      {
+      hostScopeOptionFixture({
         hostId: "host-1",
         name: "Home Mac",
+        isLocalMachine: true,
+        isActive: true,
+        platform: null,
         connectable: true,
         sandbox: null,
         entry: null,
         item: null,
-        health: { state: "online" },
-      },
-      {
+        health: MOCK_ONLINE_HEALTH,
+      }),
+      hostScopeOptionFixture({
         hostId: "host-2",
         name: "Work Mac",
+        isLocalMachine: false,
+        isActive: false,
+        platform: null,
         connectable: true,
         sandbox: null,
         entry: null,
         item: null,
-        health: { state: "online" },
-      },
+        health: MOCK_ONLINE_HEALTH,
+      }),
     ];
     browserHostOptionsState.isLoading = false;
     browserHostOptionsState.listsFailed = false;
     browserHostOptionsState.retryLists.mockClear();
+    vi.mocked(wakeSandboxOnPick).mockClear();
     closeTab.mockReset();
     closeTab.mockResolvedValue(undefined);
     catalogActions.closeTab.mockReset();
@@ -1649,24 +1689,30 @@ describe("BrowsersPanelActions", () => {
     catalogActions.withOwner.mockReset();
     useBrowserPanelStore.setState({ preferences: {} });
     browserHostOptionsState.hosts = [
-      {
+      hostScopeOptionFixture({
         hostId: "host-1",
         name: "Home Mac",
+        isLocalMachine: true,
+        isActive: true,
+        platform: null,
         connectable: true,
         sandbox: null,
         entry: null,
         item: null,
-        health: { state: "online" },
-      },
-      {
+        health: MOCK_ONLINE_HEALTH,
+      }),
+      hostScopeOptionFixture({
         hostId: "host-2",
         name: "Work Mac",
+        isLocalMachine: false,
+        isActive: false,
+        platform: null,
         connectable: true,
         sandbox: null,
         entry: null,
         item: null,
-        health: { state: "online" },
-      },
+        health: MOCK_ONLINE_HEALTH,
+      }),
     ];
     browserHostOptionsState.isLoading = false;
     browserHostOptionsState.listsFailed = false;
@@ -1721,10 +1767,23 @@ describe("BrowsersPanelActions", () => {
       (hostId: string, run: (state: BrowserSessionsState) => Promise<void>) =>
         run({ ...sessionsState.value, hostId }),
     );
-    render(wrapper(<BrowsersPanelAdd epicId="epic-1" tabId="view-tab-1" />));
+    render(
+      wrapper(
+        <BrowserCatalogContext.Provider
+          value={{
+            status: "ready",
+            scope: "cloud",
+            records: [],
+            refetch: vi.fn(),
+          }}
+        >
+          <BrowsersPanelAdd epicId="epic-1" tabId="view-tab-1" />
+        </BrowserCatalogContext.Provider>,
+      ),
+    );
 
     await user.click(screen.getByRole("button", { name: "Add browser" }));
-    await user.click(screen.getByRole("menuitem", { name: /Work Mac/ }));
+    await user.click(screen.getByRole("option", { name: /Work Mac/ }));
 
     await waitFor(() => {
       expect(catalogActions.withOwner).toHaveBeenCalledWith(
@@ -1743,15 +1802,16 @@ describe("BrowsersPanelActions", () => {
     expect(browserHostPinState.setSelection).not.toHaveBeenCalled();
   });
 
-  it("suggests the task's device first in the picker", async () => {
+  it("keeps the preferred device suggested without changing the shortlist order", async () => {
     const user = userEvent.setup();
     render(wrapper(<BrowsersPanelAdd epicId="epic-1" tabId="view-tab-1" />));
 
     await user.click(screen.getByRole("button", { name: "Add browser" }));
 
-    const first = screen.getAllByRole("menuitem")[0];
-    expect(first.textContent).toContain("Home Mac");
-    expect(first.textContent).toContain("Suggested");
+    expect(screen.getAllByRole("option").length).toBeLessThanOrEqual(4);
+    expect(
+      screen.getByRole("option", { name: /Home Mac/ }).textContent,
+    ).toContain("Suggested");
   });
 
   it("opens browser search from the header action", () => {
@@ -1811,7 +1871,7 @@ describe("BrowsersPanelActions", () => {
         .getByTestId("epic-browsers-panel-filter-menu")
         .getAttribute("data-side"),
     ).toBe("right");
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Work Mac" }));
+    fireEvent.click(screen.getByRole("option", { name: /Work Mac/ }));
 
     expect(browserHostPinState.setSelection).toHaveBeenCalledWith("host-2");
     expect(catalogActions.withOwner).not.toHaveBeenCalled();
@@ -1826,11 +1886,70 @@ describe("BrowsersPanelActions", () => {
 
     await user.click(screen.getByRole("button", { name: "Filter browsers" }));
     await user.click(screen.getByRole("menuitem", { name: "Open links on" }));
-    fireEvent.click(
-      screen.getByRole("menuitemradio", { name: /Follow task host/ }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: /Follow task host/ }));
 
     expect(browserHostPinState.setSelection).toHaveBeenCalledWith(null);
+  });
+
+  it("keeps the owner filter inside Open links on and shows paid wake terms before one wake", async () => {
+    const teamComputer = teamComputerOptionFixture("team-computer", false);
+    const sleepingSandbox: HostScopeOption = {
+      ...teamComputer,
+      hostId: "team-sandbox",
+      name: "Alpha sandbox",
+      kind: "sandbox",
+      sandbox: {
+        state: "suspended",
+        frozen: false,
+        summary: sandboxSummaryFixture({
+          hostId: "team-sandbox",
+          state: "suspended",
+          priceMcPerHour: { awakeMc: 120, suspendedMc: 4, stoppedMc: 2 },
+        }),
+        ownerKind: "team",
+        teamOwned: true,
+      },
+    };
+    browserHostOptionsState.hosts = [
+      ...Array.from({ length: 5 }, (_, index) =>
+        hostScopeOptionFixture({
+          hostId: `personal-${String(index)}`,
+          name: `Personal ${String(index)}`,
+          isLocalMachine: false,
+          isActive: false,
+        }),
+      ),
+      teamComputer,
+      sleepingSandbox,
+    ];
+    const user = userEvent.setup();
+    render(
+      wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Filter browsers" }));
+    await user.click(screen.getByRole("menuitem", { name: "Open links on" }));
+    const search = screen.getByRole("combobox", { name: "Search hosts" });
+    await waitFor(() => expect(document.activeElement).toBe(search));
+    await user.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    await user.click(screen.getByRole("button", { name: "Sandboxes" }));
+    await user.click(screen.getByRole("combobox", { name: "Filter by owner" }));
+    await user.click(screen.getByRole("option", { name: "Alpha" }));
+
+    expect(screen.getByTestId("epic-browsers-panel-filter-menu")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Search hosts" })).toBeTruthy();
+    expect(
+      screen.getByRole("option", { name: /Alpha sandbox/ }).textContent,
+    ).toContain(
+      "Wakes on selection · $0.12 an hour while awake · uses Alpha's credits",
+    );
+    await user.click(screen.getByRole("option", { name: /Alpha sandbox/ }));
+
+    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
+    expect(wakeSandboxOnPick).toHaveBeenCalledWith(sleepingSandbox, null);
+    expect(browserHostPinState.setSelection).toHaveBeenCalledWith(
+      "team-sandbox",
+    );
   });
 
   it("loads simulator device choices progressively", async () => {
@@ -1892,33 +2011,42 @@ describe("grouped catalog list", () => {
     browserHostPinState.selection = null;
     browserHostOptionsState.isLoading = false;
     browserHostOptionsState.hosts = [
-      {
+      hostScopeOptionFixture({
         hostId: "host-1",
         name: "Home Mac",
+        isLocalMachine: true,
+        isActive: true,
+        platform: null,
         connectable: true,
         sandbox: null,
         entry: null,
         item: null,
-        health: { state: "online" },
-      },
-      {
+        health: MOCK_ONLINE_HEALTH,
+      }),
+      hostScopeOptionFixture({
         hostId: "host-2",
         name: "Work Mac",
+        isLocalMachine: false,
+        isActive: false,
+        platform: null,
         connectable: true,
         sandbox: null,
         entry: null,
         item: null,
-        health: { state: "online" },
-      },
-      {
+        health: MOCK_ONLINE_HEALTH,
+      }),
+      hostScopeOptionFixture({
         hostId: "host-3",
         name: "NAS",
+        isLocalMachine: false,
+        isActive: false,
+        platform: null,
         connectable: true,
         sandbox: null,
         entry: null,
         item: null,
-        health: { state: "offline" },
-      },
+        health: MOCK_OFFLINE_HEALTH,
+      }),
     ];
     catalogActions.closeTab.mockReset();
     catalogActions.closeTab.mockResolvedValue(undefined);

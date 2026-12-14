@@ -602,9 +602,27 @@ export function ActiveHostWorkspaceControls(
     props.hostScope.kind === "selected"
       ? props.hostScope.unselectableExceptHostId
       : null;
-  const handleSelectHost = (hostId: string): void => {
-    if (disabled) return;
-    if (props.hostScope.kind === "fixed") return;
+  const historyKey =
+    props.sandboxStaging === null
+      ? null
+      : JSON.stringify([
+          props.sandboxStaging.surfaceKey,
+          props.sandboxStaging.task?.epicId ?? null,
+        ]);
+  const canPickAtDispatch = (hostId: string): boolean => {
+    const scope = props.hostScope;
+    if (disabled || scope.kind === "fixed") return false;
+    if (scope.kind === "active") return true;
+    return (
+      (scope.onlyHostIds === null || scope.onlyHostIds.has(hostId)) &&
+      !scope.refusalByHostId.has(hostId) &&
+      (scope.unselectableExceptHostId === null ||
+        scope.unselectableExceptHostId === hostId) &&
+      scope.canPickAtDispatch?.(hostId) !== false
+    );
+  };
+  const handleSelectHost = (hostId: string): boolean | void => {
+    if (disabled || props.hostScope.kind === "fixed") return false;
     // A `selected` scope owns the choice itself - routing a dialog-local
     // target through any app/window-wide seam is the bug this scope removes.
     if (props.hostScope.kind === "selected") {
@@ -630,6 +648,11 @@ export function ActiveHostWorkspaceControls(
     if (composerPin.selection !== hostId) {
       composerPin.setSelection(hostId);
     }
+    if (
+      composerPin.selection === hostId ||
+      composerPin.readResolvedHostId() === hostId
+    )
+      return true;
   };
 
   if (props.layout !== "inline") {
@@ -643,6 +666,9 @@ export function ActiveHostWorkspaceControls(
           heading="Host"
           hosts={visibleHostOptions}
           activeHostId={activeRows.shownHostId}
+          readHosts={hostOptions.readHosts}
+          canPickAtDispatch={canPickAtDispatch}
+          historyKey={historyKey}
           onSelect={handleSelectHost}
           refusalByHostId={refusalByHostId}
           inertExceptHostId={unselectableExceptHostId}
@@ -697,6 +723,9 @@ export function ActiveHostWorkspaceControls(
     <WorkspaceHostSwitcher
       hosts={visibleHostOptions}
       activeHostId={activeRows.shownHostId}
+      readHosts={hostOptions.readHosts}
+      canPickAtDispatch={canPickAtDispatch}
+      historyKey={historyKey}
       onSelect={handleSelectHost}
       intent="pin"
       refusalByHostId={refusalByHostId}
@@ -3318,6 +3347,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   const hostSwitcher = (
     <WorkspaceHostSwitcher
       hosts={pickerHosts}
+      readHosts={hostOptions.readHosts}
       activeHostId={props.activeHostId}
       onSelect={handleSelectHostForChat}
       intent="pin"

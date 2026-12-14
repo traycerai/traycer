@@ -72,6 +72,7 @@ const hostListState = vi.hoisted(() => ({
     hostId: string;
     name: string;
     connectable: boolean;
+    platform: string | null;
     sandbox: null;
     entry: null;
     item: null;
@@ -84,6 +85,7 @@ function hostOption(hostId: string, name: string, state: string) {
     hostId,
     name,
     connectable: true,
+    platform: null,
     sandbox: null,
     entry: null,
     item: null,
@@ -94,6 +96,7 @@ function hostOption(hostId: string, name: string, state: string) {
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
     hosts: hostListState.hosts,
+    readHosts: () => hostListState.hosts,
     activeHostId: "host-1",
     isLoading: false,
     listsResolved: true,
@@ -291,7 +294,7 @@ function renderErrorList(onClose: () => void, refetch: () => void) {
 /** The header "+" opens the device picker; the choice is what creates. */
 async function addBrowserOnHome(user: UserEvent): Promise<void> {
   await user.click(screen.getAllByRole("button", { name: "Add browser" })[0]);
-  await user.click(await screen.findByRole("menuitem", { name: /Home Mac/ }));
+  await user.click(await screen.findByRole("option", { name: /Home Mac/ }));
 }
 
 function openTiles(): ReadonlyArray<{ readonly type: string }> {

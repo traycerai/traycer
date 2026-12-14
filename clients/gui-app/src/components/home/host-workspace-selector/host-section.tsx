@@ -10,6 +10,7 @@ import {
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import type { HostPickIntent } from "@/components/settings/host-scope/host-option-model";
+import { useHostChoiceRecents } from "@/components/settings/host-scope/host-choice-recents";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
@@ -24,7 +25,11 @@ interface HostSectionProps {
    */
   readonly hosts: readonly HostScopeOption[];
   readonly activeHostId: string | null;
-  readonly onSelect: (hostId: string) => void;
+  readonly onSelect: (hostId: string) => boolean | void;
+  readonly readHosts?: () => readonly HostScopeOption[];
+  readonly canPickAtDispatch?: (hostId: string) => boolean;
+  /** The owner's existing task or surface identity. A missing key uses mounted history. */
+  readonly historyKey?: string | null;
   /**
    * `bind` for the composer (window rebind). `pin` for git-diff / file-tree /
    * new-terminal (surface-local RPC scope). Both keep undialable rows inert
@@ -68,6 +73,11 @@ export function WorkspaceHostSwitcher(
   props: WorkspaceHostSwitcherProps,
 ): ReactNode {
   const { openSettings } = useSystemTabModalActions();
+  const { recentIds, recordAccepted } = useHostChoiceRecents(
+    props.historyKey ?? null,
+    props.hosts,
+  );
+  const { readHosts } = props;
   useRegisteredHostsPollLiveness();
   return (
     <HostSwitcher
@@ -75,6 +85,16 @@ export function WorkspaceHostSwitcher(
       selected={findHostOption(props.hosts, props.activeHostId)}
       activeHostId={props.activeHostId}
       onSelect={props.onSelect}
+      readHostAtDispatch={
+        readHosts === undefined
+          ? undefined
+          : (hostId) => {
+              if (props.canPickAtDispatch?.(hostId) === false) return null;
+              return findHostOption(readHosts(), hostId);
+            }
+      }
+      recentIds={recentIds}
+      onAccepted={recordAccepted}
       refusalByHostId={props.refusalByHostId}
       inertExceptHostId={props.inertExceptHostId}
       intent={props.intent}

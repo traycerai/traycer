@@ -34,7 +34,8 @@ function picker(input: {
       host: input.host,
       hosts: input.host === null ? [] : [input.host],
     }),
-    onSelectHost: () => undefined,
+    recentIds: [],
+    onSelectHost: () => false,
     hasExplicitPick: input.hasExplicitPick,
     streamOnPickedHost: input.streamOnPickedHost,
   };

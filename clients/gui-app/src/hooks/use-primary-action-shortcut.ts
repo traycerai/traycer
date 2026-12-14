@@ -1,4 +1,5 @@
 import { createContext, use, useEffect, useLayoutEffect, useRef } from "react";
+import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/host-switcher-portal";
 
 /**
  * Whether the surface below may own the keyboard. `false` for a surface kept
@@ -35,7 +36,14 @@ function handleKeyDown(event: KeyboardEvent): void {
   // composer or terminal underneath the active overlay.
   event.preventDefault();
   event.stopPropagation();
-  if (event.repeat || event.isComposing) return;
+  // A nested host picker is still choosing a destination. The enclosing
+  // action may already have a different sandbox staged.
+  if (
+    event.repeat ||
+    event.isComposing ||
+    isHostSwitcherListInteraction(event.target)
+  )
+    return;
   owner()();
 }
 

@@ -104,7 +104,7 @@ import {
 } from "@/hooks/rate-limits/use-rate-limit-profile-selection";
 import { fetchProviderRateLimits } from "@/lib/rate-limits/provider-rate-limit-fetch";
 import { refetchProvidersListAfterRefresh } from "@/lib/rate-limits/refetch-providers-list-after-refresh";
-import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
+import { MonitorHostPicker } from "@/components/settings/host-scope/monitor-host-picker";
 import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
 import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/host-switcher-portal";
 import {
@@ -175,14 +175,12 @@ import {
 } from "@/lib/layout/layout-arrangement";
 import { useArrangementValue, useRegionShown } from "@/lib/layout-overrides";
 import { useLayoutStore } from "@/stores/layout/layout-store";
-import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
-import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 
 /**
  * A rail/Overview entry, in draw order: either a host-RPC provider or the
@@ -1128,21 +1126,15 @@ function RateLimitPopoverHostHeader(props: {
   });
   const settingsVisible =
     settingsOverlayOpen || settingsRouteOpen || settingsTabVisible;
-  // Choice and identity are separate: a stale pin keeps its recovery picker
-  // even when the fleet has shrunk to one host or none.
-  const showHostPicker =
-    scope.hosts.length > 1 || scope.vanishedHostId !== null;
   return (
     <>
-      {showHostPicker ? (
-        <RateLimitHostPickerRow
-          scope={scope}
-          displayedHost={displayedHost}
-          onClose={props.onClose}
-        />
-      ) : (
-        <RateLimitHostIdentity host={displayedHost} />
-      )}
+      <MonitorHostPicker
+        scope={scope}
+        selected={displayedHost}
+        onClose={props.onClose}
+        testId="rate-limit-host-picker-row"
+        singleHost={<RateLimitHostIdentity host={displayedHost} />}
+      />
       {scope.vanishedSelection === null ? null : (
         <div
           className="m-3 flex shrink-0 flex-col gap-2 rounded-md border p-2 text-ui-xs"
@@ -1219,92 +1211,6 @@ function RateLimitHostIdentity(props: {
           {HOST_KIND_WORDS[host.kind]}
         </span>
       )}
-    </div>
-  );
-}
-
-/**
- * The host row above the rail: which machine's usage the whole surface is
- * reporting. It heads the rail + detail grid rather than sitting inside either
- * one, because it scopes BOTH - a picker in the detail pane would read as
- * scoping only the provider whose tab happens to be open, and the 3rem rail
- * has no room to say a host's name at all.
- *
- * `HostSwitcher` is Settings' picker, reused rather than re-skinned. The two
- * surfaces answer different questions (administer vs. watch) but the rows
- * answer the same one - which machine is this, can I reach it, which one is
- * active - and a second picker over one concept is how two vocabularies for it
- * start.
- */
-function RateLimitHostPickerRow({
-  scope,
-  displayedHost,
-  onClose,
-}: {
-  readonly scope: HostScope;
-  readonly displayedHost: HostScopeOption | null;
-  readonly onClose: () => void;
-}): ReactNode {
-  const { openSettings } = useSystemTabModalActions();
-  // The registry list this picker renders is served by a NON-polling observer;
-  // the Settings sidebar is normally the surface that opts the window into the
-  // liveness poll. When this popover is the only host-list surface mounted, a
-  // row would otherwise keep an Online dot from the last registry DTO until
-  // something else happened to refetch - so this picker carries the same
-  // opt-in for exactly as long as it is on screen.
-  useRegisteredHostsPollLiveness();
-  return (
-    // Full-bleed on purpose: the strip's own edges ARE the card's, so the
-    // picker's list can drop from it at exactly the card's width. Padding here
-    // would inset the trigger, and with it the list anchored to the trigger,
-    // leaving a few pixels of card showing down both sides of the open list —
-    // the nested-panel look this row is meant to avoid.
-    <div
-      className="flex shrink-0 items-center border-b"
-      data-testid="rate-limit-host-picker-row"
-    >
-      <HostSwitcher
-        hosts={scope.hosts}
-        selected={displayedHost}
-        activeHostId={scope.activeHostId}
-        onSelect={scope.setHostId}
-        refusalByHostId={NO_HOST_OPTION_REFUSALS}
-        inertExceptHostId={null}
-        // Managing hosts — adding, renaming, updating, removing — is Settings'
-        // job, with its own dialogs and failure states; this popover reports
-        // usage. So the list ends in the same gear the model picker offers for
-        // provider settings: one link to where that work already lives, rather
-        // than a second copy of one verb from it.
-        action={{
-          kind: "manage-hosts",
-          onSelect: () => {
-            onClose();
-            // The displayed host travels with the jump - one rule, one
-            // implementation, shared with the provider CTAs.
-            carryViewedHostIntoSettingsScope(displayedHost?.hostId ?? null);
-            // Named rather than left null: an Overview already open on
-            // another tab comes back to Updates, as every host link does.
-            openSettings({
-              section: "host",
-              resetToGeneral: false,
-              tab: "updates",
-              draft: null,
-              hostId: null,
-            });
-          },
-        }}
-        surface="panel-header"
-        intent="view"
-        consequence={null}
-        disabled={false}
-        isLoading={scope.isLoading}
-        listsFailed={scope.listsFailed}
-        accountHasHost={false}
-        onRetryLists={scope.retryLists}
-        updateViewForHost={null}
-        composer={null}
-        environmentLabelForHost={null}
-      />
     </div>
   );
 }
