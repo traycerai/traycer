@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Pencil, Tag } from "lucide-react";
 import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
@@ -62,6 +62,7 @@ export function TaskLabelsSubmenu(props: {
   const Separator = props.dropdown
     ? DropdownMenuSeparator
     : ContextMenuSeparator;
+  const subContentRef = useRef<HTMLDivElement>(null);
   const organization = useOrganization();
   const servedByCloud = useServedByCloud();
   const catalog = useOrganizationView((view) => view?.catalog, Object.is);
@@ -117,7 +118,18 @@ export function TaskLabelsSubmenu(props: {
           menu is narrower (a phone, its menu opened mid-screen), it moves
           back over its menu by what does not fit, rather than squeezing its
           rows to a few letters a line. */}
-      <SubContent className="w-max wrap-anywhere data-[side=left]:translate-x-[max(0px,calc(100%_-_var(--radix-popper-available-width)))] data-[side=right]:translate-x-[min(0px,calc(var(--radix-popper-available-width)_-_100%))]">
+      <SubContent
+        ref={subContentRef}
+        className="w-max wrap-anywhere data-[side=left]:translate-x-[max(0px,calc(100%_-_var(--radix-popper-available-width)))] data-[side=right]:translate-x-[min(0px,calc(var(--radix-popper-available-width)_-_100%))]"
+        onFocusOutside={(event) => {
+          // Moved over its menu, it can open under a resting mouse pointer,
+          // which then leaves the Labels row and hands focus to the menu: a
+          // pointer on the submenu itself is never leaving it.
+          if (subContentRef.current?.matches(":hover") === true) {
+            event.preventDefault();
+          }
+        }}
+      >
         {props.factoryLabel ? (
           <>
             <FactoryLabelItem
