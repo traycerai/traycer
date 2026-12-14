@@ -269,7 +269,9 @@ describe("ProfileDropdown picker usage opt-in", () => {
 
   it("keeps Settings/default rows identity-only with no bars or sidecar", async () => {
     renderDropdown(PROFILES, null, vi.fn());
-    await screen.findByRole("menuitem", { name: "Local sign-in on this computer" });
+    await screen.findByRole("menuitem", {
+      name: "Local sign-in on this computer",
+    });
     expect(screen.queryByTestId("profile-usage-bar-null")).toBeNull();
     expect(screen.queryByRole("complementary")).toBeNull();
   });

@@ -537,7 +537,9 @@ describe("<ProfileDropdown />", () => {
     const profileRows = screen.getAllByRole("menuitem").slice(0, 3);
     expect(profileRows[0]?.textContent).toContain("Personal");
     expect(profileRows[1]?.textContent).toContain("Work");
-    expect(profileRows[2]?.textContent).toContain("Local sign-in on this computer");
+    expect(profileRows[2]?.textContent).toContain(
+      "Local sign-in on this computer",
+    );
     const profileName = within(profileRows[0]).getByText("Personal");
     const disabledLabel = within(profileRows[0]).getByText("Disabled");
     expect(disabledLabel.parentElement).toBe(profileName.parentElement);
@@ -721,7 +723,9 @@ describe("<ProfileDropdown />", () => {
     expect(onSelectProfile).not.toHaveBeenCalled();
 
     const terminalRow = within(
-      screen.getByRole("group", { name: "Local sign-in on this computer profile controls" }),
+      screen.getByRole("group", {
+        name: "Local sign-in on this computer profile controls",
+      }),
     ).getByRole("menuitem", {
       name: "Local sign-in on this computer",
     });

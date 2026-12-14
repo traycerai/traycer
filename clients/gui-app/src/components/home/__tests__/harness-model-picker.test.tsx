@@ -3051,7 +3051,9 @@ describe("<HarnessModelPicker />", () => {
     // run/session-level profileId (and the composer's memory keying) use for
     // ambient - not the wire array's literal "ambient" sentinel.
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Local sign-in on Unnamed computer" }),
+      screen.getByRole("menuitem", {
+        name: "Local sign-in on Unnamed computer",
+      }),
     );
     expect(selections.at(-1)?.harnessId).toBe("claude");
     expect(selections.at(-1)?.profileId).toBeNull();
@@ -6452,7 +6454,9 @@ describe("<HarnessModelPicker />", () => {
     expect(screen.getByText("Home")).toBeDefined();
     expect(screen.getByText("Needs a sign-in")).toBeDefined();
     expect(
-      screen.getByRole("menuitem", { name: "Local sign-in on Unnamed computer" }),
+      screen.getByRole("menuitem", {
+        name: "Local sign-in on Unnamed computer",
+      }),
     ).toBeDefined();
     expect(screen.queryByTestId("terminal-account-first-mention")).toBeNull();
     expect(screen.queryByText("Not authenticated")).toBeNull();
