@@ -1264,10 +1264,13 @@ describe("home Send across an account change", () => {
       Promise.withResolvers<void>(),
       Promise.withResolvers<void>(),
     ];
+    // The placement host's own handler: each attempt reaching it names its draft.
+    const retractedDraftIds: string[] = [];
     const host = createAccountHost({
       "epic.create": () => ({ roomInfo: null, task: null }),
-      "drafts.retract": () => {
+      "drafts.retract": ({ draftId: retracted }) => {
         retractCalls += 1;
+        retractedDraftIds.push(retracted);
         retractStarted[retractCalls - 1]?.resolve();
         if (retractCalls === 1)
           return Promise.reject(new Error("temporary retract failure"));
@@ -1413,6 +1416,7 @@ describe("home Send across an account change", () => {
       { method: "drafts.retract", account: "user-a" },
       { method: "drafts.retract", account: "user-a" },
     ]);
+    expect(retractedDraftIds).toEqual([draftId, draftId]);
     expect(
       host.sent().some((request) => request.method === "drafts.delete"),
     ).toBe(false);
