@@ -1538,7 +1538,7 @@ export class PerWindowState {
         // A closed window's moved source stays unproven: no writer is left.
         (ownershipEpoch === null ||
           this.landingBindings.has(windowId) ||
-          this.snapshots.has(windowId)),
+          this.accounts.windowLifetime(windowId) !== undefined),
     };
   }
 
