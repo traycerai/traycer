@@ -208,6 +208,7 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
     test(`a row's Labels submenu, at a press at x=${String(dx)}, keeps its rows readable and stays open under the pointer`, async ({
       page,
     }, testInfo) => {
+      await page.clock.install();
       await openDrawer(page, mode, null);
       const point = await titlePoint(page, OTHER_TASK, dx);
       await page.mouse.click(point.x, point.y, { button: "right" });
@@ -215,9 +216,9 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
 
       await page.getByRole("menuitem", { name: "Labels" }).hover();
       await expectLabelsRowsReadable(page, phone);
-      await nextFrames(page, 10);
-      // Radix closes a submenu whose pointer left it within a short grace: the wait is the claim.
-      await page.waitForTimeout(400);
+      // Radix's submenu timers (100 ms to open, 300 ms of pointer grace) run on the
+      // installed clock: advancing it past them is the claim.
+      await page.clock.runFor(600);
       await expect(page.getByRole("menu")).toHaveCount(2);
       await saveLabelsShot({
         page,
