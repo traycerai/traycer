@@ -864,9 +864,9 @@ function useSelectedTabInView(
 /**
  * The phone's switcher, at the top of the open list: a tab per section the
  * line holds, most urgent first, the open one selected and labelling the
- * list. Choosing a tab swaps the list in place; there is still one list at a
- * time. The arrows, Home and End move between the tabs. Not drawn for one
- * section alone.
+ * list. Choosing a tab (a press, Enter or Space) swaps the list in place;
+ * there is still one list at a time. The arrows, Home and End move between
+ * the tabs without swapping. Not drawn for one section alone.
  */
 export function ChatDockPhoneSwitcher(): ReactNode {
   const line = use(ChatDockPhoneLineContext);
@@ -884,6 +884,10 @@ export function ChatDockPhoneSwitcher(): ReactNode {
   return (
     <Tabs
       value={open.key}
+      // Chosen, not followed by focus: a press selects on its pointer-down
+      // and would select again on the focus that follows it, and opening a
+      // section is a toggle.
+      activationMode="manual"
       onValueChange={(key) => {
         sections.find((section) => section.key === key)?.toggle();
       }}
