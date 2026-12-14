@@ -66,7 +66,7 @@ import type { buildHostUninstallCommand as BuildHostUninstallCommandType } from 
 // not a live *supervisor*) is mocked to report a fake reachable host.
 //
 // PID.JSON: NOT written for these tests. Reading `../host-uninstall.ts` in
-// full shows `actuators.stop(controller, label, { force: false })` is called
+// full shows `actuators.stop(controller, label, { stagedUpdate: false, force })` is called
 // UNCONDITIONALLY on the `--all` path, right after `actuators.uninstall` -
 // it is never gated on `readPublishedHost`/`pid.json` at all (that read only
 // feeds the POST-stop liveness probe, which is best-effort and never gates

@@ -1795,8 +1795,10 @@ describe("buildHostInstallCommand", () => {
       // A first install has no disruption boundary to report: there is no
       // running host of this environment to stop, and no marker to stamp.
       onWillStopHost: null,
-      // `host install` is not an update: it observes neither swap barrier.
+      // `host install` is not an update: it observes neither swap barrier,
+      // and its stop never precedes a swap from the staged host.
       hooks: NO_INSTALL_PHASE_HOOKS,
+      stagedUpdate: false,
     });
   });
 
