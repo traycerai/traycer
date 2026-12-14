@@ -1,4 +1,10 @@
-import { expect, test, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 import { centreOf, nextFrames } from "./support/fixtures.ts";
 import {
@@ -109,6 +115,47 @@ async function expectSubmenuOnScreen(page: Page, phone: Phone): Promise<void> {
   expectOnScreen(await page.getByRole("menu").last().boundingBox(), phone);
 }
 
+/** An element's text lies on one line: its height is at most 1.5 line-heights. */
+async function expectOneLine(text: Locator): Promise<void> {
+  await expect(text).toBeVisible();
+  const { height, lineHeight } = await text.evaluate((element) => ({
+    height: element.getBoundingClientRect().height,
+    lineHeight: Number.parseFloat(getComputedStyle(element).lineHeight),
+  }));
+  expect(lineHeight).toBeGreaterThan(0);
+  expect(height).toBeLessThanOrEqual(lineHeight * 1.5);
+}
+
+/** The Labels submenu keeps the width of its rows, however narrow the room beside its menu. */
+async function expectLabelsRowsReadable(
+  page: Page,
+  phone: Phone,
+): Promise<void> {
+  await expectLabelsSubmenuOnScreen(page, phone);
+  const submenu = page.getByRole("menu").last();
+  const box = await submenu.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box?.width ?? 0).toBeGreaterThanOrEqual(200);
+  await expectOneLine(
+    submenu
+      .getByRole("menuitemcheckbox", { name: /Factory/ })
+      .getByText("This task couldn't be read."),
+  );
+  await expectOneLine(submenu.getByText("Manage labels…"));
+}
+
+/** A picture of the 360-wide browser case, for a person to look at. */
+async function saveLabelsShot(
+  page: Page,
+  mode: Mode,
+  phone: Phone,
+  testInfo: TestInfo,
+  name: string,
+): Promise<void> {
+  if (mode.app || phone.width !== 360) return;
+  await page.screenshot({ path: testInfo.outputPath(name) });
+}
+
 function defineMenuTests(mode: Mode, phone: Phone): void {
   for (const [where, dx] of [
     ["the row's centre", null],
@@ -145,6 +192,31 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
 
       await page.getByRole("menuitem", { name: "Labels" }).hover();
       await expectLabelsSubmenuOnScreen(page, phone);
+    });
+  }
+
+  for (const dx of [100, edgePressX(phone)]) {
+    test(`a row's Labels submenu, at a press at x=${String(dx)}, keeps its rows readable and stays open under the pointer`, async ({
+      page,
+    }, testInfo) => {
+      await openDrawer(page, mode, null);
+      const point = await titlePoint(page, OTHER_TASK, dx);
+      await page.mouse.click(point.x, point.y, { button: "right" });
+      await expect(page.getByRole("menu").first()).toBeVisible();
+
+      await page.getByRole("menuitem", { name: "Labels" }).hover();
+      await expectLabelsRowsReadable(page, phone);
+      await nextFrames(page, 10);
+      // Radix closes a submenu whose pointer left it within a short grace: the wait is the claim.
+      await page.waitForTimeout(400);
+      await expect(page.getByRole("menu")).toHaveCount(2);
+      await saveLabelsShot(
+        page,
+        mode,
+        phone,
+        testInfo,
+        "labels-submenu-360-hover.png",
+      );
     });
   }
 
@@ -193,6 +265,27 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
       await page.getByRole("menuitem", { name: "Labels" }).tap();
       await expectLabelsSubmenuOnScreen(page, phone);
     });
+    for (const dx of [100, edgePressX(phone)]) {
+      test(`a Labels submenu opened by a long press at x=${String(dx)} and a tap keeps its rows readable`, async ({
+        page,
+      }, testInfo) => {
+        await openDrawer(page, mode, null);
+        const point = await titlePoint(page, OTHER_TASK, dx);
+        const finger = await holdFinger(page, point, 900);
+        await expect(page.getByRole("menu").first()).toBeVisible();
+        await finger.lift();
+        await nextFrames(page, 10);
+        await page.getByRole("menuitem", { name: "Labels" }).tap();
+        await expectLabelsRowsReadable(page, phone);
+        await saveLabelsShot(
+          page,
+          mode,
+          phone,
+          testInfo,
+          "labels-submenu-360-tap.png",
+        );
+      });
+    }
   });
 }
 

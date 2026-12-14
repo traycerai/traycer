@@ -96,6 +96,16 @@ for (const theme of ["dark", "light"] as const) {
         ).toBeVisible();
         await nextFrames(page, 4);
 
+        // On desktop the submenu opens beside its menu, not over it.
+        const menuBox = await page.getByRole("menu").first().boundingBox();
+        const submenuBox = await page.getByRole("menu").last().boundingBox();
+        expect(menuBox).not.toBeNull();
+        expect(submenuBox).not.toBeNull();
+        if (menuBox === null || submenuBox === null) throw new Error("no menu");
+        expect(submenuBox.x).toBeGreaterThanOrEqual(
+          menuBox.x + menuBox.width - 1,
+        );
+
         await page.screenshot({
           path: testInfo.outputPath(`labels-factory-desktop-${theme}.png`),
         });
