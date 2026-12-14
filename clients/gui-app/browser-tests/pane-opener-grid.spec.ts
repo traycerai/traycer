@@ -651,7 +651,6 @@ test.describe("wide pane", () => {
   }) => {
     await openPage(page, openerUrl("lone", "dark"));
     await page.evaluate(() => {
-      window.__paneOpenerGridProbe?.addLocalThreads("bot-release", 3, "Alpha");
       window.__paneOpenerGridProbe?.mountSecondInactivePane();
     });
     await expect(page.getByTestId("pane-opener")).toHaveCount(2);
@@ -664,16 +663,23 @@ test.describe("wide pane", () => {
 
     await secondPane.getByRole("option", { name: "Threads" }).click();
     await expect(secondInput).toHaveAttribute("placeholder", "Threads");
-    await secondInput.fill("alpha");
-    await expect(
-      secondPane.getByRole("option", { name: /^Alpha 1/ }),
-    ).toBeVisible();
+    await secondInput.fill("thread");
+    const stagingRow = secondPane.getByRole("option", {
+      name: /^Staging rollout/,
+    });
+    await expect(stagingRow).toBeVisible();
+    await expect(secondPane.getByRole("option").first()).not.toContainText(
+      "Staging rollout",
+    );
+
     await secondInput.focus();
-    await page.keyboard.press("ArrowDown");
+    const optionCount = await secondPane.getByRole("option").count();
+    for (let step = 0; step < optionCount; step += 1) {
+      if ((await stagingRow.getAttribute("aria-selected")) === "true") break;
+      await page.keyboard.press("ArrowDown");
+    }
     await expect(
-      secondPane
-        .getByRole("option", { name: /^Alpha 1/ })
-        .and(page.locator('[aria-selected="true"]')),
+      stagingRow.and(page.locator('[aria-selected="true"]')),
     ).toBeVisible();
 
     await firstInput.focus();
@@ -681,20 +687,16 @@ test.describe("wide pane", () => {
     await expect(firstInput).toBeFocused();
 
     await page.evaluate(() =>
-      window.__paneOpenerGridProbe?.renameBot("bot-release", "Support desk"),
+      window.__paneOpenerGridProbe?.renameBot("bot-docs", "Docs desk"),
     );
-    await expect(
-      secondPane.getByRole("option", { name: /^Alpha 1/ }),
-    ).toContainText("Support desk");
+    await expect(stagingRow).toContainText("Docs desk");
 
     await page.keyboard.press("s");
     await expect(firstInput).toBeFocused();
     await expect(firstInput).toHaveValue("files");
-    await expect(secondInput).toHaveValue("alpha");
+    await expect(secondInput).toHaveValue("thread");
     await expect(
-      secondPane
-        .getByRole("option", { name: /^Alpha 1/ })
-        .and(page.locator('[aria-selected="true"]')),
+      stagingRow.and(page.locator('[aria-selected="true"]')),
     ).toBeVisible();
   });
 

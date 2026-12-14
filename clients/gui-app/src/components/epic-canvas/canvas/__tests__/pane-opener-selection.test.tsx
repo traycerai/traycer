@@ -205,19 +205,22 @@ vi.mock("@/lib/commands/registry", async () => {
       }
       if (scenario.kind === "split-rename-matching") {
         return overrideThreadsSubpage(base, (subCtx) =>
-          ["Alpha 0", "Alpha 1", "Alpha 2"].map((label, index) =>
-            makeThreadItem({
+          ["Alpha 0", "Alpha 1", "Alpha 2"].map((label, index) => {
+            const parentBotLabel =
+              index === 1 ? scenario.parentLabel : "Docs writer";
+            const parentBotId = index === 1 ? "bot-release" : "bot-docs";
+            return makeThreadItem({
               ctx: subCtx,
               id: `open:chats:alpha-${String(index)}`,
               chatId: `alpha-${String(index)}`,
               label,
               archived: false,
               ownerLabel: null,
-              parentBotLabel: scenario.parentLabel,
-              parentBotId: "bot-release",
-              keywords: [label, scenario.parentLabel, "thread"],
-            }),
-          ),
+              parentBotLabel,
+              parentBotId,
+              keywords: [label, parentBotLabel, "thread"],
+            });
+          }),
         );
       }
       if (scenario.kind === "split-rename-remaining") {
@@ -479,10 +482,11 @@ describe("PaneOpener live parent rename in an inactive split", () => {
     fireEvent.click(within(paneB).getByRole("option", { name: "Threads" }));
     fireEvent.change(inputB, { target: { value: "Release helper" } });
     fireEvent.keyDown(inputB, { key: "ArrowDown" });
+    fireEvent.keyDown(inputB, { key: "ArrowDown" });
     await waitFor(() => {
       expect(
         within(paneB)
-          .getByRole("option", { name: /^Changelog notes/ })
+          .getByRole("option", { name: /^Closed thread/ })
           .getAttribute("aria-selected"),
       ).toBe("true");
     });
@@ -510,7 +514,7 @@ describe("PaneOpener live parent rename in an inactive split", () => {
     expect(inputA.value).toBe("files");
     expect(inputB.value).toBe("Release helper");
     expect(
-      within(paneB).queryByRole("option", { name: /^Changelog notes/ }),
+      within(paneB).queryByRole("option", { name: /^Closed thread/ }),
     ).toBeNull();
     expect(
       within(paneB)
