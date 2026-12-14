@@ -881,6 +881,9 @@ export const HOST_UNARY_RPC_ROUTES = {
   // (`CHAT_INDEX_UNAVAILABLE` on `chat.subscribe`).
   "epic.readCloudChatPart": "target-host-live-pool-at-rest",
   "epic.readCloudChatPayload": "target-host",
+  // Only the host that owns a bot can say whether a thread's starting message
+  // is still in its chat; the pool holds no answer for it.
+  "epic.readThreadStarts": "target-host",
   "epic.recordViewed": "addressed-peer",
   "epic.removeRepo": "target-host",
   "epic.renameArtifact": "addressed-peer",

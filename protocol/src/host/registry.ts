@@ -962,6 +962,7 @@ import {
   epicListChatRecordsV112,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
+  epicReadThreadStartsV10,
   epicGetChatRunSettingsDowngradeV20ToV10,
   epicGetChatRunSettingsDowngradeV30ToV10,
   epicGetChatRunSettingsDowngradeV30ToV20,
@@ -10667,6 +10668,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicSetChatDescriptionV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional (non-floor) capability: whether threads' starting messages are
+  // still in their bots' chats, answered by the host that owns the bot. An
+  // old peer answers E_HOST_UNSUPPORTED and the app claims nothing either way.
+  "epic.readThreadStarts": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicReadThreadStartsV10,
           upgradeFromPreviousVersion: null,
         },
       },

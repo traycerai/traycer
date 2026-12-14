@@ -236,6 +236,10 @@ import {
   setChatDescriptionResponseSchema,
 } from "@traycer/protocol/host/epic/chat-description";
 import {
+  readThreadStartsRequestSchema,
+  readThreadStartsResponseSchema,
+} from "@traycer/protocol/host/epic/thread-starts";
+import {
   readChatAttachmentRequestSchema,
   readChatAttachmentRequestSchemaPre11,
   readChatAttachmentResponseSchema,
@@ -2201,6 +2205,17 @@ export const epicSetChatDescriptionV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: setChatDescriptionRequestSchema,
   responseSchema: setChatDescriptionResponseSchema,
+});
+
+// Whether each thread's starting message is still in its bot's chat
+// (`thread-starts.ts`), answered by the host that owns the bot. Optional and
+// off the released floor: a host that predates it answers
+// `E_HOST_UNSUPPORTED`, and the caller treats every thread as `unknown`.
+export const epicReadThreadStartsV10 = defineRpcContract({
+  method: "epic.readThreadStarts",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: readThreadStartsRequestSchema,
+  responseSchema: readThreadStartsResponseSchema,
 });
 
 // Brings an evicted chat's records back onto its host before a message is
