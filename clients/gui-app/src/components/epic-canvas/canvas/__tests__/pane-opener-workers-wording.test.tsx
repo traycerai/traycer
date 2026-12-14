@@ -118,7 +118,11 @@ describe("PaneOpener Workers wording", () => {
     fireEvent.click(screen.getByRole("option", { name: "Workers" }));
 
     expect(screen.getByPlaceholderText("Workers")).not.toBeNull();
-    for (const name of ["Idle worker", "Running worker", "Background worker"]) {
+    for (const name of [
+      "Idle worker",
+      "Running worker · Working",
+      "Background worker · Working in background",
+    ]) {
       expect(screen.getByRole("option", { name })).not.toBeNull();
     }
     expect(screen.getByRole("status", { name: "Working" })).not.toBeNull();

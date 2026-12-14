@@ -108,17 +108,14 @@ describe("PaneOpener reachability", () => {
     fireEvent.click(screen.getByRole("option", { name: "Worker office" }));
 
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-    expect(spies.openTileIntoTargetGroup).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tabId: "tab-office",
-        groupId: "group-office",
-        dedupe: true,
-        ref: expect.objectContaining({
-          name: "Worker office",
-          epicId: "epic-1",
-        }),
-      }),
-    );
+    expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+    const args: OpenTileArgs | undefined =
+      spies.openTileIntoTargetGroup.mock.calls.at(0)?.[0];
+    expect(args?.tabId).toBe("tab-office");
+    expect(args?.groupId).toBe("group-office");
+    expect(args?.dedupe).toBe(true);
+    expect(args?.ref?.name).toBe("Worker office");
+    expect(args?.ref?.epicId).toBe("epic-1");
   });
 
   it("Deleted artifacts opens the recovery tile on the task's host into the invoking pane", () => {
@@ -127,16 +124,13 @@ describe("PaneOpener reachability", () => {
     fireEvent.click(screen.getByRole("option", { name: "Deleted artifacts" }));
 
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-    expect(spies.openTileIntoTargetGroup).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tabId: "tab-trash",
-        groupId: "group-trash",
-        dedupe: true,
-        ref: expect.objectContaining({
-          name: "Deleted artifacts",
-          epicId: "epic-1",
-        }),
-      }),
-    );
+    expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
+    const args: OpenTileArgs | undefined =
+      spies.openTileIntoTargetGroup.mock.calls.at(0)?.[0];
+    expect(args?.tabId).toBe("tab-trash");
+    expect(args?.groupId).toBe("group-trash");
+    expect(args?.dedupe).toBe(true);
+    expect(args?.ref?.name).toBe("Deleted artifacts");
+    expect(args?.ref?.epicId).toBe("epic-1");
   });
 });

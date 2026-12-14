@@ -885,6 +885,39 @@ test.describe("narrow split pane", () => {
     expect(fit.scroll).toBeLessThanOrEqual(fit.client + 1);
     await expectNoHorizontalOverflow(page);
   });
+
+  test("keeps a deep-search chat title visible beside its breadcrumb and a long parent bot", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 220, height: 620 });
+    await openPage(page, openerUrl("split", "dark"));
+    await page.evaluate((longParent) => {
+      window.__paneOpenerGridProbe?.renameBot("bot-release", longParent);
+      window.__paneOpenerGridProbe?.addLocalThreads(
+        "bot-release",
+        1,
+        "Very Long Thread Title For Narrow Pane",
+      );
+    }, LONG_HOST_LABEL);
+
+    await searchField(page).fill("Very Long Thread Title");
+    const row = option(
+      page,
+      /^Threads → Very Long Thread Title For Narrow Pane/,
+    );
+    await expect(row).toBeVisible();
+
+    const breadcrumb = row.getByText("Threads →", { exact: true });
+    const title = row.getByText("Very Long Thread Title For Narrow Pane", {
+      exact: true,
+    });
+    const breadcrumbBox = await rect(breadcrumb);
+    const titleBox = await rect(title);
+
+    expect(titleBox.width).toBeGreaterThan(0);
+    expect(titleBox.width).toBeGreaterThanOrEqual(breadcrumbBox.width - 5);
+    await expectNoHorizontalOverflow(page);
+  });
 });
 
 test.describe("phone", () => {

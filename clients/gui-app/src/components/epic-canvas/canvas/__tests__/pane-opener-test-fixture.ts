@@ -174,6 +174,33 @@ function chatRowsFor(
   ];
 }
 
+function rowsForSubpage(
+  ctx: CommandContext,
+  subpage: CommandSubpage,
+  mode: ChatRowsMode,
+): ReadonlyArray<CommandItem> {
+  if (mode !== "stub" && isChatSubpageId(subpage.id)) {
+    return chatRowsFor(ctx, subpage.id, mode);
+  }
+  if (subpage.id === "open:bots") {
+    return [
+      {
+        ...stubLeaf(ctx, "open:chats:new", "New bot"),
+        run: () => spies.newBot(),
+      },
+      stubLeaf(ctx, "open:chats:alpha", "Alpha bot"),
+      stubLeaf(ctx, "open:chats:beta", "Beta bot"),
+    ];
+  }
+  if (subpage.id === "open:threads") {
+    return [stubLeaf(ctx, "open:chats:gamma", "Gamma thread")];
+  }
+  if (subpage.id === "open:agents") {
+    return [stubLeaf(ctx, "open:chats:delta", "Delta worker")];
+  }
+  return [stubLeaf(ctx, `${subpage.id}:leaf`, `${subpage.title} leaf`)];
+}
+
 function stubSubpage(
   subpage: CommandSubpage,
   mode: ChatRowsMode,
@@ -184,29 +211,7 @@ function stubSubpage(
       const key = `${subpage.id}|${ctx.activeTabId}|${ctx.targetGroupId}`;
       const known = stubRowsBySubpage.get(key);
       if (known !== undefined) return known;
-      const rows =
-        mode !== "stub" && isChatSubpageId(subpage.id)
-          ? chatRowsFor(ctx, subpage.id, mode)
-          : subpage.id === "open:bots"
-            ? [
-                {
-                  ...stubLeaf(ctx, "open:chats:new", "New bot"),
-                  run: () => spies.newBot(),
-                },
-                stubLeaf(ctx, "open:chats:alpha", "Alpha bot"),
-                stubLeaf(ctx, "open:chats:beta", "Beta bot"),
-              ]
-            : subpage.id === "open:threads"
-              ? [stubLeaf(ctx, "open:chats:gamma", "Gamma thread")]
-              : subpage.id === "open:agents"
-                ? [stubLeaf(ctx, "open:chats:delta", "Delta worker")]
-                : [
-                    stubLeaf(
-                      ctx,
-                      `${subpage.id}:leaf`,
-                      `${subpage.title} leaf`,
-                    ),
-                  ];
+      const rows = rowsForSubpage(ctx, subpage, mode);
       stubRowsBySubpage.set(key, rows);
       return rows;
     },

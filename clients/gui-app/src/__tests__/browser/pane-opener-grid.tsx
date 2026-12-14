@@ -612,7 +612,7 @@ window.__paneOpenerGridProbe = {
  * The session's bearer, which the app's auth provider hands the host runtime;
  * without it the cloud chat list is never dispatched.
  */
-function RequestContext() {
+export function RequestContext() {
   const binding = useHostBinding();
   useLayoutEffect(() => {
     binding?.hostClient.setRequestContext(
@@ -622,7 +622,7 @@ function RequestContext() {
   return null;
 }
 
-function Pane() {
+export function Pane() {
   const secondMounted = useSyncExternalStore(
     subscribeSecondPane,
     () => secondPane.mounted,

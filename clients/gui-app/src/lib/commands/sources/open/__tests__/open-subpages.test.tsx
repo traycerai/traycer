@@ -1468,10 +1468,10 @@ describe("Bots opener sub-page", () => {
 
   describe("with no bots", () => {
     beforeEach(() => {
-      activeEpicProjectionMock.current = projectionOf(
-        [],
-        EMPTY_PROJECTION.artifacts,
-      );
+      activeEpicProjectionMock.current = {
+        ...projectionOf([], EMPTY_PROJECTION.artifacts),
+        chatRecordListAuthoritative: true,
+      };
     });
 
     function notice(items: ReadonlyArray<CommandItem>): CommandItem {
@@ -1898,10 +1898,10 @@ describe("Threads opener sub-page", () => {
 
   describe("with no threads", () => {
     it("says there are none, is loading, or could not load", () => {
-      activeEpicProjectionMock.current = projectionOf(
-        [],
-        EMPTY_PROJECTION.artifacts,
-      );
+      activeEpicProjectionMock.current = {
+        ...projectionOf([], EMPTY_PROJECTION.artifacts),
+        chatRecordListAuthoritative: true,
+      };
       expect(renderItems(useThreadsOpenerItems)).toMatchObject([
         { label: "No threads yet.", statusNotice: "empty", disabled: true },
       ]);
@@ -2333,10 +2333,10 @@ describe("Workers opener sub-page", () => {
 
   describe("with no workers", () => {
     it("says there are none, is loading, or could not load", () => {
-      activeEpicProjectionMock.current = projectionOf(
-        [],
-        EMPTY_PROJECTION.artifacts,
-      );
+      activeEpicProjectionMock.current = {
+        ...projectionOf([], EMPTY_PROJECTION.artifacts),
+        chatRecordListAuthoritative: true,
+      };
       expect(renderItems(useAgentsOpenerItems)).toMatchObject([
         { label: "No workers yet.", statusNotice: "empty", disabled: true },
       ]);
@@ -2350,6 +2350,38 @@ describe("Workers opener sub-page", () => {
       activeEpicProjectionMock.current = {
         ...EMPTY_PROJECTION,
         snapshotLoaded: true,
+        chatRecordListFailed: true,
+      };
+      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
+        { label: "Couldn’t load workers.", statusNotice: "error" },
+      ]);
+    });
+
+    it("waits for the chat record list before saying there are no workers", () => {
+      activeEpicProjectionMock.current = {
+        ...EMPTY_PROJECTION,
+        snapshotLoaded: true,
+        chatRecordListAuthoritative: false,
+        chatRecordListFailed: false,
+      };
+      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
+        { label: "Loading workers…", statusNotice: "loading" },
+      ]);
+
+      activeEpicProjectionMock.current = {
+        ...EMPTY_PROJECTION,
+        snapshotLoaded: true,
+        chatRecordListAuthoritative: true,
+        chatRecordListFailed: false,
+      };
+      expect(renderItems(useAgentsOpenerItems)).toMatchObject([
+        { label: "No workers yet.", statusNotice: "empty", disabled: true },
+      ]);
+
+      activeEpicProjectionMock.current = {
+        ...EMPTY_PROJECTION,
+        snapshotLoaded: true,
+        chatRecordListAuthoritative: false,
         chatRecordListFailed: true,
       };
       expect(renderItems(useAgentsOpenerItems)).toMatchObject([

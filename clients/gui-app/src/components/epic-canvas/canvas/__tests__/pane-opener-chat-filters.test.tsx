@@ -257,7 +257,7 @@ describe("PaneOpener first filter on the moved chat pages", () => {
     );
   }
 
-  it("selects an archived match after pasting into an empty Bots search, and Enter opens it", async () => {
+  it("selects an archived match after pasting into an empty Bots search, and Enter opens it", () => {
     renderOpener("tab-bots-paste");
     openPage("Bots");
 
@@ -268,23 +268,23 @@ describe("PaneOpener first filter on the moved chat pages", () => {
     expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith("Maple");
   });
 
-  it("selects the first visible match after one typed letter on Bots, and Enter opens it", async () => {
+  it("selects the first visible match after one typed letter on Bots, and Enter opens it", () => {
     renderOpener("tab-bots-letter");
     openPage("Bots");
 
     fireEvent.change(searchInput(), { target: { value: "m" } });
 
-    const first = options()[0];
-    expect(first).toBeDefined();
-    expectSelected(first?.textContent ?? "");
+    const first = options().at(0);
+    if (first === undefined) throw new Error("expected a matching option");
+    expectSelected(first.textContent);
     fireEvent.keyDown(searchInput(), { key: "Enter" });
     expect(spies.openedChat).toHaveBeenCalledTimes(1);
-    expect(first?.textContent).toContain(
+    expect(first.textContent).toContain(
       spies.openedChat.mock.calls[0]?.[0] ?? "",
     );
   });
 
-  it("selects the archived match when the filter keeps one active row and one archived row in play", async () => {
+  it("selects the archived match when the filter keeps one active row and one archived row in play", () => {
     rowsMode.current = "sparse";
     renderOpener("tab-bots-sparse");
     openPage("Bots");
@@ -306,7 +306,7 @@ describe("PaneOpener first filter on the moved chat pages", () => {
     ["Workers", "quill", "Quill worker"],
   ])(
     "selects an archived match after pasting into an empty %s search, and Enter opens it",
-    async (page, query, label) => {
+    (page, query, label) => {
       renderOpener(`tab-${page}-paste`);
       openPage(page);
 

@@ -111,9 +111,7 @@ describe("PaneOpener categorized root", () => {
   }
 
   function optionNames(): ReadonlyArray<string> {
-    return screen
-      .getAllByRole("option")
-      .map((option) => option.textContent ?? "");
+    return screen.getAllByRole("option").map((option) => option.textContent);
   }
 
   function layoutOf(container: HTMLElement): string | null {
@@ -387,12 +385,12 @@ describe("PaneOpener categorized root", () => {
     expect(
       within(paneX).getByRole("option", { name: "Alpha bot" }),
     ).not.toBeNull();
-    expect(
-      (within(paneX).getByRole("combobox") as HTMLInputElement).value,
-    ).toBe("");
+    expect(within(paneX).getByRole<HTMLInputElement>("combobox").value).toBe(
+      "",
+    );
     expect(within(paneY).queryByRole("button", { name: "Back" })).toBeNull();
-    expect(
-      (within(paneY).getByRole("combobox") as HTMLInputElement).value,
-    ).toBe("diff");
+    expect(within(paneY).getByRole<HTMLInputElement>("combobox").value).toBe(
+      "diff",
+    );
   });
 });
