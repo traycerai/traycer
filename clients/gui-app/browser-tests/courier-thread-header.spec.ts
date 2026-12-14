@@ -46,6 +46,52 @@ async function expectNoEyeBellOrMenu(page: Page): Promise<void> {
   await expect(page.getByTestId("courier-thread-more")).toHaveCount(0);
 }
 
+const NOTE = "Started from a deleted message";
+
+const STARTS = [
+  { start: "present", line: /^Started by you from a message at / },
+  { start: "removed", line: NOTE },
+  { start: "unknown", line: "Started from a message" },
+] as const;
+
+// A thread started from a message says so in its opening line, and in its
+// header only when the message is deleted, in both themes. Each state is
+// attached as a screenshot.
+for (const theme of ["light", "dark"] as const) {
+  test.describe(`a thread started from a message, ${theme}`, () => {
+    test.use({
+      viewport: { width: 1280, height: 800 },
+      colorScheme: theme,
+    });
+
+    for (const { start, line } of STARTS) {
+      test(`the header and the opening line, ${start}`, async ({
+        page,
+      }, testInfo) => {
+        await page.goto(
+          `${fixture("courier-thread-header")}?name=short&start=${start}&theme=${theme}`,
+        );
+        await expect(page.locator(HEADER)).toBeVisible();
+        const opening = page.getByText(/^Started /).last();
+        await expect(opening).toHaveText(line);
+        await expect(page.locator("html")).toHaveClass(
+          theme === "dark" ? /dark/ : /^(?!.*dark)/,
+        );
+        if (start === "removed") {
+          await expect(page.locator(HEADER).getByText(NOTE)).toBeVisible();
+        } else {
+          await expect(page.locator(HEADER).getByText(NOTE)).toHaveCount(0);
+        }
+        await nextFrames(page, 3);
+        await testInfo.attach(`thread-start-${start}-${theme}`, {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+      });
+    }
+  });
+}
+
 for (const width of [360, 390] as const) {
   test.describe(`phone ${String(width)} wide`, () => {
     test.use({
