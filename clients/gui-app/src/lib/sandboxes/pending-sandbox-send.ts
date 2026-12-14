@@ -1116,7 +1116,8 @@ async function finishUnissuedLandingSandboxSend(
         !(guarded ? returnFacts.accountActive && returnFacts.owns : boundReturnCurrent(next)) ||
         readStagedSandbox(pendingSendSurfaceKey(id)) !== stage) return "held";
     locallyPublished = true;
-    const result = await finishRecordedPendingLandingReturn(id, reservationCurrent, current, nextRaw, before.revision, next);
+    const result = await finishRecordedPendingLandingReturn({ id, reservationCurrent, priorCurrent: current,
+      expectedRaw: nextRaw, expectedRevision: before.revision, expectedSend: next });
     return result === "initiator-ended"
       ? { raw: nextRaw, revision: before.revision, accountId, claimed: false }
       : result;
@@ -1239,8 +1240,8 @@ async function finishConfirmedMarkedReturn(
     if (!published) settlement.reload = true;
   }
   if (!published) return "held";
-  const result = await finishRecordedPendingLandingReturn(send.id, reservationCurrent, request.current, nextRaw,
-    before.revision, next);
+  const result = await finishRecordedPendingLandingReturn({ id: send.id, reservationCurrent,
+    priorCurrent: request.current, expectedRaw: nextRaw, expectedRevision: before.revision, expectedSend: next });
   return result === "initiator-ended"
     ? { raw: nextRaw, revision: before.revision, accountId, claimed: false }
     : result;
@@ -1736,9 +1737,10 @@ function resumeWitnessedPendingLandingReturn(
       if (send === undefined || send.userId !== witness.accountId ||
           JSON.stringify(pendingSandboxSendStorageRecord(send)) !== witness.raw ||
           !reservation() || !witness.sourceCurrent() || !stillOwned()) return { kind: "none" };
-      const result = await finishRecordedPendingLandingReturn(id,
-        () => reservation() && witness.authorityCurrent() && stillOwned(),
-        witness.authorityCurrent, witness.raw, witness.revision, send);
+      const result = await finishRecordedPendingLandingReturn({ id,
+        reservationCurrent: () => reservation() && witness.authorityCurrent() && stillOwned(),
+        priorCurrent: witness.authorityCurrent, expectedRaw: witness.raw, expectedRevision: witness.revision,
+        expectedSend: send });
       return result === "committed"
         ? { kind: "landing-draft", draftId: pendingSandboxRecoveryDraftId(id) }
         : { kind: "none" };
@@ -1792,7 +1794,8 @@ function returnBoundMessageOnce(
           storedMarked = Object.hasOwn(parsed, "landingSource");
         }
         if (raw !== null && pendingLandingReturnRecord(raw, id, selected.userId) !== null) {
-          return await finishRecordedPendingLandingReturn(id, current, () => true, raw, stored.revision, selected) === "committed"
+          return await finishRecordedPendingLandingReturn({ id, reservationCurrent: current, priorCurrent: () => true,
+            expectedRaw: raw, expectedRevision: stored.revision, expectedSend: selected }) === "committed"
             ? { kind: "landing-draft", draftId: pendingSandboxRecoveryDraftId(id) } as const
             : { kind: "none" } as const;
         }

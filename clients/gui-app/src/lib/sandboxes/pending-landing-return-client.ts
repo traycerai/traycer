@@ -62,15 +62,21 @@ export function captureRecordedReturnAuthority(
   };
 }
 
+/** A recorded give-back, as its caller read it under its exclusive reservation. */
+export interface RecordedPendingLandingReturn {
+  readonly id: string;
+  readonly reservationCurrent: () => boolean;
+  readonly priorCurrent: () => boolean;
+  readonly expectedRaw: string;
+  readonly expectedRevision: number;
+  readonly expectedSend: PendingSandboxSend;
+}
+
 /** Finish only the recorded return while this exact exclusive reservation is held. */
 export async function finishRecordedPendingLandingReturn(
-  id: string,
-  reservationCurrent: () => boolean,
-  priorCurrent: () => boolean,
-  expectedRaw: string,
-  expectedRevision: number,
-  expectedSend: PendingSandboxSend,
+  request: RecordedPendingLandingReturn,
 ): Promise<"committed" | "held" | "initiator-ended"> {
+  const { id, reservationCurrent, priorCurrent, expectedRaw, expectedRevision, expectedSend } = request;
   const port = desktopPendingLandingReturn();
   const send = readPendingSandboxSend(id);
   if (
