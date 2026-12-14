@@ -59,8 +59,8 @@ export function sandboxStartEvidence(
     : null;
 }
 
-/** An older list is inconclusive. Only the same source and operation prove
- * that no new attempt began after the last one. */
+/** An unchanged source can still have a wake in flight. Neither its previous
+ * operation nor an older list can prove the fate of that wake. */
 export function wakeBaseline(
   row: SandboxSummary | null | undefined,
   held: {
@@ -68,13 +68,13 @@ export function wakeBaseline(
     readonly source?: SandboxSummary["state"];
   } | null,
 ): "unchanged" | "older" | "other" {
-  if (
-    held?.previousAt === undefined ||
-    !row?.operation ||
-    row.state === "awake"
-  )
-    return "other";
-  if (row.operation.at === held.previousAt && row.state === held.source)
+  if (!row || !held || row.state === "awake") return "other";
+  if (row.state === held.source && row.operation?.at === held.previousAt)
     return "unchanged";
-  return row.operation.at <= held.previousAt ? "older" : "other";
+  return held.previousAt !== undefined &&
+    row.operation &&
+    (row.operation.at < held.previousAt ||
+      (held.source !== undefined && row.operation.at === held.previousAt))
+    ? "older"
+    : "other";
 }

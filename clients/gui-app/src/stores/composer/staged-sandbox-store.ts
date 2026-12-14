@@ -119,6 +119,7 @@ type StagedSandboxFailureDetail =
       readonly evidence?: SandboxOperationEvidence;
       readonly previousAt?: number;
       readonly source?: SandboxSummary["state"];
+      readonly resent?: true;
     }
   /** The budget ran out with the sandbox still on its way. */
   | { readonly kind: "timed-out"; readonly step: StagedSandboxStep }

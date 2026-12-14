@@ -31,7 +31,7 @@ function heldTimedOutPress(
     name: before.displayName,
     evidence: { verb, result: "unproved", cause: null },
     after: sandboxReadBoundary(),
-    press: { previousAt: 100, source, mayHaveReached: true },
+    press: { previousAt: 100, source },
   });
   return before;
 }

@@ -64,8 +64,11 @@ export type SandboxWakeAnswer =
     })
   | {
       readonly kind: "unconfirmed";
+      /** The pre-press operation for a local wake, or the server hold itself. */
       readonly previousAt?: number;
+      /** Present for a locally dispatched wake, including a lost connection. */
       readonly source?: SandboxSummary["state"];
+      readonly resent?: true;
       readonly name: string;
       readonly evidence: SandboxOperationEvidence;
     }
@@ -298,8 +301,9 @@ function joinExistingWake(
       kind: "unconfirmed",
       name: first.displayName,
       evidence: held.evidence,
-      previousAt: held.press?.previousAt ?? undefined,
+      previousAt: held.press?.previousAt ?? held.observedAt,
       source: held.press?.source,
+      resent: held.resent,
     };
   const verb = wakeVerbFor(first.state);
   const pending = verb && wakeVerbPending(origin, first.id, verb);
@@ -406,7 +410,12 @@ function wakeReport(
     return wakeFromRow(row);
   const evidence = sandboxStartEvidence(row);
   if (evidence?.result === "unproved")
-    return { kind: "unconfirmed", name: row.displayName, evidence };
+    return {
+      kind: "unconfirmed",
+      name: row.displayName,
+      evidence,
+      previousAt: operation.at,
+    };
   if (evidence)
     return {
       kind: "operation-failed",

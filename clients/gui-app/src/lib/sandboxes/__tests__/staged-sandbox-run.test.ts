@@ -2412,6 +2412,74 @@ describe("runStagedSandbox on a resting sandbox", () => {
     },
   );
 
+  it("checks a lost wake past an in-flight poll, then follows the observed Resume to rest", async () => {
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, RESTING);
+    store.begin(surfaceKey, false, 1_000_000, false);
+    const evidence = {
+      verb: "resume",
+      result: "unproved",
+      cause: null,
+    } as const;
+    store.report(surfaceKey, {
+      createdSandboxId: "sbx_resting",
+      createdHostId: "host-resting",
+      step: "booting",
+      failure: {
+        kind: "unconfirmed",
+        evidence,
+        previousAt: 100,
+        source: "suspended",
+      },
+    });
+    const resting = row({
+      id: "sbx_resting",
+      hostId: "host-resting",
+      state: "suspended",
+      operation: sandboxOperationFixture({ state: "suspended", at: 100 }),
+    });
+    const { auth, deps } = harness(
+      {
+        lists: [
+          listOf({
+            ...resting,
+            operation: sandboxOperationFixture({
+              state: "suspended",
+              at: 200,
+              evidence,
+            }),
+          }),
+          listOf({
+            ...resting,
+            operation: sandboxOperationFixture({
+              state: "suspended",
+              at: 300,
+              fromState: "awake",
+              outcomeCause: "idle",
+            }),
+          }),
+        ],
+      },
+      true,
+    );
+    const poll = Promise.withResolvers<SandboxListFetchResult>();
+    vi.spyOn(auth, "listSandboxes").mockReturnValueOnce(poll.promise);
+    const polling = deps.queryClient.fetchQuery(
+      sandboxListQueryOptions(auth, deps.userId, true),
+    );
+    const check = run(false, deps);
+    poll.resolve(listOf(resting));
+    await polling;
+    await check;
+    expect(stageOf().failure).toMatchObject({
+      kind: "unconfirmed",
+      previousAt: 200,
+    });
+    await run(false, deps);
+    expect(stageOf().failure).toEqual({ kind: "rested" });
+    expect(auth.verbs).toEqual([]);
+  });
+
   it("records the start a Retry sent after a resume rolled back to stopped", async () => {
     const store = useStagedSandboxStore.getState();
     store.stage(surfaceKey, RESTING);

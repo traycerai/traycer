@@ -1,4 +1,7 @@
-import { settledNewerOperation } from "@/lib/sandboxes/sandbox-start-evidence";
+import {
+  settledNewerOperation,
+  wakeBaseline,
+} from "@/lib/sandboxes/sandbox-start-evidence";
 import { recordListedDestroys } from "./ended-sandbox-hosts-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -12,8 +15,6 @@ interface Press {
   /** The server identifies an attempt by its own start, independent of this device's clock. */
   readonly previousAt: number | null;
   readonly source: SandboxSummary["state"];
-  /** The request may still be running at the server: a timeout or an abort. */
-  readonly mayHaveReached: boolean;
 }
 
 interface Unconfirmed {
@@ -25,6 +26,10 @@ interface Unconfirmed {
   readonly press: Press | null;
   /** The observed operation's start, for a hold the server reported. */
   readonly observedAt?: number;
+  /** A row cannot repeat a guarded batch request as an ordinary Destroy. */
+  readonly idleOnly?: true;
+  /** Check again already asked the server once more for this press. */
+  readonly resent?: true;
 }
 
 interface Moving {
@@ -35,7 +40,7 @@ interface Moving {
   readonly previousAt: number | undefined;
 }
 
-type Tracked = Unconfirmed | Moving;
+export type Tracked = Unconfirmed | Moving;
 type Operations = ReadonlyMap<string, Tracked>;
 
 let readSequence = 0;
@@ -73,23 +78,100 @@ export function rememberSandboxOperation(
   pending: Tracked,
 ): void {
   const store = operations(client);
-  store.setState(
-    new Map(store.getState()).set(key(userId, sandboxId), pending),
-    true,
-  );
+  const id = key(userId, sandboxId);
+  const previous = store.getState().get(id);
+  // A re-sent press whose reply is lost again stays the same press.
+  const next =
+    pending.evidence !== null &&
+    previous?.evidence &&
+    previous.evidence.verb === pending.evidence.verb &&
+    previous.resent
+      ? { ...pending, resent: true as const }
+      : pending;
+  store.setState(new Map(store.getState()).set(id, next), true);
 }
 
-/** Only the identical operation on the original row proves no new attempt began,
- * and only for a request that never reached the server. Missing history, or a
- * request still able to run there, cannot establish that. */
-function unchangedSource(held: Tracked, row: SandboxSummary): boolean {
+/**
+ * Claim the exact press the person checked, before starting any async work.
+ * All open views share the claim, even when the repeat loses its reply.
+ */
+export function takeSandboxResend(
+  client: QueryClient,
+  userId: string | null,
+  sandboxId: string,
+  press: Tracked,
+): boolean {
+  const store = operations(client);
+  const id = key(userId, sandboxId);
+  const held = store.getState().get(id);
+  if (
+    held !== press ||
+    held.evidence === null ||
+    held.evidence.result !== "unproved" ||
+    held.observedAt !== undefined ||
+    held.idleOnly ||
+    held.resent
+  )
+    return false;
+  store.setState(
+    new Map(store.getState()).set(id, { ...held, resent: true }),
+    true,
+  );
+  return true;
+}
+
+/** A saved wake can outlive the in-memory row. Restore its claim on a
+ * restart, but never replace a different operation observed in this window. */
+export function takeWakeResend(
+  client: QueryClient,
+  userId: string | null,
+  row: SandboxSummary,
+  wake: {
+    readonly evidence?: SandboxOperationEvidence;
+    readonly source?: SandboxSummary["state"];
+    readonly previousAt?: number;
+    readonly resent?: true;
+  },
+): "start" | "resume" | null {
+  const { evidence, source } = wake;
+  if (
+    wake.resent ||
+    source === undefined ||
+    evidence?.result !== "unproved" ||
+    (evidence.verb !== "start" && evidence.verb !== "resume") ||
+    wakeBaseline(row, wake) !== "unchanged"
+  )
+    return null;
+  const held = operations(client).getState().get(key(userId, row.id));
+  if (held) {
+    if (
+      !sameLostWake(held, evidence.verb, source, wake.previousAt) ||
+      !takeSandboxResend(client, userId, row.id, held)
+    )
+      return null;
+  } else {
+    rememberSandboxOperation(client, userId, row.id, {
+      name: row.displayName,
+      evidence,
+      after: sandboxReadBoundary(),
+      press: { previousAt: wake.previousAt ?? null, source },
+      resent: true,
+    });
+  }
+  return evidence.verb;
+}
+
+function sameLostWake(
+  held: Tracked,
+  verb: "start" | "resume",
+  source: SandboxSummary["state"],
+  previousAt: number | undefined,
+): boolean {
   return (
     held.evidence !== null &&
-    held.press !== null &&
-    !held.press.mayHaveReached &&
-    row.state === held.press.source &&
-    row.operation !== null &&
-    row.operation.at === held.press.previousAt
+    held.evidence.verb === verb &&
+    held.press?.source === source &&
+    held.press.previousAt === (previousAt ?? null)
   );
 }
 
@@ -173,7 +255,6 @@ function observedOperation(
   sequence: number,
 ): Tracked | undefined {
   if (held && sequence <= held.after) return held;
-  if (held && unchangedSource(held, row)) return undefined;
   if (held && supersededBySettled(held, row)) return undefined;
   if (held && evidencePredatesPress(held, row)) return held;
   const evidence = row.operation?.evidence;

@@ -1027,9 +1027,11 @@ row shows **Cannot confirm yet**, the known cause, **Check again** and
 **Details**. There is no spinner, clock or Retry. Only the unconfirmed action
 is withheld. Destroy stays available during creation and a stuck suspend, in
 the row and the host's Danger zone. **Destroy all idle** skips an unconfirmed
-Destroy. Check again reads the sandbox without repeating the action. A proved
-failure offers Retry unless the action was Destroy or the sandbox is being
-destroyed or has ended. Details shows the same outcome without a link to itself.
+Destroy. **Check again** first reads the sandbox. If the reply was lost and
+the outcome is still unknown, it asks for the same action once more. Later
+presses only read. A proved failure offers Retry unless the action was Destroy
+or the sandbox is being destroyed or has ended. Details shows the same outcome
+without a link to itself.
 
 The composer's expanded sandbox settings failure shows each applicable remedy
 inline: Retry applying, Repair setup, Open terminal, Stop, the host choice,

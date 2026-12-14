@@ -399,6 +399,7 @@ const mocks = vi.hoisted(() => ({
     error: Error | null;
   },
   listSandboxes: vi.fn<() => Promise<SandboxListFetchResult>>(),
+  runSandboxVerb: vi.fn<StagedSandboxRunDeps["auth"]["runSandboxVerb"]>(),
   getSandbox: vi.fn<(sandboxId: string) => Promise<SandboxFetchResult>>(),
   findById: vi.fn<(hostId: string) => HostDirectoryEntry | null>(),
   /** The account's host directory, as the host chips and "Use <host>" read it. */
@@ -823,8 +824,7 @@ const hostBinding = vi.hoisted(() => {
         environmentId: "env-acme",
       }),
     listSandboxes: mocks.listSandboxes,
-    runSandboxVerb: () =>
-      Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+    runSandboxVerb: mocks.runSandboxVerb,
   } satisfies StagedSandboxRunDeps["auth"];
 
   return {
@@ -1656,6 +1656,10 @@ beforeEach(() => {
   mocks.settingsStatus = undefined;
   mocks.verbState = { isPending: false, error: null };
   mocks.listSandboxes.mockReset();
+  mocks.runSandboxVerb.mockReset();
+  mocks.runSandboxVerb.mockRejectedValue(
+    new Error("Unexpected sandbox lifecycle request"),
+  );
   mocks.getSandbox.mockReset();
   mocks.findById.mockReset();
   // The task's new-agent composer and the Start Page each pin a host the

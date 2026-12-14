@@ -518,7 +518,6 @@ function createFailureLine(
     configuration.kind === "team" ? configuration.teamName : null;
   const failure = createFailure(result, teamName);
   switch (failure.kind) {
-    case "unconfirmed":
     case "unverified":
       return COULDNT_VERIFY_BALANCE;
     case "credits":

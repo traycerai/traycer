@@ -852,7 +852,7 @@ describe("settling under another account", () => {
   describe("useSandboxDestroy", () => {
     function startDestroy() {
       signInAs("user-a");
-      const { queryClient, invalidate, wrapper } = setup();
+      const { invalidate, wrapper } = setup();
       const pending = deferred<SandboxVerbFetchResult>();
       state.binding?.auth.destroySandbox.mockImplementation(
         () => pending.promise,
@@ -860,34 +860,36 @@ describe("settling under another account", () => {
       const view = renderHook(() => useSandboxDestroy(DESTROYED_SANDBOX), {
         wrapper,
       });
+      // The press this test makes: its settling, failed or not, ends the destroy.
+      let settled: Promise<unknown> = Promise.resolve();
       act(() => {
-        view.result.current.mutate();
+        settled = view.result.current.mutateAsync().catch(() => undefined);
       });
-      return { queryClient, invalidate, pending };
+      return { invalidate, pending, settled: () => act(() => settled) };
     }
 
     it("does not refresh the directory, the fleet or the registered hosts when a destroy started as A succeeds under B", async () => {
-      const { queryClient, invalidate, pending } = startDestroy();
+      const { invalidate, pending, settled } = startDestroy();
       await waitFor(() => {
         expect(state.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
       });
 
       signInAs("user-b");
       pending.resolve({ kind: "ok", settled: true });
-      await mutationEnded(queryClient);
+      await settled();
 
       expectNothingMoved(invalidate);
     });
 
     it("toasts no error when a destroy started as A fails under B", async () => {
-      const { queryClient, invalidate, pending } = startDestroy();
+      const { invalidate, pending, settled } = startDestroy();
       await waitFor(() => {
         expect(state.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
       });
 
       signInAs("user-b");
       pending.resolve(refusal(409, "sandbox_busy"));
-      await mutationEnded(queryClient);
+      await settled();
 
       expectNothingMoved(invalidate);
     });
@@ -918,12 +920,12 @@ describe("settling under another account", () => {
     });
 
     it("reports a refused Destroy to the account that pressed it", async () => {
-      const { queryClient, pending } = startDestroy();
+      const { pending, settled } = startDestroy();
       await waitFor(() => {
         expect(state.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
       });
       pending.resolve(refusal(409, "sandbox_busy"));
-      await mutationEnded(queryClient);
+      await settled();
       expect(state.toastFromAuthError).toHaveBeenCalledExactlyOnceWith(
         expect.any(Error),
         "Couldn't destroy the sandbox.",
@@ -931,13 +933,13 @@ describe("settling under another account", () => {
     });
 
     it("does not toast a failed Destroy when the transport lost the reply", async () => {
-      const { queryClient, pending } = startDestroy();
+      const { pending, settled } = startDestroy();
       await waitFor(() => {
         expect(state.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
       });
 
       pending.reject(new Error("the transport threw"));
-      await mutationEnded(queryClient);
+      await settled();
 
       expect(state.toastFromAuthError).not.toHaveBeenCalled();
     });

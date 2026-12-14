@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { chatSandboxStateLine } from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
@@ -15,7 +18,12 @@ import {
   createFakeSandboxBinding,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { SandboxUnansweredError } from "@/hooks/sandboxes/sandbox-operation-request";
+import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { useChatSandboxEvidence } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
@@ -23,8 +31,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import {
-  rememberSandboxOperation,
-  sandboxReadBoundary,
+  beginSandboxRead,
+  observeSandboxOperations,
 } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 
 const mocks = vi.hoisted(() => ({
@@ -314,19 +322,29 @@ function UnconfiguredRestingLine(props: { readonly summary: SandboxSummary }) {
 }
 
 describe("a resting sandbox's slot line", () => {
-  it("says a Start this device could not confirm, with Check again, when the row names no evidence", async () => {
-    const summary = sandboxSummaryFixture({
-      state: "stopped",
-      operation: null,
-    });
+  const summary = sandboxSummaryFixture({ state: "stopped" });
+
+  async function checkAgain() {
     const binding = mocks.binding;
     if (binding === null) throw new Error("expected the signed-in binding");
-    rememberSandboxOperation(client, "test-user", summary.id, {
-      name: summary.displayName,
-      evidence: { verb: "start", result: "unproved", cause: null },
-      after: sandboxReadBoundary(),
-      press: { previousAt: null, source: "stopped", mayHaveReached: true },
+    const read = Promise.withResolvers<SandboxListFetchResult>();
+    const { listSandboxes, runSandboxVerb } = binding.auth;
+    const reads = listSandboxes.mock.calls.length;
+    const sent = runSandboxVerb.mock.calls.length;
+    listSandboxes.mockReturnValueOnce(read.promise);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Check again" }),
+    );
+    expect(listSandboxes).toHaveBeenCalledTimes(reads + 1);
+    expect(runSandboxVerb).toHaveBeenCalledTimes(sent);
+    await act(async () => {
+      read.resolve({ kind: "ok", response: { sandboxes: [summary] } });
+      await read.promise;
     });
+    return runSandboxVerb;
+  }
+
+  function mountUnconfirmedStart() {
     render(
       <QueryClientProvider client={client}>
         <UnconfiguredRestingLine summary={summary} />
@@ -339,8 +357,54 @@ describe("a resting sandbox's slot line", () => {
         `We can't confirm whether ${summary.displayName} started yet.`,
       ),
     ).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Check again" }));
-    await waitFor(() => expect(binding.auth.listSandboxes).toHaveBeenCalled());
-    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+  }
+
+  it("only reads on Check again when the server reported an unconfirmed Start", async () => {
+    const operation = sandboxOperationFixture({
+      fromState: "stopped",
+      state: "starting",
+      evidence: { verb: "start", result: "unproved", cause: null },
+    });
+    observeSandboxOperations(
+      client,
+      "test-user",
+      [{ ...summary, operation }],
+      beginSandboxRead(),
+    );
+    mountUnconfirmedStart();
+
+    expect(await checkAgain()).not.toHaveBeenCalled();
+  });
+
+  it("reads before asking once more after a lost Start reply, then only reads if that reply is lost too", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    const { auth } = binding;
+    auth.getSandbox.mockResolvedValue({ kind: "ok", sandbox: summary });
+    auth.runSandboxVerb.mockResolvedValue({
+      kind: "network-error",
+      detail: "the request never completed (TypeError)",
+    });
+    const { result } = renderHook(() => useSandboxVerb(summary.id), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    await act(async () => {
+      await expect(result.current.mutateAsync("start")).rejects.toBeInstanceOf(
+        SandboxUnansweredError,
+      );
+    });
+    mountUnconfirmedStart();
+
+    await checkAgain();
+    await waitFor(() => {
+      expect(auth.runSandboxVerb).toHaveBeenCalledTimes(2);
+      expect(client.isMutating()).toBe(0);
+    });
+    expect(auth.runSandboxVerb.mock.calls[1]?.[1]).toBe("start");
+
+    await checkAgain();
+    expect(auth.runSandboxVerb).toHaveBeenCalledTimes(2);
   });
 });

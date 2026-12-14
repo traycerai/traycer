@@ -16,6 +16,7 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { sandboxOperationFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 
@@ -124,16 +125,17 @@ describe("a row whose operation outcome is not proved", () => {
       });
       await answer.promise;
     });
-    const check = within(await outcome()).getByRole("button", {
-      name: "Check again",
-    });
-    await userEvent.click(check);
+    // The lost Destroy now stands in for the suspend's outcome, and Check
+    // again asks once more.
     expect((await outcome()).textContent).toContain(
-      "We can't confirm whether build-box was suspended.",
+      "We can't confirm whether build-box was deleted yet.",
     );
-    expect(
-      screen.getByRole("button", { name: "Destroy build-box" }),
-    ).toBeDefined();
+    await userEvent.click(
+      within(await outcome()).getByRole("button", { name: "Check again" }),
+    );
+    await waitFor(() =>
+      expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(2),
+    );
   });
 
   it("withholds only the unproved action from the normal row and menu", async () => {
@@ -197,11 +199,8 @@ describe("a row whose lifecycle verb failed with proof", () => {
           cause === null ? line : `${line}. ${FAULT[cause][1]}`,
         ),
       ).toBe(true);
-      expect(buttonsOf(alert)).toEqual(
-        cause === null
-          ? ["Details", "Retry"]
-          : ["Check again", "Details", "Retry"],
-      );
+      // A proved failure retries; it has nothing left to check, whatever its cause.
+      expect(buttonsOf(alert)).toEqual(["Details", "Retry"]);
 
       await userEvent.click(
         within(alert).getByRole("button", { name: "Retry" }),
@@ -224,7 +223,7 @@ describe("a row whose lifecycle verb failed with proof", () => {
       setup(testCase, withEvidence({ verb, result: "failed", cause }, state));
       const alert = await outcome();
 
-      expect(buttonsOf(alert)).toEqual(["Check again", "Details"]);
+      expect(buttonsOf(alert)).toEqual(["Details"]);
     },
   );
 
@@ -257,7 +256,7 @@ describe("a row whose lifecycle verb failed with proof", () => {
     });
     const alert = await outcome();
 
-    expect(buttonsOf(alert)).toEqual(["Check again", "Details"]);
+    expect(buttonsOf(alert)).toEqual(["Details"]);
     const region = within(screen.getByRole("region", { name: "build-box" }));
     await userEvent.click(region.getByRole("button", { name: "Resume" }));
     await waitFor(() =>
@@ -308,7 +307,7 @@ describe("the outcome in Details", () => {
     {
       label: "failed",
       evidence: { verb: "resume", result: "failed", cause: "disk" } as const,
-      buttons: ["Check again", "Retry"],
+      buttons: ["Retry"],
     },
   ])(
     "opens the real drawer with the $label row's controls except Details",
@@ -326,7 +325,7 @@ describe("the outcome in Details", () => {
       expect(inDrawer).toHaveLength(1);
       expect(buttonsOf(inDrawer[0])).toEqual(buttons);
       expect(inDrawer[0].textContent).toContain(
-        alert.textContent.split("Check again")[0],
+        alert.textContent.split(/Check again|Details/)[0],
       );
     },
   );
@@ -334,7 +333,7 @@ describe("the outcome in Details", () => {
 
 describe("Check again and Retry on a lost reply", () => {
   it.each(["start", "resume", "stop", "suspend", "destroy"] as const)(
-    "keeps %s unproved while the list shows the source state, and resolves it only on proof",
+    "keeps %s unproved while the list shows the source state, asks once more on Check again, and resolves it only on proof",
     async (verb) => {
       const testCase = caseOf(verb);
       const { answer, binding, main } = setup(testCase, null);
@@ -366,7 +365,8 @@ describe("Check again and Retry on a lost reply", () => {
         ),
       );
       expect((await outcome()).textContent).toContain("Cannot confirm yet");
-      expect(sends()).toBe(1);
+      // The reply may have reached the server: Check again asks once more.
+      await waitFor(() => expect(sends()).toBe(2));
 
       // The list now shows the state the verb reaches: proof resolves it.
       binding.auth.listSandboxes.mockResolvedValue({
@@ -377,12 +377,12 @@ describe("Check again and Retry on a lost reply", () => {
         within(await outcome()).getByRole("button", { name: "Check again" }),
       );
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-      expect(sends()).toBe(1);
+      expect(sends()).toBe(2);
     },
   );
 
   it.each(["awake", "destroyed"] as const)(
-    "keeps an omitted Destroy unconfirmed in Details until the row itself proves it is %s",
+    "keeps an omitted Destroy unconfirmed in Details when the row itself reads %s, ending it only on deletion",
     async (state) => {
       const testCase = caseOf("destroy");
       const { answer, binding, main } = setup(testCase, null);
@@ -439,15 +439,18 @@ describe("Check again and Retry on a lost reply", () => {
       if (state === "destroyed") {
         await drawer.findByText(/it was destroyed/);
       } else {
-        await drawer.findByTestId("sandbox-details-status");
-        expect(drawer.queryByText("Cannot confirm yet")).toBeNull();
+        // A lost Destroy may still be running: an awake row does not end it.
+        await waitFor(() =>
+          expect(binding.auth.getSandbox).toHaveBeenCalledTimes(3),
+        );
+        expect(drawer.getByText("Cannot confirm yet")).toBeDefined();
         expect(drawer.queryByText(/it was destroyed/)).toBeNull();
       }
       expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(1);
     },
   );
 
-  it("uses the cached operation when the read before Retry fails and the reply is lost", async () => {
+  it("keeps a Retry unconfirmed when the read before it fails and its reply is lost", async () => {
     const { answer, binding, main } = setup(
       caseOf("resume"),
       withEvidence(
@@ -473,7 +476,8 @@ describe("Check again and Retry on a lost reply", () => {
       next.resolve({ kind: "ok", response: { sandboxes: [main] } });
       await next.promise;
     });
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeDefined();
+    expect(buttonsOf(await outcome())).toEqual(["Check again", "Details"]);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
   });
 
@@ -630,7 +634,7 @@ describe("Check again and Retry on a lost reply", () => {
   );
 
   it.each(["cached", "fresh"] as const)(
-    "restores Start when the %s source operation is still current after a lost reply",
+    "asks Start once more when the %s source operation is still current after a lost reply",
     async (baseline) => {
       const testCase = caseOf("start");
       const operation = sandboxOperationFixture({ at: 10, state: "stopped" });
@@ -678,9 +682,14 @@ describe("Check again and Retry on a lost reply", () => {
         },
       });
       await userEvent.click(check);
-      expect(await row.findByRole("button", { name: "Start" })).toBeDefined();
-      expect(row.queryByRole("alert")).toBeNull();
-      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      await waitFor(() =>
+        expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
+      );
+      expect(binding.auth.runSandboxVerb.mock.calls[1]?.[1]).toBe("start");
+      expect(
+        within(await outcome()).getByText("Cannot confirm yet"),
+      ).toBeDefined();
+      expect(row.queryByRole("button", { name: "Start" })).toBeNull();
     },
   );
 
@@ -708,36 +717,47 @@ describe("Check again and Retry on a lost reply", () => {
       answer.resolve({ kind: "network-error", detail });
       await answer.promise;
     });
-    const check = within(await outcome()).getByRole("button", {
-      name: "Check again",
-    });
+    await outcome();
     binding.auth.listSandboxes.mockResolvedValue({
       kind: "ok",
       response: {
         sandboxes: [{ ...main, displayName: "renamed", operation }],
       },
     });
-    await userEvent.click(check);
+    await act(async () => {
+      await client.refetchQueries({ type: "active" });
+    });
     const row = within(await screen.findByRole("region", { name: "renamed" }));
     return { binding, main, client, operation, row };
   }
 
-  it("restores the previous failure only after a fresh read confirms a Retry that never reached the server never began", async () => {
-    const { binding, row } = await lostRetryOnUnchangedRow(
-      "the request never completed (TypeError)",
-    );
-    expect(row.queryByText("Cannot confirm yet")).toBeNull();
-    expect(row.getByRole("button", { name: "Retry" })).toBeDefined();
-    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
-  });
+  it.each([
+    "the request never completed (TypeError)",
+    "the request never completed (AbortError)",
+  ])(
+    "keeps a lost Retry unconfirmed on an unchanged row: %s",
+    async (detail) => {
+      const { binding, row } = await lostRetryOnUnchangedRow(detail);
+      expect(row.getByText("Cannot confirm yet")).toBeDefined();
+      expect(row.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    },
+  );
 
-  it("re-sends a timed-out Resume once from Check again, and keeps it unconfirmed until its own operation lands", async () => {
+  it("reads first on Check again, asks once more for a press still held, then only reads", async () => {
     const { binding, main, client, operation, row } =
       await lostRetryOnUnchangedRow("the request never completed (AbortError)");
+    const reads = binding.auth.listSandboxes.mock.calls.length;
+    const check = row.getByRole("button", { name: "Check again" });
+    await userEvent.click(check);
+    await userEvent.click(check);
     await waitFor(() =>
       expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
     );
     expect(binding.auth.runSandboxVerb.mock.calls[1]?.[1]).toBe("resume");
+    expect(binding.auth.listSandboxes.mock.calls.length).toBeGreaterThan(reads);
+    await userEvent.click(row.getByRole("button", { name: "Check again" }));
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
     expect(row.getByText("Cannot confirm yet")).toBeDefined();
     expect(row.queryByRole("button", { name: "Retry" })).toBeNull();
 
@@ -766,7 +786,50 @@ describe("Check again and Retry on a lost reply", () => {
     await waitFor(() =>
       expect(row.queryByText("Cannot confirm yet")).toBeNull(),
     );
-    expect(row.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for a read sent after Check again before repeating a lost Stop", async () => {
+    const testCase = caseOf("stop");
+    const { binding, main, answer, client } = setup(testCase, null);
+    await press(testCase);
+    const poll = Promise.withResolvers<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockReturnValueOnce(poll.promise);
+    const polling = client.refetchQueries({ type: "active" });
+    await act(async () => {
+      answer.resolve({ kind: "network-error", detail: "offline" });
+      await answer.promise;
+    });
+    const check = within(await outcome()).getByRole("button", {
+      name: "Check again",
+    });
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [{ ...main, state: "stopped" }] },
+    });
+    await userEvent.click(check);
+    await act(async () => {
+      poll.resolve({ kind: "ok", response: { sandboxes: [main] } });
+      await polling;
+    });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks once more only once when the repeat is refused", async () => {
+    const { binding, row } = await lostRetryOnUnchangedRow(
+      "the request never completed (AbortError)",
+    );
+    binding.auth.runSandboxVerb.mockResolvedValueOnce(
+      refusal(409, "sandbox_busy"),
+    );
+    await userEvent.click(row.getByRole("button", { name: "Check again" }));
+    await waitFor(() =>
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
+    );
+    await userEvent.click(
+      await row.findByRole("button", { name: "Check again" }),
+    );
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
   });
 

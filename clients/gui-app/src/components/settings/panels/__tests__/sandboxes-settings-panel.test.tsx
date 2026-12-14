@@ -2022,8 +2022,8 @@ describe("<SandboxesSettingsPanel />", () => {
       );
     });
 
-    it("checks a lost destroy reply without resending Destroy", async () => {
-      const { binding } = mount([first]);
+    it("keeps a lost idle-only Destroy read-only in the batch and the row", async () => {
+      const { binding, client } = mount([first]);
       binding.auth.destroySandbox.mockResolvedValueOnce({
         kind: "network-error",
         detail: "offline",
@@ -2061,6 +2061,20 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(
         within(dialog).queryByRole("button", { name: "Retry" }),
       ).toBeNull();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      const checkRow = await within(rowOf(first.id)).findByRole("button", {
+        name: "Check again",
+      });
+      const beforeRowCheck = binding.auth.listSandboxes.mock.calls.length;
+      await userEvent.click(checkRow);
+      await waitFor(() => {
+        expect(binding.auth.listSandboxes.mock.calls.length).toBeGreaterThan(
+          beforeRowCheck,
+        );
+        expect(
+          client.isFetching({ queryKey: sandboxQueryKeys.listAll() }),
+        ).toBe(0);
+      });
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
         [first.id, true],
       ]);

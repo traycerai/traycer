@@ -10,12 +10,9 @@ import {
   type SandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import {
-  useSandboxRecheck,
-  useSandboxSnapshot,
-} from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxSnapshot } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
-import { useTrackedSandboxOperation } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
+import { useSandboxActionCheck } from "@/hooks/sandboxes/use-sandbox-action-check";
 import {
   CANNOT_CONFIRM_YET,
   CHECK_AGAIN,
@@ -83,47 +80,31 @@ export function SandboxRowOutcome({
 /** A row retry uses the same lifecycle request, including the account of the press. */
 export function SandboxOperationOutcome(props: OutcomeProps): ReactNode {
   const verb = useSandboxVerb(props.sandboxId);
-  const { checkAgain } = useSandboxRecheck(props.sandboxId);
-  const resend = useTimedOutResend(props.sandboxId, props.name);
+  const list = useSandboxSnapshot();
+  const row = list.data?.sandboxes.find((item) => item.id === props.sandboxId);
+  const destroy = useSandboxDestroy({
+    id: props.sandboxId,
+    hostId: row?.hostId ?? "",
+    displayName: props.name,
+  });
+  const action = props.outcome.verb;
+  const checkAgain = useSandboxActionCheck(
+    props.sandboxId,
+    action,
+    props.readOnly
+      ? null
+      : () => {
+          if (action === "destroy") destroy.mutate();
+          else verb.mutate(action);
+        },
+  );
   return (
     <SandboxOutcomeLine
       {...props}
-      onCheck={() => {
-        if (!resend()) void checkAgain();
-      }}
+      onCheck={() => void checkAgain()}
       onRetry={(action) => verb.mutate(action)}
     />
   );
-}
-
-/**
- * A request that timed out may never have reached the server, which then
- * leaves nothing newer to read. Check again sends the same verb once more;
- * the server answers a repeat without acting twice, and the hold follows
- * that answer. Returns whether it sent.
- */
-function useTimedOutResend(sandboxId: string, name: string): () => boolean {
-  const verb = useSandboxVerb(sandboxId);
-  const list = useSandboxSnapshot();
-  const row = list.data?.sandboxes.find((item) => item.id === sandboxId);
-  const destroy = useSandboxDestroy({
-    id: sandboxId,
-    hostId: row?.hostId ?? "",
-    displayName: name,
-  });
-  const held = useTrackedSandboxOperation(sandboxId);
-  return () => {
-    if (held === null || held.evidence === null || !held.press?.mayHaveReached)
-      return false;
-    const timedOut = held.evidence.verb;
-    if (timedOut !== "destroy") {
-      verb.mutate(timedOut);
-      return true;
-    }
-    if (row === undefined) return false;
-    destroy.mutate();
-    return true;
-  };
 }
 
 /** A receipt keeps its own retry flow and can render outside the host provider. */
@@ -136,8 +117,8 @@ export function SandboxOutcomeLine(
   const { outcome, onRetry } = props;
   const { retry } = outcome;
   const unproved = outcome.result === "unproved";
-  const check =
-    unproved || outcome.cause !== null || outcome.verb === "destroy";
+  // Only an outcome not yet proved is checked again; a proved failure retries.
+  const check = unproved || outcome.verb === "destroy";
   return (
     <div
       role="alert"

@@ -187,7 +187,12 @@ export function sandboxDestroyMutationOptions(
               return sendSandboxOperation(
                 queryClient,
                 binding.auth,
-                { sandboxId, verb: "destroy", source },
+                {
+                  sandboxId,
+                  verb: "destroy",
+                  source,
+                  idleOnly: request?.idleOnly,
+                },
                 () =>
                   binding.auth.destroySandbox(sandboxId, request !== undefined),
               ).catch((error: unknown) => {

@@ -191,10 +191,14 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
               ),
           },
         );
+      // The line's Check again and Retry run the stage; the test awaits that run.
+      let pending: Promise<void> = Promise.resolve();
       render(
         <RenderedSetupLine
           surfaceKey={surfaceKey}
-          onRetry={() => void run()}
+          onRetry={() => {
+            pending = run();
+          }}
         />,
       );
       await act(run);
@@ -202,8 +206,9 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       const reads = built.auth.listReads;
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
-      await waitFor(() => expect(built.auth.listReads).toBeGreaterThan(reads));
-      expect(await screen.findByText(message)).toBeDefined();
+      await act(() => pending);
+      expect(built.auth.listReads).toBeGreaterThan(reads);
+      expect(screen.getByText(message)).toBeDefined();
       expect(built.auth.verbs).toHaveLength(0);
     },
   );
@@ -259,10 +264,13 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
               ),
           },
         );
+      let pending: Promise<void> = Promise.resolve();
       render(
         <RenderedSetupLine
           surfaceKey={surfaceKey}
-          onRetry={() => void run()}
+          onRetry={() => {
+            pending = run();
+          }}
         />,
       );
       await act(run);
@@ -270,7 +278,8 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
       expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
       expect(built.auth.verbs).toHaveLength(sent ? 1 : 0);
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect(built.auth.verbs).toHaveLength(sent ? 2 : 1));
+      await act(() => pending);
+      expect(built.auth.verbs).toHaveLength(sent ? 2 : 1);
     },
   );
 
@@ -325,17 +334,26 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
     });
   });
 
-  it("retains a lost Resume across another open and checks the original send without waking twice", async () => {
-    const resting = row({ state: "suspended", operation: null });
+  it("retains a timed-out Resume across another open and repeats it only on the first unchanged check", async () => {
+    const resting = row({
+      state: "suspended",
+      operation: sandboxOperationFixture({ state: "suspended", at: 100 }),
+    });
     const built = baseHarness(
       {
         lists: [
           listOf(resting),
           listOf(resting),
           listOf(resting),
+          listOf(resting),
           listOf(row({ state: "awake", guestConfigured: true })),
         ],
-        verbs: [{ kind: "network-error", detail: "lost reply" }],
+        verbs: [
+          {
+            kind: "network-error",
+            detail: "the request never completed (AbortError)",
+          },
+        ],
       },
       true,
       Date.now(),
@@ -368,8 +386,14 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
             ),
         },
       );
+    let pending: Promise<void> = Promise.resolve();
     render(
-      <RenderedSetupLine surfaceKey={surfaceKey} onRetry={() => void run()} />,
+      <RenderedSetupLine
+        surfaceKey={surfaceKey}
+        onRetry={() => {
+          pending = run();
+        }}
+      />,
     );
     await act(run);
     expect(screen.getByText("Cannot confirm yet")).toBeDefined();
@@ -384,14 +408,21 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
       NEW_HOST_ID,
       "open-terminal",
     );
+    expect(built.auth.verbs).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
-    await waitFor(() => expect(built.auth.listReads).toBe(3));
-    expect(await screen.findByText("Cannot confirm yet")).toBeDefined();
+    await act(() => pending);
+    expect(built.auth.listReads).toBe(3);
+    expect(screen.getByText("Cannot confirm yet")).toBeDefined();
+    expect(built.auth.verbs).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
-    await waitFor(() =>
-      expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff"),
-    );
+    await act(() => pending);
+    expect(screen.getByText("Cannot confirm yet")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await act(() => pending);
+    expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
     expect(built.auth.verbs).toEqual([
+      { sandboxId: SANDBOX_ID, verb: "resume" },
       { sandboxId: SANDBOX_ID, verb: "resume" },
     ]);
   });

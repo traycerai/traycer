@@ -1490,10 +1490,10 @@ describe("the sandbox card of a create call", () => {
     );
   });
 
-  it("keeps a lost Destroy unconfirmed on the card through an unchanged list", async () => {
+  it("checks a lost Destroy once more on the card after an unchanged list", async () => {
     const sandboxId = "sbx-no-answer";
     serveList([row(sandboxId, { state: "awake" })]);
-    auth.destroySandbox.mockResolvedValueOnce({
+    auth.destroySandbox.mockResolvedValue({
       kind: "network-error",
       detail: "the request never completed (TypeError)",
     });
@@ -1514,7 +1514,7 @@ describe("the sandbox card of a create call", () => {
     );
     expect(card.getByText("Cannot confirm yet")).toBeDefined();
     expect(card.queryByRole("button", { name: /Retry|Destroy/ })).toBeNull();
-    expect(auth.destroySandbox).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(auth.destroySandbox).toHaveBeenCalledTimes(2));
   });
 
   it("says a guarded Destroy skipped a sandbox that woke, on no card that only shows", async () => {

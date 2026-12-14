@@ -52,6 +52,8 @@ import {
   reloadPendingSandboxStores,
   openTask,
 } from "./pending-sandbox-send-fixture";
+import * as sandboxWake from "@/lib/sandboxes/sandbox-wake";
+import { useSandboxActionCheck } from "@/hooks/sandboxes/use-sandbox-action-check";
 
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
@@ -3138,7 +3140,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   });
 
   it.each(["mounted", "restarted"] as const)(
-    "checks a lost wake after a clock rollback while %s without sending a second wake",
+    "a fresh awake check settles a lost wake after a clock rollback while %s without sending a second wake",
     async (owner) => {
       const { wake } = await startClaimedWake("chat");
       await act(async () => {
@@ -3164,9 +3166,10 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       const check = await screen.findByRole("button", { name: "Check again" });
       expect(screen.getByText("Cannot confirm yet")).toBeTruthy();
       expect(screen.queryByText("Couldn't resume this sandbox.")).toBeNull();
-      const before = mocks.refetchSandboxes.mock.calls.length;
+      mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       fireEvent.click(check);
-      expect(mocks.refetchSandboxes.mock.calls.length).toBeGreaterThan(before);
+      await waitFor(() => expect(mocks.listSandboxes).toHaveBeenCalled());
+      expect(mocks.runSandboxVerb).not.toHaveBeenCalled();
       expect(mocks.wake).toHaveBeenCalledTimes(1);
       expect(createChatCalls()).toEqual([]);
       mocks.listReadSentAt = Date.now() - 3_600_000;
@@ -3196,6 +3199,116 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     evidence: { verb: "resume", result: "unproved", cause: null },
   } as const satisfies SandboxWakeAnswer;
 
+  async function observeRealWake() {
+    const real = await vi.importActual<typeof sandboxWake>(
+      "@/lib/sandboxes/sandbox-wake",
+    );
+    const wake = vi
+      .spyOn(sandboxWake, "startSandboxWake")
+      .mockImplementationOnce(real.startSandboxWake);
+    onTestFinished(() => wake.mockRestore());
+    return wake;
+  }
+
+  it.each(["queue", "Details"])(
+    "checks a timed-out queued Resume once via %s and retains the check across a reload",
+    async (surface) => {
+      const wake = await observeRealWake();
+      await seedClaim("chat", "uncertain", SANDBOX_ID);
+      answerSandboxRows([unresumedRow()], FRESH);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mocks.listSandboxes.mockResolvedValue(listAnswers([unresumedRow()]));
+      mocks.runSandboxVerb.mockResolvedValue({
+        kind: "network-error",
+        detail: "the request never completed (TimeoutError)",
+      });
+      mount();
+      fireEvent.click(
+        await screen.findByTestId("pending-sandbox-dispatch-retry"),
+      );
+      await screen.findByText("Cannot confirm yet");
+      answerSandboxRows([unresumedRow()], FRESH + 1);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      if (surface === "Details") {
+        const { client } = wake.mock.calls[0][0];
+        const repeat = vi.fn();
+        const view = renderHook(
+          () => useSandboxActionCheck(SANDBOX_ID, "resume", repeat),
+          {
+            wrapper: ({ children }) => (
+              <QueryClientProvider client={client}>
+                {children}
+              </QueryClientProvider>
+            ),
+          },
+        );
+        await act(() => view.result.current());
+        expect(repeat).not.toHaveBeenCalled();
+      } else {
+        const check = screen.getByRole("button", { name: "Check again" });
+        fireEvent.click(check);
+        fireEvent.click(check);
+      }
+      await waitFor(() =>
+        expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(2),
+      );
+      expect(mocks.runSandboxVerb.mock.calls[1]?.slice(0, 3)).toEqual([
+        SANDBOX_ID,
+        "resume",
+        "send",
+      ]);
+      await reloadPendingSandboxStores();
+      mount();
+      const before = mocks.refetchSandboxes.mock.calls.length;
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Check again" }),
+      );
+      expect(mocks.refetchSandboxes.mock.calls.length).toBeGreaterThan(before);
+      answerSandboxRows([unresumedRow()], FRESH + 2);
+      expect(screen.getByText("Cannot confirm yet")).toBeTruthy();
+      expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(2);
+      expect(createChatCalls()).toEqual([]);
+    },
+  );
+
+  it("returns the draft when a server-observed Resume gives way to a later Stop", async () => {
+    await observeRealWake();
+    await seedClaim("chat", "uncertain", SANDBOX_ID);
+    const held = {
+      ...unresumedRow(),
+      operation: sandboxOperationFixture({
+        at: 100,
+        state: "suspended",
+        evidence: LOST_RESUME.evidence,
+      }),
+    };
+    answerSandboxRows([unresumedRow()], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mocks.listSandboxes.mockResolvedValue(listAnswers([held]));
+    mount();
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    answerSandboxRows(
+      [
+        {
+          ...rowIn("stopped"),
+          operation: sandboxOperationFixture({
+            at: 200,
+            fromState: "awake",
+            state: "stopped",
+          }),
+        },
+      ],
+      FRESH + 1,
+    );
+    await waitForRelease();
+    expectSendRecovered("chat");
+    expect(mocks.runSandboxVerb).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it.each(["this window", "another window"] as const)(
     "settles a lost wake held in %s only with a list read begun after that window held it",
     async (holder) => {
@@ -3222,28 +3335,17 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   );
 
-  it("leaves a claim at rest for the person's Retry, waking nothing more, when its wake lands at rest", async () => {
+  it("hands the draft back when the wake itself reports a plain rest", async () => {
     const { wake } = await startClaimedWake("chat");
     await act(async () => {
       wake.resolve({ kind: "rested" });
       await wake.promise;
     });
-    // The observation polls; the read it asks for still finds the rest.
-    answerSandboxRows([rowIn("suspended")], FRESH + 1);
-    await waitFor(() => {
-      expect(
-        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
-      ).toMatchObject({ status: "uncertain" });
-    });
-    expect(
-      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch?.blocker,
-    ).not.toBe("wake");
-    expect(
-      await screen.findByTestId("pending-sandbox-dispatch-retry"),
-    ).toBeTruthy();
+    await waitForRelease();
+    expectSendRecovered("chat");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByText(/Couldn't resume/)).toBeNull();
     expect(mocks.wake).toHaveBeenCalledTimes(1);
-    expect(createChatCalls()).toEqual([]);
   });
 
   it.each(["mounted", "restarted"] as const)(
@@ -3281,18 +3383,11 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         ],
         FRESH + 1,
       );
-      await waitFor(() => {
-        expect(screen.queryByText("Cannot confirm yet")).toBeNull();
-      });
-      expect(
-        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch
-          ?.wakeUnconfirmed,
-      ).toBeUndefined();
-      expect(
-        await screen.findByTestId("pending-sandbox-dispatch-retry"),
-      ).toBeTruthy();
+      await waitForRelease();
+      expectSendRecovered("chat");
+      expect(screen.queryByText(/Couldn't resume/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       expect(mocks.wake).toHaveBeenCalledTimes(1);
-      expect(createChatCalls()).toEqual([]);
     },
   );
 

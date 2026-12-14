@@ -372,19 +372,6 @@ function neverCompleted(error: unknown): RawCall {
   };
 }
 
-/**
- * A fetch that failed to connect never reached the server. A timeout, an
- * abort, a body cut short or a gateway's untyped answer may have.
- */
-export function sandboxRequestNeverReached(
-  failure: SandboxControlFailure,
-): boolean {
-  return (
-    failure.kind === "network-error" &&
-    failure.detail === `${NEVER_COMPLETED} (TypeError)`
-  );
-}
-
 /** Classifies a non-2xx answer. */
 function failureOf(status: number, body: unknown): SandboxControlFailure {
   if (status === 401) {

@@ -5,7 +5,6 @@ import type {
   SandboxOperationEvidence,
 } from "@traycer/protocol/host/sandbox-control";
 import {
-  sandboxRequestNeverReached,
   sandboxVerbUnanswered,
   type SandboxVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -31,10 +30,12 @@ export async function sendSandboxOperation<T extends SandboxVerbFetchResult>(
     sandboxId,
     verb,
     source,
+    idleOnly,
   }: {
     sandboxId: string;
     verb: SandboxOperationEvidence["verb"];
     source: SandboxSummary | null;
+    idleOnly?: true;
   },
   send: () => Promise<T>,
 ): Promise<T> {
@@ -55,12 +56,9 @@ export async function sendSandboxOperation<T extends SandboxVerbFetchResult>(
       name: row?.displayName ?? sandboxId,
       evidence: { verb, result: "unproved", cause: null },
       after,
+      idleOnly,
       press: row
-        ? {
-            previousAt: row.operation?.at ?? null,
-            source: row.state,
-            mayHaveReached: !sandboxRequestNeverReached(result),
-          }
+        ? { previousAt: row.operation?.at ?? null, source: row.state }
         : null,
     });
     throw new SandboxUnansweredError(result);

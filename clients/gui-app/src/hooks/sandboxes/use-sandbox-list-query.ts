@@ -6,7 +6,10 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxListResponse,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -15,6 +18,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import {
   beginSandboxRead,
+  sandboxReadBoundary,
   observeListedSandboxes,
 } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 
@@ -37,6 +41,20 @@ export function sandboxListReadSequence(
   data: SandboxListResponse,
 ): number | null {
   return listReadStarts.get(data)?.sequence ?? null;
+}
+
+/** A query can join a poll sent before the click. Let that poll settle,
+ * then request a new answer before considering a repeat of the action. */
+export async function readSandboxListForCheck(
+  read: () => Promise<SandboxListResponse | null | undefined>,
+): Promise<SandboxListResponse | undefined> {
+  const boundary = sandboxReadBoundary();
+  let answer = await read();
+  if (answer && (sandboxListReadSequence(answer) ?? 0) <= boundary)
+    answer = await read();
+  return answer && (sandboxListReadSequence(answer) ?? 0) > boundary
+    ? answer
+    : undefined;
 }
 
 export function sandboxListQueryOptions(
@@ -111,17 +129,17 @@ export function useSandboxRecheck(sandboxId: string) {
   const list = useSandboxSnapshot();
   const end = useSandboxEnd(sandboxId, false);
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const checkAgain = async (): Promise<void> => {
-    if (signedInUserId() !== userId) return;
-    const read = await list.refetch();
-    if (
-      read.isSuccess &&
-      read.data &&
-      signedInUserId() === userId &&
-      !read.data.sandboxes.some((row) => row.id === sandboxId)
-    ) {
-      await end.refetch();
-    }
+  /** Reads the sandbox again; the fresh row, or `null` when none was read. */
+  const checkAgain = async (): Promise<SandboxSummary | null> => {
+    const data = await readSandboxListForCheck(async () => {
+      if (signedInUserId() !== userId) return null;
+      const read = await list.refetch({ cancelRefetch: false });
+      return read.isSuccess ? read.data : null;
+    });
+    if (!data || signedInUserId() !== userId) return null;
+    const row = data.sandboxes.find((item) => item.id === sandboxId);
+    if (row === undefined) await end.refetch();
+    return row ?? null;
   };
   return { ended: sandboxEndOf(end.data) !== null, checkAgain };
 }

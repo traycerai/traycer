@@ -1,6 +1,7 @@
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import {
   isSandboxAtRest,
+  SANDBOX_VERB_FETCH_TIMEOUT_MS,
   wakeVerbFor,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { UnconfirmedStartLine } from "@/components/sandboxes/unconfirmed-start-line";
@@ -10,6 +11,8 @@ import {
   wakeBaseline,
 } from "@/lib/sandboxes/sandbox-start-evidence";
 import { SandboxUnansweredError } from "@/hooks/sandboxes/sandbox-operation-request";
+import { takeWakeResend } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
+import { useSandboxActionCheck } from "@/hooks/sandboxes/use-sandbox-action-check";
 import { SandboxOutcomeLine } from "@/components/hosts/sandbox-operation-outcome";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
@@ -127,6 +130,7 @@ import {
   decodePendingSandboxObservation,
   wakeReadBoundary,
   type PendingSandboxObservation,
+  type UnconfirmedWake,
 } from "@/lib/sandboxes/pending-sandbox-observation";
 import {
   useSandboxVerb,
@@ -2300,6 +2304,89 @@ interface PendingDispatchPolicy {
   readonly environment: PendingSendFacts;
 }
 
+/** Only return the saved message after its exact claim has ended durably. */
+function endPendingDispatch(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  environment: PendingSendFacts,
+  row: SandboxSummary | null,
+): void {
+  const rested =
+    environment.observation.kind === "wake-result" &&
+    environment.observation.rested;
+  const event = rested ? "observe" : "terminal-row";
+  if (
+    !usePendingSandboxSendStore
+      .getState()
+      .endDispatch(send.id, dispatch, event, environment)
+  )
+    return;
+  if (rested && row)
+    returnWatchedSend(
+      send,
+      readStagedSandbox(pendingSendSurfaceKey(send.id)),
+      row.state,
+    );
+  else returnPendingSandboxSend(send.id);
+}
+
+/** The window that owns delivery also owns the repeat. A check from
+ * another window is tied to the wake it saw, never to a later Retry. */
+function useDispatchWakeCheck(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  refetch: PendingSandboxRowFacts["refetch"],
+): () => void {
+  const binding = useHostBinding();
+  const queryClient = useQueryClient();
+  const { checkAgain } = useSandboxRecheck(dispatch.delivery.sandboxId);
+  const checking = useRef(false);
+  return () => {
+    const held = dispatch.wakeUnconfirmed;
+    if (
+      held &&
+      send.retryRequest?.checkWakeAt === held.requestedAt &&
+      !checking.current &&
+      binding &&
+      usePendingSandboxSendStore.getState().sends[send.id]?.retryHandledId ===
+        send.retryRequest.id
+    ) {
+      const { auth } = binding;
+      const chosen = auth.chosenSignIn();
+      checking.current = true;
+      void checkAgain()
+        .then(async (fresh) => {
+          if (
+            !fresh ||
+            fresh.hostId !== dispatch.input.hostId ||
+            !auth.signInCurrent(chosen) ||
+            chosen.userId !== send.userId ||
+            dispatchesInFlight.has(send.id)
+          )
+            return;
+          const verb = takeWakeResend(queryClient, send.userId, fresh, held);
+          if (
+            !verb ||
+            !usePendingSandboxSendStore.getState().markWakeResent(send.id, held)
+          )
+            return;
+          await auth
+            .runSandboxVerb(
+              fresh.id,
+              verb,
+              "send",
+              SANDBOX_VERB_FETCH_TIMEOUT_MS,
+            )
+            .catch(() => null);
+          if (auth.signInCurrent(chosen)) await refetch();
+        })
+        .finally(() => {
+          checking.current = false;
+        });
+    }
+  };
+}
+
 /** The same kernel controls replay, wake, terminal recovery, and blocked views. */
 function usePendingDispatchLifecycle(
   send: PendingSandboxSend,
@@ -2332,22 +2419,26 @@ function usePendingDispatchLifecycle(
       ownership.release();
     };
   }, [send.id]);
-  const environment = sandboxEnvironment(row, {
-    ...UNKNOWN_PENDING_SEND_FACTS,
-    clientReady: !clientMissing,
-    settingsReady: settings.ready,
-    agentReady: true,
-    modelReady: true,
-    wakeInFlight: dispatch.wakeUnconfirmed !== undefined,
-    inFlight: dispatchesInFlight.has(send.id),
-  });
-  const { evidence, ended } = dispatchWakeEvidence(send, row);
+  const { evidence, ended, observed } = dispatchWakeEvidence(send, row);
+  const environment = sandboxEnvironment(
+    { ...row, observation: observed },
+    {
+      ...UNKNOWN_PENDING_SEND_FACTS,
+      clientReady: !clientMissing,
+      settingsReady: settings.ready,
+      agentReady: true,
+      modelReady: true,
+      wakeInFlight: dispatch.wakeUnconfirmed !== undefined,
+      inFlight: dispatchesInFlight.has(send.id),
+    },
+  );
   const observation = sandboxObservation(
     dispatch.blocker ?? "none",
     environment,
   );
   const event =
-    dispatch.wakeUnconfirmed && (evidence?.result === "failed" || ended)
+    dispatch.wakeUnconfirmed &&
+    (evidence?.result === "failed" || ended === "failed")
       ? "wake-failed"
       : observation;
   const plan = transitionPendingSend(
@@ -2370,6 +2461,7 @@ function usePendingDispatchLifecycle(
   const retryRequested =
     send.retryRequest !== undefined &&
     send.retryRequest.id !== send.retryHandledId;
+  const checkWake = useDispatchWakeCheck(send, dispatch, refetch);
   useEffect(() => {
     if (!owned) return;
     const decision = usePendingSandboxSendStore
@@ -2382,15 +2474,12 @@ function usePendingDispatchLifecycle(
           wakeRequested.current || dispatch.wakeUnconfirmed !== undefined,
       });
     if (decision === null) return;
+    if (retryRequested) checkWake();
     if (decision.effects.includes("rehydrate"))
       void usePendingSandboxSendStore.persist.rehydrate();
     if (decision.effects.includes("end-host")) {
-      if (
-        usePendingSandboxSendStore
-          .getState()
-          .endDispatch(send.id, dispatch, "terminal-row", environment)
-      )
-        returnPendingSandboxSend(send.id);
+      endPendingDispatch(send, dispatch, environment, row.row);
+      return;
     }
     if (
       decision.effects.includes("return-message") ||
@@ -2422,21 +2511,29 @@ function usePendingDispatchLifecycle(
           result.observation.unconfirmed,
           sandboxListReadBoundary(),
         );
-      // A wake that landed at rest is over: the send takes the path any rest
-      // takes, and only the person's Retry wakes it again.
-      const rested = outcome?.kind === "rested";
-      if (rested) wakeRequested.current = false;
+      if (outcome?.kind === "rested") {
+        wakeRequested.current = false;
+        const facts: PendingSendFacts = {
+          ...environment,
+          host: "resting",
+          inFlight: dispatchesInFlight.has(send.id),
+          observation: { ...result.observation, rested: true },
+        };
+        endPendingDispatch(send, dispatch, facts, null);
+        return;
+      }
       const settled = usePendingSandboxSendStore
         .getState()
         .dispatchEvent(send.id, result.event, {
           ...environment,
-          wakeInFlight: !rested,
+          wakeInFlight: true,
           observation: result.observation,
         });
       if (settled?.effects.includes("poll")) void refetch();
     });
   }, [
     binding,
+    checkWake,
     dispatch,
     environment,
     event,
@@ -2444,7 +2541,8 @@ function usePendingDispatchLifecycle(
     owned,
     queryClient,
     refetch,
-    send.id,
+    row.row,
+    send,
     retryRequested,
   ]);
   return {
@@ -2812,7 +2910,16 @@ function PendingDispatchItem(props: {
               type="button"
               variant="link"
               size="inline-xs"
-              onClick={() => void row.refetch()}
+              onClick={() => {
+                if (
+                  !props.dispatch.wakeUnconfirmed?.source ||
+                  props.dispatch.wakeUnconfirmed.resent ||
+                  usePendingSandboxSendStore
+                    .getState()
+                    .requestDispatchRetry(props.id) === null
+                )
+                  void row.refetch();
+              }}
             >
               {CHECK_AGAIN}
             </Button>
@@ -2883,23 +2990,57 @@ function wakeResultEvent(
 function dispatchWakeEvidence(
   send: PendingSandboxSend,
   { row, observation }: PendingSandboxRowFacts,
-): { evidence: SandboxOperationEvidence | null; ended: boolean } {
+): {
+  evidence: SandboxOperationEvidence | null;
+  ended: "failed" | "rested" | null;
+  observed: PendingSandboxObservation;
+} {
   const held = send.dispatch?.wakeUnconfirmed;
   const baseline = wakeBaseline(row, held ?? null);
   if (
     !row ||
-    baseline === "older" ||
+    baseline !== "other" ||
     (held && observation.kind !== "wake-result")
   )
-    return { evidence: null, ended: false };
+    return { evidence: null, ended: null, observed: observation };
+  const evidence = sandboxStartEvidence(row);
+  const ended =
+    held?.source !== undefined || held?.previousAt !== undefined
+      ? restedWithoutEvidence(row, held.previousAt)
+      : null;
+  if (observation.kind !== "wake-result")
+    return { evidence, ended, observed: observation };
   return {
-    evidence: sandboxStartEvidence(row),
-    // An unchanged row proves the wake never began. A newer operation that
-    // settled at rest without proof ends it too; only Retry wakes it again.
-    ended:
-      baseline === "unchanged" ||
-      (held?.previousAt !== undefined &&
-        restedWithoutEvidence(row, held.previousAt) !== null),
+    evidence,
+    ended,
+    observed: {
+      ...observation,
+      unconfirmed: serverWake(held, evidence, row),
+      rested: ended === "rested" ? true : undefined,
+      failureCode: row.failureCode ?? row.operation?.outcomeDetail ?? undefined,
+    },
+  };
+}
+
+/** A server report replaces the local loss. It can settle on a later
+ * operation, but no longer authorizes another local press. */
+function serverWake(
+  held: UnconfirmedWake | undefined,
+  evidence: SandboxOperationEvidence | null,
+  row: SandboxSummary,
+): UnconfirmedWake | undefined {
+  if (
+    !held ||
+    evidence?.result !== "unproved" ||
+    (held.source === undefined && row.operation?.at === held.previousAt)
+  )
+    return undefined;
+  return {
+    kind: "unconfirmed",
+    name: row.displayName,
+    requestedAt: held.requestedAt,
+    previousAt: row.operation?.at,
+    evidence,
   };
 }
 
@@ -3586,7 +3727,8 @@ function PendingStopLine(props: {
   readonly stop: () => void;
 }): ReactNode {
   const operation = useSandboxOperation(props.row ?? props.sandboxId);
-  const { checkAgain } = useSandboxRecheck(props.sandboxId);
+  const retry = props.canWithdraw ? props.stop : null;
+  const checkAgain = useSandboxActionCheck(props.sandboxId, "stop", retry);
   if (operation?.kind === "evidence" && operation.verb === "stop") {
     return (
       <SandboxOutcomeLine
@@ -3594,7 +3736,7 @@ function PendingStopLine(props: {
         name={props.name}
         outcome={operation}
         onCheck={() => void checkAgain()}
-        onRetry={props.canWithdraw ? props.stop : null}
+        onRetry={retry}
       />
     );
   }
@@ -3612,7 +3754,7 @@ function PendingStopLine(props: {
           configuration={props.configuration}
           operation={failure}
           busy={props.pending}
-          onRetry={props.canWithdraw ? props.stop : null}
+          onRetry={retry}
         />
       ) : (
         <PendingStopFallback

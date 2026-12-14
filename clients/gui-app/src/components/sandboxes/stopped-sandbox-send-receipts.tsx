@@ -1,4 +1,5 @@
 import { unprovedVerb } from "@/lib/sandboxes/sandbox-row-lines";
+import { useSandboxActionCheck } from "@/hooks/sandboxes/use-sandbox-action-check";
 import { SandboxOutcomeLine } from "@/components/hosts/sandbox-operation-outcome";
 import {
   selectComposerDraft,
@@ -31,13 +32,15 @@ import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type { StoredReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import {
   useSandboxList,
-  useSandboxRecheck,
   sandboxListReadSentAt,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxOperationFailure } from "@/hooks/sandboxes/use-sandbox-operation-failure";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  useSandboxOperation,
+  type SandboxRowVerb,
+} from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   CHOOSE_ANOTHER_HOST,
@@ -259,6 +262,17 @@ const RECEIPT_VIEWER = {
   environmentOwned: false,
 } as const;
 
+/** A receipt must not spend the repeat of an action it cannot send. */
+function receiptRepeat(
+  action: SandboxRowVerb | null,
+  start: () => void,
+  stop: () => void,
+): (() => void) | null {
+  if (action === "start") return start;
+  if (action === "stop") return stop;
+  return null;
+}
+
 /** Capture the host-bound mutation here; a background toast renders outside that provider. */
 function StoppedReceiptOwner(props: {
   readonly receipt: Extract<
@@ -288,7 +302,12 @@ function StoppedReceiptOwner(props: {
     (sandbox) => sandbox.id === receipt.sandboxId,
   );
   const operation = useSandboxOperation(row ?? receipt.sandboxId);
-  const { checkAgain } = useSandboxRecheck(receipt.sandboxId);
+  const action = unprovedVerb(operation);
+  const checkAgain = useSandboxActionCheck(
+    receipt.sandboxId,
+    action,
+    receiptRepeat(action, start, () => mutate("stop")),
+  );
   const pending =
     verb.isPending || row?.state === "starting" || row?.state === "resuming";
   const failure = useSandboxOperationFailure({

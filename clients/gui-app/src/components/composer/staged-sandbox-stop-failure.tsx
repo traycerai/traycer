@@ -1,7 +1,5 @@
-import {
-  useSandboxRecheck,
-  useSandboxSnapshot,
-} from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxSnapshot } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxActionCheck } from "@/hooks/sandboxes/use-sandbox-action-check";
 import { SandboxOutcomeLine } from "@/components/hosts/sandbox-operation-outcome";
 import type { ReactNode } from "react";
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
@@ -20,7 +18,7 @@ export function StagedStopFailure(props: {
     (candidate) => candidate.id === sandboxId,
   );
   const operation = useSandboxOperation(row ?? sandboxId);
-  const { checkAgain } = useSandboxRecheck(sandboxId);
+  const checkAgain = useSandboxActionCheck(sandboxId, "stop", props.onRetry);
   if (operation?.kind === "evidence" && operation.verb === "stop") {
     return (
       <>

@@ -674,6 +674,20 @@ function endedAtRest(
     return facts.host === "resting"
       ? withdraw(state, facts)
       : result(state, ["poll"], facts);
+  // Only the matching wake can release this claim. An ordinary resting
+  // snapshot cannot tell whether a message was already sent to the host.
+  if (
+    state.phase === "sending" &&
+    !facts.inFlight &&
+    facts.host === "resting" &&
+    facts.observation.kind === "wake-result" &&
+    facts.observation.rested
+  )
+    return result(
+      { ...state, phase: "ended", blocker: "none" },
+      ["end-host"],
+      facts,
+    );
   if (
     facts.host === "resting" &&
     facts.stageRested &&
@@ -1143,6 +1157,7 @@ function dispatchRetryRequest(
   const allowed =
     facts.durableClaim &&
     (state.phase === "uncertain" ||
+      (state.phase === "sending" && facts.wakeInFlight) ||
       (state.phase === "sending" && LATCHED_BLOCKERS.has(state.blocker)));
   return result(state, allowed ? ["request-dispatch-retry"] : [], facts);
 }

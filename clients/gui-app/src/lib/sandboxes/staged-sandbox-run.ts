@@ -1,4 +1,5 @@
 import type { SandboxWakeAnswer } from "./sandbox-wake";
+import { takeWakeResend } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 import {
   restedWithoutEvidence,
   sandboxStartEvidence,
@@ -53,6 +54,7 @@ import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-c
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
   sandboxListQueryOptions,
+  readSandboxListForCheck,
   sandboxListReadBoundary,
   sandboxListReadSequence,
   sandboxListReadSentAt,
@@ -432,7 +434,8 @@ async function drivePreparedRun(
       clientRequestId,
       started,
       deps,
-      lifetime: run.session.lifetime,
+      session: run.session,
+      resume: run.resume,
     },
     stage.target.kind === "existing" || started.checking ? null : budgetFrom,
     prepared.budgetMs,
@@ -563,7 +566,7 @@ function sandboxAlreadyMade(
 type UnconfirmedWake = Extract<StagedSandboxFailure, { kind: "unconfirmed" }>;
 
 interface StartedSandbox {
-  readonly checking: UnconfirmedWake | null;
+  checking: UnconfirmedWake | null;
   readonly sandboxId: string;
   readonly hostId: string;
   readonly missingRowAfter: number | null;
@@ -693,6 +696,7 @@ function stagedWakeFailure(
         evidence: answered.evidence,
         previousAt: answered.previousAt,
         source: answered.source,
+        resent: answered.resent,
       };
     if (answered.kind === "operation-failed")
       return {
@@ -1146,7 +1150,8 @@ export function createErrorNeedsFreshKey(error: Error): boolean {
 }
 
 interface SandboxSettlement {
-  readonly lifetime: AccountWriteLifetime;
+  readonly session: SandboxSession;
+  readonly resume: boolean;
   readonly surfaceKey: string;
   readonly clientRequestId: string;
   readonly started: StartedSandbox;
@@ -1201,15 +1206,16 @@ async function settle(
   });
 }
 
-/** Check again observes the existing wake and never reissues it. */
+/** A failed operation at the source still describes the previous attempt. */
 function wakeReportFailure(
   row: SandboxSummary | null | undefined,
   started: StartedSandbox,
 ): StagedSandboxFailure | null {
   const baseline = wakeBaseline(row, started.checking);
-  if (baseline === "older") return started.checking;
+  if (baseline !== "other") return started.checking;
   const evidence = row && sandboxStartEvidence(row);
-  if (evidence?.result === "unproved") return { kind: "unconfirmed", evidence };
+  if (evidence?.result === "unproved")
+    return { kind: "unconfirmed", evidence, previousAt: row?.operation?.at };
   if (evidence) {
     return {
       kind: "failed",
@@ -1219,8 +1225,6 @@ function wakeReportFailure(
       failureCode: row.failureCode ?? undefined,
     };
   }
-  if (baseline === "unchanged")
-    return { kind: "failed", code: "wake", step: "booting" };
   const ended = row && checkEndedAtRest(row, started.checking);
   if (ended) return ended;
   if (row === undefined || (row && isSandboxAtRest(row.state)))
@@ -1234,7 +1238,8 @@ function checkEndedAtRest(
   row: SandboxSummary,
   checking: UnconfirmedWake | null,
 ): StagedSandboxFailure | null {
-  if (checking?.previousAt === undefined) return null;
+  if (checking?.source === undefined && checking?.previousAt === undefined)
+    return null;
   const ended = restedWithoutEvidence(row, checking.previousAt);
   if (ended === null) return null;
   if (ended === "rested") return { kind: "rested" };
@@ -1250,6 +1255,46 @@ function checkEndedAtRest(
   };
 }
 
+/** Only the person's Check again can repeat a lost wake. Persist the claim
+ * before sending so a remount or a second lost reply cannot repeat it. */
+async function recheckStageWake(
+  input: SandboxSettlement,
+  row: SandboxSummary,
+  held: UnconfirmedWake,
+): Promise<"waiting" | "finished"> {
+  const { surfaceKey, started, deps, session } = input;
+  const stage = readStagedSandbox(surfaceKey);
+  if (!stage || !sandboxSessionCurrent(session, deps.auth)) return "finished";
+  const verb =
+    input.resume || row.hostId !== started.hostId
+      ? null
+      : takeWakeResend(deps.queryClient, session.userId, row, held);
+  if (!verb) {
+    fail(surfaceKey, held);
+    return "finished";
+  }
+  started.checking = { ...held, resent: true };
+  fail(surfaceKey, started.checking);
+  const answer = await deps.auth
+    .runSandboxVerb(
+      row.id,
+      verb,
+      stagedWakeGesture(stage),
+      SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    )
+    .catch(() => null);
+  if (
+    answer?.kind !== "ok" ||
+    !stillCurrent(surfaceKey, input.clientRequestId) ||
+    !sandboxSessionCurrent(session, deps.auth)
+  )
+    return "finished";
+  useStagedSandboxStore
+    .getState()
+    .report(surfaceKey, { failure: null, step: "booting" });
+  return "waiting";
+}
+
 /** Applies one fresh lifecycle answer, waking retained sandboxes before handoff. */
 async function settleRow(
   input: SandboxSettlement,
@@ -1263,6 +1308,8 @@ async function settleRow(
   }
   const failure = wakeReportFailure(row, started);
   if (failure) {
+    if (row && failure.kind === "unconfirmed")
+      return recheckStageWake(input, row, failure);
     fail(surfaceKey, failure);
     return "finished";
   }
@@ -1324,7 +1371,12 @@ async function settleSettings(
   )
     return "waiting";
   report(surfaceKey, "delivering", deps.now());
-  handOff(surfaceKey, started.hostId, deps.windowSurfaceKey(), input.lifetime);
+  handOff(
+    surfaceKey,
+    started.hostId,
+    deps.windowSurfaceKey(),
+    input.session.lifetime,
+  );
   return "finished";
 }
 
@@ -1337,12 +1389,16 @@ async function readRow(
   started: StartedSandbox,
   surfaceKey: string,
 ): Promise<SandboxSummary | null | undefined> {
-  const response = await deps.queryClient
-    .fetchQuery({
-      ...sandboxListQueryOptions(deps.auth, deps.userId, true),
-      staleTime: 0,
-    })
-    .catch(() => undefined);
+  const read = () =>
+    deps.queryClient
+      .fetchQuery({
+        ...sandboxListQueryOptions(deps.auth, deps.userId, true),
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+  const response = started.checking
+    ? await readSandboxListForCheck(read)
+    : await read();
   if (!response) return undefined;
   if (!listIsCurrent(response, started)) return undefined;
   const { sandboxId } = started;

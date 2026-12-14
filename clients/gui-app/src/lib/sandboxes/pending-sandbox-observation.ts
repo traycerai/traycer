@@ -42,6 +42,8 @@ export type PendingSandboxObservation =
       readonly kind: "wake-result";
       readonly requestedAt: number | null;
       readonly unconfirmed?: UnconfirmedWake;
+      /** This wake ended at rest without a failure before delivery resumed. */
+      readonly rested?: true;
       /** The server's failure code when it refused the wake. */
       readonly failureCode?: string;
     }

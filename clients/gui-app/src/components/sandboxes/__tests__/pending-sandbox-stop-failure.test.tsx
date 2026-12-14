@@ -241,12 +241,25 @@ afterEach(() => {
 });
 
 describe("pending chat Stop failures", () => {
-  it("keeps a held message and checks an unanswered Stop without retrying it", async () => {
+  it("asks once more for an unanswered Stop after a fresh awake row and keeps the held message", async () => {
     const binding = mocks.binding;
     if (binding === null) throw new Error("the sandbox binding is missing");
-    binding.auth.runSandboxVerb.mockResolvedValueOnce({
+    binding.auth.runSandboxVerb.mockResolvedValue({
       kind: "network-error",
-      detail: "offline",
+      detail: "the request never completed (TimeoutError)",
+    });
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: SANDBOX_HOST_ID,
+            state: "awake",
+            operation: null,
+          }),
+        ],
+      },
     });
     restoreLock = installExclusiveSendLock();
     seedPendingMessage();
@@ -261,7 +274,14 @@ describe("pending chat Stop failures", () => {
     await userEvent.click(
       within(alert).getByRole("button", { name: "Check again" }),
     );
-    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
+    );
+    expect(binding.auth.runSandboxVerb.mock.calls[1]?.[1]).toBe("stop");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Check again" }),
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
       "fix the login bug",
     );
