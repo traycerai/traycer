@@ -386,9 +386,7 @@ export interface LandingComposerActions {
 
 /** A desktop handoff opens its tab before the create and confirmation settle. */
 export type LandingStagedSandboxResult =
-  | LandingPlacementRefusal
-  | null
-  | Promise<void>;
+  LandingPlacementRefusal | null | Promise<void>;
 
 export interface LandingPlacementRefusal {
   readonly message: string;
@@ -2771,6 +2769,25 @@ export function useLandingComposerActions(
         finishLaunch();
         args.onCreated?.(epicId);
       };
+      // A create the host never took or refused left no task to hold the
+      // message: it goes back to the composer or Drafts.
+      const returnUnissued = async (): Promise<void> => {
+        if (
+          desktop === undefined ||
+          args.stagedRecoveryCurrent?.() !== true ||
+          !currentDesktopIssue()
+        )
+          return;
+        let saved = false;
+        try {
+          saved = await desktop.recoverUnissued();
+        } finally {
+          if (args.stagedRecoveryCurrent()) {
+            if (saved) presentReturn();
+            else reportHeld();
+          }
+        }
+      };
       const launch = async (): Promise<void> => {
         if (desktop !== undefined) {
           let ready = false;
@@ -2820,8 +2837,8 @@ export function useLandingComposerActions(
           async (response) => {
             if (!sameAccount()) return;
             if (response.refusal !== undefined) {
-              // A reply crossed the wire. It cannot authorize an unissued return.
               if (desktop === undefined) refused();
+              else await returnUnissued();
               return;
             }
             if (desktop !== undefined && !currentDesktopIssue()) return;
@@ -2870,20 +2887,10 @@ export function useLandingComposerActions(
             // confirmation or delivery failure. Lost replies keep their pending row.
             if (
               !(error instanceof HostRpcError) ||
-              hostWriteFailureOutcome(error, hostId) !== "not-sent" ||
-              args.stagedRecoveryCurrent?.() !== true ||
-              !currentDesktopIssue()
+              hostWriteFailureOutcome(error, hostId) === "unknown"
             )
               return;
-            let saved = false;
-            try {
-              saved = await desktop.recoverUnissued();
-            } finally {
-              if (args.stagedRecoveryCurrent()) {
-                if (saved) presentReturn();
-                else reportHeld();
-              }
-            }
+            await returnUnissued();
           },
         );
       };
