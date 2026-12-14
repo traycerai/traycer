@@ -115,15 +115,17 @@ async function expectSubmenuOnScreen(page: Page, phone: Phone): Promise<void> {
   expectOnScreen(await page.getByRole("menu").last().boundingBox(), phone);
 }
 
-/** An element's text lies on one line: its height is at most 1.5 line-heights. */
+/** An element's text lies on one line: its text nodes' boxes share one top. */
 async function expectOneLine(text: Locator): Promise<void> {
   await expect(text).toBeVisible();
-  const { height, lineHeight } = await text.evaluate((element) => ({
-    height: element.getBoundingClientRect().height,
-    lineHeight: Number.parseFloat(getComputedStyle(element).lineHeight),
-  }));
-  expect(lineHeight).toBeGreaterThan(0);
-  expect(height).toBeLessThanOrEqual(lineHeight * 1.5);
+  const lines = await text.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return new Set(
+      Array.from(range.getClientRects(), (rect) => Math.round(rect.top)),
+    ).size;
+  });
+  expect(lines).toBe(1);
 }
 
 /** The Labels submenu keeps the width of its rows, however narrow the room beside its menu. */
