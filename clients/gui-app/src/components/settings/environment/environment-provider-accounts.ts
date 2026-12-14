@@ -9,7 +9,14 @@ import type { EnvironmentProviderComputer } from "./use-environment-provider-com
 export type ComputerProviderState = ProvidersListResponse["providers"][number];
 
 export interface LocalSignInRow {
-  readonly computer: EnvironmentProviderComputer;
+  readonly computer: Pick<
+    EnvironmentProviderComputer,
+    "hostId" | "name" | "offline"
+  > & {
+    readonly authorizeWrite:
+      | EnvironmentProviderComputer["authorizeWrite"]
+      | null;
+  };
   readonly state: ComputerProviderState;
   readonly profile: ProviderProfile | null;
 }
@@ -19,7 +26,7 @@ const computerNames = new Intl.ListFormat("en", { type: "conjunction" });
 export function environmentProviderAccounts(
   computers: readonly EnvironmentProviderComputer[],
   providerId: ProviderId,
-  profileRowsById: ReadonlyMap<string, readonly string[]>,
+  profileRowsById: ReadonlyMap<string, string>,
 ): {
   readonly profileDetails: ReadonlyMap<string, string>;
   readonly localSignIns: readonly LocalSignInRow[];
@@ -39,19 +46,15 @@ export function environmentProviderAccounts(
       const folded = state.profiles.find(
         (profile) => profile.terminalOnThisComputer === true,
       );
-      const rowIds =
-        folded === undefined
-          ? undefined
-          : foldedRowIds(folded, profileRowsById);
-      if (rowIds !== undefined) {
+      const rowId =
+        folded === undefined ? undefined : foldedRowId(folded, profileRowsById);
+      if (rowId !== undefined) {
         const name = computer.offline
           ? `${computer.name} (offline)`
           : computer.name;
-        for (const rowId of rowIds) {
-          const names = computersByProfile.get(rowId) ?? [];
-          names.push(name);
-          computersByProfile.set(rowId, names);
-        }
+        const names = computersByProfile.get(rowId) ?? [];
+        names.push(name);
+        computersByProfile.set(rowId, names);
       } else if (ambient !== undefined || folded !== undefined) {
         localSignIns.push({
           computer,
@@ -79,10 +82,10 @@ export function environmentProviderAccounts(
   };
 }
 
-function foldedRowIds(
+function foldedRowId(
   profile: ProviderProfile,
-  rows: ReadonlyMap<string, readonly string[]>,
-): readonly string[] | undefined {
+  rows: ReadonlyMap<string, string>,
+): string | undefined {
   for (const id of [
     profile.environmentProfileId,
     profile.profileId,

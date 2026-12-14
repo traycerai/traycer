@@ -294,13 +294,22 @@ function TeamProviderProfileRows(props: {
 }): ReactNode {
   const records = props.records;
   if (records === null) return props.fallback;
-  if (records.readPending) return <MutedAgentSpinner />;
+  if (records.readPending)
+    return (
+      <>
+        <MutedAgentSpinner />
+        {props.accounts.standaloneLocalSignIns}
+      </>
+    );
   if (records.readFailed)
     return (
-      <TeamReadFailed
-        message={PROVIDER_STATE_UNREADABLE_COPY}
-        onRetry={() => void records.reread()}
-      />
+      <>
+        <TeamReadFailed
+          message={PROVIDER_STATE_UNREADABLE_COPY}
+          onRetry={() => void records.reread()}
+        />
+        {props.accounts.standaloneLocalSignIns}
+      </>
     );
   return (
     <section className="flex min-w-0 flex-col gap-2">

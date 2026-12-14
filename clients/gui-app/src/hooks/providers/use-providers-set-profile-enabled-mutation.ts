@@ -53,9 +53,9 @@ export function useProvidersSetProfileEnabledForClient(
         if (capturedHostId === null) {
           return { hostId: null, previousEnabled: undefined };
         }
-        await beforeChange?.();
         const queryKey = providersListQueryKey(capturedHostId);
         await queryClient.cancelQueries({ queryKey, exact: true });
+        await beforeChange?.();
         const previous =
           queryClient.getQueryData<ProvidersListResponse>(queryKey);
         const previousEnabled = previous?.providers

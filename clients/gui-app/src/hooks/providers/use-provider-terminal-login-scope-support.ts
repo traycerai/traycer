@@ -65,11 +65,19 @@ export function useProviderTerminalLoginScopeSupported(
   surface: ProviderTerminalLoginSurface | null,
   hostId: string | null,
 ): ProviderTerminalLoginScopeSupport {
-  const version = useHostMethodSchemaVersion(
+  const independent = useIndependentProviderTerminalLoginSupport(
     surface?.kind === "landing" ? hostId : null,
+  );
+  return surface?.kind === "landing" ? independent : "supported";
+}
+
+export function useIndependentProviderTerminalLoginSupport(
+  hostId: string | null,
+): ProviderTerminalLoginScopeSupport {
+  const version = useHostMethodSchemaVersion(
+    hostId,
     START_TERMINAL_LOGIN_METHOD,
   );
-  if (surface === null || surface.kind === "epic") return "supported";
   if (version === null) return "unknown";
   return version.major >= SCOPED_START_TERMINAL_LOGIN_MAJOR
     ? "supported"

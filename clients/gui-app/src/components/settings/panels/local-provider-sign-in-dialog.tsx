@@ -11,11 +11,7 @@ import {
   ProviderLoginRefusalMessage,
   ProviderLoginRefusalAction,
 } from "@/components/providers/provider-login-refusal";
-import {
-  providerCanStartProfileOauth,
-  providerHostBlock,
-  providerSupportsTerminalLogin,
-} from "@/components/providers/provider-signin-availability";
+import { providerHostBlock } from "@/components/providers/provider-signin-availability";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,7 +22,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useLandingProviderStartTerminalLogin } from "@/hooks/providers/use-landing-provider-terminal-login";
 import { useProvidersAwaitLoginForClient } from "@/hooks/providers/use-providers-await-login-mutation";
 import { useProvidersCancelLoginForClient } from "@/hooks/providers/use-providers-cancel-login-mutation";
@@ -40,7 +35,6 @@ import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import { useOpenLink } from "@/lib/links/open-link";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { providerDisplayName } from "@/lib/provider-ordering";
-import { providerTerminalGuidance } from "@/lib/providers/provider-setup-guidance";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   EMPTY_LANDING_DRAFT_CONTENT,
@@ -52,12 +46,14 @@ import {
   providerProfileLoginProgress,
   useProviderProfileLoginFlow,
 } from "./use-provider-profile-login-flow";
+import type { LocalProviderSignInMode } from "./use-local-provider-sign-in-mode";
 
 interface LocalProviderSignInDialogProps {
   readonly state: ProviderCliState;
   readonly hostId: string;
   readonly hostName: string;
-  readonly beforeWrite: (() => Promise<void>) | null;
+  readonly mode: LocalProviderSignInMode;
+  readonly beforeWrite: ((requireSignIn: boolean) => Promise<void>) | null;
   readonly onClose: () => void;
 }
 
@@ -78,7 +74,7 @@ export function LocalProviderSignInDialog(
             {providerDisplayName(props.state.providerId)}
           </DialogDescription>
         </DialogHeader>
-        {providerSupportsTerminalLogin(props.state.loginCapability) ? (
+        {props.mode === "terminal" ? (
           <LocalProviderTerminalLogin {...props} />
         ) : (
           <LocalProviderBrowserLogin {...props} />
@@ -121,38 +117,23 @@ function LocalProviderBrowserLogin(
     existingProfileId: null,
     onAmbientAuthenticated: onClose,
     loginCapability: state.loginCapability,
-    startLogin: {
-      ...startLogin,
-      mutateAsync: async (request) => {
-        await beforeWrite?.();
-        return startLogin.mutateAsync(request);
-      },
-    },
+    beforeAmbientWrite: beforeWrite ?? undefined,
+    startLogin,
     awaitLogin,
     cancelLogin,
     submitLoginCode,
     setSubmittedLoginCode: input.set,
     touchLogin,
-    ensurePack: {
-      ...ensurePack,
-      mutateAsync: async (request) => {
-        await beforeWrite?.();
-        return ensurePack.mutateAsync(request);
-      },
-    },
+    ensurePack,
     failureMessages: {
       notStarted: "Sign-in did not start.",
       notFinished: "Sign-in did not finish.",
     },
     onFailed: () => {},
   });
-  const canStart =
-    client !== null && providerCanStartProfileOauth(state, isLocalHost);
   const start = (): void =>
     flow.start({ label: null, shareSkillsAndPlugins: false });
-  const startOnMount = useEffectEvent(() => {
-    if (canStart) start();
-  });
+  const startOnMount = useEffectEvent(start);
   const started = useRef(false);
   useEffect(() => {
     if (started.current) return;
@@ -160,12 +141,6 @@ function LocalProviderBrowserLogin(
     startOnMount();
   }, []);
 
-  if (!canStart)
-    return (
-      <p className="text-ui-sm text-muted-foreground">
-        Sign-in is unavailable on {props.hostName}.
-      </p>
-    );
   if (flow.state.kind === "waiting" || flow.state.kind === "starting") {
     return (
       <AddProfileWaitingStep
@@ -216,10 +191,6 @@ function LocalProviderTerminalLogin(
 ): ReactNode {
   const { hostId, state, beforeWrite, onClose } = props;
   const navigate = useNavigate();
-  const version = useHostMethodSchemaVersion(
-    hostId,
-    "providers.startTerminalLogin",
-  );
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const login = useLandingProviderStartTerminalLogin({
@@ -252,7 +223,7 @@ function LocalProviderTerminalLogin(
   });
   const start = useEffectEvent((current: () => boolean) => {
     void Promise.resolve()
-      .then(() => beforeWrite?.())
+      .then(() => beforeWrite?.(true))
       .then(
         () => {
           if (current()) login.start(allocateLandingDraftId());
@@ -267,22 +238,13 @@ function LocalProviderTerminalLogin(
         },
       );
   });
-  const supported = version !== null && version.major >= 2;
   useEffect(() => {
-    if (!supported) return;
     let current = true;
     start(() => current);
     return () => {
       current = false;
     };
-  }, [attempt, supported]);
-
-  if (!supported)
-    return (
-      <p className="text-ui-sm text-muted-foreground">
-        {providerTerminalGuidance(state.providerId).terminalHint}
-      </p>
-    );
+  }, [attempt]);
   const failure = error ?? login.error?.message;
   return failure === undefined || failure === null ? (
     <p className="flex items-center gap-2 text-ui-sm text-muted-foreground">

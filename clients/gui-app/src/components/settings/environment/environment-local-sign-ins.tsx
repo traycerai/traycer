@@ -3,6 +3,7 @@ import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { AccentDot } from "@/components/providers/accent-dot";
 import { LocalProviderSignInDialog } from "@/components/settings/panels/local-provider-sign-in-dialog";
+import { useLocalProviderSignInMode } from "@/components/settings/panels/use-local-provider-sign-in-mode";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenuCheckboxItem,
@@ -19,10 +20,7 @@ import {
   localSignInName,
   type LocalSignInRow,
 } from "./environment-provider-accounts";
-import {
-  verifyEnvironmentProviderComputer,
-  type EnvironmentProviderComputer,
-} from "./use-environment-provider-computers";
+import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
 
 export interface EnvironmentAccountDropdown {
   readonly accountDetails: ReadonlyMap<string, string>;
@@ -45,15 +43,23 @@ export function EnvironmentLocalSignInDialog(props: {
   const state = computer?.list?.providers.find(
     (row) => row.providerId === providerId,
   );
-  if (computer === undefined || state === undefined) return null;
+  const client = useHostClientForHostId(hostId);
+  const mode = useLocalProviderSignInMode(
+    state,
+    hostId,
+    client?.getActiveHost()?.kind === "local",
+  );
+  if (computer === undefined || state === undefined || mode === null)
+    return null;
   return (
     <LocalProviderSignInDialog
       key={`${hostId}:${providerId}`}
       hostId={hostId}
       hostName={computer.name}
       state={state}
-      beforeWrite={() =>
-        verifyEnvironmentProviderComputer(computer, providerId, true)
+      mode={mode}
+      beforeWrite={(requireSignIn) =>
+        computer.authorizeWrite(providerId, requireSignIn)
       }
       onClose={props.onClose}
     />
@@ -104,6 +110,11 @@ function EnvironmentLocalSignInRow(props: {
   const { row, canEdit, inMenu } = props;
   const { computer, state, profile } = row;
   const client = useHostClientForHostId(computer.hostId);
+  const mode = useLocalProviderSignInMode(
+    state,
+    computer.hostId,
+    client?.getActiveHost()?.kind === "local",
+  );
   const supportsToggle = useHostSupportsMethod(
     computer.hostId,
     "providers.setProfileEnabled",
@@ -111,7 +122,7 @@ function EnvironmentLocalSignInRow(props: {
   const setEnabled = useProvidersSetProfileEnabledForClient(
     client,
     state.providerId,
-    () => verifyEnvironmentProviderComputer(computer, state.providerId, false),
+    async () => computer.authorizeWrite?.(state.providerId, false),
   );
   const enabled = state.localSignIn?.status !== "disabled";
   const toggle =
@@ -124,7 +135,7 @@ function EnvironmentLocalSignInRow(props: {
       enabled: next,
     });
   };
-  const signIn = profile === null && canEdit;
+  const signIn = profile === null && canEdit && mode !== null;
   const title = `Sign in on ${computer.name}`;
   const label = (
     <span className="flex min-w-0 flex-1 items-center gap-2">

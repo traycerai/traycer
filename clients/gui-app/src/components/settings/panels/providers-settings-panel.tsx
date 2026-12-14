@@ -130,10 +130,9 @@ import {
 } from "@/components/providers/provider-profile-model";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { providerPackPreparingForProvider } from "@/components/providers/provider-pack-readiness";
-import {
-  providerCanStartProfileOauth,
-  providerSupportsTerminalLogin,
-} from "@/components/providers/provider-signin-availability";
+import { providerCanStartProfileOauth } from "@/components/providers/provider-signin-availability";
+import { EnvironmentLocalSignIns } from "@/components/settings/environment/environment-local-sign-ins";
+import { useLocalProviderSignInMode } from "./use-local-provider-sign-in-mode";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
 import { LocalProviderSignInDialog } from "./local-provider-sign-in-dialog";
@@ -917,26 +916,18 @@ function ProvidersPanelBody({
   const providers =
     view === "providers"
       ? hostProviders.map((state) =>
-          state.localSignIn?.disabledProfile !== undefined
+          state.profiles.some(
+            (profile) =>
+              profile.kind === "managed" &&
+              profile.terminalOnThisComputer === true,
+          )
             ? {
                 ...state,
-                profiles: [
-                  ...state.profiles,
-                  state.localSignIn.disabledProfile,
-                ],
+                profiles: state.profiles.filter(
+                  (profile) => profile.kind !== "ambient",
+                ),
               }
-            : state.profiles.some(
-                  (profile) =>
-                    profile.kind === "managed" &&
-                    profile.terminalOnThisComputer === true,
-                )
-              ? {
-                  ...state,
-                  profiles: state.profiles.filter(
-                    (profile) => profile.kind !== "ambient",
-                  ),
-                }
-              : state,
+            : state,
         )
       : hostProviders.filter(
           (state) => viewTabs(state, false, view).length > 0,
@@ -1579,6 +1570,12 @@ function ProviderDetail({
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [addProfileOpen, setAddProfileOpen] = useState(false);
   const needsLocalSignIn = state.localSignIn?.needsSignIn === true;
+  const disabledLocalSignIn = state.localSignIn?.disabledProfile;
+  const localSignInMode = useLocalProviderSignInMode(
+    state,
+    hostId,
+    isSelectedHostLocal,
+  );
   const [localSignInOpen, setLocalSignInOpen] = useState(
     () =>
       initialSignIn &&
@@ -1772,21 +1769,25 @@ function ProviderDetail({
           />
         }
       />
-      {needsLocalSignIn &&
-      hostId !== null &&
-      (providerSupportsTerminalLogin(state.loginCapability) ||
-        canAddProfile) ? (
-        <div className="flex flex-wrap items-center gap-2 text-ui-sm">
-          <span>Not signed in</span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setLocalSignInOpen(true)}
-          >
-            Sign in on {localSignInHostName}
-          </Button>
-        </div>
+      {hostId !== null &&
+      (needsLocalSignIn || disabledLocalSignIn !== undefined) ? (
+        <EnvironmentLocalSignIns
+          inMenu={false}
+          canEdit
+          rows={[
+            {
+              computer: {
+                hostId,
+                name: localSignInHostName,
+                offline: false,
+                authorizeWrite: null,
+              },
+              state,
+              profile: disabledLocalSignIn ?? null,
+            },
+          ]}
+          onSignIn={() => setLocalSignInOpen(true)}
+        />
       ) : null}
       <div className="flex flex-1 flex-col md:min-h-0">
         {/* Nothing renders between the provider header and the tab rail. The
@@ -1930,12 +1931,13 @@ function ProviderDetail({
           onProfileCreated={setSelectedProfileId}
         />
       ) : null}
-      {localSignInOpen && hostId !== null ? (
+      {localSignInOpen && localSignInMode !== null && hostId !== null ? (
         <LocalProviderSignInDialog
           key={`${hostId}:${providerId}`}
           state={state}
           hostId={hostId}
           hostName={localSignInHostName}
+          mode={localSignInMode}
           beforeWrite={null}
           onClose={() => setLocalSignInOpen(false)}
         />

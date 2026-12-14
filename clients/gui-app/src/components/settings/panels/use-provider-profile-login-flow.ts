@@ -627,6 +627,9 @@ interface UseProviderProfileLoginFlowInput {
   readonly listedEnvironmentId?: string | null;
   readonly retainAwaitOnUnmount?: boolean;
   readonly onAmbientAuthenticated?: () => void;
+  readonly beforeAmbientWrite?:
+    | ((requireSignIn: boolean) => Promise<void>)
+    | undefined;
   /** Source of the `codePaste` capability gate - see
    *  `ProviderProfileLoginFlowCodePaste.enabled`. */
   readonly loginCapability: ProviderLoginCapability | null;
@@ -753,6 +756,7 @@ export function useProviderDestinationLoginFlow(
     providerId,
     existingProfileId,
     onAmbientAuthenticated,
+    beforeAmbientWrite,
     listedEnvironmentId,
     loginCapability,
     startLogin,
@@ -1360,6 +1364,12 @@ export function useProviderDestinationLoginFlow(
       // both of those, so an answer nobody is waiting for still stops here.
       const startAbandoned = (): boolean =>
         attemptIdRef.current !== thisAttemptId || unmountedRef.current;
+      let startAdmitted = false;
+      const admitStart = async (): Promise<void> => {
+        await beforeAmbientWrite?.(!startAdmitted);
+        if (startAbandoned() || cancelRequestedRef.current)
+          throw new Error("The sign-in attempt ended.");
+      };
       // One question is not always the whole start: the host answers
       // `pending` while the provider's pack downloads or its login child is
       // still coming up, and the same question asked again attaches to that
@@ -1393,8 +1403,15 @@ export function useProviderDestinationLoginFlow(
             ? { antigravityMethod: options.antigravityMethod }
             : {}),
         },
-        startLogin: (request) => startLogin.mutateAsync(request),
-        ensurePack: () => ensurePack.mutateAsync({ providerId }),
+        startLogin: async (request) => {
+          if (beforeAmbientWrite !== undefined) await admitStart();
+          startAdmitted = true;
+          return startLogin.mutateAsync(request);
+        },
+        ensurePack: async () => {
+          if (beforeAmbientWrite !== undefined) await admitStart();
+          return ensurePack.mutateAsync({ providerId });
+        },
         retryPackFirst,
         onProgress: (progress, answer) => {
           if (startAbandoned()) return;
@@ -1688,7 +1705,8 @@ export function useProviderDestinationLoginFlow(
             awaitOutcomeRef.current = "notAuthenticated";
             settleAttempt(thisAttemptId);
           };
-          const awaitOnce = (): void => {
+          const dispatchAwait = (): void => {
+            if (attemptAbandoned()) return;
             awaitLogin.mutate(
               {
                 request: {
@@ -1702,6 +1720,14 @@ export function useProviderDestinationLoginFlow(
               },
               { onSuccess: handleAwaitSuccess, onError: handleAwaitError },
             );
+          };
+          const awaitOnce = (): void => {
+            if (beforeAmbientWrite === undefined) dispatchAwait();
+            else
+              void beforeAmbientWrite(false).then(
+                dispatchAwait,
+                handleAwaitError,
+              );
           };
           awaitOnce();
         },
@@ -1743,6 +1769,7 @@ export function useProviderDestinationLoginFlow(
     },
     [
       awaitLogin,
+      beforeAmbientWrite,
       cancelProfile,
       clearRepollTimer,
       ensurePack,
@@ -1950,36 +1977,59 @@ export function useProviderDestinationLoginFlow(
       // `state.profileId` may be `null` in the ambient reauth case - the
       // request still carries it (the wire contract's `profileId` is
       // nullable exactly for this), so no extra guard is needed here.
-      if (state.kind !== "waiting") return;
+      if (state.kind !== "waiting" || submitOutcomeRef.current === "pending")
+        return;
       const thisAttemptId = attemptIdRef.current;
       // Marks this attempt's submit verdict in flight *before* the request
       // goes out: if `awaitLogin` resolves not-authenticated while this is
       // still pending, `settleAttempt` must wait for the real verdict
       // instead of failing early (the lost-update race).
       submitOutcomeRef.current = "pending";
-      setSubmittedLoginCode(code);
-      submitLoginCode.mutate(
-        { providerId, profileId: state.profileId },
-        {
-          onSuccess: (result) => {
-            if (attemptIdRef.current !== thisAttemptId) return;
-            submitOutcomeRef.current =
-              result.outcome === "noActiveLogin" ? "noActiveLogin" : "accepted";
-            settleAttempt(thisAttemptId);
+      const submitFailed = (): void => {
+        if (attemptIdRef.current !== thisAttemptId) return;
+        submitOutcomeRef.current = "accepted";
+        settleAttempt(thisAttemptId);
+      };
+      const sendCode = (): void => {
+        if (
+          attemptIdRef.current !== thisAttemptId ||
+          unmountedRef.current ||
+          cancelRequestedRef.current
+        )
+          return;
+        setSubmittedLoginCode(code);
+        submitLoginCode.mutate(
+          { providerId, profileId: state.profileId },
+          {
+            onSuccess: (result) => {
+              if (attemptIdRef.current !== thisAttemptId) return;
+              submitOutcomeRef.current =
+                result.outcome === "noActiveLogin"
+                  ? "noActiveLogin"
+                  : "accepted";
+              settleAttempt(thisAttemptId);
+            },
+            onError: () => {
+              // An RPC-level failure carries no "no active child" verdict -
+              // treat it like "accepted" (nothing more to wait for) so a
+              // `notAuthenticated` await isn't left waiting on this submit
+              // forever.
+              submitFailed();
+            },
           },
-          onError: () => {
-            if (attemptIdRef.current !== thisAttemptId) return;
-            // An RPC-level failure carries no "no active child" verdict -
-            // treat it like "accepted" (nothing more to wait for) so a
-            // `notAuthenticated` await isn't left waiting on this submit
-            // forever.
-            submitOutcomeRef.current = "accepted";
-            settleAttempt(thisAttemptId);
-          },
-        },
-      );
+        );
+      };
+      if (beforeAmbientWrite === undefined) sendCode();
+      else void beforeAmbientWrite(false).then(sendCode, submitFailed);
     },
-    [providerId, settleAttempt, state, submitLoginCode, setSubmittedLoginCode],
+    [
+      beforeAmbientWrite,
+      providerId,
+      settleAttempt,
+      state,
+      submitLoginCode,
+      setSubmittedLoginCode,
+    ],
   );
 
   const touchLoginMutate = touchLogin.mutate;
@@ -1988,8 +2038,19 @@ export function useProviderDestinationLoginFlow(
     const now = Date.now();
     if (now - lastTouchAtRef.current < CODE_PASTE_TOUCH_THROTTLE_MS) return;
     lastTouchAtRef.current = now;
-    touchLoginMutate({ providerId, profileId: state.profileId });
-  }, [providerId, state, touchLoginMutate]);
+    const thisAttemptId = attemptIdRef.current;
+    const sendTouch = (): void => {
+      if (
+        attemptIdRef.current !== thisAttemptId ||
+        unmountedRef.current ||
+        cancelRequestedRef.current
+      )
+        return;
+      touchLoginMutate({ providerId, profileId: state.profileId });
+    };
+    if (beforeAmbientWrite === undefined) sendTouch();
+    else void beforeAmbientWrite(false).then(sendTouch, () => undefined);
+  }, [beforeAmbientWrite, providerId, state, touchLoginMutate]);
 
   const codePasteEnabled =
     !waitingForReaders &&

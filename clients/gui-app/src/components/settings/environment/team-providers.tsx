@@ -68,6 +68,7 @@ import { ConfigurationProfiles } from "./team-configuration-profiles";
 import {
   TeamProviderRecordsContext,
   useTeamProviderRecordsRead,
+  type TeamProviderRecords,
 } from "./team-provider-records";
 import { TeamSyncedProviderProfiles } from "./team-synced-provider-profiles";
 import {
@@ -255,7 +256,12 @@ export function TeamProviders(): ReactNode {
   const accounts = environmentProviderAccounts(
     computers,
     providerId,
-    environmentProfileRowIds(profileRows, answeredRecords.list, providerId),
+    environmentProfileRowIds(
+      profileRows,
+      records,
+      answeredRecords.list,
+      providerId,
+    ),
   );
   const requestLocalSignIn = (hostId: string): void =>
     setSignInRequest({
@@ -673,16 +679,26 @@ function accountProfileListing(input: {
 
 function environmentProfileRowIds(
   rows: readonly AccountProfileRow<ConfigurationItem>[],
+  renderedRecords: TeamProviderRecords | null,
   records: AnsweredProfileRecords["list"],
   providerId: ProviderId,
-): ReadonlyMap<string, readonly string[]> {
-  const byId = new Map<string, readonly string[]>();
-  for (const row of rows) {
-    for (const id of row.profileIds) byId.set(id, [row.item.key]);
+): ReadonlyMap<string, string> {
+  const byId = new Map<string, string>();
+  if (
+    renderedRecords?.readPending === true ||
+    renderedRecords?.readFailed === true
+  )
+    return byId;
+  if (renderedRecords === null) {
+    for (const row of rows) {
+      for (const id of row.profileIds) byId.set(id, row.item.key);
+    }
   }
-  for (const profile of records?.providers.find(
-    (row) => row.providerId === providerId,
-  )?.profiles ?? []) {
+  const profiles =
+    (renderedRecords ?? records)?.providers.find(
+      (row) => row.providerId === providerId,
+    )?.profiles ?? [];
+  for (const profile of profiles) {
     const oldIds =
       records?.accountAliases
         .filter(
@@ -692,13 +708,12 @@ function environmentProfileRowIds(
         )
         .map((alias) => alias.oldProfileId) ?? [];
     const ids = [profile.profileId, ...(profile.aliases ?? []), ...oldIds];
-    const displayIds = [
-      ...new Set([
-        profile.profileId,
-        ...ids.flatMap((id) => byId.get(id) ?? []),
-      ]),
-    ];
-    for (const id of ids) byId.set(id, displayIds);
+    const displayRow =
+      renderedRecords === null
+        ? ids.map((id) => byId.get(id)).find((key) => key !== undefined)
+        : profile.profileId;
+    if (displayRow === undefined) continue;
+    for (const id of ids) byId.set(id, displayRow);
   }
   return byId;
 }
