@@ -113,10 +113,11 @@ export function TaskLabelsSubmenu(props: {
         <Tag />
         Labels
       </SubTrigger>
-      {/* Kept to the room beside its menu, as the group submenu is, down to
-          less than a menu's usual least width: near a phone's edge its rows
-          wrap rather than run off the screen. */}
-      <SubContent className="max-w-(--radix-popper-available-width) min-w-0 wrap-anywhere">
+      {/* As wide as its rows, up to the screen. Where the room beside its
+          menu is narrower (a phone, its menu opened mid-screen), it moves
+          back over its menu by what does not fit, rather than squeezing its
+          rows to a few letters a line. */}
+      <SubContent className="w-max wrap-anywhere data-[side=left]:translate-x-[max(0px,calc(100%_-_var(--radix-popper-available-width)))] data-[side=right]:translate-x-[min(0px,calc(var(--radix-popper-available-width)_-_100%))]">
         {props.factoryLabel ? (
           <>
             <FactoryLabelItem
