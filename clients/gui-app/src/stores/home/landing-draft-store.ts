@@ -1293,6 +1293,25 @@ function keepsLiveDraft(
   );
 }
 
+// Closing the destination can return a moved row before the forward notice.
+// Keep the old writer on its own epoch until the reply settles it.
+function deferClosedDraftRestore(
+  snapshot: LandingDraftProjection,
+  draft: LandingDraftTab,
+  current: LandingDraftTab | undefined,
+  onlyIfMissing: boolean,
+): boolean {
+  return (
+    !onlyIfMissing &&
+    draft.closedOnThisDevice === true &&
+    draft.ownershipEpoch !== undefined &&
+    current?.ownershipEpoch !== draft.ownershipEpoch &&
+    movingDrafts.get(draft.id)?.delayRestore(draft.ownershipEpoch, () => {
+      applyLandingDraftOwnershipChange(snapshot, draft.id);
+    }) === true
+  );
+}
+
 function applyRestoredLandingDrafts(
   snapshot: LandingDraftProjection,
   draftIds: readonly string[],
@@ -1317,17 +1336,7 @@ function applyRestoredLandingDrafts(
       let changed = false;
       for (const draft of restored) {
         const current = drafts.get(draft.id);
-        // Closing the destination can return a moved row before the forward
-        // notice. Keep the old writer on its own epoch until the reply settles it.
-        if (
-          !onlyIfMissing &&
-          draft.closedOnThisDevice === true &&
-          draft.ownershipEpoch !== undefined &&
-          current?.ownershipEpoch !== draft.ownershipEpoch &&
-          movingDrafts.get(draft.id)?.delayRestore(draft.ownershipEpoch, () => {
-            applyLandingDraftOwnershipChange(snapshot, draft.id);
-          })
-        )
+        if (deferClosedDraftRestore(snapshot, draft, current, onlyIfMissing))
           continue;
         const upgrade = snapshot.landingRecoveryUpgrades?.[draft.id];
         if (upgrade !== undefined) {

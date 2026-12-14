@@ -318,11 +318,11 @@ describe("a marked draft move through the hook", () => {
         } else if (order === "forward notice received") {
           expect(rowsOf(id)).toHaveLength(0);
         }
-        const forwardEpoch = desktop.disk
-          .getWindowSnapshots()
-          [DESTINATION]?.landingDrafts.find(
-            (draft) => draft.id === id,
-          )?.ownershipEpoch;
+        const destinationSnapshot =
+          desktop.disk.getWindowSnapshots()[DESTINATION];
+        const forwardEpoch = destinationSnapshot?.landingDrafts.find(
+          (draft) => draft.id === id,
+        )?.ownershipEpoch;
         expect(typeof forwardEpoch).toBe("string");
 
         at("destination closes after ownership changes");
