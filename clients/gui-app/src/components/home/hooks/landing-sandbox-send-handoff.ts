@@ -1,5 +1,6 @@
 import {
   confirmPendingSandboxSendEpic,
+  dropLeftMarkedSendsForDraft,
   handPendingSandboxSend,
   pendingSandboxSendChatId,
   returnPendingSandboxSend,
@@ -65,14 +66,22 @@ function captureDesktopLandingPorts(): DesktopLandingPorts | null {
   return { bridgeCurrent, port };
 }
 
-/** The projection a desktop handoff will persist, while it and the bridge still hold. */
+/**
+ * The projection a desktop handoff will persist, while it and the bridge
+ * still hold. Two records never name one draft: a send the draft left goes
+ * first, and the press is refused while one stays.
+ */
 function preflightDesktopHandoff(
   source: PreparedDesktopLandingSource,
   input: PendingSandboxSendInput,
   ports: DesktopLandingPorts | null,
+  refused: () => void,
 ): DesktopPerWindowLandingDraft | null {
   const expected = preflightDesktopLandingSource(source, input);
-  return expected !== null && ports?.bridgeCurrent() === true ? expected : null;
+  if (expected === null || ports?.bridgeCurrent() !== true) return null;
+  if (dropLeftMarkedSendsForDraft(source.source.draftId)) return expected;
+  refused();
+  return null;
 }
 
 function landingSourceFields(
@@ -181,7 +190,7 @@ export function handLandingSandboxSend(
   const expected =
     desktopSource === null
       ? null
-      : preflightDesktopHandoff(desktopSource, pendingInput, ports);
+      : preflightDesktopHandoff(desktopSource, pendingInput, ports, refused);
   if (desktopSource !== null && expected === null) return null;
   const detailedView = readNewBotsDetailedView();
   let unwind = (): boolean => false;

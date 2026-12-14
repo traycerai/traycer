@@ -215,6 +215,7 @@ import {
   stagedSandboxDestination,
   confirmExistingMarkedSend,
   dropSourcePresentMarkedSend,
+  dropTakenSourceMarkedSend,
   markedSourceStillPresent,
   returnPendingSandboxSend,
   resumePendingSandboxMessageReturn,
@@ -604,7 +605,7 @@ function settleLeftMarkedSend(input: {
   const accountId = send.userId;
   const sameAccount = (): boolean =>
     (useAuthStore.getState().profile?.userId ?? null) === accountId;
-  const giveBack = (): void => {
+  const returnToDrafts = (): void => {
     void returnMarkedPendingSandboxSend(
       send.id,
       {
@@ -622,6 +623,12 @@ function settleLeftMarkedSend(input: {
         kind: "landing-draft",
         draftId: pendingSandboxRecoveryDraftId(send.id),
       });
+    });
+  };
+  // A draft main proves another send took is not given back as a second copy.
+  const giveBack = (): void => {
+    void dropTakenSourceMarkedSend(send.id, sameAccount).then((dropped) => {
+      if (!dropped) returnToDrafts();
     });
   };
   if (pendingSandboxLandingIssue(send.id) === "never") {

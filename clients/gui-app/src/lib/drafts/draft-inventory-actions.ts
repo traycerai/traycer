@@ -47,6 +47,7 @@ import {
   newChatTarget,
   requiredChatTarget,
 } from "@/lib/drafts/draft-write-codec";
+import { dropLeftMarkedSendsForDraft } from "@/lib/sandboxes/pending-sandbox-send";
 import { returnedSandboxFor } from "@/lib/sandboxes/returned-sandbox";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import {
@@ -296,6 +297,9 @@ export function deleteLandingDraftRow(
   if (draftHasWorkInFlight(stored)) {
     return { deleted: false, busy: true };
   }
+  // A send this draft left must not give its message back once it is gone.
+  // One this window cannot drop now does not hold up the delete.
+  dropLeftMarkedSendsForDraft(draftId);
   const removeLocal = (): void =>
     useLandingDraftStore.getState().deleteDraft(draftId);
   if (hostId === null) {
