@@ -604,7 +604,8 @@ const PLAIN_ROW_MIN_GAP_PX = 8;
 /**
  * A form that needs more room than the one drawn takes over only with this
  * much to spare, so a width at a crossing, or a size that settles a fraction
- * of a pixel either way, never flips the row back and forth.
+ * of a pixel either way, never flips the row back and forth. The title band's
+ * floor (`SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS`) includes it.
  */
 const TOP_ROW_HYSTERESIS_PX = 2;
 
