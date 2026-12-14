@@ -125,6 +125,33 @@ function defineTests(mode: Mode, phone: Phone): void {
     expect((await tabsState(page)).count).toBe(before.count + 1);
   });
 
+  test("a team section's + opens a new task under that team", async ({
+    page,
+  }) => {
+    await openDrawer(page, mode, "listing=1&ticked=pair");
+    const plus = page
+      .getByTestId("mobile-task-list")
+      .locator('[data-section-new="env-acme"]');
+    await expect(plus).toBeVisible();
+    await plus.scrollIntoViewIfNeeded();
+    await nextFrames(page, 2);
+
+    const { x, y } = await centreOf(plus);
+    await page.mouse.click(x, y);
+
+    await expect
+      .poll(async () => (await tabsState(page)).active)
+      .toMatch(/^tab:draft:/);
+    const intro = await page.evaluate(
+      "window.__mobileTaskListDrawerProbe.activeDraftIntro()",
+    );
+    expect(intro).toMatchObject({
+      kind: "task",
+      environmentId: "env-acme",
+      bucket: "team",
+    });
+  });
+
   test("a long task title is cut at the row's edge with a fade, not a hard clip", async ({
     page,
   }) => {

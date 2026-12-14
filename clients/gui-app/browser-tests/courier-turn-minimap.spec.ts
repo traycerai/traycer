@@ -159,7 +159,7 @@ const READING_WIDTHS = [
   { name: "comfortable", query: "?wrap=1" },
 ] as const;
 
-const PERSON_BUBBLE = '[data-user-message-display] > [tabindex="-1"]';
+const PERSON_BUBBLE = "[data-user-message-display] > [tabindex]";
 const ACTION_BUTTONS = '[data-testid="courier-bubble-actions"] button';
 
 /**

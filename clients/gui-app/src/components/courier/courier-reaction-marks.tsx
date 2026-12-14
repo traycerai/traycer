@@ -17,7 +17,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useCourierActionLine } from "@/components/courier/use-courier-touch-line";
+import {
+  actionTabIndex,
+  useCourierActionLine,
+} from "@/components/courier/use-courier-touch-line";
 import { isPersonReactionEmoji } from "@traycer/protocol/host/courier/person-reaction";
 import { cn } from "@/lib/utils";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
@@ -290,6 +293,7 @@ export function CourierReactionPicker(props: {
             type="button"
             variant="ghost"
             size={size}
+            tabIndex={actionTabIndex(size)}
             aria-label="React"
             data-courier-react-trigger={blockId}
           >

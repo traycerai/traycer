@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { IssuedBotWebhook } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotWebhookCreateMutation,
   useBotWebhookQuery,
@@ -17,12 +18,28 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 export function BotWebhookEndpoint(props: {
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
+  readonly pending: boolean;
+  readonly setAwaitingDisplay: (waiting: boolean) => void;
+  readonly installKey: string | null;
 }) {
   const read = useBotWebhookQuery(props.bot);
   const create = useBotWebhookCreateMutation(props.bot);
   const remove = useBotWebhookRemoveMutation(props.bot);
-  const [issued, setIssued] = useState<IssuedBotWebhook | null>(null);
-  const pending = create.isPending || remove.isPending;
+  const { key, setIssued, awaitingDisplay } = useIssuedWebhookKey(
+    props.installKey,
+    read.isError && !isBotConnectorOutage(read.error)
+      ? undefined
+      : read.data?.installKey,
+    read.isSuccess,
+  );
+  // Only the issuing view can lose an unseen key to Save. Its unmount
+  // releases the block even if the old descriptor never catches up.
+  const { setAwaitingDisplay } = props;
+  useLayoutEffect(() => {
+    if (!awaitingDisplay) return;
+    setAwaitingDisplay(true);
+    return () => setAwaitingDisplay(false);
+  }, [awaitingDisplay, setAwaitingDisplay]);
   if (read.isPending) {
     return (
       <AgentSpinningDots
@@ -54,14 +71,15 @@ export function BotWebhookEndpoint(props: {
     );
   }
   const webhook = read.data;
-  const key =
-    issued !== null && webhook?.installKey === issued.installKey
-      ? issued.key
-      : null;
   return (
     <div className="flex flex-col gap-3">
       {webhook === null ? null : (
-        <CopyField label="URL" value={webhook.url} testId="bot-webhook-url" />
+        <CopyField
+          key={webhook.installKey}
+          label="URL"
+          value={webhook.url}
+          testId="bot-webhook-url"
+        />
       )}
       {key === null ? null : (
         <CopyField label="Key" value={key} testId="bot-webhook-key" />
@@ -72,7 +90,7 @@ export function BotWebhookEndpoint(props: {
           size="xs"
           variant="outline"
           className="self-start"
-          disabled={pending}
+          disabled={props.pending}
           data-testid={
             webhook === null ? "bot-webhook-create" : "bot-webhook-remove"
           }
@@ -84,7 +102,7 @@ export function BotWebhookEndpoint(props: {
             }
           }}
         >
-          {pending ? (
+          {props.pending ? (
             <AgentSpinningDots
               className={undefined}
               testId="bot-webhook-pending"
@@ -107,6 +125,59 @@ export function BotWebhookEndpoint(props: {
       ) : null}
     </div>
   );
+}
+
+/**
+ * Remember the descriptor seen at the Create press. After a quick reissue
+ * it can still name the removed install. Once the new install is advertised,
+ * neither the old descriptor nor a stale address can restore its key.
+ */
+function useIssuedWebhookKey(
+  installKey: string | null,
+  addressInstallKey: string | undefined,
+  addressReady: boolean,
+): {
+  readonly key: string | null;
+  readonly awaitingDisplay: boolean;
+  readonly setIssued: (value: IssuedBotWebhook | null) => void;
+} {
+  const [view, setView] = useState<{
+    readonly issued: IssuedBotWebhook;
+    readonly lastDescriptor: string | null;
+    readonly displayed: boolean;
+  } | null>(null);
+  const setIssued = (issued: IssuedBotWebhook | null): void => {
+    setView(
+      issued === null
+        ? null
+        : { issued, lastDescriptor: installKey, displayed: false },
+    );
+  };
+  if (view === null) return { key: null, awaitingDisplay: false, setIssued };
+
+  const { issued, lastDescriptor } = view;
+  const matches = installKey === issued.installKey;
+  const awaitingFirstAdvertisement =
+    lastDescriptor !== issued.installKey &&
+    (installKey === lastDescriptor || installKey === null);
+  if (
+    addressInstallKey !== issued.installKey ||
+    (!matches && !awaitingFirstAdvertisement)
+  ) {
+    setView(null);
+    return { key: null, awaitingDisplay: false, setIssued };
+  }
+  // A failed address refresh can retain the matching install in the cache
+  // while the view shows only Retry. Count only a render with Copy Key.
+  const visible = addressReady && (matches || installKey === null);
+  const displayed = view.displayed || visible;
+  if (installKey !== lastDescriptor || displayed !== view.displayed)
+    setView({ issued, lastDescriptor: installKey, displayed });
+  return {
+    key: visible ? issued.key : null,
+    awaitingDisplay: !displayed,
+    setIssued,
+  };
 }
 
 function CopyField(props: {

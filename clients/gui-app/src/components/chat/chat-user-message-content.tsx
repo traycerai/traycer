@@ -14,10 +14,8 @@ import { MaterialFileIcon } from "@/components/material-file-icon";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ComposerChipClipboardTwin } from "@/components/chat/composer/nodes/composer-chip-clipboard-twin";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
-import {
-  MentionOpenButton,
-  mentionTarget,
-} from "@/components/chat/mention-open-button";
+import { MentionOpenButton } from "@/components/chat/mention-open-button";
+import { mentionTarget } from "@/components/chat/mention-target";
 import {
   createLegacyMentionAttachment,
   inferPathKind,
@@ -34,10 +32,8 @@ import type {
 } from "@/lib/composer/types";
 import { basenameOfPath } from "@/lib/path";
 import { cn } from "@/lib/utils";
-import {
-  COURIER_PERSON_FILL,
-  COURIER_TAP_RING,
-} from "@/components/courier/courier-cards";
+import { COURIER_PERSON_FILL } from "@/components/courier/courier-cards";
+import { COURIER_TAP_RING } from "@/components/courier/use-courier-touch-line";
 import { CourierSendingBar } from "@/components/courier/courier-sending-bar";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {

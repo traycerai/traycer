@@ -98,23 +98,27 @@ vi.mock("@/components/home/composer/composer-body", () => ({
   },
 }));
 vi.mock("@/hooks/host/use-composer-placement", () => ({
-  useComposerPlacement: () => ({
-    pin: {
-      selection: null,
-      setSelection: () => undefined,
-      resolvedHostId: host.resolvedHostId,
-      isPinned: false,
-      latchOnFirstUse: () => undefined,
-    },
-    target: {
+  useComposerPlacement: () => {
+    const target = {
       resolvedHostId: host.resolvedHostId,
       client: host.resolvedHostId === null ? null : PLACEMENT_CLIENT,
       hostLabel: "Local",
       isPinned: false,
       namedHostDead: false,
-    },
-    hostLabelFor: () => "Local",
-  }),
+    };
+    return {
+      pin: {
+        selection: null,
+        setSelection: () => undefined,
+        resolvedHostId: host.resolvedHostId,
+        isPinned: false,
+        latchOnFirstUse: () => undefined,
+      },
+      target,
+      submitTarget: target,
+      hostLabelFor: () => "Local",
+    };
+  },
 }));
 vi.mock(
   "@/hooks/host/use-composer-surface-host-pin",

@@ -402,23 +402,27 @@ vi.mock("@/hooks/epic/use-epic-create-mutation", () => ({
 // selection derivation, so it is stubbed at that single boundary - the same
 // treatment the other host-backed hooks above get.
 vi.mock("@/hooks/host/use-composer-placement", () => ({
-  useComposerPlacement: () => ({
-    pin: {
-      selection: null,
-      setSelection: () => undefined,
-      resolvedHostId: "host-test",
-      isPinned: false,
-      latchOnFirstUse: () => undefined,
-    },
-    target: {
+  useComposerPlacement: () => {
+    const target = {
       resolvedHostId: "host-test",
       client: null,
       hostLabel: "Local",
       isPinned: false,
       namedHostDead: false,
-    },
-    hostLabelFor: () => "Local",
-  }),
+    };
+    return {
+      pin: {
+        selection: null,
+        setSelection: () => undefined,
+        resolvedHostId: "host-test",
+        isPinned: false,
+        latchOnFirstUse: () => undefined,
+      },
+      target,
+      submitTarget: target,
+      hostLabelFor: () => "Local",
+    };
+  },
 }));
 
 // The staged sandbox's send reads the account and the catalogue; this suite
