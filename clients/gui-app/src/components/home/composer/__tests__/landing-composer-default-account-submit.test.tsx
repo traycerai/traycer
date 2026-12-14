@@ -142,9 +142,12 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
       .mockImplementation(async (requestedHash) => {
         imageReadStarted = true;
         await imageReadGate.promise;
-        const storedBytes = await readImageBytes(requestedHash);
-        imageReadCompleted.resolve();
-        return storedBytes;
+        // Settled either way; a rejected read still reaches the Send.
+        try {
+          return await readImageBytes(requestedHash);
+        } finally {
+          imageReadCompleted.resolve();
+        }
       });
 
     try {
