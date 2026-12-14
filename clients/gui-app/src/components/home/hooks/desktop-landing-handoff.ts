@@ -158,8 +158,10 @@ export function pendingSendAt(id: string): PendingSandboxSend | undefined {
 }
 
 /** `JSON.stringify` answers undefined for a value with no JSON form. */
+/** The stage as main stores it: a Retry request is not part of the record. */
 function stageJson(stage: StagedSandbox): string | undefined {
-  return JSON.stringify(stage);
+  const { retryRequest: _retryRequest, ...stored } = stage;
+  return JSON.stringify(stored);
 }
 
 /** Check the exact saved projection against the content this handoff will persist. */
@@ -335,7 +337,7 @@ export function createDesktopLandingHandoff(
         storedStage.revision !== revision ||
         storedStage.value === null ||
         !pendingSandboxSendRecordMatches(raw, liveSend) ||
-        JSON.stringify(liveStage) !== stageRaw ||
+        !stagedSandboxRecordMatches(stageRaw, liveStage) ||
         !liveSelectionHeld(liveSend, liveStage)
       )
         return false;
