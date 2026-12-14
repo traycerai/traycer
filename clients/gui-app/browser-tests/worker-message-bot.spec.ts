@@ -1,6 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -347,4 +353,76 @@ test("typing in another input before a late box appears stays in that input", as
   await expect(other).toBeFocused();
   expect(await chips(page, RELEASE_ID)).toEqual([WORKER_ID]);
   expect(await draftText(page, RELEASE_ID)).not.toContain("later");
+});
+
+interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+async function readBox(locator: Locator): Promise<Box> {
+  const box = await locator.boundingBox();
+  if (box === null) {
+    throw new Error(`no layout box for ${locator.toString()}`);
+  }
+  return box;
+}
+
+test("in a narrow pane in a wide window the bar's buttons sit on their own row under the sentence", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESKTOP);
+  await open(page, BUILD_ID, { retained: false, query: "" });
+  await nextFrames(page, 2);
+
+  const bar = page
+    .getByTestId("worker-tile")
+    .locator("[data-mobile-shell-touch-scope]");
+  const sentence = bar.getByText("Workers take their work from their bot");
+  const buttons = bar.getByTestId("message-bot-button");
+
+  const [barBox, sentenceBox, buttonsBox, barRightInset] = await Promise.all([
+    readBox(bar),
+    readBox(sentence),
+    readBox(buttons),
+    bar.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return (
+        Number.parseFloat(style.borderRightWidth) +
+        Number.parseFloat(style.paddingRight)
+      );
+    }),
+  ]);
+
+  expect(buttonsBox.y).toBeGreaterThanOrEqual(
+    sentenceBox.y + sentenceBox.height,
+  );
+  const barInnerRight = barBox.x + barBox.width - barRightInset;
+  expect(
+    Math.abs(buttonsBox.x + buttonsBox.width - barInnerRight),
+  ).toBeLessThanOrEqual(2);
+  expect(sentenceBox.width).toBeGreaterThan(barBox.width / 2);
+});
+
+test("in a wide pane the bar keeps the sentence and its buttons on one row", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 700 });
+  await open(page, BUILD_ID, { retained: false, query: "" });
+  await nextFrames(page, 2);
+
+  const bar = page
+    .getByTestId("worker-tile")
+    .locator("[data-mobile-shell-touch-scope]");
+  const sentence = bar.getByText("Workers take their work from their bot");
+  const buttons = bar.getByTestId("message-bot-button");
+
+  const [sentenceBox, buttonsBox] = await Promise.all([
+    readBox(sentence),
+    readBox(buttons),
+  ]);
+
+  expect(buttonsBox.y).toBeLessThan(sentenceBox.y + sentenceBox.height);
 });
