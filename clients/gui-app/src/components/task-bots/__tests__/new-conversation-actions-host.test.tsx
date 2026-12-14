@@ -85,12 +85,14 @@ let useAuthStore: typeof import("@/stores/auth/auth-store").useAuthStore;
 let useSurfaceHostSelectionStore: typeof import("@/stores/host/surface-host-selection-store").useSurfaceHostSelectionStore;
 let composerSurfaceKey: typeof import("@/stores/host/surface-host-selection-store").composerSurfaceKey;
 let browserTabId: typeof import("@/lib/browser-tab-identity").browserTabId;
+let setMobileApp: typeof import("@/lib/mobile-app").setMobileApp;
 let installHostConnectionRegistrySource: typeof import("@traycer-clients/shared/host-client/host-connection-registry").installHostConnectionRegistrySource;
 let resetHostConnectionRegistryForTest: typeof import("@traycer-clients/shared/host-client/host-connection-registry").resetHostConnectionRegistryForTest;
 let NewTaskActionHost: typeof import("../new-conversation-actions-host").NewTaskActionHost;
 let startNewTask: typeof import("../new-conversation-actions").startNewTask;
 let markNewDraftAsNewTask: typeof import("../new-conversation-actions").markNewDraftAsNewTask;
 let introDraftAdmission: typeof import("../intro-drafts").introDraftAdmission;
+let introDraftOwnerNow: typeof import("../intro-drafts").introDraftOwnerNow;
 
 beforeAll(async () => {
   vi.resetModules();
@@ -102,12 +104,14 @@ beforeAll(async () => {
   ({ useSurfaceHostSelectionStore, composerSurfaceKey } =
     await import("@/stores/host/surface-host-selection-store"));
   ({ browserTabId } = await import("@/lib/browser-tab-identity"));
+  ({ setMobileApp } = await import("@/lib/mobile-app"));
   ({ installHostConnectionRegistrySource, resetHostConnectionRegistryForTest } =
     await import("@traycer-clients/shared/host-client/host-connection-registry"));
   ({ NewTaskActionHost } = await import("../new-conversation-actions-host"));
   ({ startNewTask, markNewDraftAsNewTask } =
     await import("../new-conversation-actions"));
-  ({ introDraftAdmission } = await import("../intro-drafts"));
+  ({ introDraftAdmission, introDraftOwnerNow } =
+    await import("../intro-drafts"));
 });
 
 function createQueryClientWrapper() {
@@ -154,21 +158,49 @@ function remoteHostEntry(
   };
 }
 
+function installRemoteHostDirectory(
+  initial: ReadonlyArray<readonly [string, HostOwnerPrincipal]>,
+): {
+  readonly publish: (
+    next: ReadonlyArray<readonly [string, HostOwnerPrincipal]>,
+  ) => void;
+} {
+  let rows = new Map<string, RemoteHostDirectoryEntry>(
+    initial.map(([id, owner]) => [id, remoteHostEntry(id, owner)]),
+  );
+  const listeners = new Set<() => void>();
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (id) => rows.get(id) ?? null,
+      onDirectoryChanged: (listener) => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      },
+    },
+    leases: null,
+  });
+  return {
+    publish: (next) => {
+      rows = new Map(
+        next.map(([id, owner]) => [id, remoteHostEntry(id, owner)]),
+      );
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
+
+function pinComposerToHost(hostId: string): void {
+  useSurfaceHostSelectionStore
+    .getState()
+    .setSelection(composerSurfaceKey(browserTabId()), hostId);
+}
+
 function pinComposerToRemoteHost(
   hostId: string,
   owner: HostOwnerPrincipal | null,
 ): void {
-  const entry = owner === null ? null : remoteHostEntry(hostId, owner);
-  installHostConnectionRegistrySource({
-    directory: {
-      findById: (id) => (entry !== null && id === entry.hostId ? entry : null),
-      onDirectoryChanged: () => ({ dispose: () => undefined }),
-    },
-    leases: null,
-  });
-  useSurfaceHostSelectionStore
-    .getState()
-    .setSelection(composerSurfaceKey(browserTabId()), hostId);
+  installRemoteHostDirectory(owner === null ? [] : [[hostId, owner]]);
+  pinComposerToHost(hostId);
 }
 
 /** The marker of the draft the last new task opened. */
@@ -193,6 +225,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  setMobileApp(false);
   resetHostConnectionRegistryForTest();
   useSurfaceHostSelectionStore.getState().resetForTests();
   useAuthStore.setState({ profile: null, shareableTeams: [] });
@@ -454,5 +487,187 @@ describe("NewTaskActionHost", () => {
     startNewTask({ replace: false, environmentId: PERSONAL.id });
 
     expect(openedIntro()?.environment.id).toBe("personal");
+  });
+
+  it("marks a new task non-provisional when the composer computer already names its environment before the directory answers", () => {
+    world.environments = [PERSONAL, COMPUTER];
+    world.read = { answered: false };
+    useAuthStore.setState({
+      profile: {
+        userId: "user-1",
+        userName: "ada",
+        email: "ada@example.com",
+      },
+    });
+    pinComposerToRemoteHost("host-mine", { kind: "user", id: "user-1" });
+    renderHost();
+
+    startNewTask({ replace: false, environmentId: null });
+
+    expect(openedIntro()?.environment.id).toBe("personal");
+    expect(openedIntro()?.provisional).toBeUndefined();
+  });
+
+  it("keeps a closed-and-reopened Personal draft Personal when the composer later switches to a team computer after the directory answers", () => {
+    const teamOwner: HostOwnerPrincipal = {
+      kind: "team",
+      id: "org-acme",
+      name: "acme",
+    };
+    world.environments = [PERSONAL, COMPUTER];
+    world.read = { answered: false };
+    useAuthStore.setState({
+      profile: {
+        userId: "user-1",
+        userName: "ada",
+        email: "ada@example.com",
+      },
+      shareableTeams: [{ teamId: "org-acme", slug: "acme", avatarUrl: null }],
+    });
+    installRemoteHostDirectory([
+      ["host-mine", { kind: "user", id: "user-1" }],
+      ["host-acme", teamOwner],
+    ]);
+    pinComposerToHost("host-mine");
+    const view = renderHost();
+
+    startNewTask({ replace: false, environmentId: null });
+    const draftId = useLandingDraftStore.getState().activeDraftId;
+    if (draftId === null) throw new Error("expected a new draft");
+    useLandingDraftStore.getState().setDraftContent(
+      draftId,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Personal note" }],
+          },
+        ],
+      },
+      null,
+    );
+    useLandingDraftStore.getState().closeDraft(draftId);
+
+    world.environments = [PERSONAL, TEAM, COMPUTER];
+    world.read = { answered: true };
+    view.rerender(<NewTaskActionHost />);
+    useLandingDraftStore.getState().openDraft(draftId);
+    act(() => {
+      pinComposerToHost("host-acme");
+    });
+
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((candidate) => candidate.id === draftId);
+    expect(draft?.intro?.environment.id).toBe("personal");
+    expect(
+      introDraftOwnerNow(draftId, { teamId: "org-acme", slug: "acme" }),
+    ).toBeNull();
+    expect(
+      introDraftAdmission({
+        draftId,
+        host: { hostId: "host-acme", owner: teamOwner, isThisComputer: false },
+        sandbox: null,
+      }),
+    ).not.toBeNull();
+  });
+
+  it("confirms a provisional draft to the first ticked environment even if the computer resolves to a team before the directory answers", () => {
+    const teamOwner: HostOwnerPrincipal = {
+      kind: "team",
+      id: "org-acme",
+      name: "acme",
+    };
+    world.environments = [PERSONAL, COMPUTER];
+    world.read = { answered: false };
+    useAuthStore.setState({
+      profile: {
+        userId: "user-1",
+        userName: "ada",
+        email: "ada@example.com",
+      },
+      shareableTeams: [{ teamId: "org-acme", slug: "acme", avatarUrl: null }],
+    });
+    const directory = installRemoteHostDirectory([]);
+    pinComposerToHost("host-pending");
+    const view = renderHost();
+
+    startNewTask({ replace: false, environmentId: null });
+    const draftId = useLandingDraftStore.getState().activeDraftId;
+    if (draftId === null) throw new Error("expected a new draft");
+    expect(openedIntro()?.provisional).toBe(true);
+    useLandingDraftStore.getState().setDraftContent(
+      draftId,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Personal note" }],
+          },
+        ],
+      },
+      null,
+    );
+
+    act(() => {
+      directory.publish([["host-pending", teamOwner]]);
+    });
+    world.environments = [PERSONAL, TEAM, COMPUTER];
+    world.read = { answered: true };
+    view.rerender(<NewTaskActionHost />);
+
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((candidate) => candidate.id === draftId);
+    expect(draft?.intro?.environment.id).toBe("personal");
+    expect(draft?.intro?.provisional).toBeUndefined();
+    expect(
+      introDraftOwnerNow(draftId, { teamId: "org-acme", slug: "acme" }),
+    ).toBeNull();
+    expect(
+      introDraftAdmission({
+        draftId,
+        host: {
+          hostId: "host-pending",
+          owner: teamOwner,
+          isThisComputer: false,
+        },
+        sandbox: null,
+      }),
+    ).not.toBeNull();
+  });
+
+  it("on the installed phone app, starts under Personal on a team computer when Personal is ticked first", () => {
+    setMobileApp(true);
+    pinComposerToRemoteHost("host-acme", {
+      kind: "team",
+      id: "org-acme",
+      name: "acme",
+    });
+    renderHost();
+
+    startNewTask({ replace: false, environmentId: null });
+
+    expect(openedIntro()?.environment.id).toBe("personal");
+  });
+
+  it("on the installed phone app, starts under the ticked team on the person's own computer", () => {
+    setMobileApp(true);
+    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
+    useAuthStore.setState({
+      profile: {
+        userId: "user-1",
+        userName: "ada",
+        email: "ada@example.com",
+      },
+    });
+    pinComposerToRemoteHost("host-mine", { kind: "user", id: "user-1" });
+    renderHost();
+
+    startNewTask({ replace: false, environmentId: null });
+
+    expect(openedIntro()?.environment.id).toBe("env-acme");
   });
 });

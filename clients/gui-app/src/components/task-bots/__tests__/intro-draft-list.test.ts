@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskListEnvironmentOption } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { newTaskSpec, newTaskSpecOnHost } from "../intro-draft-list";
+import { hostNewTaskSpec, newTaskSpec } from "../intro-draft-list";
 
 const PERSONAL_OPTION: TaskListEnvironmentOption = {
   id: "personal",
@@ -103,16 +103,16 @@ const TEAM_SECOND_OPTION: TaskListEnvironmentOption = {
   hostId: null,
 };
 
-describe("newTaskSpecOnHost: where a new task starts on the composer's computer", () => {
+describe("hostNewTaskSpec: where the composer's computer starts a new task", () => {
   it("picks the ticked environment when the owning team has more than one", () => {
-    const spec = newTaskSpecOnHost(
+    const spec = hostNewTaskSpec(
       [PERSONAL_OPTION, TEAM_OPTION, TEAM_SECOND_OPTION],
       new Set(["personal", "env-acme-2"]),
       { kind: "team", id: "org-acme" },
       "user-1",
     );
 
-    expect(spec.environment).toEqual({
+    expect(spec?.environment).toEqual({
       id: "env-acme-2",
       bucket: "team",
       ownerId: "org-acme",
@@ -120,25 +120,25 @@ describe("newTaskSpecOnHost: where a new task starts on the composer's computer"
     });
   });
 
-  it("falls back to the first ticked environment when the owning team has no listed environment", () => {
-    const spec = newTaskSpecOnHost(
+  it("returns null when the owning team has no listed environment", () => {
+    const spec = hostNewTaskSpec(
       LISTED,
       new Set(["env-acme"]),
       { kind: "team", id: "org-other" },
       "user-1",
     );
 
-    expect(spec.environment.id).toBe("env-acme");
+    expect(spec).toBeNull();
   });
 
-  it("falls back to the first ticked environment on someone else's computer", () => {
-    const spec = newTaskSpecOnHost(
+  it("returns null on someone else's computer", () => {
+    const spec = hostNewTaskSpec(
       LISTED,
       new Set(["env-acme"]),
       { kind: "user", id: "user-other" },
       "user-1",
     );
 
-    expect(spec.environment.id).toBe("env-acme");
+    expect(spec).toBeNull();
   });
 });
