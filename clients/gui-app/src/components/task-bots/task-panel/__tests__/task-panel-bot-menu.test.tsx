@@ -296,7 +296,7 @@ describe("a bot row's three-dot and right-click menu", () => {
   );
 
   it("shows no three-dot button and opens no right-click menu on a set-aside bot", () => {
-    mountBotsList([{ ...bot("a", 20), chatKind: null }]);
+    mountBotsList([{ ...bot("a", 20), chatKind: undefined }]);
     markSetAside("a");
 
     const row = botRow("a");
