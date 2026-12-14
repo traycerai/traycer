@@ -2645,7 +2645,11 @@ export function useLandingComposerActions(
               desktop.unwindBeforeConsume()
             )
               args.onTransferStopped?.();
-            else reportHeld();
+            else {
+              // No create follows: a consumed source is the driver's to give back.
+              desktop?.finishConfirmation();
+              reportHeld();
+            }
           }
         }
       };
@@ -2782,6 +2786,68 @@ export function useLandingComposerActions(
           }
         }
       };
+      const settleCreated = async (
+        createdOwner: EpicCreateOwner | null,
+      ): Promise<void> => {
+        if (desktop !== undefined && !currentDesktopIssue()) return;
+        markEpicCreatedThisSession(epicId, hostId);
+        if (
+          desktop === undefined ? !handed.isCurrent() : !currentDesktopIssue()
+        )
+          return;
+        // The task stays on its placement, with its chosen owner. Its team
+        // sandbox may serve it only after this personal-host attachment.
+        const settledAttachTeamId = attachTeamAfterCreate(createdOwner);
+        if (settledAttachTeamId !== null) {
+          try {
+            await attachEnvironmentAsync({
+              epicId,
+              teamId: settledAttachTeamId,
+              operation,
+            });
+          } catch (error) {
+            if (!isAttachEnvironmentUnsupported(error)) {
+              reportAttachRefusal(error);
+              return;
+            }
+          }
+        }
+        if (desktop !== undefined) {
+          if (!currentDesktopIssue()) return;
+          if (!(await desktop.confirmAccepted())) {
+            reportHeld();
+            return;
+          }
+          // The confirmation itself can publish a new owner.
+          landDesktopCreate();
+        } else landBrowserCreate();
+      };
+      // A create that may have reached the host is decided by looking the
+      // task up: found, it is placed; not found, the message goes back.
+      const settleUnknownCreate = async (): Promise<void> => {
+        if (dispatchUserId === null || !currentDesktopIssue()) return;
+        const outcome = await decideAtDeadline(
+          {
+            accountId: dispatchUserId,
+            hostId,
+            epicId,
+            lookupBudget: "landing",
+          },
+          {
+            clientFor: (lookupHostId) =>
+              lookupHostId === hostId ? placement.client : null,
+          },
+          Date.now() + 1_000,
+        ).catch(() => "deadline-given-up" as const);
+        if (!sameAccount()) return;
+        if (outcome === "landed")
+          await settleCreated(
+            args.owner === null
+              ? { kind: "person" }
+              : { kind: "team", teamId: args.owner.teamId },
+          );
+        else await returnUnissued();
+      };
       const launch = async (): Promise<void> => {
         if (desktop !== undefined) {
           let ready = false;
@@ -2835,42 +2901,7 @@ export function useLandingComposerActions(
               else await returnUnissued();
               return;
             }
-            if (desktop !== undefined && !currentDesktopIssue()) return;
-            markEpicCreatedThisSession(epicId, hostId);
-            if (
-              desktop === undefined
-                ? !handed.isCurrent()
-                : !currentDesktopIssue()
-            )
-              return;
-            // The task stays on its placement, with its chosen owner. Its team
-            // sandbox may serve it only after this personal-host attachment.
-            const settledAttachTeamId = attachTeamAfterCreate(
-              response.createdOwner,
-            );
-            if (settledAttachTeamId !== null) {
-              try {
-                await attachEnvironmentAsync({
-                  epicId,
-                  teamId: settledAttachTeamId,
-                  operation,
-                });
-              } catch (error) {
-                if (!isAttachEnvironmentUnsupported(error)) {
-                  reportAttachRefusal(error);
-                  return;
-                }
-              }
-            }
-            if (desktop !== undefined) {
-              if (!currentDesktopIssue()) return;
-              if (!(await desktop.confirmAccepted())) {
-                reportHeld();
-                return;
-              }
-              // The confirmation itself can publish a new owner.
-              landDesktopCreate();
-            } else landBrowserCreate();
+            await settleCreated(response.createdOwner);
           },
           async (error: unknown) => {
             if (desktop === undefined) {
@@ -2878,13 +2909,13 @@ export function useLandingComposerActions(
               return;
             }
             // This arm receives only create failures, never a later attachment,
-            // confirmation or delivery failure. Lost replies keep their pending row.
+            // confirmation or delivery failure.
             if (
               !(error instanceof HostRpcError) ||
               hostWriteFailureOutcome(error, hostId) === "unknown"
             )
-              return;
-            await returnUnissued();
+              await settleUnknownCreate();
+            else await returnUnissued();
           },
         );
       };

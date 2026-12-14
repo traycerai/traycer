@@ -8,7 +8,10 @@ interface SendOwnership {
   granted: boolean;
   exclusive: boolean;
   mounted: number;
-  confirmation: { readonly token: symbol; readonly waiters: Set<() => void> } | null;
+  confirmation: {
+    readonly token: symbol;
+    readonly waiters: Set<() => void>;
+  } | null;
 }
 
 const ownerships = new Map<string, SendOwnership>();
@@ -23,6 +26,32 @@ export function forgetPendingSandboxSendHanded(id: string): void {
 }
 export function pendingSandboxSendHandedHere(id: string): boolean {
   return handedThisSession.has(id);
+}
+
+// A landing that consumed its source and has not finished its create. Its
+// give-back is that landing's to make; anything else waits for it to end.
+const landingsInFlight = new Set<string>();
+const landingListeners = new Set<() => void>();
+
+/** Hold a consumed landing until the returned release runs, once. */
+export function holdPendingSandboxLanding(id: string): () => void {
+  landingsInFlight.add(id);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    landingsInFlight.delete(id);
+    for (const listener of landingListeners) listener();
+  };
+}
+export function pendingSandboxLandingInFlight(id: string): boolean {
+  return landingsInFlight.has(id);
+}
+export function subscribePendingSandboxLandings(
+  listener: () => void,
+): () => void {
+  landingListeners.add(listener);
+  return () => landingListeners.delete(listener);
 }
 
 /**
@@ -116,10 +145,20 @@ function wakeConfirmation(ownership: SendOwnership): void {
 }
 
 /** Keep the driver from taking over during this exact origin's confirmation. */
-export function holdPendingSendConfirmation(id: string, originalCurrent: () => boolean): (() => void) | null {
+export function holdPendingSendConfirmation(
+  id: string,
+  originalCurrent: () => boolean,
+): (() => void) | null {
   const ownership = ownerships.get(id);
-  if (ownership === undefined || !ownership.isCurrent() || !originalCurrent() ||
-      !ownership.exclusive || !ownership.granted || ownership.confirmation !== null) return null;
+  if (
+    ownership === undefined ||
+    !ownership.isCurrent() ||
+    !originalCurrent() ||
+    !ownership.exclusive ||
+    !ownership.granted ||
+    ownership.confirmation !== null
+  )
+    return null;
   const token = Symbol();
   ownership.mounted += 1;
   ownership.confirmation = { token, waiters: new Set() };
@@ -129,12 +168,23 @@ export function holdPendingSendConfirmation(id: string, originalCurrent: () => b
 }
 
 /** Subscribe only while a confirmation is held; a wake must recheck authority. */
-export function waitForPendingSendConfirmation(id: string, wake: () => void): (() => void) | null {
+export function waitForPendingSendConfirmation(
+  id: string,
+  wake: () => void,
+): (() => void) | null {
   const ownership = ownerships.get(id);
   const hold = ownership?.confirmation;
-  if (ownership === undefined || hold === null || hold === undefined || !ownership.isCurrent()) return null;
+  if (
+    ownership === undefined ||
+    hold === null ||
+    hold === undefined ||
+    !ownership.isCurrent()
+  )
+    return null;
   hold.waiters.add(wake);
-  return () => { hold.waiters.delete(wake); };
+  return () => {
+    hold.waiters.delete(wake);
+  };
 }
 
 /** An image upload that outlived its driver no longer owns its delivery. */
@@ -149,19 +199,28 @@ export function ownsPendingSandboxSendExclusively(id: string): boolean {
 }
 
 /** Capture this exact granted reservation; a replacement never inherits it. */
-export function capturePendingSandboxSendReservation(id: string): (() => boolean) | null {
+export function capturePendingSandboxSendReservation(
+  id: string,
+): (() => boolean) | null {
   const ownership = ownerships.get(id);
   if (ownership === undefined) return null;
-  const current = (): boolean => ownerships.get(id) === ownership && ownership.granted && ownership.exclusive;
+  const current = (): boolean =>
+    ownerships.get(id) === ownership &&
+    ownership.granted &&
+    ownership.exclusive;
   return current() ? current : null;
 }
 
 /** Wait only for the reservation already held by this originating send. */
-export async function waitPendingSandboxSendReservation(id: string): Promise<(() => boolean) | null> {
+export async function waitPendingSandboxSendReservation(
+  id: string,
+): Promise<(() => boolean) | null> {
   const ownership = ownerships.get(id);
   if (ownership === undefined || !(await ownership.ready)) return null;
-  const current = (): boolean => ownerships.get(id) === ownership &&
-    ownership.granted && ownership.exclusive;
+  const current = (): boolean =>
+    ownerships.get(id) === ownership &&
+    ownership.granted &&
+    ownership.exclusive;
   return current() ? current : null;
 }
 

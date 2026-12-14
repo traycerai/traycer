@@ -20,6 +20,7 @@ import {
 } from "@/lib/sandboxes/pending-landing-issue-record";
 import type { PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
 import {
+  holdPendingSandboxLanding,
   holdPendingSendConfirmation,
   waitPendingSandboxSendReservation,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
@@ -284,8 +285,10 @@ export function createDesktopLandingHandoff(
       .getState()
       .drafts.filter((row) => row.id === source.row.id).length === 1 &&
     useLandingDraftStore.getState().drafts.includes(source.row);
+  let releaseLanding = (): void => undefined;
   const consume = (): "consumed" | "veto" | "uncertain" => {
     if (!current()) return "veto";
+    releaseLanding = holdPendingSandboxLanding(id);
     try {
       const outcome = useLandingDraftStore
         .getState()
@@ -298,6 +301,7 @@ export function createDesktopLandingHandoff(
       return "uncertain";
     } finally {
       if (witness.consumed) source.runtime.notifyInvalidatedSource();
+      else releaseLanding();
     }
   };
   // Read through a call: a synchronous store or port callback may grant or finish mid-check.
@@ -618,8 +622,12 @@ export function createDesktopLandingHandoff(
       try {
         release?.();
       } finally {
-        if (token !== null)
-          port.finish({ kind: "cancel", pendingId: id, token });
+        try {
+          if (token !== null)
+            port.finish({ kind: "cancel", pendingId: id, token });
+        } finally {
+          releaseLanding();
+        }
       }
     },
   };
