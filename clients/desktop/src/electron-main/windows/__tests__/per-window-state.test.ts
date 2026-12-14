@@ -732,6 +732,170 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     }
   }
 
+  /** A staged source the writer window removed, ready for its retirement. */
+  async function removeStagedSource(filePath: string, signal: AbortSignal) {
+    const opened = await openReturnWindows({ filePath, signal });
+    const { accounts, bind, sends, session, store, windows } = opened;
+    const draft = {
+      ...pendingReturnDraft("owed"),
+      closed: false,
+      runSettingsKey: "owed-key",
+      mirrorHostId: "owed-host",
+    };
+    const pendingId = "pending-owed";
+    const source = {
+      draftId: draft.id,
+      windowId: "writer",
+      ownershipEpoch: null,
+      clearRevision: 0,
+    };
+    sends.bindDraftAccountSession(session);
+    sends.load();
+    await bind("writer");
+    const { admissionId } = accounts.current();
+    await windows.update("writer", {
+      landingAdmissionId: admissionId,
+      landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
+      landingLineageEdits: [
+        { kind: "link", draftId: draft.id, predecessor: "owed-key" },
+      ],
+    });
+    await store.flush();
+    const expected = windows.get("writer").landingDrafts[0];
+    if (expected === undefined) throw new Error("missing staged draft");
+    expect(
+      await windows.removeStagedLandingDraft(
+        "writer",
+        "alice",
+        admissionId,
+        0,
+        expected,
+        () => true,
+      ),
+    ).toBe(true);
+    return {
+      ...opened,
+      draft,
+      retire: () =>
+        windows.retireStagedLandingSource(
+          "writer",
+          "alice",
+          admissionId,
+          pendingId,
+          source,
+          "owed-host",
+          () => true,
+        ),
+      /** The driver's proof that this send's source is retired. */
+      proven: (state: typeof opened) =>
+        state.windows.stagedLandingSourceRetired(
+          "writer",
+          "alice",
+          state.accounts.current().admissionId,
+          pendingId,
+          source,
+        ),
+    };
+  }
+
+  it("records a committed staged retirement's lineage once its window binds again", async ({
+    signal,
+  }) => {
+    const filePath = join(tempDir, "desktop-windows.json");
+    const run = async () => {
+      const owed = await removeStagedSource(filePath, signal);
+      try {
+        // The window's binding ends as the ledger commits the retirement.
+        const stop = owed.sends.onRetirementChange(() => {
+          if (owed.sends.retiredState(owed.draft.id) === "retired")
+            owed.accounts.forgetWindow("writer");
+        });
+        try {
+          expect(await owed.retire()).toBe(false);
+        } finally {
+          stop();
+        }
+        expect(owed.sends.retiredState(owed.draft.id)).toBe("retired");
+        expect(owed.proven(owed)).toBe(false);
+
+        await owed.bind("writer");
+        await owed.sends.flushLandingRetirementsAtQuit();
+        expect(owed.proven(owed)).toBe(true);
+      } finally {
+        await owed.close();
+      }
+    };
+    retirementRun = run();
+    await retirementRun;
+  });
+
+  it("writes a refused staged lineage again on the retirement timer", async ({
+    signal,
+  }) => {
+    const filePath = join(tempDir, "desktop-windows.json");
+    const run = async () => {
+      const owed = await removeStagedSource(filePath, signal);
+      try {
+        const update = owed.windows.update.bind(owed.windows);
+        // Main refuses the lineage edit once, as it does a write it cannot admit.
+        vi.spyOn(owed.windows, "update").mockImplementationOnce(
+          async (windowId, patch) => {
+            const { landingLineageEdits: _refused, ...rest } = patch;
+            return { ...(await update(windowId, rest)), landingRejected: true };
+          },
+        );
+        expect(await owed.retire()).toBe(false);
+        expect(owed.proven(owed)).toBe(false);
+        if (owed.retryClock === null) throw new Error("missing retry clock");
+
+        owed.retryClock.advance(1_000);
+        await owed.sends.flushLandingRetirementsAtQuit();
+        expect(owed.proven(owed)).toBe(true);
+      } finally {
+        await owed.close();
+      }
+    };
+    retirementRun = run();
+    await retirementRun;
+  });
+
+  it("completes a committed staged retirement's lineage after a reopen", async ({
+    signal,
+  }) => {
+    const filePath = join(tempDir, "desktop-windows.json");
+    const run = async () => {
+      const owed = await removeStagedSource(filePath, signal);
+      try {
+        const update = owed.windows.update.bind(owed.windows);
+        vi.spyOn(owed.windows, "update").mockImplementationOnce(
+          async (windowId, patch) => {
+            const { landingLineageEdits: _refused, ...rest } = patch;
+            return { ...(await update(windowId, rest)), landingRejected: true };
+          },
+        );
+        expect(await owed.retire()).toBe(false);
+        expect(owed.sends.retiredState(owed.draft.id)).toBe("retired");
+      } finally {
+        await owed.close();
+      }
+
+      // The app restarts with the ledger retired and the lineage never written.
+      const cold = await openReturnWindows({ filePath, signal });
+      try {
+        cold.sends.bindDraftAccountSession(cold.session);
+        cold.sends.load();
+        expect(owed.proven(cold)).toBe(false);
+        await cold.bind("writer");
+        await cold.store.flush();
+        expect(owed.proven(cold)).toBe(true);
+      } finally {
+        await cold.close();
+      }
+    };
+    retirementRun = run();
+    await retirementRun;
+  });
+
   it("checks staged source absence from a sibling across a cold reopen", async () => {
     const filePath = join(tempDir, "desktop-windows.json");
     const original = { ...pendingReturnDraft("original"), closed: false };
