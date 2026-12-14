@@ -1,3 +1,4 @@
+import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   claimMarkedPendingDispatch,
   markedDispatchRetryable,
@@ -614,6 +615,7 @@ function settleLeftMarkedSend(input: {
       },
       sameAccount,
     ).then((returned) => {
+      logLandingSendStop("left-send", { pendingId: send.id, step: "return", returned });
       if (!returned) {
         retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
         return;
@@ -626,32 +628,42 @@ function settleLeftMarkedSend(input: {
     });
   };
   // A draft main proves another send took is not given back as a second copy.
-  const giveBack = (): void => {
+  const giveBack = (reason: string): void => {
+    logLandingSendStop("left-send", { pendingId: send.id, step: "give-back", reason });
     void dropTakenSourceMarkedSend(send.id, sameAccount).then((dropped) => {
       if (!dropped) returnToDrafts();
     });
   };
   if (pendingSandboxLandingIssue(send.id) === "never") {
-    giveBack();
+    giveBack("never-issued");
     return;
   }
-  const undecided = (): void => {
+  const undecided = (reason: string): void => {
     const left = send.createdAt + HELD_LANDING_SEND_DEADLINE_MS - Date.now();
-    if (left <= 0) giveBack();
+    if (left <= 0) giveBack(reason);
     else retryIn(Math.min(UNCONFIRMED_LOOKUP_RETRY_MS, left));
   };
   if (client === null) {
-    undecided();
+    undecided("no-client");
     return;
   }
   void probeEpicExistence(client, send.epicId).then((verdict) => {
+    logLandingSendStop("left-send", {
+      pendingId: send.id,
+      step: "lookup",
+      verdict,
+      current: isCurrent(),
+    });
     if (!isCurrent()) return;
     if (verdict === "exists")
       void confirmExistingMarkedSend(send.id, sameAccount).then((confirmed) => {
-        if (!confirmed) retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
+        if (!confirmed) {
+          logLandingSendStop("left-send", { pendingId: send.id, step: "confirm-existing-held" });
+          retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
+        }
       });
-    else if (verdict === "absent") giveBack();
-    else undecided();
+    else if (verdict === "absent") giveBack("absent");
+    else undecided("lookup-undecided");
   });
 }
 

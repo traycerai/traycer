@@ -1,3 +1,4 @@
+import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import {
   accountWriteLifetimeCurrent,
@@ -72,6 +73,12 @@ export interface RecordedPendingLandingReturn {
   readonly expectedSend: PendingSandboxSend;
 }
 
+/** Log a recorded return main did not finish, and hold it. */
+function heldReturn(pendingId: string, check: number): "held" {
+  logLandingSendStop("finish-recorded-held", { pendingId, check });
+  return "held";
+}
+
 /** Finish only the recorded return while this exact exclusive reservation is held. */
 export async function finishRecordedPendingLandingReturn(
   request: RecordedPendingLandingReturn,
@@ -85,7 +92,7 @@ export async function finishRecordedPendingLandingReturn(
     send.userId === null ||
     !reservationCurrent()
   )
-    return "held";
+    return heldReturn(id, 1);
   const accountId = send.userId;
   const name = persistKey(STORE_KEYS.pendingSandboxSend);
   const key = recordMapStorageKey(name, id);
@@ -102,12 +109,12 @@ export async function finishRecordedPendingLandingReturn(
         expectedRevision,
       })
     )
-      return "held";
+      return heldReturn(id, 2);
     const authority = captureRecordedReturnAuthority(
       accountId,
       expectedRevision,
     );
-    if (authority === null) return "held";
+    if (authority === null) return heldReturn(id, 3);
     const stable = (): boolean => authority() && reservationCurrent();
     let selected = send;
     const sourceCurrent = (): boolean => {
@@ -130,7 +137,7 @@ export async function finishRecordedPendingLandingReturn(
         return false;
       }
     };
-    if (!sourceCurrent()) return "held";
+    if (!sourceCurrent()) return heldReturn(id, 4);
     if (!priorCurrent()) return "initiator-ended";
     const prepared = await port.prepare({
       pendingId: id,
@@ -138,14 +145,14 @@ export async function finishRecordedPendingLandingReturn(
       clearRevision: expectedRevision,
       expectedRaw,
     });
-    if (prepared.kind !== "prepared") return "held";
+    if (prepared.kind !== "prepared") return heldReturn(id, 5);
     token = prepared.token;
-    if (!sourceCurrent()) return "held";
+    if (!sourceCurrent()) return heldReturn(id, 6);
     // The finally cancels this token before the caller hands the intent on.
     if (!priorCurrent()) return "initiator-ended";
     const outcome = port.finish({ kind: "finish", pendingId: id, token });
     if (outcome !== "committed" && outcome !== "committed-notify-failed")
-      return "held";
+      return heldReturn(id, 7);
     token = null;
     // The write is committed even if this renderer cannot finish its local cleanup.
     clearCommittedReturn(
@@ -157,7 +164,7 @@ export async function finishRecordedPendingLandingReturn(
     requestUndeliveredSendsReload(name);
     return "committed";
   } catch {
-    return "held";
+    return heldReturn(id, 8);
   } finally {
     if (token !== null) cancelPreparedReturn(port, id, token);
   }

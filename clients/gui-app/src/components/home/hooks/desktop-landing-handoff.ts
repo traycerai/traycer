@@ -12,6 +12,7 @@ import {
   requestUndeliveredSendsReload,
   type PendingLandingReturnPort,
 } from "@/lib/persist/undelivered-sends-port";
+import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import { pendingLandingMarkerMatch } from "@/lib/sandboxes/pending-landing-marker";
 import { pendingLandingSourceContent } from "@/lib/sandboxes/pending-landing-source-content";
 import {
@@ -294,13 +295,18 @@ export function createDesktopLandingHandoff(
     useLandingDraftStore.getState().drafts.includes(source.row);
   let releaseLanding = (): void => undefined;
   const consume = (): "consumed" | "veto" | "uncertain" => {
-    if (!current()) return "veto";
+    if (!current()) {
+      logLandingSendStop("consume-vetoed", { pendingId: id, check: "stale" });
+      return "veto";
+    }
     releaseLanding = holdPendingSandboxLanding(id);
     try {
       const outcome = useLandingDraftStore
         .getState()
         .consumeDraftForHandoff(source.row, current, source.claim, witness);
       if (witness.consumed) state = "consumed";
+      if (outcome !== "consumed")
+        logLandingSendStop("consume-vetoed", { pendingId: id, check: outcome });
       return outcome;
     } catch {
       if (witness.consumed) state = "consumed";
@@ -399,33 +405,48 @@ export function createDesktopLandingHandoff(
       expectedStageRaw: storedStageRaw,
       writeAdmissionId: source.writeAdmissionId,
     });
+  /** The first check that leaves the issue not current, in order; `null` while it holds. */
+  const issueStop = (): string | null => {
+    if (!receipt) return "no-receipt";
+    if (sourceToken === null) return "no-token";
+    if (!exactLive()) return "records-changed";
+    if (!port.sourceCurrent(id, sourceToken)) return "source-not-current";
+    if (sourceRetired && !retirementCurrent()) return "retirement-not-current";
+    if (!sourceRetired && !sourceAbsent()) return "source-present";
+    if (!port.sourceCurrent(id, sourceToken)) return "source-not-current";
+    if (!exactLive()) return "records-changed";
+    return null;
+  };
+  let loggedIssueStop: string | null = null;
   const issueCurrent = (): boolean => {
+    let stop: string | null;
     try {
-      return (
-        receipt &&
-        sourceToken !== null &&
-        exactLive() &&
-        port.sourceCurrent(id, sourceToken) &&
-        (sourceRetired ? retirementCurrent() : sourceAbsent()) &&
-        port.sourceCurrent(id, sourceToken) &&
-        exactLive()
-      );
+      stop = issueStop();
     } catch {
-      return false;
+      stop = "threw";
     }
+    // One line per change of reason: the check is asked again and again.
+    if (stop !== null && stop !== loggedIssueStop)
+      logLandingSendStop("issue-not-current", { pendingId: id, check: stop });
+    loggedIssueStop = stop;
+    return stop === null;
   };
   const scopeStable = (): boolean => !finished && witness.consumed && stable();
+  const refuseRemoval = (check: number): false => {
+    logLandingSendStop("remove-source-refused", { pendingId: id, check });
+    return false;
+  };
   const removeSource = (): Promise<boolean> => {
     if (removal !== null) return removal;
     removal = (async () => {
       try {
-        if (!scopeStable()) return false;
+        if (!scopeStable()) return refuseRemoval(1);
         const exclusive = await waitPendingSandboxSendReservation(id);
         if (exclusive === null || !reservationCurrent() || !scopeStable())
-          return false;
+          return refuseRemoval(2);
         granted = exclusive;
         if (!selectEquivalent() || !exactLive() || storedStageRaw === null)
-          return false;
+          return refuseRemoval(3);
         const answer = await port.removeSource({
           kind: "remove-source",
           pendingId: id,
@@ -437,16 +458,16 @@ export function createDesktopLandingHandoff(
           expectedSource: expected,
           command: source.command,
         });
-        if (answer.kind !== "source-removed") return false;
+        if (answer.kind !== "source-removed") return refuseRemoval(4);
         if (finished || !exactLive() || !sourceAbsent() || !exactLive()) {
           port.finish({ kind: "cancel", pendingId: id, token: answer.token });
-          return false;
+          return refuseRemoval(5);
         }
         sourceToken = answer.token;
         receipt = true;
         return issueCurrent();
       } catch {
-        return false;
+        return refuseRemoval(6);
       }
     })();
     return removal;
@@ -559,6 +580,10 @@ export function createDesktopLandingHandoff(
       /* The uncertain record stays held. */
     }
   };
+  const refuseConfirmation = (check: number): false => {
+    logLandingSendStop("confirm-refused", { pendingId: id, check });
+    return false;
+  };
   const confirmAccepted = (): Promise<boolean> => {
     if (confirmation !== null) return confirmation;
     confirmation = Promise.resolve().then(async () => {
@@ -566,12 +591,12 @@ export function createDesktopLandingHandoff(
       let confirmed = false;
       try {
         if (!issueCurrent() || storedStageRaw === null || selectedSendSettled())
-          return false;
+          return refuseConfirmation(1);
         const previous = selectedSend;
         const next: PendingSandboxSend = { ...previous, epicConfirmed: true };
         const nextRaw = JSON.stringify(pendingSandboxSendStorageRecord(next));
         if (!confirmedRecordIssuable(nextRaw) || !holdConfirmation())
-          return false;
+          return refuseConfirmation(2);
         const token = sourceToken;
         if (
           token === null ||
@@ -583,15 +608,17 @@ export function createDesktopLandingHandoff(
           finished ||
           sourceToken !== token
         )
-          return false;
+          return refuseConfirmation(3);
         sourceRetired = true;
-        if (!issueCurrent()) return false;
+        if (!issueCurrent()) return refuseConfirmation(4);
         attempted = true;
-        if (!swapConfirmedToken(token, storedStageRaw)) return false;
+        if (!swapConfirmedToken(token, storedStageRaw))
+          return refuseConfirmation(5);
         confirmed = settleConfirmedSend(previous, next, nextRaw);
+        if (!confirmed) logLandingSendStop("confirm-refused", { pendingId: id, check: 6 });
         return confirmed;
       } catch {
-        return false;
+        return refuseConfirmation(7);
       } finally {
         if (attempted && !confirmed) reloadUncertainConfirmation();
       }
@@ -609,7 +636,14 @@ export function createDesktopLandingHandoff(
     unwindBeforeConsume: () => state === "pre" && input.unwind(),
     markCreateIssued: () => recordPendingSandboxLandingIssue(id, "issued"),
     recoverUnissued: () => {
-      if (state !== "consumed" || !stable()) return Promise.resolve(false);
+      if (state !== "consumed" || !stable()) {
+        logLandingSendStop("recover-unissued-refused", {
+          pendingId: id,
+          state,
+          stable: stable(),
+        });
+        return Promise.resolve(false);
+      }
       // Proven never sent: held or not, this send goes back without a lookup.
       recordPendingSandboxLandingIssue(id, "never");
       return returnUnissuedLandingSandboxSend({
