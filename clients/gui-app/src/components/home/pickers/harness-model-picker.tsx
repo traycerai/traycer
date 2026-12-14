@@ -1,4 +1,5 @@
 import { useStore } from "zustand";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
 import {
   maxModeTooltipCopy,
@@ -129,7 +130,7 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import type { HostQueryResult } from "@/hooks/host/use-host-query";
+import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import {
   hostLabelAtSentenceStart,
   useHostReachability,
@@ -994,7 +995,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   useRefreshProviderListOnAmbientSignOut(
     runTargetReadiness.hostId,
     ambientSignOutAt,
-    providersQuery.refetch,
   );
   // `focusTab` is the caller's, not this function's: a CTA that promises a
   // specific destination ("Set up CLI" -> the CLI candidates on General) has to
@@ -2066,17 +2066,24 @@ function useBrowsedProviderCatalogEntry(input: {
 function useRefreshProviderListOnAmbientSignOut(
   hostId: string | null,
   signedOutAt: number,
-  refetch: HostQueryResult<ProvidersListResponse>["refetch"],
 ): void {
+  const queryClient = use(QueryClientContext);
   const refreshedThroughByHost = useRef(new Map<string, number>());
   useEffect(() => {
-    if (hostId === null) return;
+    if (hostId === null || queryClient === undefined) return;
     const refreshedThrough = refreshedThroughByHost.current.get(hostId) ?? 0;
     if (signedOutAt > refreshedThrough) {
       refreshedThroughByHost.current.set(hostId, signedOutAt);
-      void refetch({ cancelRefetch: true });
+      const target = { queryKey: providersListQueryKey(hostId), exact: true };
+      // Refetch alone joins an in-flight first read. Cancel that snapshot
+      // before invalidating the captured host's list.
+      void queryClient
+        .cancelQueries(target)
+        .then(() =>
+          queryClient.invalidateQueries(target, { cancelRefetch: false }),
+        );
     }
-  }, [hostId, refetch, signedOutAt]);
+  }, [hostId, queryClient, signedOutAt]);
 }
 
 /**
