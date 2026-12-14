@@ -83,28 +83,21 @@ function sameSelectedBoard(
   );
 }
 
+/**
+ * The board's text after an edit: its text before, with the edit's splices
+ * applied. Null unless the result hashes to the edit's new file, so nothing
+ * draws from text the file does not have, and never a throw: a comment's
+ * submission waits on this.
+ */
 async function computeAdoptedText(
   before: string,
   splices: AnchoredDraftTidInsertion["splices"],
   expectedSha256: string,
 ): Promise<{ readonly sha256: string; readonly text: string } | null> {
   let text = before;
-  let upperBound = before.length;
-  for (const splice of splices.toSorted(
-    (a, b) => b.start - a.start || b.end - a.end,
-  )) {
-    if (
-      !(
-        splice.start >= 0 &&
-        splice.end >= splice.start &&
-        splice.end <= upperBound
-      )
-    )
-      return null;
+  for (const splice of splices.toSorted((a, b) => b.start - a.start))
     text =
       text.slice(0, splice.start) + splice.replacement + text.slice(splice.end);
-    upperBound = splice.start;
-  }
   try {
     const digest = await crypto.subtle.digest(
       "SHA-256",
@@ -232,9 +225,9 @@ export function CanvasSelectionProvider(
           .catch(() => false);
         if (!shifted) return;
       }
-      // Compute the adopted revision's text locally so pins and the comment
-      // index see the new id immediately rather than waiting for the host to
-      // report and serve the edited file.
+      // The pins and the comment list see the new id as the box closes,
+      // rather than once the host has reported the new file and it has been
+      // read. A board adopting a second id before that builds on the first.
       const beforeText =
         adoptedFrameText(entry) ??
         queryClient.getQueryData<CanvasBoardDocument>(
