@@ -2796,8 +2796,8 @@ export class PerWindowState {
    * A window closed while others stay open. Its drafts are often the only
    * copy (a moved or device-only draft has no other), so they go, closed, to
    * the first surviving window of the same account, where Drafts lists them.
-   * With no such window the account keeps them under this window. A draft
-   * whose Send or move holds it stays with that operation.
+   * The account keeps them under this window if there is no such survivor
+   * or a move is still waiting for admission. Send handles its own retirements.
    */
   closeWindow(windowId: string, survivors: readonly string[]): void {
     if (this.handOffClosingDrafts(windowId, survivors)) this.clear(windowId);
@@ -2815,27 +2815,26 @@ export class PerWindowState {
       (binding === undefined || !this.isLandingBound(windowId))
     )
       return false;
-    const moving = new Set(this.pendingLandingMoves.values());
-    const held = this.reconcileLandingSnapshot(
+    const waiting = new Set(this.pendingLandingMoves.values());
+    const owned = this.reconcileLandingSnapshot(
       this.storedSnapshot(windowId),
       "store",
     ).landingDrafts.filter(({ id }) => {
       const owner = this.transferredDrafts.get(id);
-      return (
-        !moving.has(id) && (owner === undefined || owner.windowId === windowId)
-      );
+      return owner === undefined || owner.windowId === windowId;
     });
-    // Before the delivery ledger is ready a row's fate is unknown, so the
-    // account keeps every row under this window rather than lose one.
+    // A waiting destination has only the ID. Closing the source cancels the
+    // move, so keep its row here as we do for an unreadable delivery ledger.
     if (
-      held.some(
+      owned.some(
         ({ id }) =>
-          this.landingDraftMoveAdmission(windowId, id) === "unknown" &&
+          (waiting.has(id) ||
+            this.landingDraftMoveAdmission(windowId, id) === "unknown") &&
           this.delivered?.hasPendingRetirement?.(id) !== true,
       )
     )
       return false;
-    const drafts = held.filter(({ id }) => this.handsOff(windowId, id));
+    const drafts = owned.filter(({ id }) => this.handsOff(windowId, id));
     if (drafts.length === 0) return true;
     const target = survivors.find(
       (id) =>
