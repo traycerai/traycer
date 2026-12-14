@@ -1147,6 +1147,11 @@ export function captureRestoredFolderSeedLifetime(): AccountWriteLifetime {
   return captureLifetime("folder-seed");
 }
 
+/** Owns a stopped handoff across the same account's first matching admission. */
+export function captureStagedHandoffLifetime(): AccountWriteLifetime {
+  return captureLifetime("folder-seed");
+}
+
 function captureLifetime(kind: AccountWriteKind): AccountWriteLifetime {
   const accountId = accountBackend.boundTarget()?.accountId ?? null;
   return {

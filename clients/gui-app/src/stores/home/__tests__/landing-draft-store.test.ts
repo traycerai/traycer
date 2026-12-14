@@ -81,7 +81,6 @@ import {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type {
   DesktopJsonValue,
-  DesktopPerWindowLandingDraft,
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
@@ -337,6 +336,47 @@ describe("useLandingDraftStore", () => {
     resetDraftMirrorCoordinatorForTests();
   });
 
+  it("adds a newly released draft without replacing an existing retained draft's local view", () => {
+    const existing = {
+      id: "existing",
+      content: desktopTextContent("existing edit"),
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+      closed: null,
+      retainedEdit: true as const,
+    };
+    const released = {
+      ...existing,
+      id: "released",
+      content: desktopTextContent("released edit"),
+    };
+    applyLandingDraftDesktopProjection(
+      emptyWindowSnapshot({
+        landingAccountChanged: true,
+        landingDrafts: [existing],
+        activeLandingDraftId: "existing",
+      }),
+    );
+    useLandingDraftStore.getState().closeDraft("existing");
+    expect(useLandingDraftStore.getState().drafts[0]?.closed).toBe(true);
+
+    applyLandingDraftDesktopProjection(
+      emptyWindowSnapshot({
+        landingDrafts: [existing, released],
+        landingDraftsRestored: ["existing", "released"],
+        landingDraftsRestoredIfMissing: true,
+      }),
+    );
+
+    const drafts = useLandingDraftStore.getState().drafts;
+    expect(drafts.find(({ id }) => id === "existing")?.closed).toBe(true);
+    expect(drafts.find(({ id }) => id === "released")?.content).toEqual(
+      textContent("released edit"),
+    );
+  });
+
   describe("a New task or New factory draft stays on this device", () => {
     const INTRO: LandingDraftIntro = {
       kind: "factory",
@@ -456,63 +496,53 @@ describe("useLandingDraftStore", () => {
       expect(unadopted).not.toContain(marked);
     });
 
-    it("is projected to this device's other windows with its marker, and comes back from the projection", () => {
-      const patches: DesktopPerWindowStatePatch[] = [];
-      setLandingDraftDesktopProjectionBridge({
-        update: (patch) => {
-          patches.push(patch);
-          return Promise.resolve();
-        },
-        flush: () => Promise.resolve(),
-        dispose: () => undefined,
-      });
-      try {
-        const id = useLandingDraftStore.getState().createDraft(null);
-        useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
-        useLandingDraftStore.getState().setDraftIntro(id, INTRO);
-        // The row as this device's other windows build it from the edits:
-        // the draft's create, then each set's content and device-only part.
-        const edits = patches.flatMap((p) => p.landingDraftEdits ?? []);
-        const created = edits.find(
-          (edit) => edit.kind === "create" && edit.draft.id === id,
-        );
-        if (created?.kind !== "create") {
-          throw new Error("the draft was not projected");
-        }
-        let projected: DesktopPerWindowLandingDraft = created.draft;
-        for (const edit of edits) {
-          if (edit.kind !== "set" || edit.draftId !== id) continue;
-          const { content, deviceOnly } = edit.fields;
-          projected = {
-            ...projected,
-            ...(content === undefined ? {} : { content }),
-            ...(deviceOnly === undefined || deviceOnly === null
-              ? {}
-              : { deviceOnly }),
-          };
-        }
-        // No content of its own: a reader that predates it (main's window
-        // store, an older renderer) drops the row whole.
-        expect(projected).toMatchObject({
-          content: null,
-          deviceOnly: { content: TYPED, intro: INTRO },
-        });
-        const outbound = [projected];
+    const task: LandingDraftIntro = {
+      ...INTRO,
+      kind: "task",
+      badgeColor: null,
+    };
+    const pending: LandingDraftIntro = { ...task, provisional: true };
 
-        useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-        applyLandingDraftDesktopProjection({
-          epicTabs: [],
-          activeTabId: null,
-          canvasByTabId: {},
-          landingDrafts: outbound,
-          activeLandingDraftId: null,
-        });
+    it.each([
+      { name: "a factory", initial: INTRO, expected: INTRO },
+      { name: "a provisional task", initial: pending, expected: pending },
+      { name: "a confirmed task", initial: pending, expected: task },
+    ])(
+      "preserves the marker for $name through close and desktop reload",
+      async ({ initial, expected }) => {
+        const main = projectToMainWindow();
+        try {
+          const { createDraft, setDraftContent, setDraftIntro, closeDraft } =
+            useLandingDraftStore.getState();
+          const id = createDraft(null);
+          setDraftContent(id, TYPED, null);
+          setDraftIntro(id, initial);
+          const open = await main.saved();
+          expect(open.landingDrafts[0]?.deviceOnly).toStrictEqual({
+            content: TYPED,
+            intro: initial,
+          });
 
-        expect(introOf(id)).toEqual(INTRO);
-      } finally {
-        setLandingDraftDesktopProjectionBridge(null);
-      }
-    });
+          if (initial !== expected) setDraftIntro(id, expected);
+          closeDraft(id);
+          const saved = await main.saved();
+          const row = saved.landingDrafts.find((draft) => draft.id === id);
+          expect(row?.closed).toBe(true);
+          expect(row?.content).toBeNull();
+          expect(row?.deviceOnly).toStrictEqual({
+            content: TYPED,
+            intro: expected,
+          });
+
+          resetStore();
+          applyLandingDraftDesktopProjection(saved);
+          expect(introOf(id)).toStrictEqual(expected);
+          expect(contentOf(id)).toEqual(TYPED);
+        } finally {
+          setLandingDraftDesktopProjectionBridge(null);
+        }
+      },
+    );
 
     it("comes back from its own key after a reload, beside the drafts an older build kept", async () => {
       const marked = useLandingDraftStore.getState().createDraft(null);

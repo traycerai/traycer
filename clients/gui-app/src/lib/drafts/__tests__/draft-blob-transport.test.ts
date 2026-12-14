@@ -1,5 +1,6 @@
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import {
+  draftMirrorAttemptSignal,
   draftMirrorRequestLifetime,
   draftMirrorWriteSignal,
 } from "@/lib/drafts/draft-mirror-write-lifetime";
@@ -1224,6 +1225,77 @@ describe("draft blob transport", () => {
     expect(await third).toEqual([w]);
     expect(calls()).toBe(4);
     expect(draftBlobUploadsInFlight(HOST)).toBe(0);
+  });
+
+  it("releases an expired queued upload so the next live attempt can take the slot", async () => {
+    const first = await putAndEnd(startImageWrite(), pngBytesTagged(230));
+    const second = await putAndEnd(startImageWrite(), pngBytesTagged(231));
+    const third = await putAndEnd(startImageWrite(), pngBytesTagged(232));
+    const expired = await putAndEnd(startImageWrite(), pngBytesTagged(233));
+    const live = await putAndEnd(startImageWrite(), pngBytesTagged(234));
+    const { client, calls, resolveDigest, releaseAll } = digestGatingClient();
+    const attempt = new AbortController();
+    const nextAttempt = new AbortController();
+    try {
+      const occupied = putDraftBlobs(
+        HOST,
+        client,
+        [first, second, third],
+        OWNER,
+      );
+      await vi.waitFor(() => expect(calls()).toBe(3));
+      expect(draftBlobUploadsInFlight(HOST)).toBe(3);
+
+      const queued = putDraftBlobsWithProgress({
+        hostId: HOST,
+        client,
+        hashes: [expired],
+        ownerUserId: OWNER,
+        writeSignal: draftMirrorAttemptSignal(attempt.signal),
+        onProgress: null,
+      });
+      expect(calls()).toBe(3);
+      let queuedFinished = false;
+      void queued.then(
+        () => {
+          queuedFinished = true;
+        },
+        () => {
+          queuedFinished = true;
+        },
+      );
+      attempt.abort();
+      await vi.waitFor(() => expect(queuedFinished).toBe(true));
+      expect(await queued).toEqual([]);
+      expect(calls()).toBe(3);
+      expect(draftBlobUploadsInFlight(HOST)).toBe(3);
+
+      const next = putDraftBlobsWithProgress({
+        hostId: HOST,
+        client,
+        hashes: [live],
+        ownerUserId: OWNER,
+        writeSignal: draftMirrorAttemptSignal(nextAttempt.signal),
+        onProgress: null,
+      });
+      resolveDigest(first);
+      await vi.waitFor(() => expect(calls()).toBe(4));
+      expect(draftBlobUploadsInFlight(HOST)).toBe(3);
+      expect(localReadMocks.getImageBytes).not.toHaveBeenCalledWith(expired);
+      resolveDigest(live);
+      resolveDigest(second);
+      resolveDigest(third);
+      expect(await next).toEqual([live]);
+      expect([...(await occupied)].sort()).toEqual(
+        [first, second, third].sort(),
+      );
+      expect(calls()).toBe(4);
+      expect(draftBlobUploadsInFlight(HOST)).toBe(0);
+    } finally {
+      attempt.abort();
+      nextAttempt.abort();
+      releaseAll();
+    }
   });
 
   it("a caller joining a flight that holds the gate's last slots neither takes a slot nor re-uploads the digest once the flight lands", async () => {

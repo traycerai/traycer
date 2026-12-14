@@ -1,7 +1,9 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render as renderComponent,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -11,10 +13,21 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type {
   ProviderCliState,
   ProviderProfile,
@@ -22,9 +35,33 @@ import type {
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
+import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-landing-composer-actions";
+import type {
+  LandingComposerActions,
+  LandingComposerSubmitArgs,
+  LandingPlacementRefusal,
+  LandingStagedSandboxTaskArgs,
+} from "@/components/home/hooks/use-landing-composer-actions";
+import {
+  createAccountHost,
+  type AccountHost,
+} from "@/lib/host/__tests__/account-host-fixtures";
+import { authQueryKeys } from "@/lib/query-keys";
+import { startHeldLandingSends } from "@/lib/epics/held-landing-sends";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import { openBoundLandingWindow } from "@/components/home/__tests__/bound-landing-window.fixture";
+import { flushLandingDraftProjection } from "@/stores/home/landing-draft-store";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
+import * as landingImageStore from "@/lib/composer/landing-image-store";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { draftBlobUploadsInFlight } from "@/lib/drafts/draft-blob-transport";
+import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ComposerControls } from "@/lib/commands/composer-controls-registry";
 
@@ -52,6 +89,8 @@ const host = vi.hoisted(() => ({
   toolbar: null as ComposerToolbarStore | null,
   controls: null as ComposerControls | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
+  editorJSON: null as JsonContent | null,
+  installEditorDuringRender: false,
   installEditor: null as (() => void) | null,
   snapshot: null as (() => void) | null,
   /** The sandbox's own Traycer list: `undefined` while it loads. */
@@ -64,21 +103,59 @@ const host = vi.hoisted(() => ({
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   startTask: vi.fn<(args: LandingStagedSandboxTaskArgs) => null>(),
-  submit: vi.fn(),
+  submit:
+    vi.fn<
+      (args: LandingComposerSubmitArgs) => LandingPlacementRefusal | null
+    >(),
+  realSubmit: null as
+    | ((args: LandingComposerSubmitArgs) => LandingPlacementRefusal | null)
+    | null,
   clearEditor: vi.fn(),
   providers: undefined as ReadonlyArray<ProviderCliState> | undefined,
   providersStatus: "success" as "pending" | "error" | "success",
   providersStale: false,
   providersFetchStatus: "idle" as "idle" | "fetching",
+  /** Whether a host here can take the task, or the stage must provide one first. */
+  placementAdmits: true,
   /** Set only where a setup draft's Send records its task on the origin host. */
   binding: null as RecordBinding | null,
+  writePressBinding: null as HostRuntimeBinding<HostRpcRegistry> | null,
+  placementHostId: null as string | null,
+  placementClient: null as HostClient<HostRpcRegistry> | null,
   recordClient: null as SetupOriginClient | null,
   environments: null as ReadonlyArray<SetupOriginEnvironment> | null,
 }));
 
 const PLACEMENT_CLIENT = vi.hoisted(() => ({ hostId: "host-test" }));
+const actualActionHook = vi.hoisted(() => ({
+  current: null as
+    | ((target: LandingPlacementTarget) => LandingComposerActions)
+    | null,
+}));
+type ActualLandingComposerActionsHook = (
+  target: LandingPlacementTarget,
+) => LandingComposerActions;
+
+interface ActualLandingComposerActionsModule {
+  readonly useLandingComposerActions: ActualLandingComposerActionsHook;
+}
+
+function isActualLandingComposerActionsModule(
+  value: unknown,
+): value is ActualLandingComposerActionsModule {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "useLandingComposerActions" in value &&
+    typeof value.useLandingComposerActions === "function"
+  );
+}
 const HOST_ID = "host-test";
 const SURFACE = "landing:window-test";
+let actionAccountHost: AccountHost | null = null;
+let actionSignIn: RealSignInBinding | null = null;
+let stopHeldLandingSends: (() => void) | null = null;
+const actionTestDisposers = new Set<() => void>();
 
 function modelOption(harnessId: GuiHarnessId, slug: string): ModelOption {
   return {
@@ -202,6 +279,8 @@ vi.mock("@/components/home/composer/composer-body", async () => {
     ComposerBody: (props: ComposerBodyProps) => {
       host.toolbar = props.toolbarStore;
       host.editContent = props.onDocumentChange;
+      if (host.installEditorDuringRender && props.editorRef.current === null)
+        props.editorRef.current = editorHandle();
       host.installEditor = () => {
         props.editorRef.current = editorHandle();
       };
@@ -241,19 +320,19 @@ vi.mock("@/components/home/composer/composer-body", async () => {
     },
   };
 });
-
 vi.mock("@/hooks/host/use-composer-placement", () => ({
   useComposerPlacement: () => ({
     pin: {
       selection: null,
       setSelection: () => undefined,
-      resolvedHostId: HOST_ID,
+      resolvedHostId: host.placementHostId ?? HOST_ID,
+      readResolvedHostId: () => host.placementHostId ?? HOST_ID,
       isPinned: false,
       latchOnFirstUse: () => undefined,
     },
     target: {
-      resolvedHostId: HOST_ID,
-      client: PLACEMENT_CLIENT,
+      resolvedHostId: host.placementHostId ?? HOST_ID,
+      client: host.placementClient ?? PLACEMENT_CLIENT,
       hostLabel: "Local",
       isPinned: false,
       namedHostDead: false,
@@ -270,17 +349,27 @@ vi.mock(
     useComposerSurfaceHostKey: () => SURFACE,
   }),
 );
-vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
-  useLandingComposerActions: () => ({
-    resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
-    admitIntroDraft: () => null,
-    submit: host.submit,
-    startTaskOnStagedSandbox: host.startTask,
-    placementAdmitsTask: () => true,
-    isPending: false,
-    attachmentUpload: null,
-  }),
-}));
+vi.mock(
+  "@/components/home/hooks/use-landing-composer-actions",
+  async (importOriginal) => {
+    const candidate: unknown = await importOriginal();
+    if (!isActualLandingComposerActionsModule(candidate))
+      throw new Error("real landing composer actions were not loaded");
+    actualActionHook.current = candidate.useLandingComposerActions;
+    return {
+      useLandingComposerActions: () => ({
+        resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
+        admitIntroDraft: () => null,
+        submit: (args: LandingComposerSubmitArgs) =>
+          host.realSubmit === null ? host.submit(args) : host.realSubmit(args),
+        startTaskOnStagedSandbox: host.startTask,
+        placementAdmitsTask: () => host.placementAdmits,
+        isPending: false,
+        attachmentUpload: null,
+      }),
+    };
+  },
+);
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
 }));
@@ -411,8 +500,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: undefined }),
 }));
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => host.binding,
-  useHostClient: () => null,
+  useHostBinding: () => host.writePressBinding ?? host.binding,
+  useHostClient: () => host.placementClient,
   useHostDirectory: () => ({
     findById: () => null,
     onChange: () => ({ dispose: () => undefined }),
@@ -493,12 +582,17 @@ import {
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  selectLandingDraftRunSelection,
+  useComposerRunSettingsStore,
+} from "@/stores/composer/composer-run-settings-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   landingRowIsForeign,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
@@ -594,9 +688,19 @@ function render(ui: ReactElement) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  // A signed-in window's composer reads its write binding from the runtime.
+  const binding = host.writePressBinding;
   return renderComponent(ui, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        {binding === null ? (
+          children
+        ) : (
+          <HostRuntimeContext.Provider value={binding}>
+            {children}
+          </HostRuntimeContext.Provider>
+        )}
+      </QueryClientProvider>
     ),
   });
 }
@@ -630,7 +734,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     hasFocus: () => false,
     focus: () => undefined,
     focusAtEnd: () => undefined,
-    getJSON: () => TYPED,
+    getJSON: () => host.editorJSON ?? TYPED,
     isEmpty: () => false,
     clear: host.clearEditor,
     setContent: () => undefined,
@@ -671,6 +775,8 @@ beforeEach(() => {
   localStorage.clear();
   host.toolbar = null;
   host.editContent = null;
+  host.editorJSON = null;
+  host.installEditorDuringRender = false;
   host.claudeModelsLoaded = true;
   host.cloudModels = undefined;
   host.cloudFetching = false;
@@ -683,6 +789,11 @@ beforeEach(() => {
   host.providersStatus = "success";
   host.providersStale = false;
   host.providersFetchStatus = "idle";
+  host.writePressBinding = null;
+  host.realSubmit = null;
+  host.placementHostId = null;
+  host.placementClient = null;
+  host.placementAdmits = true;
   queryClient.removeQueries({ queryKey: PROVIDERS_LIST_KEY, exact: true });
   host.startTask.mockReset();
   host.startTask.mockImplementation(
@@ -710,7 +821,23 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  stopHeldLandingSends?.();
+  stopHeldLandingSends = null;
+  for (const dispose of actionTestDisposers) dispose();
+  actionTestDisposers.clear();
+  vi.useRealTimers();
   cleanup();
+  draftRuntimeRegistry.resetForTesting();
+  useInitialChatHandoffStore.getState().resetForTests();
+  resetNegotiatedManifests();
+  actionSignIn?.dispose();
+  actionSignIn = null;
+  actionAccountHost?.queryClient.clear();
+  actionAccountHost = null;
+  host.writePressBinding = null;
+  host.placementHostId = null;
+  host.placementClient = null;
+  bindAccountPreferences(null);
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
 
@@ -1157,6 +1284,10 @@ describe("a landing composer with a sandbox staged", () => {
   });
 
   it("keeps a staged resubmit after its initial handoff settles as refused", async () => {
+    const signIn = await createRealSignInBinding();
+    actionSignIn = signIn;
+    host.writePressBinding = signIn.binding;
+    bindAccountPreferences({ accountId: "user-a", legacyEmail: null });
     host.harnesses = {
       harnesses: host.harnesses.harnesses.map((harness) => ({
         ...harness,
@@ -1207,19 +1338,8 @@ describe("a landing composer with a sandbox staged", () => {
       configuration: { kind: "personal" },
       verb: "resume",
     });
-    useStagedSandboxStore.getState().report(SURFACE, {
-      phase: "handoff",
-      ownerId: draftId,
-      createdHostId: HOST_ID,
-      createdSandboxId: "sandbox-awake",
-      handedOffSandboxId: "sandbox-awake",
-      sendTaken: true,
-      chatLaunch: {
-        settings: capturedSettings,
-        accountChosen: true,
-        profileIdForHistory: "claude-profile",
-      },
-    });
+    // The sandbox is already coming up, so the Send rides on that boot.
+    useStagedSandboxStore.getState().report(SURFACE, { phase: "creating" });
     publishProviders([
       claudeListing({
         terminalSignedIn: false,
@@ -1234,6 +1354,42 @@ describe("a landing composer with a sandbox staged", () => {
     });
     view.rerender(composer(draftId, draftSettings(draftId)));
 
+    act(() => {
+      commitProfileSelection(toolbar(), "claude-profile");
+    });
+    // No host here can take the task: the Send captures its launch for the
+    // sandbox the stage brings up, and the draft is resubmitted there.
+    host.placementAdmits = false;
+    await userEvent.click(
+      screen.getByRole("button", { name: "Submit landing" }),
+    );
+    await waitFor(() =>
+      expect(readStagedSandbox(SURFACE)).toMatchObject({
+        ownerId: draftId,
+        sendTaken: true,
+      }),
+    );
+    const launch = readStagedSandbox(SURFACE)?.chatLaunch ?? null;
+    if (launch === null) throw new Error("the Send captured no launch");
+    expect(launch).toMatchObject({
+      settings: {
+        harnessId: "claude",
+        model: "sonnet-5.5",
+        profileId: "claude-profile",
+      },
+      accountChosen: true,
+    });
+    expect(host.submit).not.toHaveBeenCalled();
+
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, {
+        phase: "handoff",
+        createdHostId: HOST_ID,
+        createdSandboxId: "sandbox-awake",
+        handedOffSandboxId: "sandbox-awake",
+      });
+    });
+
     await waitFor(() => expect(host.submit).toHaveBeenCalledTimes(1));
     expect(host.submit.mock.calls[0]?.[0]).toMatchObject({
       draftId,
@@ -1241,9 +1397,9 @@ describe("a landing composer with a sandbox staged", () => {
         selection: {
           harnessId: "claude",
           modelSlug: "sonnet-5.5",
+          profileId: "claude-profile",
         },
         accountChosen: true,
-        profileIdForHistory: "claude-profile",
       },
     });
     expect(settleResubmit).toBeTypeOf("function");
@@ -1259,12 +1415,8 @@ describe("a landing composer with a sandbox staged", () => {
     expect(readStagedSandbox(SURFACE)).toMatchObject({
       phase: "handoff",
       failure: { kind: "not-sent" },
-      chatLaunch: {
-        settings: capturedSettings,
-        accountChosen: true,
-        profileIdForHistory: "claude-profile",
-      },
     });
+    expect(readStagedSandbox(SURFACE)?.chatLaunch).toBe(launch);
     expect(draftById(draftId)?.content).toEqual(TYPED);
     expect(readStagedWorktreeIntent(stagingKey)).toEqual(worktreePick);
     expect(host.startTask).not.toHaveBeenCalled();
@@ -1626,6 +1778,9 @@ describe("a setup draft holding its own sandbox stays on this device", () => {
       status: "signed-in",
       contextMetadata: { userId: "user-a", username: "user-a" },
     });
+    // A Send is issued for the account this window's stores are bound to, as
+    // sign-in binds them.
+    bindAccountPreferences({ accountId: "user-a", legacyEmail: null });
     recordNegotiatedHostManifest(ORIGIN.hostId, {
       "sandboxSetup.recordTaskStarted": { major: 1, minor: 0 },
     });
@@ -1665,6 +1820,7 @@ describe("a setup draft holding its own sandbox stays on this device", () => {
     host.binding = null;
     host.recordClient = null;
     host.environments = null;
+    bindAccountPreferences(null);
     setLandingPlacementHostReader(null);
     resetDraftMirrorCoordinatorForTests();
     resetLandingDraftRetirementsForTests();
@@ -1811,4 +1967,506 @@ describe("a setup draft holding its own sandbox stays on this device", () => {
       }
     },
   );
+});
+
+describe("a staged Send Again uses the press deadline", () => {
+  it("settles an owner-stalled resubmit, keeps its staged work, and sends once after Retry", async ({
+    signal,
+  }) => {
+    let sawNotSent = false;
+    host.harnesses = {
+      harnesses: host.harnesses.harnesses.map((harness) => ({
+        ...harness,
+        enabled: harness.id === "claude",
+      })),
+    };
+    const createStarted = Promise.withResolvers<void>();
+    const account = createAccountHost({
+      "epic.create": () => {
+        createStarted.resolve();
+        return { roomInfo: null, task: null };
+      },
+      "epic.getTaskContexts": ({ taskIds }) => {
+        return {
+          tasks: Object.fromEntries(
+            taskIds.map((taskId) => [
+              taskId,
+              { status: "confirmed-absent" as const },
+            ]),
+          ),
+        };
+      },
+    });
+    actionAccountHost = account;
+    account.signIn("user-a");
+    const signIn = await createRealSignInBinding();
+    actionSignIn = signIn;
+    host.writePressBinding = signIn.binding;
+    host.placementHostId = account.hostId;
+    host.placementClient = account.client;
+    recordNegotiatedHostManifest(account.hostId, {
+      "epic.create": { major: 1, minor: 2 },
+      "epic.getTaskContexts": { major: 1, minor: 4 },
+    });
+
+    const ownerResult = Promise.withResolvers<HostOwnershipResult>();
+    vi.spyOn(signIn.auth, "readHostOwnership").mockImplementation(
+      () => ownerResult.promise,
+    );
+
+    // A desktop Send is confirmed under main's preference admission for the
+    // signed-in account, so the window is bound as the app binds it.
+    await openBoundLandingWindow(signal, {
+      accountId: "user-a",
+      windowId: "staged-send",
+      directory: null,
+      bindSends: true,
+    });
+    stopHeldLandingSends = startHeldLandingSends({
+      clientFor: (hostId) =>
+        hostId === account.hostId ? account.client : null,
+    });
+
+    const capturedSettings: ChatRunSettings = {
+      ...PICK,
+      harnessId: "claude",
+      model: "sonnet-5.5",
+    };
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraft(capturedSettings);
+    // On the desktop a draft's pick is the account's, served by main, and the
+    // draft shell hands it to the composer.
+    useComposerRunSettingsStore
+      .getState()
+      .setLandingDraftRunSelection(draftId, {
+        settings: capturedSettings,
+        followsDefault: false,
+      });
+    const shellSettings = (): ChatRunSettings | null =>
+      selectLandingDraftRunSelection(
+        useComposerRunSettingsStore.getState(),
+        draftId,
+      )?.settings ?? null;
+    useLandingDraftStore.getState().setDraftContent(draftId, TYPED, {
+      from: 1,
+      to: 1,
+    });
+
+    const stagingKey = {
+      surface: "landing" as const,
+      hostId: account.hostId,
+      draftId,
+    };
+    const worktreePick: WorktreeIntent = {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(stagingKey, worktreePick);
+    await flushLandingDraftProjection();
+
+    const useActualActions = actualActionHook.current;
+    if (useActualActions === null)
+      throw new Error("real landing composer actions were not loaded");
+    const { result: actions } = renderHook(
+      () =>
+        useActualActions({
+          resolvedHostId: account.hostId,
+          client: account.client,
+          hostLabel: "Local",
+          isPinned: false,
+          namedHostDead: false,
+        }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={account.queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    host.realSubmit = (args) => {
+      return actions.current.submit(args);
+    };
+
+    useStagedSandboxStore.getState().stage(SURFACE, {
+      kind: "existing",
+      hostId: account.hostId,
+      sandboxId: "sandbox-awake",
+      name: "api-refactor",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+    // The sandbox is already coming up, so the Send rides on that boot.
+    useStagedSandboxStore.getState().report(SURFACE, { phase: "creating" });
+    publishProviders([
+      claudeListing({
+        terminalSignedIn: false,
+        signedInProfileIds: ["claude-profile"],
+      }),
+    ]);
+    const notSent = Promise.withResolvers<void>();
+    const handoffCleared = Promise.withResolvers<void>();
+    const stagedSubscription = useStagedSandboxStore.subscribe((state) => {
+      const staged = state.bySurface[SURFACE];
+      if (staged?.failure?.kind === "not-sent") {
+        sawNotSent = true;
+        notSent.resolve();
+      } else if (sawNotSent && staged === undefined) {
+        handoffCleared.resolve();
+      }
+    });
+    actionTestDisposers.add(stagedSubscription);
+
+    host.installEditorDuringRender = true;
+    const view = mount(draftId, shellSettings());
+    act(() => {
+      host.installEditor?.();
+    });
+    view.rerender(composer(draftId, shellSettings()));
+
+    // No host here can take the task: the Send captures its launch for the
+    // sandbox the stage brings up.
+    host.placementAdmits = false;
+    await userEvent.click(
+      screen.getByRole("button", { name: "Submit landing" }),
+    );
+    await waitFor(() =>
+      expect(readStagedSandbox(SURFACE)).toMatchObject({
+        ownerId: draftId,
+        sendTaken: true,
+        chatLaunch: { settings: capturedSettings },
+      }),
+    );
+    expect(
+      account.sent().filter(({ method }) => method === "epic.create"),
+    ).toEqual([]);
+
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    if (runtime === null) throw new Error("expected the live draft runtime");
+    const resubmitStarted = Promise.withResolvers<void>();
+    const resubmitSettled = Promise.withResolvers<void>();
+    let sawResubmit = false;
+    actionTestDisposers.add(
+      runtime.store.subscribe((state) => {
+        if (state.isSubmitting) {
+          sawResubmit = true;
+          resubmitStarted.resolve();
+        } else if (sawResubmit) {
+          resubmitSettled.resolve();
+        }
+      }),
+    );
+
+    // The sandbox is up: the draft is resubmitted there, under the deadline
+    // of its own Send.
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, {
+        phase: "handoff",
+        createdHostId: account.hostId,
+        createdSandboxId: "sandbox-awake",
+        handedOffSandboxId: "sandbox-awake",
+      });
+    });
+    const initialOutcome = await Promise.race([
+      resubmitStarted.promise.then(() => "submitting" as const),
+      notSent.promise.then(() => "not-sent" as const),
+    ]);
+    if (initialOutcome === "not-sent")
+      throw new Error("staged Send Again settled before its real submission");
+    const ownerQueryKey = authQueryKeys.hostOwnership(
+      signIn.auth,
+      "user-a",
+      account.hostId,
+    );
+    const ownerQuery = account.queryClient.getQueryCache().find({
+      queryKey: ownerQueryKey,
+      exact: true,
+    });
+    if (ownerQuery?.promise === undefined)
+      throw new Error(
+        "the submitted draft is still waiting for host ownership",
+      );
+    const ownerQueryCompletion = ownerQuery.promise;
+    expect(ownerQuery.state.status).toBe("pending");
+    expect(ownerQuery.state.fetchStatus).toBe("fetching");
+    expect(
+      account.sent().filter(({ method }) => method === "epic.create"),
+    ).toEqual([]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS + 1);
+    });
+    await Promise.all([notSent.promise, resubmitSettled.promise]);
+    expect(readStagedSandbox(SURFACE)).toMatchObject({
+      phase: "handoff",
+      failure: { kind: "not-sent" },
+      chatLaunch: { settings: capturedSettings },
+    });
+    expect(runtime.store.getState().isSubmitting).toBe(false);
+    stopHeldLandingSends();
+    stopHeldLandingSends = null;
+    vi.useRealTimers();
+    expect(draftById(draftId)?.content).toEqual(TYPED);
+    expect(shellSettings()).toEqual(capturedSettings);
+    expect(readStagedWorktreeIntent(stagingKey)).toEqual(worktreePick);
+    expect(
+      account.sent().filter(({ method }) => method === "epic.create"),
+    ).toEqual([]);
+
+    ownerResult.resolve({
+      kind: "ok",
+      host: {
+        hostId: account.hostId,
+        owner: { kind: "user", id: "user-a" },
+        kind: "personal",
+        sharingGeneration: null,
+        environmentId: null,
+      },
+    });
+    await ownerQueryCompletion;
+    expect(
+      account.sent().filter(({ method }) => method === "epic.create"),
+    ).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await createStarted.promise;
+    expect(
+      account.sent().filter(({ method }) => method === "epic.create"),
+    ).toEqual([{ method: "epic.create", account: "user-a" }]);
+    await handoffCleared.promise;
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+});
+
+describe("a real composer Send deadline during by-hash image preparation", () => {
+  it("keeps a Send whose image bytes outlast its deadline, and creates once they arrive", async ({
+    signal,
+  }) => {
+    host.harnesses = {
+      harnesses: host.harnesses.harnesses.map((harness) => ({
+        ...harness,
+        enabled: harness.id === "claude",
+      })),
+    };
+    let uploads = 0;
+    const uploaded = Promise.withResolvers<void>();
+    const created = Promise.withResolvers<void>();
+    const account = createAccountHost({
+      "drafts.putBlob": () => {
+        uploads += 1;
+        if (uploads === 3) uploaded.resolve();
+        return { ok: true };
+      },
+      "epic.create": () => {
+        created.resolve();
+        return { roomInfo: null, task: null };
+      },
+      "epic.getTaskContexts": ({ taskIds }) => ({
+        tasks: Object.fromEntries(
+          taskIds.map((taskId) => [
+            taskId,
+            { status: "confirmed-absent" as const },
+          ]),
+        ),
+      }),
+    });
+    actionAccountHost = account;
+    account.signIn("user-a");
+    const signIn = await createRealSignInBinding();
+    actionSignIn = signIn;
+    host.writePressBinding = signIn.binding;
+    host.placementHostId = account.hostId;
+    host.placementClient = account.client;
+    vi.spyOn(signIn.auth, "readHostOwnership").mockResolvedValue({
+      kind: "ok",
+      host: {
+        hostId: account.hostId,
+        owner: { kind: "user", id: "user-a" },
+        kind: "personal",
+        sharingGeneration: null,
+        environmentId: null,
+      },
+    });
+    recordNegotiatedHostManifest(account.hostId, {
+      "epic.create": { major: 1, minor: 2 },
+      "epic.getTaskContexts": { major: 1, minor: 4 },
+    });
+
+    // A desktop Send is confirmed under main's preference admission for the
+    // signed-in account, so the window is bound as the app binds it.
+    await openBoundLandingWindow(signal, {
+      accountId: "user-a",
+      windowId: "by-hash-deadline",
+      directory: null,
+      bindSends: true,
+    });
+    stopHeldLandingSends = startHeldLandingSends({
+      clientFor: (hostId) =>
+        hostId === account.hostId ? account.client : null,
+    });
+
+    installFreshIndexedDb();
+    const imageHashes: string[] = [];
+    const imageSizes: number[] = [];
+    const bytesByHash = new Map<string, Uint8Array<ArrayBuffer>>();
+    for (let index = 0; index < 3; index += 1) {
+      const bytes = new Uint8Array([index + 1, 7, 9, 11]);
+      const write = landingImageStore.startImageWrite();
+      const hash = await write.put(bytes);
+      imageHashes.push(hash);
+      imageSizes.push(bytes.byteLength);
+      bytesByHash.set(hash, bytes);
+      write.end();
+    }
+    const imageContent: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            ...imageHashes.map((hash, index) => ({
+              type: "imageAttachment" as const,
+              attrs: {
+                id: `deadline-image-${index + 1}`,
+                fileName: `image-${index + 1}.png`,
+                hash,
+                mimeType: "image/png",
+                size: imageSizes[index],
+                byHashEligible: true,
+              },
+            })),
+            { type: "text", text: "send these images" },
+          ],
+        },
+      ],
+    };
+    const draftId = useLandingDraftStore.getState().createDraft(PICK);
+    useLandingDraftStore.getState().setDraftContent(draftId, imageContent, {
+      from: 1,
+      to: 1,
+    });
+    await flushLandingDraftProjection();
+
+    const useActualActions = actualActionHook.current;
+    if (useActualActions === null)
+      throw new Error("real landing composer actions were not loaded");
+    const { result: actions } = renderHook(
+      () =>
+        useActualActions({
+          resolvedHostId: account.hostId,
+          client: account.client,
+          hostLabel: "Local",
+          isPinned: false,
+          namedHostDead: false,
+        }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={account.queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    host.realSubmit = (args) => actions.current.submit(args);
+    host.editorJSON = imageContent;
+    const view = mount(draftId, draftSettings(draftId));
+    act(() => {
+      host.installEditor?.();
+      host.editContent?.(imageContent, { from: 1, to: 1 });
+    });
+    view.rerender(composer(draftId, draftSettings(draftId)));
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: "Submit landing",
+        }).disabled,
+      ).toBe(false),
+    );
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    if (runtime === null) throw new Error("expected the live draft runtime");
+
+    const reads = Array.from({ length: 3 }, () => ({
+      started: Promise.withResolvers<void>(),
+      bytes: Promise.withResolvers<Uint8Array<ArrayBuffer>>(),
+      hash: "",
+    }));
+    let readCount = 0;
+    const readImageBytes = landingImageStore.getImageBytes;
+    const readSpy = vi
+      .spyOn(landingImageStore, "getImageBytes")
+      .mockImplementation((hash) => {
+        const index = readCount;
+        readCount += 1;
+        if (index >= reads.length) return readImageBytes(hash);
+        const held = reads[index];
+        held.hash = hash;
+        held.started.resolve();
+        return held.bytes.promise;
+      });
+
+    try {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const sendButton = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Submit landing",
+      });
+      fireEvent.click(sendButton);
+      await Promise.all(reads.map(({ started }) => started.promise));
+      expect(draftBlobUploadsInFlight(account.hostId)).toBe(3);
+      expect(
+        account
+          .sent()
+          .filter(
+            ({ method }) =>
+              method === "drafts.putBlob" || method === "epic.create",
+          ),
+      ).toEqual([]);
+
+      // The Send's deadline starts at its create, once its content is final:
+      // reads that outlast it do not end the Send.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
+      });
+      vi.useRealTimers();
+      expect(runtime.store.getState().isSubmitting).toBe(true);
+      expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+
+      const removed = Promise.withResolvers<void>();
+      onTestFinished(
+        useLandingDraftStore.subscribe(() => {
+          if (draftById(draftId) === undefined) removed.resolve();
+        }),
+      );
+      for (const read of reads) {
+        const bytes = bytesByHash.get(read.hash);
+        if (bytes === undefined) throw new Error("expected a held image read");
+        read.bytes.resolve(bytes);
+      }
+      await uploaded.promise;
+      expect(uploads).toBe(3);
+      await created.promise;
+      expect(
+        account.sent().filter(({ method }) => method === "epic.create"),
+      ).toHaveLength(1);
+      await removed.promise;
+      expect(draftById(draftId)).toBeUndefined();
+      expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+    } finally {
+      for (const read of reads)
+        read.bytes.resolve(new Uint8Array([1, 7, 9, 11]));
+      readSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

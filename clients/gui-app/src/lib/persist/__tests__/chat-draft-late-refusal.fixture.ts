@@ -14,12 +14,17 @@ import {
 } from "@/lib/drafts/draft-capability";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { createHash } from "node:crypto";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import type { VerifiedDesktopAuthSessionSnapshot } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import { z } from "zod";
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
 import { mkdir, readFile, rename, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import type { PerWindowStateChange } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import {
   DesktopStateTestAuthSession,
   DesktopStateTestMain,
@@ -48,6 +53,17 @@ import {
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
+
+interface RecoveryHarness {
+  preferences: DesktopStateTestMain | null;
+  retirements: LandingSendsTestMain | null;
+  readonly cleanup: Array<() => void>;
+  readonly openRenderer: (
+    main: DesktopStateTestMain,
+    ledger: LandingSendsTestMain,
+    windowId: string,
+  ) => Promise<Renderer>;
+}
 
 function waitForStoreChange(
   subscribe: (listener: () => void) => () => void,
@@ -361,6 +377,7 @@ const partialRecoveryScenarios = [
   "recover image with pending edit",
   "recover image with coalesced edit",
   "recover image then newer host body",
+  "account recovery proof across B",
 ] as const;
 type PartialRecoveryScenario = (typeof partialRecoveryScenarios)[number];
 
@@ -410,6 +427,441 @@ const heldOwnerEdit = {
     { type: "paragraph", content: [{ type: "text", text: "owner text kept" }] },
   ],
 };
+
+const accountLandingWindowSchema = z
+  .object({
+    landingDrafts: z
+      .array(z.object({ id: z.string(), content: z.unknown() }).loose())
+      .optional(),
+  })
+  .loose();
+const accountLandingDiskSchema = z
+  .object({
+    windows: z.partialRecord(z.string(), accountLandingWindowSchema).optional(),
+    landingRecoveryWrites: z.array(z.string()).optional(),
+    landingByAccount: z
+      .record(
+        z.string(),
+        z
+          .object({
+            windows: z.record(z.string(), accountLandingWindowSchema),
+          })
+          .loose(),
+      )
+      .optional(),
+  })
+  .loose();
+
+function verifiedAccountSnapshot(
+  accountId: string,
+): VerifiedDesktopAuthSessionSnapshot {
+  return {
+    status: "signed-in",
+    token: `synthetic-token-${accountId}`,
+    profile: {
+      userId: accountId,
+      userName: `Synthetic ${accountId}`,
+      email: `synthetic-${accountId}`,
+    },
+    credentialVersion: 1,
+    verified: true,
+  };
+}
+
+function currentLandingWriteAdmission(main: DesktopStateTestMain): number {
+  const admission = main.admissions.current();
+  return admission.writeAdmissionId ?? admission.admissionId;
+}
+
+async function bindRecoveryWindow(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  windowId: string,
+  accountId: string,
+): Promise<void> {
+  const admission = main.admissions.current();
+  expect(admission.accountId).toBe(accountId);
+  expect(main.admissions.isVerified(accountId)).toBe(true);
+  expect(
+    main.admissions.bind(
+      windowId,
+      admission.admissionId,
+      accountId,
+      admission.clearRevision ?? 0,
+    ),
+  ).toBe(true);
+  expect(
+    await ledger.windows.bindLandingAccount(
+      windowId,
+      accountId,
+      admission.admissionId,
+    ),
+  ).toBe(true);
+}
+
+async function attachAccountAwareImageLedger(
+  harness: RecoveryHarness,
+  directory: string,
+  session: DesktopStateTestAuthSession,
+  clock: ManualSendsClock,
+): Promise<{
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+}> {
+  const main = await DesktopStateTestMain.createIn(
+    directory,
+    session,
+    nodeDesktopStateFs,
+  );
+  harness.preferences = main;
+  const ledger = await LandingSendsTestMain.attachWithDraftAccountAndWindows(
+    [main.service, directory, clock, session],
+    (windows) => windows.followAccounts(main.admissions),
+  );
+  harness.retirements = ledger;
+  main.attachSavedLandingWindows(ledger.windows, ledger.disk);
+  return { main, ledger };
+}
+
+async function openVerifiedChatWithMainAuth(harness: RecoveryHarness): Promise<{
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly renderer: Renderer;
+}> {
+  window.localStorage.clear();
+  const session = new DesktopStateTestAuthSession();
+  session.set(verifiedAccountSnapshot("account-a"));
+  const main = await DesktopStateTestMain.createWithSession(session);
+  harness.preferences = main;
+  const ledger = await LandingSendsTestMain.attachWithDraftAccountAndWindows(
+    [main.service, main.directory, new ManualSendsClock(), session],
+    (windows) => windows.followAccounts(main.admissions),
+  );
+  harness.retirements = ledger;
+  main.attachSavedLandingWindows(ledger.windows, ledger.disk);
+  await bindRecoveryWindow(main, ledger, "w1", "account-a");
+  const renderer = await openRenderer(main, ledger, "w1");
+  return { main, ledger, renderer };
+}
+
+async function restartAccountAwareImageLedger(
+  harness: RecoveryHarness,
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  accountId: string | null,
+): Promise<{
+  readonly restarted: DesktopStateTestMain;
+  readonly reopened: LandingSendsTestMain;
+  readonly session: DesktopStateTestAuthSession;
+  readonly scheduledRetryCount: () => number;
+}> {
+  await ledger.close();
+  await main.quit();
+  const session = new DesktopStateTestAuthSession();
+  if (accountId !== null) session.set(verifiedAccountSnapshot(accountId));
+  const clock = new ManualSendsClock();
+  const scheduled = vi.spyOn(clock, "schedule");
+  harness.cleanup.push(() => scheduled.mockRestore());
+  const { main: restarted, ledger: reopened } =
+    await attachAccountAwareImageLedger(
+      harness,
+      main.directory,
+      session,
+      clock,
+    );
+  if (accountId !== null)
+    await bindRecoveryWindow(restarted, reopened, "w1", accountId);
+  await reopened.disk.flush();
+  return {
+    restarted,
+    reopened,
+    session,
+    scheduledRetryCount: () => scheduled.mock.calls.length,
+  };
+}
+
+async function readAccountOwnedRecovery(
+  main: DesktopStateTestMain,
+  draftId: string,
+): Promise<{
+  readonly content: unknown;
+  readonly receipts: readonly string[];
+}> {
+  const raw = await readFile(
+    join(main.directory, "desktop-windows.json"),
+    "utf8",
+  );
+  const decoded: unknown = JSON.parse(raw);
+  const payload = accountLandingDiskSchema.parse(decoded);
+  const owner = credentialAccountHash("account-a");
+  const rows =
+    payload.landingByAccount?.[owner]?.windows.w1?.landingDrafts ?? [];
+  const saved = rows.find((row) => row.id === draftId);
+  if (saved === undefined)
+    throw new Error("expected the durable A recovery row");
+  const rootRows = payload.windows?.w1?.landingDrafts ?? [];
+  expect(rootRows.some((row) => row.id === draftId)).toBe(false);
+  return {
+    content: saved.content,
+    receipts: payload.landingRecoveryWrites ?? [],
+  };
+}
+
+async function checkRecoveryProofAcrossAccountSwitch({
+  owner,
+  main,
+  ledger,
+  draftId,
+  windowId,
+  partialFingerprint,
+}: {
+  readonly owner: MountedRecoveryOwner;
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly draftId: string;
+  readonly windowId: string;
+  readonly partialFingerprint: string;
+}): Promise<void> {
+  const held = owner.window.firstSnapshot();
+  const full = held.landingDrafts.find(({ id }) => id === draftId);
+  const offer = held.landingRecoveryUpgrades?.[draftId];
+  if (full === undefined || offer === undefined)
+    throw new Error("expected A's full recovery offer");
+  // The handoff assigns a fresh attachment ID and appends its explanation.
+  expect(full.content).toMatchObject({
+    type: "doc",
+    content: [
+      ...(MESSAGE_CONTENT.content ?? []),
+      {
+        type: "paragraph",
+        content: [
+          { type: "imageAttachment", attrs: { hash: recoveryImageHash } },
+        ],
+      },
+      { type: "paragraph" },
+    ],
+  });
+  expect(partialFingerprint).toBe(offer.previousFingerprint);
+  expect(landingDraftContentFingerprint(full.content)).toBe(offer.fingerprint);
+  const partialRow = owner.renderer.landingDrafts.useLandingDraftStore
+    .getState()
+    .drafts.find(({ id }) => id === draftId);
+  if (partialRow === undefined)
+    throw new Error("expected the renderer's partial recovery row");
+  expect(landingDraftContentFingerprint(partialRow.content)).toBe(
+    partialFingerprint,
+  );
+  expect(ledger.store.issuedLandingRecoveryUpgrades(windowId)[draftId]).toEqual(
+    offer,
+  );
+  expect(ledger.store.activeLandingRecoveryClaims()).toContain(offer.token);
+  expect(ledger.view().deliveries).toEqual([]);
+
+  await ledger.disk.flush();
+  await ledger.service.flush();
+  const durableOffer = await readAccountOwnedRecovery(main, draftId);
+  expect(durableOffer.content).toEqual(full.content);
+  expect(durableOffer.receipts).not.toContain(offer.token);
+  const sendLedger = await readFile(
+    join(main.directory, "landing-sends.json"),
+    "utf8",
+  );
+  expect(sendLedger).toContain('"recoveryWrite"');
+  expect(sendLedger).toContain(offer.token);
+
+  const unbound = await restartAccountAwareImageLedger(
+    harness,
+    main,
+    ledger,
+    null,
+  );
+  const unboundWindow = unbound.reopened.openWindow(windowId);
+  expect(unboundWindow.firstSnapshot().landingDrafts).toEqual([]);
+  expect(unboundWindow.firstSnapshot().landingRecoveryUpgrades).toBeUndefined();
+  expect(unbound.reopened.store.activeLandingRecoveryClaims()).toContain(
+    offer.token,
+  );
+  expect(unbound.reopened.view().deliveries).toEqual([]);
+  await unbound.reopened.disk.flush();
+  await unbound.reopened.service.flush();
+  const unboundRecovery = await readAccountOwnedRecovery(
+    unbound.restarted,
+    draftId,
+  );
+  expect(unboundRecovery.content).toEqual(full.content);
+  expect(unboundRecovery.receipts).not.toContain(offer.token);
+  expect(
+    await readFile(
+      join(unbound.restarted.directory, "landing-sends.json"),
+      "utf8",
+    ),
+  ).toContain(offer.token);
+
+  // The restarted main owns a fresh session; bind it to B before reading its
+  // account projection. The source renderer remains unmounted during this leg.
+  const bSession = unbound.session;
+  const scheduleCount = unbound.scheduledRetryCount();
+  expect(scheduleCount).toBeLessThanOrEqual(1);
+  bSession.set(verifiedAccountSnapshot("account-b"));
+  await bindRecoveryWindow(
+    unbound.restarted,
+    unbound.reopened,
+    windowId,
+    "account-b",
+  );
+  const bWindow = unbound.reopened.openWindow(windowId);
+  const bProjection = bWindow.firstSnapshot();
+  expect(bProjection.landingDrafts.some(({ id }) => id === draftId)).toBe(
+    false,
+  );
+  expect(bProjection.landingRecoveryUpgrades?.[draftId]).toBeUndefined();
+  expect(bProjection.activeLandingDraftId).toBeNull();
+  expect(bProjection.activeRoute ?? "").not.toContain(draftId);
+  const bRecoveryCheck = bWindow.landingSends.call({
+    kind: "check-recovery-draft",
+    draftId,
+    fingerprint: offer.fingerprint,
+  });
+  expect(bRecoveryCheck).toEqual({
+    kind: "recovery-draft-checked",
+    saved: false,
+  });
+  expect(unbound.reopened.store.activeLandingRecoveryClaims()).toContain(
+    offer.token,
+  );
+  await unbound.reopened.disk.flush();
+  await unbound.reopened.service.flush();
+  const bSendLedger = await readFile(
+    join(unbound.restarted.directory, "landing-sends.json"),
+    "utf8",
+  );
+  expect(bSendLedger).toContain('"recoveryWrite"');
+  expect(bSendLedger).toContain(offer.token);
+  expect(
+    (await readAccountOwnedRecovery(unbound.restarted, draftId)).content,
+  ).toEqual(full.content);
+  expect(
+    unbound.reopened.openWindow(windowId).firstSnapshot().landingDrafts,
+  ).toEqual([]);
+  // Drain a possible startup retry while B is still bound. A parked offer
+  // must not schedule another check to wait for A.
+  unbound.reopened.clock.advance(30_000);
+  expect(unbound.scheduledRetryCount()).toBe(scheduleCount);
+  const clockTime = unbound.reopened.clock.now();
+
+  bSession.set(verifiedAccountSnapshot("account-a"));
+  const accountChanges: PerWindowStateChange[] = [];
+  const captureAccountChange = (change: PerWindowStateChange): void => {
+    if (change.windowId === windowId) accountChanges.push(change);
+  };
+  unbound.reopened.windows.on("change", captureAccountChange);
+  try {
+    await bindRecoveryWindow(
+      unbound.restarted,
+      unbound.reopened,
+      windowId,
+      "account-a",
+    );
+  } finally {
+    unbound.reopened.windows.off("change", captureAccountChange);
+  }
+  const accountChange = accountChanges.find(
+    ({ snapshot }) => snapshot.landingAccountChanged === true,
+  );
+  if (accountChange === undefined)
+    throw new Error("expected A's tagged landing account-change projection");
+  const aProjection = accountChange.snapshot;
+  const aRenderer = await openRenderer(
+    unbound.restarted,
+    unbound.reopened,
+    windowId,
+  );
+  const preferenceStorage = await import("@/lib/persist/preference-storage");
+  const previousPreferenceTarget = preferenceStorage.boundAccountPreferences();
+  preferenceStorage.bindAccountPreferences({
+    accountId: "account-a",
+    legacyEmail: null,
+  });
+  harness.cleanup.push(() =>
+    preferenceStorage.bindAccountPreferences(previousPreferenceTarget),
+  );
+  await vi.waitFor(() =>
+    expect(preferenceStorage.installedAccountPreferences()).toBe("account-a"),
+  );
+  const aWindow = unbound.reopened.openWindow(windowId);
+  expect(aProjection.landingAccountChanged).toBe(true);
+  expect(aProjection.landingDrafts.map(({ id }) => id)).toContain(draftId);
+  expect(
+    aProjection.landingDrafts.find(({ id }) => id === draftId)?.content,
+  ).toEqual(full.content);
+  expect(aProjection.landingRecoveryUpgrades?.[draftId]).toEqual(offer);
+  const landing = aRenderer.landingDrafts;
+  const { createDesktopPerWindowProjectionBridge } =
+    await import("@/lib/windows/per-window-projection-debounce");
+  const confirmations: Array<{
+    readonly token: string;
+    readonly admissionId: number | undefined;
+  }> = [];
+  const bridge = createDesktopPerWindowProjectionBridge({
+    update: (patch) => {
+      for (const edit of patch.landingDraftEdits ?? [])
+        if (edit.kind === "confirm-recovery")
+          confirmations.push({
+            token: edit.token,
+            admissionId: patch.landingAdmissionId,
+          });
+      return aWindow.updateWindowState(patch);
+    },
+  });
+  landing.setLandingDraftDesktopProjectionBridge(bridge);
+  aWindow.onSnapshot((snapshot) =>
+    landing.applyLandingDraftDesktopProjection(snapshot),
+  );
+  harness.cleanup.push(() => bridge.dispose());
+  expect(aProjection.landingAdmissionId).toBe(
+    currentLandingWriteAdmission(unbound.restarted),
+  );
+  bridge.setLandingAdmission(null);
+  landing.applyLandingDraftDesktopProjection(aProjection);
+  bridge.setLandingAdmission(aProjection.landingAdmissionId ?? null);
+  await vi.waitFor(() =>
+    expect(confirmations).toContainEqual({
+      token: offer.token,
+      admissionId: aProjection.landingAdmissionId,
+    }),
+  );
+  await bridge.flush();
+  await unbound.reopened.disk.flush();
+  await unbound.restarted.service.flush();
+
+  expect(
+    unbound.reopened.store.issuedLandingRecoveryUpgrades(windowId)[draftId],
+  ).toBeUndefined();
+  expect(unbound.reopened.store.activeLandingRecoveryClaims()).not.toContain(
+    offer.token,
+  );
+  expect(
+    unbound.reopened.disk.hasDurableLandingRecoveryWrite(offer.token),
+  ).toBe(true);
+  expect(
+    (await readAccountOwnedRecovery(unbound.restarted, draftId)).receipts,
+  ).toContain(offer.token);
+  expect(
+    await readFile(
+      join(unbound.restarted.directory, "landing-sends.json"),
+      "utf8",
+    ),
+  ).not.toContain(offer.token);
+  expect(
+    (await readAccountOwnedRecovery(unbound.restarted, draftId)).content,
+  ).toEqual(full.content);
+  expect(unbound.reopened.clock.now()).toBe(clockTime);
+  expect(
+    aRenderer.landingDrafts.useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === draftId)?.content,
+  ).toEqual(full.content);
+}
 
 async function confirmWithUnreadSendLedger({
   main,
@@ -469,7 +921,7 @@ interface MountedRecoveryOwner {
   readonly clearLocal: () => Promise<void>;
   readonly flushBeforeMove: () => Promise<void>;
   readonly flushBeforeSend: () => Promise<void>;
-  readonly beginLandingSend: typeof import("@/lib/epics/held-landing-sends").beginLandingSend;
+  readonly retireRecoveredDraft: (draftId: string) => void;
 }
 
 async function mountRecoveryOwner({
@@ -493,7 +945,6 @@ async function mountRecoveryOwner({
     flushActiveDesktopPerWindowProjection,
   } = await import("@/lib/windows/per-window-projection-debounce");
   const { clearAllPersistedStores } = await import("@/lib/persist/wipe");
-  const { beginLandingSend } = await import("@/lib/epics/held-landing-sends");
   const { draftRuntimeRegistry } =
     await import("@/stores/home/draft-runtime-registry");
   const window = reopened.openWindow(windowId);
@@ -564,8 +1015,15 @@ async function mountRecoveryOwner({
     setActiveDesktopPerWindowProjectionBridge(null);
     bridge.dispose();
   });
+  const ownerProjection = window.firstSnapshot();
+  if (scenario === "account recovery proof across B") {
+    expect(ownerProjection.landingAdmissionId).toBe(
+      currentLandingWriteAdmission(restarted),
+    );
+    bridge.setLandingAdmission(ownerProjection.landingAdmissionId ?? null);
+  }
   landing.setLandingDraftDesktopProjectionBridge(bridge);
-  landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
+  landing.applyLandingDraftDesktopProjection(ownerProjection);
   window.onSnapshot((snapshot) =>
     landing.applyLandingDraftDesktopProjection(snapshot),
   );
@@ -607,7 +1065,18 @@ async function mountRecoveryOwner({
     clearLocal: () => clearAllPersistedStores({ hostClear: null }),
     flushBeforeMove: flushActiveDesktopPerWindowProjection,
     flushBeforeSend: landing.flushLandingDraftProjection,
-    beginLandingSend,
+    retireRecoveredDraft: (draftId) => {
+      const answer = renderer.landingSends.call({
+        kind: "retire-draft",
+        draftId,
+        clearRevision: 0,
+        deleteTarget: null,
+        hostDeleted: false,
+        hostDelivered: true,
+      });
+      if (answer.kind !== "draft-retired")
+        throw new Error("expected the recovered draft to be retired");
+    },
   };
 }
 
@@ -920,16 +1389,7 @@ async function checkLostRecoveryTransition({
     await transfer.accepted;
   } else {
     await owner.flushBeforeSend();
-    const sending = owner.beginLandingSend({
-      draftId: recovered.id,
-      epicId: "delivered-recovery",
-      accountId: "account-a",
-      hostId: "host-a",
-      sentAt: Date.now(),
-    });
-    if (sending.kind !== "send")
-      throw new Error("expected the recovered draft to send");
-    await sending.send.land(() => {});
+    owner.retireRecoveredDraft(recovered.id);
   }
   await ledger.disk.flush();
   expect(owner.window.firstSnapshot().landingDrafts).toEqual([]);
@@ -1055,11 +1515,23 @@ async function checkSiblingPartialRecovery({
 }): Promise<void> {
   const rows = ledger.openWindow(windowId).firstSnapshot().landingDrafts;
   expect(rows).toHaveLength(1);
-  const { restarted, reopened } = await restartImageLedger(
-    harness,
-    main,
-    ledger,
-  );
+  const accountRecoveryProof = scenario === "account recovery proof across B";
+  let restarted: DesktopStateTestMain;
+  let reopened: LandingSendsTestMain;
+  if (accountRecoveryProof) {
+    const restart = await restartAccountAwareImageLedger(
+      harness,
+      main,
+      ledger,
+      "account-a",
+    );
+    restarted = restart.restarted;
+    reopened = restart.reopened;
+  } else {
+    const restart = await restartImageLedger(harness, main, ledger);
+    restarted = restart.restarted;
+    reopened = restart.reopened;
+  }
   const owner = await mountRecoveryOwner({
     restarted,
     reopened,
@@ -1067,6 +1539,10 @@ async function checkSiblingPartialRecovery({
     cropHash,
     scenario,
   });
+  if (accountRecoveryProof) {
+    await bindRecoveryWindow(restarted, reopened, "w4", "account-a");
+    reopened.hold(windowId);
+  }
   const sibling = await openRenderer(restarted, reopened, "w4");
   const source =
     sibling.session.handle.store.getState().lastCopyPrompts[actionId];
@@ -1084,21 +1560,32 @@ async function checkSiblingPartialRecovery({
     await import("@/lib/windows/per-window-projection-debounce");
   const window = reopened.openWindow("w4");
   let offeredComplete = false;
+  let completeCreateAdmissionId: number | undefined;
   const bridge = createDesktopPerWindowProjectionBridge({
     update: (patch) => {
-      offeredComplete ||=
-        patch.landingDraftEdits?.some(
-          (edit) =>
-            edit.kind === "create" &&
-            edit.recovery?.complete === true &&
-            JSON.stringify(edit.draft.content).includes(cropHash),
-        ) === true;
+      for (const edit of patch.landingDraftEdits ?? []) {
+        if (
+          edit.kind === "create" &&
+          edit.recovery?.complete === true &&
+          JSON.stringify(edit.draft.content).includes(cropHash)
+        ) {
+          offeredComplete = true;
+          completeCreateAdmissionId = patch.landingAdmissionId;
+        }
+      }
       return window.updateWindowState(patch);
     },
   });
+  const siblingProjection = window.firstSnapshot();
+  if (accountRecoveryProof) {
+    expect(siblingProjection.landingAdmissionId).toBe(
+      currentLandingWriteAdmission(restarted),
+    );
+    bridge.setLandingAdmission(siblingProjection.landingAdmissionId ?? null);
+  }
   harness.cleanup.push(() => bridge.dispose());
   landing.setLandingDraftDesktopProjectionBridge(bridge);
-  landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
+  landing.applyLandingDraftDesktopProjection(siblingProjection);
   const handoff = await import("@/lib/drafts/unrecorded-prompt-handoff");
   const build = vi.spyOn(handoff, "buildUnrecordedPromptHandoff");
   harness.cleanup.push(() => build.mockRestore());
@@ -1111,6 +1598,10 @@ async function checkSiblingPartialRecovery({
   );
   await bridge.flush();
   expect(offeredComplete).toBe(scenario !== "sidecar");
+  if (accountRecoveryProof)
+    expect(completeCreateAdmissionId).toBe(
+      currentLandingWriteAdmission(restarted),
+    );
   expect(window.firstSnapshot().landingDrafts).toEqual([]);
   const disk = join(restarted.directory, "desktop-windows.json");
   if (scenario === "recover image with pending edit") {
@@ -1119,6 +1610,53 @@ async function checkSiblingPartialRecovery({
   }
   if (scenario === "recover image with coalesced edit")
     expect(await readFile(disk, "utf8")).not.toContain(cropHash);
+  if (accountRecoveryProof) {
+    const partial = rows.at(0);
+    if (partial === undefined)
+      throw new Error("expected the account-owned partial recovery");
+    const partialFingerprint = landingDraftContentFingerprint(partial.content);
+    await checkRecoveryProofAcrossAccountSwitch({
+      owner,
+      main: restarted,
+      ledger: reopened,
+      draftId: partial.id,
+      windowId,
+      partialFingerprint,
+    });
+    return;
+  }
+  await finishSiblingPartialRecovery({
+    scenario,
+    owner,
+    main: restarted,
+    ledger: reopened,
+    windowId,
+    actionId,
+    cropHash,
+    rows,
+  });
+}
+
+/** What the recovery owner's release leaves behind, by scenario. */
+async function finishSiblingPartialRecovery({
+  scenario,
+  owner,
+  main: restarted,
+  ledger: reopened,
+  windowId,
+  actionId,
+  cropHash,
+  rows,
+}: {
+  readonly scenario: PartialRecoveryScenario;
+  readonly owner: MountedRecoveryOwner;
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly windowId: string;
+  readonly actionId: string;
+  readonly cropHash: string;
+  readonly rows: DesktopPerWindowSnapshot["landingDrafts"];
+}): Promise<void> {
   owner.release();
   await owner.bridge.flush();
   if (scenario === "clear with unwritten recovery confirmation") {
@@ -1195,6 +1733,35 @@ async function checkSiblingPartialRecovery({
   expect(reopened.view().deliveries).toEqual([]);
 }
 
+/** The person edits the recovered partial in place. */
+async function editRecoveredPartial(
+  firstSnapshot: () => DesktopPerWindowSnapshot,
+  bridge: DesktopPerWindowProjectionBridge,
+): Promise<void> {
+  const landing = await import("@/stores/home/landing-draft-store");
+  const snapshot = firstSnapshot();
+  const draft = snapshot.landingDrafts.at(0);
+  if (draft === undefined) throw new Error("expected the partial draft");
+  landing.applyLandingDraftDesktopProjection(snapshot);
+  landing.useLandingDraftStore.getState().setDraftContent(
+    draft.id,
+    {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "edited partial" }],
+        },
+      ],
+    },
+    null,
+  );
+  await bridge.flush();
+  expect(JSON.stringify(firstSnapshot().landingDrafts)).toContain(
+    "edited partial",
+  );
+}
+
 async function checkDisplacedClose({
   scenario,
   main,
@@ -1236,9 +1803,14 @@ async function checkDisplacedClose({
   const window = ledger.openWindow(windowId);
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
+  const createAdmissionIds: Array<number | undefined> = [];
   harness.cleanup.push(() => release.resolve());
   const bridge = createDesktopPerWindowProjectionBridge({
     update: async (patch) => {
+      if (scenario === "account recovery proof across B")
+        for (const edit of patch.landingDraftEdits ?? [])
+          if (edit.kind === "create")
+            createAdmissionIds.push(patch.landingAdmissionId);
       if (
         isRecoveryProjectionRace(scenario) &&
         patch.landingDraftEdits?.some(({ kind }) => kind === "create")
@@ -1252,8 +1824,15 @@ async function checkDisplacedClose({
       return window.updateWindowState(patch);
     },
   });
+  const initialProjection = window.firstSnapshot();
+  if (scenario === "account recovery proof across B") {
+    expect(initialProjection.landingAdmissionId).toBe(
+      currentLandingWriteAdmission(main),
+    );
+    bridge.setLandingAdmission(initialProjection.landingAdmissionId ?? null);
+  }
   landing.setLandingDraftDesktopProjectionBridge(bridge);
-  landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
+  landing.applyLandingDraftDesktopProjection(initialProjection);
   harness.cleanup.push(() => bridge.dispose());
   if (scenario === "clear") {
     await main.service.clear({
@@ -1295,6 +1874,8 @@ async function checkDisplacedClose({
     ),
   );
   await bridge.flush();
+  if (scenario === "account recovery proof across B")
+    expect(createAdmissionIds).toContain(currentLandingWriteAdmission(main));
   if (!isPartialRecoveryScenario(scenario)) {
     expect(build).not.toHaveBeenCalled();
     expect(window.firstSnapshot().landingDrafts).toEqual([]);
@@ -1304,29 +1885,8 @@ async function checkDisplacedClose({
     );
     expect(ledger.store.chatDraftRootHashes().has(cropHash)).toBe(true);
     expect(ledger.view().deliveries).toEqual([]);
-    if (scenario === "recover image after edit") {
-      const snapshot = window.firstSnapshot();
-      const draft = snapshot.landingDrafts.at(0);
-      if (draft === undefined) throw new Error("expected the partial draft");
-      landing.applyLandingDraftDesktopProjection(snapshot);
-      landing.useLandingDraftStore.getState().setDraftContent(
-        draft.id,
-        {
-          type: "doc",
-          content: [
-            {
-              type: "paragraph",
-              content: [{ type: "text", text: "edited partial" }],
-            },
-          ],
-        },
-        null,
-      );
-      await bridge.flush();
-      expect(JSON.stringify(window.firstSnapshot().landingDrafts)).toContain(
-        "edited partial",
-      );
-    }
+    if (scenario === "recover image after edit")
+      await editRecoveredPartial(window.firstSnapshot, bridge);
     await checkSiblingPartialRecovery({
       scenario,
       main,
@@ -1569,4 +2129,53 @@ export function testLateRefusals(
       }
     },
   );
+}
+
+export function testAccountRecoveryProofAcrossB(): void {
+  it("keeps A's full recovery offer until A's renderer confirms after B's cold mount", async () => {
+    const { main, ledger, renderer } =
+      await openVerifiedChatWithMainAuth(harness);
+    const wire = await dispatchDraftForLateRefusal({
+      main,
+      renderer,
+      content: recoveryWithImage,
+      isImage: true,
+      cropHash: recoveryImageHash,
+      withSidecar: false,
+    });
+    const newer: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "newer authored draft" }],
+        },
+      ],
+    };
+    renderer.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, newer, null);
+    renderer.composer.recordComposerAuthoredEdit(address);
+    await main.flush();
+    rejectTaskSend(renderer, wire.clientActionId);
+    renderer.session.handle.store
+      .getState()
+      .stateFailedSendRestoration(wire.clientActionId);
+    await main.flush();
+    await waitForLateRefusalRestoration(
+      renderer,
+      newer,
+      wire.clientActionId,
+      recoveryWithImage,
+    );
+    await checkDisplacedClose({
+      scenario: "account recovery proof across B",
+      main,
+      ledger,
+      renderer,
+      actionId: wire.clientActionId,
+      cropHash: recoveryImageHash,
+      windowId: "w1",
+    });
+  });
 }

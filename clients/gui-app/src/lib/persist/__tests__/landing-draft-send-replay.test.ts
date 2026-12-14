@@ -1,7 +1,6 @@
 import { expect, it, onTestFinished } from "vitest";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
-import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import { launchDesktopDraftWindow } from "./desktop-draft-window";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
@@ -90,14 +89,6 @@ it.each([
       .landingDrafts.find(({ id }) => id === draftId);
     if (row === undefined)
       throw new Error("expected the saved draft before Send");
-    const stamp = {
-      epicId: "created-epic",
-      hostId: "host-a",
-      accountId: "user-1",
-      sentAt: 1,
-      fingerprint: landingDraftContentFingerprint(row.content),
-    };
-    expect(sender.sends.stampLandingSend(draftId, stamp)).toBe("stamped");
 
     parkSave = true;
     senderStore.setDraftContent(draftId, MESSAGE_CONTENT, { from: 1, to: 1 });
@@ -143,12 +134,11 @@ it.each([
       switch (step) {
         case "retire":
           expect(
-            sender.sends.settleLandingSend({
+            sender.sends.recordDesktopDraftDelivery({
               draftId,
-              stamp,
-              outcome: "landed",
+              target: { hostId: "host-a", accountId: "user-1" },
             }),
-          ).toBe("settled");
+          ).toBe(true);
           break;
         case "save":
           save.resolve();

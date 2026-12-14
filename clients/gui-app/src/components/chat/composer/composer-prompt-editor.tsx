@@ -650,6 +650,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         },
       },
       onUpdate({ editor: updatedEditor, transaction }) {
+        const onUserInput = onUserInputRef.current;
+        const onDocumentChange = onDocumentChangeRef.current;
+        const onAuthoredDocumentChange = onAuthoredDocumentChangeRef.current;
         // setContent can emit an update depending on emitUpdate; it is not user input.
         if (!applyingContentRef.current && updatedEditor.isFocused) {
           const before = transaction.before;
@@ -658,7 +661,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
             (before.childCount === 1 &&
               before.firstChild?.isTextblock === true &&
               before.firstChild.content.size === 0);
-          onUserInputRef.current?.(wasEmpty);
+          onUserInput?.(wasEmpty);
         }
         // Tiptap only fires `update` when a transaction actually changed the
         // document (gated internally on `docChanged` plus a structural
@@ -668,11 +671,11 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         const authored =
           !applyingContentRef.current &&
           isAuthoredComposerUpdate(updatedEditor, transaction);
-        onDocumentChangeRef.current(updatedEditor.getJSON(), {
+        onDocumentChange(updatedEditor.getJSON(), {
           from: updatedEditor.state.selection.from,
           to: updatedEditor.state.selection.to,
         });
-        if (authored) onAuthoredDocumentChangeRef.current?.();
+        if (authored) onAuthoredDocumentChange?.();
       },
       onSelectionUpdate({ editor: updatedEditor, transaction }) {
         if (projectingContentRef.current) return;

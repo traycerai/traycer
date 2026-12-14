@@ -15,6 +15,7 @@ import {
 } from "@/lib/persist/undelivered-sends-port";
 import {
   dispatchRetryHolds,
+  stageRetryHolds,
   type UndeliveredSendStoreName,
   type UndeliveredSendWrite,
 } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -237,26 +238,21 @@ export function requestPendingStageRetry(input: {
         recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), sendId),
       ),
     );
-    if (
-      !record(send) ||
-      send.userId !== userId ||
-      send.delivery !== null ||
-      (send.dispatch !== null && send.dispatch !== undefined) ||
-      send.ended === true ||
-      send.stopRequested === true
-    )
-      return null;
     const stage: unknown = parse(
       localStorage.getItem(recordMapStorageKey(name, surfaceKey)),
     );
-    if (!record(stage) || stage.clientRequestId !== clientRequestId)
-      return null;
-    const request: PendingStageRetryRequest = {
+    const request = {
       id: uuidv4(),
       action: input.action,
       userId,
       clientRequestId,
-    };
+    } satisfies PendingStageRetryRequest;
+    if (
+      !record(send) ||
+      !record(stage) ||
+      !stageRetryHolds(send, stage, userId, clientRequestId, request)
+    )
+      return null;
     const key = recordMapStorageKey(
       name,
       `${RETRY_REGISTER_PREFIX}${surfaceKey}`,

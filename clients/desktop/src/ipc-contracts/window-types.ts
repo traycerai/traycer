@@ -82,6 +82,7 @@ export interface PerWindowStateCapabilities {
 export interface PerWindowStateUpdateAcknowledgement {
   readonly capabilities: PerWindowStateCapabilities;
   readonly revision: number;
+  readonly landingRejected?: true;
 }
 
 /**
@@ -156,6 +157,30 @@ export interface PerWindowLandingDraft {
   readonly sandboxSetupStage?: JsonValue;
 }
 
+/** The renderer's identity for one marked move of a source incarnation. */
+export interface MarkedDraftMoveRequest {
+  readonly attemptId: string;
+  readonly recoveryDraftId: string;
+  readonly ownershipEpoch: string | null;
+  readonly clearRevision: number;
+}
+
+/** Source-only evidence from the row main handed over, never a saved field. */
+export interface MarkedDraftMove {
+  readonly attemptId: string;
+  readonly witnessId: string;
+  readonly deviceOnly: JsonValue;
+  readonly selection: JsonValue | null;
+  readonly runSettingsKey: string;
+}
+
+export interface MarkedDraftMoveCompletion {
+  readonly witnessId: string;
+  readonly draft: PerWindowLandingDraft;
+  /** A missing pick stays default-derived under the independent key. */
+  readonly runSelection: JsonValue | null;
+}
+
 export interface PerWindowSnapshot {
   /** Monotonic, per-window persisted revision. Legacy snapshots begin at 0. */
   readonly revision?: number;
@@ -163,7 +188,11 @@ export interface PerWindowSnapshot {
   readonly landingClearRevision?: number;
   readonly landingDraftLineage?: LandingDraftLineage;
   readonly landingDraftLineageOnly?: boolean;
+  readonly landingAccountChanged?: boolean;
+  readonly landingAdmissionId?: number;
+  readonly landingRoutePending?: boolean;
   readonly landingDraftOwnershipChange?: string;
+  readonly landingDraftMove?: MarkedDraftMove;
   readonly pendingLandingDraftId?: string;
   /**
    * The drafts main let back after holding them while the import ledger
@@ -171,6 +200,7 @@ export interface PerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
+  readonly landingDraftsRestoredIfMissing?: boolean;
   /** Content the existing fallback must still have for a recovery upgrade. */
   readonly landingRecoveryUpgrades?: Readonly<
     Record<string, LandingRecoveryUpgrade>
@@ -182,6 +212,9 @@ export interface PerWindowSnapshot {
   readonly canvasByTabId: Readonly<Record<string, JsonValue>>;
   readonly landingDrafts: readonly PerWindowLandingDraft[];
   readonly activeLandingDraftId: string | null;
+  readonly landingPlacements?: readonly JsonValue[];
+  /** Main's shared route while an account draft route is mounted. */
+  readonly neutralActiveRoute?: string | null;
   /** Opaque renderer-owned JSON for the version-2 tab strip. */
   readonly organizationLayoutRevision?: number;
   /** An account-authority notice reconciles just the organization fields. */
@@ -192,6 +225,7 @@ export interface PerWindowSnapshot {
 }
 
 export interface PerWindowStatePatch {
+  readonly landingAdmissionId?: number;
   readonly epicTabs?: readonly PerWindowEpicViewTab[];
   readonly activeTabId?: string | null;
   readonly canvasByTabId?: Readonly<Record<string, JsonValue>>;
@@ -326,13 +360,28 @@ export type OpenEpicInNewWindowResult =
   | { readonly result: "queued-discard"; readonly windowId: string };
 
 /**
- * `not-found`: the source window's per-window snapshot holds no draft with the
- * requested id - the renderer's projection flush did not land before the call,
- * or the draft was closed mid-flight. The renderer treats it as a refused move.
+ * A not-found reply can follow a committed transfer if the initiating
+ * document or admission expired. It cannot establish source ownership.
  */
 export type OpenDraftInNewWindowResult =
-  | { readonly result: "moved"; readonly windowId: string }
-  | { readonly result: "not-found"; readonly windowId: string };
+  | {
+      readonly result: "moved";
+      readonly windowId: string;
+      readonly landingDraftMove?: MarkedDraftMove;
+    }
+  | {
+      /** Rollback assigns a fresh epoch. A closing destination returns the moved epoch. */
+      readonly result: "rolled-back" | "returned";
+      readonly windowId: string;
+      readonly landingDraftMove: MarkedDraftMove;
+      readonly ownershipEpoch: string;
+    }
+  | {
+      readonly result: "not-found";
+      readonly windowId: string;
+      /** Only a positive refusal before transfer, scoped to this request. */
+      readonly notTransferredAttemptId?: string;
+    };
 
 export type MenuCommandId =
   | "app.openSettings"

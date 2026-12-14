@@ -108,6 +108,17 @@ export function isTransparentToLeadingScan(node: JsonContent): boolean {
  */
 export type SlashCommandCatalog = ReadonlyMap<string, SlashCommand>;
 
+/** The one catalog entry used by the original leading-command transform. */
+export interface SubmittedCommandWitness {
+  readonly key: string;
+  readonly name: SlashCommand["name"];
+  readonly harnessId: SlashCommand["harnessId"];
+  readonly kind: SlashCommand["kind"];
+  readonly description: SlashCommand["description"];
+  readonly argumentHint: SlashCommand["argumentHint"];
+  readonly path: string | null;
+}
+
 /**
  * Normalizes composer content for submission, turning a leading `/command` or
  * `$skill` written as plain text into a chip.
@@ -144,7 +155,67 @@ export function buildSubmittedChatJSONContent(
   return contentWithLeadingSlashCommandNode(
     normalizeComposerContent(promptContent),
     catalog,
+    null,
   );
+}
+
+/** Captures only the catalog fact used by this one submission. */
+export function captureSubmittedChatJSONContent(
+  promptContent: JsonContent,
+  catalog: SlashCommandCatalog | null,
+): {
+  readonly content: JsonContent;
+  readonly command: SubmittedCommandWitness | null;
+} {
+  const captured: { command: SubmittedCommandWitness | null } = {
+    command: null,
+  };
+  const content = contentWithLeadingSlashCommandNode(
+    normalizeComposerContent(promptContent),
+    catalog,
+    (key, command) => {
+      captured.command = {
+        key,
+        name: command.name,
+        harnessId: command.harnessId,
+        kind: command.kind,
+        description: command.description,
+        argumentHint: command.argumentHint,
+        path:
+          typeof command.metadata.path === "string"
+            ? command.metadata.path
+            : null,
+      };
+    },
+  );
+  return { content, command: captured.command };
+}
+
+/** Replays the same transform using the one entry captured at submission. */
+export function replaySubmittedChatJSONContent(
+  promptContent: JsonContent,
+  witness: SubmittedCommandWitness | null,
+): { readonly content: JsonContent; readonly consumed: boolean } {
+  if (witness === null)
+    return {
+      content: buildSubmittedChatJSONContent(promptContent, null),
+      consumed: true,
+    };
+  const command: SlashCommand = {
+    name: witness.name,
+    harnessId: witness.harnessId,
+    kind: witness.kind,
+    description: witness.description,
+    argumentHint: witness.argumentHint,
+    metadata: { path: witness.path },
+    source: "provider",
+    preview: { kind: "text", primary: "", secondary: null, mono: false },
+  };
+  const replay = captureSubmittedChatJSONContent(
+    promptContent,
+    new Map([[witness.key, command]]),
+  );
+  return { content: replay.content, consumed: replay.command !== null };
 }
 
 export function collectMentionAttachmentsFromJSONContent(
@@ -324,17 +395,20 @@ interface LeadingSlashScanState {
    */
   nextClosesToken: boolean;
   readonly catalog: SlashCommandCatalog | null;
+  readonly onResolved: ((key: string, command: SlashCommand) => void) | null;
 }
 
 function contentWithLeadingSlashCommandNode(
   content: JsonContent,
   catalog: SlashCommandCatalog | null,
+  onResolved: ((key: string, command: SlashCommand) => void) | null,
 ): JsonContent {
   const state: LeadingSlashScanState = {
     complete: false,
     changed: false,
     nextClosesToken: true,
     catalog,
+    onResolved,
   };
   const nodes = nodesWithLeadingSlashCommandNode([content], state);
   if (!state.changed) return content;
@@ -402,6 +476,8 @@ function textWithLeadingSlashCommandNode(
   // `$` is meaningless without a catalog hit - see the note on
   // `buildSubmittedChatJSONContent` - so leave the prose alone.
   if (resolved === null && parsed.trigger === "$") return [node];
+  if (resolved !== null)
+    state.onResolved?.(parsed.name.toLowerCase(), resolved);
   const indent = text.slice(0, parsed.start);
   state.changed = true;
   return [

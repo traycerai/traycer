@@ -191,6 +191,68 @@ export async function savedWindowFile() {
   };
 }
 
+export async function savedWindowFileWithAccountBindings() {
+  const file = await savedWindowFile();
+  const { DesktopAuthSession } =
+    await import("../../../../../desktop/src/electron-main/auth/desktop-auth-session");
+  const { DesktopStateAdmissions } =
+    await import("../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions");
+  const session = new DesktopAuthSession();
+  const admissions = new DesktopStateAdmissions(session);
+
+  const follow = (windows: typeof file.windows): void => {
+    closeWindows.push(windows.followAccounts(admissions));
+  };
+  const admit = async (
+    windows: typeof file.windows,
+    accountId: string,
+    windowIds: readonly string[],
+  ): Promise<void> => {
+    session.setVerified(
+      {
+        status: "signed-in",
+        token: `synthetic-token-${accountId}`,
+        profile: {
+          userId: accountId,
+          userName: `Account ${accountId}`,
+          email: "synthetic test identity",
+        },
+        credentialVersion: 0,
+      },
+      session.beginSet(),
+    );
+    const admission = admissions.current();
+    if (admission.accountId !== accountId) {
+      throw new Error("test account did not reach main admission");
+    }
+    for (const windowId of windowIds) {
+      if (
+        !admissions.bind(
+          windowId,
+          admission.admissionId,
+          accountId,
+          admission.clearRevision ?? 0,
+        )
+      ) {
+        throw new Error("test window did not bind to main admission");
+      }
+      if (
+        !(await windows.bindLandingAccount(
+          windowId,
+          accountId,
+          admission.admissionId,
+        ))
+      ) {
+        throw new Error("test window landing account did not bind");
+      }
+    }
+  };
+
+  follow(file.windows);
+  closeWindows.push(() => admissions.dispose());
+  return { ...file, admissions, admit, follow };
+}
+
 export const savedProjection = {
   landingDrafts: saved,
   activeLandingDraftId: null,
@@ -231,14 +293,22 @@ export async function openWindow(
     messenger,
   });
   const client = spine.createRequester(host);
+  const successfulListings: Array<string | null> = [];
+  const failedListings: Array<string | null> = [];
   messenger.setHandlerAtVersion(
     "drafts.list",
     DRAFT_LIST_OPTIONS.callerVersion,
-    () => ({
-      drafts: listing(client.getRequestContextUserId()),
-      tombstones: [],
-      snapshotSeq: 1,
-    }),
+    () => {
+      const owner = client.getRequestContextUserId();
+      try {
+        const drafts = listing(owner);
+        successfulListings.push(owner);
+        return { drafts, tombstones: [], snapshotSeq: 1 };
+      } catch (error) {
+        failedListings.push(owner);
+        throw error;
+      }
+    },
   );
   const oldWrite = Promise.withResolvers<void>();
   messenger.setHandlerAtVersion(
@@ -512,6 +582,8 @@ export async function openWindow(
       messenger.calls
         .filter(({ method }) => method === "drafts.list")
         .map(({ authority }) => authority.bearer.identity.userId),
+    successfulListingAccounts: () => [...successfulListings],
+    failedListingAccounts: () => [...failedListings],
   };
 }
 

@@ -7,6 +7,7 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-persisted";
 import type { LandingStagingPlacement } from "../desktop-state/desktop-state-service";
 import type { PerWindowState } from "./per-window-state";
+import { isLandingDraftOpenHere } from "./landing-layout";
 
 /**
  * The landing composer's placement pin of a window, as the renderer keys it
@@ -64,7 +65,7 @@ export function landingStagingShown(
       const draft = snapshot.landingDrafts.find(
         ({ id }) => id === landing.draftId,
       );
-      if (draft === undefined || draft.closed === true) continue;
+      if (draft === undefined || !isLandingDraftOpenHere(draft)) continue;
       const placements = landingPlacements(
         draft,
         pins.get(landingPinKey(windowId)),

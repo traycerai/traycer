@@ -1,3 +1,4 @@
+import { storedJsonEquals } from "@/lib/json-values-equal";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { type DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import {
@@ -20,6 +21,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import type { PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
 import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file";
 import type { SandboxSetupDraftStage } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
@@ -144,6 +146,15 @@ export interface PendingSandboxSend {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  /** The original desktop landing source; it is not permission to issue or remove. */
+  readonly landingSource?: PendingLandingSourceRef;
+  /**
+   * The host a landing created this send's task on. Only that host can say
+   * whether the task exists; a record without it cannot be looked up.
+   */
+  readonly taskHostId?: string;
+  /** The host holding a copy of the landing's source draft, if any. */
+  readonly sourceMirrorHostId?: string | null;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /**
@@ -265,6 +276,75 @@ export function pendingSandboxSendFacts(
   id: string,
   environment: PendingSendFacts,
 ): PendingSendFacts {
+  return sendFacts(id, environment, (send, stored, dispatch) => ({
+    current: durableSendMatches(send, stored, dispatch),
+    claim:
+      dispatch !== null
+        ? pendingSandboxDispatchCurrent(id, dispatch)
+        : pendingSandboxSendWithdrawalState(id) === "claimed",
+  }));
+}
+
+/**
+ * A marked send's record is written only by main. It is current under a main
+ * driver proof checked now, or after main recorded its receipt and this
+ * window reloaded the delivered bytes. `served` only schedules a run: this
+ * window holds main's current bytes, and the run must still prove them.
+ */
+export function markedPendingSendFacts(
+  id: string,
+  environment: PendingSendFacts,
+  authority:
+    | {
+        readonly state: "unclaimed" | "claimed";
+        readonly current: () => boolean;
+      }
+    | "served"
+    | "recorded",
+): PendingSendFacts {
+  return sendFacts(id, environment, (send, stored) => {
+    if (
+      stored === null ||
+      !Object.hasOwn(stored, "landingSource") ||
+      !Object.hasOwn(send, "landingSource")
+    )
+      return { current: false, claim: false };
+    if (authority === "served") {
+      const served = pendingSandboxSendRecordMatches(
+        JSON.stringify(stored),
+        send,
+      );
+      return {
+        current: served,
+        claim: served && (send.dispatch ?? null) !== null,
+      };
+    }
+    if (authority === "recorded")
+      return {
+        current:
+          send.delivery !== null &&
+          (send.dispatch ?? null) === null &&
+          stored.dispatch === null &&
+          JSON.stringify(stored.delivery) === JSON.stringify(send.delivery),
+        claim: false,
+      };
+    const proved = authority.current();
+    return {
+      current: proved,
+      claim: proved && authority.state === "claimed",
+    };
+  });
+}
+
+function sendFacts(
+  id: string,
+  environment: PendingSendFacts,
+  durable: (
+    send: PendingSandboxSend,
+    stored: Record<string, unknown> | null,
+    dispatch: PendingSandboxSendDispatch | null,
+  ) => { readonly current: boolean; readonly claim: boolean },
+): PendingSendFacts {
   const { sends } = usePendingSandboxSendStore.getState();
   if (!Object.hasOwn(sends, id)) return UNKNOWN_PENDING_SEND_FACTS;
   const send = sends[id];
@@ -288,11 +368,12 @@ export function pendingSandboxSendFacts(
     environment.host,
     environment.observation,
   );
+  const authority = durable(send, stored, dispatch);
   return {
     ...environment,
     host: observedHost,
     current:
-      durableSendMatches(send, stored, dispatch) &&
+      authority.current &&
       pendingSandboxOperationResultCurrent(
         authoritativeSend,
         environment.observation,
@@ -308,10 +389,7 @@ export function pendingSandboxSendFacts(
     owns: ownsPendingSandboxSend(id),
     exclusive: ownsPendingSandboxSendExclusively(id),
     origin: pendingSandboxSendHandedHere(id),
-    durableClaim:
-      dispatch !== null
-        ? pendingSandboxDispatchCurrent(id, dispatch)
-        : pendingSandboxSendWithdrawalState(id) === "claimed",
+    durableClaim: authority.claim,
   };
 }
 
@@ -352,6 +430,60 @@ function sandboxPresenceForWrite(
   return stored?.sandboxId === send.createdSandbox.sandboxId && stored.rowSeen
     ? stored
     : send.createdSandbox;
+}
+
+/** The record written for a pending send, including stripped image payloads. */
+export function pendingSandboxSendStorageRecord(send: PendingSandboxSend) {
+  return {
+    ...send,
+    createdSandbox: sandboxPresenceForWrite(send),
+    content: stripBase64ImageNodes(send.content),
+  };
+}
+
+/**
+ * Reload this window's pending sends for send `id`, as the kernel's
+ * `rehydrate` asks. A marked send's record is main's: it reloads only when
+ * this window's copy differs from what main serves, since reloading the same
+ * bytes would only ask again.
+ */
+export function rehydratePendingSandboxSend(id: string): void {
+  const send = readPendingSandboxSend(id);
+  if (send !== null && Object.hasOwn(send, "landingSource")) {
+    const stored = storedSend(id);
+    if (
+      stored !== null &&
+      pendingSandboxSendRecordMatches(JSON.stringify(stored), send)
+    )
+      return;
+  }
+  void usePendingSandboxSendStore.persist.rehydrate();
+}
+
+/** This window's copy of a pending send, or `null` when it holds none. */
+export function readPendingSandboxSend(id: string): PendingSandboxSend | null {
+  const { sends } = usePendingSandboxSendStore.getState();
+  return Object.hasOwn(sends, id) ? sends[id] : null;
+}
+
+/**
+ * The exact text stored under this send's record key. A Retry request is a
+ * separate mailbox register that hydration merges in, never part of it.
+ */
+export function pendingSandboxSendRecordText(send: PendingSandboxSend): string {
+  const { retryRequest: _retryRequest, ...record } =
+    pendingSandboxSendStorageRecord(send);
+  return JSON.stringify(record);
+}
+
+/** Whether main's stored text `raw` holds this send's record, compared as stored. */
+export function pendingSandboxSendRecordMatches(
+  raw: string | null,
+  send: PendingSandboxSend,
+): boolean {
+  const { retryRequest: _retryRequest, ...record } =
+    pendingSandboxSendStorageRecord(send);
+  return storedJsonEquals(raw, record);
 }
 
 /** Presence is owner metadata; failed persistence never authorizes absence. */
@@ -396,6 +528,8 @@ function durableSendMatches(
 ): boolean {
   if (
     stored === null ||
+    Object.hasOwn(stored, "landingSource") ||
+    Object.hasOwn(send, "landingSource") ||
     (stored.ended === true) !== (send.ended === true) ||
     (stored.stopRequested === true) !== (send.stopRequested === true) ||
     JSON.stringify(stored.returnRequested ?? null) !==
@@ -571,6 +705,7 @@ export function pendingSandboxDispatchCurrent(
   const stored = storedSend(id);
   if (
     stored === null ||
+    Object.hasOwn(stored, "landingSource") ||
     stored.delivery !== null ||
     stored.returnRequested !== undefined ||
     !isRecord(stored.dispatch)
@@ -802,6 +937,7 @@ export const usePendingSandboxSendStore =
           set((state) => {
             if (!Object.hasOwn(state.sends, id)) return state;
             const send = state.sends[id];
+            if (Object.hasOwn(send, "landingSource")) return state;
             if (
               !pendingDecision(
                 send,
@@ -864,7 +1000,11 @@ export const usePendingSandboxSendStore =
           const { sends } = get();
           if (!Object.hasOwn(sends, id)) return false;
           const send = sends[id];
-          if (send.returnRequested !== undefined) return false;
+          if (
+            Object.hasOwn(send, "landingSource") ||
+            send.returnRequested !== undefined
+          )
+            return false;
           const stage = readStagedSandbox(pendingSendSurfaceKey(id));
           if (
             !pendingDecision(send, "prepared", {
@@ -936,12 +1076,17 @@ export const usePendingSandboxSendStore =
           if (!Object.hasOwn(sends, id)) return null;
           const send = sends[id];
           const dispatch = send.dispatch ?? null;
+          // A marked claim is asked of with the record main serves; main
+          // checks the request against its own copy when it takes it.
+          const facts = Object.hasOwn(send, "landingSource")
+            ? markedPendingSendFacts(id, UNKNOWN_PENDING_SEND_FACTS, "served")
+            : pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS);
           if (
             dispatch === null ||
-            !pendingDecision(
-              send,
+            !transitionPendingSend(
+              pendingSendState(send, "none"),
               "request-dispatch-retry",
-              UNKNOWN_PENDING_SEND_FACTS,
+              facts,
             ).effects.includes("request-dispatch-retry")
           )
             return null;
@@ -1088,6 +1233,7 @@ export const usePendingSandboxSendStore =
         remove: (id) =>
           set((state) => {
             if (!Object.hasOwn(state.sends, id)) return state;
+            if (Object.hasOwn(state.sends[id], "landingSource")) return state;
             if (
               !pendingDecision(
                 state.sends[id],
@@ -1166,6 +1312,7 @@ export const usePendingSandboxSendStore =
           set((state) => {
             const sends = { ...state.sends };
             for (const send of Object.values(state.sends)) {
+              if (Object.hasOwn(send, "landingSource")) continue;
               const plan = pendingDecision(
                 send,
                 "account-away",
@@ -1189,11 +1336,7 @@ export const usePendingSandboxSendStore =
           sends: Object.fromEntries(
             Object.entries(state.sends).map(([id, send]) => [
               id,
-              {
-                ...send,
-                createdSandbox: sandboxPresenceForWrite(send),
-                content: stripBase64ImageNodes(send.content),
-              },
+              pendingSandboxSendStorageRecord(send),
             ]),
           ),
         }),

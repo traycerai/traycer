@@ -29,6 +29,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import {
   useHostQuery,
   useHostQueryWithResponseMap,
+  type SingleHostQueryResult,
   type UseHostQueryOptions,
 } from "@/hooks/host/use-host-query";
 import {
@@ -459,7 +460,7 @@ export function useGuiHarnessModelsQueryForClient(
   harnessId: GuiHarnessId,
   workingDirectory: string | null,
   activity: QueryActivityOptions & { readonly profileId: string | null },
-): UseQueryResult<ListGuiAgentModelsResponse, HostRpcError> {
+): SingleHostQueryResult<ListGuiAgentModelsResponse> {
   const opencodeLine = useChatOpencodeLine();
   const params = useMemo(
     () => ({

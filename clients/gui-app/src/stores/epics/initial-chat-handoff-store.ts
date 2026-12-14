@@ -1,6 +1,6 @@
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
-import { create, type StoreApi } from "zustand";
+import { create, type StateCreator, type StoreApi } from "zustand";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import type { TaskSyncTarget } from "@/stores/layout/host-local-tasks-store";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -270,8 +270,20 @@ export function migrateInitialChatHandoffState(
   return { handoffs };
 }
 
-export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
-  persist(
+let setHandoffMemory: StoreApi<InitialChatHandoffStore>["setState"];
+
+const handoffState: StateCreator<
+  InitialChatHandoffStore,
+  [],
+  [["zustand/persist", InitialChatHandoffPersistedState]]
+> = (set, get, api) => {
+  setHandoffMemory = set;
+  return persist<
+    InitialChatHandoffStore,
+    [],
+    [],
+    InitialChatHandoffPersistedState
+  >(
     (set) => ({
       handoffs: {},
       register: (input) => {
@@ -462,8 +474,11 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
         ),
       }),
     },
-  ),
-);
+  )(set, get, api);
+};
+
+export const useInitialChatHandoffStore =
+  create<InitialChatHandoffStore>()(handoffState);
 
 /**
  * The handoff's IDENTITY: the user and the epic it seeds - deliberately NOT
@@ -498,17 +513,26 @@ export function registerInitialChatHandoff(
   input: RegisterInitialChatHandoffInput,
 ): boolean {
   if (!desktopUndeliveredSends()) {
-    useInitialChatHandoffStore.getState().register(input);
+    const previous = selectInitialChatHandoff(
+      useInitialChatHandoffStore.getState(),
+      input,
+    );
+    try {
+      useInitialChatHandoffStore.getState().register(input);
+    } catch (error) {
+      forgetUnsavedHandoff(input, previous, true);
+      throw error;
+    }
     return true;
   }
   try {
     useInitialChatHandoffStore.getState().register(input);
   } catch {
-    forgetUnsavedHandoff(input);
+    forgetUnsavedHandoff(input, null, false);
     return false;
   }
   if (handoffSaved(input)) return true;
-  forgetUnsavedHandoff(input);
+  forgetUnsavedHandoff(input, null, false);
   return false;
 }
 
@@ -531,21 +555,30 @@ function handoffSaved(input: RegisterInitialChatHandoffInput): boolean {
   }
 }
 
-/** Memory only: main never saved it, and reloads the store from disk. */
-function forgetUnsavedHandoff(input: RegisterInitialChatHandoffInput): void {
+/** Roll back only this failed registration. */
+function forgetUnsavedHandoff(
+  input: RegisterInitialChatHandoffInput,
+  previous: InitialChatHandoff | null,
+  memoryOnly: boolean,
+): void {
   const key = initialChatHandoffKey(input);
   try {
-    useInitialChatHandoffStore.setState((state) => {
+    const rollback = (
+      state: InitialChatHandoffStore,
+    ): Partial<InitialChatHandoffStore> => {
       const current = Object.hasOwn(state.handoffs, key)
         ? state.handoffs[key]
         : null;
       if (current?.clientActionId !== input.clientActionId) return state;
       const next = { ...state.handoffs };
-      delete next[key];
+      if (previous === null) delete next[key];
+      else next[key] = previous;
       return { handoffs: next };
-    });
+    };
+    if (memoryOnly) setHandoffMemory(rollback);
+    else useInitialChatHandoffStore.setState(rollback);
   } catch {
-    // The reload that follows a failed write puts disk's copy back.
+    // The in-memory update precedes persistence and listener notification.
   }
 }
 

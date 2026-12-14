@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { inspect } from "node:util";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import type {
   PerWindowLandingDraft,
@@ -147,6 +149,146 @@ afterEach(async () => {
 });
 
 describe("DesktopStateStore writes", () => {
+  it("holds a pending return through a failed write and duplicate window copies", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const stop = store.bindClearFence(ledger);
+    const row = { ...draft("returned"), closed: true };
+    const lookup = () => store.lookupPendingLandingReturn("alice", row.id);
+    const snapshot = {
+      ...snapshotWithTab("tab-a", "Alpha"),
+      landingDrafts: [row],
+    };
+    try {
+      await store.mountLandingAccount(
+        credentialAccountHash("alice"),
+        () => true,
+        () => true,
+      );
+      expect(lookup().kind).toBe("absent");
+      faults.tempOpenFailures = 1;
+      await expect(
+        afterBatch(store.setWindowSnapshots({ a: snapshot }, [], null)),
+      ).rejects.toThrow();
+      expect(lookup().kind).toBe("held");
+      await store.flush();
+      expect(lookup()).toEqual({
+        kind: "saved",
+        windowId: "a",
+        saved: row,
+        live: row,
+      });
+      expect(store.lookupPendingLandingReturn("bob", row.id).kind).toBe("held");
+
+      const duplicate = store.setWindowSnapshots(
+        { b: { ...snapshotWithTab("tab-b", "Beta"), landingDrafts: [row] } },
+        [],
+        null,
+      );
+      expect(lookup().kind).toBe("held");
+      await afterBatch(duplicate);
+      await store.flush();
+      expect(store.durableWindowSnapshots()?.b?.landingDrafts).toEqual([row]);
+      expect(lookup().kind).toBe("held");
+    } finally {
+      stop();
+      await store.flush();
+    }
+  });
+
+  it("keeps a legacy recovery offer undecided until its owner is durably known", async () => {
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    const row = draft("returning-draft");
+    const offer = {
+      windowId: "window-a",
+      draftId: row.id,
+      fingerprint: landingDraftContentFingerprint(row.content),
+    };
+    await afterBatch(
+      seed.setWindowSnapshot(offer.windowId, {
+        ...snapshotWithTab("tab-a", "Alpha"),
+        landingDrafts: [row],
+      }),
+    );
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    expect(store.hasDurableLandingRecoveryOffer("alice", offer)).toBe(true);
+    store.isolateLanding();
+    expect(store.hasDurableLandingRecoveryOffer("alice", offer)).toBeNull();
+
+    const claim = store.claimUnclaimedLanding(credentialAccountHash("alice"));
+    expect(store.hasDurableLandingRecoveryOffer("alice", offer)).toBeNull();
+    await afterBatch(claim);
+    await store.flush();
+
+    const cold = new DesktopStateStore({ filePath, logger });
+    faults.readFailures = 1;
+    await cold.load();
+    cold.isolateLanding();
+    expect(cold.hasDurableLandingRecoveryOffer("alice", offer)).toBeNull();
+    await afterBatch(cold.setWindowSnapshots({}, [], null));
+    await cold.flush();
+    expect(cold.hasDurableLandingRecoveryOffer("alice", offer)).toBe(true);
+    expect(cold.hasDurableLandingRecoveryOffer("bob", offer)).toBe(false);
+    expect(
+      cold.hasDurableLandingRecoveryOffer("alice", {
+        ...offer,
+        fingerprint: landingDraftContentFingerprint(null),
+      }),
+    ).toBe(false);
+    expect(
+      cold.hasDurableLandingRecoveryOffer("alice", {
+        ...offer,
+        windowId: "window-b",
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps a route selected before the claiming account mounts", async () => {
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    const row = draft("claimed-draft");
+    await afterBatch(
+      seed.setWindowSnapshot("window-a", {
+        ...snapshotWithTab("tab-a", "Alpha"),
+        landingDrafts: [row],
+        activeLandingDraftId: row.id,
+        activeRoute: "/",
+      }),
+    );
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const stop = store.bindClearFence(ledger);
+    try {
+      store.isolateLanding();
+      const claim = store.claimUnclaimedLanding(credentialAccountHash("alice"));
+      const selected = store.setWindowSnapshot("window-a", {
+        ...snapshotWithTab("tab-a", "Alpha"),
+        activeRoute: "/epics/epic-e",
+      });
+      await afterBatch(claim);
+      await afterBatch(selected);
+      await store.flush();
+      await store.mountLandingAccount(
+        credentialAccountHash("alice"),
+        () => true,
+        () => true,
+      );
+      expect(store.getWindowSnapshots()["window-a"]).toMatchObject({
+        activeRoute: "/epics/epic-e",
+        landingDrafts: [{ id: row.id }],
+      });
+    } finally {
+      stop();
+      await store.flush();
+    }
+  });
+
   it("acknowledges a repeated window update with the saved revision and bytes", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
@@ -351,6 +493,68 @@ describe("a window's projection through main to disk", () => {
   });
 });
 
+describe("DesktopStateStore across an account switch", () => {
+  it("reopens a window kept for another account's landing draft only for that account", async () => {
+    const alice = credentialAccountHash("alice");
+    const bob = credentialAccountHash("bob");
+    const mounted = async (hash: string) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      const ledger = unreadLedger();
+      ledger.read({ generation: 0, cutoff: 0 });
+      const stop = store.bindClearFence(ledger);
+      await store.mountLandingAccount(
+        hash,
+        () => true,
+        () => true,
+      );
+      return { store, stop };
+    };
+    const restoredIds = (store: DesktopStateStore) =>
+      store.getRestorableWindowEntries().map(({ windowId }) => windowId);
+
+    const first = await mounted(alice);
+    await afterBatch(
+      first.store.setWindowSnapshots(
+        {
+          shared: {
+            ...snapshotWithTab("tab-a", "Alpha"),
+            epicTabs: [],
+            activeTabId: null,
+            landingDrafts: [draft("alice-draft")],
+          },
+        },
+        [],
+        null,
+      ),
+    );
+    await first.store.mountLandingAccount(
+      bob,
+      () => true,
+      () => true,
+    );
+    expect(restoredIds(first.store)).toEqual([]);
+    first.store.deleteWindowSnapshot("shared", false);
+    await first.store.flush();
+    first.stop();
+
+    const asBob = await mounted(bob);
+    expect(restoredIds(asBob.store)).toEqual([]);
+    asBob.stop();
+    await asBob.store.flush();
+
+    const asAlice = await mounted(alice);
+    expect(restoredIds(asAlice.store)).toEqual(["shared"]);
+    expect(
+      asAlice.store
+        .getWindowSnapshots()
+        .shared?.landingDrafts.map(({ id }) => id),
+    ).toEqual(["alice-draft"]);
+    asAlice.stop();
+    await asAlice.store.flush();
+  });
+});
+
 describe("DesktopStateStore with a file it could not read", () => {
   it("keeps the windows of a file whose first read failed, under the startup probe and a new window's write", async () => {
     const seeded = new DesktopStateStore({ filePath, logger });
@@ -403,7 +607,7 @@ describe("DesktopStateStore with a file it could not read", () => {
       cause: { code: "EIO" },
     });
     expect(await readFile(filePath, "utf8")).toBe(before);
-    store.deleteWindowSnapshot("window-a");
+    store.deleteWindowSnapshot("window-a", false);
 
     await store.flush();
     expect(await reopenedNames(filePath)).toEqual({ "window-b": "Bravo" });

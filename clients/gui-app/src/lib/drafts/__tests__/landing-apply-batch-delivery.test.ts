@@ -58,8 +58,6 @@ const document: Extract<DraftDocument, { readonly kind: "landing" }> = {
 
 const EMPTY_VIEW: LandingSendsView = {
   coverage: "complete",
-  stamps: {},
-  clearedStamps: {},
   retiredDraftIds: [],
   deliveryRevision: 0,
   deliveries: [],

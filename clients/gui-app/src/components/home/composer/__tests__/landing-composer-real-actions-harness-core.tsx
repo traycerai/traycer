@@ -1,3 +1,4 @@
+import { DraftSurfaceProvider } from "@/providers/draft-surface-provider";
 import {
   act,
   cleanup,
@@ -8,9 +9,10 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import type { ReactElement } from "react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { expect, vi } from "vitest";
 import { useSyncExternalStore } from "react";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -53,7 +55,7 @@ interface HostEntryFixture {
   readonly transportDialability: "dialable";
 }
 
-interface HostDirectoryFixture {
+export interface HostDirectoryFixture {
   readonly findById: (hostId: string) => HostEntryFixture | null;
   readonly refresh: () => Promise<ReadonlyArray<HostEntryFixture>>;
   readonly getLocalHostId: () => string | null;
@@ -104,10 +106,22 @@ const host = vi.hoisted(() => ({
     readonly auth: object;
     readonly directory: HostDirectoryFixture;
   } | null,
+  placementClient: null as {
+    readonly getActiveHost: () => HostDirectoryEntry | null | undefined;
+    readonly getActiveHostId: () => string | null;
+  } | null,
+  composerQueryClient: null as QueryClient | null,
   originClient: null as OriginClientFixture | null,
   environments: [] as Array<EnvironmentFixture>,
   recordedHostRequests: [] as Array<RecordedHostRequest>,
   useRealSend: false,
+  observeSubmit: null as
+    | ((
+        observation:
+          | { readonly kind: "returned"; readonly value: unknown }
+          | { readonly kind: "threw"; readonly error: unknown },
+      ) => void)
+    | null,
   sendDisabledHint: null as string | null,
   placementHostId: "host-test",
   placementFollowsEffective: false,
@@ -180,10 +194,26 @@ export function sharedComposerMocks() {
 
 const PLACEMENT_CLIENT = vi.hoisted(() => {
   let activeHost: null | undefined = undefined;
+  const clients = new Map<
+    string,
+    {
+      readonly getActiveHostId: () => string;
+      readonly getActiveHost: () => null | undefined;
+    }
+  >();
   return {
-    getActiveHostId: () => host.placementHostId,
-    // Returning undefined skips the dialable check; null models a host still starting.
-    getActiveHost: () => activeHost,
+    /** The client addressing `hostId`, as the real binding gives one per host. */
+    forHost: (hostId: string) => {
+      const existing = clients.get(hostId);
+      if (existing !== undefined) return existing;
+      const client = {
+        getActiveHostId: () => hostId,
+        // Returning undefined skips the dialable check; null models a host still starting.
+        getActiveHost: () => activeHost,
+      };
+      clients.set(hostId, client);
+      return client;
+    },
     setUnavailable: (unavailable: boolean) => {
       activeHost = unavailable ? null : undefined;
     },
@@ -405,7 +435,21 @@ vi.mock("@/components/home/composer/composer-body", async () => {
             {
               type: "button",
               disabled: props.isSubmitting || !props.canSubmit,
-              onClick: props.onSubmit,
+              onClick:
+                host.observeSubmit === null
+                  ? props.onSubmit
+                  : () => {
+                      const forward: () => unknown = props.onSubmit;
+                      const observer = host.observeSubmit;
+                      let value: unknown;
+                      try {
+                        value = forward();
+                      } catch (error: unknown) {
+                        observer?.({ kind: "threw", error });
+                        return;
+                      }
+                      observer?.({ kind: "returned", value });
+                    },
             },
             "Submit landing",
           );
@@ -437,11 +481,18 @@ vi.mock("@/hooks/host/use-composer-placement", async () => {
         overrideHostId ??
         selection ??
         (host.hostlessSource ? null : ambientHostId);
+      const placementClient =
+        host.placementClient ??
+        (resolvedHostId === null
+          ? null
+          : PLACEMENT_CLIENT.forHost(resolvedHostId));
       const target = {
         resolvedHostId,
-        client: resolvedHostId === null ? null : PLACEMENT_CLIENT,
+        client: placementClient,
         hostLabel:
-          resolvedHostId === null || resolvedHostId === HOST_ID
+          resolvedHostId === null ||
+          placementClient?.getActiveHost()?.kind === "local" ||
+          resolvedHostId === HOST_ID
             ? "Local"
             : "Acme sandbox",
         isPinned: overrideHostId !== null || selection !== null,
@@ -458,6 +509,23 @@ vi.mock("@/hooks/host/use-composer-placement", async () => {
           },
           resolvedHostId,
           isPinned: selection !== null,
+          readResolvedHostId: () => {
+            const currentSelection =
+              useSurfaceHostSelectionStore.getState().selections[
+                LANDING_SURFACE
+              ] ?? null;
+            const authority = useSelectionAuthorityStore.getState();
+            const defaultHostId = host.hostlessSource
+              ? null
+              : (overrideHostId ??
+                (host.placementFollowsEffective
+                  ? readEffectiveHostIdSnapshot()
+                  : host.placementHostId));
+            return resolvedSurfaceHostId(currentSelection, defaultHostId, {
+              authorityAttached: authority.attached,
+              leases: authority.leases,
+            });
+          },
           latchOnFirstUse: () => undefined,
         },
         target,
@@ -684,7 +752,7 @@ vi.mock("@/lib/host", () => {
   };
   const hostClient = {
     createRequesterForHostId: (hostId: string | null) =>
-      hostId === null ? null : PLACEMENT_CLIENT,
+      hostId === null ? null : PLACEMENT_CLIENT.forHost(hostId),
   };
   return {
     useHostBinding: () =>
@@ -776,6 +844,7 @@ vi.mock(
 );
 
 import { LandingComposer } from "../landing-composer";
+import { ComposerWithDraftShell } from "./composer-with-draft-shell.fixture";
 import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
@@ -783,8 +852,14 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  readEffectiveHostIdSnapshot,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
+import {
+  resolvedSurfaceHostId,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 
 function accountProfile(profileId: string, label: string): ProviderProfile {
   return {
@@ -928,22 +1003,53 @@ export function payloadProfileId(
   throw new Error(`epic.create payload ${path.join(".")} is not a profile id`);
 }
 
+/**
+ * How the composer gets its settings: none, its draft's shell, or its draft's
+ * shell inside the draft surface the app wraps it in.
+ */
+type ComposerMount = "plain" | "draft-shell" | "draft-surface";
+
+function composerElement(
+  draftId: string | null,
+  mount: ComposerMount,
+): ReactElement {
+  switch (mount) {
+    case "plain":
+      return (
+        <LandingComposer
+          draftId={draftId}
+          pendingCreateId="pending-draft"
+          initialSettings={null}
+          workspaceControls={() => null}
+        />
+      );
+    case "draft-shell":
+      return <ComposerWithDraftShell draftId={draftId} />;
+    case "draft-surface":
+      return (
+        <DraftSurfaceProvider draftId={draftId}>
+          <ComposerWithDraftShell draftId={draftId} />
+        </DraftSurfaceProvider>
+      );
+  }
+}
+
 function renderComposer(
   draftId: string | null,
   companion: ReactNode | null,
   binding: HostRuntimeBinding<HostRpcRegistry> | null,
+  mount: ComposerMount,
 ): RenderResult {
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    defaultOptions: {
+      queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
+      mutations: { retry: false },
+    },
   });
+  host.composerQueryClient = queryClient;
   const ui: ReactElement = (
     <>
-      <LandingComposer
-        draftId={draftId}
-        pendingCreateId="pending-draft"
-        initialSettings={null}
-        workspaceControls={() => null}
-      />
+      {composerElement(draftId, mount)}
       {companion}
     </>
   );
@@ -962,7 +1068,7 @@ export function mountComposer(
   draftId: string | null,
   companion: ReactNode | null,
 ): RenderResult {
-  return renderComposer(draftId, companion, null);
+  return renderComposer(draftId, companion, null, "plain");
 }
 
 export function mountComposerWithHostBinding(
@@ -970,7 +1076,23 @@ export function mountComposerWithHostBinding(
   companion: ReactNode | null,
   binding: HostRuntimeBinding<HostRpcRegistry>,
 ): RenderResult {
-  return renderComposer(draftId, companion, binding);
+  return renderComposer(draftId, companion, binding, "plain");
+}
+
+export function mountComposerWithDraftShell(
+  draftId: string,
+  companion: ReactNode | null,
+  binding: HostRuntimeBinding<HostRpcRegistry>,
+): RenderResult {
+  return renderComposer(draftId, companion, binding, "draft-shell");
+}
+
+export function mountComposerWithDraftSurface(
+  draftId: string,
+  companion: ReactNode | null,
+  binding: HostRuntimeBinding<HostRpcRegistry>,
+): RenderResult {
+  return renderComposer(draftId, companion, binding, "draft-surface");
 }
 
 export function typeComposerContent(): void {
@@ -1027,12 +1149,28 @@ export async function clickComposerSend(): Promise<void> {
 }
 
 export async function submitShownProfile(profileId: string): Promise<unknown> {
-  await waitFor(() =>
-    expect(toolbar().getState().selection.profileId).toBe(profileId),
-  );
+  const store = toolbar();
+  const shown = Promise.withResolvers<void>();
+  const stopShown = store.subscribe((state) => {
+    if (state.selection.profileId === profileId) shown.resolve();
+  });
+  if (store.getState().selection.profileId === profileId) shown.resolve();
+  try {
+    await shown.promise;
+  } finally {
+    stopShown();
+  }
+  const answer = createEpic.getMockImplementation();
+  if (answer === undefined) throw new Error("epic.create has no answer");
+  const dispatched = Promise.withResolvers<void>();
+  createEpic.mockImplementation((input) => {
+    dispatched.resolve();
+    return answer(input);
+  });
   await prepareComposerContent();
   await clickComposerSend();
-  await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+  await dispatched.promise;
+  expect(createEpic).toHaveBeenCalledTimes(1);
   const request = createEpic.mock.calls[0]?.[0];
   if (request === undefined) throw new Error("epic.create was not called");
   return request;
@@ -1054,7 +1192,7 @@ export function recordedProfiles(epicId: string): {
   };
 }
 
-beforeEach(() => {
+export function setupComposerHarness(): void {
   localStorage.clear();
   PLACEMENT_CLIENT.setUnavailable(false);
   useSelectionAuthorityStore.getState().reset();
@@ -1074,10 +1212,13 @@ beforeEach(() => {
   host.providerStale = false;
   host.providerRevision += 1;
   host.binding = null;
+  host.placementClient = null;
+  host.composerQueryClient = null;
   host.originClient = null;
   host.environments = [];
   host.recordedHostRequests.length = 0;
   host.useRealSend = false;
+  host.observeSubmit = null;
   host.sendDisabledHint = null;
   host.placementHostId = HOST_ID;
   host.placementFollowsEffective = false;
@@ -1123,9 +1264,9 @@ beforeEach(() => {
       email: "user-a@example.com",
     },
   });
-});
+}
 
-afterEach(() => {
+export function cleanupComposerHarness(): void {
   releaseCreate();
   cleanup();
   useAuthStore.setState({
@@ -1135,4 +1276,4 @@ afterEach(() => {
   });
   useSelectionAuthorityStore.getState().reset();
   useSurfaceHostSelectionStore.setState({ selections: {} });
-});
+}

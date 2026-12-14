@@ -70,6 +70,7 @@ import {
   handoffOwnerLive,
   holdHandoffOwner,
   ownerGoneOnUnmount,
+  handOverStagedSandbox,
   readStagedSandbox,
   retireStagedCreatesBeforeSignOut,
   useStagedSandboxStore,
@@ -271,10 +272,19 @@ describe("replacing a composer sandbox choice", () => {
     expect(stageOf().target).toEqual(PERSONAL_NEW);
   });
 
-  it("keeps an in-flight create once a pending Send adopts it", async () => {
+  it("keeps an in-flight create once a pending Send adopts it", async ({
+    signal,
+  }) => {
     const dispatched = Promise.withResolvers<void>();
     const response = Promise.withResolvers<SandboxCreateFetchResult>();
-    const { auth, deps } = harness(
+    const interrupted = Promise.withResolvers<void>();
+    const release = (): void => {
+      response.resolve(created);
+      interrupted.resolve();
+    };
+    signal.addEventListener("abort", release, { once: true });
+    if (signal.aborted) release();
+    const { auth, deps, directory } = baseHarness(
       {
         createSandbox: () => {
           dispatched.resolve();
@@ -282,18 +292,81 @@ describe("replacing a composer sandbox choice", () => {
         },
       },
       true,
+      1_000_000,
     );
+    let running: Promise<void> | null = null;
+    let picking: Promise<unknown> | null = null;
+    onTestFinished(async () => {
+      response.resolve(created);
+      const drained = Promise.allSettled(
+        [running, picking].filter(
+          (work): work is Promise<unknown> => work !== null,
+        ),
+      ).then(() => {
+        directory.dispose();
+        signal.removeEventListener("abort", release);
+      });
+      if (signal.aborted) {
+        void drained.catch(() => undefined);
+        throw new Error("adopted-stage cleanup interrupted");
+      }
+      await Promise.race([
+        drained,
+        interrupted.promise.then(() => {
+          throw new Error("adopted-stage cleanup interrupted");
+        }),
+      ]);
+    });
     const stop = vi.spyOn(auth, "runSandboxVerb");
     const store = useStagedSandboxStore.getState();
     store.stage(surfaceKey, PERSONAL_NEW);
-    const running = run(false, deps);
-    await dispatched.promise;
+    running = run(false, deps);
     const key = pendingSendSurfaceKey("adopted");
+    try {
+      await Promise.race([
+        dispatched.promise,
+        running.then(() => {
+          throw new Error("Sandbox run ended before dispatch");
+        }),
+        interrupted.promise.then(() => {
+          throw new Error("adopted-stage test interrupted");
+        }),
+      ]);
+      signal.throwIfAborted();
 
-    store.adopt(surfaceKey, key, null);
-    await store.pick(surfaceKey, RESTING, RESTING.hostId);
-    response.resolve(created);
-    await running;
+      const source = stageOf();
+      const handoff = handOverStagedSandbox({
+        fromSurfaceKey: surfaceKey,
+        toSurfaceKey: key,
+        userId: null,
+        stage: source,
+        current: () => readStagedSandbox(surfaceKey) === source,
+        patch: {
+          clientRequestId: source.clientRequestId,
+          ownerId: null,
+          sendTaken: true,
+          openTerminal: false,
+        },
+        restoreCurrent: null,
+      });
+      expect(handoff?.uncertain).toBe(false);
+      picking = store.pick(surfaceKey, RESTING, RESTING.hostId);
+      await Promise.race([
+        picking,
+        interrupted.promise.then(() => {
+          throw new Error("adopted-stage test interrupted");
+        }),
+      ]);
+    } finally {
+      response.resolve(created);
+    }
+    await Promise.race([
+      running,
+      interrupted.promise.then(() => {
+        throw new Error("adopted-stage test interrupted");
+      }),
+    ]);
+    signal.throwIfAborted();
 
     expect(stop).not.toHaveBeenCalled();
     expect(readStagedSandbox(key)?.clientRequestId).toBe(

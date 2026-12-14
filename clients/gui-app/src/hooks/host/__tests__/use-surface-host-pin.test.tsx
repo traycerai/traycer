@@ -385,6 +385,57 @@ describe("pin precedence over the task default and effective", () => {
 });
 
 describe("recovery and deregistration", () => {
+  it("resolves a live read using the same account-scoped membership as render", () => {
+    const previous = useAuthStore.getState();
+    const surfaceKey = composerSurfaceKey(null);
+    try {
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: { userId: "alice", userName: "alice", email: "a@example.com" },
+      });
+      boundary.heldEffects = [];
+      boundary.authorityAttached = true;
+      boundary.leases = [ready("pinned-host")];
+      useSelectionAuthorityStore.setState({
+        attached: true,
+        leases: boundary.leases,
+        servingPeer: { kind: "computer", hostId: "effective-host" },
+        fleetMembership: {
+          accountId: "bob",
+          complete: true,
+          hostIds: ["pinned-host"],
+        },
+      });
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(surfaceKey, "pinned-host");
+      const { result } = renderHook(() => useSurfaceHostPin(surfaceKey));
+      expect(result.current.resolvedHostId).toBe("effective-host");
+      expect(result.current.readResolvedHostId()).toBe("effective-host");
+
+      const readBeforeRender = result.current.readResolvedHostId;
+      act(() => {
+        useSelectionAuthorityStore.setState({
+          fleetMembership: {
+            accountId: "alice",
+            complete: true,
+            hostIds: ["pinned-host"],
+          },
+        });
+        expect(readBeforeRender()).toBe("pinned-host");
+      });
+      expect(result.current.resolvedHostId).toBe("pinned-host");
+      expect(result.current.readResolvedHostId()).toBe("pinned-host");
+    } finally {
+      cleanup();
+      boundary.heldEffects = null;
+      useAuthStore.setState({
+        status: previous.status,
+        profile: previous.profile,
+      });
+    }
+  });
+
   it("follows a live host during partial discovery and returns to the saved Files pin when its lease arrives", () => {
     const surfaceKey = panelKey("file-tree");
     useSurfaceHostSelectionStore

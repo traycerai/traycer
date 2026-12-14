@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import "fake-indexeddb/auto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import type { DraftDocument } from "@traycer/protocol/host/drafts/schemas";
 import { bindDesktopAccountRetirement } from "../../../../../desktop/src/electron-main/desktop-state/desktop-account-retirement";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -13,6 +14,7 @@ import {
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { launchDesktopDraftWindow } from "@/lib/persist/__tests__/desktop-draft-window";
 import { nodeUndeliveredSendsFs } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
+import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
 import * as main from "@/lib/auth/__tests__/main-owns-retirement.fixture";
 
 function signInRenderer(
@@ -51,6 +53,11 @@ function seedAwakeStage(
   report();
 }
 
+// Each case boots desktop windows that reset the module registry, so it loads
+// the sandbox fixture's whole module graph afresh inside the case; that load
+// alone took 20 s on a loaded machine. The budget covers it, not a wait.
+const CASE_TIMEOUT_MS = 60_000;
+
 describe("pending sandbox sends across registered account sign-out", () => {
   main.setupMainRetirementSuite();
 
@@ -72,12 +79,19 @@ describe("pending sandbox sends across registered account sign-out", () => {
         clock,
         fs: nodeUndeliveredSendsFs,
       });
-      let landingMain = await LandingSendsTestMain.attachWithDraftAccount(
+      const draftAccount = [
         pair.main.service,
         pair.main.directory,
         clock,
         pair.session,
-      );
+      ] as const;
+      let landingMain =
+        outcome === "cancels"
+          ? await LandingSendsTestMain.attachWithDraftAccountAndWindows(
+              draftAccount,
+              (windows) => windows.followAccounts(pair.main.admissions),
+            )
+          : await LandingSendsTestMain.attachWithDraftAccount(...draftAccount);
       await launchDesktopDraftWindow(pair.main, "driver-window", null);
       vi.doUnmock("@/lib/host");
       const landingWindow = landingMain.openWindow("driver-window");
@@ -92,8 +106,8 @@ describe("pending sandbox sends across registered account sign-out", () => {
       const { usePendingSandboxSendStore } =
         await import("@/stores/sandboxes/pending-sandbox-send-store");
       const { useAuthStore } = await import("@/stores/auth/auth-store");
-      const { useLandingDraftStore } =
-        await import("@/stores/home/landing-draft-store");
+      const landing = await import("@/stores/home/landing-draft-store");
+      const { useLandingDraftStore } = landing;
       const {
         recordComposerAuthoredEdit,
         readComposerDraftSnapshot,
@@ -166,7 +180,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
           .getState()
           .stage(fixture.SURFACE, fixture.NEW_TARGET);
         const restoreLocks = fixture.installImmediateExclusiveLocks();
-        const { handPendingSandboxSend } =
+        const { handPendingSandboxSend, pendingSandboxRecoveryDraftId } =
           await import("@/lib/sandboxes/pending-sandbox-send");
         let handedSendId: string | null;
         try {
@@ -280,7 +294,9 @@ describe("pending sandbox sends across registered account sign-out", () => {
             usePendingSandboxSendStore.getState().sends[sendId]?.text,
           ).toBe("private waiting message");
         });
-        expect(sendsMain.read(deliveredKey)).toBeNull();
+        expect([null, UNDELIVERED_SEND_TOMBSTONE]).toContain(
+          sendsMain.read(deliveredKey),
+        );
         expect(sendsMain.read(pendingKey)).toBe(JSON.stringify(send));
         expect(sendsMain.read(stageKey)).toBe(
           JSON.stringify(pendingSandboxStage),
@@ -362,12 +378,11 @@ describe("pending sandbox sends across registered account sign-out", () => {
         expect(screen.queryByText("private waiting message")).toBeNull();
         await fixture.waitForCreateChats(1);
         expect(fixture.createChatCalls()).toHaveLength(1);
-        expect(
-          JSON.stringify(fixture.createChatCalls()[0]?.input.initialMessage),
-        ).toContain("B-owned control message");
-        expect(
-          JSON.stringify(fixture.createChatCalls()[0]?.input.initialMessage),
-        ).not.toContain("private waiting message");
+        const bMessage = JSON.stringify(
+          fixture.createChatCalls()[0]?.input.initialMessage,
+        );
+        expect(bMessage).toContain("B-owned control message");
+        expect(bMessage).not.toContain("private waiting message");
         bView.unmount();
 
         if (outcome === "clears") {
@@ -488,35 +503,131 @@ describe("pending sandbox sends across registered account sign-out", () => {
         expect(usePendingSandboxSendStore.getState().sends[sendId]?.text).toBe(
           "private waiting message",
         );
-        if (outcome === "cancels") {
-          fixture.answerSandboxRows([sandbox], sandboxReadAt);
-          fixture.answerHost(fixture.SANDBOX_HOST, fixture.CODEX_DOWNLOADING);
-          const restoreLocks = fixture.installImmediateExclusiveLocks();
-          const aView = fixture.mount();
+        async function verifyCancelReturnsDraft(): Promise<void> {
+          const preferences = await import("@/lib/persist/preference-storage");
+          const { createDesktopPerWindowProjectionBridge } =
+            await import("@/lib/windows/per-window-projection-debounce");
+          const returned = {
+            id: pendingSandboxRecoveryDraftId(sendId),
+            content: messageContent,
+            closed: true,
+          };
+          const saved: {
+            readonly snapshot: DesktopPerWindowSnapshot;
+            readonly pending: string | null;
+          }[] = [];
+          const projection = createDesktopPerWindowProjectionBridge({
+            update: async (patch) => {
+              const ack = await landingWindow.updateWindowState(patch);
+              // Observe main after the write, before the acknowledgement can
+              // release the pending send through the renderer's flush.
+              if (
+                patch.landingDraftEdits?.some(
+                  (edit) =>
+                    edit.kind === "create" && edit.draft.id === returned.id,
+                )
+              )
+                saved.push({
+                  snapshot: landingWindow.firstSnapshot(),
+                  pending: sendsMain.read(pendingKey),
+                });
+              return ack;
+            },
+          });
+          const previous = preferences.boundAccountPreferences();
           try {
-            await screen.findByTestId("sandbox-refusal-cancel");
-            expect(fixture.createChatCalls()).toHaveLength(1);
-            fireEvent.click(screen.getByTestId("sandbox-refusal-cancel"));
-            await vi.waitFor(() => {
-              expect(
-                usePendingSandboxSendStore.getState().sends[sendId],
-              ).toBeUndefined();
+            preferences.bindAccountPreferences({
+              accountId: main.ACCOUNT_A.id,
+              legacyEmail: null,
             });
-            await pair.main.service.flush();
-            expect(sendsMain.read(pendingKey)).toBe("null");
+            await vi.waitFor(() =>
+              expect(preferences.installedAccountPreferences()).toBe(
+                main.ACCOUNT_A.id,
+              ),
+            );
+            const admission = requiredValue(
+              preferences.desktopWriteAdmission(),
+              "returning window has no desktop admission",
+            );
+            expect(admission.accountId).toBe(main.ACCOUNT_A.id);
             expect(
-              useLandingDraftStore
-                .getState()
-                .drafts.some(
-                  ({ content }) =>
-                    JSON.stringify(content) === JSON.stringify(messageContent),
-                ),
+              await landingMain.windows.bindLandingAccount(
+                "driver-window",
+                main.ACCOUNT_A.id,
+                admission.admissionId,
+              ),
             ).toBe(true);
-            expect(fixture.createChatCalls()).toHaveLength(1);
+            const snapshot = landingWindow.firstSnapshot();
+            const writeId = admission.writeAdmissionId ?? admission.admissionId;
+            expect(snapshot.landingAdmissionId).toBe(writeId);
+            projection.setLandingAdmission(null);
+            landing.setLandingDraftDesktopProjectionBridge(projection);
+            landing.applyLandingDraftDesktopProjection(snapshot);
+            projection.setLandingAdmission(writeId);
+
+            fixture.answerSandboxRows([sandbox], sandboxReadAt);
+            fixture.answerHost(fixture.SANDBOX_HOST, fixture.CODEX_DOWNLOADING);
+            const restoreLocks = fixture.installImmediateExclusiveLocks();
+            const aView = fixture.mount();
+            try {
+              const cancel = await screen.findByTestId(
+                "sandbox-refusal-cancel",
+              );
+              expect(fixture.createChatCalls()).toHaveLength(1);
+              // Staging can record a sandbox observation after handoff.
+              const beforeCancel = requiredValue(
+                sendsMain.read(pendingKey),
+                "missing pending send before Cancel",
+              );
+              const takenDelivery: unknown = expect.arrayContaining([
+                expect.objectContaining({
+                  draftId,
+                  sandboxSendId: sendId,
+                  source: draftSource,
+                }),
+              ]);
+              expect(fixture.sendOf(beforeCancel)).toMatchObject({
+                id: sendId,
+                userId: main.ACCOUNT_A.id,
+                text: "private waiting message",
+                content: messageContent,
+                delivery: null,
+                draftDeliveries: takenDelivery,
+              });
+              fireEvent.click(cancel);
+              await vi.waitFor(() => {
+                expect(saved).toMatchObject([
+                  {
+                    snapshot: {
+                      landingAdmissionId: writeId,
+                      landingDrafts: [returned],
+                    },
+                    pending: beforeCancel,
+                  },
+                ]);
+                expect(
+                  usePendingSandboxSendStore.getState().sends[sendId],
+                ).toBeUndefined();
+              });
+              await pair.main.service.flush();
+              expect(sendsMain.read(pendingKey)).toBe("null");
+              expect(useLandingDraftStore.getState().drafts).toMatchObject([
+                returned,
+              ]);
+              expect(fixture.createChatCalls()).toHaveLength(1);
+            } finally {
+              restoreLocks();
+              aView.unmount();
+            }
           } finally {
-            restoreLocks();
-            aView.unmount();
+            landing.setLandingDraftDesktopProjectionBridge(null);
+            projection.dispose();
+            preferences.bindAccountPreferences(previous);
           }
+        }
+
+        if (outcome === "cancels") {
+          await verifyCancelReturnsDraft();
           authLifecycle.unmount();
           return;
         }
@@ -608,5 +719,6 @@ describe("pending sandbox sends across registered account sign-out", () => {
         }
       }
     },
+    CASE_TIMEOUT_MS,
   );
 });

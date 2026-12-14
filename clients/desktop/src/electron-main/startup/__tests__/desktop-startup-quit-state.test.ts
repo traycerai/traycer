@@ -1,32 +1,38 @@
 import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
-import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { FakeRenderer } from "./boot-fixtures";
 import {
   bootOneWindow,
   bootSandboxRoot,
   bootShell as shell,
-  invoke,
   quitOutcome,
+  signIn,
   useBootHarness,
   WORDS,
   writeDraft,
+  UNTIL_SETTLED,
 } from "./boot-harness";
 
 useBootHarness();
 
-/** The app with one window, and the calls that end the copy of old picks. */
+/**
+ * The app with one window, signed in, and the calls that end the copy of old
+ * picks.
+ */
 async function boot(rows: Parameters<typeof bootOneWindow>[0]) {
   const { RunnerIpcBridge } = await import("../../ipc/runner-ipc-bridge");
   const endPicksCopy = vi.spyOn(
     RunnerIpcBridge.prototype,
     "endLegacyLandingPicks",
   );
-  return { renderer: await bootOneWindow(rows), endPicksCopy };
+  const renderer = await bootOneWindow(rows);
+  await signIn(renderer);
+  return { renderer, endPicksCopy };
 }
 
+/** The window file, which holds each account's landing drafts. */
 function savedFile(): Promise<string> {
-  return readFile(`${bootSandboxRoot}/state.json`, "utf8");
+  return readFile(`${bootSandboxRoot()}/state.json`, "utf8");
 }
 
 /** The person cancels the question a Quit asks first. */
@@ -67,16 +73,14 @@ it.each(["cancelled at its question", "taken over before it commits"])(
     await vi.waitFor(
       async () =>
         expect(await savedFile()).toContain("after-the-abandoned-quit"),
-      { timeout: 10_000 },
+      UNTIL_SETTLED,
     );
     expect(endPicksCopy).not.toHaveBeenCalled();
     expect(shell.quitCompleted).toBe(0);
 
     await writeDraft(renderer, "just-before-the-quit");
     shell.quit();
-    await vi.waitFor(() => expect(shell.quitCompleted).toBe(1), {
-      timeout: 10_000,
-    });
+    await vi.waitFor(() => expect(shell.quitCompleted).toBe(1), UNTIL_SETTLED);
     expect(endPicksCopy).toHaveBeenCalledTimes(1);
     expect(await savedFile()).toContain("just-before-the-quit");
   },
