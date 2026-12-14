@@ -1,5 +1,8 @@
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
+import {
+  useLayoutEditorStore,
+  type LayoutEditorLock,
+} from "@/stores/layout/layout-editor-store";
 
 /**
  * One window at a time holds the layout editor open (L-32).
@@ -98,28 +101,38 @@ export function releaseLayoutEditorLease(): void {
 
 export function watchLayoutEditorLease(onLost: () => void): () => void {
   let poll: number | null = null;
+  const syncPoll = (lockedBy: LayoutEditorLock): void => {
+    // Another window's lease can only lapse by expiry - a crashed window stops
+    // renewing it - and expiry emits no storage event, so the poll runs while
+    // one is held and only then. With none held there is nothing to expire,
+    // and the next lease another window writes arrives as a storage event or
+    // transitions `lockedBy` when acquisition refreshes the lock.
+    if (lockedBy === "other-window" && poll === null) {
+      poll = window.setInterval(check, HEARTBEAT_MS);
+    } else if (lockedBy !== "other-window" && poll !== null) {
+      window.clearInterval(poll);
+      poll = null;
+    }
+  };
   const check = (): void => {
     const heldElsewhere = refreshLayoutEditorLock();
     if (heldElsewhere && useLayoutEditorStore.getState().session !== null) {
       onLost();
     }
-    // Another window's lease can only lapse by expiry - a crashed window stops
-    // renewing it - and expiry emits no storage event, so the poll runs while
-    // one is held and only then. With none held there is nothing to expire,
-    // and the next lease another window writes arrives as a storage event.
-    if (heldElsewhere && poll === null) {
-      poll = window.setInterval(check, HEARTBEAT_MS);
-    } else if (!heldElsewhere && poll !== null) {
-      window.clearInterval(poll);
-      poll = null;
-    }
+    syncPoll(useLayoutEditorStore.getState().lockedBy);
   };
+  const unsubscribe = useLayoutEditorStore.subscribe((state, previous) => {
+    if (state.lockedBy !== previous.lockedBy) {
+      syncPoll(state.lockedBy);
+    }
+  });
   const storage = (event: StorageEvent): void => {
     if (event.key === null || event.key === LAYOUT_EDITOR_LEASE_KEY) check();
   };
   window.addEventListener("storage", storage);
   check();
   return () => {
+    unsubscribe();
     window.removeEventListener("storage", storage);
     if (poll !== null) window.clearInterval(poll);
     poll = null;

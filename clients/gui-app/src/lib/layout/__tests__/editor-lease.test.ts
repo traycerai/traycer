@@ -116,6 +116,34 @@ describe("layout editor lease: expiry", () => {
     expect(store.getState().lockedBy).toBe("none");
     stop();
   });
+  it("the watcher poll clears again after clock rollback briefly revives another window's expired lease", async () => {
+    const { lease, store } = await freshLease();
+    lease.initializeLayoutEditorWindow("me");
+    localStorage.setItem(
+      lease.LAYOUT_EDITOR_LEASE_KEY,
+      JSON.stringify({ token: "other-window", expiresAt: 5_000 }),
+    );
+
+    const stop = lease.watchLayoutEditorLease(vi.fn());
+    expect(store.getState().lockedBy).toBe("other-window");
+
+    vi.advanceTimersByTime(6_000);
+    expect(store.getState().lockedBy).toBe("none");
+
+    vi.setSystemTime(4_000);
+    expect(lease.acquireLayoutEditorLease()).toBe(false);
+    expect(store.getState().lockedBy).toBe("other-window");
+    expect(lease.readLayoutEditorLease()).toEqual({
+      token: "other-window",
+      expiresAt: 5_000,
+    });
+
+    vi.setSystemTime(7_000);
+    vi.advanceTimersByTime(2_000);
+    expect(store.getState().lockedBy).toBe("none");
+    expect(lease.acquireLayoutEditorLease()).toBe(true);
+    stop();
+  });
 
   it("ignores a malformed lease record instead of locking forever", async () => {
     const { lease, store } = await freshLease();
