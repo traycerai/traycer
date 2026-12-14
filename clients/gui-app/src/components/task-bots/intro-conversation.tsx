@@ -6,7 +6,7 @@ import {
 } from "@/components/courier/courier-cards";
 import { OptionKey } from "@/components/courier/courier-pending-cards";
 import { CourierBotColumn } from "@/components/courier/courier-row-author";
-import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
+import { useCourierBesideActions } from "@/components/courier/use-courier-touch-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import {
   courierClockLabel,
@@ -151,9 +151,13 @@ function ChatGreetingBubble(props: {
   readonly script: IntroScript;
 }): ReactNode {
   const group = useCourierThreadMarks()?.group === true;
-  const touch = useCourierTouchLine();
+  const besideActions = useCourierBesideActions();
   const bubble = (
-    <CourierBotBubble focusable={false} ref={null} besideActions={!touch}>
+    <CourierBotBubble
+      focusable={false}
+      ref={null}
+      besideActions={besideActions}
+    >
       <IntroGreetingText script={props.script} />
     </CourierBotBubble>
   );

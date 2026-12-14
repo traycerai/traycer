@@ -113,7 +113,7 @@ import {
   CourierBubbleActions,
   CourierBubbleLine,
 } from "@/components/courier/courier-bubble-actions";
-import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
+import { useCourierBesideActions } from "@/components/courier/use-courier-touch-line";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
@@ -725,7 +725,7 @@ function CourierTextItem({
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
-  const touch = useCourierTouchLine();
+  const besideActions = useCourierBesideActions();
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const actions =
@@ -774,7 +774,7 @@ function CourierTextItem({
           <ChatBlockNavigationAnchor blockId={id}>
             <CourierBotBubble
               focusable={actions !== null}
-              besideActions={!touch}
+              besideActions={besideActions}
               ref={setBubble}
             >
               <CourierStampedBubble side="bot" time={time} faded={false}>

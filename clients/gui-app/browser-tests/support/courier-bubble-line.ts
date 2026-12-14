@@ -8,6 +8,8 @@ declare global {
       readonly setTheme: (mode: "light" | "dark") => void;
       readonly appendSend: () => void;
       readonly replyText: () => string | null;
+      readonly setEditable: (editable: boolean) => void;
+      readonly finishStream: () => void;
     };
   }
 }

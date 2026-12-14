@@ -1,4 +1,5 @@
 import { createContext, use } from "react";
+import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
@@ -11,6 +12,18 @@ export function useCourierTouchLine(): boolean {
   const phone = useIsMobileViewport();
   const coarse = useCoarsePointer();
   return phone || coarse;
+}
+
+/**
+ * Whether a bot's conversation keeps room beside its bubbles for their
+ * actions: off a touch screen, in a conversation whose bubbles draw actions
+ * (a bot's chat scope). It holds from the first paint whether a bubble's
+ * actions show yet or not, so a bubble keeps its width when they appear.
+ */
+export function useCourierBesideActions(): boolean {
+  const touch = useCourierTouchLine();
+  const scope = useCourierChatScope();
+  return !touch && scope !== null;
 }
 
 /**

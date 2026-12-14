@@ -35,6 +35,9 @@ const NAMES = ["Reply", "Create thread", "Message details", "Copy text"];
 /** The gap between a bubble and the strip, and the strip's button size. */
 const GAP_PX = 8;
 const BUTTON_PX = 28;
+/** What `ease-in` and `ease-out` compute to under Tailwind. */
+const EASE_IN = "cubic-bezier(0.4, 0, 1, 1)";
+const EASE_OUT = "cubic-bezier(0, 0, 0.2, 1)";
 
 interface Bubble {
   readonly name: string;
@@ -276,6 +279,11 @@ function expectBeside(reading: StripReading, own: boolean): void {
 test.describe("desktop 1280x900", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 
+  // The hidden state is read as it settles, not at a time after a fade starts.
+  test.beforeEach(async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+  });
+
   for (const target of BUBBLES) {
     test(`hover: ${target.name}, the strip stands beside the bubble and nothing moves`, async ({
       page,
@@ -472,13 +480,11 @@ test.describe("desktop 1280x900", () => {
     await subject.bubble.click({ position: { x: 30, y: 10 } });
     await pointAway(page);
     await expect
-      .poll(
-        () =>
-          subject.actions.evaluate((el) => {
-            const style = getComputedStyle(el);
-            return `${style.opacity}|${style.pointerEvents}`;
-          }),
-        { timeout: 200, intervals: [10, 25, 25] },
+      .poll(() =>
+        subject.actions.evaluate((el) => {
+          const style = getComputedStyle(el);
+          return `${style.opacity}|${style.pointerEvents}`;
+        }),
       )
       .toBe("0|none");
     await expect.poll(() => look(subject)).toBe(rest);
@@ -502,13 +508,11 @@ test.describe("desktop 1280x900", () => {
     await subject.bubble.click({ position: { x: 30, y: 10 } });
     await pointAway(page);
     await expect
-      .poll(
-        () =>
-          subject.actions.evaluate((el) => {
-            const style = getComputedStyle(el);
-            return `${style.opacity}|${style.pointerEvents}`;
-          }),
-        { timeout: 200, intervals: [10, 25, 25] },
+      .poll(() =>
+        subject.actions.evaluate((el) => {
+          const style = getComputedStyle(el);
+          return `${style.opacity}|${style.pointerEvents}`;
+        }),
       )
       .toBe("0|none");
     await expect.poll(() => look(subject)).toBe(rest);
@@ -562,23 +566,46 @@ test.describe("desktop 1280x900", () => {
       .toBe("0");
   });
 
+  test("with motion allowed, the strip fades out over 100ms easing in and in over 150ms easing out", async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_ONE.text);
+    const motion = (): Promise<string> =>
+      subject.line.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return [
+          style.transitionProperty,
+          style.transitionDuration,
+          style.transitionTimingFunction,
+          style.pointerEvents,
+        ].join("|");
+      });
+
+    await pointAway(page);
+    expect(await motion()).toBe(`opacity|0.1s|${EASE_IN}|none`);
+
+    await subject.bubble.hover({ position: { x: 30, y: 10 } });
+    await expectActionsShown(subject.actions);
+    expect(await motion()).toBe(`opacity|0.15s|${EASE_OUT}|auto`);
+
+    // It stops taking the pointer the moment the pointer leaves, while the
+    // fade is still running.
+    await pointAway(page);
+    expect(await motion()).toBe(`opacity|0.1s|${EASE_IN}|none`);
+  });
+
   test("reduced motion: the strip does not fade", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await openSide(page, "");
     const subject = await subjectOf(page, BOT_ONE.text);
+    await pointAway(page);
+    const property = (): Promise<string> =>
+      subject.line.evaluate((el) => getComputedStyle(el).transitionProperty);
+    expect(await property()).toBe("none");
     await hoverBubble(subject);
-    const reduced = await subject.line.evaluate((el) => {
-      const style = getComputedStyle(el);
-      return `${style.transitionProperty}|${style.transitionDuration}`;
-    });
-    expect(reduced.startsWith("none|") || reduced.endsWith("|0s")).toBe(true);
-
-    await page.emulateMedia({ reducedMotion: "no-preference" });
-    const motion = await subject.line.evaluate((el) => {
-      const style = getComputedStyle(el);
-      return `${style.transitionProperty}|${style.transitionDuration}`;
-    });
-    expect(motion).toMatch(/^opacity\|0\.1\d*s$/);
+    expect(await property()).toBe("none");
   });
 });
 
@@ -737,13 +764,12 @@ function hiddenNow(actions: Locator): Promise<string> {
   });
 }
 
-async function expectHiddenSoon(actions: Locator): Promise<void> {
-  await expect
-    .poll(() => hiddenNow(actions), {
-      timeout: 250,
-      intervals: [10, 25, 25],
-    })
-    .toBe("0|none");
+/**
+ * The actions' final hidden state, read with no deadline of its own: these
+ * tests run under reduced motion, where the fade is not a wait.
+ */
+async function expectHidden(actions: Locator): Promise<void> {
+  await expect.poll(() => hiddenNow(actions)).toBe("0|none");
 }
 
 async function activeLabel(page: Page): Promise<string | null> {
@@ -754,6 +780,11 @@ async function activeLabel(page: Page): Promise<string | null> {
 
 test.describe("message details opened with the mouse, desktop 1280x900", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
+
+  // The hidden state is read as it settles, not at a time after a fade starts.
+  test.beforeEach(async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+  });
 
   const CASES: ReadonlyArray<{
     readonly name: string;
@@ -778,7 +809,7 @@ test.describe("message details opened with the mouse, desktop 1280x900", () => {
   ];
 
   for (const item of CASES) {
-    test(`Escape after a click on Message details, the pointer away: ${item.name}, the card closes, the actions hide within 200ms and the button is not focused`, async ({
+    test(`Escape after a click on Message details, the pointer away: ${item.name}, the card closes, the actions hide and the button is not focused`, async ({
       page,
     }) => {
       await openSide(page, item.query);
@@ -795,7 +826,7 @@ test.describe("message details opened with the mouse, desktop 1280x900", () => {
 
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
-      await expectHiddenSoon(subject.actions);
+      await expectHidden(subject.actions);
       expect(await activeLabel(page)).not.toBe("Message details");
     });
   }
@@ -838,7 +869,7 @@ test.describe("message details opened with the mouse, desktop 1280x900", () => {
     await page.locator(COMPOSER).click();
     await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
     await pointAway(page);
-    await expectHiddenSoon(subject.actions);
+    await expectHidden(subject.actions);
 
     const details = subject.line.getByRole("button", {
       name: "Message details",
@@ -880,6 +911,11 @@ test.describe("message details opened with the mouse, desktop 1280x900", () => {
 test.describe("the hover area, desktop 1280x900", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 
+  // The hidden state is read as it settles, not at a time after a fade starts.
+  test.beforeEach(async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+  });
+
   test("the rest of the row beside a short bot bubble shows no actions", async ({
     page,
   }) => {
@@ -900,7 +936,7 @@ test.describe("the hover area, desktop 1280x900", () => {
     // Shown from the bubble, then left for the blank row: they go.
     await hoverBubble(subject);
     await page.mouse.move(x, y, { steps: 10 });
-    await expectHiddenSoon(subject.actions);
+    await expectHidden(subject.actions);
   });
 
   test("the thread chip, pointed at or focused by a key, shows no actions of its bubble", async ({
@@ -930,7 +966,7 @@ test.describe("the hover area, desktop 1280x900", () => {
       );
     }
     expect(onChip).toBe(true);
-    await expectHiddenSoon(subject.actions);
+    await expectHidden(subject.actions);
   });
 
   test("the pointer crosses from the bubble over the 8px gap onto the strip with the actions shown at every step, and the strip's button clicks", async ({
@@ -1038,15 +1074,6 @@ function paintedFrames(
   );
 }
 
-function overlaps(a: Box, b: Box): boolean {
-  return (
-    a.right > b.left + 0.5 &&
-    a.left < b.right - 0.5 &&
-    a.bottom > b.top + 0.5 &&
-    a.top < b.bottom - 0.5
-  );
-}
-
 /** The widths a pane takes: down, up, then back and forth across each step. */
 function widthSequence(): number[] {
   const widths: number[] = [];
@@ -1074,15 +1101,18 @@ test.describe("a pane resized across the room a strip needs, desktop 1280x900", 
       // Both places were drawn, so the crossing happened.
       expect(seen).toEqual(new Set(["beside", "edge"]));
 
+      const own = text === "Cap own:";
+      // Each sample is held to the place it says it is in.
       const wrong = frames.filter((frame) => {
-        const sideSized = frame.button >= 26;
-        const edgeSized = frame.button <= 22;
-        const outside =
-          frame.line.left >= frame.bubble.right - 0.5 ||
-          frame.line.right <= frame.bubble.left + 0.5;
+        if (frame.placement === "edge") {
+          const hang = frame.line.bottom - frame.bubble.bottom;
+          return Math.abs(frame.button - 20) > 1 || Math.abs(hang - 8) > 1;
+        }
+        const gap = own
+          ? frame.bubble.left - frame.line.right
+          : frame.line.left - frame.bubble.right;
         return (
-          (sideSized && overlaps(frame.line, frame.bubble)) ||
-          (edgeSized && outside)
+          Math.abs(frame.button - BUTTON_PX) > 1 || Math.abs(gap - GAP_PX) > 1
         );
       });
       expect(wrong).toEqual([]);
@@ -1095,6 +1125,28 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
 
   async function view(page: Page): Promise<Box> {
     return boxOf(page.locator(SCROLLER));
+  }
+
+  /** The strip is inside the list, centred on the bubble as far as the view allows. */
+  async function expectStripOnVisiblePart(
+    page: Page,
+    subject: Subject,
+  ): Promise<void> {
+    const scroller = await view(page);
+    const bubble = await boxOf(subject.bubble);
+    const line = await boxOf(subject.line);
+    expect(line.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
+    expect(line.bottom).toBeLessThanOrEqual(scroller.bottom + 0.5);
+    const half = (line.bottom - line.top) / 2;
+    const top = Math.max(bubble.top, scroller.top);
+    const bottom = Math.min(bubble.bottom, scroller.bottom);
+    const want = Math.min(
+      Math.max((bubble.top + bubble.bottom) / 2, top + half),
+      bottom - half,
+    );
+    expect(Math.abs((line.top + line.bottom) / 2 - want)).toBeLessThanOrEqual(
+      2,
+    );
   }
 
   /** Scrolls so the bubble's top is `top` px under the list's top. */
@@ -1139,6 +1191,42 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     expect(moved.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
   });
 
+  test("guard: a tall bubble drawn under the pointer keeps its strip in view and follows a scroll", async ({
+    page,
+  }) => {
+    await openSide(page, "&stream=1");
+    // At the foot of the list, with the pointer resting where the bubble will be.
+    await page.mouse.move(300, 150);
+    await page.mouse.wheel(0, 5000);
+    await nextFrames(page, 30);
+    const group = groupOf(page, "Stream tall line 1");
+    await expect(group).toHaveCount(0);
+
+    await page.evaluate(() => window.__courierBubbleLineRoom?.finishStream());
+    await expect(group).toHaveCount(1);
+    await nextFrames(page, 10);
+    // The pointer did not leave: it rests on the bubble that came under it.
+    await page.mouse.move(301, 151);
+    const subject: Subject = {
+      group,
+      bubble: group.locator(ANY_BUBBLE_IN_GROUP).first(),
+      line: group.locator(LINE),
+      actions: group.locator(LINE),
+    };
+    const scroller = await view(page);
+    const drawn = await boxOf(subject.bubble);
+    // Taller than the list, and its centre is out of view.
+    expect((drawn.top + drawn.bottom) / 2).toBeLessThan(scroller.top);
+    await expectActionsShown(subject.actions);
+    await nextFrames(page, 6);
+    await expectStripOnVisiblePart(page, subject);
+
+    await page.mouse.wheel(0, -60);
+    await nextFrames(page, 20);
+    await expectActionsShown(subject.actions);
+    await expectStripOnVisiblePart(page, subject);
+  });
+
   test("only the last 24px of the bubble in view: the strip stays inside the list", async ({
     page,
   }) => {
@@ -1156,5 +1244,143 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     const line = await boxOf(subject.line);
     expect(line.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
     expect(line.bottom).toBeLessThanOrEqual(scroller.bottom + 0.5);
+  });
+});
+
+/** The column a bubble's width is a share of, and the bubble's own width. */
+async function capWidths(
+  page: Page,
+): Promise<{ bot: number; botColumn: number; own: number; ownColumn: number }> {
+  const bot = await subjectOf(page, "Cap bot:");
+  const own = await subjectOf(page, "Cap own:");
+  const width = async (box: Locator): Promise<number> => {
+    const found = await boxOf(box);
+    return found.right - found.left;
+  };
+  return {
+    bot: await width(bot.bubble),
+    botColumn: await bot.bubble.evaluate(
+      (el) =>
+        (el instanceof HTMLElement
+          ? el.offsetParent
+          : null
+        )?.getBoundingClientRect().width ?? Number.NaN,
+    ),
+    own: await width(own.bubble),
+    ownColumn: await own.group.evaluate((group) => {
+      const column = group.matches("[data-user-message-display]")
+        ? group
+        : group.querySelector("[data-user-message-display]");
+      return column?.getBoundingClientRect().width ?? Number.NaN;
+    }),
+  };
+}
+
+test.describe("room kept beside bubbles, a 400px pane, desktop 1280x900", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  test("with a bot's conversation scope the bubbles leave room for the actions", async ({
+    page,
+  }) => {
+    await openSide(page, "&width=400");
+    const w = await capWidths(page);
+    expect(
+      Math.abs(w.bot - Math.min(w.botColumn, Math.max(208, w.botColumn - 129))),
+    ).toBeLessThanOrEqual(1);
+    expect(w.bot).toBeLessThan(w.botColumn - 100);
+    expect(
+      Math.abs(
+        w.own - Math.min(0.86 * w.ownColumn, Math.max(208, w.ownColumn - 157)),
+      ),
+    ).toBeLessThanOrEqual(1);
+    expect(w.own).toBeLessThan(0.86 * w.ownColumn - 50);
+  });
+
+  test("with no conversation scope a long bot message reaches the column's width and a long own message 86% of it", async ({
+    page,
+  }) => {
+    await openSide(page, "&width=400&scope=none");
+    const w = await capWidths(page);
+    expect(Math.abs(w.bot - w.botColumn)).toBeLessThanOrEqual(1);
+    expect(Math.abs(w.own - 0.86 * w.ownColumn)).toBeLessThanOrEqual(1);
+  });
+});
+
+declare global {
+  interface Window {
+    __windowErrors?: string[];
+  }
+}
+
+test.describe("Edit coming and going near the room the strip needs, desktop 1280x900", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  test("no ResizeObserver loop is reported, and the strip changes place as Edit comes and goes", async ({
+    page,
+  }) => {
+    const reported: string[] = [];
+    page.on("pageerror", (error) => reported.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error") reported.push(message.text());
+    });
+    await openSide(page, "");
+    await page.evaluate(() => {
+      window.__windowErrors = [];
+      window.addEventListener("error", (event) => {
+        window.__windowErrors?.push(event.message);
+      });
+    });
+    const subject = await subjectOf(page, "Cap own:");
+    await hoverBubble(subject);
+
+    // The narrowest pane that still leaves room for four buttons, where one
+    // more button (Edit) does not fit beside the bubble.
+    const width = await subject.group.evaluate(async (group) => {
+      const pane = group.closest<HTMLElement>('[data-testid="chat-tile"]');
+      const line = group.querySelector('[data-testid="courier-bubble-line"]');
+      if (pane === null || line === null) throw new Error("no pane or line");
+      const frames = (): Promise<void> =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              resolve();
+            });
+          });
+        });
+      for (let w = 460; w >= 300; w -= 1) {
+        pane.style.width = `${String(w)}px`;
+        await frames();
+        if (line.getAttribute("data-placement") === "edge") return w + 1;
+      }
+      throw new Error("the strip never left the side");
+    });
+    await subject.group.evaluate((group, w) => {
+      const pane = group.closest<HTMLElement>('[data-testid="chat-tile"]');
+      if (pane !== null) pane.style.width = `${String(w)}px`;
+    }, width);
+    await expect(subject.line).toHaveAttribute("data-placement", "beside");
+    const edit = subject.line.getByRole("button", { name: "Edit" });
+    await expect(edit).toHaveCount(0);
+
+    for (let round = 0; round < 3; round += 1) {
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setEditable(true),
+      );
+      await expect(edit).toHaveCount(1);
+      await expect(subject.line).toHaveAttribute("data-placement", "edge");
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setEditable(false),
+      );
+      await expect(edit).toHaveCount(0);
+      await expect(subject.line).toHaveAttribute("data-placement", "beside");
+    }
+    await nextFrames(page, 10);
+
+    const windowErrors = await page.evaluate(() => window.__windowErrors ?? []);
+    expect(
+      [...reported, ...windowErrors].filter((text) =>
+        text.includes("ResizeObserver loop"),
+      ),
+    ).toEqual([]);
   });
 });
