@@ -198,9 +198,11 @@ function BotLeaveConfirm(props: {
   const sessionHostId = useEpicSessionHostId();
   const chat = useEpicStore((state) => chatRow(state.chats.byId, botChatId));
   const canEditTask = isEditableRole(useEpicPermissionRole());
-  const powers = useChatRowPowers(botChatId, chat?.hostId ?? null);
-  const last = useIsLastBot(epicId, botChatId);
+  // The host the bot is read on: a row with none is the session host's, and
+  // only that host's migration says a bot is set aside.
   const hostId = chat?.hostId ?? sessionHostId;
+  const powers = useChatRowPowers(botChatId, hostId);
+  const last = useIsLastBot(epicId, botChatId);
   const eligible =
     chat !== null &&
     hostId !== null &&
