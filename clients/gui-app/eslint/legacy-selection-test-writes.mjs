@@ -91,8 +91,6 @@ export const legacySelectionTestWrites = [
   "src/components/notifications/__tests__/chat-indicator-host-scopes.test.tsx",
   // Drives host transitions in the Environment default-host source.
   "src/components/settings/environment/__tests__/environment-default-host-transition.test.tsx",
-  // Seeds the serving peer for the Environment Skills route.
-  "src/components/settings/environment/__tests__/environment-skills-pool.test.tsx",
   // Seeds the serving peer for Team Guide routing.
   "src/components/settings/environment/__tests__/team-guide-pool.test.tsx",
   // Sets the window's own host for team viewing.

@@ -1089,15 +1089,15 @@ describe("desktop landing receipts and imported handoffs", () => {
       const separateCopy =
         drafts === "rich mismatch" || drafts === "device only";
       const hasSavedDrafts = drafts === "saved" || separateCopy;
-      const factoryIntro = {
-        kind: "factory",
+      const taskIntro = {
+        kind: "task",
         environment: {
           id: "personal",
           bucket: "personal",
           ownerId: null,
           hostId: null,
         },
-        badgeColor: "blue",
+        badgeColor: null,
         openedAt: Date.now(),
         accountId: ALICE,
         hostId: HOST,
@@ -1193,7 +1193,7 @@ describe("desktop landing receipts and imported handoffs", () => {
         if (drafts === "device only") {
           const store = sender.drafts.useLandingDraftStore.getState();
           store.createDraftWithId(DRAFT, null);
-          store.setDraftIntro(DRAFT, factoryIntro);
+          store.setDraftIntro(DRAFT, taskIntro);
         }
         const rows = separateCopy ? savedDrafts.slice(0, 1) : savedDrafts;
         for (const [id, prompt] of rows) await writeDraft(sender, id, prompt);
@@ -1213,11 +1213,7 @@ describe("desktop landing receipts and imported handoffs", () => {
         const marked = renderer.drafts.useLandingDraftStore
           .getState()
           .drafts.find(({ id }) => id === DRAFT);
-        expect(marked?.intro).toEqual({
-          ...factoryIntro,
-          kind: "task",
-          badgeColor: null,
-        });
+        expect(marked?.intro).toEqual(taskIntro);
         expect(marked?.content).toEqual(doc("still my words"));
         expect(renderer.port.desktopLandingDraftAdmission(DRAFT)).toBe(
           "allowed",
@@ -1269,7 +1265,7 @@ describe("desktop landing receipts and imported handoffs", () => {
                 id: DRAFT,
                 content: null,
                 deviceOnly: {
-                  intro: factoryIntro,
+                  intro: taskIntro,
                   content: doc("still my words"),
                 },
               }

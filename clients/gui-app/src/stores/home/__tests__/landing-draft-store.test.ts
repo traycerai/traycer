@@ -16,6 +16,7 @@ import {
   freshLandingMirrorState,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { collectDraftMirrorDirtyWrites } from "@/lib/drafts/draft-mirror-coordinator";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
@@ -377,6 +378,131 @@ describe("useLandingDraftStore", () => {
       textContent("released edit"),
     );
   });
+
+  it("applies a surviving recovery upgrade in a removal notice and still restores only missing drafts", () => {
+    const fallbackContent = textContent("fallback while recovery is pending");
+    const recoveredContent = textContent("recovered content");
+    const survivor = {
+      id: "survivor",
+      content: desktopTextContent("fallback while recovery is pending"),
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+      closed: null,
+    };
+    const delivered = {
+      ...survivor,
+      id: "delivered",
+      content: desktopTextContent("delivered"),
+    };
+    const recovered = {
+      ...survivor,
+      content: desktopTextContent("recovered content"),
+      lastTouchedAt: 2,
+    };
+    const restoredIfMissing = {
+      ...survivor,
+      id: "restore-if-missing",
+      content: desktopTextContent("returned draft"),
+    };
+
+    applyLandingDraftDesktopProjection(
+      emptyWindowSnapshot({
+        landingDrafts: [survivor, delivered],
+        activeLandingDraftId: survivor.id,
+      }),
+    );
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === survivor.id)?.content,
+    ).toEqual(fallbackContent);
+
+    const recoveryUpgrade = {
+      token: "recovery-token",
+      previousFingerprint: landingDraftContentFingerprint(fallbackContent),
+      fingerprint: landingDraftContentFingerprint(recoveredContent),
+    };
+    applyLandingDraftDesktopProjection(
+      emptyWindowSnapshot({
+        landingDrafts: [recovered, restoredIfMissing],
+        landingDraftsRemoved: [delivered.id],
+        landingDraftsRestored: [restoredIfMissing.id],
+        landingDraftsRestoredIfMissing: true,
+        landingRecoveryUpgrades: { [survivor.id]: recoveryUpgrade },
+      }),
+    );
+
+    const drafts = useLandingDraftStore.getState().drafts;
+    expect(drafts.find(({ id }) => id === delivered.id)).toBeUndefined();
+    expect(drafts.find(({ id }) => id === survivor.id)?.content).toEqual(
+      recoveredContent,
+    );
+    expect(
+      drafts.find(({ id }) => id === restoredIfMissing.id)?.content,
+    ).toEqual(textContent("returned draft"));
+  });
+
+  it.each(["edited", "fingerprint-mismatched"] as const)(
+    "does not replace a surviving fallback that is %s",
+    async (caseKind) => {
+      const fallbackContent = textContent("fallback content");
+      const recoveredContent = textContent("recovered content");
+      const survivor = {
+        id: "survivor",
+        content: desktopTextContent("fallback content"),
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        workspace: null,
+        closed: null,
+      };
+      const delivered = { ...survivor, id: "delivered" };
+      const projection = caseKind === "edited" ? projectToMainWindow() : null;
+      applyLandingDraftDesktopProjection(
+        emptyWindowSnapshot({ landingDrafts: [survivor, delivered] }),
+      );
+
+      const expectedContent =
+        caseKind === "edited" ? textContent("local edit") : fallbackContent;
+      if (projection !== null) {
+        useLandingDraftStore
+          .getState()
+          .setDraftContent(survivor.id, expectedContent, null);
+        const edited = useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === survivor.id);
+        expect(edited?.localContentEditId).toBeDefined();
+        await projection.saved();
+      }
+
+      const previousFingerprint = landingDraftContentFingerprint(
+        caseKind === "edited" ? expectedContent : textContent("other fallback"),
+      );
+      applyLandingDraftDesktopProjection(
+        emptyWindowSnapshot({
+          landingDrafts: [
+            { ...survivor, content: desktopTextContent("recovered content") },
+          ],
+          landingDraftsRemoved: [delivered.id],
+          landingRecoveryUpgrades: {
+            [survivor.id]: {
+              token: "recovery-token",
+              previousFingerprint,
+              fingerprint: landingDraftContentFingerprint(recoveredContent),
+            },
+          },
+        }),
+      );
+
+      const drafts = useLandingDraftStore.getState().drafts;
+      expect(drafts.find(({ id }) => id === delivered.id)).toBeUndefined();
+      expect(drafts.find(({ id }) => id === survivor.id)?.content).toEqual(
+        expectedContent,
+      );
+    },
+  );
 
   describe("a New task or New factory draft stays on this device", () => {
     const INTRO: LandingDraftIntro = {

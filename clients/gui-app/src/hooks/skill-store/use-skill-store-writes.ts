@@ -280,6 +280,7 @@ function changedNotice(
         return "Sent for approval";
       case "frozen":
       case "unfrozen":
+      case "adopted":
         return null;
     }
   };
@@ -395,6 +396,7 @@ function withoutSettled(
 ): SkillListAnswer | undefined {
   if (list === undefined || list === null) return list;
   return {
+    ...list,
     skills: list.skills.flatMap((skill): ListedSkill[] => {
       if (skill.skillId !== skillId) return [skill];
       const waiting = skill.waiting.filter(
@@ -468,6 +470,7 @@ function widenedNotice(answer: SkillWritten): string | null {
       return "Sent for approval";
     case "frozen":
     case "unfrozen":
+    case "adopted":
       return null;
   }
 }

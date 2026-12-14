@@ -546,14 +546,12 @@ function NewTaskTarget(): null {
     () =>
       registerNewTaskTarget({
         spec: {
-          kind: "task",
           environment: {
             id: "personal",
             bucket: "personal",
             ownerId: null,
             hostId: null,
           },
-          badgeColor: null,
         },
         // The list's Personal, which its + asks for by id.
         environments: [

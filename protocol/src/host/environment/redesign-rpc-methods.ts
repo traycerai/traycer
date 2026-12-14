@@ -28,6 +28,8 @@ import {
   environmentConfigurationSkillsStateV10,
   environmentConfigurationSkillsUpdateV10,
   environmentConfigurationSkillsUploadV10,
+  environmentBuiltInSkillsListV10,
+  environmentBuiltInSkillsReadV10,
   environmentHistoryV10,
   environmentPlansListV10,
   environmentPlansListV11,
@@ -346,6 +348,9 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       downgradePathsFromLatest: {},
     },
   },
+  // The ten `environment.configuration.skills.*` methods through `.search` are
+  // retired with the computer's old skills system: no current computer serves
+  // them, and they stay registered only because released peers carry them.
   "environment.configuration.skills.upload": {
     degrade: { kind: "unsupported" },
     1: {
@@ -475,6 +480,32 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       versions: {
         0: {
           contract: environmentConfigurationSkillsSearchV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.builtInSkills.list": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentBuiltInSkillsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.builtInSkills.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentBuiltInSkillsReadV10,
           upgradeFromPreviousVersion: null,
         },
       },

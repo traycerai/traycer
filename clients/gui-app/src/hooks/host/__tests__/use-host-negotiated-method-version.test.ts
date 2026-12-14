@@ -200,17 +200,17 @@ describe("useHostNegotiatedMethodVersion on a build with a server pool", () => {
 
   it("reads a pool-only method from the pool's manifest, not the client host's", () => {
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "environment.configuration.skills.list": { major: 1, minor: 1 },
+      "environment.configuration.guide.get": { major: 1, minor: 1 },
     });
     recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
-      "environment.configuration.skills.list": { major: 1, minor: 0 },
+      "environment.configuration.guide.get": { major: 1, minor: 0 },
     });
 
     const client = clientOnLocalHost();
     const { result } = renderHook(() =>
       useHostNegotiatedMethodVersion(
         client,
-        "environment.configuration.skills.list",
+        "environment.configuration.guide.get",
       ),
     );
     expect(result.current).toEqual({ major: 1, minor: 1 });
@@ -221,14 +221,14 @@ describe("useHostNegotiatedMethodVersion on a build with a server pool", () => {
       "epic.listChats": { major: 1, minor: 0 },
     });
     recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
-      "environment.configuration.skills.list": { major: 1, minor: 0 },
+      "environment.configuration.guide.get": { major: 1, minor: 0 },
     });
 
     const client = clientOnLocalHost();
     const { result } = renderHook(() =>
       useHostNegotiatedMethodVersion(
         client,
-        "environment.configuration.skills.list",
+        "environment.configuration.guide.get",
       ),
     );
     expect(result.current).toBe(false);

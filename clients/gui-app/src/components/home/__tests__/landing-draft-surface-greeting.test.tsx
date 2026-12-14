@@ -1,8 +1,7 @@
 /**
  * What the landing surface draws for a draft: the start page for a new task
  * (the time-of-day hero, Current tasks under the box and the Customize
- * button, or on a phone View history), and the factory's greeting for a new
- * factory.
+ * button, or on a phone View history).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
@@ -36,10 +35,6 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
     close: () => undefined,
     setSection: () => undefined,
   }),
-}));
-
-vi.mock("@/components/task-bots/intro-conversation", () => ({
-  NewFactoryHero: () => <div data-testid="intro-draft-hero" />,
 }));
 
 vi.mock("@/components/home/composer/landing-composer", () => ({
@@ -84,20 +79,20 @@ function setViewportWidth(width: number): void {
 let draftCount = 0;
 
 /** A draft row in the store, marked or not, and its id. */
-function makeDraft(intro: "none" | "task" | "factory"): string {
+function makeDraft(intro: "none" | "task"): string {
   // A new id each time: a deleted draft's id is retired, and is not drawn.
   const id = `draft-greeted-${String(++draftCount)}`;
   useLandingDraftStore.getState().createDraftWithId(id, null);
   if (intro !== "none") {
     useLandingDraftStore.getState().setDraftIntro(id, {
-      kind: intro,
+      kind: "task",
       environment: {
         id: "personal",
         bucket: "personal",
         ownerId: null,
         hostId: null,
       },
-      badgeColor: intro === "factory" ? "green" : null,
+      badgeColor: null,
       openedAt: 1,
       accountId: null,
       hostId: null,
@@ -146,7 +141,6 @@ function renderIn(draftId: string | null): HTMLElement {
 /** The start page: the hero above the box, the task list beneath it. */
 function expectStartPage(container: HTMLElement): void {
   expect(screen.getByTestId("home-hero")).toBeTruthy();
-  expect(screen.queryByTestId("intro-draft-hero")).toBeNull();
   expect(screen.queryByText("New bot")).toBeNull();
   expect(placementOf(container)).toBe("top");
   expect(screen.getByTestId("landing-composer")).toBeTruthy();
@@ -205,19 +199,8 @@ describe("the landing surface's start page", () => {
   });
 });
 
-describe("the landing surface's new factory", () => {
-  it("greets a draft marked as a factory with the factory's greeting, with the box at the bottom and no start page", () => {
-    const container = renderIn(makeDraft("factory"));
-
-    expect(screen.getByTestId("intro-draft-hero")).toBeTruthy();
-    expect(placementOf(container)).toBe("bottom");
-    expect(screen.queryByTestId("home-hero")).toBeNull();
-    expect(screen.queryByTestId("current-tasks-section")).toBeNull();
-    expect(screen.queryByTestId("home-view-history")).toBeNull();
-    expect(screen.queryByRole("button", CUSTOMIZE)).toBeNull();
-  });
-
-  it("changes to the factory greeting when the draft is marked as a factory after it is drawn, without remounting the composer", () => {
+describe("the landing surface's draft marked after it is drawn", () => {
+  it("stays on the start page, without remounting the composer, when it is marked as a new task", () => {
     const id = makeDraft("none");
     const container = renderIn(id);
     expectStartPage(container);
@@ -225,23 +208,21 @@ describe("the landing surface's new factory", () => {
 
     act(() => {
       useLandingDraftStore.getState().setDraftIntro(id, {
-        kind: "factory",
+        kind: "task",
         environment: {
           id: "personal",
           bucket: "personal",
           ownerId: null,
           hostId: null,
         },
-        badgeColor: "green",
+        badgeColor: null,
         openedAt: 2,
         accountId: null,
         hostId: null,
       });
     });
 
-    expect(screen.getByTestId("intro-draft-hero")).toBeTruthy();
-    expect(screen.queryByTestId("home-hero")).toBeNull();
-    expect(placementOf(container)).toBe("bottom");
+    expectStartPage(container);
     expect(screen.getByTestId("landing-composer")).toBe(composer);
     expect(isOpenLandingDraft(useLandingDraftStore.getState().drafts[0])).toBe(
       true,

@@ -737,14 +737,12 @@ function NewTaskTarget(): null {
     () =>
       registerNewTaskTarget({
         spec: {
-          kind: "task",
           environment: {
             id: "personal",
             bucket: "personal",
             ownerId: null,
             hostId: null,
           },
-          badgeColor: null,
         },
         environments: [],
         navigate,

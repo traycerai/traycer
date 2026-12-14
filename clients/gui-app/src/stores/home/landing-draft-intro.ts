@@ -1,18 +1,16 @@
 import { landingDraftIntroSchema } from "@traycer-clients/shared/landing-draft-intro";
-import {
-  type TaskListBadgeColor,
-  type TaskListBucket,
-} from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { type TaskListBucket } from "@/components/layout/tabs/side-strip/task-list-grouping";
 
 /**
- * What marks a Start Page draft as the list's New task or New factory, kept on
- * the draft's own row so the marker and its text are stored, restored and
- * moved together: the kind, the list environment it was started under, the
- * colour a factory takes, when the bot greeted, the account signed in then
- * and the composer's host then.
+ * What marks a Start Page draft as the list's New task, kept on the draft's
+ * own row so the marker and its text are stored, restored and moved together:
+ * the list environment it was started under, when it opened, the account
+ * signed in then and the composer's host then. `kind` and `badgeColor` are
+ * fixed: a stored marker keeps both fields, which a build that also started
+ * factories reads.
  */
 export interface LandingDraftIntro {
-  readonly kind: "task" | "factory";
+  readonly kind: "task";
   readonly environment: {
     /** `personal`, a computer's `local:<hostId>` or a team's directory id. */
     readonly id: string;
@@ -22,9 +20,8 @@ export interface LandingDraftIntro {
     /** The computer, for a group of computer-only tasks. */
     readonly hostId: string | null;
   };
-  /** The colour the factory takes once it exists; `null` for a task. */
-  readonly badgeColor: TaskListBadgeColor | null;
-  /** When the bot greeted: the moment the draft was opened. */
+  readonly badgeColor: null;
+  /** The moment the draft was opened. */
   readonly openedAt: number;
   /** The account signed in when it opened; `null` signed out. */
   readonly accountId: string | null;
@@ -51,9 +48,7 @@ export function parseLandingDraftIntro(
 ): LandingDraftIntro | null {
   const parsed = landingDraftIntroSchema.safeParse(value);
   if (!parsed.success) return null;
-  return parsed.data.kind === "factory"
-    ? { ...parsed.data, kind: "task", badgeColor: null }
-    : parsed.data;
+  return { ...parsed.data, kind: "task", badgeColor: null };
 }
 
 /**
@@ -68,8 +63,6 @@ export function sameLandingDraftIntro(
   right: LandingDraftIntro,
 ): boolean {
   return (
-    left.kind === right.kind &&
-    left.badgeColor === right.badgeColor &&
     left.openedAt === right.openedAt &&
     left.accountId === right.accountId &&
     left.hostId === right.hostId &&

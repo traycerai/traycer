@@ -1323,6 +1323,38 @@ function senderCopy(sender: UserMessageSender): UserMessageSender {
   return copy;
 }
 
+type AutonomousResumeBlock = Extract<
+  OpenContentBlock,
+  { readonly type: "autonomous_resume" }
+>;
+
+/**
+ * The resume divider a turn opens with, as the app reads it to tell an
+ * autonomous turn and time it: when it was delivered and where. Not what woke
+ * the agent.
+ */
+export function autonomousResumeCopy(
+  block: AutonomousResumeBlock,
+): AutonomousResumeBlock {
+  const copy: Every<AutonomousResumeBlock> = {
+    blockId: block.blockId,
+    status: block.status,
+    timestamp: block.timestamp,
+    parentBlockId: block.parentBlockId,
+    type: "autonomous_resume",
+    deliveryPlacement: block.deliveryPlacement,
+    triggers: [],
+  };
+  return copy;
+}
+
+/** A steer's sender, as a person row's (`senderCopy`); `null` when it names none. */
+export function steerSenderCopy(
+  sender: UserMessageSender | null,
+): UserMessageSender | null {
+  return sender === null ? null : senderCopy(sender);
+}
+
 function noReply(): AgentReply {
   const copy: Every<Extract<AgentReply, { readonly expectsReply: false }>> = {
     expectsReply: false,

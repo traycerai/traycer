@@ -24,3 +24,9 @@ export const landingDraftIntroSchema = z.object({
   hostId: z.string().nullable(),
   provisional: z.literal(true).optional(),
 });
+
+/**
+ * A draft marker as it is stored or carried, which may still be a New
+ * factory's: read it into a draft with the app's `parseLandingDraftIntro`.
+ */
+export type StoredLandingDraftIntro = z.infer<typeof landingDraftIntroSchema>;

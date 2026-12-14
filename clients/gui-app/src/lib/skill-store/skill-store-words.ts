@@ -26,11 +26,12 @@ export const FROZEN_LOCK_TOOLTIP =
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
 /**
- * Who asked for or made something: the bot's name, or the person's. Neither
- * arrives for an agent no person asked through, and for a person with no
- * display name or an erased account.
+ * Who asked for or made something: Traycer for its own text, else the bot's
+ * name, or the person's. Neither arrives for an agent no person asked through,
+ * and for a person with no display name or an erased account.
  */
 export function authorName(author: Author): string {
+  if (author.traycer) return "Traycer";
   if (author.bot !== null) return author.bot.name ?? "A bot";
   return author.person ?? "Someone";
 }

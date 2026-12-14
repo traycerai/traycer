@@ -1151,6 +1151,62 @@ describe("UndeliveredSendsStore", () => {
     expect(await readdir(directory)).not.toContain("legacy-sends.staged.json");
   });
 
+  it("ignores only held journals that Clear still owes after an unlink failure", async () => {
+    const journal = "undelivered-sends.held-0000000000000001-clear.json";
+    let failUnlink = true;
+    serviceFs = {
+      ...nodeDesktopStateFs,
+      unlink: async (path) => {
+        if (failUnlink && basename(path) === journal) throw ioError("EIO");
+        await nodeDesktopStateFs.unlink(path);
+      },
+    };
+    const first = await launch();
+    const pendingKey = sendKey("clear-proof");
+    const stageKey = undeliveredSendRecordKey(
+      STAGES,
+      "pending-send:clear-proof",
+    );
+    const stage = JSON.stringify({ phase: "handoff" });
+    const claim = send("clear-proof", {
+      epicConfirmed: true,
+      dispatch: { id: "fixed-request" },
+    });
+    const save = () => {
+      expect(put(first, stageKey, stage, null).kind).toBe("written");
+      expect(put(first, pendingKey, claim, null).kind).toBe("written");
+    };
+    const prove = () =>
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        stage,
+        revisionOf(first),
+      );
+
+    try {
+      save();
+      expect(prove()).toBe(true);
+      await seedHeldJournal(journal, 1, { [pendingKey]: null });
+      expect(first.service.clearOwes(journal)).toBe(false);
+      expect(prove()).toBe(false);
+
+      await first.service.clear({ requestId: "clear-held-journal" });
+      save();
+      expect(first.service.clearOwes(journal)).toBe(true);
+      expect(await heldJournals()).toContain(journal);
+      expect(prove()).toBe(true);
+
+      const other = "undelivered-sends.held-0000000000000002-other.json";
+      await seedHeldJournal(other, 2, { [stageKey]: null });
+      expect(first.service.clearOwes(other)).toBe(false);
+      expect(prove()).toBe(false);
+    } finally {
+      failUnlink = false;
+    }
+  });
+
   it("empties on an accepted clear and fences a write begun before it", async () => {
     const first = await launch();
     const before = revisionOf(first);

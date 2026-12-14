@@ -1551,6 +1551,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
               context={ctx}
               selection={selectionEmpty}
               surfaceLabel="plugins"
+              listOnly={false}
             />
           </TooltipProvider>
         </RunnerHostProvider>

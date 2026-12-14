@@ -58,7 +58,9 @@ import { isOpenableEpicNodeKind } from "@/stores/epics/canvas/types";
 type MentionOpening =
   | {
       readonly kind: "open";
-      readonly run: (event: MouseEvent<HTMLButtonElement>) => void;
+      readonly run: (
+        event: MouseEvent<HTMLButtonElement>,
+      ) => "opened" | "refused" | "file-link";
     }
   | { readonly kind: "gone"; readonly notice: string }
   | { readonly kind: "not-allowed"; readonly notice: string }
@@ -253,6 +255,7 @@ function ChipButton(
   },
 ): ReactNode {
   const { resolve, className, onClick, onMouseDown, ...rest } = props;
+  const links = use(MarkdownLinkContext);
   const press = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const act = (event: MouseEvent<HTMLButtonElement>): void => {
     // A key's click (no pointer, `detail` 0) skips any press a drag released
@@ -268,7 +271,9 @@ function ChipButton(
     }
     const opening = resolve();
     if (opening.kind === "open") {
-      opening.run(event);
+      // File links take their own click token. A refused choice leaves the
+      // earlier lookup or projection wait intact.
+      if (opening.run(event) === "opened") links?.supersedePendingFileLink();
       return;
     }
     toast.error(opening.notice);
@@ -360,14 +365,14 @@ function TaskChip(
       run: (event) => {
         if (event.metaKey || event.ctrlKey || event.button === 1) {
           openEpicInBackground(taskId, title, "message_mention_chip");
-          return;
+          return "opened";
         }
         if (focusArtifactId === null) {
           openEpicFromList(navigate, taskId, router.state.location.pathname, {
             title,
             source: "message_mention_chip",
           });
-          return;
+          return "opened";
         }
         Analytics.getInstance().track(AnalyticsEvent.TaskOpened, {
           source: "message_mention_chip",
@@ -388,6 +393,7 @@ function TaskChip(
           }),
           undefined,
         );
+        return "opened";
       },
     };
   };
@@ -439,7 +445,9 @@ function ChatChip(
     return {
       kind: "open",
       run: () => {
-        if (!opened()) toast.error(CHAT_NOT_READY.notice);
+        if (opened()) return "opened";
+        toast.error(CHAT_NOT_READY.notice);
+        return "refused";
       },
     };
   };
@@ -466,6 +474,7 @@ function ArtifactChip(
       kind: "open",
       run: () => {
         openTaskArtifact(taskId, artifact, handle.hostId);
+        return "opened";
       },
     };
   };
@@ -512,7 +521,7 @@ function TerminalChip(
       kind: "open",
       run: (event) => {
         const tile = prepareOpenRow(row);
-        if (tile === null) return;
+        if (tile === null) return "refused";
         openTile(
           {
             node: tile,
@@ -525,6 +534,7 @@ function TerminalChip(
           },
           "user",
         );
+        return "opened";
       },
     };
   };
@@ -547,6 +557,7 @@ function FileChip(props: ChipProps & { readonly path: string }): ReactNode {
           mustExist: true,
         });
         if (!handled) toast.error(FILE_NOT_HERE.notice);
+        return handled ? "file-link" : "refused";
       },
     };
   };
@@ -556,14 +567,11 @@ function FileChip(props: ChipProps & { readonly path: string }): ReactNode {
 function LinkChip(props: ChipProps & { readonly url: string }): ReactNode {
   const { url, ...rest } = props;
   const openLink = useOpenLink();
-  const links = use(MarkdownLinkContext);
   const resolve = (): MentionOpening => ({
     kind: "open",
     run: (event) => {
-      // A file still being looked up from an earlier click must not open
-      // over this one.
-      links?.supersedePendingFileLink();
       void openLink(url, "github", event);
+      return "opened";
     },
   });
   return <ChipButton {...rest} resolve={resolve} />;
@@ -623,6 +631,7 @@ function BrowserTabChip(
           ),
           "user",
         );
+        return "opened";
       },
     };
   };

@@ -79,11 +79,7 @@ const LOCAL_ENVIRONMENT: IntroDraftEnvironment = {
   ownerId: null,
   hostId: LOCAL_HOST_ID,
 };
-const TASK_SPEC: IntroDraftSpec = {
-  kind: "task",
-  environment: LOCAL_ENVIRONMENT,
-  badgeColor: null,
-};
+const TASK_SPEC: IntroDraftSpec = { environment: LOCAL_ENVIRONMENT };
 
 type FixturePhase =
   | "fixture-started"

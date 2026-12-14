@@ -3007,6 +3007,158 @@ describe("AuthService", () => {
     expect(service.getCurrentSessionSnapshot().token).toBeNull();
   });
 
+  it.each(["user-1", "user-2"])(
+    "keeps an unpicked create through a read fault and limits sign-out cleanup after recovery as %s",
+    async (accountId) => {
+      const { service, host } = makeService();
+      await host.tokenStore.signIn(
+        { token: "initial-token", refreshToken: "initial-refresh" },
+        DEFAULT_IDENTITY,
+      );
+      await service.start();
+      vi.spyOn(host, "getSandboxCatalogue").mockResolvedValue({
+        kind: "ok",
+        catalogue: { providers: [] },
+      });
+      vi.spyOn(host, "createSandbox").mockResolvedValue(created);
+      const settingsRequested = Promise.withResolvers<void>();
+      const settingsAnswer = Promise.withResolvers<"unsupported">();
+      const stop = vi.spyOn(host, "runSandboxVerb").mockResolvedValue({
+        kind: "ok",
+        settled: false,
+        state: "stopped",
+      });
+      const surfaceKey = composerSurfaceKey("auth-reconcile-fault-unpicked");
+      const run = startKnownSandboxCreate(service, host, surfaceKey, {
+        listState: "awake",
+        readSettings: () => {
+          settingsRequested.resolve();
+          return settingsAnswer.promise;
+        },
+      });
+      onTestFinished(() => {
+        useStagedSandboxStore.getState().clear(surfaceKey);
+        run.release();
+        settingsAnswer.resolve("unsupported");
+      });
+      await settingsRequested.promise;
+      const oldPress = service.captureLocalCredentialRemoval();
+      if (oldPress === null) throw new Error("expected the original sign-in");
+      expect(service.localCredentialIssueCurrent(oldPress)).toBe(true);
+      const generation = service.getAccountGeneration();
+      vi.useFakeTimers();
+      vi.spyOn(host.tokenStore, "get").mockRejectedValueOnce(
+        new Error("credentials temporarily unavailable"),
+      );
+
+      host.notifyTokenStoreChanged();
+      await vi.waitFor(() => {
+        expect(service.getLastError()).toBe(AUTH_ERROR_STORE_UNAVAILABLE);
+        expect(useAuthStore.getState().signedOutCause).toBe("unclassified");
+      });
+      expect(stop).not.toHaveBeenCalled();
+      expect(
+        useStagedSandboxStore.getState().bySurface[surfaceKey]
+          ?.createdSandboxId,
+      ).toBe(created.accepted.sandboxId);
+
+      fixture.restoreFetch();
+      fixture.restoreFetch = installFetch(() =>
+        okWithProfileForUser(accountId),
+      );
+      await host.tokenStore.signIn(
+        { token: "recovered-token", refreshToken: "recovered-refresh" },
+        { ...DEFAULT_IDENTITY, id: accountId },
+      );
+      await vi.waitFor(() => {
+        expect(useAuthStore.getState().status).toBe("signed-in");
+        expect(useAuthStore.getState().profile?.userId).toBe(accountId);
+      });
+      expect(service.getAccountGeneration()).not.toBe(generation);
+      expect(service.localCredentialIssueCurrent(oldPress)).toBe(false);
+      expect(stop).not.toHaveBeenCalled();
+
+      await expect(service.signOut()).resolves.toBe(true);
+      if (accountId === DEFAULT_IDENTITY.id) {
+        await waitForReleaseStopSettled(
+          run.queryClient,
+          created.accepted.sandboxId,
+        );
+        expect(stop).toHaveBeenCalledExactlyOnceWith(
+          "recovered-token",
+          created.accepted.sandboxId,
+          "stop",
+          null,
+          expect.any(Number),
+        );
+      } else {
+        expect(stop).not.toHaveBeenCalled();
+      }
+
+      useStagedSandboxStore.getState().clear(surfaceKey);
+      settingsAnswer.resolve("unsupported");
+      run.release();
+      await run.running;
+    },
+  );
+
+  it("ends same-account Retry evidence on an exact-bearer sibling user-epoch revoke", async () => {
+    const { service, host } = makeService();
+    await service.start();
+    const heldBearer = jwtExpiringInMs(4 * 60 * 60_000, "sibling-family");
+    await deviceSignIn(service, host, heldBearer);
+    const oldPress = service.captureLocalCredentialRemoval();
+    if (oldPress === null) throw new Error("expected the original sign-in");
+
+    service.ingestCloudAuthorizationRevoked("different-bearer", "user-epoch");
+    expect(oldPress.outcome).toBe("none");
+    expect(service.localCredentialIssueCurrent(oldPress)).toBe(true);
+
+    service.ingestCloudAuthorizationRevoked(heldBearer, "user-epoch");
+    expect(oldPress.outcome).toBe("revoked");
+    expect(service.localCredentialIssueCurrent(oldPress)).toBe(false);
+
+    await deviceSignIn(service, host, jwtExpiringInMs(4 * 60 * 60_000, "next"));
+    const freshPress = service.beginLocalCredentialRemovalInterval("user-1");
+    if (freshPress === null) throw new Error("expected a fresh sign-in");
+    expect(service.localCredentialEvidenceContinues(oldPress, freshPress)).toBe(
+      false,
+    );
+    expect(service.localCredentialIssueCurrent(freshPress)).toBe(true);
+  });
+
+  it.each([false, true])(
+    "keeps a familyless revocation terminal across fresh sign-in (confirmed deletion %s)",
+    async (finishSignOut) => {
+      const { service, host } = makeService();
+      await service.start();
+      await deviceSignIn(service, host, "familyless-legacy-bearer");
+      const oldPress = service.captureLocalCredentialRemoval();
+      if (oldPress === null) throw new Error("expected the original sign-in");
+      expect(service.localCredentialIssueCurrent(oldPress)).toBe(true);
+      const revocation = service.prepareSessionRevocation(null);
+      revocation.confirmRevoked();
+      expect(oldPress.outcome).toBe("revoked");
+      if (finishSignOut) {
+        await expect(revocation.finishSignOut()).resolves.toBe(true);
+        expect(await host.tokenStore.get()).toBeNull();
+        expect(oldPress.outcome).toBe("removed");
+      }
+
+      const freshBearer = jwtExpiringInMs(4 * 60 * 60_000, "fresh-family");
+      await deviceSignIn(service, host, freshBearer);
+      const freshPress = service.beginLocalCredentialRemovalInterval("user-1");
+      if (freshPress === null) throw new Error("expected a fresh sign-in");
+      expect(oldPress.outcome).toBe(finishSignOut ? "removed" : "revoked");
+      expect(
+        service.localCredentialEvidenceContinues(oldPress, freshPress),
+      ).toBe(false);
+      expect(service.localCredentialIssueCurrent(oldPress)).toBe(false);
+      expect(freshPress.outcome).toBe("none");
+      expect(service.localCredentialIssueCurrent(freshPress)).toBe(true);
+    },
+  );
+
   it("does not Stop a known booting create during signOut", async () => {
     const { service, host } = makeService();
     await host.tokenStore.signIn(

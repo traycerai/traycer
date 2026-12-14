@@ -1,5 +1,5 @@
 /**
- * The view eye on the New task and New factory surface: at the right end of
+ * The view eye on the New task surface: at the right end of
  * the landing composer's footer row, and nowhere else on the page.
  */
 import type { ReactNode } from "react";
@@ -31,10 +31,6 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
     close: () => undefined,
     setSection: () => undefined,
   }),
-}));
-
-vi.mock("@/components/task-bots/intro-conversation", () => ({
-  NewFactoryHero: () => <div data-testid="intro-draft-hero" />,
 }));
 
 vi.mock("@/components/home/composer/landing-composer", () => ({
@@ -90,11 +86,11 @@ function setViewportWidth(width: number): void {
 
 let draftCount = 0;
 
-function makeDraft(kind: "task" | "factory"): string {
+function makeDraft(): string {
   const id = `draft-eye-${String(++draftCount)}`;
   useLandingDraftStore.getState().createDraftWithId(id, null);
   useLandingDraftStore.getState().setDraftIntro(id, {
-    kind,
+    kind: "task",
     environment: {
       id: "personal",
       bucket: "personal",
@@ -130,15 +126,14 @@ afterEach(() => {
 
 describe("the view eye on the landing surface", () => {
   it.each([
-    ["New task", "task", 1280],
-    ["New task on a phone", "task", 390],
-    ["New factory", "factory", 1280],
+    ["New task", 1280],
+    ["New task on a phone", 390],
   ] as const)(
     "%s: is one eye, in the composer's footer row, after the workspace picker",
-    (_name, kind, width) => {
+    (_name, width) => {
       setViewportWidth(width);
       render(
-        <DraftSurfaceContext.Provider value={makeDraft(kind)}>
+        <DraftSurfaceContext.Provider value={makeDraft()}>
           <LandingDraftSurface />
         </DraftSurfaceContext.Provider>,
       );
@@ -157,7 +152,7 @@ describe("the view eye on the landing surface", () => {
 
   it("leaves the banner block as it was, with no room kept for a floating eye", () => {
     render(
-      <DraftSurfaceContext.Provider value={makeDraft("task")}>
+      <DraftSurfaceContext.Provider value={makeDraft()}>
         <LandingDraftSurface />
       </DraftSurfaceContext.Provider>,
     );

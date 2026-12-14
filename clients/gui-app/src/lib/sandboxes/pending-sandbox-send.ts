@@ -57,6 +57,7 @@ import {
   stagedCreateKeySaved,
   stagedCreateNeedsFreshKey,
   stagedSandboxMoveInFlight,
+  stagedSandboxRecordMatches,
   useStagedSandboxStore,
   type StagedSandbox,
   type StagedSandboxTarget,
@@ -834,15 +835,56 @@ function tombstoneCapturedPublication(
     result.outcomes[0] !== "written"
   )
     return false;
-  const after = readUndeliveredSendAt(key);
+  return restoreTombstonedStage(unwind, exact);
+}
+
+/** A failed read is inconclusive. A changed record or Clear ends this unwind. */
+function restoreTombstonedStage(
+  unwind: CapturedPublication,
+  exact: () => boolean,
+): boolean {
+  const { context, published, key, expected, captured } = unwind;
+  const current = (): boolean =>
+    currentDesktopClearRevision() === captured.revision && exact();
+  const withdrawn = (): boolean => {
+    const after = readUndeliveredSendAt(key);
+    return (
+      after.revision === captured.revision &&
+      after.value === UNDELIVERED_SEND_TOMBSTONE &&
+      current()
+    );
+  };
+  try {
+    if (!withdrawn()) return false;
+  } catch {
+    // Re-read once under the original claim. Never repeat the write.
+    if (!current() || !withdrawn()) return false;
+  }
+  try {
+    if (published.transfer.restore()) return true;
+  } catch {
+    // Persistence can throw after the composer has already regained its pick.
+    // The caller rechecks both surfaces and the send before retiring it locally.
+    if (readStagedSandbox(context.input.fromSurfaceKey) === context.stage)
+      return true;
+  }
+
+  // Compensate only while the pending send still owns this exact saved stage.
+  if (!current()) return false;
+  const stage = readStagedSandbox(context.surfaceKey);
+  const saved = readUndeliveredSendAt(
+    recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      context.surfaceKey,
+    ),
+  );
   if (
-    after.revision !== captured.revision ||
-    after.value !== UNDELIVERED_SEND_TOMBSTONE ||
-    !exact()
+    stage === null ||
+    saved.revision !== captured.revision ||
+    !stagedSandboxRecordMatches(saved.value, stage) ||
+    !withdrawn()
   )
     return false;
-  if (unwind.published.transfer.restore()) return true;
-  // The stage stayed with the pending send, so its durable record comes back too.
   writeUndeliveredSends(
     [
       {

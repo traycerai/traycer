@@ -61,8 +61,6 @@ export const REVISION_MOVED_READS = [
 /** Focus and stale-write recovery also refresh independent receipt/room state. */
 export const CONFIGURATION_READS = [
   ...CONFIGURATION_ITEM_READS,
-  "environment.configuration.skills.list",
-  "environment.configuration.skills.state",
   "environment.configuration.guide.get",
   "environment.secrets.list",
   "environment.secrets.versions",

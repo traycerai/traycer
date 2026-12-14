@@ -16,6 +16,8 @@ export interface FetchWorkspaceFileExistsArgs {
   readonly hostId: string;
   readonly workspacePath: string;
   readonly filePath: string;
+  /** A failed read leaves existence unknown, even though this candidate cannot win. */
+  readonly onReadError?: () => void;
 }
 
 /**
@@ -56,8 +58,14 @@ export async function fetchWorkspaceFileExists(
     })
     .then((response) => {
       const exists = response.content !== null;
-      if (!exists) args.queryClient.removeQueries({ queryKey });
+      if (!exists) {
+        args.queryClient.removeQueries({ queryKey });
+        if (response.error !== null) args.onReadError?.();
+      }
       return exists;
     })
-    .catch(() => false);
+    .catch(() => {
+      args.onReadError?.();
+      return false;
+    });
 }
