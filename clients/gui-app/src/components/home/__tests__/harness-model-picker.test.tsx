@@ -3065,7 +3065,7 @@ describe("<HarnessModelPicker />", () => {
     ).toBeNull();
   });
 
-  it("keeps a degraded provider's profile paired with that provider when profile selection commits the browse", async () => {
+  it("keeps an unavailable provider's profile paired with that provider when profile selection commits the browse", async () => {
     const codex = codexModels();
     const signedOutClaude: HarnessOption = {
       ...CLAUDE_HARNESS,
@@ -3081,14 +3081,17 @@ describe("<HarnessModelPicker />", () => {
       ["codex", codex],
       ["claude", []],
     ]);
-    const degradedClaude = providerCliStateWithProfiles({
+    const claudeState = providerCliStateWithProfiles({
       providerId: "claude-code",
-      profiles: claudeProfilesForDropdown(),
+      profiles: claudeProfilesForDropdown().filter(
+        (profile) => profile.kind === "managed",
+      ),
     });
     queryMock.providerStates = [
       {
-        ...degradedClaude,
-        auth: { ...degradedClaude.auth, status: "unauthenticated" },
+        ...claudeState,
+        auth: { ...claudeState.auth, status: "unauthenticated" },
+        localSignIn: { status: "signed-out", needsSignIn: false },
       },
     ];
     useComposerHarnessMemoryStore.getState().record(TEST_HOST_ID, {
@@ -3105,11 +3108,11 @@ describe("<HarnessModelPicker />", () => {
 
     await openPicker();
     const claudeTab = screen.getByRole("tab", { name: "Claude" });
-    expect(claudeTab.getAttribute("data-degraded")).toBe("true");
+    expect(claudeTab.getAttribute("data-degraded")).toBeNull();
     fireEvent.click(claudeTab);
 
-    // A degraded rail entry is browse-only, so Codex remains selected until
-    // the user explicitly picks one of Claude's profiles.
+    // An unavailable rail entry is browse-only, so Codex remains selected
+    // until the user explicitly picks one of Claude's profiles.
     expect(store.getState().selection.harnessId).toBe("codex");
     expect(selections).toEqual([]);
 
