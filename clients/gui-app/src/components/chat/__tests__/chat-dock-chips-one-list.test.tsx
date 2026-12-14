@@ -779,6 +779,75 @@ describe("Escape and focus for both panel kinds", () => {
     expect(document.activeElement).toBe(chip);
   });
 
+  it("cancels an active resize drag when a modal dialog opens and lets a single Escape close the dialog", () => {
+    stubPanelScrolling();
+    stubPointerCapture();
+    render(<UnifiedChipDockHarness epicId={EPIC_ID} chatId={CHAT_ID} />);
+    focusAndClickChip("filesChanged");
+    const handle = screen.getByTestId("chat-dock-attached-panel-resize");
+    const initialHeight = useSettingsStore.getState().chatDockPanelHeight;
+    expect(handle.getAttribute("aria-valuenow")).toBe("33");
+
+    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 140, pointerId: 1 });
+    expect(handle.getAttribute("aria-valuenow")).not.toBe("33");
+
+    // Open the real Undo all confirm dialog mid-resize; focus moves into the dialog.
+    fireEvent.click(screen.getByTestId("accumulated-undo-all"));
+    const dialog = screen.getByRole("dialog");
+    expect(handle.getAttribute("aria-valuenow")).toBe("33");
+
+    // A single Escape inside the dialog closes it immediately while Files changed stays open.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    assertOnlyListMounted("filesChanged", true);
+
+    // Releasing the pointer afterward saves no height change.
+    fireEvent.pointerUp(handle, { clientY: 140, pointerId: 1 });
+    expect(useSettingsStore.getState().chatDockPanelHeight).toBe(initialHeight);
+  });
+
+  it("cancels an active resize drag on lostpointercapture and window blur so the next Escape is never swallowed", () => {
+    stubPanelScrolling();
+    stubPointerCapture();
+    render(<UnifiedChipDockHarness epicId={EPIC_ID} chatId={CHAT_ID} />);
+    const chip = focusAndClickChip("filesChanged");
+    const initialHeight = useSettingsStore.getState().chatDockPanelHeight;
+
+    // 1. lostpointercapture without pointerUp.
+    let handle = screen.getByTestId("chat-dock-attached-panel-resize");
+    expect(handle.getAttribute("aria-valuenow")).toBe("33");
+    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 140, pointerId: 1 });
+    expect(handle.getAttribute("aria-valuenow")).not.toBe("33");
+
+    fireEvent(handle, new Event("lostpointercapture", { bubbles: true }));
+    expect(handle.getAttribute("aria-valuenow")).toBe("33");
+    expect(useSettingsStore.getState().chatDockPanelHeight).toBe(initialHeight);
+
+    // First Escape closes the panel immediately (not swallowed by a stale drag).
+    chip.focus();
+    fireEvent.keyDown(chip, { key: "Escape" });
+    assertOnlyListMounted(null, false);
+
+    // 2. window blur without pointerUp.
+    focusAndClickChip("filesChanged");
+    handle = screen.getByTestId("chat-dock-attached-panel-resize");
+    expect(handle.getAttribute("aria-valuenow")).toBe("33");
+    fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 140, pointerId: 1 });
+    expect(handle.getAttribute("aria-valuenow")).not.toBe("33");
+
+    fireEvent.blur(window);
+    expect(handle.getAttribute("aria-valuenow")).toBe("33");
+    expect(useSettingsStore.getState().chatDockPanelHeight).toBe(initialHeight);
+
+    // First Escape closes the panel immediately (not swallowed by a stale drag).
+    chip.focus();
+    fireEvent.keyDown(chip, { key: "Escape" });
+    assertOnlyListMounted(null, false);
+  });
+
   it("yields Escape to an active keyboard drag on an Active agents row, then closes once the drag ends", async () => {
     await renderDetailedActiveAgentsDock();
     const chip = focusAndClickChip("activeAgents");
