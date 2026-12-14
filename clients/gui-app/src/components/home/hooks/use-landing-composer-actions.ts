@@ -1705,6 +1705,7 @@ export function useLandingComposerActions(
                 // makes resubmitting work. `useEpicCreateForClient.onSuccess` owns
                 // the user-facing message.
                 if (response.refusal !== undefined) {
+                  runtime.pendingTask.refused(attempt, response.refusal.kind);
                   if (writePressEnded(input.press)) {
                     discardRetiredLandingEpic({ epicId, chatId });
                     draftRuntimeRegistry.complete(attempt);
@@ -2197,6 +2198,7 @@ export function useLandingComposerActions(
             (hash) => !bytesByHash.has(hash),
           );
           if (missing.length > 0) {
+            pendingTask?.missingImages(attempt, missing);
             reportableErrorToast(
               "Couldn't attach an image.",
               { description: "Re-add the image and try sending again." },
@@ -2437,6 +2439,7 @@ export function useLandingComposerActions(
           }
           const missing = hashes.filter((hash) => !bytesByHash.has(hash));
           if (missing.length > 0) {
+            runtime.pendingTask.missingImages(attempt, missing);
             reportableErrorToast(
               "Couldn't attach an image.",
               {

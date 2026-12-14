@@ -1,7 +1,7 @@
 import { pendingTasks } from "@/stores/home/pending-task";
 import { useStore } from "zustand";
 import { ArrowUp } from "lucide-react";
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useMemo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
@@ -64,6 +64,15 @@ function PendingConversation({
     useLandingImageFetcher(),
     view.hostId,
   );
+  const displayText = useMemo(
+    () =>
+      composerClipboardProjection(view.content, (node) =>
+        node.type === "imageAttachment"
+          ? ""
+          : unavailableAttachmentFileName(node),
+      ),
+    [view.content],
+  );
   const input = useRef<HTMLTextAreaElement>(null);
   const last = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -88,24 +97,18 @@ function PendingConversation({
             sessionObjectUrl={sessionObjectUrl}
             uploading={view.uploading}
           />
-          <p className="whitespace-pre-wrap wrap-anywhere">
-            {composerClipboardProjection(view.content, (node) =>
-              node.type === "imageAttachment"
-                ? ""
-                : unavailableAttachmentFileName(node),
-            )}
-          </p>
+          <p className="whitespace-pre-wrap wrap-anywhere">{displayText}</p>
         </div>
         {view.failed ? (
           <div className="flex flex-wrap items-center justify-end gap-2">
             <span role="alert" className="text-ui-sm text-destructive">
-              Couldn’t confirm delivery.
+              {view.imageError ?? "Couldn’t confirm delivery."}
             </span>
             <Button variant="outline" size="sm" onClick={() => task.edit()}>
               Edit draft
             </Button>
             <Button size="sm" onClick={() => task.retry()}>
-              Retry
+              {view.imageError === undefined ? "Retry" : "Retry upload"}
             </Button>
           </div>
         ) : (

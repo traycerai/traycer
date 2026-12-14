@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useMemo } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   resolveLandingPlacement,
@@ -45,19 +45,42 @@ export function useStageDraftImages(input: {
       : null,
   );
   // Text edits never restart a transfer. Each digest is a SHA-256 hex string.
-  const plan =
-    active && !staged && intro !== undefined
-      ? planAttachmentsByHash(content)
-      : null;
-  const hashes =
-    plan === null ||
-    plan.hasInlineHashedNode ||
-    exceedsCreateAttachmentHashCap(plan.eligible)
+  const hashes = useMemo(() => {
+    if (!active || staged || intro === undefined) return "";
+    const plan = planAttachmentsByHash(content);
+    return plan.hasInlineHashedNode ||
+      exceedsCreateAttachmentHashCap(plan.eligible)
       ? ""
       : plan.eligible.filter((hash) => /^[a-f0-9]{64}$/u.test(hash)).join(",");
+  }, [content, active, staged, intro]);
+  // One transfer lifetime per image. Pasting another screenshot must not
+  // cancel the ones already on the wire.
+  const transfers = useRef(new Map<string, AbortController>());
   useEffect(() => {
+    const live = transfers.current;
+    return () => {
+      for (const transfer of live.values()) transfer.abort();
+      live.clear();
+    };
+  }, [
+    owner,
+    draftId,
+    intro,
+    target.client,
+    target.resolvedHostId,
+    target.namedHostDead,
+  ]);
+  useEffect(() => {
+    const wanted = new Set(hashes === "" ? [] : hashes.split(","));
+    const live = transfers.current;
+    for (const [hash, transfer] of live) {
+      if (!wanted.has(hash)) {
+        transfer.abort();
+        live.delete(hash);
+      }
+    }
     if (
-      hashes === "" ||
+      wanted.size === 0 ||
       draftId === null ||
       owner === null ||
       intro?.accountId !== owner ||
@@ -72,10 +95,12 @@ export function useStageDraftImages(input: {
       !createAttachmentsByHashSupported(placement.hostId, "epic.create")
     )
       return;
-    const controller = new AbortController();
-    const writeSignal = draftMirrorAttemptSignal(controller.signal);
     const press = takePress();
-    const stage = async (): Promise<void> => {
+    const stage = async (
+      hash: string,
+      controller: AbortController,
+    ): Promise<void> => {
+      const writeSignal = draftMirrorAttemptSignal(controller.signal);
       if (
         (await admit(draftId, null)) !== null ||
         writeSignal.aborted ||
@@ -88,13 +113,17 @@ export function useStageDraftImages(input: {
         hostId: placement.hostId,
         client: blobClientOnPress(press, placement.client),
         ownerUserId: owner,
-        hashes: hashes.split(","),
+        hashes: [hash],
         writeSignal,
         onProgress: null,
       });
     };
     // A speculative miss is retried by the submit's normal hash/inline path.
-    void stage().catch(() => undefined);
-    return () => controller.abort();
+    for (const hash of wanted) {
+      if (live.has(hash)) continue;
+      const controller = new AbortController();
+      live.set(hash, controller);
+      void stage(hash, controller).catch(() => undefined);
+    }
   }, [draftId, owner, hashes, intro, target, admit, takePress]);
 }

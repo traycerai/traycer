@@ -1,3 +1,4 @@
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { v4 as uuidv4 } from "uuid";
 import { createStore } from "zustand/vanilla";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -7,6 +8,7 @@ export interface PendingTaskView {
   readonly content: JsonContent;
   readonly hostId: string;
   readonly failed: boolean;
+  readonly imageError?: string;
   readonly uploading: ReadonlySet<string>;
   readonly queued: readonly {
     readonly text: string;
@@ -105,6 +107,29 @@ export class PendingTask {
     if (this.attempt !== attempt) return create();
     this.ids ??= create();
     return this.ids;
+  }
+
+  missingImages(
+    attempt: DraftSubmissionAttempt,
+    hashes: readonly string[],
+  ): void {
+    if (this.attempt !== attempt) return;
+    const index = collectImageAtoms(attempt.content).findIndex(
+      (atom) => atom.hash === hashes[0],
+    );
+    const imageError =
+      hashes.length === 1 && index >= 0
+        ? `Image ${String(index + 1)} couldn’t upload.`
+        : "Some images couldn’t upload.";
+    this.view.setState({ imageError });
+  }
+
+  refused(attempt: DraftSubmissionAttempt, kind: string): void {
+    if (this.attempt !== attempt) return;
+    // A definite store refusal is cached by id, unlike a lost reply.
+    if (kind === "local-store-unavailable") this.ids = null;
+    if (kind === "missing-attachment-bytes")
+      this.view.setState({ imageError: "Couldn’t deliver the images." });
   }
 
   finish(attempt: DraftSubmissionAttempt): void {
