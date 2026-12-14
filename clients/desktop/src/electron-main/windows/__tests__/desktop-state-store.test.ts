@@ -503,7 +503,11 @@ describe("DesktopStateStore across an account switch", () => {
       const ledger = unreadLedger();
       ledger.read({ generation: 0, cutoff: 0 });
       const stop = store.bindClearFence(ledger);
-      await store.mountLandingAccount(hash, () => true, () => true);
+      await store.mountLandingAccount(
+        hash,
+        () => true,
+        () => true,
+      );
       return { store, stop };
     };
     const restoredIds = (store: DesktopStateStore) =>
@@ -524,7 +528,11 @@ describe("DesktopStateStore across an account switch", () => {
         null,
       ),
     );
-    await first.store.mountLandingAccount(bob, () => true, () => true);
+    await first.store.mountLandingAccount(
+      bob,
+      () => true,
+      () => true,
+    );
     expect(restoredIds(first.store)).toEqual([]);
     first.store.deleteWindowSnapshot("shared");
     await first.store.flush();

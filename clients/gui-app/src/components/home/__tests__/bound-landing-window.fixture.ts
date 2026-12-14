@@ -203,7 +203,15 @@ async function acquireBoundLandingWindow(
   };
   try {
     signal.throwIfAborted();
-    const desktop = await LandingSendsTestMain.attachWithDraftAccountAndWindows([preferences.service, preferences.directory, new ManualSendsClock(), bindSends ? session : null], (windows) => windows.followAccounts(preferences.admissions));
+    const desktop = await LandingSendsTestMain.attachWithDraftAccountAndWindows(
+      [
+        preferences.service,
+        preferences.directory,
+        new ManualSendsClock(),
+        bindSends ? session : null,
+      ],
+      (windows) => windows.followAccounts(preferences.admissions),
+    );
     attached = desktop;
     signal.throwIfAborted();
     const preload = desktop.openWindow(windowId);

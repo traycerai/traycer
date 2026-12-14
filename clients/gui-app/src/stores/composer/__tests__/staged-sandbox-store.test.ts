@@ -446,7 +446,12 @@ describe("staged sandbox store", () => {
       userId: null,
       stage: source,
       current: () => readStagedSandbox(SURFACE) === source,
-      patch: { clientRequestId, ownerId: null, sendTaken: true, openTerminal: false },
+      patch: {
+        clientRequestId,
+        ownerId: null,
+        sendTaken: true,
+        openTerminal: false,
+      },
       restoreCurrent: null,
     });
     if (handoff === null) throw new Error("stage was not handed off");

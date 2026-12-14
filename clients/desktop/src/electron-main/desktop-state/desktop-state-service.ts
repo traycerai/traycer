@@ -1194,47 +1194,95 @@ export class DesktopStateService {
     const parsed = parseJsonValue(selection);
     if (!isFieldRecord(parsed) || !matches(parsed)) return;
     await this.turn(async () => {
-      if (!admitted() || !this.sharedAccountRecordsReady() ||
-          this.clearFence()?.revision !== clearRevision) return;
+      if (
+        !admitted() ||
+        !this.sharedAccountRecordsReady() ||
+        this.clearFence()?.revision !== clearRevision
+      )
+        return;
       const unit = this.writableRecord({
         key: "traycer-gui-app:composer-run-settings",
         accountId,
       });
-      if (this.pendingLandingRunUnit(accountId, clearRevision, false) !== unit) return;
-      if (this.pendingLandingRunLegacyMix(unit.current.value) ||
-          this.pendingLandingRunLegacyMix(unit.durable.value)) return;
+      if (this.pendingLandingRunUnit(accountId, clearRevision, false) !== unit)
+        return;
+      if (
+        this.pendingLandingRunLegacyMix(unit.current.value) ||
+        this.pendingLandingRunLegacyMix(unit.durable.value)
+      )
+        return;
       const live = this.pendingLandingRunPick(unit.current.value, draftKey);
       const durable = this.pendingLandingRunPick(unit.durable.value, draftKey);
       // A matching pick settles on its existing writer's schedule.
       if (live.kind === "present") return;
-      if (live.kind !== "absent" || durable.kind !== "absent" || !admitted() ||
-          this.pendingLandingRunUnit(accountId, clearRevision, true) !== unit ||
-          unit.failing || unit.retry !== null || unit.batch !== null) return;
+      if (
+        live.kind !== "absent" ||
+        durable.kind !== "absent" ||
+        !admitted() ||
+        this.pendingLandingRunUnit(accountId, clearRevision, true) !== unit ||
+        unit.failing ||
+        unit.retry !== null ||
+        unit.batch !== null
+      )
+        return;
       const previousSeq = unit.editSeq;
       const result = this.editRecord(
         unit,
         (record) => {
-          if (!admitted() || this.pendingLandingRunUnit(accountId, clearRevision, true) !== unit ||
-              unit.failing || unit.retry !== null || unit.batch !== null ||
-              this.pendingLandingRunPick(record, draftKey).kind !== "absent" ||
-              this.pendingLandingRunPick(unit.durable.value, draftKey).kind !== "absent") {
+          if (
+            !admitted() ||
+            this.pendingLandingRunUnit(accountId, clearRevision, true) !==
+              unit ||
+            unit.failing ||
+            unit.retry !== null ||
+            unit.batch !== null ||
+            this.pendingLandingRunPick(record, draftKey).kind !== "absent" ||
+            this.pendingLandingRunPick(unit.durable.value, draftKey).kind !==
+              "absent"
+          ) {
             return { kind: "refused", refusal: LIFETIME_REFUSAL };
           }
-          return recordEditResult(this.editOutcome(unit, record, {
-            version: 2,
-            fields: [{ kind: "set-if-missing", path: ["landingRunSettingsByDraftId", draftKey], value: parsed }],
-          }));
+          return recordEditResult(
+            this.editOutcome(unit, record, {
+              version: 2,
+              fields: [
+                {
+                  kind: "set-if-missing",
+                  path: ["landingRunSettingsByDraftId", draftKey],
+                  value: parsed,
+                },
+              ],
+            }),
+          );
         },
         crypto.randomUUID(),
-        () => { if (!admitted()) throw new Error("landing return admission ended"); },
+        () => {
+          if (!admitted()) throw new Error("landing return admission ended");
+        },
       );
       if (result.outcome !== "applied" || !admitted()) return;
-      const edited = this.pendingLandingRunUnit(accountId, clearRevision, false);
-      if (edited === null || edited !== unit || edited.editSeq !== previousSeq + 1 ||
-          edited.failing || edited.retry !== null || edited.batch === null) return;
+      const edited = this.pendingLandingRunUnit(
+        accountId,
+        clearRevision,
+        false,
+      );
+      if (
+        edited === null ||
+        edited !== unit ||
+        edited.editSeq !== previousSeq + 1 ||
+        edited.failing ||
+        edited.retry !== null ||
+        edited.batch === null
+      )
+        return;
       const saved = this.pendingLandingRunPick(edited.current.value, draftKey);
-      if (saved.kind !== "present" || !matches(saved.value) ||
-          this.pendingLandingRunPick(edited.durable.value, draftKey).kind !== "absent") return;
+      if (
+        saved.kind !== "present" ||
+        !matches(saved.value) ||
+        this.pendingLandingRunPick(edited.durable.value, draftKey).kind !==
+          "absent"
+      )
+        return;
       const ownBatch = edited.batch;
       ownBatch.cancel();
       if (edited.batch === ownBatch) edited.batch = null;
@@ -1250,34 +1298,52 @@ export class DesktopStateService {
     matches: (selection: unknown) => boolean,
   ): "match" | "absent" | "held" {
     const unit = this.pendingLandingRunUnit(accountId, clearRevision, true);
-    if (unit === null || this.pendingLandingRunLegacyMix(unit.current.value) ||
-        this.pendingLandingRunLegacyMix(unit.durable.value)) return "held";
+    if (
+      unit === null ||
+      this.pendingLandingRunLegacyMix(unit.current.value) ||
+      this.pendingLandingRunLegacyMix(unit.durable.value)
+    )
+      return "held";
     const live = this.pendingLandingRunPick(unit.current.value, draftKey);
     const durable = this.pendingLandingRunPick(unit.durable.value, draftKey);
     if (live.kind === "absent" && durable.kind === "absent") return "absent";
-    return live.kind === "present" && durable.kind === "present"
-      && matches(live.value) && matches(durable.value) ? "match" : "held";
+    return live.kind === "present" &&
+      durable.kind === "present" &&
+      matches(live.value) &&
+      matches(durable.value)
+      ? "match"
+      : "held";
   }
 
-  private pendingLandingRunLegacyMix(value: DesktopStateRecordValue | null): boolean {
+  private pendingLandingRunLegacyMix(
+    value: DesktopStateRecordValue | null,
+  ): boolean {
     if (value === null) return false;
     if (value.version !== 1 && value.version !== 2) return true;
-    return value.version === 1 && isFieldRecord(value.state) &&
-      Object.hasOwn(value.state, "landingRunSettingsByDraftId");
+    return (
+      value.version === 1 &&
+      isFieldRecord(value.state) &&
+      Object.hasOwn(value.state, "landingRunSettingsByDraftId")
+    );
   }
 
   private pendingLandingRunPick(
     value: DesktopStateRecordValue | null,
     draftKey: string,
-  ): { kind: "held" } | { kind: "absent" } | { kind: "present"; value: unknown } {
+  ):
+    | { kind: "held" }
+    | { kind: "absent" }
+    | { kind: "present"; value: unknown } {
     if (value === null) return { kind: "absent" };
     const state = value.state;
     if (!isFieldRecord(state)) return { kind: "held" };
-    if (!Object.hasOwn(state, "landingRunSettingsByDraftId")) return { kind: "absent" };
+    if (!Object.hasOwn(state, "landingRunSettingsByDraftId"))
+      return { kind: "absent" };
     const picks = state.landingRunSettingsByDraftId;
     if (!isFieldRecord(picks)) return { kind: "held" };
     return Object.hasOwn(picks, draftKey)
-      ? { kind: "present", value: picks[draftKey] } : { kind: "absent" };
+      ? { kind: "present", value: picks[draftKey] }
+      : { kind: "absent" };
   }
 
   private pendingLandingRunUnit(
@@ -1285,12 +1351,29 @@ export class DesktopStateService {
     clearRevision: number,
     requireDurable: boolean,
   ): RecordUnit | null {
-    if (!this.sharedAccountRecordsReady() || this.clearFence()?.revision !== clearRevision) return null;
-    const unit = this.records.get(`composer-run-settings.${accountHash(accountId)}`);
-    if (unit === undefined || unit.accountId !== accountId || unit.blocked ||
-        this.holdsEdits(unit) || unit.unlinkOwed || unit.heldEdits.length > 0 ||
-        this.pendingLandingPrunes.has(unit)) return null;
-    if (requireDurable && (unit.dirty || unit.durableSeq < unit.editSeq || unit.failing)) return null;
+    if (
+      !this.sharedAccountRecordsReady() ||
+      this.clearFence()?.revision !== clearRevision
+    )
+      return null;
+    const unit = this.records.get(
+      `composer-run-settings.${accountHash(accountId)}`,
+    );
+    if (
+      unit === undefined ||
+      unit.accountId !== accountId ||
+      unit.blocked ||
+      this.holdsEdits(unit) ||
+      unit.unlinkOwed ||
+      unit.heldEdits.length > 0 ||
+      this.pendingLandingPrunes.has(unit)
+    )
+      return null;
+    if (
+      requireDurable &&
+      (unit.dirty || unit.durableSeq < unit.editSeq || unit.failing)
+    )
+      return null;
     return unit;
   }
 

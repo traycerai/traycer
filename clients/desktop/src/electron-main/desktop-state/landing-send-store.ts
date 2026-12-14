@@ -317,7 +317,8 @@ export class LandingSendStore {
   private retirementRetry: DesktopStateTimer | null = null;
   private retirementRetryAttempt = 0;
   private retryCommitted:
-    ((id: string, windowId: string | null) => void) | null = null;
+    | ((id: string, windowId: string | null) => void)
+    | null = null;
   private readonly writeFailures = new Map<LandingSendWrite, number>();
   /**
    * Each renderer's acknowledged delivery revision, by its window: main
@@ -1764,7 +1765,11 @@ export class LandingSendStore {
     send: TrackedChatSend,
     take: DraftTake,
   ):
-    "awaiting-account" | "slot" | "displaced" | "chat-slot" | "chat-displaced" {
+    | "awaiting-account"
+    | "slot"
+    | "displaced"
+    | "chat-slot"
+    | "chat-displaced" {
     const handBack = boundChatHandBack(send, take);
     if (sameDraftTakeAddress(take.address, handBack.address)) {
       const returned = this.chatDraftReturnDestination(

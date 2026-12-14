@@ -732,8 +732,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
             landingDraftKeysToPrune: () =>
               this.savedLandingWindows?.retiredLandingPickKeys(
                 request.accountId,
-              ) ??
-              new Set<string>(),
+              ) ?? new Set<string>(),
           }),
       admit: () =>
         this.enforceAdmissions

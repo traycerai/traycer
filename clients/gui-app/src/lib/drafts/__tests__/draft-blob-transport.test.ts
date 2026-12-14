@@ -1237,7 +1237,12 @@ describe("draft blob transport", () => {
     const attempt = new AbortController();
     const nextAttempt = new AbortController();
     try {
-      const occupied = putDraftBlobs(HOST, client, [first, second, third], OWNER);
+      const occupied = putDraftBlobs(
+        HOST,
+        client,
+        [first, second, third],
+        OWNER,
+      );
       await vi.waitFor(() => expect(calls()).toBe(3));
       expect(draftBlobUploadsInFlight(HOST)).toBe(3);
 
@@ -1281,7 +1286,9 @@ describe("draft blob transport", () => {
       resolveDigest(second);
       resolveDigest(third);
       expect(await next).toEqual([live]);
-      expect([...(await occupied)].sort()).toEqual([first, second, third].sort());
+      expect([...(await occupied)].sort()).toEqual(
+        [first, second, third].sort(),
+      );
       expect(calls()).toBe(4);
       expect(draftBlobUploadsInFlight(HOST)).toBe(0);
     } finally {

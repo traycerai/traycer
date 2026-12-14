@@ -7,9 +7,9 @@ export interface SandboxSetupDraftOrigin {
   readonly repository: { readonly owner: string; readonly repo: string };
 }
 
-export function parseSetupOriginField(
-  value: unknown,
-): { readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin } {
+export function parseSetupOriginField(value: unknown): {
+  readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+} {
   if (
     !isRecord(value) ||
     typeof value.hostId !== "string" ||

@@ -193,12 +193,10 @@ export async function savedWindowFile() {
 
 export async function savedWindowFileWithAccountBindings() {
   const file = await savedWindowFile();
-  const { DesktopAuthSession } = await import(
-    "../../../../../desktop/src/electron-main/auth/desktop-auth-session"
-  );
-  const { DesktopStateAdmissions } = await import(
-    "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions"
-  );
+  const { DesktopAuthSession } =
+    await import("../../../../../desktop/src/electron-main/auth/desktop-auth-session");
+  const { DesktopStateAdmissions } =
+    await import("../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions");
   const session = new DesktopAuthSession();
   const admissions = new DesktopStateAdmissions(session);
 

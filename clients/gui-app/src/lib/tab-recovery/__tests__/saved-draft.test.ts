@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -367,7 +375,10 @@ describe("prepareSavedDraft", () => {
     const fixture = createHostFixture({
       list: () =>
         Promise.resolve(
-          listResponse([landingDocument(draftId, textDocument("sent words"), [])], []),
+          listResponse(
+            [landingDocument(draftId, textDocument("sent words"), [])],
+            [],
+          ),
         ),
       readBlob: () => Promise.reject(new Error("unexpected blob read")),
     });
@@ -375,7 +386,12 @@ describe("prepareSavedDraft", () => {
     usePendingSandboxSendStore.setState({
       sends: {
         "send-1": pendingSend({
-          landingSource: { draftId, windowId: "w1", ownershipEpoch: null, clearRevision: 0 },
+          landingSource: {
+            draftId,
+            windowId: "w1",
+            ownershipEpoch: null,
+            clearRevision: 0,
+          },
         }),
       },
     });

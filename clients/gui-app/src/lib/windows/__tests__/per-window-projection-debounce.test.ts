@@ -205,7 +205,9 @@ describe("createDesktopPerWindowProjectionBridge", () => {
 
     const refused = bridge.update({ landingDraftEdits: [create] });
     const concurrentFlush = bridge.flush();
-    await expect(refused).rejects.toThrow("main refused the landing projection");
+    await expect(refused).rejects.toThrow(
+      "main refused the landing projection",
+    );
     await expect(concurrentFlush).rejects.toThrow(
       "landing projection admission changed or was refused",
     );
@@ -238,7 +240,9 @@ describe("createDesktopPerWindowProjectionBridge", () => {
     main.ignoreNext = true;
     await expect(
       bridge.update({
-        epicTabs: [{ id: "tab-neutral", epicId: "epic-neutral", name: "Neutral" }],
+        epicTabs: [
+          { id: "tab-neutral", epicId: "epic-neutral", name: "Neutral" },
+        ],
         activeTabId: "tab-neutral",
         canvasByTabId: { "tab-neutral": { layout: "kept" } },
         landingDrafts: [draft],

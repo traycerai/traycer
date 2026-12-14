@@ -20,19 +20,37 @@ const settingsFields = {
 /** A pending send's settings, normalized only as the landing draft does. */
 export function pendingLandingRunExpectation(
   pendingSettings: unknown,
-): { readonly selection: { readonly settings: ChatRunSettings; readonly followsDefault: false };
-     readonly matches: (selection: unknown) => boolean } | null {
-  if (!isFieldRecord(pendingSettings) ||
-      Object.keys(pendingSettings).some((key) => !Object.hasOwn(settingsFields, key))) return null;
+): {
+  readonly selection: {
+    readonly settings: ChatRunSettings;
+    readonly followsDefault: false;
+  };
+  readonly matches: (selection: unknown) => boolean;
+} | null {
+  if (
+    !isFieldRecord(pendingSettings) ||
+    Object.keys(pendingSettings).some(
+      (key) => !Object.hasOwn(settingsFields, key),
+    )
+  )
+    return null;
   const pending = chatRunSettingsSchema.safeParse(pendingSettings);
   if (!pending.success) return null;
   const expected = { ...pending.data, ultracode: false };
   const matches = (selection: unknown): boolean => {
-    if (!isFieldRecord(selection) || selection.followsDefault !== false ||
-        !Object.hasOwn(selection, "settings") ||
-        Object.keys(selection).some((key) => key !== "settings" && key !== "followsDefault") ||
-        !isFieldRecord(selection.settings) ||
-        Object.keys(selection.settings).some((key) => !Object.hasOwn(settingsFields, key))) return false;
+    if (
+      !isFieldRecord(selection) ||
+      selection.followsDefault !== false ||
+      !Object.hasOwn(selection, "settings") ||
+      Object.keys(selection).some(
+        (key) => key !== "settings" && key !== "followsDefault",
+      ) ||
+      !isFieldRecord(selection.settings) ||
+      Object.keys(selection.settings).some(
+        (key) => !Object.hasOwn(settingsFields, key),
+      )
+    )
+      return false;
     const actual = chatRunSettingsSchema.safeParse(selection.settings);
     return actual.success && jsonValuesEqual(actual.data, expected);
   };

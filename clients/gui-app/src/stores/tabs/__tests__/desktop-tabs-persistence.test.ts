@@ -609,9 +609,7 @@ describe("desktop tabs persistence", () => {
           activeItemId: null,
           systemTabs: { history: null, settings: null },
         },
-        landingPlacements: [
-          { ref: { kind: "draft", id: draftId }, index: 0 },
-        ],
+        landingPlacements: [{ ref: { kind: "draft", id: draftId }, index: 0 }],
       };
 
       const hydration = hydrateDesktopTabs(snapshot, true, null);
@@ -642,9 +640,7 @@ describe("desktop tabs persistence", () => {
           activeItemId: null,
           systemTabs: { history: null, settings: null },
         },
-        landingPlacements: [
-          { ref: { kind: "draft", id: draftId }, index: 0 },
-        ],
+        landingPlacements: [{ ref: { kind: "draft", id: draftId }, index: 0 }],
       };
 
       const hydration = hydrateDesktopTabs(snapshot, true, null);

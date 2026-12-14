@@ -269,10 +269,12 @@ function useSurfaceHostPinResolved(
       const state = useSelectionAuthorityStore.getState();
       const membership = state.fleetMembership;
       const fleet = {
-        authorityAttached: state.attached && fleetMembershipMatchesAccount(
-          membership,
-          useAuthStore.getState().profile?.userId ?? null,
-        ),
+        authorityAttached:
+          state.attached &&
+          fleetMembershipMatchesAccount(
+            membership,
+            useAuthStore.getState().profile?.userId ?? null,
+          ),
         leases: state.leases,
         membership,
       };

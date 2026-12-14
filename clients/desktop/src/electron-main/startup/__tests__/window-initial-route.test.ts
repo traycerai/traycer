@@ -126,28 +126,33 @@ describe("initialRouteForWindowSnapshot", () => {
   it.each([
     { closed: true, locallyClosed: false },
     { closed: null, locallyClosed: true },
-  ])("does not restore a closed landing draft into the tab strip route", (closure) => {
-    expect(
-      initialRouteForWindowSnapshot({
-        ...EMPTY_SNAPSHOT,
-        epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
-        activeTabId: "tab-a",
-        landingDrafts: [
-          {
-            id: "draft-a",
-            content: { type: "doc" },
-            selection: null,
-            lastTouchedAt: 0,
-            settings: null,
-            workspace: null,
-            closed: closure.closed,
-            ...(closure.locallyClosed ? { closedOnThisDevice: true as const } : {}),
-          },
-        ],
-        activeLandingDraftId: "draft-a",
-      }),
-    ).toBe("/epics/epic-a/tab-a");
-  });
+  ])(
+    "does not restore a closed landing draft into the tab strip route",
+    (closure) => {
+      expect(
+        initialRouteForWindowSnapshot({
+          ...EMPTY_SNAPSHOT,
+          epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
+          activeTabId: "tab-a",
+          landingDrafts: [
+            {
+              id: "draft-a",
+              content: { type: "doc" },
+              selection: null,
+              lastTouchedAt: 0,
+              settings: null,
+              workspace: null,
+              closed: closure.closed,
+              ...(closure.locallyClosed
+                ? { closedOnThisDevice: true as const }
+                : {}),
+            },
+          ],
+          activeLandingDraftId: "draft-a",
+        }),
+      ).toBe("/epics/epic-a/tab-a");
+    },
+  );
 
   it("falls back to the root entry only when no active epic tab or draft exists", () => {
     expect(initialRouteForWindowSnapshot(EMPTY_SNAPSHOT)).toBe("/");

@@ -212,11 +212,13 @@ export function registerDesktopStateIpc(
       }),
       windows.onDurableLandingClaim((accountId, isEligible) => {
         const stillAdmitted = (): boolean =>
-          accounts.boundWindows().some(
-            (windowId) =>
-              bridge.windowRegistry.getRecordById(windowId) !== null &&
-              isEligible(windowId),
-          );
+          accounts
+            .boundWindows()
+            .some(
+              (windowId) =>
+                bridge.windowRegistry.getRecordById(windowId) !== null &&
+                isEligible(windowId),
+            );
         if (!stillAdmitted()) return;
         landingMigration.accountBound(accountId, stillAdmitted);
       }),

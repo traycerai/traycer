@@ -221,7 +221,9 @@ function withHomeActivePreserved(
   return { ...repaired, activeItemId: null };
 }
 
-function canonicalLayoutFromState(state: TabsStoreState): PersistedTabStripLayout {
+function canonicalLayoutFromState(
+  state: TabsStoreState,
+): PersistedTabStripLayout {
   return {
     version: 2,
     items: state.items,
@@ -526,7 +528,9 @@ export const useTabsStore = create<TabsStoreState>()(
       },
 
       recoverGuardedTransactionLayout: (reconcile) => {
-        set((state) => committedLayout(reconcile(canonicalLayoutFromState(state))));
+        set((state) =>
+          committedLayout(reconcile(canonicalLayoutFromState(state))),
+        );
       },
 
       ensurePresent: (ref) => {

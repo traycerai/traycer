@@ -30,7 +30,10 @@ import type {
   LandingSendsResponse,
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
-import { ManualSendsClock, TestSendDocument } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import {
+  ManualSendsClock,
+  TestSendDocument,
+} from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
 import { RunnerHostEvent } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
 import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
@@ -231,7 +234,10 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     clock: ManualSendsClock,
     session: DesktopStateAdmissionSession | null,
   ): Promise<LandingSendsTestMain> {
-    return LandingSendsTestMain.attachWithDraftAccountAndWindows([service, folder, clock, session], () => () => undefined);
+    return LandingSendsTestMain.attachWithDraftAccountAndWindows(
+      [service, folder, clock, session],
+      () => () => undefined,
+    );
   }
 
   /** Install account projection before recovery delivery binds to the window store. */
@@ -325,7 +331,8 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     const previous = this.windowsById.get(windowId);
     previous?.contents.navigate();
     const window: TestWindow = {
-      contents: previous?.contents ?? new TestSendDocument(this.nextContentsId++),
+      contents:
+        previous?.contents ?? new TestSendDocument(this.nextContentsId++),
       stampHandlers: new Set(),
       retirementHandlers: new Set(),
       snapshotHandlers: new Set(),
@@ -413,7 +420,9 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
    * Main's view once `accepts` holds: now, or at the first landing-sends
    * notice main publishes after which it does, however its windows hold.
    */
-  whenView(accepts: (view: LandingSendsView) => boolean): Promise<LandingSendsView> {
+  whenView(
+    accepts: (view: LandingSendsView) => boolean,
+  ): Promise<LandingSendsView> {
     return new Promise((resolve) => {
       const check = (): void => {
         const view = this.store.view();

@@ -44,7 +44,9 @@ export function DraftNewRoute() {
   if (resolutionFailed) return <RootLandingPage />;
 
   const startAdmission =
-    hydrated && admission.admitted ? desktopPendingLandingStartAdmission() : null;
+    hydrated && admission.admitted
+      ? desktopPendingLandingStartAdmission()
+      : null;
   if (startAdmission !== null) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center">

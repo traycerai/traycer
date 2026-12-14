@@ -355,7 +355,10 @@ async function resolveHandoffImages(
   readHashImage: HandoffImageResolver,
 ): Promise<ImportOutcome> {
   try {
-    const { input, dropped } = await prepareLandingHandoffImages(content, readHashImage);
+    const { input, dropped } = await prepareLandingHandoffImages(
+      content,
+      readHashImage,
+    );
     const result = await importImagesIntoLanding(input);
     return result === null
       ? { kind: "refused", droppedInline: dropped }
@@ -369,7 +372,10 @@ async function resolveHandoffImages(
 export async function prepareLandingHandoffImages(
   content: JsonContent,
   readHashImage: HandoffImageResolver,
-): Promise<{ readonly input: LandingImageImportInput; readonly dropped: number }> {
+): Promise<{
+  readonly input: LandingImageImportInput;
+  readonly dropped: number;
+}> {
   const inline = await materializeInlineImages(content);
   return {
     input: {

@@ -1333,7 +1333,13 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   );
   bridge.installDraftImages(draftImageStore);
   bridge.installUndeliveredSends(undeliveredSends);
-  bridge.installPendingLandingReturn(desktopStateAdmissions, perWindowState, desktopStateService, undeliveredSends, draftImageStore);
+  bridge.installPendingLandingReturn(
+    desktopStateAdmissions,
+    perWindowState,
+    desktopStateService,
+    undeliveredSends,
+    draftImageStore,
+  );
   bridge.installLandingSends(landingSends, perWindowState);
   bridge.disposeFns.push(() => {
     stopSharedAccountRetirement();

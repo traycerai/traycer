@@ -4,12 +4,52 @@ export interface ProofDocument {
   readonly id: number;
   readonly mainFrame: object | null;
   isDestroyed(): boolean;
-  on(event: "did-start-navigation", listener: (_event: unknown, url: string, inPlace: boolean, mainFrame: boolean) => void): unknown;
-  on(event: "did-fail-load", listener: (_event: unknown, code: number, description: string, url: string, mainFrame: boolean) => void): unknown;
-  on(event: "did-navigate" | "render-process-gone" | "destroyed", listener: () => void): unknown;
-  removeListener(event: "did-start-navigation", listener: (_event: unknown, url: string, inPlace: boolean, mainFrame: boolean) => void): unknown;
-  removeListener(event: "did-fail-load", listener: (_event: unknown, code: number, description: string, url: string, mainFrame: boolean) => void): unknown;
-  removeListener(event: "did-navigate" | "render-process-gone" | "destroyed", listener: () => void): unknown;
+  on(
+    event: "did-start-navigation",
+    listener: (
+      _event: unknown,
+      url: string,
+      inPlace: boolean,
+      mainFrame: boolean,
+    ) => void,
+  ): unknown;
+  on(
+    event: "did-fail-load",
+    listener: (
+      _event: unknown,
+      code: number,
+      description: string,
+      url: string,
+      mainFrame: boolean,
+    ) => void,
+  ): unknown;
+  on(
+    event: "did-navigate" | "render-process-gone" | "destroyed",
+    listener: () => void,
+  ): unknown;
+  removeListener(
+    event: "did-start-navigation",
+    listener: (
+      _event: unknown,
+      url: string,
+      inPlace: boolean,
+      mainFrame: boolean,
+    ) => void,
+  ): unknown;
+  removeListener(
+    event: "did-fail-load",
+    listener: (
+      _event: unknown,
+      code: number,
+      description: string,
+      url: string,
+      mainFrame: boolean,
+    ) => void,
+  ): unknown;
+  removeListener(
+    event: "did-navigate" | "render-process-gone" | "destroyed",
+    listener: () => void,
+  ): unknown;
 }
 
 interface Slot<T> {
@@ -33,7 +73,12 @@ export class PendingReturnProofSlot<T extends object> {
   private readonly documents = new Map<number, DocumentSlots<T>>();
   private readonly keys = new Map<string, Set<Slot<T>>>();
 
-  begin(document: ProofDocument, frame: object, pendingId: string, key: string): {
+  begin(
+    document: ProofDocument,
+    frame: object,
+    pendingId: string,
+    key: string,
+  ): {
     readonly isCurrent: () => boolean;
     readonly publish: (evidence: T) => string | null;
     readonly cancel: () => void;
@@ -42,26 +87,56 @@ export class PendingReturnProofSlot<T extends object> {
   }
 
   /** Track one driver proof against both its pending and stage records. */
-  beginPair(document: ProofDocument, frame: object, pendingId: string, pendingKey: string, stageKey: string): {
+  beginPair(
+    document: ProofDocument,
+    frame: object,
+    pendingId: string,
+    pendingKey: string,
+    stageKey: string,
+  ): {
     readonly isCurrent: () => boolean;
     readonly publish: (evidence: T) => string | null;
     readonly cancel: () => void;
   } | null {
     if (pendingKey === stageKey) return null;
-    return this.beginFor(document, frame, pendingId, [pendingKey, stageKey], true);
+    return this.beginFor(
+      document,
+      frame,
+      pendingId,
+      [pendingKey, stageKey],
+      true,
+    );
   }
 
   /** Publish an owned successor only if no other operation claimed this slot. */
-  beginPairIfAbsent(document: ProofDocument, frame: object, pendingId: string, pendingKey: string, stageKey: string): {
+  beginPairIfAbsent(
+    document: ProofDocument,
+    frame: object,
+    pendingId: string,
+    pendingKey: string,
+    stageKey: string,
+  ): {
     readonly isCurrent: () => boolean;
     readonly publish: (evidence: T) => string | null;
     readonly cancel: () => void;
   } | null {
     if (pendingKey === stageKey) return null;
-    return this.beginFor(document, frame, pendingId, [pendingKey, stageKey], false);
+    return this.beginFor(
+      document,
+      frame,
+      pendingId,
+      [pendingKey, stageKey],
+      false,
+    );
   }
 
-  private beginFor(document: ProofDocument, frame: object, pendingId: string, keys: readonly string[], replace: boolean): {
+  private beginFor(
+    document: ProofDocument,
+    frame: object,
+    pendingId: string,
+    keys: readonly string[],
+    replace: boolean,
+  ): {
     readonly isCurrent: () => boolean;
     readonly publish: (evidence: T) => string | null;
     readonly cancel: () => void;
@@ -75,12 +150,24 @@ export class PendingReturnProofSlot<T extends object> {
     }
     if (owner === undefined) {
       const ended = (): void => {
-        if (this.documents.get(documentId) === created) this.forgetDocument(documentId);
+        if (this.documents.get(documentId) === created)
+          this.forgetDocument(documentId);
       };
-      const navigate = (_event: unknown, _url: string, inPlace: boolean, mainFrame: boolean): void => {
+      const navigate = (
+        _event: unknown,
+        _url: string,
+        inPlace: boolean,
+        mainFrame: boolean,
+      ): void => {
         if (mainFrame && !inPlace) ended();
       };
-      const failed = (_event: unknown, code: number, _description: string, _url: string, mainFrame: boolean): void => {
+      const failed = (
+        _event: unknown,
+        code: number,
+        _description: string,
+        _url: string,
+        mainFrame: boolean,
+      ): void => {
         if (mainFrame && code !== -3) ended();
       };
       const stop = (): void => {
@@ -103,14 +190,24 @@ export class PendingReturnProofSlot<T extends object> {
     const old = owner.entries.get(pendingId);
     if (old !== undefined && (!replace || old.protected)) return null;
     if (old !== undefined) this.unindex(old);
-    const slot: Slot<T> = { frame, token: randomUUID(), keys, documentId, pendingId, protected: !replace, evidence: null };
+    const slot: Slot<T> = {
+      frame,
+      token: randomUUID(),
+      keys,
+      documentId,
+      pendingId,
+      protected: !replace,
+      evidence: null,
+    };
     owner.entries.set(pendingId, slot);
     for (const key of keys) {
       const keyed = this.keys.get(key) ?? new Set<Slot<T>>();
       keyed.add(slot);
       this.keys.set(key, keyed);
     }
-    const isCurrent = (): boolean => !document.isDestroyed() && document.mainFrame === frame &&
+    const isCurrent = (): boolean =>
+      !document.isDestroyed() &&
+      document.mainFrame === frame &&
       this.documents.get(documentId)?.entries.get(pendingId) === slot;
     return {
       isCurrent,
@@ -127,20 +224,40 @@ export class PendingReturnProofSlot<T extends object> {
   }
 
   /** Recheck the exact published proof without consuming it. */
-  read(document: ProofDocument, frame: object, pendingId: string, token: string): T | null {
+  read(
+    document: ProofDocument,
+    frame: object,
+    pendingId: string,
+    token: string,
+  ): T | null {
     if (document.isDestroyed() || document.mainFrame !== frame) return null;
     const owner = this.documents.get(document.id);
     const slot = owner?.entries.get(pendingId);
-    return owner?.document === document && slot !== undefined && slot.frame === frame && slot.token === token
-      ? slot.evidence : null;
+    return owner?.document === document &&
+      slot !== undefined &&
+      slot.frame === frame &&
+      slot.token === token
+      ? slot.evidence
+      : null;
   }
 
-  take(document: ProofDocument, frame: object, pendingId: string, token: string): T | null {
+  take(
+    document: ProofDocument,
+    frame: object,
+    pendingId: string,
+    token: string,
+  ): T | null {
     if (document.isDestroyed() || document.mainFrame !== frame) return null;
     const documentId = document.id;
     const owner = this.documents.get(documentId);
     const slot = owner?.entries.get(pendingId);
-    if (owner?.document !== document || slot === undefined || slot.frame !== frame || slot.token !== token) return null;
+    if (
+      owner?.document !== document ||
+      slot === undefined ||
+      slot.frame !== frame ||
+      slot.token !== token
+    )
+      return null;
     const evidence = slot.evidence;
     this.forget(documentId, pendingId);
     return evidence;
@@ -148,12 +265,18 @@ export class PendingReturnProofSlot<T extends object> {
 
   /** A changed source invalidates only the active proofs for its exact storage key. */
   invalidate(keys: readonly string[], wholeStore: boolean): void {
-    if (wholeStore) { this.dispose(); return; }
+    if (wholeStore) {
+      this.dispose();
+      return;
+    }
     for (const key of keys) {
       const matches = this.keys.get(key);
       if (matches === undefined) continue;
       for (const slot of [...matches]) {
-        if (this.documents.get(slot.documentId)?.entries.get(slot.pendingId) === slot)
+        if (
+          this.documents.get(slot.documentId)?.entries.get(slot.pendingId) ===
+          slot
+        )
           this.forget(slot.documentId, slot.pendingId);
       }
     }

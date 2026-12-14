@@ -29,16 +29,29 @@ interface ClipboardTextContext {
 /** The main window parser accepts JSON only through this depth. */
 function withinDesktopJsonDepth(value: unknown, depth: number): boolean {
   if (depth > 64) return false;
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (value === null || typeof value === "string" || typeof value === "boolean")
+    return true;
   if (typeof value === "number") return Number.isFinite(value);
-  if (Array.isArray(value)) return value.every((child) => withinDesktopJsonDepth(child, depth + 1));
+  if (Array.isArray(value))
+    return value.every((child) => withinDesktopJsonDepth(child, depth + 1));
   if (typeof value !== "object") return false;
-  return Object.values(value).every((child) => withinDesktopJsonDepth(child, depth + 1));
+  return Object.values(value).every((child) =>
+    withinDesktopJsonDepth(child, depth + 1),
+  );
 }
 
 /** The pending message and its projected body must say the same thing. */
-export function pendingLandingDisplayMatches(body: unknown, text: string, marked: boolean): boolean {
-  if (!withinDesktopJsonDepth(body, marked ? 1 : 0) || !isJsonContent(body, 0) || body.type !== "doc") return false;
+export function pendingLandingDisplayMatches(
+  body: unknown,
+  text: string,
+  marked: boolean,
+): boolean {
+  if (
+    !withinDesktopJsonDepth(body, marked ? 1 : 0) ||
+    !isJsonContent(body, 0) ||
+    body.type !== "doc"
+  )
+    return false;
   return composerDisplayPlainText(body) === text;
 }
 

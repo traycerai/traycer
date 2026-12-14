@@ -81,8 +81,11 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useAuthService: () => ({
     prepareSessionRevocation: (familyId: string | null) => ({
       isCurrent: () => true,
-      confirmRevoked: () => familyId === null ||
-        sessionState.sessions.some((session) => session.familyId === familyId && session.current),
+      confirmRevoked: () =>
+        familyId === null ||
+        sessionState.sessions.some(
+          (session) => session.familyId === familyId && session.current,
+        ),
       finishSignOut: signOutMock,
     }),
   }),
@@ -90,8 +93,11 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     auth: {
       prepareSessionRevocation: (familyId: string | null) => ({
         isCurrent: () => true,
-        confirmRevoked: () => familyId === null ||
-          sessionState.sessions.some((session) => session.familyId === familyId && session.current),
+        confirmRevoked: () =>
+          familyId === null ||
+          sessionState.sessions.some(
+            (session) => session.familyId === familyId && session.current,
+          ),
         finishSignOut: signOutMock,
       }),
     },

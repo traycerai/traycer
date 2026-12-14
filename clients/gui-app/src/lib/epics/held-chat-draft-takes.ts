@@ -97,7 +97,12 @@ export function startHeldChatDraftTakes(
       if (!take.returned) requested.add(key);
       const run = async (): Promise<void> => {
         if (acceptedSandbox) {
-          await confirmAcceptedSandboxOpening(take, deps, current, driver.signal);
+          await confirmAcceptedSandboxOpening(
+            take,
+            deps,
+            current,
+            driver.signal,
+          );
           return;
         }
         // An older or replaced handoff cannot prove the original time.

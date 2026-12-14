@@ -2842,7 +2842,9 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
       landingDrafts: [
         {
           id: draftId,
-          content: landingDesktopContent("synthetic content after a failed read"),
+          content: landingDesktopContent(
+            "synthetic content after a failed read",
+          ),
           selection: null,
           lastTouchedAt: 1,
           settings: null,

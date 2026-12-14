@@ -1,9 +1,20 @@
 import { HostRuntimeContext } from "@/lib/host/runtime";
-import { createRealSignInBinding, type RealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
-import { bindAccountPreferences, boundAccountPreferences, captureStagedHandoffLifetime, accountWriteLifetimeCurrent } from "@/lib/persist/preference-storage";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+  captureStagedHandoffLifetime,
+  accountWriteLifetimeCurrent,
+} from "@/lib/persist/preference-storage";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
-import type { AuthService, LocalCredentialRemovalFact } from "@/lib/auth/auth-service";
+import type {
+  AuthService,
+  LocalCredentialRemovalFact,
+} from "@/lib/auth/auth-service";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
@@ -2444,7 +2455,9 @@ describe("useStagedSandboxSend's resubmit while its images are read", () => {
     expect(readStagedSandbox(SURFACE)).toBeNull();
   });
 
-  it("keeps a handoff without landing admission and offers Retry when its async submit rejects", async ({ signal }) => {
+  it("keeps a handoff without landing admission and offers Retry when its async submit rejects", async ({
+    signal,
+  }) => {
     handoffWaitingOn("draft-a");
     const answer = Promise.withResolvers<boolean>();
     const observedRejection = answer.promise.catch(() => undefined);
@@ -2452,8 +2465,13 @@ describe("useStagedSandboxSend's resubmit while its images are read", () => {
     const client = new QueryClient();
     let cleanupError: unknown = null;
     const abort = (): void => {
-      try { cleanup(); } catch (error: unknown) { cleanupError ??= error; }
-      finally { answer.reject(new Error("synthetic interrupted submit")); }
+      try {
+        cleanup();
+      } catch (error: unknown) {
+        cleanupError ??= error;
+      } finally {
+        answer.reject(new Error("synthetic interrupted submit"));
+      }
     };
     signal.addEventListener("abort", abort, { once: true });
     onTestFinished(async () => {
@@ -2462,19 +2480,28 @@ describe("useStagedSandboxSend's resubmit while its images are read", () => {
         abort();
         await observedRejection;
         if (cleanupError !== null)
-          throw new Error("staged handoff cleanup failed", { cause: cleanupError });
+          throw new Error("staged handoff cleanup failed", {
+            cause: cleanupError,
+          });
+      } finally {
+        client.clear();
       }
-      finally { client.clear(); }
     });
     signal.throwIfAborted();
     render(
       <QueryClientProvider client={client}>
-        <DraftComposer draftId="draft-a" submit={submit} onSend={() => undefined} />
+        <DraftComposer
+          draftId="draft-a"
+          submit={submit}
+          onSend={() => undefined}
+        />
       </QueryClientProvider>,
     );
     expect(submit).toHaveBeenCalledTimes(1);
     expect(readStagedSandbox(SURFACE)).toMatchObject({
-      phase: "handoff", ownerId: "draft-a", failure: null,
+      phase: "handoff",
+      ownerId: "draft-a",
+      failure: null,
     });
     await act(async () => {
       answer.reject(new Error("synthetic submit rejection"));
@@ -2482,13 +2509,13 @@ describe("useStagedSandboxSend's resubmit while its images are read", () => {
     });
     signal.throwIfAborted();
     expect(readStagedSandbox(SURFACE)).toMatchObject({
-      phase: "handoff", ownerId: "draft-a", failure: { kind: "not-sent" },
+      phase: "handoff",
+      ownerId: "draft-a",
+      failure: { kind: "not-sent" },
     });
     expect(screen.getByTestId("sandbox-refusal-send-again")).toBeDefined();
     expect(submit).toHaveBeenCalledTimes(1);
   });
-
-
 });
 
 describe("stagedSandboxFallbackName", () => {
@@ -2532,11 +2559,13 @@ function AuthDraftComposer(props: {
         accountId,
         lifetime,
         removal,
-        issueCurrent: () => !writePressEnded(press) &&
+        issueCurrent: () =>
+          !writePressEnded(press) &&
           accountWriteLifetimeCurrent(lifetime) &&
           signedInUserId() === accountId &&
           props.auth.localCredentialIssueCurrent(removal),
-        current: () => !writePressEnded(press) &&
+        current: () =>
+          !writePressEnded(press) &&
           accountWriteLifetimeCurrent(lifetime) &&
           signedInUserId() === accountId &&
           props.auth.isCommittedLocalIdentityAdmitted(accountId),
@@ -2558,7 +2587,6 @@ function AuthDraftComposer(props: {
   return <>{send.line}</>;
 }
 
-
 describe("auth-owned staged handoff outcomes", () => {
   it.for(["removed", "retained"] as const)(
     "keeps a stale handoff withheld until its real local-session result is %s",
@@ -2579,7 +2607,10 @@ describe("auth-owned staged handoff outcomes", () => {
       let signIn: RealSignInBinding | null = null;
       const previousAuth = useAuthStore.getState();
       const previousTarget = boundAccountPreferences();
-      const fetchDescriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+      const fetchDescriptor = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "fetch",
+      );
       const client = new QueryClient();
       const allowFirst = Promise.withResolvers<void>();
       const allowSecond = Promise.withResolvers<void>();
@@ -2602,8 +2633,13 @@ describe("auth-owned staged handoff outcomes", () => {
         releaseSubmits();
       };
       const abort = (): void => {
-        try { cleanup(); } catch (error: unknown) { cleanupError ??= error; }
-        finally { release(); }
+        try {
+          cleanup();
+        } catch (error: unknown) {
+          cleanupError ??= error;
+        } finally {
+          release();
+        }
       };
       signal.addEventListener("abort", abort, { once: true });
       onTestFinished(async () => {
@@ -2612,7 +2648,11 @@ describe("auth-owned staged handoff outcomes", () => {
         const errors: unknown[] = [];
         try {
           const drain = (async () => {
-            await Promise.allSettled([...operations, ...extraWork, ...submissions]);
+            await Promise.allSettled([
+              ...operations,
+              ...extraWork,
+              ...submissions,
+            ]);
             const wake = verificationWake ?? factForCleanup?.pending ?? null;
             if (wake !== null) await wake;
           })();
@@ -2620,14 +2660,19 @@ describe("auth-owned staged handoff outcomes", () => {
             drain.then(() => true),
             stop.promise.then(() => false),
           ]);
-          if (!drained) errors.push(new Error("auth handoff cleanup drain incomplete"));
+          if (!drained)
+            errors.push(new Error("auth handoff cleanup drain incomplete"));
         } catch (error: unknown) {
           errors.push(error);
         }
         if (!acquisitionFinished)
           errors.push(new Error("auth handoff acquisition did not complete"));
         if (acquisitionFailed)
-          errors.push(new Error("auth handoff acquisition failed", { cause: acquisitionError }));
+          errors.push(
+            new Error("auth handoff acquisition failed", {
+              cause: acquisitionError,
+            }),
+          );
         if (cleanupError !== null) errors.push(cleanupError);
         for (const finish of [
           () => restore?.(),
@@ -2636,14 +2681,20 @@ describe("auth-owned staged handoff outcomes", () => {
           () => bindAccountPreferences(previousTarget),
           () => useAuthStore.setState(previousAuth, true),
           () => {
-            if (fetchDescriptor === undefined) Reflect.deleteProperty(globalThis, "fetch");
+            if (fetchDescriptor === undefined)
+              Reflect.deleteProperty(globalThis, "fetch");
             else Object.defineProperty(globalThis, "fetch", fetchDescriptor);
           },
         ]) {
-          try { finish(); } catch (error: unknown) { errors.push(error); }
+          try {
+            finish();
+          } catch (error: unknown) {
+            errors.push(error);
+          }
         }
         signal.removeEventListener("abort", interrupted);
-        if (errors.length > 0) throw new AggregateError(errors, "auth handoff cleanup incomplete");
+        if (errors.length > 0)
+          throw new AggregateError(errors, "auth handoff cleanup incomplete");
       });
       if (signal.aborted) {
         interrupted();
@@ -2671,7 +2722,10 @@ describe("auth-owned staged handoff outcomes", () => {
       );
       extraWork.push(acquisition);
       const binding = await wait(acquisition);
-      bindAccountPreferences({ accountId: "user-a", legacyEmail: "user-a@example.com" });
+      bindAccountPreferences({
+        accountId: "user-a",
+        legacyEmail: "user-a@example.com",
+      });
       expect(boundAccountPreferences()?.accountId).toBe("user-a");
       expect(useAuthStore.getState().profile?.userId).toBe("user-a");
       const auth = binding.auth;
@@ -2680,7 +2734,10 @@ describe("auth-owned staged handoff outcomes", () => {
       const old = Promise.withResolvers<boolean | "stale">();
       const next = Promise.withResolvers<boolean | "stale">();
       submissions.push(old.promise, next.promise);
-      releaseSubmits = () => { old.resolve("stale"); next.resolve(false); };
+      releaseSubmits = () => {
+        old.resolve("stale");
+        next.resolve(false);
+      };
       const retried = Promise.withResolvers<{
         readonly authority: StagedRetryAuthority | null;
         readonly current: boolean;
@@ -2690,17 +2747,24 @@ describe("auth-owned staged handoff outcomes", () => {
         readonly current: () => boolean;
         readonly issueCurrent: () => boolean;
       }>();
-      const submit = vi.fn<(
-        retry: StagedRetryAuthority | null,
-        current: () => boolean,
-        issueCurrent: () => boolean,
-      ) => StagedResubmit>()
+      const submit = vi
+        .fn<
+          (
+            retry: StagedRetryAuthority | null,
+            current: () => boolean,
+            issueCurrent: () => boolean,
+          ) => StagedResubmit
+        >()
         .mockImplementationOnce((_authority, current, issueCurrent) => {
           started.resolve({ current, issueCurrent });
           return old.promise;
         })
         .mockImplementationOnce((authority, current, issueCurrent) => {
-          retried.resolve({ authority, current: current(), issueCurrent: issueCurrent() });
+          retried.resolve({
+            authority,
+            current: current(),
+            issueCurrent: issueCurrent(),
+          });
           return next.promise;
         });
       render(
@@ -2722,7 +2786,11 @@ describe("auth-owned staged handoff outcomes", () => {
         const stage = readStagedSandbox(SURFACE);
         if (stage === null) throw new Error("the original handoff disappeared");
         expect(stagedSandboxLineage(stage)).toBe(lineage);
-        expect(stage).toMatchObject({ phase: "handoff", ownerId: "draft-a", failure: null });
+        expect(stage).toMatchObject({
+          phase: "handoff",
+          ownerId: "draft-a",
+          failure: null,
+        });
         expect(accountWriteLifetimeCurrent(lifetime)).toBe(true);
         expect(auth.isCommittedLocalIdentityAdmitted("user-a")).toBe(true);
       };
@@ -2742,9 +2810,17 @@ describe("auth-owned staged handoff outcomes", () => {
       expect(originalPredicates.issueCurrent()).toBe(false);
 
       const store = runnerHost.tokenStore;
-      const descriptor = Object.getOwnPropertyDescriptor(store, "retiresAccountsInMain");
-      Object.defineProperty(store, "retiresAccountsInMain", { configurable: true, value: true });
-      const watcher = vi.spyOn(runnerHost, "notifyTokenStoreChanged").mockImplementation(() => undefined);
+      const descriptor = Object.getOwnPropertyDescriptor(
+        store,
+        "retiresAccountsInMain",
+      );
+      Object.defineProperty(store, "retiresAccountsInMain", {
+        configurable: true,
+        value: true,
+      });
+      const watcher = vi
+        .spyOn(runnerHost, "notifyTokenStoreChanged")
+        .mockImplementation(() => undefined);
       const actualDelete = store.deleteIfAccount.bind(store);
       const actualGet = store.get.bind(store);
       const entered = Promise.withResolvers<void>();
@@ -2760,7 +2836,8 @@ describe("auth-owned staged handoff outcomes", () => {
         }
         return actualGet();
       });
-      const deleteSpy = vi.spyOn(store, "deleteIfAccount")
+      const deleteSpy = vi
+        .spyOn(store, "deleteIfAccount")
         .mockImplementationOnce(async (accountId, token) => {
           entered.resolve();
           await allowFirst.promise;
@@ -2781,25 +2858,35 @@ describe("auth-owned staged handoff outcomes", () => {
         deleteSpy.mockRestore();
         getSpy.mockRestore();
         watcher.mockRestore();
-        if (descriptor === undefined) Reflect.deleteProperty(store, "retiresAccountsInMain");
+        if (descriptor === undefined)
+          Reflect.deleteProperty(store, "retiresAccountsInMain");
         else Object.defineProperty(store, "retiresAccountsInMain", descriptor);
       };
-      act(() => { operations.push(auth.signOut()); });
+      act(() => {
+        operations.push(auth.signOut());
+      });
       await wait(entered.promise);
       if (scenario === "removed") {
-        act(() => { operations.push(auth.signOut()); });
+        act(() => {
+          operations.push(auth.signOut());
+        });
         expect(deleteSpy).toHaveBeenCalledTimes(1);
       }
       const pending = fact.pending;
-      if (pending === null) throw new Error("the deletion did not hold the fact");
-      await act(async () => { old.resolve("stale"); await old.promise; });
+      if (pending === null)
+        throw new Error("the deletion did not hold the fact");
+      await act(async () => {
+        old.resolve("stale");
+        await old.promise;
+      });
       signal.throwIfAborted();
       expectOriginalReady();
       expect(screen.queryByTestId("sandbox-refusal-send-again")).toBeNull();
       expect(submit).toHaveBeenCalledTimes(1);
       act(() => allowFirst.resolve());
       const first = operations.at(0);
-      if (first === undefined) throw new Error("the first sign-out was not started");
+      if (first === undefined)
+        throw new Error("the first sign-out was not started");
       if (scenario === "removed") {
         expect(await wait(first)).toBe(true);
         expect(await wait(deleteKind.promise)).toBe("deleted");
@@ -2811,7 +2898,8 @@ describe("auth-owned staged handoff outcomes", () => {
         expect(screen.queryByTestId("sandbox-refusal-send-again")).toBeNull();
         act(() => allowSecond.resolve());
         const second = operations.at(1);
-        if (second === undefined) throw new Error("the second sign-out was not started");
+        if (second === undefined)
+          throw new Error("the second sign-out was not started");
         expect(await wait(second)).toBe(false);
         expect(fact.outcome).toBe("removed");
         expect(await wait(actualGet())).toBeNull();
@@ -2822,7 +2910,8 @@ describe("auth-owned staged handoff outcomes", () => {
         await wait(readEntered.promise);
         expect(await wait(first)).toBe(false);
         verificationWake = fact.pending;
-        if (verificationWake === null) throw new Error("the retention read is not pending");
+        if (verificationWake === null)
+          throw new Error("the retention read is not pending");
         expectOriginalReady();
         expect(screen.queryByTestId("sandbox-refusal-send-again")).toBeNull();
         act(() => allowRead.resolve());
@@ -2831,7 +2920,8 @@ describe("auth-owned staged handoff outcomes", () => {
         expect(fact.pending).toBeNull();
         const failureShown = Promise.withResolvers<void>();
         const observeFailure = (): void => {
-          if (readStagedSandbox(SURFACE)?.failure?.kind === "not-sent") failureShown.resolve();
+          if (readStagedSandbox(SURFACE)?.failure?.kind === "not-sent")
+            failureShown.resolve();
         };
         onTestFinished(useStagedSandboxStore.subscribe(observeFailure));
         observeFailure();
@@ -2839,7 +2929,9 @@ describe("auth-owned staged handoff outcomes", () => {
         expect(submit).toHaveBeenCalledTimes(1);
         const retryButton = Promise.withResolvers<HTMLElement>();
         const observeButton = (): void => {
-          const button = document.querySelector<HTMLElement>('[data-testid="sandbox-refusal-send-again"]');
+          const button = document.querySelector<HTMLElement>(
+            '[data-testid="sandbox-refusal-send-again"]',
+          );
           if (button !== null) retryButton.resolve(button);
         };
         const observer = new MutationObserver(observeButton);
@@ -2853,7 +2945,10 @@ describe("auth-owned staged handoff outcomes", () => {
         expect(retry.current).toBe(true);
         expect(retry.issueCurrent).toBe(true);
         expect(submit).toHaveBeenCalledTimes(2);
-        await act(async () => { next.resolve(true); await next.promise; });
+        await act(async () => {
+          next.resolve(true);
+          await next.promise;
+        });
         signal.throwIfAborted();
         expect(readStagedSandbox(SURFACE)).toBeNull();
       }

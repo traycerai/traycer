@@ -272,7 +272,9 @@ describe("replacing a composer sandbox choice", () => {
     expect(stageOf().target).toEqual(PERSONAL_NEW);
   });
 
-  it("keeps an in-flight create once a pending Send adopts it", async ({ signal }) => {
+  it("keeps an in-flight create once a pending Send adopts it", async ({
+    signal,
+  }) => {
     const dispatched = Promise.withResolvers<void>();
     const response = Promise.withResolvers<SandboxCreateFetchResult>();
     const interrupted = Promise.withResolvers<void>();
@@ -297,7 +299,9 @@ describe("replacing a composer sandbox choice", () => {
     onTestFinished(async () => {
       response.resolve(created);
       const drained = Promise.allSettled(
-        [running, picking].filter((work): work is Promise<unknown> => work !== null),
+        [running, picking].filter(
+          (work): work is Promise<unknown> => work !== null,
+        ),
       ).then(() => {
         directory.dispose();
         signal.removeEventListener("abort", release);
