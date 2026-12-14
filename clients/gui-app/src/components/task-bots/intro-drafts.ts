@@ -14,10 +14,7 @@ import {
   draftTabIntent,
   newMarkedDraftTabIntent,
 } from "@/lib/tab-navigation/intents";
-import {
-  authorizesCloudCapability,
-  useAuthStore,
-} from "@/stores/auth/auth-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   landingDraftIntroShown,
   sameLandingDraftIntro,
@@ -32,10 +29,6 @@ import {
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
-import { recordChatGreeting } from "@/stores/task-bots/chat-greeting-store";
-import { landFactory, whenSandboxFirstChat } from "./factory-landing";
-import { introChoiceSent } from "./intro-scripts";
-import { listedFactoryBadgeColor } from "./new-conversation-actions";
 
 export type IntroDraftKind = LandingDraftIntro["kind"];
 
@@ -175,8 +168,6 @@ export interface IntroAdmissionHost {
   readonly owner: IntroHostOwner;
   /** Whether it is this device's own computer. */
   readonly isThisComputer: boolean;
-  /** Whether it can make a task a factory; `null` before it has said. */
-  readonly makesFactories: boolean | null;
 }
 
 /** A staged sandbox, by the team its configuration belongs to. */
@@ -187,9 +178,6 @@ export interface IntroAdmissionSandbox {
 
 const COMPUTER_OWNER_UNKNOWN =
   "Couldn't check who this computer belongs to. Try again in a moment.";
-
-const COMPUTER_CONNECTING =
-  "Still connecting to this computer. Try again in a moment.";
 
 const ANOTHER_ACCOUNTS_DRAFT =
   "This draft was started in another account. Sign in to it to send it.";
@@ -223,13 +211,6 @@ export function introDraftAdmission(input: {
   if (intro === null) return ANOTHER_ACCOUNTS_DRAFT;
   const auth = useAuthStore.getState();
   const { host, sandbox } = input;
-  if (intro.kind === "factory") {
-    const refused = factoryAdmission(
-      host,
-      authorizesCloudCapability(auth.status),
-    );
-    if (refused !== null) return refused;
-  }
   const environment = intro.environment;
   if (environment.bucket === "local") {
     return localAdmission(environment.hostId, host, sandbox);
@@ -239,21 +220,6 @@ export function introDraftAdmission(input: {
     return personalAdmission(host, sandbox, auth.profile?.userId ?? null);
   }
   return teamAdmission(environment.ownerId, host, sandbox);
-}
-
-/** A factory is kept in the cloud, by a computer that can make one. */
-function factoryAdmission(
-  host: IntroAdmissionHost | null,
-  signedIn: boolean,
-): string | null {
-  if (!signedIn) {
-    return "Sign in to start a factory. A factory can't be kept only on this computer.";
-  }
-  if (host === null || host.makesFactories === true) return null;
-  if (host.makesFactories === false) {
-    return "This computer can't make factories. Update it, or pick another computer.";
-  }
-  return COMPUTER_CONNECTING;
 }
 
 /**
@@ -389,62 +355,6 @@ function introDraftOwner(
     : { teamId: team.teamId, slug: team.slug };
 }
 
-/** The names a task and its first bot are created with; `""` for untitled. */
-export interface IntroDraftNames {
-  readonly task: string;
-  readonly bot: string;
-}
-
-/**
- * The names new factory draft `draftId`'s task and its first bot are created
- * with when it is sent with one of its greeting's choices, `text`. Untitled
- * for any other draft or message (a new task offers no choices): those are
- * named by the generated titles, which a name given at create leaves alone.
- */
-export function introDraftNames(
-  draftId: string | null,
-  text: string,
-): IntroDraftNames {
-  const intro = introDraftNow(draftId);
-  const choice =
-    intro?.kind === "factory" ? introChoiceSent(intro.kind, text) : null;
-  return { task: choice?.task ?? "", bot: choice?.bot ?? "" };
-}
-
-/**
- * The task a marked draft was sent as now exists. `intro` is the marker the
- * draft had when its text was sent: a factory draft makes it a factory, and
- * its first chat keeps the factory's greeting above its first message,
- * whatever the draft has become since. A new task opened on no greeting, so
- * its chat keeps none. The draft itself is left as it is, marker and all:
- * the landing removes it while it still holds what was sent, so it never
- * stands unmarked with that text (which would put it in the shared drafts),
- * and keeps it, still a new task or factory, when it has changed since.
- */
-export function landIntroDraft(input: {
-  readonly intro: LandingDraftIntro | null;
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly hostId: string;
-}): void {
-  const { intro } = input;
-  if (intro?.kind !== "factory") return;
-  recordChatGreeting({
-    chatId: input.chatId,
-    taskId: input.epicId,
-    script: intro.kind,
-    // A new factory's draft greeted before the task existed.
-    mode: "fixed",
-    at: intro.openedAt,
-    opensInTabId: null,
-  });
-  landFactory({
-    hostId: input.hostId,
-    epicId: input.epicId,
-    badgeColor: landedBadgeColor(intro),
-  });
-}
-
 /**
  * A marked draft's marker as it stands now, to carry with its text: a send
  * takes this as it goes, and lands from it.
@@ -474,47 +384,6 @@ export function introDraftMarkedAs(
     ...sent,
     environment: held.environment,
   });
-}
-
-/**
- * The task a marked draft was sent as now exists with no chat yet: its first
- * agent starts later, on a sandbox. `intro` is the marker taken as the text
- * was handed over, which took the draft's row with it, so nothing is left to
- * clear. A factory draft makes it a factory at once, so it is one even if it
- * is closed before the agent arrives, and that agent's chat keeps the
- * factory's greeting once the sandbox has it.
- */
-export function landIntroDraftWithoutChat(input: {
-  readonly intro: LandingDraftIntro | null;
-  readonly epicId: string;
-  readonly hostId: string;
-}): void {
-  const { intro } = input;
-  if (intro?.kind !== "factory") return;
-  whenSandboxFirstChat(input.epicId, (chatId) => {
-    if (chatId === null) return;
-    recordChatGreeting({
-      chatId,
-      taskId: input.epicId,
-      script: intro.kind,
-      mode: "fixed",
-      at: intro.openedAt,
-      opensInTabId: null,
-    });
-  });
-  landFactory({
-    hostId: input.hostId,
-    epicId: input.epicId,
-    badgeColor: landedBadgeColor(intro),
-  });
-}
-
-/**
- * The factory's colour, chosen as it is created so a factory made since the
- * draft opened, here or elsewhere, is counted.
- */
-function landedBadgeColor(intro: LandingDraftIntro): TaskListBadgeColor | null {
-  return listedFactoryBadgeColor(intro.environment.id) ?? intro.badgeColor;
 }
 
 /**

@@ -31,7 +31,6 @@ import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watche
 import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
 import { ChatMigrationProgressWindow } from "@/components/epic-canvas/chat-migration-progress-window";
 import { CanvasColumn } from "@/components/epic-canvas/canvas-column";
-import { useResumedFactoryLanding } from "@/components/task-bots/factory-landing";
 import {
   EpicSessionPresentationContext,
   type EpicSessionPresentation,
@@ -231,7 +230,6 @@ function EpicShellSessionBody(
 ) {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const snapshotFetchError = useEpicSnapshotFetchError();
-  useResumedFactoryLanding(props.epicId);
   useCloseRealTabsWhenNotEditable(props.epicId);
   const snapshotContextValue = useMemo(
     () => ({ snapshotLoaded, snapshotFetchError }),

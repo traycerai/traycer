@@ -218,17 +218,6 @@ export function markNewDraftAsNewTask(draftId: string): void {
 onNewDraftOpened(markNewDraftAsNewTask);
 
 /**
- * The colour a new factory in `environmentId` takes, read when it is created
- * so a factory made meanwhile is counted; `null` while the list is not
- * mounted.
- */
-export function listedFactoryBadgeColor(
-  environmentId: string,
-): TaskListBadgeColor | null {
-  return currentActions()?.factoryBadgeColor(environmentId) ?? null;
-}
-
-/**
  * The colour `taskId` takes as a factory, among the factories of the
  * environment the list draws it in; `null` when the list cannot say.
  */
