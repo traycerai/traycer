@@ -1213,7 +1213,11 @@ describe("desktop landing receipts and imported handoffs", () => {
         const marked = renderer.drafts.useLandingDraftStore
           .getState()
           .drafts.find(({ id }) => id === DRAFT);
-        expect(marked?.intro).toEqual(factoryIntro);
+        expect(marked?.intro).toEqual({
+          ...factoryIntro,
+          kind: "task",
+          badgeColor: null,
+        });
         expect(marked?.content).toEqual(doc("still my words"));
         expect(renderer.port.desktopLandingDraftAdmission(DRAFT)).toBe(
           "allowed",
