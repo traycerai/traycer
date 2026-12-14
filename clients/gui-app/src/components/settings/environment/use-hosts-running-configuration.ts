@@ -1,25 +1,38 @@
 import { useCallback } from "react";
+import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { localPickerRow } from "@/components/settings/environment/environment-picker-model";
+import {
+  hostRunsPersonal,
+  localPickerRow,
+} from "@/components/settings/environment/environment-picker-model";
 import {
   hostsRunningConfiguration,
   type FirsthandHost,
   type HostsRunningConfiguration,
 } from "@/components/settings/environment/hosts-running-configuration-model";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { usePersonalComputers } from "@/components/settings/personal/use-personal-computers";
+import {
+  usePersonalComputers,
+  type PersonalComputers,
+} from "@/components/settings/personal/use-personal-computers";
 import {
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
 } from "@/components/settings/host-scope/use-host-scope";
 
 const PERSONAL_TARGET = { kind: "personal" } as const;
+
+interface LiveConfigurationMembership extends HostsRunningConfiguration {
+  readonly isMemberAtDispatch: (hostId: string) => boolean;
+}
 
 function firsthandHost(host: HostScopeOption): FirsthandHost {
   return {
@@ -52,13 +65,13 @@ export function useHostsRunningConfiguration(
     | { readonly kind: "personal" }
     | { readonly kind: "team"; readonly environmentId: string },
   enabled: boolean,
-): HostsRunningConfiguration {
+): LiveConfigurationMembership {
   return useHostsRunningConfigurationRead(target, enabled).membership;
 }
 
 /** A configuration's members, with the host list read they come from. */
 export interface HostsRunningConfigurationRead {
-  readonly membership: HostsRunningConfiguration;
+  readonly membership: LiveConfigurationMembership;
   /**
    * The host list's query entry (its `queryHash`), or `null` while no
    * environment is known to read. A reader that must act only on an answer
@@ -127,14 +140,18 @@ export function useHostsRunningConfigurationRead(
       .map((host) => host.hostId),
   );
   const data = environmentReadData(list);
-  const model = hostsRunningConfiguration({
-    rows: data?.hosts ?? [],
-    personal: personalTarget,
-    localHostIds,
-    unreadHostIds,
-    runningByStatus: computers.participants.map(firsthandHost),
-    firsthand: scope.hosts.map(firsthandHost),
-  });
+  const runningByStatus = computers.participants.map(firsthandHost);
+  const firsthand = scope.hosts.map(firsthandHost);
+  const modelForRows = (rows: EnvironmentHostListResponseV12["hosts"]) =>
+    hostsRunningConfiguration({
+      rows,
+      personal: personalTarget,
+      localHostIds,
+      unreadHostIds,
+      runningByStatus,
+      firsthand,
+    });
+  const model = modelForRows(data?.hosts ?? []);
   let state: HostsRunningConfiguration["state"] = "loading";
   // A Personal the account has never used is an answered, empty list.
   if (data !== undefined || (personalTarget && personal.absent))
@@ -157,9 +174,36 @@ export function useHostsRunningConfigurationRead(
             [],
           ).queryKey,
         }).queryHash;
+  // A click can precede React's notification of a cache write. Keep the
+  // rendered membership only while its evidence for this row still holds.
+  const isMemberAtDispatch = (hostId: string): boolean => {
+    if (!model.hosts.some((host) => host.hostId === hostId)) return false;
+    const latest =
+      listEntryHash === null
+        ? undefined
+        : queryClient
+            .getQueryCache()
+            .get<EnvironmentHostListResponseV12, HostRpcError>(listEntryHash)
+            ?.state;
+    if (
+      latest !== undefined &&
+      environmentReadData({ data: true, error: latest.error }) === undefined
+    )
+      return false;
+    const liveData =
+      latest === undefined ? undefined : environmentReadData(latest);
+    if (data !== undefined && liveData === undefined) return false;
+    if (
+      liveData !== undefined &&
+      !modelForRows(liveData.hosts).hosts.some((host) => host.hostId === hostId)
+    )
+      return false;
+    return personalComputerStillIncluded(computers, hostId, queryClient);
+  };
   return {
     membership: {
       hosts: model.hosts,
+      isMemberAtDispatch,
       thisComputerUnread: unreadHostIds.size > 0,
       collisions: model.collisions,
       state,
@@ -169,6 +213,28 @@ export function useHostsRunningConfigurationRead(
     listEntryHash,
     ...listRefusals(list, listEntryHash),
   };
+}
+
+/** Personal may have included a computer on the strength of its own status. */
+function personalComputerStillIncluded(
+  computers: PersonalComputers,
+  hostId: string,
+  client: QueryClient,
+): boolean {
+  const host = computers.computers.find((entry) => entry.hostId === hostId);
+  if (host === undefined) return true;
+  const key = environmentStatusQueryOptions(null, hostId, false).queryKey;
+  const status = client.getQueryData(key) ?? null;
+  const version = readNegotiatedMethodVersion(hostId, "environment.status");
+  if (
+    (host.isLocalMachine && status === null) ||
+    localPickerRow(host, status, version) !== null
+  )
+    return false;
+  return (
+    !computers.participants.some((entry) => entry.hostId === hostId) ||
+    hostRunsPersonal(host, status, version)
+  );
 }
 
 /**

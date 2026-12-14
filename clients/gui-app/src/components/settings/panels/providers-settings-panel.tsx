@@ -1606,6 +1606,18 @@ interface ScopedLocalSignInContextValue {
 const ScopedLocalSignInContext =
   createContext<ScopedLocalSignInContextValue | null>(null);
 
+function scopedLocalSignInMatchesFocus(
+  attempt: ScopedLocalSignInAttempt,
+  focusTargetHostId: string | null,
+  focusHarnessId: GuiHarnessId | null,
+): boolean {
+  return (
+    (focusTargetHostId === null || focusTargetHostId === attempt.hostId) &&
+    (focusHarnessId === null ||
+      focusHarnessId === providerIdToGuiHarnessId(attempt.state.providerId))
+  );
+}
+
 function ScopedLocalSignInOwner(props: {
   readonly scope: HostScope;
   readonly children: ReactNode;
@@ -1617,7 +1629,7 @@ function ScopedLocalSignInOwner(props: {
   const selectedHostId = pick.kind === "local" ? pick.hostId : scope.hostId;
   const scopeUsable =
     isHostScopeUsable(scope.status) && !hostScopeNeedsUpdate(scope.host);
-  const focusHostId = useProvidersFocusStore(
+  const focusTargetHostId = useProvidersFocusStore(
     (state) => state.focusTargetHostId,
   );
   const focusHarnessId = useProvidersFocusStore(
@@ -1628,9 +1640,7 @@ function ScopedLocalSignInOwner(props: {
     attempt !== null &&
     scope.status !== "vanished" &&
     attempt.hostId === selectedHostId &&
-    (focusHostId === null || focusHostId === attempt.hostId) &&
-    (focusHarnessId === null ||
-      focusHarnessId === providerIdToGuiHarnessId(attempt.state.providerId))
+    scopedLocalSignInMatchesFocus(attempt, focusTargetHostId, focusHarnessId)
       ? attempt
       : null;
   if (active !== attempt) setAttempt(null);
@@ -1675,11 +1685,12 @@ function scopedLocalSignInSelectionIsCurrent(
 ): boolean {
   const pick = readEnvironmentPickSnapshot();
   const { pendingHostId } = useSettingsHostScopeStore.getState();
-  const { focusTargetHostId } = useProvidersFocusStore.getState();
+  const { focusTargetHostId, focusHarnessId } =
+    useProvidersFocusStore.getState();
   return (
     environmentPickValue(pick) === attempt.pickValue &&
     (pendingHostId === null || pendingHostId === attempt.hostId) &&
-    (focusTargetHostId === null || focusTargetHostId === attempt.hostId) &&
+    scopedLocalSignInMatchesFocus(attempt, focusTargetHostId, focusHarnessId) &&
     (pick.kind === "local" ||
       readEffectiveHostIdSnapshot() === attempt.servingHostId)
   );

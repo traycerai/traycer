@@ -228,6 +228,8 @@ vi.mock(
         name: hostId === "host-x" ? "Host X" : "Host A",
       })),
       state: harness.membershipState,
+      isMemberAtDispatch: (hostId: string) =>
+        harness.personalMembershipHostIds.includes(hostId),
       thisComputerUnread: false,
       readFailed: harness.membershipState === "failed",
       collisions: [],
