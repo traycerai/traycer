@@ -14,10 +14,8 @@ import { MaterialFileIcon } from "@/components/material-file-icon";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ComposerChipClipboardTwin } from "@/components/chat/composer/nodes/composer-chip-clipboard-twin";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
-import {
-  MentionOpenButton,
-  mentionTarget,
-} from "@/components/chat/mention-open-button";
+import { MentionOpenButton } from "@/components/chat/mention-open-button";
+import { mentionTarget } from "@/components/chat/mention-target";
 import {
   createLegacyMentionAttachment,
   inferPathKind,

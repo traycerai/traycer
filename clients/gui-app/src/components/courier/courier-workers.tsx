@@ -66,7 +66,7 @@ export function CourierWorkersProvider(props: {
   const lists = hasWorkers ? (read ?? NO_WORKER_LISTS) : NO_WORKER_LISTS;
   // Known once the reader has answered, or at once for a chat with none.
   const known = !hasWorkers || read !== null;
-  useCloseEmptiedList(epicId, chatId, lists, known, enabled);
+  useCloseEmptiedList({ epicId, chatId, lists, known, enabled });
   return (
     <>
       {hasWorkers ? (
@@ -208,13 +208,14 @@ function workerRowsSelector(
  * counts are known. A list asked for before its workers arrive (the panel's
  * way in) stays open until they do.
  */
-function useCloseEmptiedList(
-  epicId: string,
-  chatId: string,
-  lists: CourierWorkerLists,
-  known: boolean,
-  enabled: boolean,
-): void {
+function useCloseEmptiedList(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly lists: CourierWorkerLists;
+  readonly known: boolean;
+  readonly enabled: boolean;
+}): void {
+  const { epicId, chatId, lists, known, enabled } = input;
   const entry = useWorkerListEntry(epicId, chatId);
   const working = lists.working.length;
   const failed = lists.failed.length;
