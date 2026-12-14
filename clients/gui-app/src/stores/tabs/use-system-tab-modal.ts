@@ -438,6 +438,15 @@ export function useSystemPageBecomesModal(): void {
   const appUp = useSystemModalsAvailable();
   const router = useRouter();
   const wasMobileRef = useRef(isMobile);
+  // A hand-over waiting for its step back to land; dropped if this unmounts.
+  const pendingHandOverRef = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      pendingHandOverRef.current?.();
+      pendingHandOverRef.current = null;
+    },
+    [],
+  );
   useEffect(() => {
     const widened = wasMobileRef.current && !isMobile;
     wasMobileRef.current = isMobile;
@@ -468,10 +477,16 @@ export function useSystemPageBecomesModal(): void {
     // What the modal shows is taken from the page now, before stepping back
     // leaves it.
     const kind = prepareSystemPageModal(page);
+    pendingHandOverRef.current?.();
     const unsubscribe = router.subscribe("onResolved", () => {
       unsubscribe();
+      pendingHandOverRef.current = null;
+      // The window may have stopped showing modals while the step landed
+      // (narrowed to a phone, the gate closed): then the page stays a page.
+      if (!systemModalsShowAsModals()) return;
       tabNavigationController.showPreparedSystemModal(router.navigate, kind);
     });
+    pendingHandOverRef.current = unsubscribe;
     router.history.go(-steps);
   }, [
     appUp,

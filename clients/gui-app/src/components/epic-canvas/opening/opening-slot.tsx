@@ -18,6 +18,7 @@ import {
 import { useRouter } from "@tanstack/react-router";
 import { goBack } from "@/lib/commands/actions/history-navigation";
 import { useHistoryNavState } from "@/lib/history-navigation/use-history-nav-state";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { Button } from "@/components/ui/button";
 import { TabHostContext } from "../hooks/use-tab-host-id";
 import {
@@ -158,6 +159,7 @@ function PaneRecoveryAction({
 function Recovery(props: { readonly retry: () => void }) {
   const router = useRouter();
   const { canGoBack } = useHistoryNavState();
+  const { openHistory } = useSystemTabModalActions();
   return (
     <>
       <Button size="sm" variant="outline" onClick={props.retry}>
@@ -167,8 +169,10 @@ function Recovery(props: { readonly retry: () => void }) {
         size="sm"
         variant="ghost"
         onClick={() => {
+          // With nothing to go back to, History: the modal over this page on
+          // a wide window (no history entry), the History page on a phone.
           if (canGoBack) goBack(router);
-          else void router.navigate({ to: "/epics" });
+          else openHistory();
         }}
       >
         Back

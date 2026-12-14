@@ -19,6 +19,7 @@ import {
   type HistorySearchState,
 } from "@/lib/history-search";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { systemModalsShowAsModals } from "@/lib/tab-navigation";
 
 export interface HistorySearchController {
   readonly search: HistorySearchState;
@@ -152,16 +153,18 @@ export function useRouteHistorySearchState(
   // queued timer can never overwrite another route or an externally selected
   // history entry, even if the destination shares the same canonical key.
   useEffect(() => {
-    const unsubscribe = router.subscribe("onBeforeNavigate", () => {
+    const unsubscribe = router.subscribe("onBeforeNavigate", (event) => {
       if (dispatchingOwnNavigationRef.current) {
         return;
       }
       // A query typed but not yet written to the URL is still what the person
-      // sees: keep it as the History search memory, so the modal this page
-      // may be turning into (a widened window) and the next History open
-      // show it. A link that brings its own search overwrites it after.
+      // sees: when the navigation leaves History, keep it as the History
+      // search memory, so the modal this page may be turning into (a widened
+      // window) and the next History open show it. A navigation to another
+      // History entry (a link, Back, Forward) brings its own search, and the
+      // draft it replaces is dropped.
       const liveQuery = pendingQueryRef.current ?? latestDraftQueryRef.current;
-      if (liveQuery !== null)
+      if (liveQuery !== null && !isHistoryPath(event.toLocation.pathname))
         useHistorySearchStore.getState().update({ query: liveQuery });
       cancelPendingTimer();
       latestDraftQueryRef.current = null;
@@ -182,7 +185,13 @@ export function useRouteHistorySearchState(
   // deliberately avoids. Spreading the full state makes the patch an
   // overwrite, so the store adopts the route's state verbatim rather than
   // merging into whatever it held before.
+  //
+  // Not while the window shows History as a modal: the route then only
+  // flashes on the way to the modal that replaces it, and its search is the
+  // link's, which the modal already took (`prepareSystemPageModal`); a plain
+  // link's empty search would wipe the memory the modal opens with.
   useEffect(() => {
+    if (systemModalsShowAsModals()) return;
     useHistorySearchStore.getState().update({ ...routeSearch });
   }, [routeSearch]);
 
