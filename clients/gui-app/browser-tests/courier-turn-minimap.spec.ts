@@ -28,8 +28,8 @@ const PICKED_TEXT = `Question ${String(PICKED)}:`;
 /** About a second of frames, the reader's wait before judging where they are. */
 const HOLD_FRAMES = 60;
 
-async function openFixture(page: Page): Promise<void> {
-  await page.goto(fixture("courier-turn-minimap"));
+async function openFixture(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("courier-turn-minimap")}${query}`);
   await expect(page.locator(SCROLLER)).toBeVisible();
   await expect(
     page.getByText(`Question ${String(EXCHANGES - 1)}:`),
@@ -67,7 +67,7 @@ test.describe("desktop 1280", () => {
   test("shows the rail, and hovering it lists each of the person's messages", async ({
     page,
   }, testInfo) => {
-    await openFixture(page);
+    await openFixture(page, "");
     await expect(page.locator("html")).toHaveClass(/(^|\s)dark(\s|$)/u);
     await expect(page.locator(RAIL)).toBeVisible();
 
@@ -87,7 +87,7 @@ test.describe("desktop 1280", () => {
   test("picking an early entry lands that message in view and leaves the reader there", async ({
     page,
   }) => {
-    await openFixture(page);
+    await openFixture(page, "");
     await expect.poll(() => inView(page, PICKED_SELECTOR)).toBe(false);
 
     await page.locator(CONTROLS).hover();
@@ -110,7 +110,7 @@ test.describe("desktop 1280", () => {
   test("scrolling the transcript moves the current marker to the first and last message", async ({
     page,
   }) => {
-    await openFixture(page);
+    await openFixture(page, "");
     await expect(activeTick(page)).toHaveAttribute(
       "data-message-id",
       `message-${String((EXCHANGES - 1) * 2)}`,
@@ -134,10 +134,25 @@ test.describe("phone 390", () => {
   });
 
   test("draws no rail and no tick", async ({ page }) => {
-    await openFixture(page);
+    await openFixture(page, "");
 
     await expect(page.locator(RAIL)).toHaveCount(0);
     await expect(page.locator(TICK)).toHaveCount(0);
+  });
+
+  test("keeps the 1rem row gutter when no rail draws", async ({ page }) => {
+    await openFixture(page, "");
+
+    const { paddingRight, rootFontSize } = await page
+      .locator(`${SCROLLER} [data-row-key]`)
+      .first()
+      .evaluate((node) => ({
+        paddingRight: Number.parseFloat(getComputedStyle(node).paddingRight),
+        rootFontSize: Number.parseFloat(
+          getComputedStyle(document.documentElement).fontSize,
+        ),
+      }));
+    expect(Math.abs(paddingRight - rootFontSize)).toBeLessThanOrEqual(0.5);
   });
 });
 
@@ -279,4 +294,209 @@ test.describe("beside a person's bubble actions, 1280", () => {
       expect(reading.hitNearRightEdge, "2px inside its right edge").toBe(true);
     });
   }
+});
+
+const BUBBLES =
+  "[data-courier-bubble], [data-user-message-display] > [data-courier-bubble-box]";
+const NARROW_PANE_WIDTHS = [520, 640, 760] as const;
+const SWEEP_START = 900;
+const SWEEP_END = 480;
+const SWEEP_STEP = 6;
+const SCROLLBAR_MODES = [
+  { name: "overlay scrollbar", overlay: true },
+  { name: "classic scrollbar", overlay: false },
+] as const;
+
+interface NarrowPaneGeometry {
+  readonly paneWidth: number;
+  readonly scrollbarWidth: number;
+  readonly strip: Box | null;
+  readonly ticks: readonly Box[];
+  readonly bubbles: readonly Box[];
+}
+
+async function setRootWidth(page: Page, width: number): Promise<void> {
+  await page.evaluate((nextWidth) => {
+    const root = document.getElementById("root");
+    if (!(root instanceof HTMLElement)) throw new Error("no #root");
+    root.style.setProperty("width", `${String(nextWidth)}px`, "important");
+  }, width);
+}
+
+interface RowGutters {
+  readonly rootFontSize: number;
+  readonly left: number;
+  readonly right: number;
+}
+
+async function readRowGutters(page: Page): Promise<RowGutters> {
+  return page.evaluate((scrollerSelector) => {
+    const scroller = document.querySelector(scrollerSelector);
+    const row = scroller?.querySelector("[data-row-key]") ?? null;
+    if (!(scroller instanceof HTMLElement) || !(row instanceof HTMLElement)) {
+      throw new Error("no scroller or row");
+    }
+    const scrollerRect = scroller.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const rowStyle = getComputedStyle(row);
+    const rootFontSize = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
+    );
+    return {
+      rootFontSize,
+      left:
+        rowRect.left -
+        scrollerRect.left +
+        Number.parseFloat(rowStyle.paddingLeft),
+      right:
+        scrollerRect.right -
+        rowRect.right +
+        Number.parseFloat(rowStyle.paddingRight),
+    };
+  }, SCROLLER);
+}
+
+async function openNarrowPane(
+  page: Page,
+  paneWidth: number,
+  overlay: boolean,
+): Promise<void> {
+  await openFixture(page, "?long=1");
+  await page.addStyleTag({
+    content: [
+      `#root{width:${String(paneWidth)}px !important}`,
+      overlay ? `${SCROLLER}{scrollbar-width:none !important}` : "",
+    ].join(""),
+  });
+  await nextFrames(page, 12);
+}
+
+async function readNarrowPaneGeometry(page: Page): Promise<NarrowPaneGeometry> {
+  return page.evaluate(
+    ([scrollerSelector, stripSelector, tickSelector, bubbleSelector]) => {
+      const toBox = (node: Element): Box => {
+        const rect = node.getBoundingClientRect();
+        return {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+        };
+      };
+      const scroller = document.querySelector(scrollerSelector);
+      if (!(scroller instanceof HTMLElement)) throw new Error("no scroller");
+      const stripNode = document.querySelector(stripSelector);
+      const ticks = [...document.querySelectorAll(tickSelector)].map(toBox);
+      const bubbles = [...scroller.querySelectorAll(bubbleSelector)].map(toBox);
+      return {
+        paneWidth: scroller.offsetWidth,
+        scrollbarWidth: scroller.offsetWidth - scroller.clientWidth,
+        strip: stripNode === null ? null : toBox(stripNode),
+        ticks,
+        bubbles,
+      };
+    },
+    [SCROLLER, HIT_STRIP, TICK, BUBBLES],
+  );
+}
+
+function assertRailClearOfBubbles(
+  geometry: NarrowPaneGeometry,
+  context: string,
+): void {
+  expect(
+    geometry.bubbles.length,
+    `${context}: bubbles mounted`,
+  ).toBeGreaterThan(0);
+  expect(geometry.ticks.length, `${context}: ticks drawn`).toBeGreaterThan(0);
+  expect(geometry.strip, `${context}: hit strip present`).not.toBeNull();
+  const strip = geometry.strip;
+  if (strip === null) return;
+  expect(
+    strip.right - strip.left,
+    `${context}: hit strip width`,
+  ).toBeGreaterThan(0);
+  for (const bubble of geometry.bubbles) {
+    expect(
+      intersect(strip, bubble),
+      `${context}: hit strip overlaps bubble`,
+    ).toBe(false);
+    for (const tick of geometry.ticks) {
+      expect(intersect(tick, bubble), `${context}: tick overlaps bubble`).toBe(
+        false,
+      );
+    }
+  }
+}
+
+test.describe("narrowed desktop pane, 1280", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
+
+  for (const mode of SCROLLBAR_MODES) {
+    for (const paneWidth of NARROW_PANE_WIDTHS) {
+      test(`${mode.name}, pane ${String(paneWidth)}px: rail stays drawn and clear of bubbles`, async ({
+        page,
+      }) => {
+        await openNarrowPane(page, paneWidth, mode.overlay);
+        await expect(page.locator(RAIL)).toBeVisible();
+        await expect(page.locator(TICK).first()).toBeVisible();
+
+        const geometry = await readNarrowPaneGeometry(page);
+        expect(geometry.paneWidth).toBe(paneWidth);
+        if (mode.overlay) {
+          expect(geometry.scrollbarWidth).toBe(0);
+        }
+        assertRailClearOfBubbles(
+          geometry,
+          `${mode.name} at ${String(paneWidth)}px`,
+        );
+      });
+    }
+
+    test(`${mode.name}: resize sweep from ${String(SWEEP_START)}px to ${String(SWEEP_END)}px stays clear of bubbles`, async ({
+      page,
+    }) => {
+      await openNarrowPane(page, SWEEP_START, mode.overlay);
+      await expect(page.locator(RAIL)).toBeVisible();
+
+      for (
+        let paneWidth = SWEEP_START;
+        paneWidth >= SWEEP_END;
+        paneWidth -= SWEEP_STEP
+      ) {
+        await setRootWidth(page, paneWidth);
+        await nextFrames(page, 2);
+        const geometry = await readNarrowPaneGeometry(page);
+        expect(geometry.paneWidth).toBe(paneWidth);
+        if (mode.overlay) {
+          expect(geometry.scrollbarWidth).toBe(0);
+        }
+        assertRailClearOfBubbles(
+          geometry,
+          `${mode.name} sweep at ${String(paneWidth)}px`,
+        );
+      }
+    });
+  }
+
+  test("overlay scrollbar: reserves the rail's room on the rail's side only, and centres wide panes", async ({
+    page,
+  }) => {
+    await openNarrowPane(page, 640, true);
+    await expect(page.locator(RAIL)).toBeVisible();
+
+    const narrow = await readRowGutters(page);
+    expect(Math.abs(narrow.left - narrow.rootFontSize)).toBeLessThanOrEqual(
+      0.5,
+    );
+    expect(
+      Math.abs(narrow.right - 2.25 * narrow.rootFontSize),
+    ).toBeLessThanOrEqual(0.5);
+
+    await setRootWidth(page, 1280);
+    await nextFrames(page, 6);
+
+    const wide = await readRowGutters(page);
+    expect(Math.abs(wide.left - wide.right)).toBeLessThanOrEqual(1);
+  });
 });
