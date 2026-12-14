@@ -12,6 +12,7 @@ import {
   ConfigurationSourceContext,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
+import { providerComputer } from "./team-providers-test-support";
 
 // The viewing host, its providers, the team's plans and the usage card are
 // the boundaries: the card reads `host.getRateLimitUsage` for the profile
@@ -55,12 +56,6 @@ vi.mock("@/components/settings/environment/team-viewing-host-picker", () => ({
 }));
 vi.mock("@/components/settings/environment/team-pick-label", () => ({
   usePickedTeamLabel: () => "Acme",
-}));
-vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersListForClient: () => ({
-    data: { providers: reads.providers },
-    isError: false,
-  }),
 }));
 vi.mock("@/hooks/environment/team/use-plans-query", () => ({
   useConfigurationPlansQuery: () => ({
@@ -154,9 +149,13 @@ const linkedPlan: EnvironmentPlan = {
 };
 
 function renderFacts(): void {
+  const list = { providers: reads.providers, native: null };
   render(
     <ConfigurationSourceContext.Provider value={POOL}>
-      <TeamProviderLiveFacts providerId="claude-code" />
+      <TeamProviderLiveFacts
+        providerId="claude-code"
+        computer={providerComputer("host-b", "Studio", list)}
+      />
     </ConfigurationSourceContext.Provider>,
   );
 }
