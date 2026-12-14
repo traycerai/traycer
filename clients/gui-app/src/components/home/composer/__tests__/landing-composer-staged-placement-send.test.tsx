@@ -54,13 +54,26 @@ const CREATE_ANSWERS = {
     result: null,
     error: { code: "E_NO_PROVIDER", message: "No provider is signed in" },
   },
+  // The connection drops after the create went out: the host may hold it.
+  unknownAbsent: null,
 } as const;
+
+/** Answer the create as the case says; no answer drops the connection after it went out. */
+function answerCreate<Answer extends object>(
+  answer: Answer | null,
+  fire: (answer: Answer) => void,
+  drop: () => void,
+): void {
+  if (answer === null) drop();
+  else fire(answer);
+}
 
 /** How the create's own promise settles, per case. */
 const CREATE_COMPLETIONS = {
   accepted: "resolved",
   afterRefusedHand: "resolved",
   refused: "rejected",
+  unknownAbsent: "rejected",
 } as const;
 
 /** Publish the window's host binding, as its provider does; a give-back's authority reads it. */
@@ -924,9 +937,9 @@ describe("desktop staged placement", () => {
         const refusedTerminal = await observe(submitTerminal.promise);
         expect(refusedTerminal).toEqual({ kind: "resolved", value: false });
         expect(refusedChecks).toBe(1);
-        expect(screen.getByTestId("composer-host-notice").textContent).toContain(
-          "Message not sent. Try again.",
-        );
+        expect(
+          screen.getByTestId("composer-host-notice").textContent,
+        ).toContain("Message not sent. Try again.");
         expect(readStagedSandbox(SURFACE)).toBe(stageAtPress);
         expect(
           Object.keys(
@@ -937,10 +950,13 @@ describe("desktop staged placement", () => {
           sendsPort.listUndeliveredSends(pendingName).entries,
         ).filter(
           ([key]) =>
-            key !== pendingName && !Object.hasOwn(mainPendingBefore.entries, key),
+            key !== pendingName &&
+            !Object.hasOwn(mainPendingBefore.entries, key),
         );
         expect(withdrawn.map(([, value]) => value)).toEqual(["null"]);
-        expect(activeLedger.windows.get("window-1").landingDrafts).toContainEqual(
+        expect(
+          activeLedger.windows.get("window-1").landingDrafts,
+        ).toContainEqual(
           expect.objectContaining({ id: draftId, content: TYPED }),
         );
         expect(
@@ -1014,15 +1030,51 @@ describe("desktop staged placement", () => {
         return sent;
       };
       const frame = await readCreateFrame();
-      socket.fireMessage({
-        kind: "response",
-        requestId: frame.requestId,
-        method: frame.method,
-        schemaVersion: frame.schemaVersion,
-        ...CREATE_ANSWERS[outcome],
-      });
+      const { epicId } =
+        pendingStore.usePendingSandboxSendStore.getState().sends[pendingId];
+      answerCreate(
+        CREATE_ANSWERS[outcome],
+        (answer) =>
+          socket.fireMessage({
+            kind: "response",
+            requestId: frame.requestId,
+            method: frame.method,
+            schemaVersion: frame.schemaVersion,
+            ...answer,
+          }),
+        () => socket.drop(),
+      );
       mark("observe-create-completion");
       expect((await wait(completion)).kind).toBe(CREATE_COMPLETIONS[outcome]);
+      // The task lookup proves the dropped create made no task.
+      const serveAbsentLookup = async (): Promise<void> => {
+        mark("observe-task-lookup");
+        const lookup = await wait(
+          requester.nextRequest("epic.getTaskContexts"),
+        );
+        const lookupSocket = await wait(requester.nextSocket());
+        await wait(queueFixture.writeOpen(lookupSocket));
+        const lookupFrame = lookupSocket.nextSend();
+        lookupSocket.fireMessage(queueFixture.acceptedCreateOpenAck());
+        const sent = await wait(lookupFrame);
+        if (sent.kind !== "request")
+          throw new Error("the task lookup did not reach the host");
+        lookupSocket.fireMessage({
+          kind: "response",
+          requestId: sent.requestId,
+          method: sent.method,
+          schemaVersion: sent.schemaVersion,
+          result: { tasks: { [epicId]: { status: "confirmed-absent" } } },
+          error: null,
+        });
+        await wait(lookup.completion);
+      };
+      await {
+        accepted: () => Promise.resolve(),
+        afterRefusedHand: () => Promise.resolve(),
+        refused: () => Promise.resolve(),
+        unknownAbsent: serveAbsentLookup,
+      }[outcome]();
       mark("observe-launch");
       await wait(launch.promise);
       const expectAccepted = (): void => {
@@ -1056,6 +1108,7 @@ describe("desktop staged placement", () => {
         accepted: expectAccepted,
         afterRefusedHand: expectAccepted,
         refused: expectReturned,
+        unknownAbsent: expectReturned,
       }[outcome]();
       expect(
         requester
@@ -1100,4 +1153,8 @@ describe("desktop staged placement", () => {
   it("gives a refused Start-page sandbox handoff's stage back, says so, and sends the next press once", ({
     signal,
   }) => stagedSend("afterRefusedHand", signal));
+
+  it("returns a Start-page sandbox Send to Drafts when its dropped create made no task", ({
+    signal,
+  }) => stagedSend("unknownAbsent", signal));
 });
