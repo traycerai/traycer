@@ -825,6 +825,30 @@ describe("another person's answer is never shown to the next viewer", () => {
   );
 });
 
+describe("a failed new read never leaves the old deletion standing", () => {
+  it.each(["FORBIDDEN", "E_HOST_UNSUPPORTED"] as const)(
+    "shows neither notice when a read on focus ends %s",
+    async (refusal) => {
+      threadStartHost.answerWith(THREAD, "removed");
+      mountThread(DEFAULT_SETUP, LIVE_TILE);
+      await vi.waitFor(() => {
+        expect(openingLine(THREAD_ID)).toBe(DELETED);
+      });
+
+      threadStartHost.answerWith(THREAD, refusal);
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await repliesDrawn(2);
+
+      await vi.waitFor(() => {
+        expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+      });
+      expect(headerHasNote(THREAD_ID)).toBe(false);
+    },
+  );
+});
+
 describe("what a thread's start costs", () => {
   it("makes one request for a tile's header and opening line together, and one more on focus", async () => {
     threadStartHost.answerWith(THREAD, "present");
