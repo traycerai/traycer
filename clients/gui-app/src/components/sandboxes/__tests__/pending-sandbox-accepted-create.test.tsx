@@ -319,7 +319,9 @@ it("retries an accepted create's receipt after reload when draft settlement thro
     throw new Error("synthetic replica read failure");
   });
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   onTestFinished(
     startHeldChatDraftTakes({
       windowStartedAt: Date.now(),

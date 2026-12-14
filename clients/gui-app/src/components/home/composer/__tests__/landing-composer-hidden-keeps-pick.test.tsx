@@ -532,7 +532,7 @@ beforeEach(() => {
   host.startTask.mockReset();
   host.startTask.mockImplementation(
     (args: LandingStagedSandboxTaskArgs): null => {
-      args.hand("epic-new");
+      args.hand("epic-new", HOST_ID);
       return null;
     },
   );

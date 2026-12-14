@@ -301,7 +301,7 @@ interface PendingStartFacts {
   readonly accountId: string;
   readonly legacyDraftId: string;
   readonly content: DesktopJsonValue;
-  readonly writeAdmissionId: string;
+  readonly writeAdmissionId: number;
 }
 
 /** The saved window's drafts: the legacy one, then the optional idle and working ones. */
