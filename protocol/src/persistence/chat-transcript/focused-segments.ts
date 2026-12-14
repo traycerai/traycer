@@ -102,7 +102,11 @@ function segmentOf(
   switch (block.type) {
     case "text":
       if (block.providerNotice !== null) return of("provider_notice", parentId);
-      return block.text.length === 0 ? null : of("text", parentId);
+      // An empty text is kept when it is a recovery reply: its delivery
+      // status draws without any text (`buildAssistantSegments`).
+      return block.text.length === 0 && block.externalReply === undefined
+        ? null
+        : of("text", parentId);
     case "reasoning":
       return block.content.length === 0 ? null : of("reasoning", parentId);
     case "tool_call":

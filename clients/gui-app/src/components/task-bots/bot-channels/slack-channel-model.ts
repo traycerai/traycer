@@ -28,6 +28,59 @@ export function isValidHandle(handle: string): boolean {
   return slackHandleSchema.safeParse(handle).success;
 }
 
+const SLACK_HANDLE_EMPTY_HINT = "Enter a handle like triage-bot.";
+const SLACK_HANDLE_RULES_HINT =
+  "Start with a letter or number. Use only letters, numbers, dots, underscores and hyphens.";
+
+function slackHandleFormatHint(text: string): string | null {
+  const handle = handleOfInput(text);
+  if (handle.length === 0) return SLACK_HANDLE_EMPTY_HINT;
+  if (isValidHandle(handle)) return null;
+  const parsed = slackHandleSchema.safeParse(handle);
+  if (parsed.success) return null;
+  for (const issue of parsed.error.issues) {
+    if (issue.code === "too_big") {
+      return "Handle must be 80 characters or fewer.";
+    }
+    if (issue.message === "a retired handle") {
+      return "That handle is retired. Choose another.";
+    }
+  }
+  return SLACK_HANDLE_RULES_HINT;
+}
+
+export type SlackHandleFieldHints = {
+  readonly invalid: boolean;
+  readonly formatHint: string | null;
+  readonly showFormatHint: boolean;
+  readonly showConnectHint: boolean;
+};
+
+export function slackHandleFieldHints(input: {
+  readonly text: string;
+  readonly taken: boolean;
+  readonly disabled: boolean;
+  readonly connecting: boolean;
+}): SlackHandleFieldHints {
+  if (input.taken || input.disabled) {
+    return {
+      invalid: input.taken,
+      formatHint: null,
+      showFormatHint: false,
+      showConnectHint: false,
+    };
+  }
+  const formatHint = slackHandleFormatHint(input.text);
+  const valid = formatHint === null;
+  const showConnectHint = input.connecting && valid;
+  return {
+    invalid: !valid,
+    formatHint,
+    showFormatHint: formatHint !== null,
+    showConnectHint,
+  };
+}
+
 type Trigger = ConnectorBinding["triggers"][number];
 
 /** What starts the bot in one bound channel, as the person picks it. */

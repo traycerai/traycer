@@ -193,7 +193,7 @@ for (const { name, shot, use } of VIEWPORTS) {
           '[data-testid="courier-bubble-stamp"]',
         );
         const frame = row.querySelector<HTMLElement>(
-          '[data-user-message-display] > [tabindex="-1"]',
+          "[data-user-message-display] > [tabindex]",
         );
         const column = row.querySelector<HTMLElement>(
           "[data-user-message-display]",

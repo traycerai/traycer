@@ -14,6 +14,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useState,
   type ReactNode,
@@ -59,6 +60,7 @@ import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
+  type ChatComposerProps,
   type ChatComposerSideChatInput,
   type ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
@@ -80,7 +82,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { ChatProviderFallbackState } from "@/components/chat/fallback/fallback-state";
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
-import { ChatDockRowLeadContext } from "@/components/chat/chat-dock-compact-context";
+import {
+  ChatDockRowLeadContext,
+  type ChatDockRowLead,
+} from "@/components/chat/chat-dock-compact-context";
 import { QueueMessageInputContext } from "@/components/chat/queue-message-input-context";
 import { CHAT_SANDBOXES_ROW_CLASS } from "@/components/chat/chat-sandboxes-panel";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
@@ -112,7 +117,20 @@ import {
   useCourierWorking,
 } from "@/components/courier/courier-skin-context";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
-import { CourierWorkingLine } from "@/components/courier/courier-working-line";
+import {
+  CourierWorkerList,
+  CourierWorkerSegments,
+  CourierWorkingLine,
+  CourierWorkingStatus,
+} from "@/components/courier/courier-working-line";
+import {
+  useWorkerListOpen,
+  type WorkerList,
+} from "@/stores/task-bots/working-agents-open-store";
+import {
+  ComposerTopJoinContext,
+  type ComposerTopJoin,
+} from "@/components/home/composer/composer-top-join-context";
 import { CourierWorkersProvider } from "@/components/courier/courier-workers";
 import {
   useCourierWorkerLists,
@@ -430,13 +448,7 @@ export interface ChatLowerComposerState {
     input: ChatComposerSideChatInput,
   ) => boolean | Promise<boolean>;
   readonly onClone: () => void;
-  readonly onSettingsChange:
-    | ((
-        settings: ChatRunSettings,
-        accountChosen: boolean,
-        displayedProfileId: string | null,
-      ) => void)
-    | null;
+  readonly onSettingsChange: ChatComposerProps["onSettingsChange"];
   /** The Location / Mode+branch / Environment chip cluster (+ context usage). */
   readonly workspaceControls: ReactNode;
   readonly workspaceAvailability: WorkspaceComposerAvailability;
@@ -731,6 +743,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const courierWorkers = useCourierWorkerLists();
     const courierWorkingLine = useCourierWorkingLine({
       epicId: props.epicId,
+      chatId: props.chatId,
       snapshotLoaded: props.runtime.snapshotLoaded,
       selfAgent: stopControls.self,
       workers: courierWorkers,
@@ -794,11 +807,11 @@ const ChatLowerInteractionSurfacesBody = memo(
       ),
       queueItemCount: props.queue.value.items.length,
     });
-    const composerTopSpacing = composerTopSpacingUnder(lowerSurfaceTopSpacing, {
-      courierSkin,
+    const dockLine = drawnDockLine({
       dockShown,
-      workingLine: courierWorkingLine !== null,
-      chips: chrome.strip.chips.length > 0,
+      belowDock: lowerSurfaceTopSpacing,
+      chips: chrome.strip.chips.length,
+      courier: courierWorkingLine,
     });
     const approvalVisible = approvalSurfaceVisible(
       props.runtime.snapshotLoaded,
@@ -832,10 +845,10 @@ const ChatLowerInteractionSurfacesBody = memo(
 
     const composerLayout = useMemo(
       () => ({
-        topSpacing: composerTopSpacing,
+        topSpacing: dockLine.composerTopSpacing,
         slotBottomSpacing: "normal" as const,
       }),
-      [composerTopSpacing],
+      [dockLine.composerTopSpacing],
     );
 
     const composerModel = useMemo(
@@ -888,11 +901,13 @@ const ChatLowerInteractionSurfacesBody = memo(
               {/* Hidden, never unmounted, under a subagent's conversation (see
             `subagentView`) and on the focus layout: the dock holds state a remount would lose - which
             panel is open, where it is scrolled, the Background rows' own
-            memory of their parents. */}
+            memory of their parents. On a phone on its side the dock scrolls
+            in a strip of its own, which reaches one pixel over the box so the
+            pill and the frame still cover the box's top edge there. */}
               <div
                 className={cn(
                   dockShown
-                    ? "contents max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto"
+                    ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px"
                     : "hidden",
                 )}
                 inert={!dockShown}
@@ -900,60 +915,66 @@ const ChatLowerInteractionSurfacesBody = memo(
                 <QueueMessageInputContext.Provider
                   value={props.access.messageInput}
                 >
-                  <ChatDockRowLeadContext
-                    value={dockShown ? courierWorkingLine : null}
-                  >
-                    <ChatLowerDock
-                      snapshotLoaded={props.runtime.snapshotLoaded}
-                      epicId={props.epicId}
-                      chatId={props.chatId}
-                      viewTabId={props.viewTabId}
-                      selfAgent={stopControls.self}
-                      activeAgents={activeAgents}
-                      todo={props.todo}
-                      restore={props.restoreContext}
-                      queue={props.queue.value}
-                      folded={chrome.folded}
-                      dockOrder={chrome.dockOrder}
-                      hotspots={chrome.hotspots}
-                      backgroundItems={props.backgroundItems}
-                      sandboxes={sandboxes}
-                      sandboxRow={sandboxRow}
-                      runningManagedCommandCount={runningManagedCommandCount}
-                      heldManagedCommandCount={heldManagedCommandCount}
-                      portForwardCount={portForwardCount}
-                      backgroundStopPendingTaskIds={
-                        props.backgroundStopPendingTaskIds
-                      }
-                      backgroundStopAllPending={props.backgroundStopAllPending}
-                      backgroundSessionStopPending={
-                        props.backgroundSessionStopPending
-                      }
-                      activeTurnStatus={props.turn.activeTurnStatus}
-                      canAct={props.access.canAct}
-                      queueResumeRequested={props.queue.resumeRequested}
-                      queueKeepPausedRequested={props.queue.keepPausedRequested}
-                      readOnly={props.access.isViewer}
-                      editingQueueItemId={props.queue.editingItemId}
-                      topSpacing={pinnedStackTopSpacing}
-                      scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
-                      onQueuePause={props.queue.onPause}
-                      onQueueResume={props.queue.onResume}
-                      onQueueEdit={props.queue.onEdit}
-                      onQueueCancel={props.queue.onCancel}
-                      onQueueAbortSteer={props.queue.onAbortSteer}
-                      onQueueReorder={props.queue.onReorder}
-                      onQueueSteerNow={props.queue.onSteerNow}
-                      onBackgroundItemClick={props.onBackgroundItemClick}
-                      onBackgroundItemStop={props.queue.onStopBackgroundItem}
-                      onBackgroundItemsStopAll={
-                        props.queue.onStopAllBackgroundItems
-                      }
-                      onBackgroundSessionStop={
-                        props.queue.onStopBackgroundSession
-                      }
-                    />
-                  </ChatDockRowLeadContext>
+                  {/* The dock takes the composer's gutter (its one row on a
+                      phone on its side). */}
+                  <ComposerFocusLayoutContext value={focusLayout}>
+                    <ChatDockRowLeadContext value={dockLine.lead}>
+                      <ChatLowerDock
+                        snapshotLoaded={props.runtime.snapshotLoaded}
+                        epicId={props.epicId}
+                        chatId={props.chatId}
+                        viewTabId={props.viewTabId}
+                        selfAgent={stopControls.self}
+                        activeAgents={activeAgents}
+                        todo={props.todo}
+                        restore={props.restoreContext}
+                        queue={props.queue.value}
+                        folded={chrome.folded}
+                        dockOrder={chrome.dockOrder}
+                        hotspots={chrome.hotspots}
+                        backgroundItems={props.backgroundItems}
+                        sandboxes={sandboxes}
+                        sandboxRow={sandboxRow}
+                        runningManagedCommandCount={runningManagedCommandCount}
+                        heldManagedCommandCount={heldManagedCommandCount}
+                        portForwardCount={portForwardCount}
+                        backgroundStopPendingTaskIds={
+                          props.backgroundStopPendingTaskIds
+                        }
+                        backgroundStopAllPending={
+                          props.backgroundStopAllPending
+                        }
+                        backgroundSessionStopPending={
+                          props.backgroundSessionStopPending
+                        }
+                        activeTurnStatus={props.turn.activeTurnStatus}
+                        canAct={props.access.canAct}
+                        queueResumeRequested={props.queue.resumeRequested}
+                        queueKeepPausedRequested={
+                          props.queue.keepPausedRequested
+                        }
+                        readOnly={props.access.isViewer}
+                        editingQueueItemId={props.queue.editingItemId}
+                        topSpacing={pinnedStackTopSpacing}
+                        scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
+                        onQueuePause={props.queue.onPause}
+                        onQueueResume={props.queue.onResume}
+                        onQueueEdit={props.queue.onEdit}
+                        onQueueCancel={props.queue.onCancel}
+                        onQueueAbortSteer={props.queue.onAbortSteer}
+                        onQueueReorder={props.queue.onReorder}
+                        onQueueSteerNow={props.queue.onSteerNow}
+                        onBackgroundItemClick={props.onBackgroundItemClick}
+                        onBackgroundItemStop={props.queue.onStopBackgroundItem}
+                        onBackgroundItemsStopAll={
+                          props.queue.onStopAllBackgroundItems
+                        }
+                        onBackgroundSessionStop={
+                          props.queue.onStopBackgroundSession
+                        }
+                      />
+                    </ChatDockRowLeadContext>
+                  </ComposerFocusLayoutContext>
                 </QueueMessageInputContext.Provider>
               </div>
               {/* Where the dock is not drawn (the keyboard's one-row layout, a
@@ -961,18 +982,19 @@ const ChatLowerInteractionSurfacesBody = memo(
                 own above the box. */}
               {!dockShown && courierWorkingLine !== null ? (
                 <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-                  {/* Laid out as the dock's chip row lays it out. */}
                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2 pb-2">
-                    {courierWorkingLine}
+                    {courierWorkingLine.row}
                   </div>
                 </ComposerSlotShell>
               ) : null}
               {courierWorkingAnnouncer}
               <ComposerFocusLayoutContext value={focusLayout}>
-                <ChatComposerRegion
-                  model={composerModel}
-                  layout={composerLayout}
-                />
+                <ComposerTopJoinContext value={dockLine.composerTopJoin}>
+                  <ChatComposerRegion
+                    model={composerModel}
+                    layout={composerLayout}
+                  />
+                </ComposerTopJoinContext>
               </ComposerFocusLayoutContext>
               <CourierBareEyeRow
                 hidden={bareEyeRowHidden}
@@ -1080,23 +1102,58 @@ function useChatSandboxRow(
   );
 }
 
+interface DrawnDockLine {
+  /** The bots view's part of the dock's line, where the dock is drawn. */
+  readonly lead: ChatDockRowLead | null;
+  /**
+   * Flush (`connected`) under a dock that draws its line: the pill is a tab
+   * on whatever the line stands on, and a line of status text alone keeps
+   * its own gap above the box. Otherwise what the dock's frame says.
+   */
+  readonly composerTopSpacing: ChatLowerSurfaceTopSpacing;
+  /** What stands on the box's top edge, for the corners it squares. */
+  readonly composerTopJoin: ComposerTopJoin;
+}
+
 /**
- * The space above the composer: `close` under the bots view's row of the
- * working line and the chips, which then stands just above the message box;
- * otherwise what the dock's frame says.
+ * The dock's line (`ChatLowerDock`) and what it means for the box under the
+ * dock, decided from the same facts the dock draws from: the frame filled (a
+ * row, the queue, an open list), the pill (a chip or a worker segment) and
+ * the bots view's status text.
  */
-function composerTopSpacingUnder(
-  belowDock: ChatLowerSurfaceTopSpacing,
-  row: {
-    readonly courierSkin: boolean;
-    readonly dockShown: boolean;
-    readonly workingLine: boolean;
-    readonly chips: boolean;
-  },
-): ChatLowerSurfaceTopSpacing {
-  const rowDrawn =
-    row.courierSkin && row.dockShown && (row.workingLine || row.chips);
-  return rowDrawn && belowDock === "normal" ? "close" : belowDock;
+function drawnDockLine(input: {
+  readonly dockShown: boolean;
+  /** What the dock's frame alone asks of the composer's top edge. */
+  readonly belowDock: ChatLowerSurfaceTopSpacing;
+  /** How many dock sections stand as segments of the pill. */
+  readonly chips: number;
+  readonly courier: CourierLine | null;
+}): DrawnDockLine {
+  if (!input.dockShown) {
+    return {
+      lead: null,
+      composerTopSpacing: input.belowDock,
+      composerTopJoin: null,
+    };
+  }
+  const lead = input.courier === null ? null : input.courier.lead;
+  const pill = input.chips > 0 || (lead !== null && lead.segments !== null);
+  const frameFilled =
+    input.belowDock === "connected" || (lead !== null && lead.list !== null);
+  const drawn = pill || lead !== null;
+  return {
+    lead,
+    composerTopSpacing: drawn ? "connected" : input.belowDock,
+    composerTopJoin: composerTopJoinUnder(frameFilled, pill),
+  };
+}
+
+function composerTopJoinUnder(
+  frameFilled: boolean,
+  pill: boolean,
+): ComposerTopJoin {
+  if (frameFilled) return "frame";
+  return pill ? "tab" : null;
 }
 
 function dockDrawn(
@@ -1169,14 +1226,22 @@ function dockListsActiveAgents(
   return !courierSkin && selfAgent !== null && activeAgents.length > 0;
 }
 
+interface CourierLine {
+  /** Its parts, each where the dock draws it. */
+  readonly lead: ChatDockRowLead;
+  /** The same line as one row, where the dock is not drawn. */
+  readonly row: ReactNode;
+}
+
 /**
- * A bot's or thread's working line and its workers' chips, while its turn
+ * A bot's or thread's working line and its workers' segments, while its turn
  * runs, a worker of it works or waits, or one has failed, and it is not
  * waiting on the person: then the card they answer is what stands above the
  * message box. `null` when there is none.
  */
 function useCourierWorkingLine(props: {
   readonly epicId: string;
+  readonly chatId: string;
   readonly snapshotLoaded: boolean;
   readonly selfAgent: AgentRow | null;
   readonly workers: CourierWorkerLists;
@@ -1184,9 +1249,16 @@ function useCourierWorkingLine(props: {
   readonly stopTargets: ReadonlyArray<AgentRow>;
   readonly approvals: ChatLowerApprovalsState;
   readonly interview: ChatLowerInterviewState;
-}): ReactNode {
+}): CourierLine | null {
   const courierSkin = useCourierSkin();
   const working = useCourierWorking();
+  const listId = useId();
+  // The bot's own chat, whose lists these are; the tile's chat stands in
+  // before its agent is known, when nothing is listed.
+  const open = useWorkerListOpen(
+    props.epicId,
+    props.selfAgent?.id ?? props.chatId,
+  );
   const waitingOnPerson =
     humanActionableApprovals(props.approvals.pendingApprovals).length > 0 ||
     props.approvals.pendingFileEditApprovals.length > 0 ||
@@ -1202,15 +1274,71 @@ function useCourierWorkingLine(props: {
   ) {
     return null;
   }
-  return (
-    <CourierWorkingLine
-      epicId={props.epicId}
-      chatId={props.selfAgent.id}
-      workers={props.workers}
-      stopTargets={props.stopTargets}
-      working={working}
-    />
-  );
+  return courierLineParts({
+    epicId: props.epicId,
+    chatId: props.selfAgent.id,
+    workers: props.workers,
+    stopTargets: props.stopTargets,
+    working,
+    open,
+    listId,
+  });
+}
+
+/** A bot's working line, built in its parts and as one row. */
+function courierLineParts(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly workers: CourierWorkerLists;
+  readonly stopTargets: ReadonlyArray<AgentRow>;
+  readonly working: boolean;
+  /** The worker list asked for, shown while it has workers to list. */
+  readonly open: WorkerList | null;
+  readonly listId: string;
+}): CourierLine {
+  const { epicId, chatId, workers, open, listId } = input;
+  const shownList = open !== null && workers[open].length > 0 ? open : null;
+  const counted = workers.working.length > 0 || workers.failed.length > 0;
+  return {
+    lead: {
+      status: (
+        <CourierWorkingStatus
+          working={input.working}
+          workers={workers.working.length}
+        />
+      ),
+      segments: counted ? (
+        <CourierWorkerSegments
+          epicId={epicId}
+          chatId={chatId}
+          workers={workers}
+          shownList={shownList}
+          listId={listId}
+        />
+      ) : null,
+      list:
+        shownList === null ? null : (
+          <CourierWorkerList
+            epicId={epicId}
+            chatId={chatId}
+            list={shownList}
+            listId={listId}
+            workers={workers[shownList]}
+            stopTargets={input.stopTargets}
+            placement="frame"
+          />
+        ),
+    },
+    row: (
+      <CourierWorkingLine
+        epicId={epicId}
+        chatId={chatId}
+        workers={workers}
+        stopTargets={input.stopTargets}
+        working={input.working}
+      />
+    ),
+  };
 }
 
 /**
@@ -1388,6 +1516,7 @@ function ComposerSurface(props: {
   const { model, layout } = props;
   const tabHostId = useTabHostId();
   const stateLine = useContext(ChatStateLineContext);
+  const topJoin = useContext(ComposerTopJoinContext);
   const courierQuestion = useCourierQuestionCard(model);
   const ownerUnavailable = usePoolComputerUnavailable(model.ownerHostId);
   const footerBlocksComposer = useContext(
@@ -1445,15 +1574,25 @@ function ComposerSurface(props: {
   // connects flush underneath.
   const belowSpacing: ChatLowerSurfaceTopSpacing =
     escapeHatch === null ? layout.topSpacing : "connected";
-  function renderComposer(topSpacing: ChatLowerSurfaceTopSpacing): ReactNode {
+  // `underDock`: nothing stands between the dock and the box, so the dock's
+  // frame or pill stands on the box itself and the box squares its corners
+  // for it; under a notice or a card it keeps them.
+  function renderComposer(
+    topSpacing: ChatLowerSurfaceTopSpacing,
+    underDock: boolean,
+  ): ReactNode {
     return (
       <ComposerCompositionContext value={composition.report}>
-        <LiveChatComposer
-          model={model}
-          topSpacing={topSpacing}
-          hasPendingApprovals={model.hasPendingApprovals}
-          heldForComposition={heldForComposition}
-        />
+        <ComposerTopJoinContext
+          value={underDock && escapeHatch === null ? topJoin : null}
+        >
+          <LiveChatComposer
+            model={model}
+            topSpacing={topSpacing}
+            hasPendingApprovals={model.hasPendingApprovals}
+            heldForComposition={heldForComposition}
+          />
+        </ComposerTopJoinContext>
       </ComposerCompositionContext>
     );
   }
@@ -1467,7 +1606,7 @@ function ComposerSurface(props: {
           {courierQuestion}
         </ComposerSlotShell>
         {model.access.messageInput ? (
-          renderComposer("connected")
+          renderComposer("connected", false)
         ) : (
           <AgentChatNotice
             topSpacing="connected"
@@ -1569,6 +1708,7 @@ function ComposerWithOpenRequestsBar(props: {
   readonly topSpacing: ChatLowerSurfaceTopSpacing;
   readonly renderComposer: (
     topSpacing: ChatLowerSurfaceTopSpacing,
+    underDock: boolean,
   ) => ReactNode;
 }): ReactNode {
   const openRequests = useOpenChatRequests();
@@ -1589,7 +1729,7 @@ function ComposerWithOpenRequestsBar(props: {
           />
         </ComposerSlotShell>
       ) : null}
-      {props.renderComposer(shown ? "connected" : props.topSpacing)}
+      {props.renderComposer(shown ? "connected" : props.topSpacing, !shown)}
     </>
   );
 }

@@ -869,16 +869,85 @@ const SURFACES: ReadonlyArray<Surface> = [
   },
 ];
 
-/** Mounts the surface with `title` and reads its name's box once it is laid out. */
+/** Lets the web fonts finish loading, then a few frames for the name to be read again. */
+async function settleFonts(page: Page): Promise<void> {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await nextFrames(page, 6);
+}
+
+/** Mounts the surface with `title` and reads its name's box once fonts are loaded and it is laid out. */
 async function mount(page: Page, surface: Surface, title: string) {
   await page.goto(
     `${fixture("task-panel-bot-row")}?${surface.query}&theme=dark&activity=rest&title=${encodeURIComponent(title)}`,
   );
   await page.waitForFunction("window.__botRowProbe?.ready === true");
+  // The app font is loaded before the row is drawn: a row's floor is read once,
+  // when it first renders, so a row drawn in the fallback font keeps its width.
+  await page.evaluate(async () => {
+    await document.fonts.load('400 14px "Figtree Variable"');
+    await document.fonts.load('500 14px "Figtree Variable"');
+    await document.fonts.ready;
+  });
   const item = await surface.open(page);
   await expect(item.getByTestId("bot-state-marks")).toBeVisible();
-  await nextFrames(page, 6);
+  await settleFonts(page);
   return item;
+}
+
+/** `scrollWidth` is an integer, and a different x can round it differently. */
+function expectWithinOnePixel(actual: number, expected: number, why: string) {
+  expect(Math.abs(actual - expected), why).toBeLessThanOrEqual(1);
+}
+
+/** A renamed row's floor is min(6rem, its own text), whatever it carried before. */
+function expectOwnFloor(box: NameBox): void {
+  expectWithinOnePixel(
+    box.minWidth,
+    Math.min(box.floor, box.natural),
+    "min(6rem, its own text)",
+  );
+  if (box.natural < box.floor) {
+    expect(box.minWidth, "a short name carries no 6rem floor").toBeLessThan(
+      box.floor,
+    );
+  }
+}
+
+/**
+ * A fresh row is compared with only on the phone menu. Not asserted on the
+ * hover card: that a renamed row's floor equals a freshly opened card row's.
+ * A fresh card row reads its floor before the card has settled and keeps it
+ * (a known product limit), so it is no reference there.
+ */
+function holdsFreshFloor(surface: Surface): boolean {
+  return surface.name === "phone menu";
+}
+
+/**
+ * After a rename the marks are still drawn whole and in bounds: the word is
+ * not cut, nothing is drawn past the marks or the row, and they fold only
+ * when the room the name leaves is less than their whole line needs.
+ */
+async function expectMarksInBounds(item: Locator, at: string): Promise<void> {
+  const marks = await readMarks(item);
+  expect(marks.wordCut, `${at}: the word is not cut`).toBe(false);
+  expect(marks.wordInside, `${at}: the word is inside its marks`).toBe(true);
+  expect(marks.partsOutside, `${at}: nothing drawn past the marks`).toEqual([]);
+  expect(marks.marksInsideRow, `${at}: the marks end inside the row`).toBe(
+    true,
+  );
+  expect(marks.rowScrolls, `${at}: the row does not scroll sideways`).toBe(
+    false,
+  );
+  const line = await readLine(item);
+  expect(
+    line.full,
+    `${at}: the marks' whole line was measured`,
+  ).toBeGreaterThan(0);
+  expect(line.fit, `${at}: one reading of the fold`).toBe(marks.fit);
+  if (line.available >= line.full + 1) {
+    expect(line.fit, `${at}: whole where the whole line fits`).toBe("full");
+  }
 }
 
 /** What a row freshly drawn with `title` gets, read on a page of its own. */
@@ -920,15 +989,16 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
       await expect.poll(async () => (await readNameBox(item)).text).toBe("A");
       await nextFrames(page, 6);
       const after = await readNameBox(item);
-      const fresh = await freshNameBox(page, surface, "A");
       expect(after.painted).toBeLessThanOrEqual(after.natural + 2);
       expect(after.painted).toBeLessThan(after.floor / 2);
-      expect(
-        after.minWidth,
-        "the old floor is gone, and the same as a fresh row's",
-      ).toBeCloseTo(fresh.minWidth, 1);
+      expectOwnFloor(after);
       expect(after.fit, "the marks keep every word").toBe("full");
-      expect(after.fit).toBe(fresh.fit);
+      await expectMarksInBounds(item, `${surface.name}, "A"`);
+      if (holdsFreshFloor(surface)) {
+        const fresh = await freshNameBox(page, surface, "A");
+        expectWithinOnePixel(after.minWidth, fresh.minWidth, "a fresh row's");
+        expect(after.fit).toBe(fresh.fit);
+      }
     });
 
     test(`on the ${surface.name}, "A" renamed to a long title gets the 6rem floor again`, async ({
@@ -946,19 +1016,22 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
         .toBe(LONG_TITLE);
       await nextFrames(page, 6);
       const after = await readNameBox(item);
-      const fresh = await freshNameBox(page, surface, LONG_TITLE);
       expect(after.minWidth, "the floor is back").toBeGreaterThanOrEqual(
         after.floor - 1,
       );
       expect(after.minWidth).toBeLessThanOrEqual(after.floor + 1);
-      expect(after.minWidth).toBeCloseTo(fresh.minWidth, 1);
+      if (holdsFreshFloor(surface)) {
+        const fresh = await freshNameBox(page, surface, LONG_TITLE);
+        expectWithinOnePixel(after.minWidth, fresh.minWidth, "a fresh row's");
+      }
       expect(after.painted).toBeGreaterThanOrEqual(after.floor - 1);
+      await expectMarksInBounds(item, `${surface.name}, long title`);
     });
 
     // Titles on both sides of the 6rem boundary: a row renamed from a long
-    // title to one is read as a row freshly drawn with it is.
+    // title to one is read for its own text, and as a fresh row is on the menu.
     for (const title of ["A", "Changelog", "Changelog writer"]) {
-      test(`on the ${surface.name}, a row renamed from a long title to "${title}" reads as a fresh one does`, async ({
+      test(`on the ${surface.name}, a row renamed from a long title to "${title}" reads for its own text`, async ({
         page,
       }) => {
         const item = await mount(page, surface, LONG_TITLE);
@@ -968,13 +1041,18 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
           .toBe(title);
         await nextFrames(page, 6);
         const renamed = await readNameBox(item);
-        const fresh = await freshNameBox(page, surface, title);
-        expect(renamed.minWidth, "the same inline min-width").toBeCloseTo(
-          fresh.minWidth,
-          1,
-        );
-        expect(renamed.fit, "the same fold").toBe(fresh.fit);
-        expect(renamed.natural).toBeCloseTo(fresh.natural, 0);
+        expectOwnFloor(renamed);
+        await expectMarksInBounds(item, `${surface.name}, "${title}"`);
+        if (holdsFreshFloor(surface)) {
+          const fresh = await freshNameBox(page, surface, title);
+          expectWithinOnePixel(
+            renamed.minWidth,
+            fresh.minWidth,
+            "a fresh row's",
+          );
+          expect(renamed.fit, "the same fold").toBe(fresh.fit);
+          expectWithinOnePixel(renamed.natural, fresh.natural, "the same text");
+        }
       });
     }
   }

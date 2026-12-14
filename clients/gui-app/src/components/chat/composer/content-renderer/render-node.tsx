@@ -78,6 +78,7 @@ function renderMention(
       key={key}
       mention={mention}
       density={context.profile.inlineChipDensity}
+      openable={context.profile.openMentions}
       clipboardTwin={
         <ComposerChipClipboardTwin
           node={node}

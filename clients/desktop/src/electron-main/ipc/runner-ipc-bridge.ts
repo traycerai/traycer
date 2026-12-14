@@ -64,7 +64,6 @@ import type {
   MenuCommandPayload,
   OwnershipClaimResult,
   OwnershipEntry,
-  PerWindowLandingDraft,
   PerWindowSnapshot,
   PerWindowStateCapabilities,
   PerWindowStatePatch,
@@ -76,7 +75,6 @@ import type {
   SupportLogTarget,
   SupportLogTailResult,
   SupportOtherHostLogInput,
-  SupportReadFrozenLogTailInput,
   SupportRevealLogResult,
   SupportSaveDiagnosticBundleResult,
   SupportSnapshot,
@@ -109,7 +107,6 @@ import {
   isMruFallbackMenuCommand,
   readSenderWebContentsId,
 } from "./ipc-parsers";
-import { uniquePerWindowTabs } from "./landing-draft-helpers";
 import {
   findWindowIdForOpenArtifact,
   findWindowIdForOpenChat,
@@ -120,6 +117,10 @@ import {
 import { registerAuthIpc } from "./auth-ipc";
 import { registerDeviceFlowIpc } from "./device-flow-ipc";
 import { registerTrayIpc } from "./tray-ipc";
+import {
+  type BeginMarkedDraftMove,
+  registerMarkedDraftMoves,
+} from "./marked-draft-moves";
 import { registerWindowsIpc } from "./windows-ipc";
 import { registerOwnershipIpc } from "./ownership-ipc";
 import { registerEpicVisibilityIpc } from "./epic-visibility-ipc";
@@ -156,7 +157,12 @@ import {
 import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
-import { registerUndeliveredSendsIpc } from "./undelivered-sends-ipc";
+import {
+  captureUndeliveredSendsNotifier,
+  registerUndeliveredSendsIpc,
+} from "./undelivered-sends-ipc";
+import { PendingLandingReturnMain } from "./pending-landing-return-main";
+import { registerPendingLandingReturnIpc } from "./pending-landing-return-ipc";
 import {
   registerLandingSendsIpc,
   type LandingSendWindows,
@@ -295,11 +301,15 @@ export interface IpcPerWindowState
       PerWindowState,
       | "holdsNoTabs"
       | "landingProjection"
+      | "requiresLandingAdmission"
+      | "landingMoveLifetime"
       | "landingDraftMoveAdmission"
       | "waitForLandingDraftMove"
       | "moveLandingDraft"
       | "rollbackLandingDraftMove"
+      | "beginLandingDraftRollback"
     > {
+  readonly checkPendingLandingReturn?: PerWindowState["checkPendingLandingReturn"];
   get(windowId: string): PerWindowSnapshot;
   capabilities(): PerWindowStateCapabilities;
   update(
@@ -310,6 +320,7 @@ export interface IpcPerWindowState
     | void
     | Promise<PerWindowStateUpdateAcknowledgement | void>;
   clear(windowId: string): void;
+  closeWindow(windowId: string, survivors: readonly string[]): void;
   on(event: "change", listener: (change: PerWindowStateChange) => void): void;
   off(event: "change", listener: (change: PerWindowStateChange) => void): void;
 }
@@ -830,6 +841,9 @@ export interface WindowUnsyncedSnapshot {
  * the interface, it only passes serializable payloads.
  */
 export class RunnerIpcBridge {
+  beginMarkedDraftMove: BeginMarkedDraftMove | null = null;
+  private pendingLandingReturns: PendingLandingReturnMain | null = null;
+
   pinHostAbsentFromCompleteFleet: (hostId: string) => boolean = () => false;
   /** The selection authority's current snapshot; `null` before it exists. */
   selectionSnapshot: () => SelectionAuthoritySnapshot | null = () => null;
@@ -1037,6 +1051,11 @@ export class RunnerIpcBridge {
     accounts: DesktopStateAdmissions,
     retirements: LandingStagingRetirements | null,
   ): void {
+    this.beginMarkedDraftMove = registerMarkedDraftMoves(
+      this,
+      accounts,
+      service,
+    );
     this.endLandingPickCopy = registerDesktopStateIpc(
       this,
       service,
@@ -1055,7 +1074,36 @@ export class RunnerIpcBridge {
   }
 
   installUndeliveredSends(store: UndeliveredSendsStore): void {
-    registerUndeliveredSendsIpc(this, store);
+    registerUndeliveredSendsIpc(this, store, (keys, wholeStore) => {
+      this.pendingLandingReturns?.invalidate(keys, wholeStore);
+    });
+  }
+
+  installPendingLandingReturn(
+    accounts: DesktopStateAdmissions,
+    windows: PerWindowState,
+    preferences: DesktopStateService,
+    sends: UndeliveredSendsStore,
+    images: DraftImageStore,
+  ): void {
+    const returns = new PendingLandingReturnMain(
+      accounts,
+      windows,
+      preferences,
+      sends,
+      images,
+      (document) =>
+        document.isDestroyed()
+          ? null
+          : (this.windowRegistry.getRecordByWebContentsId(document.id)
+              ?.windowId ?? null),
+      (writer) =>
+        captureUndeliveredSendsNotifier(this, writer, (keys, wholeStore) => {
+          this.pendingLandingReturns?.invalidate(keys, wholeStore);
+        }),
+    );
+    this.pendingLandingReturns = returns;
+    registerPendingLandingReturnIpc(this, returns);
   }
 
   installLandingSends(
@@ -1628,6 +1676,7 @@ export class RunnerIpcBridge {
   }
 
   dispose(): void {
+    this.beginMarkedDraftMove = null;
     this.sandboxArtifacts.dispose();
     if (this.options.tray !== null) {
       this.options.tray.setEpicSelectedHandler(null);
@@ -1668,7 +1717,8 @@ export class RunnerIpcBridge {
       channel.startsWith("runnerHost:draftImages:") ||
       channel.startsWith("runnerHost:desktopState:") ||
       channel.startsWith("runnerHost:windows:perWindowState:") ||
-      channel === RunnerHostInvoke.windowsRequestOpenDraftInNewWindow;
+      channel === RunnerHostInvoke.windowsRequestOpenDraftInNewWindow ||
+      channel === RunnerHostInvoke.windowsFinishMarkedDraftMove;
     // The image store owns the clear retry log.
     const reportFault =
       channel === RunnerHostInvoke.draftImagesClearCompleted

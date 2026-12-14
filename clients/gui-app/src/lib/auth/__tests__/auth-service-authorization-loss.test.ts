@@ -1805,3 +1805,43 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
     });
   });
 });
+
+describe("AuthService credential end recording", () => {
+  afterEach(() => {
+    while (trackedServices.length > 0) trackedServices.pop()?.dispose();
+    useAuthStore.getState().setSignedOut();
+  });
+
+  it("records the held session removed when main's retirement names it as the committed token", async () => {
+    useAuthStore.getState().setSignedOut();
+    const restoreFetch = installFetch(() => okWithProfile());
+    try {
+      const { service, host } = makeService();
+      trackedServices.push(service);
+      await service.start();
+      await deviceSignIn(service, host, "live-token");
+      const fact = service.captureLocalCredentialRemoval();
+      if (fact === null)
+        throw new Error("the signed-in session holds no removal fact");
+
+      // Main's retirement is recorded before the window's own sign-out work.
+      const ingest = service.ingestProjectedSessionSnapshot({
+        status: "signed-out",
+        token: null,
+        profile: null,
+        contextMetadata: null,
+        signedOutCause: null,
+        credentialEnd: {
+          accountId: "user-1",
+          token: "attempt-token",
+          committedToken: "live-token",
+          retired: true,
+        },
+      });
+      expect(fact.outcome).toBe("removed");
+      await ingest;
+    } finally {
+      restoreFetch();
+    }
+  });
+});

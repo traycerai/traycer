@@ -21,6 +21,7 @@ const landingFocusMocks = vi.hoisted(() => ({
 
 vi.mock("@/providers/draft-surface-hooks", () => ({
   useDraftSurfaceId: () => null,
+  useDraftSurfaceIncarnation: () => 0,
 }));
 vi.mock("@/components/layout/tab-surface-activity-hooks", () => ({
   useTabSurfaceActivity: () => ({ focused: true, visible: false }),

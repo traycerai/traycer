@@ -22,6 +22,7 @@ import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { MobileTaskListDrawer } from "@/components/layout/shell/mobile-task-list-drawer";
+import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -72,6 +73,8 @@ import "@/index.css";
  * `window.__mobileTaskListDrawerProbe.setTheme` switches mode and palette
  * through the real settings store and theme applier.
  *
+ * `?home=1` turns Home on, which draws its fixed row under the drawer's top row.
+ *
  * `?drafts=1` opens six stored drafts and opens Settings and History after
  * the tasks.
  *
@@ -86,6 +89,13 @@ declare global {
     __mobileTaskListDrawerProbe?: {
       readonly ready: boolean;
       readonly setTheme: (mode: "light" | "dark", preset: ThemePreset) => void;
+      /** The open draft's marker: its kind, and the environment it was started under. */
+      readonly activeDraftIntro: () => {
+        readonly kind: string;
+        readonly environmentId: string;
+        readonly bucket: string;
+        readonly ownerId: string | null;
+      } | null;
     };
   }
 }
@@ -373,6 +383,9 @@ useAuthStore.getState().setSignedIn(
 useLayoutStore.setState({
   arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
 });
+if (params.get("home") === "1") {
+  useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+}
 seedTasks();
 if (params.get("listing") === "1") {
   void seedPersonalTasks({
@@ -383,6 +396,7 @@ if (params.get("listing") === "1") {
       taskId(index),
       title,
     ]),
+    teamLabel: null,
   });
 }
 if (params.get("drafts") === "1") seedDraftsAndSystemTabs();
@@ -398,6 +412,22 @@ window.__mobileTaskListDrawerProbe = {
     useSettingsStore.getState().setTheme(mode);
     useSettingsStore.getState().setThemePreset(preset);
   },
+  activeDraftIntro: () => {
+    const draftId = useTabsStore
+      .getState()
+      .activeItemId?.replace(/^tab:draft:/, "");
+    const intro = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId)?.intro;
+    return intro === undefined
+      ? null
+      : {
+          kind: intro.kind,
+          environmentId: intro.environment.id,
+          bucket: intro.environment.bucket,
+          ownerId: intro.environment.ownerId,
+        };
+  },
 };
 
 export function Fixture(): ReactNode {
@@ -405,6 +435,7 @@ export function Fixture(): ReactNode {
     <FixtureOrganizationContext>
       <RootDndProvider>
         <TabNavigationRouteBridge />
+        <NewTaskActionHost />
         <AppColumnFrame
           placement="top"
           titleBand="header"
@@ -471,8 +502,18 @@ function buildRouter() {
     path: "/epics/$epicId/$tabId",
     component: () => null,
   });
+  const draftRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/draft/$draftId",
+    component: () => null,
+  });
   return createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, epicRoute, epicTabRoute]),
+    routeTree: rootRoute.addChildren([
+      indexRoute,
+      epicRoute,
+      epicTabRoute,
+      draftRoute,
+    ]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
 }

@@ -29,6 +29,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import {
   useHostQuery,
   useHostQueryWithResponseMap,
+  type SingleHostQueryResult,
   type UseHostQueryOptions,
 } from "@/hooks/host/use-host-query";
 import {
@@ -186,10 +187,14 @@ export interface QueryActivityOptions {
  */
 export interface CatalogQueryActivityOptions extends QueryActivityOptions {
   readonly modelsFetch: "all-harnesses" | "cached-only";
-  /** The focused provider's account; other providers retain their ambient slots. */
+  /** The current account and the accounts a provider switch would select. */
   readonly modelProfile?: {
     readonly harnessId: GuiHarnessId;
     readonly profileId: string | null;
+    /** null while the target computer has yet to report its accounts. */
+    readonly otherProfileIds?: Readonly<
+      Partial<Record<GuiHarnessId, string>>
+    > | null;
   };
 }
 
@@ -197,9 +202,11 @@ function modelCatalogProfileParam(
   harnessId: GuiHarnessId,
   selection: CatalogQueryActivityOptions["modelProfile"],
 ): { readonly profileId?: string } {
-  return selection?.harnessId === harnessId && selection.profileId !== null
-    ? { profileId: selection.profileId }
-    : {};
+  const profileId =
+    selection?.harnessId === harnessId
+      ? selection.profileId
+      : selection?.otherProfileIds?.[harnessId];
+  return profileId === null || profileId === undefined ? {} : { profileId };
 }
 
 function modelCatalogRequiredHostVersion(
@@ -459,7 +466,7 @@ export function useGuiHarnessModelsQueryForClient(
   harnessId: GuiHarnessId,
   workingDirectory: string | null,
   activity: QueryActivityOptions & { readonly profileId: string | null },
-): UseQueryResult<ListGuiAgentModelsResponse, HostRpcError> {
+): SingleHostQueryResult<ListGuiAgentModelsResponse> {
   const opencodeLine = useChatOpencodeLine();
   const params = useMemo(
     () => ({
@@ -742,8 +749,22 @@ export function useGuiHarnessCatalogForClientLine(
     pendingRequests.forEach((request, index) => {
       queryMap.set(request.params.harnessId, pendingModelQueries[index]);
     });
+    // Until we know the destination account, the ambient cache may offer
+    // models that the user's remembered profile cannot run.
+    const selection = activity.modelProfile;
+    if (selection?.otherProfileIds === null) {
+      for (const id of queryMap.keys()) {
+        if (id !== selection.harnessId) queryMap.delete(id);
+      }
+    }
     return queryMap;
-  }, [harnessIds, modelQueries, pendingRequests, pendingModelQueries]);
+  }, [
+    harnessIds,
+    modelQueries,
+    pendingRequests,
+    pendingModelQueries,
+    activity.modelProfile,
+  ]);
 
   const harnesses = useMemo<ReadonlyArray<GuiHarnessCatalogEntry>>(
     () =>

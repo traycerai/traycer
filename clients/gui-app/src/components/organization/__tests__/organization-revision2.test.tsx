@@ -22,14 +22,18 @@ import type {
 } from "@traycer/protocol/host/organization/schemas";
 import { TaskAppearancePicker } from "@/components/organization/task-appearance-picker";
 import {
+  HistoryOrganizationDropdown,
+  HistoryTaskOrganizationMenu,
   TaskOrganizationDropdown,
   TaskOrganizationMenu,
 } from "@/components/organization/task-organization-menu";
 import {
   ContextMenu,
   ContextMenuContent,
+  ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   OrganizationDialogHost,
@@ -131,6 +135,24 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
     data: { flatRows: state.collaboratorRows },
   }),
 }));
+
+// The Factory row reads the task list and the host's methods, which this file
+// does not stand up; its own cases are in use-epic-get-task-contexts-query.test.tsx.
+// Here it only marks where the submenu puts it, in the menu it is drawn in.
+vi.mock("@/components/task-bots/factory-label", async () => {
+  const { ContextMenuCheckboxItem } =
+    await import("@/components/ui/context-menu");
+  const { DropdownMenuCheckboxItem } =
+    await import("@/components/ui/dropdown-menu");
+  return {
+    FactoryLabelItem: (props: { readonly dropdown: boolean }) => {
+      const CheckboxItem = props.dropdown
+        ? DropdownMenuCheckboxItem
+        : ContextMenuCheckboxItem;
+      return <CheckboxItem checked={false}>Factory</CheckboxItem>;
+    },
+  };
+});
 
 vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
   TabColorPicker: (props: {
@@ -400,7 +422,6 @@ describe("organization Revision 2", () => {
             taskId="task-1"
             canEdit
             title="Task"
-            factoryLabel={false}
             rightsUnknown={false}
             onEditGroup={null}
           />
@@ -944,7 +965,6 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
             taskId="task-1"
             canEdit
             title="Task"
-            factoryLabel={false}
             rightsUnknown={false}
             onEditGroup={null}
           />
@@ -1054,7 +1074,6 @@ describe("a task's Labels submenu", () => {
             taskId="task-1"
             canEdit={canEdit}
             title="Task"
-            factoryLabel={false}
             rightsUnknown={false}
             onEditGroup={null}
           />
@@ -1073,21 +1092,21 @@ describe("a task's Labels submenu", () => {
     );
   }
 
-  it("lists the person's own labels and Manage labels…, and not other people's or system labels", () => {
+  it("lists Factory, the person's own labels and Manage labels…, and not other people's or system labels", () => {
     ownAndOthers();
     renderMenu(true);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Mine", "Manage labels…"]);
+    expect(submenuItems()).toEqual(["Factory", "Mine", "Manage labels…"]);
   });
 
-  it("offers only Manage labels… when the person has no labels", () => {
+  it("offers only Factory and Manage labels… when the person has no labels", () => {
     renderMenu(true);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Manage labels…"]);
+    expect(submenuItems()).toEqual(["Factory", "Manage labels…"]);
   });
 
   it("attaches an unticked label with its id, and keeps the menu open", async () => {
@@ -1169,16 +1188,7 @@ describe("a task's Labels submenu", () => {
     });
   });
 
-  it("has no Factory row in a menu that does not know the task's kind, as History's", () => {
-    ownAndOthers();
-    renderMenu(true);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
-
-    expect(screen.queryByText("Factory")).toBeNull();
-    expect(screen.queryByText("System")).toBeNull();
-  });
-
-  it("draws the same submenu in the phone dropdown, with no Factory row", async () => {
+  it("draws the same submenu, Factory first, in the phone dropdown", async () => {
     ownAndOthers();
     render(<TaskOrganizationDropdown taskId="task-1" canEdit title="Task" />);
     await userEvent
@@ -1187,7 +1197,89 @@ describe("a task's Labels submenu", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-    expect(submenuItems()).toEqual(["Mine", "Manage labels…"]);
-    expect(screen.queryByText("Factory")).toBeNull();
+    expect(submenuItems()).toEqual(["Factory", "Mine", "Manage labels…"]);
+  });
+});
+
+describe("a History row's organize menus and their last row", () => {
+  const item: HistoryItem = {
+    listedByPeerId: "host-1",
+    id: "task-1",
+    epicId: "task-1",
+    taskType: "epic",
+    title: "Task",
+    initialUserPrompt: "",
+    createdAtMs: 1_700_000_000_000,
+    updatedAtMs: 1_700_000_000_000,
+    updatedLabel: "about 2 hours ago",
+    updatedBucket: "today",
+    linkedRepos: [],
+    linkedWorkspaces: [],
+    chatHostIds: null,
+    pullRequestNumbers: [],
+    worktreeBranches: [],
+    worktreePaths: [],
+    ownership: "mine",
+    permissionRole: "owner",
+    isPinned: false,
+  };
+
+  /** The open menu's own role, whichever menu primitive drew it. */
+  function openMenu(): HTMLElement {
+    return screen.getByRole("menu");
+  }
+
+  async function openDropdown(): Promise<HTMLElement> {
+    render(<HistoryOrganizationDropdown item={item} canEdit />);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Organize Task" }));
+    return openMenu();
+  }
+
+  function renderRightClick(): HTMLElement {
+    render(
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <button type="button">Task row</button>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <HistoryTaskOrganizationMenu item={item} canEdit />
+          <ContextMenuItem>Open in background</ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Task row" }));
+    return openMenu();
+  }
+
+  it("ends the phone's ⋯ dropdown on an item, not a divider", async () => {
+    const menu = await openDropdown();
+
+    expect(menu.lastElementChild?.getAttribute("role")).toBe("menuitem");
+  });
+
+  it("ends the phone's ⋯ dropdown on an item when the host must be updated first", async () => {
+    state.override.current = {
+      ...state.organization,
+      hostSupport: false,
+      readView: () => undefined,
+    };
+
+    const menu = await openDropdown();
+
+    expect(menu.lastElementChild?.textContent).toBe(
+      "Update this device to organize tasks",
+    );
+  });
+
+  it("keeps a divider between the right-click menu's organize items and the items History puts below them", () => {
+    const menu = renderRightClick();
+
+    const last = menu.lastElementChild;
+    expect(last?.textContent).toBe("Open in background");
+    expect(last?.previousElementSibling?.getAttribute("role")).toBe(
+      "separator",
+    );
   });
 });

@@ -60,6 +60,16 @@ export function formatHostNotificationPresentation(
   switch (entry.kind) {
     case "agent.stopped": {
       const context = chatContext(sender, agentName, title);
+      if (
+        entry.outcome !== "errored" &&
+        known?.kind === "chat" &&
+        known.personReply !== undefined
+      ) {
+        const { count, preview } = known.personReply;
+        const unread =
+          count > 1 && entry.readAt === null ? ` • ${count} unread` : "";
+        return { title, body: `${context}${unread} • ${preview}` };
+      }
       const reason = known === null ? null : knownStoppedReason(known);
       const providerId = known === null ? null : knownProviderId(known);
       const pending = known === null ? "none" : knownAgentStoppedPending(known);

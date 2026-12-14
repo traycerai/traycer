@@ -150,8 +150,8 @@ function makeBrowserHostSubpage(surfaceKey: string): CommandSubpage {
 
 /**
  * A pasted http(s) URL is an address, not a search: offer to open it as a
- * new tab directly. The typed text is a keyword so cmdk's filter keeps the
- * row while the query IS the URL, and the root deep view surfaces it as
+ * new tab directly. The typed text is a keyword so the opener's filter keeps
+ * the row while the query IS the URL, and the root deep view surfaces it as
  * "Browser → Open <url>" without drilling into this sub-page. Detection is
  * strict (an explicit scheme) so a file-ish query like `foo.ts` never grows
  * a browser row.

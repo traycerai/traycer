@@ -19,6 +19,7 @@ interface WindowBinding {
   readonly admissionId: number;
   readonly writeAdmissionId: number;
   readonly accountId: string;
+  readonly windowLifetime: symbol;
 }
 
 /**
@@ -144,10 +145,17 @@ export class DesktopStateAdmissions {
       !this.isCurrent(admissionId, accountId)
     )
       return false;
+    const previous = this.bindings.get(windowId);
+    const writeAdmissionId = this.writeAdmissionId();
     this.bindings.set(windowId, {
       admissionId,
       accountId,
-      writeAdmissionId: this.writeAdmissionId(),
+      writeAdmissionId,
+      windowLifetime:
+        previous?.accountId === accountId &&
+        previous.writeAdmissionId === writeAdmissionId
+          ? previous.windowLifetime
+          : Symbol(),
     });
     return true;
   }
@@ -156,6 +164,20 @@ export class DesktopStateAdmissions {
     return (
       admissionId === this.admission.admissionId &&
       accountId === this.admission.accountId
+    );
+  }
+
+  windowLifetime(windowId: string): symbol | undefined {
+    return this.bindings.get(windowId)?.windowLifetime;
+  }
+
+  isVerified(accountId: string): boolean {
+    const session = this.session.get();
+    return (
+      session.status === "signed-in" &&
+      session.profile?.userId === accountId &&
+      "verified" in session &&
+      session.verified === true
     );
   }
 

@@ -90,10 +90,7 @@ import { useFullscreenPinnedRowKeys } from "@/lib/sandbox/overlay-owner";
 import { ChatTranscriptPlaceholderRow } from "./chat-transcript-placeholder-row";
 import type { ChatTranscriptRowHeightMemory } from "./chat-transcript-row-height-memory";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import {
-  assistantTurnPartLastSegment,
-  type TranscriptRowPart,
-} from "@/stores/chats/assistant-turn-parts";
+import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
 import {
   useChatTimelineFollowLatch,
   type ChatTimelineFollowLatch,
@@ -381,8 +378,8 @@ export const ChatTimeline = memo(function ChatTimeline({
   ...rest
 }: ChatTimelineProps) {
   const rows = useStableChatTimelineRows(listRef, inputRows);
-  // A bot's last group keeps its own spacing above what is docked under the
-  // transcript, so the list adds no footer of its own.
+  // A bot's conversation adds no footer of its own: what is docked under the
+  // transcript stands apart from its last row by itself.
   const courierSkin = useCourierSkin();
 
   const keySequenceChanged = useCommittedKeySequenceChanged(listRef, rows);
@@ -1209,15 +1206,20 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   }, [message.id, onRowMount]);
 
   if (marks !== null) {
+    // What the pointer shows the row's actions from: as wide as the list, as
+    // tall as the row, and without what the list draws beside the row in the
+    // same item, such as a sandbox tools update.
     return (
-      <CourierTimelineRow
-        rowKey={rowKey}
-        message={message}
-        part={part}
-        marks={marks}
-        highlightRow={highlightRow}
-        share={share}
-      />
+      <div data-courier-row-box="">
+        <CourierTimelineRow
+          rowKey={rowKey}
+          message={message}
+          part={part}
+          marks={marks}
+          highlightRow={highlightRow}
+          share={share}
+        />
+      </div>
     );
   }
 
@@ -1254,43 +1256,20 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 });
 
 /**
- * What a row of a bot's conversation ends on: a bubble, whose line shows
- * nothing at rest and opens over the gap below it, or anything else. A
- * bubble's time is inside the bubble.
+ * The gaps around a row of a bot's conversation. Under every row is the
+ * `gap-2` a turn has between items when it is drawn whole, a split turn's
+ * inner boundary included; a bubble's actions take no room, and the float on
+ * its bottom edge hangs into those 8px, inside its own row, which paints
+ * nothing outside its box. A new run stands apart by
+ * more, above the row that follows a run's end, so a run that grows leaves
+ * every row already drawn as it was. A phone's runs stand closer.
  */
-type CourierRowEnding = "closed-line" | "other";
-
-function courierRowEnding(input: {
-  readonly message: ChatMessageModel;
-  readonly part: TranscriptRowPart | null;
-}): CourierRowEnding {
-  const { message } = input;
-  if (message.role === "user") return "closed-line";
-  if (message.role !== "assistant" || message.runState !== null) {
-    return "other";
-  }
-  const last = assistantTurnPartLastSegment(message.segments, input.part);
-  return last?.kind === "text" && last.browserSession === undefined
-    ? "closed-line"
-    : "other";
-}
-
-/**
- * The gap below a row of a bot's conversation: a run's end stands apart, and
- * anything else, a split turn's inner boundary included, is the `gap-2` the
- * turn has between items when it is drawn whole. A run never ends mid-turn.
- * Off a phone, a row ending on a closed line keeps the line's height instead,
- * for the line to open in: a list item paints nothing outside its own box. A
- * phone's line opens in place, and its rows stand closer.
- */
-function courierRowBottomPaddingClassName(
-  endsRun: boolean,
-  ending: CourierRowEnding,
+function courierRowPaddingClassName(
+  afterRunEnd: boolean,
   phone: boolean,
 ): string {
-  if (phone) return endsRun ? "pb-3.75" : "pb-2";
-  if (ending === "closed-line") return "pb-6.5";
-  return endsRun ? "pb-4.5" : "pb-2";
+  if (!afterRunEnd) return "pb-2";
+  return phone ? "pt-1.75 pb-2" : "pt-2.5 pb-2";
 }
 
 /**
@@ -1371,8 +1350,8 @@ const COURIER_CARD_RUN_TIME_CLASSNAME =
 /**
  * One row of a bot's conversation: the reading column, the day separator that
  * opens a day, the pull requests its turn opened that no bubble followed, and
- * the time under a run of cards it ends, at the gap below it that
- * {@link courierRowBottomPaddingClassName} gives. The first drawn row also
+ * the time under a run of cards it ends, at the gaps around it that
+ * {@link courierRowPaddingClassName} gives. The first drawn row also
  * carries, above it, the pull requests of turns before it the view draws
  * nothing of.
  *
@@ -1397,7 +1376,7 @@ function CourierTimelineRow({
 }) {
   const pullRequestCards = use(CourierPullRequestCardsContext);
   const readingWidth = useReadingWidthStyle();
-  // A phone's line opens in place, growing its row while it is open.
+  // A phone's runs stand closer.
   const phone = useIsMobileViewport();
   const day = marks.dayBefore.get(rowKey);
   // Follows the Timestamps setting, as every bubble's own time does.
@@ -1407,10 +1386,6 @@ function CourierTimelineRow({
     : null;
   const cards = rowPullRequestCards(pullRequestCards, message.id, part);
   const { actions } = share;
-  const ending =
-    cards.below === null && cardRunTime === null
-      ? courierRowEnding({ message, part })
-      : "other";
   return (
     <div
       data-message-id={message.id}
@@ -1419,11 +1394,7 @@ function CourierTimelineRow({
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         "mx-auto box-content flex w-[calc(100%-2rem)] flex-col rounded-lg px-4 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
-        courierRowBottomPaddingClassName(
-          marks.runEnd.has(rowKey),
-          ending,
-          phone,
-        ),
+        courierRowPaddingClassName(marks.afterRunEnd.has(rowKey), phone),
         readingWidth.className,
         highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
         chatTimelineRowSizeHintClassName(message.role),

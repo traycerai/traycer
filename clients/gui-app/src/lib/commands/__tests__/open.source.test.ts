@@ -60,6 +60,8 @@ describe("openSource", () => {
   it("orders the root by the categorized grid, left to right then down", () => {
     const items = rootItems();
     expect(items.map((item) => item.label)).toEqual([
+      "Bots",
+      "Threads",
       "Workers",
       "Worker office",
       "Files",
@@ -74,12 +76,10 @@ describe("openSource", () => {
     expect(items.map((item) => item.id)).toEqual(
       OPENER_ROOT_GROUPS.flatMap((group) => group.itemIds),
     );
-    expect(
-      OPENER_ROOT_GROUPS.map((group) => [group.heading, group.itemIds.length]),
-    ).toEqual([
-      ["Conversations", 2],
-      ["Workspace", 4],
-      ["Tools", 4],
+    expect(OPENER_ROOT_GROUPS.map((group) => group.heading)).toEqual([
+      "Conversations",
+      "Workspace",
+      "Tools",
     ]);
     for (const item of items) {
       expect(item.group).toBe("open");
@@ -90,9 +90,9 @@ describe("openSource", () => {
     const labels = orderOpenerRootItems(
       readSyncItems(openSource.getItems(ctx("group-1"))),
     ).map((item) => item.label);
-    expect(labels).toHaveLength(9);
-    expect(labels.slice(2, 5)).toEqual(["Files", "Diff", "Artifacts"]);
-    expect(labels[5]).toBe("Terminals");
+    expect(labels).toHaveLength(11);
+    expect(labels.slice(4, 7)).toEqual(["Files", "Diff", "Artifacts"]);
+    expect(labels[7]).toBe("Terminals");
   });
 
   it("keeps items outside the layout after the placed ones", () => {
@@ -100,11 +100,13 @@ describe("openSource", () => {
     const unknown: CommandItem = { ...extra, id: "open:extra", label: "Extra" };
     const ordered = orderOpenerRootItems([unknown, ...rootItems()]);
     expect(ordered.at(-1)?.id).toBe("open:extra");
-    expect(ordered[0]?.id).toBe("open:category:agents");
+    expect(ordered[0]?.id).toBe("open:category:bots");
   });
 
-  it("keeps stable ids and sub-page ids for the categories", () => {
+  it("keeps stable ids and sub-page ids for the moved categories", () => {
     const expected = [
+      ["Bots", "open:category:bots", "open:bots"],
+      ["Threads", "open:category:threads", "open:threads"],
       ["Workers", "open:category:agents", "open:agents"],
       ["Files", "open:category:files", "open:files"],
       ["Diff", "open:category:diff", "open:diff"],
@@ -122,7 +124,20 @@ describe("openSource", () => {
     }
   });
 
-  it("keeps legacy chat and agent vocabulary reaching Workers", () => {
+  it("keeps legacy chat and agent vocabulary reaching Bots, Threads and Workers", () => {
+    expect(itemById("open:category:bots").keywords).toEqual(
+      expect.arrayContaining([
+        "bot",
+        "bots",
+        "chat",
+        "chats",
+        "agent",
+        "agents",
+      ]),
+    );
+    expect(itemById("open:category:threads").keywords).toEqual(
+      expect.arrayContaining(["thread", "threads", "chat", "chats"]),
+    );
     expect(itemById("open:category:agents").keywords).toEqual(
       expect.arrayContaining([
         "worker",
@@ -135,12 +150,20 @@ describe("openSource", () => {
     );
   });
 
-  it("opens Worker office and Deleted artifacts directly, with no sub-page step", () => {
+  it("opens the communication graph and deleted artifacts directly, with no sub-page step", () => {
     const commGraph = itemById("open:comm-graph");
     expect(commGraph.subpage).toBeNull();
     expect(commGraph.label).toBe("Worker office");
     expect(commGraph.keywords).toEqual(
-      expect.arrayContaining(["worker", "workers", "agent", "agents", "a2a"]),
+      expect.arrayContaining([
+        "worker",
+        "workers",
+        "agent",
+        "agents",
+        "office",
+        "graph",
+        "a2a",
+      ]),
     );
     expect(itemById("open:deleted-artifacts").subpage).toBeNull();
   });
@@ -149,7 +172,7 @@ describe("openSource", () => {
     const categories = rootItems().filter((item) =>
       item.id.startsWith("open:category:"),
     );
-    expect(categories).toHaveLength(8);
+    expect(categories).toHaveLength(10);
     for (const item of categories) {
       expect(item.subpage).not.toBeNull();
       expect(item.subpage?.id).toBe(item.id.replace("open:category:", "open:"));

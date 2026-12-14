@@ -1,3 +1,5 @@
+import { notificationBody } from "@/lib/notifications/reply-body";
+import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import type { KeyboardEvent, ReactNode } from "react";
 import { m, useReducedMotion } from "motion/react";
 import {
@@ -370,10 +372,13 @@ function NotificationRowMain(props: {
   readonly originUnavailability: HostUnavailability | null;
   readonly onActivate: (row: MergedNotificationRow) => void;
 }): ReactNode {
+  const description = useAgentActivityStore((state) =>
+    notificationBody(props.row, state.byHost),
+  );
   const body = (
     <NotificationRowBody
       title={props.row.title}
-      body={props.row.body}
+      body={description}
       isRead={props.isRead}
     />
   );

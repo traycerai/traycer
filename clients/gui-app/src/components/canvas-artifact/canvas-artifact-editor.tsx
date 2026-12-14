@@ -1,3 +1,8 @@
+import { RecordOpeningContext } from "@/components/epic-canvas/renderers/record-opening-position";
+import {
+  recordPosition,
+  rememberPosition,
+} from "@/components/epic-canvas/renderers/record-opening-resource";
 import { useArtifactEscape } from "@/components/artifacts/artifact-expanded-context";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
@@ -5,8 +10,10 @@ import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
 import { resolveCanvasBoardLink } from "./canvas-links";
 import {
+  use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -70,6 +77,7 @@ import { CanvasFullscreen } from "./canvas-fullscreen";
 import { useCanvasPresentation } from "./use-canvas-presentation";
 import { usePublishVisibleCanvasCounts } from "./use-publish-visible-canvas-counts";
 import { useCanvasWheelCamera } from "./use-canvas-wheel-camera";
+import type { CanvasWheelStep } from "./canvas-wheel";
 import {
   FrameFullscreenContext,
   FrameCommentPortalContext,
@@ -402,6 +410,44 @@ function CanvasShownViewport({
 }
 
 /**
+ * Reports, on the next frame, when React Flow's own store measures a new pane
+ * size: `fitBounds` and `setCenter` read `width` and `height` from that store.
+ * The frame's wait matters: the controlled viewport is synced later in the
+ * same commit, and that sync would interrupt a glide started now.
+ */
+function CanvasFlowSize({ onSize }: { readonly onSize: () => void }) {
+  const width = useStore((state) => state.width);
+  const height = useStore((state) => state.height);
+  const report = useEffectEvent(onSize);
+  useLayoutEffect(() => {
+    if (width <= 0 || height <= 0) return;
+    const frame = window.requestAnimationFrame(() => report());
+    return () => window.cancelAnimationFrame(frame);
+  }, [width, height]);
+  return null;
+}
+
+/** How long after a reveal a pane resize still refits it. */
+const REVEAL_REFIT_WINDOW_MS = 1000;
+
+type RevealTarget =
+  | {
+      readonly kind: "board";
+      readonly bounds: {
+        readonly x: number;
+        readonly y: number;
+        readonly width: number;
+        readonly height: number;
+      };
+    }
+  | {
+      readonly kind: "point";
+      readonly x: number;
+      readonly y: number;
+      readonly zoom: number;
+    };
+
+/**
  * The expansion wraps the editor instead of living inside it, because the
  * editor READS it - `useArtifactEscape` registers the canvas's own Escape
  * modes with it - and a component cannot consume a context it renders the
@@ -479,6 +525,35 @@ function isBoardNodeHidden(
 ): boolean {
   if (activeFullscreen !== null) return path !== activeFullscreen;
   return !pageBoards.some(([item]) => item === path);
+}
+
+/**
+ * Moves the keyboard into a playing board's frame on the app's own page.
+ * Focusing the element sets `document.activeElement` and resets Tab order;
+ * focusing `contentWindow` also delivers keyboard focus into an already-active
+ * sandboxed iframe. On iPad, boards live in a second canvas page (`canvas-page.ts`)
+ * where moving the keyboard needs a separate cross-view mechanism, so skip them here.
+ */
+function focusBoardFrame(iframe: HTMLIFrameElement): void {
+  if (iframe.ownerDocument !== document) return;
+  iframe.focus({ preventScroll: true });
+  iframe.contentWindow?.focus();
+}
+
+/**
+ * Whether the keyboard is on no control of its own: on the page's body, on the
+ * canvas surface itself, or in one of its board frames. Play moves the
+ * keyboard only then, so it never takes it from a field, a board being
+ * renamed or another pane.
+ */
+function keyboardIsFree(surface: HTMLElement | null): boolean {
+  const focused = document.activeElement;
+  return (
+    focused === document.body ||
+    (surface !== null &&
+      (focused === surface ||
+        (focused instanceof HTMLIFrameElement && surface.contains(focused))))
+  );
 }
 
 function buildBoardFlowNode(input: {
@@ -598,6 +673,45 @@ function CanvasWriteStatusBanner({
   );
 }
 
+function firstSelectedPath(boards: readonly CanvasFlowNode[]) {
+  return boards.at(0)?.data.path;
+}
+
+function useCanvasArrival(
+  snapshot: CanvasLayoutSnapshot,
+  boardFiles: CanvasArtifactEditorProps["boardFiles"],
+) {
+  const opening = use(RecordOpeningContext);
+  const [address] = useState(() =>
+    opening ? recordPosition(opening.key) : undefined,
+  );
+  const [chosenPage, setChosenPage] = useState<string | null>(
+    address?.page ?? null,
+  );
+  const page = resolveCanvasPage(snapshot, chosenPage);
+  // One instance serves the tile and the expanded view alike, so the canvas
+  // lands once, when it opens, whichever of them shows it.
+  const [pageViews] = useState(
+    () =>
+      new CanvasPageViews(
+        page,
+        canvasPageItems(snapshot, page, boardFiles).boards,
+      ),
+  );
+  const [arrival] = useState(() => {
+    if (
+      address?.page !== page ||
+      !address.viewport ||
+      (address.anchor.startsWith("board:") &&
+        !Object.hasOwn(snapshot.boards, address.anchor.slice(6)))
+    )
+      return pageViews.opening;
+    pageViews.moveTo(page, address.viewport);
+    return address.viewport;
+  });
+  return { opening, chosenPage, setChosenPage, page, pageViews, arrival };
+}
+
 function CanvasEditorSurface({
   artifactId,
   store,
@@ -621,17 +735,8 @@ function CanvasEditorSurface({
     };
   }, [store]);
   const snapshot = state.layout;
-  const [chosenPage, setChosenPage] = useState<string | null>(null);
-  const page = resolveCanvasPage(snapshot, chosenPage);
-  // One instance serves the tile and the expanded view alike, so the canvas
-  // lands once, when it opens, whichever of them shows it.
-  const [pageViews] = useState(
-    () =>
-      new CanvasPageViews(
-        page,
-        canvasPageItems(snapshot, page, boardFiles).boards,
-      ),
-  );
+  const { opening, chosenPage, setChosenPage, page, pageViews, arrival } =
+    useCanvasArrival(snapshot, boardFiles);
   const [tool, setTool] = useState<CanvasTool>("select");
   // One board plays in place at a time. The state is ephemeral by design:
   // never persisted or synced, and a page switch or reload stops it.
@@ -658,13 +763,17 @@ function CanvasEditorSurface({
   const [flow, setFlow] = useState<ReactFlowInstance<CanvasFlowNode> | null>(
     null,
   );
-  const [viewport, setViewport] = useState(pageViews.opening);
-  const [settledViewport, setSettledViewport] = useState(pageViews.opening);
+  const [viewport, setViewport] = useState(arrival);
+  const [settledViewport, setSettledViewport] = useState(arrival);
   const [interactions, setInteractions] = useState<
     Readonly<Record<string, NodeInteraction | undefined>>
   >({});
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const overlayLayerRef = useRef<HTMLDivElement>(null);
+  const boardFramesRef = useRef(new Map<string, HTMLIFrameElement>());
+  const readyBoardsRef = useRef(new Set<string>());
+  const awaitingPlayFocusRef = useRef<string | null>(null);
   // A gesture scales the boards through React Flow's pane, not through a
   // wrapper around React Flow: React Flow measures fingers against its own
   // box, so that box has to stay where it is. The pane is found beside the
@@ -679,9 +788,7 @@ function CanvasEditorSurface({
       ].filter((layer) => layer !== null && layer !== undefined),
     [],
   );
-  const [seenViewport] = useState(() =>
-    createCanvasSeenViewport(pageViews.opening),
-  );
+  const [seenViewport] = useState(() => createCanvasSeenViewport(arrival));
   const [size, setSize] = useState({ width: 0, height: 0 });
   const theme = useSyncExternalStore(
     subscribeResolvedTheme,
@@ -753,6 +860,38 @@ function CanvasEditorSurface({
     settledViewport,
     playingBoard,
   });
+  const setSurfaceRef = useCallback(
+    (node: HTMLDivElement | null): void => {
+      surfaceRef.current = node;
+      setSurface(node);
+    },
+    [setSurface],
+  );
+  // A passive effect, not a layout one: focusing the frame makes the focus
+  // relay replay a press on it, and React Flow takes this render's
+  // `onNodesChange` (which knows the board now plays) in its own passive
+  // effect, which runs first as a child's. Focused earlier, that press would
+  // reach the previous `changeNodes` and select the board.
+  useEffect(() => {
+    if (playingBoard === null || activeFullscreen !== null) return;
+    const iframe = boardFramesRef.current.get(playingBoard);
+    if (iframe !== undefined && readyBoardsRef.current.has(playingBoard)) {
+      awaitingPlayFocusRef.current = null;
+      if (keyboardIsFree(surfaceRef.current)) focusBoardFrame(iframe);
+    } else {
+      awaitingPlayFocusRef.current = playingBoard;
+      // The Play button just unmounted; keep Escape working while the board loads.
+      if (document.activeElement === document.body)
+        surfaceRef.current?.focus({ preventScroll: true });
+    }
+    return () => {
+      awaitingPlayFocusRef.current = null;
+      // Only the keyboard Play gave a board comes back to the canvas: full
+      // view opened over a playing board has already focused its exit button.
+      if (keyboardIsFree(surfaceRef.current))
+        surfaceRef.current?.focus({ preventScroll: true });
+    };
+  }, [playingBoard, activeFullscreen]);
   const [drawnInCanvasPage, setDrawnInCanvasPage] = useState(false);
   usePublishVisibleCanvasCounts(
     artifactId,
@@ -819,10 +958,16 @@ function CanvasEditorSurface({
   );
   const changeNodes = useCallback(
     (changes: NodeChange<CanvasFlowNode>[]): void => {
+      // A playing board is being tried out, not edited: the press the focus
+      // relay replays on its frame when Play gives it the keyboard, or a click
+      // inside it, must not select it, or the first Escape would only clear
+      // that selection instead of stopping Play.
+      const playingNode =
+        playingBoard === null ? null : `board:${playingBoard}`;
       setInteractions((previous) => {
         const next = { ...previous };
         for (const change of changes) {
-          if (change.type === "select")
+          if (change.type === "select" && change.id !== playingNode)
             next[change.id] = { ...next[change.id], selected: change.selected };
           // Resize positions have no dragging flag. Keep them until the resize
           // commits; measurement-only dimensions must not clear that origin.
@@ -853,17 +998,18 @@ function CanvasEditorSurface({
         return next;
       });
     },
-    [],
+    [playingBoard],
   );
   const toCanvas = useCallback(
     (point: CanvasPoint): CanvasPoint =>
       flow?.screenToFlowPosition(point) ?? point,
     [flow],
   );
+  const activeRevealRef = useRef<RevealTarget | null>(null);
   const {
-    push: pushWheelStep,
+    push: pushWheel,
     follow: followPinch,
-    cancel: cancelWheelSettlement,
+    cancel: cancelWheel,
     settling: wheelSettling,
     onShown: onShownViewport,
   } = useCanvasWheelCamera({
@@ -877,6 +1023,50 @@ function CanvasEditorSurface({
     onSettle: setSettledViewport,
     onSeen: seenViewport.show,
   });
+  // Every camera move that takes over the view calls this, so it also ends a
+  // reveal still waiting to refit to a pane that is changing size.
+  const cancelWheelSettlement = useCallback((): void => {
+    activeRevealRef.current = null;
+    cancelWheel();
+  }, [cancelWheel]);
+  // A wheel step is the person moving the camera themselves, so it ends a
+  // reveal too: our own wheel handling never reaches React Flow's input
+  // move start, which calls the cancel above.
+  const pushWheelStep = useCallback(
+    (step: CanvasWheelStep): void => {
+      activeRevealRef.current = null;
+      pushWheel(step);
+    },
+    [pushWheel],
+  );
+  const moveToReveal = useCallback(
+    (reveal: RevealTarget): void => {
+      if (flow === null) return;
+      if (reveal.kind === "board")
+        void flow.fitBounds(reveal.bounds, { padding: 0.15, duration: 200 });
+      else
+        void flow.setCenter(reveal.x, reveal.y, {
+          zoom: reveal.zoom,
+          duration: 200,
+        });
+    },
+    [flow],
+  );
+  // A comment's board or point is revealed while the comments list may still
+  // be opening beside the canvas. For a fixed second after, a new pane size
+  // from React Flow re-runs the move, so it fits the canvas the list leaves.
+  // A fixed time, not the reveal's own glide: a slow render can open the
+  // list after the glide has ended.
+  const startReveal = useCallback(
+    (reveal: RevealTarget): void => {
+      activeRevealRef.current = reveal;
+      moveToReveal(reveal);
+      window.setTimeout(() => {
+        if (activeRevealRef.current === reveal) activeRevealRef.current = null;
+      }, REVEAL_REFIT_WINDOW_MS);
+    },
+    [moveToReveal],
+  );
   // A canvas often opens before its boards do. A layout effect, so a page
   // that lands on its first board is never drawn anywhere else first. React
   // Flow is handed the view and reports it back, as it does any other move.
@@ -912,7 +1102,15 @@ function CanvasEditorSurface({
         duration: boardPage === page ? 300 : 0,
       });
     },
-    [snapshot, flow, viewport, page, pageViews, cancelWheelSettlement],
+    [
+      snapshot,
+      flow,
+      viewport,
+      page,
+      pageViews,
+      setChosenPage,
+      cancelWheelSettlement,
+    ],
   );
   const stopPlay = useCallback((): void => {
     if (playingBoard === null) return;
@@ -955,7 +1153,7 @@ function CanvasEditorSurface({
         setSettledViewport(centered);
         return true;
       }
-      void flow.setCenter(x, y, { zoom, duration: 200 });
+      startReveal({ kind: "point", x, y, zoom });
       return true;
     },
     [
@@ -963,8 +1161,10 @@ function CanvasEditorSurface({
       snapshot.pages,
       page,
       pageViews,
+      setChosenPage,
       stopPlay,
       cancelWheelSettlement,
+      startReveal,
       viewport,
       size,
       activeFullscreen,
@@ -987,10 +1187,10 @@ function CanvasEditorSurface({
       setChosenPage(boardPage);
       const frame = boardFrame(board);
       cancelWheelSettlement();
-      void flow.fitBounds(
-        { x: frame.x, y: frame.y, width: frame.w, height: frame.h },
-        { padding: 0.15, duration: 200 },
-      );
+      startReveal({
+        kind: "board",
+        bounds: { x: frame.x, y: frame.y, width: frame.w, height: frame.h },
+      });
       return true;
     },
     [
@@ -998,9 +1198,11 @@ function CanvasEditorSurface({
       snapshot.pages,
       page,
       pageViews,
+      setChosenPage,
       viewport,
       stopPlay,
       cancelWheelSettlement,
+      startReveal,
       flow,
       rememberBoard,
       activeFullscreen,
@@ -1048,6 +1250,9 @@ function CanvasEditorSurface({
       frameEvents?.onBoardSelect?.(null);
       setSpaceHeld(false);
       rememberBoard(path);
+      // Otherwise the canvas's size changing as full view closes would refit
+      // a reveal from before it opened.
+      activeRevealRef.current = null;
       setFullscreen(path);
     },
     [clearNodeSelection, frameEvents, rememberBoard, setFullscreen],
@@ -1152,7 +1357,24 @@ function CanvasEditorSurface({
           );
         frameEvents?.onBridge(path, bridge);
       },
+      onFrame: (path, iframe) => {
+        if (iframe === null) boardFramesRef.current.delete(path);
+        else boardFramesRef.current.set(path, iframe);
+        frameEvents?.onFrame?.(path, iframe);
+      },
       onStatus: (path, status) => {
+        if (status === "ready") readyBoardsRef.current.add(path);
+        else readyBoardsRef.current.delete(path);
+        if (
+          status === "ready" &&
+          awaitingPlayFocusRef.current === path &&
+          activeFullscreen === null
+        ) {
+          awaitingPlayFocusRef.current = null;
+          const iframe = boardFramesRef.current.get(path);
+          if (iframe !== undefined && keyboardIsFree(surfaceRef.current))
+            focusBoardFrame(iframe);
+        }
         onBoardStatus(path, status);
         frameEvents?.onStatus(path, status);
       },
@@ -1370,6 +1592,17 @@ function CanvasEditorSurface({
   const selectedBoards = nodes.filter(
     (node) => node.selected && node.data.board !== null,
   );
+  const selectedBoard = firstSelectedPath(selectedBoards);
+  useLayoutEffect(() => {
+    if (!opening?.live) return;
+    const anchor = selectedBoard ? "board:" + selectedBoard : "page:" + page;
+    rememberPosition(opening.key, {
+      page,
+      anchor,
+      viewport: settledViewport,
+      offset: 0,
+    });
+  }, [opening, page, selectedBoard, settledViewport]);
   const inspectorOpen = canvasInspectorOpen(
     elementSelection,
     selectedNotes,
@@ -1450,7 +1683,7 @@ function CanvasEditorSurface({
           value={presentation.commentContainer}
         >
           <div
-            ref={setSurface}
+            ref={setSurfaceRef}
             data-canvas-fullscreen={presentation.fullscreen || undefined}
             role="application"
             tabIndex={-1}
@@ -1672,6 +1905,13 @@ function CanvasEditorSurface({
                       className={presentation.backgroundClassName}
                     />
                     <CanvasShownViewport onShown={onShownViewport} />
+                    <CanvasFlowSize
+                      onSize={() => {
+                        const active = activeRevealRef.current;
+                        if (active !== null && activeFullscreen === null)
+                          moveToReveal(active);
+                      }}
+                    />
                   </ReactFlow>
                   {/* Everything else placed in canvas coordinates sits in
                       the overlay layer, so it scales with the boards

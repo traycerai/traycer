@@ -217,23 +217,27 @@ vi.mock("@/components/home/composer/composer-body", async () => {
 });
 
 vi.mock("@/hooks/host/use-composer-placement", () => ({
-  useComposerPlacement: () => ({
-    pin: {
-      selection: null,
-      setSelection: () => undefined,
-      resolvedHostId: HOST_ID,
-      isPinned: false,
-      latchOnFirstUse: () => undefined,
-    },
-    target: {
+  useComposerPlacement: () => {
+    const target = {
       resolvedHostId: HOST_ID,
       client: PLACEMENT_CLIENT,
       hostLabel: "Local",
       isPinned: false,
       namedHostDead: false,
-    },
-    hostLabelFor: () => "Local",
-  }),
+    };
+    return {
+      pin: {
+        selection: null,
+        setSelection: () => undefined,
+        resolvedHostId: HOST_ID,
+        isPinned: false,
+        latchOnFirstUse: () => undefined,
+      },
+      target,
+      submitTarget: target,
+      hostLabelFor: () => "Local",
+    };
+  },
 }));
 vi.mock(
   "@/hooks/host/use-composer-surface-host-pin",
@@ -252,7 +256,6 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     startTaskOnStagedSandbox: host.startTask,
     placementAdmitsTask: () => true,
     isPending: false,
-    attachmentUpload: null,
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
@@ -532,7 +535,7 @@ beforeEach(() => {
   host.startTask.mockReset();
   host.startTask.mockImplementation(
     (args: LandingStagedSandboxTaskArgs): null => {
-      args.hand("epic-new");
+      args.hand("epic-new", HOST_ID);
       return null;
     },
   );

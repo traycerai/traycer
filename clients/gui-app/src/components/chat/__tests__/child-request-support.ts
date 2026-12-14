@@ -127,6 +127,11 @@ export function warmTree(): void {
       parentId: PARENT,
       hostId: "host-b",
     }),
+    chatProjection("child-b", {
+      title: "Reviewer",
+      parentId: PARENT,
+      hostId: "host-c",
+    }),
     chatProjection("grandchild", { title: "Tester", parentId: "child" }),
     chatProjection("thread", {
       title: "Side thread",

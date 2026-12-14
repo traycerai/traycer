@@ -10,10 +10,16 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabSurfaceActivityContext } from "@/components/layout/tab-surface-activity-context";
 import { SoundtrackPageControlsContext } from "@/components/soundtrack/soundtrack-page-controls-context";
-import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-playback-controls";
+import {
+  SoundtrackMenuButton,
+  SoundtrackPlaybackControls,
+} from "@/components/soundtrack/soundtrack-playback-controls";
 import { makeAudioBuffer } from "@/lib/soundtrack/__tests__/audio-buffer";
 import { FakeLockManager } from "@/lib/soundtrack/__tests__/fake-locks";
 import { resetFakePorts } from "@/lib/soundtrack/__tests__/fake-ports";
@@ -187,5 +193,56 @@ describe("what the controls name as the music moves on", () => {
     fireEvent.click(screen.getByRole("button", { name: "Play" }));
     fireEvent.click(screen.getByRole("button", { name: "Previous track" }));
     expect(titles()).toEqual([first]);
+  });
+});
+
+describe("SoundtrackMenuButton", () => {
+  it("draws nothing while playback controls are off or page controls are hidden", () => {
+    const view = render(
+      <TooltipProvider>
+        <SoundtrackPageControlsContext value={false}>
+          <SoundtrackMenuButton side="bottom" align="end" />
+        </SoundtrackPageControlsContext>
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("soundtrack-menu-button")).toBeNull();
+
+    act(() => {
+      useSettingsStore.setState({ soundtrackPlaybackControls: false });
+    });
+    view.rerender(
+      <TooltipProvider>
+        <SoundtrackPageControlsContext value>
+          <SoundtrackMenuButton side="bottom" align="end" />
+        </SoundtrackPageControlsContext>
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("soundtrack-menu-button")).toBeNull();
+  });
+
+  it("renders the Music button when offered and opens its rows without a leading separator", async () => {
+    vi.useRealTimers();
+    render(
+      <TooltipProvider>
+        <SoundtrackPageControlsContext value>
+          <SoundtrackMenuButton side="bottom" align="end" />
+        </SoundtrackPageControlsContext>
+      </TooltipProvider>,
+    );
+
+    const button = screen.getByTestId("soundtrack-menu-button");
+    expect(button.getAttribute("aria-label")).toBe("Music");
+
+    await userEvent.setup().click(button);
+
+    const menu = await screen.findByRole("menu");
+    const group = within(menu).getByTestId("soundtrack-menu-items");
+    expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(0);
+    expect(group.firstElementChild?.textContent.trim()).toBe("Music");
+    expect(
+      within(group)
+        .getAllByRole("menuitem")
+        .map((el) => el.textContent.trim()),
+    ).toEqual(["Pause", "Next track", "Previous track"]);
   });
 });

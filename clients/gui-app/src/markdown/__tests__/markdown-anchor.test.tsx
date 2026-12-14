@@ -334,6 +334,7 @@ describe("MarkdownAnchor", () => {
       line: null,
       col: null,
       isDirectory: false,
+      mustExist: false,
     });
     expect(host.openedExternalLinks).toEqual([]);
   });
@@ -435,6 +436,7 @@ describe("MarkdownAnchor", () => {
       line: null,
       col: null,
       isDirectory: false,
+      mustExist: false,
     });
   });
 
@@ -468,6 +470,7 @@ describe("MarkdownAnchor", () => {
       line: 1177,
       col: null,
       isDirectory: false,
+      mustExist: false,
     });
   });
 
@@ -511,6 +514,7 @@ describe("MarkdownAnchor", () => {
       line: 1177,
       col: null,
       isDirectory: false,
+      mustExist: false,
     });
     expect(host.openedExternalLinks).toEqual([]);
   });
@@ -564,6 +568,7 @@ describe("MarkdownAnchor", () => {
       line: null,
       col: null,
       isDirectory: false,
+      mustExist: false,
     });
     expect(host.openedExternalLinks).toEqual([]);
   });

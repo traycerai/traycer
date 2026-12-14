@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { sendsLegacyApplier } from "../../../../../desktop/src/electron-main/desktop-state/legacy-appliers";
 import { tmpdir } from "node:os";
@@ -14,10 +15,23 @@ import {
   UndeliveredSendsStore,
   type UndeliveredSendsFs,
 } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
+import type { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
+import type { DraftImageStore } from "../../../../../desktop/src/electron-main/draft-images/draft-image-store";
+import type { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import {
+  registerPendingLandingReturnIpc,
+  type PendingLandingReturnIpcEvent,
+} from "../../../../../desktop/src/electron-main/ipc/pending-landing-return-ipc";
+import { PendingLandingReturnMain } from "../../../../../desktop/src/electron-main/ipc/pending-landing-return-main";
+import {
+  captureUndeliveredSendsNotifier,
   registerUndeliveredSendsIpc,
   type UndeliveredSendsIpcBridge,
 } from "../../../../../desktop/src/electron-main/ipc/undelivered-sends-ipc";
+import {
+  RunnerHostInvoke,
+  RunnerHostSync,
+} from "../../../../../desktop/src/ipc-contracts/ipc-channels";
 import type { UndeliveredSendsResponse } from "@traycer-clients/shared/undelivered-sends-operations";
 import type { UndeliveredSendsBridge } from "@/lib/persist/undelivered-sends-port";
 
@@ -54,8 +68,36 @@ export class ManualSendsClock implements DesktopStateClock {
   }
 }
 
+export class TestSendDocument extends EventEmitter {
+  mainFrame = {};
+  private destroyed = false;
+
+  constructor(readonly id: number) {
+    super();
+  }
+
+  isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  navigate(): void {
+    this.mainFrame = {};
+    this.emit("did-navigate");
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    try {
+      this.emit("destroyed");
+    } finally {
+      this.removeAllListeners();
+    }
+  }
+}
+
 interface TestWindow {
-  readonly webContentsId: number;
+  readonly document: TestSendDocument;
   readonly handlers: Set<(keys: readonly string[]) => void>;
   delivers: boolean;
   readonly held: (readonly string[])[];
@@ -68,13 +110,23 @@ interface TestWindow {
  */
 export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
   readonly disposeFns: Array<() => void> = [];
-  private compute:
-    | ((
-        event: { readonly sender: { readonly id: number } },
-        ...args: unknown[]
-      ) => unknown)
-    | null = null;
+  private readonly syncHandlers = new Map<
+    string,
+    (event: PendingLandingReturnIpcEvent, ...args: unknown[]) => unknown
+  >();
+  private readonly invokeHandlers = new Map<
+    string,
+    (event: PendingLandingReturnIpcEvent, ...args: unknown[]) => unknown
+  >();
   private readonly windows = new Map<string, TestWindow>();
+  private nextDocumentId = 0;
+  private pendingLandingReturns: PendingLandingReturnMain | null = null;
+  private readonly invalidatePendingLandingReturns = (
+    keys: readonly string[],
+    wholeStore: boolean,
+  ): void => {
+    this.pendingLandingReturns?.invalidate(keys, wholeStore);
+  };
   readonly windowRegistry = {
     records: (): readonly { readonly windowId: string }[] =>
       [...this.windows.keys()].map((windowId) => ({ windowId })),
@@ -82,7 +134,7 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
       webContentsId: number,
     ): { readonly windowId: string } | null => {
       for (const [windowId, window] of this.windows) {
-        if (window.webContentsId === webContentsId) return { windowId };
+        if (window.document.id === webContentsId) return { windowId };
       }
       return null;
     },
@@ -94,7 +146,45 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
     readonly store: UndeliveredSendsStore,
     readonly clock: ManualSendsClock,
   ) {
-    registerUndeliveredSendsIpc(this, store);
+    registerUndeliveredSendsIpc(
+      this,
+      store,
+      this.invalidatePendingLandingReturns,
+    );
+  }
+
+  attachPendingLandingReturn(
+    accounts: DesktopStateAdmissions,
+    windows: PerWindowState,
+    images: DraftImageStore,
+  ): void {
+    if (this.pendingLandingReturns !== null)
+      throw new Error("pending landing returns are already attached");
+    const returns = new PendingLandingReturnMain(
+      accounts,
+      windows,
+      this.service,
+      this.store,
+      images,
+      (document) => {
+        const windowId = this.windowRegistry.getRecordByWebContentsId(
+          document.id,
+        )?.windowId;
+        return windowId !== undefined &&
+          this.windows.get(windowId)?.document === document &&
+          !document.isDestroyed()
+          ? windowId
+          : null;
+      },
+      (writer) =>
+        captureUndeliveredSendsNotifier(
+          this,
+          writer,
+          this.invalidatePendingLandingReturns,
+        ),
+    );
+    this.pendingLandingReturns = returns;
+    registerPendingLandingReturnIpc(this, returns);
   }
 
   /** A process start on `directory`, or on a new folder. */
@@ -149,12 +239,21 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
   handleSync(
     channel: string,
     compute: (
-      event: { readonly sender: { readonly id: number } },
+      event: PendingLandingReturnIpcEvent,
       ...args: unknown[]
     ) => unknown,
   ): void {
-    void channel;
-    this.compute = compute;
+    this.syncHandlers.set(channel, compute);
+  }
+
+  handleInvoke(
+    channel: string,
+    compute: (
+      event: PendingLandingReturnIpcEvent,
+      ...args: unknown[]
+    ) => unknown,
+  ): void {
+    this.invokeHandlers.set(channel, compute);
   }
 
   fanOut(channel: string, payload: unknown): void {
@@ -177,20 +276,47 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
 
   /** The bridge `windowId`'s preload would hand its renderer. */
   bridgeFor(windowId: string): UndeliveredSendsBridge {
+    this.closeWindow(windowId);
+    return this.bridgeForDocument(
+      windowId,
+      new TestSendDocument(++this.nextDocumentId),
+    );
+  }
+
+  /** One renderer supplies the same sender to both landing and pending IPC. */
+  bridgeForDocument(
+    windowId: string,
+    document: TestSendDocument,
+  ): UndeliveredSendsBridge {
+    if (document.isDestroyed())
+      throw new Error("cannot bind a closed document");
+    const previous = this.windows.get(windowId);
+    const owner = this.windowRegistry.getRecordByWebContentsId(document.id);
+    if (owner !== null && owner.windowId !== windowId)
+      throw new Error("document belongs to another window");
+    if (previous?.document === document)
+      throw new Error("document already has a pending bridge");
+    if (previous !== undefined) this.closeWindow(windowId);
+    if (this.nextDocumentId < document.id) this.nextDocumentId = document.id;
     const window: TestWindow = {
-      webContentsId: this.windows.size + 1,
+      document,
       handlers: new Set(),
       delivers: true,
       held: [],
     };
     this.windows.set(windowId, window);
-    return {
+    const event: PendingLandingReturnIpcEvent = {
+      sender: document,
+      senderFrame: document.mainFrame,
+    };
+    const sendSync = (channel: string, request: unknown): unknown => {
+      const handler = this.syncHandlers.get(channel);
+      if (handler === undefined) throw new Error("no sync handler registered");
+      return handler(event, request);
+    };
+    const bridge: UndeliveredSendsBridge = {
       call: (request) => {
-        if (this.compute === null) throw new Error("no handler registered");
-        const answer: unknown = this.compute(
-          { sender: { id: window.webContentsId } },
-          request,
-        );
+        const answer = sendSync(RunnerHostSync.undeliveredSends, request);
         if (typeof answer !== "object" || answer === null) {
           return { kind: "unavailable", reason: "main did not answer" };
         }
@@ -205,11 +331,27 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
         };
       },
     };
+    if (this.pendingLandingReturns === null) return bridge;
+    return {
+      ...bridge,
+      prepareLandingReturn: async (request) => {
+        const handler = this.invokeHandlers.get(
+          RunnerHostInvoke.pendingLandingReturnPrepare,
+        );
+        if (handler === undefined)
+          throw new Error("no pending return handler registered");
+        return await handler(event, request);
+      },
+      finishLandingReturn: (request): unknown =>
+        sendSync(RunnerHostSync.pendingLandingReturn, request),
+    };
   }
 
   /** The window closes: main no longer counts its renderer. */
   closeWindow(windowId: string): void {
+    const window = this.windows.get(windowId);
     this.windows.delete(windowId);
+    window?.document.destroy();
   }
 
   /** Hold `windowId`'s change notices until `deliver`. */
@@ -240,6 +382,7 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
   /** Quit: main drains its writes, the import ledger included, then stops. */
   async close(): Promise<void> {
     await this.service.flush();
+    for (const windowId of this.windows.keys()) this.closeWindow(windowId);
     for (const dispose of this.disposeFns.splice(0)) dispose();
     this.store.dispose();
   }

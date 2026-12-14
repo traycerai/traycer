@@ -65,7 +65,7 @@ const TYPED: JsonContent = {
 };
 
 function taskSpec(environment: IntroDraftEnvironment): IntroDraftSpec {
-  return { kind: "task", environment, badgeColor: null };
+  return { environment };
 }
 
 /** A target read from the answered directory. */
@@ -363,14 +363,14 @@ describe("markNewDraftAsNewTask", () => {
   );
 
   it.each(["before", "after"] as const)(
-    "leaves a draft already marked, a factory for one, as it is, %s a target is registered",
+    "leaves a draft already marked as it is, %s a target is registered",
     async (when) => {
       const { actions, useLandingDraftStore, navigate, row } = await load();
       const draftId = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore.getState().setDraftIntro(draftId, {
-        kind: "factory",
+        kind: "task",
         environment: TEAM,
-        badgeColor: "green",
+        badgeColor: null,
         openedAt: 5,
         accountId: null,
         hostId: "host-a",
@@ -385,9 +385,9 @@ describe("markNewDraftAsNewTask", () => {
       if (when === "before") register();
 
       expect(row(draftId)?.intro).toEqual({
-        kind: "factory",
+        kind: "task",
         environment: TEAM,
-        badgeColor: "green",
+        badgeColor: null,
         openedAt: 5,
         accountId: null,
         hostId: "host-a",
@@ -698,25 +698,6 @@ describe("newTaskSendHold: what a send from a provisional new task waits for", (
     const draftId = useLandingDraftStore.getState().createDraft(null);
 
     expect(actions.newTaskSendHold(make(draftId))).toBeNull();
-  });
-
-  it("does not hold a send from a draft marked as a factory", async () => {
-    const { actions, useLandingDraftStore, navigate } = await load();
-    actions.registerNewTaskTarget(
-      target(taskSpec(PERSONAL), navigate, { answered: false }),
-    );
-    const draftId = useLandingDraftStore.getState().createDraft(null);
-    useLandingDraftStore.getState().setDraftIntro(draftId, {
-      kind: "factory",
-      environment: TEAM,
-      badgeColor: "green",
-      openedAt: 1,
-      accountId: null,
-      hostId: "host-a",
-      provisional: true,
-    });
-
-    expect(actions.newTaskSendHold(draftId)).toBeNull();
   });
 
   it("does not hold a send from a new task whose environment is not provisional", async () => {

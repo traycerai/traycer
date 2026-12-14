@@ -319,6 +319,7 @@ export function useDeletePoolDraft() {
       readonly draftId: string;
       readonly landing: boolean;
       readonly press: WritePress;
+      readonly clearMirror: (() => void) | null;
     }
   >(
     {
@@ -332,7 +333,15 @@ export function useDeletePoolDraft() {
           );
         }),
       gcTime: 0,
-      onSuccess: (_, { landing }) => {
+      onSuccess: (deleted, { landing, press, clearMirror }) => {
+        if (
+          deleted &&
+          viewer !== null &&
+          viewer === draftViewer(useAuthStore.getState()) &&
+          !writePressEnded(press)
+        ) {
+          clearMirror?.();
+        }
         refreshPoolDrafts(queryClient, viewer, landing);
       },
     },

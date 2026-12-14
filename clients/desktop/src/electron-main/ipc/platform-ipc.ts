@@ -12,6 +12,7 @@ import {
   handleSetTitleBarOverlay,
 } from "../app/window-effects";
 import {
+  handleGetAppMetrics,
   handleGetMetrics,
   handleMeasureJsHeaps,
   handleTakeHeapSnapshot,
@@ -330,6 +331,10 @@ export function registerPlatformIpc(
 
   bridge.handleInvoke(RunnerHostInvoke.diagnosticsGetMetrics, () => {
     return handleGetMetrics();
+  });
+
+  bridge.handleInvoke(RunnerHostInvoke.diagnosticsGetAppMetrics, () => {
+    return handleGetAppMetrics();
   });
 
   bridge.handleInvoke(RunnerHostInvoke.diagnosticsTakeHeapSnapshot, (event) => {

@@ -8,7 +8,6 @@ import {
   deepScrubSupportValue,
   scrubSupportText,
 } from "@traycer/protocol/utils/text/support-scrub";
-import { randomUUID } from "node:crypto";
 import { readFile, stat, mkdir, writeFile } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
@@ -33,7 +32,6 @@ import type {
   MaintenanceDoctorProjection,
   MaintenanceInstallDispatch,
   DoctorRepairDispatch,
-  QueuedDoctorRepair,
   QueuedDoctorRepairResult,
   HostRestartRequestResult,
   HostServiceRestartResult,
@@ -59,7 +57,6 @@ import {
   type GuardedMutationOutcome,
   type HostRespawnMode,
   type LifecycleAdmissionBlock,
-  type MutationOutcome,
   type LocalHostMutationIntent,
 } from "../host/host-controller-types";
 import {

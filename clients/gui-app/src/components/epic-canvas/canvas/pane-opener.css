@@ -10,7 +10,7 @@
  *      the root destination grid from two equal columns to one column whenever
  *      its inner content width falls below 20⅓rem (305px at 15px root).
  *
- * Phone touch sizing (44px field/rows, 16px search text, 2rem x 40px Back
+ * Phone touch sizing (44px field/rows, 16px search text, 44x44 Back
  * button) is gated on both `[data-mobile-shell-touch-scope]` and
  * `@media (pointer: coarse)`, matching `mobile-shell-touch-targets.css`.
  */
@@ -114,9 +114,17 @@
 
   [data-mobile-shell-touch-scope]
     [data-slot="command"][data-variant="opener"]
+    [data-slot="input-group-addon"]:has([data-opener-back-button="true"]) {
+    padding-block: 0;
+    padding-inline-start: 0;
+    margin-inline-start: 0;
+  }
+
+  [data-mobile-shell-touch-scope]
+    [data-slot="command"][data-variant="opener"]
     [data-opener-back-button="true"] {
-    width: 2rem;
-    height: 40px;
+    width: 44px;
+    height: 44px;
   }
 
   [data-mobile-shell-touch-scope]

@@ -16,6 +16,7 @@ import {
 } from "./pending-sandbox-send-fixture";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { toast } from "sonner";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
@@ -171,6 +172,62 @@ it("keeps the modal take through sandbox creation and owes deletion after the fa
   expect(
     await readFile(join(ledger.directory, "landing-sends.json"), "utf8"),
   ).not.toContain(first.clientActionId);
+});
+
+it("rolls a modal's staged-sandbox send back when main refuses its draft after the send is published", async () => {
+  const ledger = await LandingSendsTestMain.start(null);
+  onTestFinished(() => ledger.remove());
+  installDesktopLandingSends(ledger.openWindow("renderer").landingSends);
+  // Main has not learned the account the modal's draft belongs to, so it
+  // refuses to track the draft once the send's record is already published.
+  ledger.store.bindDraftAccountSession(new DesktopStateTestAuthSession());
+  const userId = "user-1";
+  const task = "epic-1";
+  const surface = "new-agent-test";
+  useNewConversationModalStore.getState().setContent(task, MESSAGE_CONTENT);
+  const patch =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[task];
+  if (patch === undefined || patch.draftId === null)
+    throw new Error("expected the modal draft");
+  const source = newChatDraftTakeSource(task, patch);
+  if (source === undefined) throw new Error("expected desktop draft custody");
+  useStagedSandboxStore.getState().stage(surface, SEEDED.target);
+  const stage = useStagedSandboxStore.getState().bySurface[surface];
+  const errorToast = vi.spyOn(toast, "error");
+  onTestFinished(() => errorToast.mockRestore());
+
+  const sendId = handPendingSandboxSend({
+    fromSurfaceKey: surface,
+    epicId: task,
+    request: { kind: "chat", parentId: null, placement: null },
+    content: MESSAGE_CONTENT,
+    text: "fix the login bug",
+    settings: PICKED_SETTINGS,
+    epicConfirmed: true,
+    now: Date.now(),
+    draftDeliveries: [
+      {
+        draftId: patch.draftId,
+        source,
+        target: { hostId: TASK_PIN_HOST, accountId: userId },
+      },
+    ],
+  });
+
+  // The modal keeps its draft, so nothing of the send may stay to be driven.
+  expect(sendId).toBeNull();
+  expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+  expect(useStagedSandboxStore.getState().bySurface).toEqual({
+    [surface]: stage,
+  });
+  expect(errorToast.mock.calls).toEqual([
+    ["Your message couldn't be saved. Try again."],
+  ]);
+  answerHost(SANDBOX_HOST, CODEX_READY);
+  mount();
+  await act(() => ledger.service.flush());
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+  expect(createChatCalls()).toEqual([]);
 });
 
 it("finishes a captured new chat's held return once desktop main knows the draft account", async () => {

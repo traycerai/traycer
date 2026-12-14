@@ -1,13 +1,16 @@
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
+import {
+  useLayoutEditorStore,
+  type LayoutEditorLock,
+} from "@/stores/layout/layout-editor-store";
 
 /**
  * One window at a time holds the layout editor open (L-32).
  *
- * Carried over unchanged from the editor this replaces - a 6s lease renewed on
- * a 2s heartbeat, watched through the `storage` event AND a 2s poll, because
- * expiry itself emits no storage event and a crashed window would otherwise
- * hold the editor shut forever. What changed is only where it is written: the
+ * Carried over from the editor this replaces - a 6s lease renewed on a 2s
+ * heartbeat, watched through the `storage` event AND, while another window
+ * holds the lease, a 2s poll, because expiry itself emits no storage event and
+ * a crashed window would otherwise hold the editor shut forever. What changed is only where it is written: the
  * leaf is registered in `PERSIST_STORES`, so it is inside the module-load
  * uniqueness assertion rather than beside it.
  */
@@ -97,24 +100,42 @@ export function releaseLayoutEditorLease(): void {
 }
 
 export function watchLayoutEditorLease(onLost: () => void): () => void {
-  const check = (): void => {
-    if (
-      refreshLayoutEditorLock() &&
-      useLayoutEditorStore.getState().session !== null
-    ) {
-      onLost();
+  let poll: number | null = null;
+  const syncPoll = (lockedBy: LayoutEditorLock): void => {
+    // Another window's lease can only lapse by expiry - a crashed window stops
+    // renewing it - and expiry emits no storage event, so the poll runs while
+    // one is held and only then. With none held there is nothing to expire,
+    // and the next lease another window writes arrives as a storage event or
+    // transitions `lockedBy` when acquisition refreshes the lock.
+    if (lockedBy === "other-window" && poll === null) {
+      poll = window.setInterval(check, HEARTBEAT_MS);
+    } else if (lockedBy !== "other-window" && poll !== null) {
+      window.clearInterval(poll);
+      poll = null;
     }
   };
+  const check = (): void => {
+    const heldElsewhere = refreshLayoutEditorLock();
+    if (heldElsewhere && useLayoutEditorStore.getState().session !== null) {
+      onLost();
+    }
+    syncPoll(useLayoutEditorStore.getState().lockedBy);
+  };
+  const unsubscribe = useLayoutEditorStore.subscribe((state, previous) => {
+    if (state.lockedBy !== previous.lockedBy) {
+      syncPoll(state.lockedBy);
+    }
+  });
   const storage = (event: StorageEvent): void => {
     if (event.key === null || event.key === LAYOUT_EDITOR_LEASE_KEY) check();
   };
   window.addEventListener("storage", storage);
-  // Also expires a crashed window's lease: expiry itself emits no storage event.
-  const poll = window.setInterval(check, HEARTBEAT_MS);
   check();
   return () => {
+    unsubscribe();
     window.removeEventListener("storage", storage);
-    window.clearInterval(poll);
+    if (poll !== null) window.clearInterval(poll);
+    poll = null;
   };
 }
 

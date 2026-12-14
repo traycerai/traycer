@@ -13,6 +13,8 @@
  */
 import * as React from "react";
 import { Command as CommandPrimitive } from "cmdk";
+import { useOpenerRows } from "@/components/command-palette/opener-rows";
+import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 
 const ROW_CLASSNAME =
@@ -20,12 +22,38 @@ const ROW_CLASSNAME =
 
 export function PaletteItemRow({
   className,
+  ref,
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Item>) {
+  const openerRows = useOpenerRows();
+  const inOpener = openerRows !== null;
+  const rowsChanged = openerRows?.rowsChanged;
+  const rowRef = React.useRef<HTMLDivElement | null>(null);
+  const mergedRef = React.useMemo(() => mergeRefs(rowRef, ref), [ref]);
+
+  React.useLayoutEffect(() => {
+    rowsChanged?.();
+    return () => rowsChanged?.();
+  });
+
+  // The pane opener owns its selection. When the row cmdk marks selected
+  // unmounts, cmdk selects its first row and focuses its own input, which
+  // would pull typing out of whichever split pane has it. A leaving row is
+  // therefore never marked selected; a remount restores the mark cmdk set.
+  React.useLayoutEffect(() => {
+    if (!inOpener) return;
+    const node = rowRef.current;
+    if (node?.getAttribute("data-selected") === "true") {
+      node.setAttribute("aria-selected", "true");
+    }
+    return () => node?.setAttribute("aria-selected", "false");
+  }, [inOpener]);
+
   return (
     <CommandPrimitive.Item
       data-slot="command-item"
       className={cn(ROW_CLASSNAME, className)}
+      ref={mergedRef}
       {...props}
     />
   );

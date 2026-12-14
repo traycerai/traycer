@@ -34,7 +34,7 @@ function currentLiveRow(window: TranscriptWindow, rowId: string): boolean {
   return found;
 }
 
-function freshSpanNamesRow(
+export function freshSpanNamesRow(
   window: TranscriptWindow,
   ordinal: number,
   rowId: string,

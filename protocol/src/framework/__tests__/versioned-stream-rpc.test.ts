@@ -142,18 +142,21 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // assert the registry against itself.
     // @1.3 adds the optional `readOnly` mark for a body served from a
     // root-inline fragment; @1.2 remains frozen for older peers. @1.4 adds
-    // the seed coverage receipt, @1.5 the optional chain position and @1.6
-    // the client's minimum published-position request.
-    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(6);
+    // the seed coverage receipt, @1.5 the optional chain position, @1.6 the
+    // client's minimum published-position request, and @1.7 the opening
+    // binding and installed cut.
+    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(7);
     // @1.50 carries the sandbox a tool call created; @1.51 shells on another
     // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;
     // @1.54 the requests an agent raises; @1.55 the previous-run retirement hold;
     // @1.56 the host half of reactions, with no schema of its own; @1.57
-    // external messages and replies; @1.58 connector proposals.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(58);
+    // external messages and replies; @1.58 connector proposals; @1.59 binds
+    // the ordinary chat stream to an admitted opening.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(59);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
-    // `viewer` client frame; @1.8 added the `viewers` server frame.
-    expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
+    // `viewer` client frame; @1.8 added the `viewers` server frame; @1.9 adds
+    // opening confirmation.
+    expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(9);
     // @1.1 carries the resume cursor that lets a reconnect skip the catch-up.
     expect(hostStreamRpcRegistry["worktree.changed"][1].latestMinor).toBe(1);
     // @1.10 adds the bot's description and @1.11 the external conversation
@@ -184,9 +187,11 @@ describe("validateVersionedStreamRpcRegistry", () => {
         .latestMinor,
     ).toBe(10);
     // @1.1 carries the in-flight `opening` list and the session identity;
-    // `simulator.stream` is still on the @1.0 it opened with.
+    // `simulator.stream` @1.1 adds opening confirmation.
     expect(hostStreamRpcRegistry["simulator.sessions"][1].latestMinor).toBe(1);
-    expect(hostStreamRpcRegistry["simulator.stream"][1].latestMinor).toBe(0);
+    expect(hostStreamRpcRegistry["simulator.stream"][1].latestMinor).toBe(1);
+    expect(hostStreamRpcRegistry["epic.openView"][1].latestMinor).toBe(0);
+    expect(hostStreamRpcRegistry["chat.boundAtRest"][1].latestMinor).toBe(0);
   });
 
   it("rejects a minor that drops a server-frame field from an earlier minor", () => {
@@ -700,7 +705,7 @@ describe("stream compatibility", () => {
     expect(openAckManifest["browser.screencast"]).toBeUndefined();
     expect(openAckManifest["terminal.subscribe"]).toEqual({
       major: 1,
-      minor: 8,
+      minor: 9,
     });
 
     const terminalAsHost = checkStreamMethodCompatibility(

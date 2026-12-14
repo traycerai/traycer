@@ -1,6 +1,14 @@
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
-import { create, type StoreApi } from "zustand";
+import { create, type StateCreator, type StoreApi } from "zustand";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import type { TaskSyncTarget } from "@/stores/layout/host-local-tasks-store";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -36,7 +44,14 @@ export interface InitialChatHandoffScope {
   readonly epicId: string;
 }
 
+export interface TaskFollowUp {
+  readonly text: string;
+  readonly messageId: string;
+  readonly clientActionId: string;
+}
+
 export interface InitialChatHandoff {
+  readonly followUps?: readonly TaskFollowUp[];
   readonly key: string;
   readonly hostId: string | null;
   readonly userId: string | null;
@@ -106,6 +121,12 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
 interface InitialChatHandoffStore {
   readonly handoffs: Readonly<Record<string, InitialChatHandoff>>;
   register: (input: RegisterInitialChatHandoffInput) => void;
+  attachFollowUps: (
+    scope: InitialChatHandoffScope,
+    chatId: string,
+    messageId: string,
+    followUps: readonly TaskFollowUp[],
+  ) => boolean;
   markChatCreated: (scope: InitialChatHandoffScope, chatId: string) => boolean;
   markWaitingChat: (scope: InitialChatHandoffScope) => boolean;
   markSending: (
@@ -270,8 +291,20 @@ export function migrateInitialChatHandoffState(
   return { handoffs };
 }
 
-export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
-  persist(
+let setHandoffMemory: StoreApi<InitialChatHandoffStore>["setState"];
+
+const handoffState: StateCreator<
+  InitialChatHandoffStore,
+  [],
+  [["zustand/persist", InitialChatHandoffPersistedState]]
+> = (set, get, api) => {
+  setHandoffMemory = set;
+  return persist<
+    InitialChatHandoffStore,
+    [],
+    [],
+    InitialChatHandoffPersistedState
+  >(
     (set) => ({
       handoffs: {},
       register: (input) => {
@@ -311,6 +344,34 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
             },
           },
         }));
+      },
+      attachFollowUps: (scope, chatId, messageId, followUps) => {
+        const previous = selectInitialChatHandoff(get(), scope);
+        if (
+          previous === null ||
+          previous.hostId !== scope.hostId ||
+          previous.chatId !== chatId ||
+          previous.messageId !== messageId ||
+          (previous.status === "failed" && followUps.length > 0)
+        )
+          return false;
+        try {
+          updateHandoff(set, scope, (row) => ({ ...row, followUps }));
+          if (!desktopUndeliveredSends()) return true;
+          const stored = readStoredHandoff(scope);
+          if (
+            stored?.chatId === chatId &&
+            stored.messageId === messageId &&
+            JSON.stringify(stored.followUps) === JSON.stringify(followUps)
+          )
+            return true;
+        } catch {
+          // Persist updates memory first. Only the draft may own a rejected queue.
+        }
+        updateHandoff(setHandoffMemory, scope, (row) =>
+          row.followUps === followUps ? previous : null,
+        );
+        return false;
       },
       markChatCreated: (scope, chatId) =>
         updateHandoff(set, scope, (handoff) => {
@@ -462,8 +523,11 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
         ),
       }),
     },
-  ),
-);
+  )(set, get, api);
+};
+
+export const useInitialChatHandoffStore =
+  create<InitialChatHandoffStore>()(handoffState);
 
 /**
  * The handoff's IDENTITY: the user and the epic it seeds - deliberately NOT
@@ -497,55 +561,106 @@ export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
 export function registerInitialChatHandoff(
   input: RegisterInitialChatHandoffInput,
 ): boolean {
-  if (!desktopUndeliveredSends()) {
-    useInitialChatHandoffStore.getState().register(input);
-    return true;
-  }
+  const previous = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    input,
+  );
+  const desktop = desktopUndeliveredSends();
   try {
     useInitialChatHandoffStore.getState().register(input);
-  } catch {
-    forgetUnsavedHandoff(input);
+  } catch (error) {
+    forgetUnsavedHandoff(input, previous);
+    if (!desktop) throw error;
     return false;
   }
-  if (handoffSaved(input)) return true;
-  forgetUnsavedHandoff(input);
-  return false;
+  if (desktop) {
+    const stored = readStoredHandoff(input);
+    if (
+      stored?.chatId !== input.chatId ||
+      stored.clientActionId !== input.clientActionId
+    ) {
+      forgetUnsavedHandoff(input, stored ?? previous);
+      return false;
+    }
+  }
+  // A task has one opening slot. When a second chat takes it, the old
+  // queue belongs in its original chat, ahead of any newer typing.
+  if (
+    previous?.followUps?.length &&
+    previous.chatId !== null &&
+    previous.clientActionId !== input.clientActionId
+  ) {
+    restoreTaskFollowUps(
+      { epicId: previous.epicId, chatId: previous.chatId },
+      previous.followUps,
+      null,
+    );
+  }
+  return true;
 }
 
-function handoffSaved(input: RegisterInitialChatHandoffInput): boolean {
+export function restoreTaskFollowUps(
+  address: ChatDraftAddress,
+  items: readonly TaskFollowUp[],
+  opening: JsonContent | null,
+): void {
+  const prior = readComposerDraftSnapshot(address).content;
+  const paragraphs = items.flatMap((item) => plainTextParagraphs(item.text));
+  const restored =
+    opening === null
+      ? { type: "doc", content: paragraphs }
+      : appendBlocks(opening, paragraphs);
+  useComposerDraftStore
+    .getState()
+    .replaceDraft(
+      address,
+      contentIsSubmittable(prior)
+        ? appendBlocks(restored, prior.content ?? [])
+        : restored,
+      null,
+    );
+}
+
+function readStoredHandoff(
+  scope: InitialChatHandoffScope,
+): InitialChatHandoff | null {
   try {
     const raw = readUndeliveredSend(
       recordMapStorageKey(
         persistKey(STORE_KEYS.initialChatHandoff),
-        initialChatHandoffKey(input),
+        initialChatHandoffKey(scope),
       ),
     );
     const stored: unknown = raw === null ? null : JSON.parse(raw);
-    return (
-      isRecord(stored) &&
-      stored.chatId === input.chatId &&
-      stored.clientActionId === input.clientActionId
-    );
+    return isPersistedHandoff(stored) ? stored : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-/** Memory only: main never saved it, and reloads the store from disk. */
-function forgetUnsavedHandoff(input: RegisterInitialChatHandoffInput): void {
+/** Roll back only the optimistic registration. Writing the rollback to
+ * desktop could delete the previous queue or replace a newer window's row. */
+function forgetUnsavedHandoff(
+  input: RegisterInitialChatHandoffInput,
+  previous: InitialChatHandoff | null,
+): void {
   const key = initialChatHandoffKey(input);
   try {
-    useInitialChatHandoffStore.setState((state) => {
+    const rollback = (
+      state: InitialChatHandoffStore,
+    ): Partial<InitialChatHandoffStore> => {
       const current = Object.hasOwn(state.handoffs, key)
         ? state.handoffs[key]
         : null;
       if (current?.clientActionId !== input.clientActionId) return state;
       const next = { ...state.handoffs };
-      delete next[key];
+      if (previous === null) delete next[key];
+      else next[key] = previous;
       return { handoffs: next };
-    });
+    };
+    setHandoffMemory(rollback);
   } catch {
-    // The reload that follows a failed write puts disk's copy back.
+    // The in-memory update precedes persistence and listener notification.
   }
 }
 

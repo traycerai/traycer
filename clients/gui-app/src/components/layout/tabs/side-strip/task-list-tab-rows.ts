@@ -103,7 +103,7 @@ function listingRowFor(
  * Whether open task `id`, served by `hostId`, is read on that host: when no
  * listing row that may speak for it names its kind.
  */
-export function readsOnServingHost(
+function readsOnServingHost(
   listing: TaskListing,
   id: string,
   hostId: string | null,
@@ -129,7 +129,7 @@ export function readsOnServingHost(
  * it. Before the listing has loaded, which computer is the list's is not
  * known, and such a task stands under Personal as before.
  */
-export function placedOpenTask(input: {
+function placedOpenTask(input: {
   readonly id: string;
   readonly hostId: string | null;
   readonly listing: TaskListing;
@@ -464,9 +464,9 @@ function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
  * task's tab takes its task's row. One no read has a row for yet stands
  * under the computer it is kept on (`localHostById`, which holds a task
  * another computer serves until anything says otherwise), and under Personal
- * otherwise. A new task or factory draft goes where it was
- * started, and any other tab (a draft from elsewhere, a layout session) under
- * the first ticked environment, as a new task would.
+ * otherwise. A new task draft goes where it was started, and any other tab
+ * (a draft from elsewhere, a layout session) under the first ticked
+ * environment, as a new task would.
  */
 export function taskListTabRows(input: {
   readonly stripRows: readonly StripRow[];
@@ -607,7 +607,7 @@ function factsOf(
     return {
       ...groupInputInEnvironment({
         id: tab.id,
-        title: intro.kind === "factory" ? "New factory" : "New task",
+        title: "New task",
         kind: intro.kind,
         environment: intro.environment,
         viewerId,

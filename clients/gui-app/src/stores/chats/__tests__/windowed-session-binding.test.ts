@@ -1,5 +1,27 @@
+import { chatBoundAtRestV10 } from "@traycer/protocol/host/chat/bound-at-rest";
+import type {
+  OpenViewConfirmation,
+  OpenViewRequest,
+} from "@traycer/protocol/host/open-view";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  FakeStreamClient,
+  type FakeStreamSession,
+} from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import type { OpenViewClient } from "@traycer-clients/shared/host-transport/open-view-client";
+import {
+  openPaneAttempt,
+  type PaneSnapshot,
+} from "@/components/epic-canvas/opening/pane-attempt";
+import {
+  AppliedChat,
+  prepareChatOpening,
+} from "@/components/epic-canvas/renderers/chat-opening-prepare";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import {
+  chatLoadRangeRequestSchema,
   openChatRangeResponseSchema,
   openChatTranscriptWindowSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
@@ -38,6 +60,7 @@ import {
   buildTranscriptRecordLookup,
   sliceTranscriptRange,
   sliceTranscriptTail,
+  TRANSCRIPT_RANGE_MAX_BYTES,
   TRANSCRIPT_TAIL_MAX_BYTES,
   type TranscriptRecordLookup,
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
@@ -47,6 +70,7 @@ import {
   MAX_PROVISIONAL_CATCH_UP_ROUNDS,
   STREAM_COMPLETION_TIMEOUT_MS,
   type ChatSessionState,
+  type ChatSessionStoreOptions,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { appLogger } from "@/lib/logger";
@@ -72,6 +96,7 @@ import {
   currentFollowOmittedOrdinals,
   currentWindowCanProveRow,
   currentWindowCanProveUnavailable,
+  freshSpanNamesRow,
 } from "@/components/chat/chat-follow-window-proof";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
@@ -355,18 +380,21 @@ interface DeferredFlushHarness extends WindowedHarness {
 
 function createDeferredFlushHarness(): DeferredFlushHarness {
   let pendingFlush: (() => void) | null = null;
-  const harness = createHarnessWith({
-    register: (input) => {
-      pendingFlush = input.flush;
-      return {
-        requestFlush: () => {},
-        setVisible: () => {},
-        unregister: () => {
-          pendingFlush = null;
-        },
-      };
+  const harness = createHarnessWith(
+    {
+      register: (input) => {
+        pendingFlush = input.flush;
+        return {
+          requestFlush: () => {},
+          setVisible: () => {},
+          unregister: () => {
+            pendingFlush = null;
+          },
+        };
+      },
     },
-  });
+    undefined,
+  );
   return {
     ...harness,
     flushDeltas: () => {
@@ -376,11 +404,12 @@ function createDeferredFlushHarness(): DeferredFlushHarness {
 }
 
 function createWindowedHarness(): WindowedHarness {
-  return createHarnessWith(IMMEDIATE_STREAM_FLUSH_COORDINATOR);
+  return createHarnessWith(IMMEDIATE_STREAM_FLUSH_COORDINATOR, undefined);
 }
 
 function createHarnessWith(
   streamFlushCoordinator: StreamFlushCoordinator,
+  opening: ChatSessionStoreOptions["opening"],
 ): WindowedHarness {
   const rangeRequests: ChatLoadRangeRequest[] = [];
   let resnapshots = 0;
@@ -397,6 +426,7 @@ function createHarnessWith(
       providerAuthNudges += 1;
     },
     wakeTransport: null,
+    ...(opening === undefined ? {} : { opening }),
     streamFlushCoordinator,
     streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
       callbacks = nextCallbacks;
@@ -8490,6 +8520,1333 @@ describe("indexed positional turn repair", () => {
       0,
     );
   }
+
+  describe("bound opening range authority", () => {
+    const turnId = "opening-turn";
+    const assistantId = "opening-assistant";
+    const blockId = "opening-text";
+    const occurrence = {
+      requestId: "opening-saved-occurrence",
+      epoch: 1,
+      fromOrdinal: 1,
+      toOrdinal: 1,
+      maxBytes: TRANSCRIPT_TAIL_MAX_BYTES,
+    };
+
+    function view(text: string): PublishedTranscript {
+      return transcript(
+        [
+          userMessage("opening-reader", 1),
+          assistantWithBlocks(assistantId, 2, turnId, [
+            textBlock(blockId, text),
+          ]),
+          ...Array.from({ length: 18 }, (_unused, index) =>
+            userMessage(`opening-history-${index}`, index + 3),
+          ),
+        ],
+        null,
+      );
+    }
+
+    function openingSnapshot(
+      source: PublishedTranscript,
+    ): WindowedSnapshotFrame {
+      const fromOrdinal = source.entries.length - 1;
+      const tail = sliceTranscriptRange(
+        source.rows,
+        source.lookup,
+        {
+          fromOrdinal,
+          toOrdinal: fromOrdinal,
+          maxBytes: TRANSCRIPT_TAIL_MAX_BYTES,
+        },
+        null,
+      );
+      const frame = windowedSnapshot({
+        epoch: 1,
+        rowCount: source.entries.length,
+        tailFromOrdinal: fromOrdinal,
+        tailMessages: tail.messages,
+        accumulatedFileChangeCount: 0,
+      });
+      return {
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          tail: {
+            ...frame.snapshot.tail,
+            rowIds: [...tail.rowIds],
+            events: [...tail.events],
+          },
+        },
+      };
+    }
+
+    function open(harness: WindowedHarness, source: PublishedTranscript): void {
+      const cb = harness.callbacks();
+      cb.onWindowedSnapshot(openingSnapshot(source));
+      deliverChunk(cb, 0, source.entries, true);
+    }
+
+    function boundHarness(
+      canSeatInitialRange: () => boolean,
+      window: (() => number) | undefined,
+    ): WindowedHarness {
+      const opening = {
+        canAct: () => false,
+        canSeatInitialRange,
+        ...(window === undefined ? {} : { window }),
+      };
+      return createHarnessWith(IMMEDIATE_STREAM_FLUSH_COORDINATOR, opening);
+    }
+
+    function proves(
+      harness: WindowedHarness,
+      source: PublishedTranscript,
+      ordinal: number,
+    ): boolean {
+      const rowId = source.entries[ordinal].rowId;
+      const window = harness.handle.store.getState().transcriptWindow;
+      return currentWindowCanProveRow(window, window, {
+        key: rowId,
+        ordinal,
+        model: { id: rowId },
+      });
+    }
+
+    function installed(harness: WindowedHarness) {
+      return blockOf(
+        harness.handle.store
+          .getState()
+          .messages.find((entry) => entry.messageId === assistantId),
+        blockId,
+      );
+    }
+
+    it("accepts the current opening occurrence without evicting outstanding reads", () => {
+      const harness = boundHarness(() => true, undefined);
+      try {
+        const current = view("Current cold opening");
+        const cb = harness.callbacks();
+        const state = harness.handle.store.getState;
+        open(harness, current);
+        expect(state().transcriptWindow.skeletonComplete).toBe(true);
+        expect(proves(harness, current, 1)).toBe(false);
+        const tailOrdinal = current.entries.length - 1;
+        state().requestPassiveFollowBodyProof(
+          tailOrdinal,
+          "opening-tail-reader",
+        );
+        for (let ordinal = 2; ordinal < 9; ordinal += 1)
+          state().requestFindReadOrdinal(ordinal);
+        expect(harness.rangeRequests).toHaveLength(8);
+        const [first, second] = harness.rangeRequests;
+        const latest = latestRequest(harness);
+        expect(first).toMatchObject({
+          fromOrdinal: tailOrdinal,
+          toOrdinal: tailOrdinal,
+        });
+
+        answerDecodedRange(cb, current, occurrence);
+        expect(installed(harness)).toMatchObject({
+          text: "Current cold opening",
+        });
+        expect(harness.rangeRequests).toHaveLength(8);
+
+        answerDecodedRange(cb, current, first);
+        answerDecodedRange(cb, current, second);
+        answerDecodedRange(cb, current, latest);
+        for (const ordinal of [
+          first.fromOrdinal,
+          second.fromOrdinal,
+          latest.fromOrdinal,
+          1,
+        ])
+          expect(proves(harness, current, ordinal)).toBe(true);
+        expect(harness.rangeRequests).toHaveLength(8);
+
+        const beforeDuplicate = state().transcriptHydrationSequence;
+        answerDecodedRange(cb, current, occurrence);
+        expect(state().transcriptHydrationSequence).toBe(beforeDuplicate);
+        expect(harness.rangeRequests).toHaveLength(8);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it("applies a shed tail and truncated opening page while ordinary reads remain outstanding", () => {
+      let confirmed = false;
+      const harness = boundHarness(() => !confirmed, undefined);
+      try {
+        const older = assistantWithBlocks(assistantId, 10, turnId, [
+          textBlock(blockId, "first page row ".repeat(42_000)),
+        ]);
+        const source = transcript(
+          [
+            ...Array.from({ length: 9 }, (_unused, ordinal) =>
+              userMessage(`opening-unread-${ordinal}`, ordinal),
+            ),
+            older,
+            assistantWithBlocks("opening-second", 11, "opening-second-turn", [
+              textBlock("page-second", "second page row ".repeat(42_000)),
+            ]),
+            userMessage("opening-shared-tail", 12),
+            userMessage("opening-final", 13),
+          ],
+          null,
+        );
+        const { store } = harness.handle;
+        const cb = harness.callbacks();
+        open(harness, source);
+        const tail = sliceTranscriptTail(
+          source.rows,
+          source.lookup,
+          TRANSCRIPT_TAIL_MAX_BYTES,
+          null,
+        );
+        const tailOrdinal = source.entries.length - 1;
+        expect(tail.fromOrdinal).toBe(11);
+        store
+          .getState()
+          .requestPassiveFollowBodyProof(tailOrdinal, "opening-tail-reader");
+        for (let ordinal = 0; ordinal < 7; ordinal += 1)
+          store.getState().requestFindReadOrdinal(ordinal);
+        const reads = [...harness.rangeRequests];
+        expect(reads).toHaveLength(8);
+
+        const request = {
+          epoch: 1,
+          maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+          fromOrdinal: tail.fromOrdinal,
+          toOrdinal: tailOrdinal,
+          requestId: "opening-shed-tail",
+        };
+        expect(answerDecodedRange(cb, source, request).rowIds).toEqual(
+          tail.rowIds,
+        );
+        const beforePage = store.getState().transcriptHydrationSequence;
+        answerDecodedRange(cb, source, request);
+        expect(store.getState().transcriptHydrationSequence).toBe(beforePage);
+        expect(proves(harness, source, tailOrdinal)).toBe(true);
+        expect(proves(harness, source, 9)).toBe(false);
+
+        const page = {
+          ...request,
+          fromOrdinal: 9,
+          toOrdinal: tail.fromOrdinal,
+          requestId: "opening-page-first",
+        };
+        const first = answerDecodedRange(cb, source, page);
+        expect(first.truncatedAtOrdinal).toBe(10);
+        expect(first.incompleteRowIds).toEqual([]);
+        expect(installed(harness)).toMatchObject({
+          text: "first page row ".repeat(42_000),
+        });
+        expect(proves(harness, source, 9)).toBe(true);
+        expect(proves(harness, source, 10)).toBe(false);
+
+        const next = answerDecodedRange(cb, source, {
+          ...page,
+          fromOrdinal: 10,
+          requestId: "opening-page-second",
+        });
+        expect(next.truncatedAtOrdinal).toBeUndefined();
+        expect(next.rowIds).toEqual([
+          source.entries[10].rowId,
+          ...tail.rowIds.slice(0, 1),
+        ]);
+        expect(proves(harness, source, 10)).toBe(true);
+        expect(proves(harness, source, tailOrdinal)).toBe(true);
+        expect(harness.rangeRequests).toEqual(reads);
+
+        confirmed = true;
+        const beforeLate = store.getState().transcriptHydrationSequence;
+        answerDecodedRange(cb, source, {
+          ...request,
+          requestId: "opening-after-confirm",
+          fromOrdinal: 8,
+          toOrdinal: 8,
+        });
+        expect(proves(harness, source, 8)).toBe(false);
+        expect(store.getState().transcriptHydrationSequence).toBe(beforeLate);
+        answerDecodedRange(cb, source, reads[0]);
+        answerDecodedRange(cb, source, reads[1]);
+        answerDecodedRange(cb, source, reads[7]);
+        expect(store.getState().transcriptHydrationSequence).toBe(
+          beforeLate + 3,
+        );
+        expect(proves(harness, source, reads[1].fromOrdinal)).toBe(true);
+        expect(proves(harness, source, reads[7].fromOrdinal)).toBe(true);
+        expect(harness.rangeRequests).toEqual(reads);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it("seats a separately sent tail anchor after the offered historical page", () => {
+      const harness = boundHarness(() => true, undefined);
+      try {
+        const current = view("Current offered page");
+        const cb = harness.callbacks();
+        const state = harness.handle.store.getState;
+        const tail = current.entries.length - 1;
+        const snapshot = windowedSnapshot({
+          epoch: 1,
+          rowCount: current.entries.length,
+          tailFromOrdinal: current.entries.length,
+          tailMessages: [],
+          accumulatedFileChangeCount: 0,
+        });
+        cb.onWindowedSnapshot({
+          ...snapshot,
+          snapshot: {
+            ...snapshot.snapshot,
+            tail: { ...snapshot.snapshot.tail, rowIds: [] },
+          },
+        });
+        deliverChunk(cb, 0, current.entries, true);
+        expect(state().transcriptWindow.skeletonComplete).toBe(true);
+        expect(state().snapshotLoaded).toBe(false);
+
+        answerDecodedRange(cb, current, {
+          ...occurrence,
+          fromOrdinal: 0,
+          toOrdinal: 2,
+          requestId: "opening-offered-page",
+        });
+        expect(
+          blockOf(
+            state().transcriptWindow.records.messages.get(assistantId)?.record,
+            blockId,
+          ),
+        ).toMatchObject({ text: "Current offered page" });
+        expect(state().snapshotLoaded).toBe(false);
+        const pending = latestRequest(harness);
+        answerDecodedRange(cb, current, {
+          ...occurrence,
+          fromOrdinal: tail,
+          toOrdinal: tail,
+          requestId: "opening-tail-anchor",
+        });
+        expect(state().snapshotLoaded).toBe(true);
+        expect(proves(harness, current, tail)).toBe(true);
+        const beforeOrdinary = state().transcriptHydrationSequence;
+        answerDecodedRange(cb, current, pending);
+        expect(state().transcriptHydrationSequence).toBe(beforeOrdinary + 1);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it("still rejects a later opening slice when an index update changes its body", () => {
+      const harness = boundHarness(() => true, undefined);
+      try {
+        const old = view("Older cold body");
+        const current = view("Authoritative cold body");
+        const cb = harness.callbacks();
+        const state = harness.handle.store.getState;
+        open(harness, old);
+        answerDecodedRange(cb, old, {
+          ...occurrence,
+          fromOrdinal: 0,
+          toOrdinal: 0,
+          requestId: "opening-first-slice",
+        });
+        expect(
+          state().transcriptWindow.records.messages.has("opening-reader"),
+        ).toBe(true);
+
+        deliverUpdate(cb, current.entries.length, 1, current.entries[1]);
+        state().requestFindReadOrdinal(1);
+        const repair = latestRequest(harness);
+        const hydration = state().transcriptHydrationSequence;
+        answerDecodedRange(cb, old, occurrence);
+        expect(state().transcriptHydrationSequence).toBe(hydration);
+        expect(installed(harness)).toBeUndefined();
+
+        answerDecodedRange(cb, current, repair);
+        expect(installed(harness)).toMatchObject({
+          text: "Authoritative cold body",
+        });
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it.each([
+      "same-lane ordered",
+      "interactive snapshot overtakes bulk",
+    ] as const)(
+      "fetches the current replacement under a tracked ID after %s",
+      (order) => {
+        let confirmed = false;
+        const harness = boundHarness(() => !confirmed, undefined);
+        try {
+          const cb = harness.callbacks();
+          const state = harness.handle.store.getState;
+          const overtaken = order === "interactive snapshot overtakes bulk";
+          const earlyText = overtaken
+            ? "Earlier bulk ".padEnd(TRANSCRIPT_RANGE_MAX_BYTES, "x")
+            : "Earlier interactive body";
+          const early = view(earlyText);
+          const current = view("Current replacement body");
+          const originalSlice = sliceTranscriptRange(
+            early.rows,
+            early.lookup,
+            occurrence,
+            null,
+          );
+          expect(
+            JSON.stringify(originalSlice).length > TRANSCRIPT_RANGE_MAX_BYTES,
+          ).toBe(overtaken);
+          open(harness, early);
+          if (!overtaken) answerDecodedRange(cb, early, occurrence);
+
+          open(harness, current);
+          const before = state().transcriptHydrationSequence;
+          const count = harness.rangeRequests.length;
+          if (overtaken) {
+            answerDecodedRange(cb, early, occurrence);
+            expect(installed(harness)).toBeUndefined();
+          }
+          const currentHint = {
+            ...occurrence,
+            requestId: "opening-current-cut",
+          };
+          answerDecodedRange(cb, current, currentHint);
+          expect(state().transcriptHydrationSequence).toBe(before);
+          expect(harness.rangeRequests).toHaveLength(count + 1);
+          const repair = latestRequest(harness);
+          expect(repair).toMatchObject({
+            epoch: 1,
+            fromOrdinal: 1,
+            toOrdinal: 1,
+          });
+          expect(repair.requestId.startsWith("opening-")).toBe(false);
+          answerDecodedRange(cb, early, occurrence);
+          answerDecodedRange(cb, current, currentHint);
+          expect(harness.rangeRequests).toHaveLength(count + 1);
+          expect(state().transcriptHydrationSequence).toBe(before);
+
+          answerDecodedRange(cb, current, repair);
+          expect(installed(harness)).toMatchObject({
+            text: "Current replacement body",
+          });
+          expect(state().transcriptHydrationSequence).toBe(before + 1);
+          const window = state().transcriptWindow;
+          expect(window.passiveFollowBodyFences.has(1)).toBe(false);
+          expect(
+            window.spans.some(
+              (span) =>
+                span.rowIds[1 - span.fromOrdinal] === current.entries[1].rowId,
+            ),
+          ).toBe(true);
+
+          confirmed = true;
+          answerDecodedRange(cb, early, {
+            ...occurrence,
+            requestId: "opening-late",
+          });
+          expect(installed(harness)).toMatchObject({
+            text: "Current replacement body",
+          });
+          expect(harness.rangeRequests).toHaveLength(count + 1);
+        } finally {
+          harness.handle.dispose();
+        }
+      },
+    );
+
+    it("keeps a current opening batch after an unrelated ordinary reply", () => {
+      const harness = boundHarness(() => true, undefined);
+      try {
+        const source = view("Current opening body");
+        const cb = harness.callbacks();
+        const state = harness.handle.store.getState;
+        open(harness, source);
+        answerDecodedRange(cb, source, {
+          ...occurrence,
+          fromOrdinal: 0,
+          toOrdinal: 0,
+          requestId: "opening-first",
+        });
+        state().requestFindReadOrdinal(2);
+        answerDecodedRange(cb, source, latestRequest(harness));
+        const count = harness.rangeRequests.length;
+        answerDecodedRange(cb, source, occurrence);
+        expect(installed(harness)).toMatchObject({
+          text: "Current opening body",
+        });
+        expect(harness.rangeRequests).toHaveLength(count);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it("separates served truncation from shared-record overlap in the opening batch", () => {
+      const harness = boundHarness(() => true, undefined);
+      try {
+        const steer = userMessage("opening-steer", 3);
+        function shared(text: string): PublishedTranscript {
+          return transcript(
+            [
+              userMessage("opening-shared-reader", 1),
+              assistantWithBlocks(assistantId, 2, turnId, [
+                textBlock("opening-prefix", "Prefix"),
+                steerBlock(steer.messageId, 3),
+                { ...textBlock(blockId, text), timestamp: 4 },
+              ]),
+              steer,
+              userMessage("opening-unrelated", 5),
+              userMessage("opening-tail", 6),
+            ],
+            null,
+          );
+        }
+        const old = shared("Old shared continuation");
+        const current = shared("Current shared continuation");
+        const state = harness.handle.store.getState;
+        const cb = harness.callbacks();
+        open(harness, current);
+
+        state().requestFindReadOrdinal(2);
+        const steerRead = latestRequest(harness);
+        expect(steerRead).toMatchObject({ fromOrdinal: 2, toOrdinal: 2 });
+        const served = answerDecodedRange(cb, current, steerRead);
+        expect(served.messages.map((record) => record.messageId)).toContain(
+          assistantId,
+        );
+        expect(installed(harness)).toMatchObject({
+          text: "Current shared continuation",
+        });
+        expect(proves(harness, current, 3)).toBe(false);
+
+        const count = harness.rangeRequests.length;
+        const opener = {
+          ...occurrence,
+          fromOrdinal: 3,
+          toOrdinal: 4,
+          maxBytes: 1,
+        };
+        const truncated = answerDecodedRange(cb, old, opener);
+        expect(truncated.rowIds).toEqual([old.entries[3].rowId]);
+        expect(truncated.truncatedAtOrdinal).toBe(4);
+        expect(installed(harness)).toMatchObject({
+          text: "Current shared continuation",
+        });
+        expect(proves(harness, current, 3)).toBe(false);
+        expect(harness.rangeRequests).toHaveLength(count + 1);
+        const repair = latestRequest(harness);
+        expect(repair).toMatchObject({ fromOrdinal: 3, toOrdinal: 3 });
+
+        answerDecodedRange(cb, current, {
+          ...occurrence,
+          fromOrdinal: 4,
+          toOrdinal: 4,
+          requestId: "opening-disjoint-continuation",
+        });
+        expect(
+          freshSpanNamesRow(
+            state().transcriptWindow,
+            4,
+            current.entries[4].rowId,
+          ),
+        ).toBe(true);
+        expect(harness.rangeRequests).toHaveLength(count + 1);
+        answerDecodedRange(cb, current, repair);
+        expect(
+          freshSpanNamesRow(
+            state().transcriptWindow,
+            3,
+            current.entries[3].rowId,
+          ),
+        ).toBe(true);
+        expect(installed(harness)).toMatchObject({
+          text: "Current shared continuation",
+        });
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    const openingBinding = { attemptId: "range-attempt", viewId: "range-view" };
+
+    interface OpeningTransportReplay {
+      readonly control: FakeStreamSession;
+      readonly stream: FakeStreamSession;
+      readonly dispose: () => void;
+      readonly transport: () => OpenViewClient | null;
+      readonly surface: () => NonNullable<PaneSnapshot["surface"]>;
+    }
+
+    function beginOpening(
+      pool: boolean,
+      preview: OpenViewRequest["preview"],
+    ): OpeningTransportReplay {
+      const auth = useAuthStore.getState();
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: { userId: OWNER_ID, userName: "Reader", email: "" },
+        contextMetadata: { userId: OWNER_ID, username: "reader" },
+      });
+      const hostId = pool ? POOL_HOST_ID : "host-a";
+      const client = new FakeStreamClient(true);
+      const opening: { current: PaneSnapshot | null } = { current: null };
+      const prepared: { transport: OpenViewClient | null } = {
+        transport: null,
+      };
+      const node = {
+        ...makeOpenableNodeRef({
+          id: CHAT_ID,
+          instanceId: "opening-replay-instance",
+          type: "chat",
+          hostId,
+          name: "Opening range",
+        }),
+        ownerUserId: OWNER_ID,
+      };
+      const request: OpenViewRequest = {
+        epicId: EPIC_ID,
+        environmentId: null,
+        hostId: pool ? null : hostId,
+        home: pool
+          ? { kind: "cloud" }
+          : { kind: "local", hostId, generation: 1 },
+        windowId: "opening-window",
+        paneId: node.instanceId,
+        generation: 1,
+        resource: {
+          kind: "chat",
+          chatId: CHAT_ID,
+          ownerUserId: OWNER_ID,
+          ownerHostId: hostId,
+          publicId: null,
+          target: { kind: "tail" },
+        },
+        preview,
+      };
+      const dispose = openPaneAttempt(
+        {
+          request,
+          client,
+          node,
+          epicId: EPIC_ID,
+          tileId: node.instanceId,
+          viewTabId: "opening-tab",
+          isActive: true,
+        },
+        (value) => {
+          if (value.node.type !== "chat") throw new Error("Expected chat pane");
+          prepared.transport = value.opening;
+          prepareChatOpening({ ...value, node: value.node });
+        },
+        (value) => {
+          opening.current = value;
+        },
+      );
+      const control = client.sessions.at(0);
+      if (!control) {
+        dispose();
+        useAuthStore.setState(auth, true);
+        throw new Error("Expected opening control stream");
+      }
+      control.negotiatedSchemaVersion = { major: 1, minor: 0 };
+      control.emit(
+        {
+          kind: "reserved",
+          hasBinaryPayload: false,
+          binding: openingBinding,
+          subscriberId: "range-subscriber",
+          readId: null,
+          preview,
+        },
+        null,
+      );
+      control.emit(
+        {
+          kind: "granted",
+          hasBinaryPayload: false,
+          binding: openingBinding,
+          remainingMs: 10_000,
+          sequence: 0,
+          canDraft: false,
+          home: request.home,
+          environmentId: null,
+        },
+        null,
+      );
+      const stream = client.sessions.at(1);
+      if (!stream) {
+        dispose();
+        useAuthStore.setState(auth, true);
+        throw new Error("Expected bound chat stream");
+      }
+      stream.negotiatedSchemaVersion = { major: 1, minor: pool ? 0 : 59 };
+      return {
+        control,
+        stream,
+        dispose() {
+          dispose();
+          useAuthStore.setState(auth, true);
+        },
+        transport: () => prepared.transport,
+        surface() {
+          if (!opening.current?.surface)
+            throw new Error(`Pane unavailable: ${opening.current?.status}`);
+          return opening.current.surface;
+        },
+      };
+    }
+
+    function streamOpeningSnapshot(
+      stream: FakeStreamSession,
+      source: PublishedTranscript,
+      pool: boolean,
+      epoch: number,
+    ): void {
+      const frame = openingSnapshot(source);
+      const snapshot = {
+        ...frame,
+        ...(pool
+          ? { revision: epoch === 1 ? "range-revision" : "next-range-revision" }
+          : {}),
+        snapshot: {
+          ...frame.snapshot,
+          ...(pool
+            ? {
+                access: {
+                  role: "viewer",
+                  ownerUserId: OWNER_ID,
+                  canAct: false,
+                },
+                turnInProgress: false,
+              }
+            : {}),
+          transcriptEpoch: epoch,
+        },
+      };
+      if (pool) chatBoundAtRestV10.serverFrameSchema.parse(snapshot);
+      stream.emit(snapshot, null);
+      if (pool) {
+        stream.emit(
+          {
+            kind: "accumulatedChanges",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            chunk: {
+              epoch,
+              generation: 1,
+              fromIndex: 0,
+              summaries: [],
+              isFinal: true,
+            },
+          },
+          null,
+        );
+      }
+      stream.emit(
+        {
+          kind: "skeletonChunk",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          chunk: {
+            epoch,
+            fromOrdinal: 0,
+            entries: [...source.entries],
+            isFinal: true,
+          },
+        },
+        null,
+      );
+    }
+
+    function streamOpeningRead(
+      stream: FakeStreamSession,
+      source: PublishedTranscript,
+      request: ChatLoadRangeRequest,
+    ): void {
+      const served = sliceTranscriptRange(
+        source.rows,
+        source.lookup,
+        request,
+        null,
+      );
+      stream.emit(
+        {
+          kind: "range",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          range: {
+            ...served,
+            epoch: request.epoch,
+            requestId: request.requestId,
+          },
+        },
+        null,
+      );
+    }
+
+    function openingConfirmation(
+      source: PublishedTranscript,
+      pool: boolean,
+    ): OpenViewConfirmation {
+      return {
+        kind: "openViewConfirmed",
+        hasBinaryPayload: false,
+        binding: openingBinding,
+        subscriberId: "range-subscriber",
+        readId: null,
+        confirmationId: "range-confirmation",
+        cut: {
+          revision: pool
+            ? "range-revision"
+            : JSON.stringify({
+                epoch: 1,
+                indexRevision: 0,
+                rowCount: source.entries.length,
+                generation: "new",
+                throughSeq: 8,
+              }),
+          anchor: JSON.stringify({ kind: "message", messageId: assistantId }),
+          window: 0,
+          empty: false,
+          anchorOrdinal: 1,
+        },
+      };
+    }
+
+    function installOpeningPreview(
+      pane: OpeningTransportReplay,
+      source: PublishedTranscript,
+    ) {
+      pane.control.emit(
+        {
+          kind: "offer",
+          hasBinaryPayload: false,
+          binding: openingBinding,
+          offerId: "opening-preview",
+          page: {
+            cut: openingConfirmation(source, true).cut,
+            content: {
+              kind: "chat",
+              generation: "range-generation",
+              atStart: true,
+              atEnd: false,
+              rows: source.entries.slice(0, 3).map((entry, index) => ({
+                rowId: entry.rowId,
+                orderKey: String(index),
+                text: "Preview row " + index,
+                truncated: false,
+              })),
+            },
+            before: null,
+            after: "next-page",
+          },
+        },
+        null,
+      );
+      expect(pane.surface().phase).toBe("preview");
+      pane.surface().onPaint();
+      expect(pane.control.framesOfKind("receipt")).toMatchObject([
+        { offerId: "opening-preview", installed: true },
+      ]);
+    }
+
+    it.each([
+      { pool: false, schedule: "ordered" },
+      { pool: false, schedule: "overtaken" },
+      { pool: true, schedule: "same revision" },
+    ])(
+      "acknowledges only received before a current anchor is applied ($schedule)",
+      async ({ pool, schedule }) => {
+        const pane = beginOpening(pool, null);
+        try {
+          const { stream, control } = pane;
+          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          const text = "Current anchor content";
+          const current = view(text);
+          const old = pool
+            ? current
+            : view(
+                schedule === "overtaken"
+                  ? "X".repeat(TRANSCRIPT_RANGE_MAX_BYTES + 1)
+                  : "Old anchor",
+              );
+          streamOpeningSnapshot(stream, old, pool, 1);
+          if (schedule === "ordered")
+            streamOpeningRead(stream, old, occurrence);
+          streamOpeningSnapshot(stream, current, pool, 1);
+          streamOpeningRead(stream, old, occurrence);
+          if (schedule === "ordered")
+            streamOpeningRead(stream, current, {
+              ...occurrence,
+              requestId: "opening-current-body",
+            });
+          const ask = stream.framesOfKind("loadRange");
+          expect(ask).toHaveLength(1);
+          const fresh = chatLoadRangeRequestSchema.parse(ask[0].request);
+          expect(fresh).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+          expect(fresh.requestId).not.toBe(occurrence.requestId);
+
+          const confirmation = openingConfirmation(current, pool);
+          stream.emit(confirmation, null);
+          control.emit(
+            {
+              kind: "resync",
+              hasBinaryPayload: false,
+              binding: openingBinding,
+              confirmationId: confirmation.confirmationId,
+            },
+            null,
+          );
+          expect(control.framesOfKind("received")).toHaveLength(1);
+          expect(pane.surface().phase).toBe("waiting");
+          expect(pane.surface().dispatch.begin()).toBeNull();
+          streamOpeningRead(stream, old, {
+            ...occurrence,
+            requestId: "opening-second-old",
+          });
+          expect(stream.framesOfKind("loadRange")).toEqual(ask);
+          pane.surface().onPaint();
+          expect(control.framesOfKind("painted")).toEqual([]);
+
+          streamOpeningRead(stream, current, fresh);
+          const confirmed = pane.surface();
+          expect(confirmed.phase).toBe("confirmed");
+          expect(confirmed.cut).toEqual(confirmation.cut);
+          const payload = confirmed.authoritative;
+          if (!(payload instanceof AppliedChat))
+            throw new Error("Expected applied chat material");
+          const installed = payload.handle.store.getState();
+          expect(
+            blockOf(
+              installed.messages.find(
+                (entry) => entry.messageId === assistantId,
+              ),
+              blockId,
+            ),
+          ).toMatchObject({ text });
+          expect(payload.covers(confirmation.cut, OWNER_ID)).toBe(true);
+          confirmed.onPaint();
+          expect(control.framesOfKind("painted")).toHaveLength(1);
+          expect(confirmed.dispatch.begin()).toBeNull();
+          control.emit(
+            {
+              kind: "ready",
+              hasBinaryPayload: false,
+              binding: openingBinding,
+              confirmationId: confirmation.confirmationId,
+              canWrite: !pool,
+            },
+            null,
+          );
+          expect(pane.surface().phase).toBe("live");
+          expect(pane.surface().dispatch.begin() !== null).toBe(!pool);
+        } finally {
+          pane.dispose();
+        }
+      },
+    );
+
+    it.each([false, true])(
+      "discards a pre-paint anchor after the transport moves (already applied: %s)",
+      async (applied) => {
+        const pane = beginOpening(true, 1);
+        try {
+          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          const { stream, control } = pane;
+          const source = view("Current pool opening");
+          installOpeningPreview(pane, source);
+          streamOpeningSnapshot(stream, source, true, 1);
+          if (!applied) streamOpeningSnapshot(stream, source, true, 1);
+          streamOpeningRead(stream, source, occurrence);
+          const confirmation = openingConfirmation(source, true);
+          stream.emit(confirmation, null);
+          const previous = pane.surface();
+          expect(previous.phase).toBe(applied ? "confirmed" : "preview");
+          const transport = pane.transport();
+          if (transport === null)
+            throw new Error("Expected real OpenViewClient");
+          expect(transport.hasCurrentConfirmation(confirmation.cut)).toBe(true);
+          const anchor = JSON.stringify({
+            kind: "message",
+            messageId: source.entries[2].rowId,
+          });
+          previous.anchor(anchor);
+          expect(control.framesOfKind("anchor")).toHaveLength(1);
+          expect(transport.hasCurrentConfirmation(confirmation.cut)).toBe(
+            false,
+          );
+          const earlier = stream.framesOfKind("loadRange").at(0);
+          if (earlier !== undefined) {
+            streamOpeningRead(
+              stream,
+              source,
+              chatLoadRangeRequestSchema.parse(earlier.request),
+            );
+          }
+          streamOpeningRead(stream, source, {
+            ...occurrence,
+            requestId: "opening-new-selection",
+            fromOrdinal: 2,
+            toOrdinal: 2,
+          });
+          const ask = stream.framesOfKind("loadRange").at(-1);
+          expect(ask?.request).toMatchObject({ fromOrdinal: 2, toOrdinal: 2 });
+          previous.onPaint();
+          expect(control.framesOfKind("painted")).toEqual([]);
+          stream.emit(
+            {
+              ...confirmation,
+              confirmationId: "range-confirmation-next",
+              cut: { ...confirmation.cut, anchor, anchorOrdinal: 2, window: 1 },
+            },
+            null,
+          );
+          streamOpeningRead(
+            stream,
+            source,
+            chatLoadRangeRequestSchema.parse(ask?.request),
+          );
+          expect(pane.surface().phase).toBe("confirmed");
+          expect(pane.surface().cut?.anchor).toBe(anchor);
+        } finally {
+          pane.dispose();
+        }
+      },
+    );
+
+    it("does not let a stale pool barrier materialize an already-covered anchor", async () => {
+      const pane = beginOpening(true, 1);
+      try {
+        await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+        const { stream, control } = pane;
+        const source = view("Current pool opening");
+        installOpeningPreview(pane, source);
+        streamOpeningSnapshot(stream, source, true, 1);
+        streamOpeningRead(stream, source, occurrence);
+        pane.surface().anchor(
+          JSON.stringify({
+            kind: "message",
+            messageId: source.entries[2].rowId,
+          }),
+        );
+        expect(control.framesOfKind("anchor")).toHaveLength(1);
+
+        stream.emit(openingConfirmation(source, true), null);
+        streamOpeningRead(stream, source, {
+          ...occurrence,
+          requestId: "opening-new-selection",
+          fromOrdinal: 2,
+          toOrdinal: 2,
+        });
+        expect(stream.framesOfKind("loadRange")).toHaveLength(1);
+        expect(stream.framesOfKind("loadRange")[0].request).toMatchObject({
+          fromOrdinal: 2,
+          toOrdinal: 2,
+        });
+        expect(pane.surface().phase).toBe("preview");
+        expect(control.framesOfKind("painted")).toEqual([]);
+      } finally {
+        pane.dispose();
+      }
+    });
+
+    it.each([false, true])(
+      "retires deferred material if the current source changes epoch (pool: %s)",
+      async (pool) => {
+        const pane = beginOpening(pool, null);
+        try {
+          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          const { stream, control } = pane;
+          const source = view("An anchor from the prior epoch");
+          streamOpeningSnapshot(stream, source, pool, 1);
+          streamOpeningSnapshot(stream, source, pool, 1);
+          streamOpeningRead(stream, source, occurrence);
+          const ask = stream.framesOfKind("loadRange");
+          expect(ask).toHaveLength(1);
+          const request = chatLoadRangeRequestSchema.parse(ask[0].request);
+          stream.emit(openingConfirmation(source, pool), null);
+          const previous = pane.surface();
+          expect(previous.phase).toBe("waiting");
+
+          streamOpeningSnapshot(stream, source, pool, 2);
+          expect(stream.closed).toBe(true);
+          streamOpeningRead(stream, source, request);
+          previous.onPaint();
+          expect(control.framesOfKind("painted")).toEqual([]);
+          expect(stream.framesOfKind("loadRange")).toEqual(ask);
+        } finally {
+          pane.dispose();
+        }
+      },
+    );
+
+    it("reuses a tracked read and starts fresh after a mismatched reply extent", () => {
+      const harness = boundHarness(() => true, undefined);
+      try {
+        const source = view("Only the exact request seats the anchor");
+        const cb = harness.callbacks();
+        const state = harness.handle.store.getState;
+        open(harness, source);
+        open(harness, source);
+        state().requestFindReadOrdinal(1);
+        const existing = latestRequest(harness);
+        state().requestFindReadOrdinal(null);
+        answerDecodedRange(cb, source, occurrence);
+        expect(harness.rangeRequests).toEqual([existing]);
+        expect(installed(harness)).toBeUndefined();
+
+        answerDecodedRange(cb, source, existing);
+        expect(installed(harness)).toMatchObject({
+          text: "Only the exact request seats the anchor",
+        });
+        answerDecodedRange(cb, source, {
+          ...occurrence,
+          requestId: "opening-missing-four",
+          fromOrdinal: 4,
+          toOrdinal: 4,
+        });
+        const fresh = latestRequest(harness);
+        expect(fresh).toMatchObject({ fromOrdinal: 4, toOrdinal: 4 });
+        answerDecodedRange(cb, source, {
+          ...fresh,
+          fromOrdinal: 3,
+          toOrdinal: 4,
+        });
+        expect(proves(harness, source, 3)).toBe(false);
+        expect(proves(harness, source, 4)).toBe(false);
+        expect(harness.rangeRequests).toHaveLength(3);
+        answerDecodedRange(cb, source, latestRequest(harness));
+        const window = state().transcriptWindow;
+        expect(window.passiveFollowBodyFences.has(4)).toBe(false);
+        expect(
+          window.spans.some(
+            (span) =>
+              span.rowIds[4 - span.fromOrdinal] === source.entries[4].rowId,
+          ),
+        ).toBe(true);
+        expect(harness.rangeRequests).toHaveLength(3);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it("leaves opening debt at capacity and never evicts a passive or Find wait", () => {
+      const harness = boundHarness(() => true, undefined);
+      try {
+        const source = view("Current recovered body");
+        const cb = harness.callbacks();
+        const state = harness.handle.store.getState;
+        open(harness, source);
+        open(harness, source);
+        state().requestPassiveFollowBodyProof(
+          source.entries.length - 1,
+          "opening-tail-reader",
+        );
+        for (let ordinal = 2; ordinal < 9; ordinal += 1)
+          state().requestFindReadOrdinal(ordinal);
+        const waiting = [...harness.rangeRequests];
+        expect(waiting).toHaveLength(8);
+        answerDecodedRange(cb, source, occurrence);
+        answerDecodedRange(cb, source, occurrence);
+        expect(harness.rangeRequests).toEqual(waiting);
+        expect(installed(harness)).toBeUndefined();
+
+        answerDecodedRange(cb, source, waiting[0]);
+        expect(harness.rangeRequests).toHaveLength(9);
+        const repair = latestRequest(harness);
+        expect(repair).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+        answerDecodedRange(cb, source, waiting[1]);
+        answerDecodedRange(cb, source, waiting[7]);
+        expect(proves(harness, source, waiting[1].fromOrdinal)).toBe(true);
+        expect(proves(harness, source, waiting[7].fromOrdinal)).toBe(true);
+        answerDecodedRange(cb, source, repair);
+        expect(installed(harness)).toMatchObject({
+          text: "Current recovered body",
+        });
+        expect(proves(harness, source, 1)).toBe(true);
+        expect(harness.rangeRequests).toHaveLength(9);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it.each([
+      "new selection",
+      "confirmation",
+      "new epoch",
+      "lost replies",
+    ] as const)("retires opening recovery on %s", (order) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      let openingWindow = 0;
+      let confirmed = false;
+      const harness = boundHarness(
+        () => !confirmed,
+        () => openingWindow,
+      );
+      try {
+        const source = view("Opening request body");
+        const cb = harness.callbacks();
+        open(harness, source);
+        open(harness, source);
+        answerDecodedRange(cb, source, occurrence);
+        const first = latestRequest(harness);
+        expect(first).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+        if (order === "lost replies") {
+          vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+          const retry = latestRequest(harness);
+          expect(retry.requestId).not.toBe(first.requestId);
+          expect(harness.rangeRequests).toHaveLength(2);
+          answerDecodedRange(cb, source, first);
+          expect(installed(harness)).toBeUndefined();
+          vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS * 2);
+          answerDecodedRange(cb, source, retry);
+          answerDecodedRange(cb, source, {
+            ...occurrence,
+            requestId: "opening-repeated-hint",
+          });
+          expect(harness.rangeRequests).toHaveLength(2);
+        } else {
+          if (order === "new selection") openingWindow += 1;
+          else if (order === "confirmation") confirmed = true;
+          else {
+            cb.onIndexChanged({
+              kind: "indexChanged",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              epoch: 2,
+              rowCount: source.entries.length,
+              indexRevision: 1,
+              changes: [{ type: "reindexed" }],
+            });
+          }
+          answerDecodedRange(cb, source, first);
+          vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS * 2);
+          expect(harness.rangeRequests).toHaveLength(1);
+        }
+        expect(installed(harness)).toBeUndefined();
+      } finally {
+        harness.handle.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("continues the current opening with distinct frame IDs after repeated offers", () => {
+      const harness = boundHarness(() => true, undefined);
+      try {
+        const current = view("Opening row");
+        const cb = harness.callbacks();
+        const state = harness.handle.store.getState;
+        open(harness, current);
+        const sequence = state().transcriptHydrationSequence;
+        for (let index = 0; index < 54; index += 1) {
+          answerDecodedRange(cb, current, {
+            ...occurrence,
+            requestId: `opening-offer-${index}`,
+          });
+        }
+        expect(installed(harness)).toMatchObject({ text: "Opening row" });
+        expect(state().transcriptHydrationSequence).toBe(sequence + 54);
+        answerDecodedRange(cb, current, {
+          ...occurrence,
+          requestId: "opening-offer-53",
+        });
+        expect(state().transcriptHydrationSequence).toBe(sequence + 54);
+        expect(harness.rangeRequests).toEqual([]);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it.each([
+      "a live write",
+      "an index revision",
+      "a replacement snapshot",
+      "an accepted opening confirmation",
+    ] as const)(
+      "keeps the opening body cold when an earlier opener arrives after %s",
+      (order) => {
+        let openingConfirmed = false;
+        const harness = boundHarness(() => !openingConfirmed, undefined);
+        try {
+          const old = view("Older cold opening");
+          const current = view("Current cold opening");
+          const cb = harness.callbacks();
+          const state = harness.handle.store.getState;
+          open(harness, old);
+          if (order === "a live write") {
+            raiseActiveTurn(cb, turnId);
+            cb.onBlockDelta({
+              kind: "blockDelta",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              event: {
+                type: "text.delta",
+                blockId,
+                delta: " later",
+                timestamp: 3,
+              },
+            });
+            completeActiveTurn(cb);
+          } else if (order === "an index revision") {
+            deliverUpdate(cb, current.entries.length, 1, current.entries[1]);
+          } else if (order === "a replacement snapshot") {
+            open(harness, current);
+          } else {
+            openingConfirmed = true;
+          }
+          state().requestFindReadOrdinal(1);
+          const currentRead = latestRequest(harness);
+          expect(currentRead).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+          const requests = harness.rangeRequests.length;
+          const hydration = state().transcriptHydrationSequence;
+          answerDecodedRange(cb, old, occurrence);
+          expect(installed(harness)).toBeUndefined();
+          expect(proves(harness, old, 1)).toBe(false);
+          expect(state().transcriptHydrationSequence).toBe(hydration);
+          expect(harness.rangeRequests).toHaveLength(requests);
+
+          answerDecodedRange(cb, current, currentRead);
+          expect(installed(harness)).toMatchObject({
+            text: "Current cold opening",
+          });
+          state().requestFindReadOrdinal(null);
+          const tailOrdinal = current.entries.length - 1;
+          state().requestPassiveFollowBodyProof(
+            tailOrdinal,
+            "opening-tail-reader",
+          );
+          const tail = latestRequest(harness);
+          expect(tail).toMatchObject({
+            fromOrdinal: tailOrdinal,
+            toOrdinal: tailOrdinal,
+          });
+          answerDecodedRange(cb, current, tail);
+          expect(proves(harness, current, 1)).toBe(true);
+
+          const requestCount = harness.rangeRequests.length;
+          const accepted = state().transcriptHydrationSequence;
+          answerDecodedRange(cb, old, occurrence);
+          expect(installed(harness)).toMatchObject({
+            text: "Current cold opening",
+          });
+          expect(proves(harness, current, 1)).toBe(true);
+          expect(state().transcriptHydrationSequence).toBe(accepted);
+          expect(harness.rangeRequests).toHaveLength(requestCount);
+        } finally {
+          harness.handle.dispose();
+        }
+      },
+    );
+  });
 
   it.each(["current", "refresh", "cancel", "lost twice"] as const)(
     "bounds saved-part destination proof to the indexed final row (%s)",

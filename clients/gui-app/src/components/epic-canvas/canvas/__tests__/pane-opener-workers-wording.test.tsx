@@ -28,13 +28,9 @@ vi.mock("@/components/command-palette/command-palette-context", () => ({
   }),
 }));
 
-function workerRow(
-  id: string,
-  label: string,
-  activity: "turn" | "background" | "idle",
-): CommandItem {
+function leafItem(id: string, label: string): CommandItem {
   return {
-    id: `open:chats:${id}`,
+    id,
     label,
     description: null,
     keywords: [label],
@@ -44,6 +40,16 @@ function workerRow(
     actionId: null,
     subpage: null,
     run: () => undefined,
+  };
+}
+
+function workerRow(
+  id: string,
+  label: string,
+  activity: "turn" | "background" | "idle",
+): CommandItem {
+  return {
+    ...leafItem(`open:chats:${id}`, label),
     agentTreeRow: {
       nodeId: id,
       depth: 0,
@@ -51,26 +57,27 @@ function workerRow(
       hasChildren: false,
       activity,
     },
+    openerChatRow: {
+      kind: "worker",
+      chatId: id,
+      appearance: null,
+      ownerLabel: null,
+      archived: false,
+      activity,
+      parentBot: null,
+    },
   };
 }
 
-// The Workers sub-page's own data hook needs a live task; the rows it returns
-// are the only thing this file stands in for. The real opener source supplies
-// the root categories.
+// The sub-pages' own data hooks need a live task; the rows they return are the
+// only thing this file stands in for. The real opener source supplies the root
+// categories.
 vi.mock("@/lib/commands/sources/open/agents-subpage", () => ({
+  useBotsOpenerItems: (): ReadonlyArray<CommandItem> => [
+    leafItem("open:chats:new", "New bot"),
+  ],
+  useThreadsOpenerItems: (): ReadonlyArray<CommandItem> => [],
   useAgentsOpenerItems: (): ReadonlyArray<CommandItem> => [
-    {
-      id: "open:chats:new",
-      label: "New agent (messages)",
-      description: null,
-      keywords: ["new"],
-      group: "open",
-      scope: "actions",
-      shortcut: null,
-      actionId: null,
-      subpage: null,
-      run: () => undefined,
-    },
     workerRow("w-idle", "Idle worker", "idle"),
     workerRow("w-turn", "Running worker", "turn"),
     workerRow("w-bg", "Background worker", "background"),
@@ -95,28 +102,44 @@ function renderOpener(): void {
 }
 
 describe("PaneOpener Workers wording", () => {
-  it("names the root rows Workers and Worker office, never Agents", () => {
+  it("names the conversation rows Bots, Threads, Workers and Worker office, never Agents", () => {
     renderOpener();
 
-    expect(screen.getByText("Workers")).not.toBeNull();
-    expect(screen.getByText("Worker office")).not.toBeNull();
+    for (const name of ["Bots", "Threads", "Workers", "Worker office"]) {
+      expect(screen.getByRole("option", { name })).not.toBeNull();
+    }
     expect(screen.queryByText("Agents")).toBeNull();
     expect(screen.queryByText("Agent office")).toBeNull();
   });
 
-  it("drills into Workers with its own placeholder and worker status labels", () => {
+  it("drills into Workers with its own placeholder, no creation row, and status labels only for working rows", () => {
     renderOpener();
 
-    fireEvent.click(screen.getByText("Workers"));
+    fireEvent.click(screen.getByRole("option", { name: "Workers" }));
 
     expect(screen.getByPlaceholderText("Workers")).not.toBeNull();
-    expect(screen.getByRole("status", { name: "Worker idle" })).not.toBeNull();
+    for (const name of [
+      "Idle worker",
+      "Running worker · Working",
+      "Background worker · Working in background",
+    ]) {
+      expect(screen.getByRole("option", { name })).not.toBeNull();
+    }
+    expect(screen.getByRole("status", { name: "Working" })).not.toBeNull();
     expect(
-      screen.getByRole("status", { name: "Worker in progress" }),
+      screen.getByRole("status", { name: "Working in background" }),
     ).not.toBeNull();
-    expect(
-      screen.getByRole("status", { name: "Worker working in background" }),
-    ).not.toBeNull();
-    expect(screen.queryByRole("status", { name: /^Agent / })).toBeNull();
+    expect(screen.getAllByRole("status")).toHaveLength(2);
+    expect(screen.queryByText("New agent (messages)")).toBeNull();
+    expect(screen.queryByText("New bot")).toBeNull();
+  });
+
+  it("offers New bot on the Bots page instead", () => {
+    renderOpener();
+
+    fireEvent.click(screen.getByRole("option", { name: "Bots" }));
+
+    expect(screen.getByPlaceholderText("Bots")).not.toBeNull();
+    expect(screen.getByRole("option", { name: "New bot" })).not.toBeNull();
   });
 });

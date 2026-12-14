@@ -26,7 +26,6 @@ import type {
   DesktopPublishedHostSnapshot,
 } from "../../ipc-contracts/host-types";
 import {
-  isCurrentHostWebsocketUrl,
   readPublishedHostPresence,
   type PublishedHostPresence,
   type PublishedProcessIdentityQuery,
@@ -71,7 +70,6 @@ const HOST_READY_TIMEOUT_MS = 60_000;
 const HOST_READY_MAX_WAIT_MS = 15 * 60_000;
 const HOST_POLL_INTERVAL_MS = 250;
 const HOST_ENDPOINT_CHECK_TIMEOUT_MS = 750;
-const CLI_START_STOP_TIMEOUT_MS = 60_000;
 /**
  * Backoff ladder for re-probing a pid.json that is present but whose
  * endpoint didn't answer. The pid-file watcher is edge-triggered on file

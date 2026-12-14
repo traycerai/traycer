@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { markdownToPlainText } from "@/lib/markdown/markdown-to-plain-text";
+import {
+  markdownToPlainText,
+  markdownToPlainTextBlocks,
+} from "@/lib/markdown/markdown-to-plain-text";
 
 describe("markdownToPlainText", () => {
   it("drops heading markers and keeps the heading text", () => {
@@ -129,5 +132,21 @@ describe("markdownToPlainText character references", () => {
     // Out of Unicode range, and a lone surrogate: not characters.
     expect(markdownToPlainText("&#x110000;")).toBe("&#x110000;");
     expect(markdownToPlainText("&#xD800;")).toBe("&#xD800;");
+  });
+});
+
+describe("markdownToPlainTextBlocks", () => {
+  it("returns separate block entries for a list, a blockquote, and a literal middle-dot separator", () => {
+    expect(markdownToPlainTextBlocks("- first\n- second")).toEqual([
+      "first",
+      "second",
+    ]);
+    expect(markdownToPlainTextBlocks("> quoted one\n>\n> quoted two")).toEqual([
+      "quoted one",
+      "quoted two",
+    ]);
+    expect(
+      markdownToPlainTextBlocks("API · deploy failed\n\nNext step"),
+    ).toEqual(["API · deploy failed", "Next step"]);
   });
 });

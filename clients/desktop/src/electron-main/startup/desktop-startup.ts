@@ -774,6 +774,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   });
   await desktopStateStore.load();
   const authSession = new DesktopAuthSession();
+  const desktopStateAdmissions = new DesktopStateAdmissions(authSession);
   // A released computer main remembered was the person's who signed out.
   authSession.on("change", (session) => {
     if (session.status !== "signed-in") processReleasedHosts.forgetAll();
@@ -1077,6 +1078,13 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
+  const stopLandingAccounts = perWindowState.followAccounts(
+    desktopStateAdmissions,
+  );
+  const refreshVerifiedLanding = (): void => {
+    if (authSession.get().verified) perWindowState.refreshLandingAccounts();
+  };
+  authSession.on("change", refreshVerifiedLanding);
   livePerWindowState = perWindowState;
   // Before any window reads its drafts: a delivered draft is never served.
   perWindowState.bindDeliveredLandingDrafts(landingSends);
@@ -1118,6 +1126,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     const roots = new Set<string>();
     hexHashesIn(perWindowState.allSnapshots(), roots);
     hexHashesIn(desktopStateStore.getWindowSnapshots(), roots);
+    hexHashesIn(desktopStateStore.allLandingRoots(), roots);
     return roots;
   });
   // Every unsent draft's images, as the draft records name them.
@@ -1312,8 +1321,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     quitState: shellQuitState,
   });
   bridge.install();
-  const desktopStateAdmissions = new DesktopStateAdmissions(authSession);
   bridge.disposeFns.push(() => {
+    authSession.off("change", refreshVerifiedLanding);
+    stopLandingAccounts();
     desktopStateAdmissions.dispose();
   });
   bridge.installDesktopState(
@@ -1323,6 +1333,13 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   );
   bridge.installDraftImages(draftImageStore);
   bridge.installUndeliveredSends(undeliveredSends);
+  bridge.installPendingLandingReturn(
+    desktopStateAdmissions,
+    perWindowState,
+    desktopStateService,
+    undeliveredSends,
+    draftImageStore,
+  );
   bridge.installLandingSends(landingSends, perWindowState);
   bridge.disposeFns.push(() => {
     stopSharedAccountRetirement();

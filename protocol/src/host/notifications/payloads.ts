@@ -228,6 +228,14 @@ export const hostNotificationChatStoppedPayloadSchema = lazySchema(() =>
       reason: z.string().optional(),
       providerId: z.string().optional(),
       occurrenceId: idSchema.optional(),
+      personReply: z
+        .object({
+          preview: z.string(),
+          burstAt: z.number().int().optional(),
+          blockId: idSchema.optional(),
+          count: z.number().int().positive(),
+        })
+        .optional(),
       messageId: idSchema.optional(),
       eventId: idSchema.optional(),
       backgroundWorkRunning: z.boolean().optional(),

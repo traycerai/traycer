@@ -59,8 +59,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `pool-only` - what no host serves: the environment arm
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
- *   (`chat.serving.subscribe`), the server's published fact. Always the pool
- *   in a build with one.
+ *   (`chat.serving.subscribe`), and the owner-qualified at-rest stream
+ *   (`chat.boundAtRest`). Always the pool in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor methods `host.status` and
@@ -111,9 +111,19 @@ export type HostRpcRoute =
   | "target-host-live-pool-at-rest";
 
 export type HostUnaryRpcMethod = keyof HostRpcRegistry & string;
+
+/** Retained in the protocol for older peers; these have no client route. */
+export const RETAINED_SKILL_CONFIGURATION_METHODS = [
+  "environment.configuration.skills.list",
+  "environment.configuration.skills.remove",
+  "environment.configuration.skills.setPolicy",
+  "environment.configuration.skills.setProviders",
+] as const;
+
 export type ClientHostUnaryRpcMethod = Exclude<
   HostUnaryRpcMethod,
-  keyof typeof PROFILE_SYNC_LINK_RPC_METHODS
+  | keyof typeof PROFILE_SYNC_LINK_RPC_METHODS
+  | (typeof RETAINED_SKILL_CONFIGURATION_METHODS)[number]
 >;
 export type HostStreamRpcMethod = keyof HostStreamRpcRegistry & string;
 
@@ -240,10 +250,6 @@ const TEAM_COMPUTER_ENVIRONMENT_METHODS: ReadonlySet<string> = new Set([
   "environment.configuration.guide.get",
   "environment.configuration.guide.reset",
   "environment.configuration.guide.set",
-  "environment.configuration.skills.list",
-  "environment.configuration.skills.remove",
-  "environment.configuration.skills.setPolicy",
-  "environment.configuration.skills.setProviders",
   "environment.configuration.skills.upload",
 ]);
 
@@ -723,8 +729,11 @@ export const HOST_UNARY_RPC_ROUTES = {
   // list and the host scope read every row's binding here,
   // without a connection to each host.
   "environment.binding.read": "account-wide",
-  // The configuration's room: its guide and skills, read and written with no
-  // host running the configuration.
+  // Built-in skill reads go to the computer the caller targets.
+  "environment.builtInSkills.list": "target-host",
+  "environment.builtInSkills.read": "target-host",
+  // The configuration's room: its guide, read and written with no host running
+  // the configuration.
   "environment.configuration.guide.get": "account-wide",
   "environment.configuration.guide.reset": "account-wide",
   "environment.configuration.guide.set": "account-wide",
@@ -741,25 +750,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.configuration.mcpServers.put": "account-wide",
   "environment.configuration.mcpServers.setEnabled": "account-wide",
   "environment.configuration.policy.put": "account-wide",
-  // An import fetches a skill's source and writes it, which only a host
-  // serving the configuration does: the page sends it to its viewing host.
   "environment.configuration.skills.import": "target-host",
-  "environment.configuration.skills.list": "account-wide",
-  "environment.configuration.skills.remove": "account-wide",
-  // A built-in's restore writes this host build's skill files, which only a
-  // host serving the configuration holds: the page sends it to its viewing
-  // host.
   "environment.configuration.skills.restoreBundled": "target-host",
-  // A search of the public skills directory, from the host the page reads
-  // from: the directory answers no browser's cross-origin read.
   "environment.configuration.skills.search": "target-host",
-  "environment.configuration.skills.setPolicy": "account-wide",
-  "environment.configuration.skills.setProviders": "account-wide",
-  // What only the serving host knows of the skills (its build, its checks of
-  // each skill's source), beside the pool's list: its viewing host.
   "environment.configuration.skills.state": "target-host",
-  // A skill's update writes its upstream's files, which only a host serving
-  // the configuration holds: the page sends it to its viewing host.
   "environment.configuration.skills.update": "target-host",
   "environment.configuration.skills.upload": "account-wide",
   "environment.history": "account-wide",
@@ -1138,6 +1132,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "browser.screencast": "target-host",
   "browser.sessions": "target-host",
   "canvas.subscribe": "target-host",
+  "chat.boundAtRest": "pool-only",
   "chat.draftPrestart.subscribe": "target-host",
   "chat.serving.subscribe": "pool-only",
   "chat.subscribe": "target-host-live-pool-at-rest",
@@ -1146,6 +1141,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "cloud.recovered.subscribe": "target-host",
   "drafts.subscribe": "target-host",
   "epic.communicationGraph.subscribe": "target-host",
+  "epic.openView": "addressed-peer",
   "epic.state.subscribe": "addressed-peer",
   "epic.status.subscribe": "addressed-peer",
   "epic.subscribe": "target-host",
@@ -1165,6 +1161,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "host.notifications.feed.subscribe": "target-host",
   "host.notifications.subscribe": "target-host",
   "host.sandbox.egress.subscribe": "target-host",
+  "host.taskAccess.watch": "target-host",
   "host.tunnel.open": "target-host",
   "loopbackTunnel.openForSession": "target-host",
   "managedCommand.subscribeOutput": "target-host",

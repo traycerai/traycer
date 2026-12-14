@@ -5416,7 +5416,9 @@ describe("the queued-send strip once its sandbox is proved gone", () => {
       const id = await useStagedSandboxStore
         .getState()
         .requestRetry(SURFACE, "user-1", action);
-      if (id === null) throw new Error("the request was not recorded");
+      // A retry aimed at a sandbox proved gone is never recorded.
+      if (gone) expect(id).toBeNull();
+      else if (id === null) throw new Error("the request was not recorded");
       mount();
       await settleAsyncWork();
 

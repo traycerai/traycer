@@ -31,13 +31,14 @@ import {
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
+// A marked send's record is written through main; legacy sends reach the store as before.
 import {
   pendingSandboxStageRunAllowed,
   holdPendingSandboxStageObservation,
   pendingSandboxStageObservation,
   recordPendingSandboxStageCreated,
   markPendingSandboxStageRowSeen,
-} from "@/stores/sandboxes/pending-sandbox-send-store";
+} from "@/lib/sandboxes/pending-stage-authority";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
@@ -122,7 +123,8 @@ export interface StagedSandboxRunDeps {
     | "getTeamEnvironment"
     | "listSandboxes"
     | "runSandboxVerb"
-  >;
+  > &
+    Partial<Pick<AuthService, "getStagedCreateCleanupOwner">>;
   readonly directory: HostDirectoryService;
   /** Tells the shell this account's host fleet changed (`requestFleetRefresh`). */
   readonly refreshFleet: () => void;
@@ -641,6 +643,20 @@ async function startStagedRun(
   return made;
 }
 
+/** The stage is still creating this exact target for this request. */
+function creatingStageHolds(
+  stage: StagedSandbox | null,
+  clientRequestId: string,
+  target: StagedSandboxTarget,
+): boolean {
+  return (
+    stage !== null &&
+    stage.phase === "creating" &&
+    stage.clientRequestId === clientRequestId &&
+    stage.target === target
+  );
+}
+
 async function startTarget(
   run: StagedRun,
   target: StagedSandboxTarget,
@@ -670,10 +686,19 @@ async function startTarget(
       missingRowAfter: null,
     };
   }
+  if (
+    !creatingStageHolds(readStagedSandbox(surfaceKey), clientRequestId, target)
+  )
+    return null;
   // Give an older persisted blank stage one name, retained across retries.
   const name = stagedSandboxName(target.name);
   if (name !== target.name) {
-    useStagedSandboxStore.getState().setTarget(surfaceKey, { ...target, name });
+    const named = { ...target, name };
+    useStagedSandboxStore.getState().setTarget(surfaceKey, named);
+    if (
+      !creatingStageHolds(readStagedSandbox(surfaceKey), clientRequestId, named)
+    )
+      return null;
   }
   const request = stagedSandboxCreateRequest(
     target.shape,
@@ -815,6 +840,14 @@ function retainCreateForCleanup(
   request: SandboxCreateRequest,
   deps: StagedSandboxRunDeps,
 ): Promise<SandboxCreateFetchResult> {
+  const cleanupOwner =
+    deps.auth.getStagedCreateCleanupOwner?.(session.userId) ?? null;
+  const currentForCleanup = (signingOut: boolean): boolean =>
+    sandboxSessionCurrent(session, deps.auth) ||
+    (signingOut &&
+      cleanupOwner !== null &&
+      settledForStartingAccount(session) &&
+      deps.auth.getStagedCreateCleanupOwner?.(session.userId) === cleanupOwner);
   const observe = trackStagedCreate(
     surfaceKey,
     clientRequestId,
@@ -824,7 +857,7 @@ function retainCreateForCleanup(
         return;
       const { sandboxId, hostId, state } = created;
       const orphaned = () =>
-        sandboxSessionCurrent(session, deps.auth) &&
+        currentForCleanup(signingOut) &&
         !sandboxPickedForUse(sandboxId, hostId);
       if (!orphaned()) return;
       if (signingOut) {

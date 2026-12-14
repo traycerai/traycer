@@ -64,7 +64,7 @@ export function usePaletteScrollReset(
   return { listRef, handleQueryChange };
 }
 
-type PalettePageDirection = "up" | "down";
+export type PalettePageDirection = "up" | "down";
 
 function pointerMoveEvent(): Event {
   if (typeof PointerEvent === "function") {
@@ -73,14 +73,15 @@ function pointerMoveEvent(): Event {
   return new MouseEvent("pointermove", { bubbles: true });
 }
 
-export function movePaletteSelectionByPage(
+/** The row one visible page above or below the selected row. */
+export function paletteRowOnePageAway(
   list: HTMLElement,
   direction: PalettePageDirection,
-): void {
+): HTMLElement | null {
   const items = Array.from(
     list.querySelectorAll<HTMLElement>('[data-slot="command-item"]'),
   ).filter((el) => el.closest("[hidden]") === null);
-  if (items.length === 0) return;
+  if (items.length === 0) return null;
 
   const rowHeight = items[0]?.offsetHeight || 36;
   const pageSize = Math.max(1, Math.floor(list.clientHeight / rowHeight) - 1);
@@ -93,8 +94,15 @@ export function movePaletteSelectionByPage(
   const from = selectedIndex === -1 ? unselectedAnchor : selectedIndex;
   const delta = direction === "down" ? pageSize : -pageSize;
   const targetIndex = Math.min(items.length - 1, Math.max(0, from + delta));
-  const target = items[targetIndex];
+  return items[targetIndex];
+}
 
+export function movePaletteSelectionByPage(
+  list: HTMLElement,
+  direction: PalettePageDirection,
+): void {
+  const target = paletteRowOnePageAway(list, direction);
+  if (target === null) return;
   target.dispatchEvent(pointerMoveEvent());
   target.scrollIntoView({ block: "nearest" });
 }
@@ -144,6 +152,40 @@ export function paletteFilter(
   // rows - whose keyword is the workspace-relative path - would vanish. Treat a
   // trailing-sub-path match as a top hit so the pasted file sorts to the top.
   return keywords.some((keyword) => matchesPathQuery(query, keyword)) ? 1 : 0;
+}
+
+/** The text a row is matched on: what cmdk scores as its value + keywords. */
+export interface RankHaystack {
+  readonly value: string;
+  readonly keywords: ReadonlyArray<string>;
+}
+
+export function rankScore(haystack: RankHaystack, query: string): number {
+  return paletteFilter(
+    haystack.value.trim(),
+    query,
+    haystack.keywords.map((keyword) => keyword.trim()),
+  );
+}
+
+/**
+ * The rows that match `query`, best `paletteFilter` score first and ties in
+ * the given order: the order cmdk's own filter produces for a fresh list.
+ */
+export function rankRows<T>(
+  rows: ReadonlyArray<T>,
+  query: string,
+  haystack: (row: T) => RankHaystack,
+): ReadonlyArray<T> {
+  return rows
+    .map((row, index) => ({
+      row,
+      index,
+      score: rankScore(haystack(row), query),
+    }))
+    .filter((entry) => entry.score > 0)
+    .sort((left, right) => right.score - left.score || left.index - right.index)
+    .map((entry) => entry.row);
 }
 
 export interface PaletteControllerArgs {

@@ -272,6 +272,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason: "Local composer draft IDs whose edits main has admitted",
     },
+  "desktop/src/electron-main/desktop-state/landing-send-store.ts::stagedLineageInFlight":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Local draft IDs with a retirement write in progress. Each ID leaves the set when its write settles.",
+    },
   "desktop/src/electron-main/desktop-state/undelivered-sends-store.ts::tombstoneWriters":
     {
       class: "NOT-AN-ANSWER",

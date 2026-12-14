@@ -210,23 +210,30 @@ function isUsableNamedAccount(
   );
 }
 
+/** Resolve a remembered id on the target computer, including a folded alias. */
+export function usableNamedProfileId(
+  provider: DefaultAccountSources,
+  profileId: string | null,
+): string | null {
+  if (profileId === null) return null;
+  const matches = provider.profiles.filter(
+    (profile) =>
+      isUsableNamedAccount(profile) &&
+      (profile.profileId === profileId || profile.aliases?.includes(profileId)),
+  );
+  return matches.length === 1 ? matches[0].profileId : null;
+}
+
 /** A new agent's automatic account, in the order of the target's profile list. */
 export function defaultProfileForSignedOutTerminal(
   provider: DefaultAccountSources,
   rememberedProfileId: string | null,
 ): string | null {
   if (!isProviderAmbientSignedOut(provider)) return null;
-  const usable = provider.profiles.filter(isUsableNamedAccount);
-  const remembered =
-    rememberedProfileId === null
-      ? []
-      : usable.filter(
-          (profile) =>
-            profile.profileId === rememberedProfileId ||
-            profile.aliases?.includes(rememberedProfileId) === true,
-        );
   return (
-    (remembered.length === 1 ? remembered[0] : usable[0])?.profileId ?? null
+    usableNamedProfileId(provider, rememberedProfileId) ??
+    provider.profiles.find(isUsableNamedAccount)?.profileId ??
+    null
   );
 }
 

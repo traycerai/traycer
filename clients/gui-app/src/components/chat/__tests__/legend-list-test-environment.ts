@@ -115,6 +115,7 @@ function rectOf(x: number, y: number, width: number, height: number): DOMRect {
 function isListItemShell(element: HTMLElement): boolean {
   return (
     element.hasAttribute("data-message-id") ||
+    element.hasAttribute("data-courier-row-box") ||
     element.dataset.testid === "chat-transcript-placeholder-row" ||
     element.hasAttribute("data-index")
   );
@@ -123,11 +124,12 @@ function isListItemShell(element: HTMLElement): boolean {
 /**
  * LegendList wraps every row in its own absolutely-positioned container and
  * measures THAT element, so the container has to report its row's height
- * here. A container is only ever a single row's wrapper, so matching on the
- * first element child is exact - the scroll container holds the content
- * container, never a row, and so never matches. Without this, a row's
- * wrapper falls through to the viewport height below and the list's content
- * size (and with it `isAtEnd`) diverges from the DOM it is measuring.
+ * here. A container is only ever a single row's wrapper (a bots-view row sits
+ * inside a `data-courier-row-box` box), so matching on the first element child
+ * is exact - the scroll container holds the content container, never a row,
+ * and so never matches. Without this, a row's wrapper falls through to the
+ * viewport height below and the list's content size (and with it `isAtEnd`)
+ * diverges from the DOM it is measuring.
  */
 export function listItemShellFor(element: HTMLElement): HTMLElement | null {
   if (isListItemShell(element)) return element;

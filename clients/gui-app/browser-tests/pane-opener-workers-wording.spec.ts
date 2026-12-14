@@ -7,7 +7,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 test.use({ viewport: { width: 900, height: 640 } });
 
-test("the pane opener lists Workers and Worker office", async ({
+test("the pane opener lists Bots, Threads, Workers and Worker office", async ({
   page,
 }, testInfo) => {
   await page.goto(fixture("pane-opener-workers-wording"));
@@ -15,10 +15,9 @@ test("the pane opener lists Workers and Worker office", async ({
   await expect(
     opener.getByRole("combobox", { name: "Open into pane" }),
   ).toBeVisible();
-  await expect(opener.getByText("Workers", { exact: true })).toBeVisible();
-  await expect(
-    opener.getByText("Worker office", { exact: true }),
-  ).toBeVisible();
+  for (const name of ["Bots", "Threads", "Workers", "Worker office"]) {
+    await expect(opener.getByRole("option", { name })).toBeVisible();
+  }
   await expect(opener.getByText("Agents", { exact: true })).toHaveCount(0);
   await expect(opener.getByText("Agent office", { exact: true })).toHaveCount(
     0,
@@ -32,25 +31,30 @@ test("the pane opener lists Workers and Worker office", async ({
   });
 });
 
-test("the Workers sub-page names each worker's status", async ({
+test("the Workers sub-page names only working rows and offers no creation row", async ({
   page,
 }, testInfo) => {
   await page.goto(fixture("pane-opener-workers-wording"));
   const opener = page.getByTestId("pane-opener");
-  await opener.getByText("Workers", { exact: true }).click();
+  await opener.getByRole("option", { name: "Workers" }).click();
 
   await expect(opener.getByPlaceholder("Workers")).toBeVisible();
   for (const title of ["Idle worker", "Running worker", "Background worker"]) {
     await expect(opener.getByText(title, { exact: true })).toBeVisible();
   }
-  for (const status of [
-    "Worker idle",
-    "Worker in progress",
-    "Worker working in background",
-  ]) {
-    await expect(opener.getByRole("status", { name: status })).toBeVisible();
-  }
-  await expect(opener.getByText("New agent (messages)")).toBeVisible();
+  await expect(
+    opener.getByRole("status", { name: "Working", exact: true }),
+  ).toBeVisible();
+  await expect(
+    opener.getByRole("status", { name: "Working in background" }),
+  ).toBeVisible();
+  await expect(opener.getByRole("status")).toHaveCount(2);
+  await expect(opener.getByText("New agent (messages)")).toHaveCount(0);
+  await expect(opener.getByText("New bot")).toHaveCount(0);
+
+  await opener.getByRole("button", { name: "Back" }).click();
+  await opener.getByRole("option", { name: "Bots" }).click();
+  await expect(opener.getByRole("option", { name: "New bot" })).toBeVisible();
 
   await nextFrames(page, 2);
   const shot = await page.screenshot();
@@ -66,7 +70,7 @@ test("choosing Worker office opens a tab named Worker office", async ({
   await page.goto(fixture("pane-opener-workers-wording"));
   await page
     .getByTestId("pane-opener")
-    .getByText("Worker office", { exact: true })
+    .getByRole("option", { name: "Worker office" })
     .click();
 
   await expect(page.getByRole("tab", { name: "Worker office" })).toBeVisible();

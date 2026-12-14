@@ -44,7 +44,6 @@ import {
   browserPrimaryRemovalGeneration,
   browserPrimarySiteRemovedSince,
   browserPrimaryUnsentRemovalSites,
-  createBrowserViewWebPreferences,
   cancelBrowserViewDownload,
   clearBrowserViewPendingCertificateError,
   discardHeldBrowserViewDownloads,
@@ -1621,6 +1620,15 @@ export function registerBrowserViewIpc(
       );
       if (!attached) throw new Error("Electron browser tab is not available.");
     },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.browserViewWaitForGuestFrame,
+    (event, payload) =>
+      manager.waitForGuestFrame(
+        readSenderWindowId(bridge, event),
+        browserViewIpcPayload.guestFrame.parse(payload),
+      ),
   );
 
   bridge.handleInvoke(

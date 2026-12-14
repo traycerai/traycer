@@ -474,6 +474,71 @@ test.describe("React on a bot's bubble", () => {
   });
 });
 
+// On a phone the actions are a toolbar its keys move along: every button in it,
+// React too, is reached by the arrow keys and none is a tab stop of its own.
+test.describe("React in a phone's bar of actions", () => {
+  const BAR =
+    '[data-testid="courier-touch-layer"] [data-testid="courier-bubble-line"]';
+
+  /** The tabIndex of each button in the bar, by its name. */
+  function barTabStops(page: Page): Promise<Record<string, number>> {
+    return page.evaluate((selector) => {
+      const stops: Record<string, number> = {};
+      for (const button of document.querySelectorAll(`${selector} button`)) {
+        stops[button.getAttribute("aria-label") ?? ""] = (
+          button as HTMLButtonElement
+        ).tabIndex;
+      }
+      return stops;
+    }, BAR);
+  }
+
+  for (const phone of [
+    { name: "phone 360", width: 360, height: 780 },
+    { name: "phone 390", width: 390, height: 844 },
+  ] as const) {
+    test.describe(phone.name, () => {
+      test.use({
+        viewport: { width: phone.width, height: phone.height },
+        isMobile: true,
+        hasTouch: true,
+        deviceScaleFactor: 1,
+      });
+
+      test("React is no tab stop of its own, when the bar opens and when the host's reactions come back", async ({
+        page,
+      }) => {
+        await openReactingFixture(page);
+        await page.getByText(/^Answer 3:/u).tap();
+        const bar = page.locator(BAR);
+        await expect(bar).toHaveCount(1);
+        await expect(
+          bar.getByRole("button", { name: "React", exact: true }),
+        ).toBeAttached();
+
+        const opened = await barTabStops(page);
+
+        expect(Object.keys(opened)).toContain("React");
+        expect(Object.values(opened).every((stop) => stop === -1)).toBe(true);
+
+        await page.evaluate(() => window.__reactionsProbe?.setHostMinor(55));
+        await expect(
+          bar.getByRole("button", { name: "React", exact: true }),
+        ).toHaveCount(0);
+        await page.evaluate(() => window.__reactionsProbe?.setHostMinor(56));
+        await expect(
+          bar.getByRole("button", { name: "React", exact: true }),
+        ).toBeAttached();
+
+        const restored = await barTabStops(page);
+
+        expect(Object.keys(restored)).toContain("React");
+        expect(Object.values(restored).every((stop) => stop === -1)).toBe(true);
+      });
+    });
+  }
+});
+
 // On touch the viewer's own mark takes taps a little beyond its edge, but never
 // those meant for the next person's mark beside it.
 test.describe("the viewer's mark on touch", () => {

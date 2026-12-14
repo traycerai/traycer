@@ -1,3 +1,5 @@
+import { telemetryEnabled } from "@/lib/perf/perf-telemetry";
+import { startTaskLink } from "@/lib/perf/task-open";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { QueryClient } from "@tanstack/react-query";
 import type { UseNavigateResult } from "@tanstack/react-router";
@@ -97,6 +99,7 @@ export interface ChatLinkPolicyDeps {
    */
   readonly computerOutOfReach: boolean;
   readonly navigate: UseNavigateResult<string>;
+  readonly resumeLink?: (land: () => void) => void;
   /**
    * The one tile-open seam (C1). The policy stays pure - the provider hands
    * in `useEpicTileNavigation().openTile` - and every link open here is a
@@ -136,6 +139,8 @@ export interface ChatLinkLifecycle {
   readonly isCurrent: (token: number) => boolean;
   /** Reports an async artifact resolve/fallback that produced no open. */
   readonly onAsyncFailure: () => void;
+  /** A required file was absent from every candidate, with no read errors. */
+  readonly onFileMissing?: () => void;
 }
 
 /** Synchronous boolean handler markdown anchors call for a file-shaped link. */
@@ -173,7 +178,9 @@ export type ChatLinkHandler = (
  * keyed reveal channel right before opening, so the tile scrolls to and
  * highlights the line; artifact links ignore it.
  */
-export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
+export function buildChatLinkPolicy(
+  policy: ChatLinkPolicyDeps,
+): ChatLinkHandler {
   return (link, lifecycle) => {
     if (link.isDirectory && artifactEpicIdFromLinkPath(link.path) === null)
       return false;
@@ -191,6 +198,19 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
     // the artifact tile. Root-prefix-agnostic so cross-machine links
     // (collaborators, second device, foreign home prefix) still match.
     const artifactEpicId = artifactEpicIdFromLinkPath(link.path);
+    const resumeLink = telemetryEnabled()
+      ? startTaskLink(artifactEpicId ?? policy.openEpicId)
+      : undefined;
+    // Each projection waiter or plain-file fallback belongs to this click.
+    const deps: ChatLinkPolicyDeps =
+      resumeLink === undefined
+        ? policy
+        : {
+            ...policy,
+            resumeLink,
+            openTile: (intent, provenance) =>
+              resumeLink(() => policy.openTile(intent, provenance)),
+          };
     if (artifactEpicId !== null && deps.activeHostId !== null) {
       // The RPC is async; the handler is sync. Kick off the resolve and claim
       // the click (`true`), opening once it settles.
@@ -298,20 +318,23 @@ export function openResolvedArtifact(
   // auto-open. A FRESH `focusedAt` per click ensures re-clicking after
   // closing the tab re-opens it (the auto-open effect dedups on
   // `epicId|focusArtifactId|focusedAt`).
-  navigateToTabIntent(
-    deps.navigate,
-    openOrFocusEpicIntent({
-      epicId: artifactEpicId,
-      focus: {
-        focusArtifactId: artifact.artifactId,
-        focusAgentPublicId: undefined,
-        focusedAt: Date.now(),
-        focusThreadId: undefined,
-        migrationSource: undefined,
-      },
-    }),
-    undefined,
-  );
+  const navigate = () =>
+    navigateToTabIntent(
+      deps.navigate,
+      openOrFocusEpicIntent({
+        epicId: artifactEpicId,
+        focus: {
+          focusArtifactId: artifact.artifactId,
+          focusAgentPublicId: undefined,
+          focusedAt: Date.now(),
+          focusThreadId: undefined,
+          migrationSource: undefined,
+        },
+      }),
+      undefined,
+    );
+  if (deps.resumeLink) deps.resumeLink(navigate);
+  else navigate();
 }
 
 /**
@@ -423,7 +446,8 @@ function openChatWorkspaceFilePreview(
   // The chat tab was torn down (unmount cancels the projection wait, which
   // routes here via `onUnavailable`): never open into a dead tab.
   if (lifecycle.isDisposed()) return false;
-  if (deps.hostId === null || link.isDirectory) return false;
+  // Every caller reaches here without having found the file.
+  if (deps.hostId === null || link.isDirectory || link.mustExist) return false;
   // In-root files keep their root-relative ref (correct header + identity).
   // Only the plain-file branch falls back to synthesizing a root from an
   // out-of-root absolute path's own directory.
@@ -449,7 +473,12 @@ function openWorkspaceFileUnprobed(
   lifecycle: ChatLinkLifecycle,
   link: MarkdownFileLink,
 ): boolean {
-  if (lifecycle.isDisposed() || deps.hostId === null || link.isDirectory)
+  if (
+    lifecycle.isDisposed() ||
+    deps.hostId === null ||
+    link.isDirectory ||
+    link.mustExist
+  )
     return false;
   if (isAbsolutePath(link.path)) {
     return openChatWorkspaceFilePreview(deps, lifecycle, link, true);
@@ -597,6 +626,32 @@ export function firstEagerlyTrueIndex(
   });
 }
 
+/** Only a complete set of error-free misses can establish absence. A read
+ * error in one root must neither report a failure nor prevent another winning. */
+async function probeWorkspaceFiles(
+  queryClient: QueryClient,
+  client: HostClient<HostRpcRegistry>,
+  hostId: string,
+  candidates: ReadonlyArray<WorkspaceFileRef>,
+): Promise<WorkspaceFileRef | "missing" | "unavailable"> {
+  const lookup = { readFailed: false };
+  const probes = candidates.map((ref) =>
+    fetchWorkspaceFileExists({
+      queryClient,
+      client,
+      hostId,
+      workspacePath: ref.workspacePath,
+      filePath: ref.filePath,
+      onReadError: () => {
+        lookup.readFailed = true;
+      },
+    }),
+  );
+  const index = await firstEagerlyTrueIndex(probes);
+  if (index !== -1) return candidates[index];
+  return lookup.readFailed ? "unavailable" : "missing";
+}
+
 /**
  * Resolves a RELATIVE plain-file link against every one of the chat's bound
  * roots and opens the first one that actually exists. Roots may be unrelated
@@ -636,24 +691,22 @@ function resolveAndOpenRelativeWorkspaceFile(
     lifecycle.onAsyncFailure();
     return Promise.resolve();
   }
-  const probes = candidates.map((ref) =>
-    fetchWorkspaceFileExists({
-      queryClient: deps.queryClient,
-      client: workspaceClient,
-      hostId,
-      workspacePath: ref.workspacePath,
-      filePath: ref.filePath,
-    }),
-  );
-  return firstEagerlyTrueIndex(probes).then((winningIndex) => {
+  return probeWorkspaceFiles(
+    deps.queryClient,
+    workspaceClient,
+    hostId,
+    candidates,
+  ).then((result) => {
     if (lifecycle.isDisposed()) return;
     if (!lifecycle.isCurrent(target.clickToken)) return;
-    if (winningIndex === -1) {
-      lifecycle.onAsyncFailure();
+    if (typeof result === "string") {
+      if (link.mustExist && result === "missing" && lifecycle.onFileMissing)
+        lifecycle.onFileMissing();
+      else lifecycle.onAsyncFailure();
       return;
     }
     openResolvedWorkspaceTarget(deps, lifecycle, link, {
-      ref: candidates[winningIndex],
+      ref: result,
       clickToken: target.clickToken,
     });
   });
@@ -773,23 +826,28 @@ function resolveAndOpenAbsoluteWorkspaceFile(
     openDirectFallback();
     return Promise.resolve();
   }
-  const probes = candidates.map((ref) =>
-    fetchWorkspaceFileExists({
-      queryClient: deps.queryClient,
-      client: workspaceClient,
-      hostId,
-      workspacePath: ref.workspacePath,
-      filePath: ref.filePath,
-    }),
-  );
-  return firstEagerlyTrueIndex(probes).then((winningIndex) => {
+  return probeWorkspaceFiles(
+    deps.queryClient,
+    workspaceClient,
+    hostId,
+    candidates,
+  ).then((result) => {
     if (lifecycle.isDisposed()) return;
     if (!lifecycle.isCurrent(target.clickToken)) return;
-    if (winningIndex !== -1) {
+    if (typeof result !== "string") {
       openResolvedWorkspaceTarget(deps, lifecycle, link, {
-        ref: candidates[winningIndex],
+        ref: result,
         clickToken: target.clickToken,
       });
+      return;
+    }
+    if (
+      link.mustExist &&
+      result === "missing" &&
+      lifecycle.onFileMissing &&
+      artifactEpicIdFromLinkPath(directoryIndexPath) === null
+    ) {
+      lifecycle.onFileMissing();
       return;
     }
     resolveArtifactShapedFallback(deps, lifecycle, {

@@ -3,7 +3,14 @@ import {
   type DocumentAssetKind,
 } from "@/lib/assets/image-extension-allowlist";
 import { documentFileDiffCopy } from "@/lib/chat/file-edit-reason-copy";
-import { memo, useCallback, useEffect, useMemo, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  type ReactNode,
+} from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -13,6 +20,8 @@ import {
 import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
 import { ChatTileSetAside } from "./chat-tile-runtime-gate";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import type { SelectedPaneProps } from "../opening/selected-pane";
+import { useSnapshotProof, type SnapshotProof } from "./snapshot-opening-proof";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { buildSnapshotUnifiedPatchBundle } from "@/lib/diff/snapshot-diff-patch";
 import { getBasename, getDirname } from "@/lib/path/cross-platform-path";
@@ -168,6 +177,103 @@ interface SnapshotDiffTileShellProps {
   readonly children: ReactNode;
 }
 
+export function ConfirmedSnapshotDiff(
+  props: SnapshotDiffTileBodyProps & {
+    readonly data: ResolvedSnapshotDiff;
+    readonly onPaint: () => void;
+  },
+): ReactNode {
+  const { node, viewTabId, data, onPaint } = props;
+  const diffViewerPreferences = useDiffViewerPreferences();
+  const resolved = useMemo(() => [data], [data]);
+  const patch = useMemo(
+    () =>
+      buildSnapshotUnifiedPatchBundle({
+        entries: resolved,
+        ignoreWhitespace: diffViewerPreferences.ignoreWhitespace,
+      }),
+    [resolved, diffViewerPreferences.ignoreWhitespace],
+  );
+  return (
+    <div className="size-full" data-pane-read="">
+      <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+        <SnapshotFileDiffContent
+          node={node}
+          patch={patch}
+          resolved={resolved}
+          diffViewerPreferences={diffViewerPreferences}
+          onPaint={onPaint}
+        />
+      </SnapshotDiffTileShell>
+    </div>
+  );
+}
+
+interface SnapshotReadPresentation {
+  readonly proof: SnapshotProof;
+  readonly attemptId: string;
+  readonly onPaint: () => void;
+  readonly onPaintWhen?: SelectedPaneProps["onPaintWhen"];
+  readonly onUnavailable?: SelectedPaneProps["onUnavailable"];
+  readonly checkAccess: () => void;
+}
+
+function snapshotQueryAttempt(opening: SnapshotReadPresentation | undefined) {
+  return { attemptId: opening?.attemptId, preflight: opening?.checkAccess };
+}
+
+function useSnapshotHandoff(args: {
+  readonly opening: SnapshotReadPresentation | undefined;
+  readonly rows: readonly AccumulatedChangeRow[];
+  readonly resolved: readonly ResolvedSnapshotDiff[];
+  readonly snapshotLoaded: boolean;
+  readonly segmentPending: boolean;
+  readonly cumulativeLoading: boolean;
+  readonly cumulativeStale: boolean;
+  readonly onComputer: boolean;
+  readonly isDocument: boolean;
+}) {
+  const { opening, rows, resolved } = args;
+  // A stale reply is waiting for its replacement summary. Acknowledging an
+  // unavailable view here would let the replacement skip the initial proof.
+  const waitingForSummary =
+    opening?.proof.phase === "confirmed" && args.cumulativeStale;
+  const pending = useSnapshotProof(
+    opening?.proof,
+    rows,
+    resolved,
+    !args.snapshotLoaded ||
+      args.segmentPending ||
+      args.cumulativeLoading ||
+      waitingForSummary,
+  );
+  const unavailable =
+    args.onComputer || (!pending && (args.isDocument || resolved.length === 0));
+  const onUnavailable = opening?.onUnavailable;
+  useLayoutEffect(() => {
+    if (unavailable) onUnavailable?.();
+  }, [unavailable, onUnavailable]);
+  return pending;
+}
+
+export function ConfirmedLiveSnapshotDiff(
+  props: SnapshotDiffTileBodyProps &
+    SnapshotReadPresentation & {
+      readonly handle: ChatSessionStoreHandle;
+    },
+): ReactNode {
+  return (
+    <div className="size-full" data-pane-read="">
+      <SnapshotDiffTileResolved
+        node={props.node}
+        handle={props.handle}
+        viewTabId={props.viewTabId}
+        opening={props}
+      />
+    </div>
+  );
+}
+
 const SnapshotDiffTileShell = memo(function SnapshotDiffTileShell(
   props: SnapshotDiffTileShellProps,
 ) {
@@ -235,8 +341,9 @@ function SnapshotDiffTileResolved(props: {
   readonly node: SnapshotDiffTileRef;
   readonly handle: ChatSessionStoreHandle;
   readonly viewTabId: string;
+  readonly opening?: SnapshotReadPresentation;
 }): ReactNode {
-  const { node, handle, viewTabId } = props;
+  const { node, handle, viewTabId, opening } = props;
   const tabHostClient = useTabHostClient();
   const tabHostId = useTabHostId();
   const tabHostUnreachable =
@@ -371,6 +478,7 @@ function SnapshotDiffTileResolved(props: {
     segmentHashes,
     computerOutOfReach: tabHostId === POOL_HOST_ID || tabHostUnreachable,
   });
+  const queryAttempt = snapshotQueryAttempt(opening);
 
   const segmentQuery = useSnapshotDiffQuery({
     // The snapshot blobs were written by the host this TILE is bound to - the
@@ -379,6 +487,7 @@ function SnapshotDiffTileResolved(props: {
     beforeHash: segmentHashes?.beforeHash ?? null,
     afterHash: segmentHashes?.afterHash ?? null,
     enabled: reads.segment,
+    ...queryAttempt,
   });
 
   const cumulative = useSnapshotResolveCumulativeDiffs({
@@ -392,6 +501,7 @@ function SnapshotDiffTileResolved(props: {
     hostRowsComplete,
     inlineChanges: accumulatedFileChanges,
     enabled: reads.cumulative,
+    ...queryAttempt,
   });
 
   const resolved = useMemo<ReadonlyArray<ResolvedSnapshotDiff>>(() => {
@@ -442,6 +552,17 @@ function SnapshotDiffTileResolved(props: {
     () => snapshotBundleSectionEntries(resolved, hostRows),
     [hostRows, resolved],
   );
+  const pending = useSnapshotHandoff({
+    opening,
+    rows: hostRows,
+    resolved,
+    snapshotLoaded,
+    segmentPending,
+    cumulativeLoading: cumulative.isLoading,
+    cumulativeStale: cumulative.stale,
+    onComputer: reads.onComputer,
+    isDocument: tileDocument !== null,
+  });
 
   if (reads.onComputer) {
     return (
@@ -460,7 +581,7 @@ function SnapshotDiffTileResolved(props: {
     );
   }
 
-  if (!snapshotLoaded || segmentPending || cumulative.isLoading) {
+  if (pending) {
     return (
       <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
         <SnapshotDiffFindRegistration
@@ -520,6 +641,7 @@ function SnapshotDiffTileResolved(props: {
           node={node}
           viewTabId={viewTabId}
           entries={bundleEntries}
+          opening={opening}
         />
       </SnapshotDiffTileShell>
     );
@@ -534,6 +656,7 @@ function SnapshotDiffTileResolved(props: {
         patch={patch}
         resolved={resolved}
         diffViewerPreferences={diffViewerPreferences}
+        onPaint={opening?.onPaint}
       />
     </SnapshotDiffTileShell>
   );
@@ -551,6 +674,7 @@ function SnapshotFileDiffContent(props: {
   readonly patch: string;
   readonly resolved: ReadonlyArray<ResolvedSnapshotDiff>;
   readonly diffViewerPreferences: DiffViewerPreferences;
+  readonly onPaint: (() => void) | undefined;
 }): ReactNode {
   const { scrollContainerRef, onScroll } = useNativeDivScrollRestoration(
     props.node.instanceId,
@@ -603,6 +727,7 @@ function SnapshotFileDiffContent(props: {
         indicatorStyle={props.diffViewerPreferences.indicatorStyle}
         fileHeaders={false}
         isEmptyFile={false}
+        onDrawn={props.onPaint}
       />
     </DiffContentFrame>
   );

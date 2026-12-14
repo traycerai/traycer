@@ -1452,6 +1452,7 @@ describe("The MCP servers page", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("heading", { name: "Connectors", level: 1 });
+    await screen.findByRole("region", { name: "Connectors" });
     expect(
       harness.paramsOf("environment.configuration.mcpServers.list"),
     ).toEqual([{ environmentId: "env-personal" }]);

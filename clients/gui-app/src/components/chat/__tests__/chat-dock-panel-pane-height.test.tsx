@@ -73,6 +73,7 @@ function renderPanelInPane(paneHeight: number): HTMLElement {
         panelId="dock-panel-1"
         separated={false}
         settled
+        actionsRef={() => undefined}
       >
         <ChatDockAttachedPanelBody section="filesChanged" testId="panel-rows">
           <div>a row</div>

@@ -285,7 +285,12 @@ function ManagedCommandOutputTileLive(props: {
   );
 }
 
-function ManagedCommandOutputBody(props: {
+export function ManagedCommandOutputBody(props: {
+  readonly opening?: {
+    readonly live: boolean;
+    readonly canAct: boolean;
+    readonly onPaint: () => void;
+  };
   readonly instanceId: string;
   readonly epicId: string;
   readonly hostId: string;
@@ -533,7 +538,9 @@ function ManagedCommandOutputBody(props: {
     terminalFont.fontSize,
   ]);
 
+  const live = props.opening?.live ?? true;
   const onScroll = useCallback(() => {
+    if (!live) return;
     const view = viewRef.current;
     if (view === null) return;
     if (resyncPending) return;
@@ -551,7 +558,7 @@ function ManagedCommandOutputBody(props: {
     if (view.scrollTop <= LOAD_OLDER_THRESHOLD_PX) {
       loadOlder();
     }
-  }, [loadOlder, readingIdentity, resyncPending, setFollowMode]);
+  }, [live, loadOlder, readingIdentity, resyncPending, setFollowMode]);
 
   const onTimelineKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
@@ -603,6 +610,15 @@ function ManagedCommandOutputBody(props: {
   if (newOutputAvailable) jumpLiveLabel = "New output available";
   if (resyncPending) jumpLiveLabel = "Loading live output…";
 
+  const onPaint = props.opening?.onPaint;
+  const visibleResult =
+    command !== null &&
+    !isShellOutputPanelReplacement(availability) &&
+    (lines.length === 0 ? reachedStart : virtualRows.length > 0);
+  useLayoutEffect(() => {
+    if (visibleResult) onPaint?.();
+  }, [visibleResult, onPaint]);
+
   // A terminal state, or a host that cannot serve the stream: the panel is the
   // sentence, and nothing of the log survives under it. Whatever this window
   // had read is not the history any more - the host destroyed or withdrew
@@ -633,6 +649,7 @@ function ManagedCommandOutputBody(props: {
       ) : null}
 
       <ManagedOutputTimeline
+        canAct={props.opening?.canAct ?? true}
         epicId={props.epicId}
         hostId={props.hostId}
         viewTabId={props.viewTabId}
@@ -662,6 +679,7 @@ function ManagedCommandOutputBody(props: {
 }
 
 function ManagedOutputTimeline(props: {
+  readonly canAct: boolean;
   readonly epicId: string;
   readonly hostId: string;
   readonly viewTabId: string;
@@ -731,6 +749,7 @@ function ManagedOutputTimeline(props: {
             className="pointer-events-none absolute inset-x-0 top-0 z-5 h-13 bg-linear-to-b from-canvas/95 via-canvas/75 via-45% to-canvas/0"
           />
           <ManagedCommandOutputControls
+            canAct={props.canAct}
             command={command}
             epicId={props.epicId}
             hostId={props.hostId}
@@ -876,6 +895,7 @@ function ManagedOutputTimeline(props: {
  * pressable.
  */
 function ManagedCommandOutputControls(props: {
+  readonly canAct: boolean;
   readonly command: ManagedCommand;
   readonly epicId: string;
   readonly hostId: string;
@@ -898,19 +918,21 @@ function ManagedCommandOutputControls(props: {
         />
         {managedCommandStatusLabel(props.command.status)}
       </span>
-      <span className="pointer-events-auto flex shrink-0 items-center">
-        <ManagedCommandOutputDetails
-          command={props.command}
-          hostId={props.hostId}
-          viewTabId={props.viewTabId}
-        />
-        <ManagedCommandLifecycleActions
-          command={props.command}
-          epicId={props.epicId}
-          hostId={props.hostId}
-          className={undefined}
-        />
-      </span>
+      {props.canAct ? (
+        <span className="pointer-events-auto flex shrink-0 items-center">
+          <ManagedCommandOutputDetails
+            command={props.command}
+            hostId={props.hostId}
+            viewTabId={props.viewTabId}
+          />
+          <ManagedCommandLifecycleActions
+            command={props.command}
+            epicId={props.epicId}
+            hostId={props.hostId}
+            className={undefined}
+          />
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -1073,6 +1095,7 @@ const OutputRow = memo(function OutputRow(props: {
         {formatLineTime(line.atMs)}
       </span>
       <span
+        data-output-text={line.channel === "lifecycle" ? undefined : ""}
         className={cn(
           "min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere",
           CHANNEL_CLASS[line.channel],

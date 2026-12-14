@@ -152,6 +152,7 @@ function PrDetailTabRow(props: PrDetailTabPickerProps): ReactNode {
   return (
     <div
       role="tablist"
+      data-pane-read=""
       aria-label="Pull request sections"
       data-testid="pr-detail-tabs"
       className="flex w-full min-w-0 items-center gap-0.5 rounded-xl border border-border/50 bg-muted/30 p-1"
@@ -224,6 +225,7 @@ function PrDetailTabMenu(props: PrDetailTabPickerProps): ReactNode {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
+          data-pane-read=""
           type="button"
           data-testid="pr-detail-tabs"
           className={cn(

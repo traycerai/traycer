@@ -81,6 +81,7 @@ describe("ArtifactPathReference click", () => {
       line: 12,
       col: 3,
       isDirectory: false,
+      mustExist: false,
     });
   });
 
@@ -101,6 +102,7 @@ describe("ArtifactPathReference click", () => {
       line: null,
       col: null,
       isDirectory: true,
+      mustExist: false,
     });
   });
 

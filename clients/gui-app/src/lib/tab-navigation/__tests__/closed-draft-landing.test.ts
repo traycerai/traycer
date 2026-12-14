@@ -273,7 +273,7 @@ describe("/draft/new with retained closed drafts", () => {
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
     expect(nav.calls).toHaveLength(0);
 
-    tabNavigationController.setHydrationReady(true, nav.navigate);
+    tabNavigationController.setHydrationReady(true, nav.navigate, false);
 
     expect(useLandingDraftStore.getState().drafts).toHaveLength(2);
     expect(openDrafts()).toBe(1);

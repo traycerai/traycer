@@ -20,6 +20,7 @@ import {
   managedCommandSubscribeOutputClientFrameSchema,
   managedCommandSubscribeOutputServerFrameSchema,
   managedCommandSubscribeOutputServerFrameSchemaV10,
+  managedCommandSubscribeOutputV12,
 } from "@traycer/protocol/host/managed-command/subscribe";
 
 /**
@@ -131,9 +132,10 @@ describe("managedCommand.subscribeOutput@1.0 frames", () => {
 });
 
 describe("managedCommand stream registry membership", () => {
-  it("installs the output stream at 1.1, with 1.0 pinned to the shipped headers", () => {
+  it("installs the bound output stream at 1.2 with the prior headers intact", () => {
     const line = hostStreamRpcRegistry["managedCommand.subscribeOutput"];
-    expect(line[1].latestMinor).toBe(1);
+    expect(line[1].latestMinor).toBe(2);
+    expect(line[1].versions[2].contract).toBe(managedCommandSubscribeOutputV12);
     expect(line[1].versions[0].contract.method).toBe(
       "managedCommand.subscribeOutput",
     );
@@ -143,6 +145,14 @@ describe("managedCommand stream registry membership", () => {
     expect(line[1].versions[1].contract.serverFrameSchema).toBe(
       managedCommandSubscribeOutputServerFrameSchema,
     );
+    const opening = { attemptId: "attempt-a", viewId: "view-a" };
+    const request = { epicId: "epic-a", commandId: "command-a", opening };
+    expect(
+      managedCommandSubscribeOutputV12.openRequestSchema.parse(request).opening,
+    ).toEqual(opening);
+    expect(
+      line[1].versions[1].contract.openRequestSchema.parse(request),
+    ).not.toHaveProperty("opening");
   });
 
   it("has no epic-wide list stream", () => {

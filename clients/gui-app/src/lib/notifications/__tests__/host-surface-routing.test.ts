@@ -380,6 +380,45 @@ describe("host surface notification routing", () => {
     });
   });
 
+  it("keeps the first unread reply block even after the turn has completed", () => {
+    const payload = parseNotificationPayload({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-a",
+      outcome: "completed",
+      messageId: "turn",
+      personReply: { blockId: "first" },
+    });
+    if (payload === null) throw new Error("missing chat route");
+    routeNotification(vi.fn(), payload, 1000);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", "chat-1")
+      ],
+    ).toMatchObject({
+      target: { kind: "block", blockId: "first" },
+    });
+  });
+
+  it("opens a reply without a transcript anchor at the end", () => {
+    const payload = parseNotificationPayload({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-a",
+      outcome: "completed",
+      personReply: {},
+    });
+    if (payload === null) throw new Error("missing chat route");
+    routeNotification(vi.fn(), payload, 1000);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", "chat-1")
+      ],
+    ).toMatchObject({ target: { kind: "end" } });
+  });
+
   it("turns only an unqualified completed chat payload into an end jump", () => {
     expect(
       parseNotificationPayload({

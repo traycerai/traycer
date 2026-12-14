@@ -122,18 +122,30 @@ function codePointText(code: number, fallback: string): string {
  * for a cache whose whole job is to survive a scroll.
  */
 const CACHE_LIMIT = 500;
-const cache = new Map<string, string>();
+const cache = new Map<string, ReadonlyArray<string>>();
 
 export function markdownToPlainText(markdown: string): string {
+  return markdownToPlainTextBlocks(markdown).join(BLOCK_SEPARATOR);
+}
+
+/**
+ * The same projection, block by block, before they are joined: each
+ * paragraph, heading, list item, table and fence label as its own entry, in
+ * order, empty ones left out. A reader of one block takes it from here, never
+ * by splitting the joined line, where the author's own " · " would cut it.
+ */
+export function markdownToPlainTextBlocks(
+  markdown: string,
+): ReadonlyArray<string> {
   const hit = cache.get(markdown);
   if (hit !== undefined) return hit;
-  const plain = joinBlocks(marked.lexer(markdown));
+  const blocks = blockParts(marked.lexer(markdown));
   if (cache.size >= CACHE_LIMIT) {
     const oldest = cache.keys().next();
     if (!oldest.done) cache.delete(oldest.value);
   }
-  cache.set(markdown, plain);
-  return plain;
+  cache.set(markdown, blocks);
+  return blocks;
 }
 
 function readProperty(node: unknown, key: string): unknown {
@@ -159,8 +171,22 @@ function readList(node: unknown, key: string): ReadonlyArray<unknown> {
   return toList(readProperty(node, key));
 }
 
-function joinBlocks(tokens: ReadonlyArray<unknown>): string {
-  return joinParts(tokens.map(blockText), BLOCK_SEPARATOR);
+/** A quote and a list are containers: their blocks stand as the reader's. */
+function blockParts(tokens: ReadonlyArray<unknown>): ReadonlyArray<string> {
+  return tokens.flatMap((token): ReadonlyArray<string> => {
+    switch (readString(token, "type")) {
+      case "blockquote":
+        return blockParts(readList(token, "tokens"));
+      case "list":
+        return readList(token, "items").flatMap((item) =>
+          blockParts(readList(item, "tokens")),
+        );
+      default: {
+        const text = blockText(token);
+        return text.length > 0 ? [text] : [];
+      }
+    }
+  });
 }
 
 function joinParts(parts: ReadonlyArray<string>, separator: string): string {
@@ -176,10 +202,6 @@ function blockText(token: unknown): string {
       return textOrChildren(token);
     case "code":
       return codeLabel(token);
-    case "blockquote":
-      return joinBlocks(readList(token, "tokens"));
-    case "list":
-      return listText(token);
     case "table":
       return tableText(token);
     // Structural or invisible: a rule, a blank line, a link-reference
@@ -204,13 +226,6 @@ function codeLabel(token: unknown): string {
   if (lang.startsWith("mermaid")) return MERMAID_LABEL;
   if (lang.startsWith("wireframe")) return WIREFRAME_LABEL;
   return CODE_LABEL;
-}
-
-function listText(token: unknown): string {
-  const items = readList(token, "items").map((item) =>
-    joinBlocks(readList(item, "tokens")),
-  );
-  return joinParts(items, BLOCK_SEPARATOR);
 }
 
 function tableText(token: unknown): string {

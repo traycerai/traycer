@@ -12,6 +12,7 @@ import {
   type Place,
   minutesAgo,
   mountSkillsPage,
+  pageTab,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -409,7 +410,7 @@ describe("what marks a row", () => {
   it("marks a skill used instead of another as Not in use, muted but still openable, and leaves the other unmarked", async () => {
     const shell = new SkillStoreShell();
     const used = skillAt("review", [{ kind: "environment" }], {
-      description: null,
+      description: "Current copy",
       changedAt: minutesAgo(10),
     });
     const overridden = listedSkill({
@@ -418,28 +419,46 @@ describe("what marks a row", () => {
       inUse: {
         version: "review-old-v1",
         name: "review",
-        description: null,
+        description: "Displaced copy",
         places: [{ kind: "all_users" }],
         changedAt: minutesAgo(10),
         usedInstead: "review",
       },
     });
     shell.skills = [used, overridden];
+    shell.addVersion(
+      "review-old-v1",
+      {
+        "SKILL.md":
+          "# Displaced instructions\n\nPreview unique: review-old-v1 text.",
+      },
+      {},
+    );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
     const rows = await screen.findAllByRole("button", { name: /^review/ });
 
     expect(rows).toHaveLength(2);
-    expect(
-      rows.filter((row) => within(row).queryByText("Not in use") !== null),
-    ).toHaveLength(1);
+    const currentRow = rows.find(
+      (row) => within(row).queryByText("Current copy") !== null,
+    );
+    const overriddenRow = rows.find(
+      (row) => within(row).queryByText("Displaced copy") !== null,
+    );
+    if (currentRow === undefined || overriddenRow === undefined)
+      throw new Error("could not identify the two skill rows");
+    expect(within(currentRow).queryByText("Not in use")).toBeNull();
+    expect(within(overriddenRow).getByText("Not in use")).toBeTruthy();
+    expect(within(overriddenRow).getByText("review").className).toContain(
+      "text-muted-foreground",
+    );
 
-    const overriddenRow = rows.filter(
-      (row) => within(row).queryByText("Not in use") !== null,
-    )[0];
     await user.click(within(overriddenRow).getByText("Not in use"));
-    expect(await screen.findByRole("dialog")).toBeTruthy();
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText("Preview unique: review-old-v1 text."),
+    ).toBeTruthy();
   });
 
   it("marks a frozen skill with a lock", async () => {
@@ -583,7 +602,7 @@ describe("the Needs approval strip", () => {
 });
 
 describe("the page's tabs", () => {
-  it("opens on Skills, counts the skills and the deleted, and gives Built-in no number", async () => {
+  it("opens on Skills, and counts the skills and the deleted", async () => {
     const shell = mixedShell();
     shell.deleted = [
       {
@@ -609,32 +628,27 @@ describe("the page's tabs", () => {
     ];
     mountSkillsPage(shell, "team", "admin");
 
-    const tabs = await screen.findAllByRole("tab");
-
     await waitFor(() => {
-      expect(tabs.map((tab) => tab.textContent)).toEqual([
-        "Skills6",
-        "Built-in",
-        "Deleted2",
-      ]);
+      pageTab("Skills", 6);
+      pageTab("Deleted", 2);
     });
-    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    expect(pageTab("Skills", 6).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("shows no number on Skills or Deleted at zero, and one where there is something", async () => {
+  it("shows no number on Skills or Deleted at zero", async () => {
     const empty = new SkillStoreShell();
     mountSkillsPage(empty, "team", "admin");
+    const user = userEvent.setup();
 
     await screen.findByText("No skills yet.");
     await waitFor(() => {
       expect(empty.callsTo("deleted")).toHaveLength(1);
     });
+    await user.click(pageTab("Deleted", 0));
+    await screen.findByText("Nothing deleted.");
 
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-      "Skills",
-      "Built-in",
-      "Deleted",
-    ]);
+    pageTab("Skills", 0);
+    pageTab("Deleted", 0);
   });
 
   it("counts a new skill that only waits in no tab, because it has no row", async () => {

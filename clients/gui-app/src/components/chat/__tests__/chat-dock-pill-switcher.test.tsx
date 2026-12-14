@@ -9,6 +9,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { domAnimation, LazyMotion } from "motion/react";
@@ -154,7 +155,11 @@ function chip(section: ChatDockSection): ChatDockCompactChipModel {
 }
 
 /** The tile's own wiring in miniature: store in, `toggleSection` out. */
-function DockHarness(props: { readonly chatId: string }) {
+function DockHarnessWithBackground(props: {
+  readonly chatId: string;
+  readonly backgroundItems: ReadonlyArray<BackgroundItem>;
+  readonly onBackgroundItemsStopAll: () => null;
+}) {
   const chatKey = chatDockKey("epic-1", props.chatId);
   const openSection = useChatDockOpenSection(chatKey);
   const toggleSection = useChatDockOpenStore((state) => state.toggleSection);
@@ -202,7 +207,7 @@ function DockHarness(props: { readonly chatId: string }) {
               sandboxes: hotspot(false),
               todo: hotspot(false),
             }}
-            backgroundItems={BACKGROUND_ITEMS}
+            backgroundItems={props.backgroundItems}
             sandboxes={[]}
             sandboxRow={() => null}
             runningManagedCommandCount={0}
@@ -228,12 +233,22 @@ function DockHarness(props: { readonly chatId: string }) {
             onQueueSteerNow={() => undefined}
             onBackgroundItemClick={() => undefined}
             onBackgroundItemStop={() => null}
-            onBackgroundItemsStopAll={() => null}
+            onBackgroundItemsStopAll={props.onBackgroundItemsStopAll}
             onBackgroundSessionStop={() => null}
           />
         </ChatDockCompactStripProvider>
       </TooltipProvider>
     </TabHostProvider>
+  );
+}
+
+function DockHarness(props: { readonly chatId: string }) {
+  return (
+    <DockHarnessWithBackground
+      chatId={props.chatId}
+      backgroundItems={BACKGROUND_ITEMS}
+      onBackgroundItemsStopAll={() => null}
+    />
   );
 }
 
@@ -498,7 +513,7 @@ describe("compact pills are a one-at-a-time switcher", () => {
     );
   });
 
-  it("keeps the open panel's actions in the pill row, not in the panel", () => {
+  it("keeps the open panel's actions in the attached panel slot bar, not in the pill row or panel body", () => {
     render(<DockHarness chatId={CHAT_ID} />);
 
     clickPill("filesChanged");
@@ -507,15 +522,58 @@ describe("compact pills are a one-at-a-time switcher", () => {
     const undoAll = screen.getByTestId("accumulated-undo-all");
     expect(actionsHost.contains(undoAll)).toBe(true);
     expect(
+      screen.getByTestId("chat-dock-attached-panel-slot").contains(actionsHost),
+    ).toBe(true);
+    expect(
+      screen.getByTestId("chat-dock-compact-strip").contains(actionsHost),
+    ).toBe(false);
+    expect(
       screen.getByTestId("chat-dock-attached-panel").contains(undoAll),
     ).toBe(false);
-    // And the strip they live in is still the first cluster in the stack, so
-    // the pills have not moved to make room for them.
     expect(
       screen
         .getByTestId("chat-dock-compact-strip")
         .contains(screen.getByTestId("chat-dock-chip-filesChanged")),
     ).toBe(true);
+  });
+
+  it("renders Background Stop all inside the attached panel slot actions bar, not the compact strip, and invokes the handler", () => {
+    const onStopAll = vi.fn(() => null);
+    render(
+      <DockHarnessWithBackground
+        chatId={CHAT_ID}
+        backgroundItems={[
+          ...BACKGROUND_ITEMS,
+          {
+            taskId: "task-2",
+            kind: "command",
+            title: "bun run dev",
+            blockId: "task-2-block",
+            parentTaskId: null,
+            scheduledFor: null,
+            individualStopUnavailable: null,
+          },
+        ]}
+        onBackgroundItemsStopAll={onStopAll}
+      />,
+    );
+
+    clickPill("background");
+
+    const actionsHost = screen.getByTestId("chat-dock-pill-actions");
+    const slot = screen.getByTestId("chat-dock-attached-panel-slot");
+    const strip = screen.getByTestId("chat-dock-compact-strip");
+    const stopAll = within(actionsHost).getByRole("button", {
+      name: "Stop all",
+    });
+
+    expect(slot.contains(actionsHost)).toBe(true);
+    expect(
+      within(strip).queryByRole("button", { name: "Stop all" }),
+    ).toBeNull();
+
+    fireEvent.click(stopAll);
+    expect(onStopAll).toHaveBeenCalledTimes(1);
   });
 
   it("remembers the open pill per chat", () => {

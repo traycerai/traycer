@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { CancelledError } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
@@ -14,9 +14,11 @@ export interface SandboxDefaultModel {
   readonly model: string | null;
   readonly unavailable: boolean;
   readonly refetch: () => Promise<void> | null;
+  readonly readIdentity: string;
 }
 
 interface ModelCatalogQuery {
+  readonly entryHash: string;
   readonly data: { readonly models: ReadonlyArray<ModelOption> } | undefined;
   readonly isError: boolean;
   readonly isFetching: boolean;
@@ -87,7 +89,7 @@ function useSandboxModelRefetch(
     readonly identity: string;
     readonly promise: Promise<void>;
   } | null>(null);
-  useEffect(
+  useLayoutEffect(
     () => () => {
       if (reading.current?.identity === identity) reading.current = null;
     },
@@ -153,6 +155,8 @@ export function useSandboxDefaultModel(input: {
     profileId,
     opencodeLine,
     active,
+    active ? preferred.entryHash : null,
+    fallback?.entryHash ?? null,
   ]);
   const { refetch, completed } = useSandboxModelRefetch(
     identity,
@@ -168,6 +172,7 @@ export function useSandboxDefaultModel(input: {
   return {
     model,
     refetch,
+    readIdentity: identity,
     unavailable:
       active &&
       (input.automatic || completed) &&

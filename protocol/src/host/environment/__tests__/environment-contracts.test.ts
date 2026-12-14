@@ -38,6 +38,8 @@ import {
   environmentConfigurationSkillsSetProvidersV10,
   environmentConfigurationSkillsStateV10,
   environmentConfigurationSkillsUpdateV10,
+  environmentBuiltInSkillsListV10,
+  environmentBuiltInSkillsReadV10,
   environmentConfigurationSkillsUploadV10,
   environmentHistoryV10,
   environmentPlansListV10,
@@ -827,6 +829,9 @@ const STAGED_MOVE = {
 };
 const MOVE_ACCEPTANCE_ID = "323e4567-e89b-42d3-a456-426614174000";
 
+/** "# hi" in standard base64: the bytes of a built-in's SKILL.md. */
+const SKILL_MD_BASE64 = "IyBoaQ==";
+
 const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
   {
     method: "environment.configuration.revision",
@@ -1307,6 +1312,34 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
     badRequest: { environmentId: "" },
     response: { outcome: "not_served" },
     badResponse: { outcome: "conflict" },
+  },
+  {
+    method: "environment.builtInSkills.list",
+    contract: environmentBuiltInSkillsListV10,
+    request: { environmentId: TEAM.environmentId },
+    badRequest: { environmentId: "" },
+    response: {
+      outcome: "listed",
+      release: "1.4.0",
+      skills: [{ name: "review", description: "Review a change." }],
+    },
+    badResponse: { outcome: "listed", skills: [] },
+  },
+  {
+    method: "environment.builtInSkills.read",
+    contract: environmentBuiltInSkillsReadV10,
+    request: { environmentId: TEAM.environmentId, name: "review" },
+    badRequest: { environmentId: TEAM.environmentId, name: "" },
+    response: {
+      outcome: "read",
+      release: "1.4.0",
+      files: [{ path: "SKILL.md", content: SKILL_MD_BASE64 }],
+    },
+    badResponse: {
+      outcome: "read",
+      release: "1.4.0",
+      files: [{ path: "SKILL.md", content: "not base64!" }],
+    },
   },
   {
     method: "environment.history",
@@ -1940,6 +1973,14 @@ describe("the environments redesign's new @1.0 methods", () => {
         reason: null,
       }),
     ).toEqual({ outcome: "not_served", reason: null });
+    for (const contract of [
+      environmentBuiltInSkillsListV10,
+      environmentBuiltInSkillsReadV10,
+    ]) {
+      expect(contract.responseSchema.parse({ outcome: "not_served" })).toEqual({
+        outcome: "not_served",
+      });
+    }
     // The mcp-server and policy writes answer from authn and never name it.
     for (const contract of [
       environmentConfigurationMcpServersPutV10,
@@ -1952,6 +1993,37 @@ describe("the environments redesign's new @1.0 methods", () => {
         }).success,
       ).toBe(false);
     }
+  });
+
+  it("answers a built-in read that finds no such built-in, and refuses a read with no or a badly sized release, files with no SKILL.md, or a path outside the skill's folder", () => {
+    const read = environmentBuiltInSkillsReadV10.responseSchema;
+    const file = (path: string) => ({ path, content: SKILL_MD_BASE64 });
+    // Each refusal below is otherwise a valid read, so only its own fault refuses it.
+    const answer = (fields: Record<string, unknown>) => ({
+      outcome: "read",
+      release: "1.4.0",
+      files: [file("SKILL.md")],
+      ...fields,
+    });
+
+    expect(read.parse({ outcome: "not_found" })).toEqual({
+      outcome: "not_found",
+    });
+    expect(read.safeParse(answer({ release: undefined })).success).toBe(false);
+    expect(read.safeParse(answer({ release: "" })).success).toBe(false);
+    expect(read.safeParse(answer({ release: "r".repeat(256) })).success).toBe(
+      true,
+    );
+    expect(read.safeParse(answer({ release: "r".repeat(257) })).success).toBe(
+      false,
+    );
+    expect(read.safeParse(answer({ files: [file("notes.md")] })).success).toBe(
+      false,
+    );
+    expect(
+      read.safeParse(answer({ files: [file("SKILL.md"), file("../x")] }))
+        .success,
+    ).toBe(false);
   });
 
   it("answers history hostStates for a host that never reported with at: null and lastReportedAt: null, and never fills either in", () => {

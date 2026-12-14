@@ -1,3 +1,7 @@
+import { use } from "react";
+import { isReviewOid } from "@traycer/protocol/host/open-view-review";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { ReviewOpeningContext } from "@/components/epic-canvas/opening/review-opening-context";
 import {
   queryOptions,
   useQuery,
@@ -6,6 +10,7 @@ import {
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
+  GitChangedFile,
   GitGetFileDiffRequest,
   GitGetFileDiffResponse,
   GitStage,
@@ -24,7 +29,7 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
  * client from the app, so a diff tile bound to host A kept its A-shaped query
  * key while the request went to whichever host the app was pointed at.
  */
-export function useGitGetFileDiffQuery(args: {
+interface FileDiffQueryArgs {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly runningDir: string;
@@ -37,9 +42,39 @@ export function useGitGetFileDiffQuery(args: {
   readonly ignoreWhitespace: boolean;
   readonly byteBudget: number | null;
   readonly enabled: boolean;
-}): UseQueryResult<GitGetFileDiffResponse, HostRpcError> {
+  readonly fileStatus?: GitChangedFile["status"];
+}
+
+function matchesReviewDiff(
+  args: FileDiffQueryArgs,
+  result: GitGetFileDiffResponse,
+) {
+  if (result.filePath !== args.filePath || result.headSha !== args.headSha)
+    return false;
+  if (result.isBinary) return true;
+  if (args.stagedOid !== null && result.stagedOid !== args.stagedOid)
+    return false;
+  if (
+    args.stage !== "staged" &&
+    args.worktreeOid !== null &&
+    result.worktreeOid !== args.worktreeOid
+  )
+    return false;
+  // A degraded status omits OIDs. Use the verified single-path read for
+  // that side, never a previously cached patch or an unversioned answer.
+  const selected =
+    args.stage === "staged" ? result.stagedOid : result.worktreeOid;
+  if (args.fileStatus === "deleted") return selected === null;
+  return isReviewOid(selected);
+}
+
+export function useGitGetFileDiffQuery(
+  args: FileDiffQueryArgs,
+): UseQueryResult<GitGetFileDiffResponse, HostRpcError> {
   const { client } = args;
+  const opening = use(ReviewOpeningContext);
   const readiness = useReactiveHostReadiness(client);
+  const version = opening?.gitPathVersions?.get(args.filePath);
 
   const enabledFromArgs = args.enabled && args.hostId !== null;
 
@@ -62,6 +97,7 @@ export function useGitGetFileDiffQuery(args: {
           args.ignoreWhitespace,
           args.byteBudget,
         ),
+        ...(version === undefined ? [] : [version]),
       ],
       queryFn: () =>
         withHostQueryErrorBoundary("git.getFileDiff", async () => {
@@ -82,11 +118,24 @@ export function useGitGetFileDiffQuery(args: {
             ignoreWhitespace: args.ignoreWhitespace,
             byteBudget: args.byteBudget,
           };
-          return client.request("git.getFileDiff", request);
+          if (!opening) return client.request("git.getFileDiff", request);
+          if (!opening.permits()) throw new Error("Git opening expired.");
+          const result = await client.requestWithSignal(
+            "git.getFileDiff",
+            request,
+            guardHostDispatch(
+              AbortSignal.any([opening.signal]),
+              opening.permits,
+            ),
+          );
+          if (!opening.permits() || !matchesReviewDiff(args, result))
+            throw new Error("The selected Git change changed during the read.");
+          return result;
         }),
       staleTime: Infinity,
       gcTime: 30 * 60 * 1000,
     }),
-    enabled: enabledFromArgs && readiness.isReady,
+    enabled:
+      enabledFromArgs && readiness.isReady && (opening?.permits() ?? true),
   });
 }

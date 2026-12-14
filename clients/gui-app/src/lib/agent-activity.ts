@@ -32,6 +32,7 @@ export type AgentActivityTier = "turn" | "background";
 export type AgentActivityCoverage = "covered" | "unserved" | "indeterminate";
 
 export interface EpicAgentActivity {
+  readonly awaitingReplies?: ReadonlySet<string>;
   readonly working: ReadonlySet<string>;
   readonly turn: ReadonlySet<string>;
   /**
@@ -79,19 +80,26 @@ export function reconcileAgentActivityByEpic(
     const bucket = byEpic[epicId];
     const working = new Set(bucket.working);
     const turn = new Set(bucket.turn);
+    const awaitingReplies = new Set(bucket.awaitingReplies);
     const doing = doingOf(bucket.doing);
     const prior = previous.get(epicId);
     if (
       prior !== undefined &&
       sameIdSet(prior.working, working) &&
       sameIdSet(prior.turn, turn) &&
+      sameIdSet(prior.awaitingReplies ?? EMPTY_ID_SET, awaitingReplies) &&
       sameDoing(prior.doing, doing)
     ) {
       next.set(epicId, prior);
       continue;
     }
     changed = true;
-    next.set(epicId, { working, turn, doing });
+    next.set(epicId, {
+      working,
+      turn,
+      doing,
+      ...(awaitingReplies.size > 0 ? { awaitingReplies } : {}),
+    });
   }
   return changed ? next : previous;
 }
@@ -137,10 +145,22 @@ export function mergeEpicAgentActivity(
 ): EpicAgentActivity {
   const working = unionIdSets(left.working, right.working);
   const turn = unionIdSets(left.turn, right.turn);
+  const awaitingReplies = unionIdSets(
+    left.awaitingReplies ?? EMPTY_ID_SET,
+    right.awaitingReplies ?? EMPTY_ID_SET,
+  );
   const doing = unionDoing(left.doing, right.doing);
-  return working === left.working && turn === left.turn && doing === left.doing
+  return awaitingReplies === (left.awaitingReplies ?? EMPTY_ID_SET) &&
+    working === left.working &&
+    turn === left.turn &&
+    doing === left.doing
     ? left
-    : { working, turn, doing };
+    : {
+        working,
+        turn,
+        doing,
+        ...(awaitingReplies.size > 0 ? { awaitingReplies } : {}),
+      };
 }
 
 function unionDoing(

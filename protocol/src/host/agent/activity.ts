@@ -101,6 +101,7 @@ export const agentActivityEpicBucketSchemaPre14 = lazySchema(() =>
 );
 export const agentActivityEpicBucketSchema = lazySchema(() =>
   agentActivityEpicBucketSchemaPre14.extend({
+    awaitingReplies: z.array(z.string()).optional(),
     doing: z.record(z.string(), z.string().max(120)).optional(),
   }),
 );

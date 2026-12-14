@@ -12,12 +12,18 @@ declare global {
   interface Window {
     __taskColumnProbe?: {
       readonly setCollapsed: (collapsed: boolean) => void;
+      readonly setSidebarWidthPx: (widthPx: number) => void;
       readonly toggleSidebar: () => boolean;
       readonly showSimulators: () => void;
       readonly showAllPanelsIndividually: () => void;
       readonly showOverflowWithTrailingStack: () => void;
       readonly setActivePanel: (panelId: string) => void;
       readonly setWarningStatus: (warning: boolean) => void;
+      readonly setPendingChange: (present: boolean) => void;
+      readonly setReparentFailure: (present: boolean) => void;
+      readonly setMusicControls: (enabled: boolean) => void;
+      readonly setMusicWaitingForLock: (waiting: boolean) => void;
+      readonly setTeamSlug: (slug: string | null) => void;
     };
   }
 }
@@ -69,28 +75,25 @@ test("expanded: the task's name row heads the column over the rail, with its men
     "Task",
   );
 
-  await page.getByTestId("task-panel-more").click();
-  await expect(page.getByRole("menuitem").first()).toBeVisible();
-  for (const name of ["Files", "Comments", "Sharing"]) {
-    await expect(page.getByRole("menuitem", { name })).toHaveCount(0);
-  }
-  await page.keyboard.press("Escape");
+  const headerIcons = page.getByTestId("task-column-header-icons");
+  await expect(headerIcons).toBeVisible();
+  await expect(page.getByTestId("task-panel-more")).toBeHidden();
   await shot(page, "expanded");
 
   await expect(page.getByTestId("epic-sidebar-close")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Close panel" })).toHaveCount(
     0,
   );
-  const [columnBox, headerBox, menuBox, railBox] = await Promise.all([
+  const [columnBox, headerBox, iconsBox, railBox] = await Promise.all([
     page.getByTestId("epic-sidebar-column").boundingBox(),
     page.getByTestId("epic-sidebar-task-header").boundingBox(),
-    page.getByTestId("task-panel-more").boundingBox(),
+    headerIcons.boundingBox(),
     rail.boundingBox(),
   ]);
   if (
     columnBox === null ||
     headerBox === null ||
-    menuBox === null ||
+    iconsBox === null ||
     railBox === null
   ) {
     throw new Error("no layout");
@@ -98,12 +101,12 @@ test("expanded: the task's name row heads the column over the rail, with its men
   // The name row is the column's first row, over the rail's icons.
   expect(headerBox.y + headerBox.height).toBeLessThanOrEqual(railBox.y + 1);
   expect(headerBox.y - columnBox.y).toBeLessThan(railBox.y - headerBox.y);
-  // The menu is level with the name and past its text, at the row's right end.
-  expect(menuBox.y).toBeGreaterThanOrEqual(headerBox.y - 1);
-  expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(railBox.y + 1);
-  expect(menuBox.x).toBeGreaterThanOrEqual(headerBox.x);
+  // The upkeep icons are level with the name and past its text, at the row's right end.
+  expect(iconsBox.y).toBeGreaterThanOrEqual(headerBox.y - 1);
+  expect(iconsBox.y + iconsBox.height).toBeLessThanOrEqual(railBox.y + 1);
+  expect(iconsBox.x).toBeGreaterThanOrEqual(headerBox.x);
   expect(
-    columnBox.x + columnBox.width - (menuBox.x + menuBox.width),
+    columnBox.x + columnBox.width - (iconsBox.x + iconsBox.width),
   ).toBeLessThan(16);
 });
 
@@ -180,16 +183,18 @@ test.describe("collapsed", () => {
     await expect(page.getByTestId("task-panel-more")).toHaveCount(1);
     const header = page.getByTestId("epic-sidebar-task-header");
     await expect(header).toBeVisible();
-    const [headerBox, expandedMoreBox] = await Promise.all([
+    const headerIcons = page.getByTestId("task-column-header-icons");
+    await expect(headerIcons).toBeVisible();
+    const [headerBox, expandedIconsBox] = await Promise.all([
       header.boundingBox(),
-      page.getByTestId("task-panel-more").boundingBox(),
+      headerIcons.boundingBox(),
     ]);
-    if (headerBox === null || expandedMoreBox === null) {
-      throw new Error("no layout for expanded header menu");
+    if (headerBox === null || expandedIconsBox === null) {
+      throw new Error("no layout for expanded header icons");
     }
     const headerMid = headerBox.y + headerBox.height / 2;
-    expect(expandedMoreBox.y).toBeLessThan(headerMid);
-    expect(expandedMoreBox.y + expandedMoreBox.height).toBeGreaterThan(
+    expect(expandedIconsBox.y).toBeLessThan(headerMid);
+    expect(expandedIconsBox.y + expandedIconsBox.height).toBeGreaterThan(
       headerMid,
     );
   });
@@ -387,25 +392,25 @@ test.describe("overflowing horizontal rail reveal at 768 (dark)", () => {
     });
     await nextFrames(page, 2);
 
-    const more = page.getByTestId("task-panel-more");
-    await more.focus();
-    await expect(more).toBeFocused();
+    const headerButton = page.getByTestId("epic-sidebar-task-header-rename");
+    await headerButton.focus();
+    await expect(headerButton).toBeFocused();
 
     await page.evaluate(() => {
       window.__taskColumnProbe?.setActivePanel("comments");
     });
     await expectLitRailIconInView(page, "epic-rail-comments");
-    await expect(more).toBeFocused();
+    await expect(headerButton).toBeFocused();
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await nextFrames(page, 2);
-    await more.focus();
-    await expect(more).toBeFocused();
+    await headerButton.focus();
+    await expect(headerButton).toBeFocused();
 
     await page.setViewportSize({ width: 768, height: 800 });
     await nextFrames(page, 4);
     await expectLitRailIconInView(page, "epic-rail-comments");
-    await expect(more).toBeFocused();
+    await expect(headerButton).toBeFocused();
   });
 });
 
@@ -627,4 +632,590 @@ test("a terminal row's actions wait for hover", async ({ page }) => {
   expect(await opacityOf()).toBe(0);
   await row.hover();
   await expect.poll(opacityOf).toBe(1);
+});
+
+test.describe("column header upkeep icons and container fold", () => {
+  test("shows icons at default width, folds into More below 19rem out of tab order and accessibility tree, and unfolds when widened", async ({
+    page,
+  }) => {
+    await openColumn(page);
+
+    const icons = page.getByTestId("task-column-header-icons");
+    const more = page.getByTestId("task-panel-more");
+    await expect(icons).toBeVisible();
+    await expect(more).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Usage", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Worker office", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Clean up worktrees", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "More", exact: true }),
+    ).toHaveCount(0);
+
+    // Narrow below 19rem (304px): icons hide, More menu button appears.
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(260);
+    });
+    await expect(more).toBeVisible();
+    await expect(icons).toBeHidden();
+
+    // Hidden icons are out of the accessibility tree while More is in it.
+    await expect(
+      page.getByRole("button", { name: "Usage", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Worker office", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Clean up worktrees", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "More", exact: true }),
+    ).toHaveCount(1);
+
+    // Tabbing from the task title's rename button reaches More and never lands
+    // inside the hidden icon group.
+    const renameButton = page.getByTestId("epic-sidebar-task-header-rename");
+    await renameButton.focus();
+    await expect(renameButton).toBeFocused();
+    let landedOnMore = false;
+    for (let step = 0; step < 6; step += 1) {
+      await page.keyboard.press("Tab");
+      const active = await page.evaluate(() => {
+        const el = document.activeElement;
+        const iconsEl = document.querySelector(
+          '[data-testid="task-column-header-icons"]',
+        );
+        return {
+          inIcons: iconsEl !== null && el !== null && iconsEl.contains(el),
+          testId: el?.getAttribute("data-testid") ?? null,
+        };
+      });
+      expect(active.inIcons).toBe(false);
+      if (active.testId === "task-panel-more") {
+        landedOnMore = true;
+        break;
+      }
+    }
+    expect(landedOnMore).toBe(true);
+
+    // Widen back past 19rem: icons return, More hides and leaves the tab order.
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(400);
+    });
+    await expect(icons).toBeVisible();
+    await expect(more).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "More", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Worker office", exact: true }),
+    ).toHaveCount(1);
+
+    await renameButton.focus();
+    for (let step = 0; step < 6; step += 1) {
+      await page.keyboard.press("Tab");
+      const testId = await page.evaluate(
+        () => document.activeElement?.getAttribute("data-testid") ?? null,
+      );
+      expect(testId).not.toBe("task-panel-more");
+    }
+  });
+
+  test("status dot opens its popover with pending changes and Escape returns focus to the dot", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+      window.__taskColumnProbe?.setPendingChange(true);
+    });
+
+    const dot = page.getByTestId("task-column-status-dot");
+    await expect(dot).toBeVisible();
+    await expect(dot).toHaveAttribute("data-severity", "warning");
+
+    await dot.click();
+    const popover = page.getByTestId("task-column-status-popover");
+    await expect(popover).toBeVisible();
+    await expect(popover.getByTestId("epic-connection-status")).toBeVisible();
+    const pendingButton = popover.getByTestId(
+      "epic-write-commands-labelled-button",
+    );
+    await expect(pendingButton).toBeVisible();
+    await expect(pendingButton).toContainText("1 pending change");
+
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await expect(dot).toBeFocused();
+  });
+
+  test("shows the grey status dot for held failed moves and the Music menu when offered in dark theme", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("task-column")}?theme=dark`);
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    await expect(page.getByTestId("epic-sidebar-rail")).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(false);
+      window.__taskColumnProbe?.setReparentFailure(true);
+      window.__taskColumnProbe?.setMusicControls(true);
+    });
+
+    const dot = page.getByTestId("task-column-status-dot");
+    await expect(dot).toBeVisible();
+    await expect(dot).toHaveAttribute("data-severity", "activity");
+
+    const musicMore = page.getByTestId("soundtrack-menu-button");
+    await expect(musicMore).toBeVisible();
+    await musicMore.click();
+    await expect(page.getByTestId("soundtrack-menu-items")).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "Next track" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+  });
+
+  for (const dir of ["ltr", "rtl"] as const) {
+    for (const teamSlug of [null, "core", "platform-engineering"] as const) {
+      test(`folds by content with no overlap across widths (${dir}, team=${teamSlug ?? "none"})`, async ({
+        page,
+      }) => {
+        await page.goto(
+          dir === "rtl"
+            ? `${fixture("task-column")}?dir=rtl`
+            : fixture("task-column"),
+        );
+        await page.waitForFunction(
+          () => window.__taskColumnProbe !== undefined,
+        );
+        await expect(page.getByTestId("epic-sidebar-rail")).toBeVisible();
+        await nextFrames(page, 4);
+
+        for (const warning of [false, true]) {
+          for (const music of [false, true]) {
+            await page.evaluate(
+              ({ slug, warn, mus }) => {
+                window.__taskColumnProbe?.setTeamSlug(slug);
+                window.__taskColumnProbe?.setWarningStatus(warn);
+                window.__taskColumnProbe?.setMusicControls(mus);
+                window.__taskColumnProbe?.setSidebarWidthPx(420);
+              },
+              { slug: teamSlug, warn: warning, mus: music },
+            );
+            if (teamSlug !== null) {
+              await expect(
+                page
+                  .getByTestId("epic-sidebar-task-header")
+                  .getByText(teamSlug),
+              ).toBeVisible();
+            }
+            await nextFrames(page, 3);
+
+            const violations = await page.evaluate(
+              async ({
+                isRtl,
+                hasTeam,
+              }: {
+                readonly isRtl: boolean;
+                readonly hasTeam: boolean;
+              }) => {
+                const flushLayout = () =>
+                  new Promise<void>((resolve) => {
+                    window.setTimeout(resolve, 0);
+                  });
+                const isShown = (el: HTMLElement): boolean =>
+                  getComputedStyle(el).display !== "none" &&
+                  el.getBoundingClientRect().width > 0;
+                const gapBetween = (startBox: DOMRect, endBox: DOMRect) =>
+                  isRtl
+                    ? startBox.left - endBox.right
+                    : endBox.left - startBox.right;
+                const availableTitleWidth = (
+                  header: HTMLElement,
+                  renameBox: DOMRect,
+                  teamChip: DOMRect | null,
+                ): number => {
+                  const headerBox = header.getBoundingClientRect();
+                  const chipBox =
+                    header.firstElementChild?.getBoundingClientRect() ?? null;
+                  const headerStyle = getComputedStyle(header);
+                  const pad =
+                    Number.parseFloat(headerStyle.paddingLeft) +
+                    Number.parseFloat(headerStyle.paddingRight);
+                  const gap = Number.parseFloat(headerStyle.columnGap) || 8;
+                  const teamReserve =
+                    teamChip === null ? 0 : teamChip.width + gap;
+                  return (
+                    headerBox.width -
+                    pad -
+                    (chipBox?.width ?? 0) -
+                    gap -
+                    teamReserve -
+                    (renameBox.width + gap)
+                  );
+                };
+                const checkExpandedGeometry = (
+                  width: number,
+                  header: HTMLElement,
+                  rename: HTMLElement,
+                  tools: HTMLElement,
+                ): string | null => {
+                  const toolsBox = tools.getBoundingClientRect();
+                  const renameBox = rename.getBoundingClientRect();
+                  const usageBox =
+                    document
+                      .querySelector<HTMLElement>(
+                        '[data-testid="epic-usage-icon-button"]',
+                      )
+                      ?.getBoundingClientRect() ?? null;
+                  const teamChip = hasTeam
+                    ? (header.children.item(2)?.getBoundingClientRect() ?? null)
+                    : null;
+
+                  if (gapBetween(renameBox, toolsBox) < -0.5) {
+                    return `w=${width}: rename overlaps tools`;
+                  }
+                  if (
+                    teamChip !== null &&
+                    gapBetween(teamChip, toolsBox) < -0.5
+                  ) {
+                    return `w=${width}: team chip overlaps tools`;
+                  }
+                  if (
+                    usageBox !== null &&
+                    gapBetween(renameBox, usageBox) < -0.5
+                  ) {
+                    return `w=${width}: rename overlaps Usage icon`;
+                  }
+                  const availableTitle = availableTitleWidth(
+                    header,
+                    renameBox,
+                    teamChip,
+                  );
+                  if (availableTitle < 58) {
+                    return `w=${width}: available title width ${availableTitle.toFixed(1)}px < 58px`;
+                  }
+                  return null;
+                };
+
+                const widths: number[] = [];
+                for (let w = 420; w >= 200; w -= 8) widths.push(w);
+                for (let w = 208; w <= 420; w += 8) widths.push(w);
+
+                const issues: string[] = [];
+                for (const width of widths) {
+                  window.__taskColumnProbe?.setSidebarWidthPx(width);
+                  await flushLayout();
+
+                  const icons = document.querySelector<HTMLElement>(
+                    '[data-testid="task-column-header-icons"]',
+                  );
+                  const more = document.querySelector<HTMLElement>(
+                    '[data-testid="task-panel-more"]',
+                  );
+                  const tools = document.querySelector<HTMLElement>(
+                    '[data-testid="task-column-header-tools"]',
+                  );
+                  const header = document.querySelector<HTMLElement>(
+                    '[data-testid="epic-sidebar-task-header"]',
+                  );
+                  const rename = document.querySelector<HTMLElement>(
+                    '[data-testid="epic-sidebar-task-header-rename"]',
+                  );
+                  if (
+                    icons === null ||
+                    more === null ||
+                    tools === null ||
+                    header === null ||
+                    rename === null
+                  ) {
+                    issues.push(`w=${width}: missing header element`);
+                    break;
+                  }
+                  const iconsVisible = isShown(icons);
+                  const moreVisible = isShown(more);
+                  if (iconsVisible === moreVisible) {
+                    issues.push(
+                      `w=${width}: iconsVisible=${String(iconsVisible)} moreVisible=${String(moreVisible)}`,
+                    );
+                    break;
+                  }
+                  if (!iconsVisible) continue;
+
+                  const geomIssue = checkExpandedGeometry(
+                    width,
+                    header,
+                    rename,
+                    tools,
+                  );
+                  if (geomIssue !== null) {
+                    issues.push(geomIssue);
+                    break;
+                  }
+                }
+                return issues;
+              },
+              { isRtl: dir === "rtl", hasTeam: teamSlug !== null },
+            );
+            expect(
+              violations,
+              `dir=${dir} team=${String(teamSlug)} warning=${String(warning)} music=${String(music)}`,
+            ).toEqual([]);
+          }
+        }
+
+        if (teamSlug === "platform-engineering") {
+          // Worst case at 312px: music + platform-engineering + rename + warning dot
+          // must be folded into More with no overlap.
+          await page.evaluate(() => {
+            window.__taskColumnProbe?.setTeamSlug("platform-engineering");
+            window.__taskColumnProbe?.setWarningStatus(true);
+            window.__taskColumnProbe?.setMusicControls(true);
+            window.__taskColumnProbe?.setSidebarWidthPx(312);
+          });
+          await expect(page.getByTestId("task-panel-more")).toBeVisible();
+          await expect(
+            page.getByTestId("task-column-header-icons"),
+          ).toBeHidden();
+          const [renameBox, toolsBox] = await Promise.all([
+            page.getByTestId("epic-sidebar-task-header-rename").boundingBox(),
+            page.getByTestId("task-column-header-tools").boundingBox(),
+          ]);
+          if (renameBox === null || toolsBox === null) {
+            throw new Error("no layout at 312px");
+          }
+          if (dir === "rtl") {
+            expect(toolsBox.x + toolsBox.width).toBeLessThanOrEqual(
+              renameBox.x + 0.5,
+            );
+          } else {
+            expect(toolsBox.x).toBeGreaterThanOrEqual(
+              renameBox.x + renameBox.width - 0.5,
+            );
+          }
+        }
+      });
+    }
+  }
+
+  test("status popover does not reopen when warning returns while renaming the task", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+    });
+
+    const dot = page.getByTestId("task-column-status-dot");
+    await expect(dot).toBeVisible();
+    await dot.click();
+    await expect(page.getByTestId("task-column-status-popover")).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(false);
+    });
+    await expect(dot).toHaveCount(0);
+    await expect(page.getByTestId("task-column-status-popover")).toHaveCount(0);
+
+    await page.getByTestId("epic-sidebar-task-header-rename").click();
+    const input = page.getByTestId("epic-sidebar-task-header-title-input");
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await input.fill("Draft title");
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+    });
+    await expect(dot).toBeVisible();
+    await nextFrames(page, 4);
+
+    await expect(page.getByTestId("task-column-status-popover")).toHaveCount(0);
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("Draft title");
+  });
+
+  test("folding closes open header overlays; unfolding closes the folded More menu", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+      window.__taskColumnProbe?.setMusicControls(true);
+    });
+
+    const more = page.getByTestId("task-panel-more");
+    const dot = page.getByTestId("task-column-status-dot");
+    const music = page.getByTestId("soundtrack-menu-button");
+
+    // Open status popover, fold across threshold -> popover closes.
+    await dot.click();
+    await expect(page.getByTestId("task-column-status-popover")).toBeVisible();
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(220);
+    });
+    await expect(more).toBeVisible();
+    await expect(page.getByTestId("task-column-status-popover")).toHaveCount(0);
+
+    // Unfold, open Music menu, fold again -> Music menu closes.
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(420);
+    });
+    await expect(music).toBeVisible();
+    await music.click();
+    await expect(page.getByTestId("soundtrack-menu-items")).toBeVisible();
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(220);
+    });
+    await expect(more).toBeVisible();
+    await expect(page.getByTestId("soundtrack-menu-items")).toHaveCount(0);
+
+    // Open folded More menu, unfold -> menu closes.
+    await more.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(420);
+    });
+    await expect(dot).toBeVisible();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  });
+
+  test("Music menu does not reopen by itself when soundtrack lock returns while renaming the task", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setMusicControls(true);
+    });
+
+    const music = page.getByTestId("soundtrack-menu-button");
+    await expect(music).toBeVisible();
+    await music.click();
+    await expect(page.getByTestId("soundtrack-menu-items")).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setMusicWaitingForLock(true);
+    });
+    await expect(music).toHaveCount(0);
+    await expect(page.getByTestId("soundtrack-menu-items")).toHaveCount(0);
+
+    await page.getByTestId("epic-sidebar-task-header-rename").click();
+    const input = page.getByTestId("epic-sidebar-task-header-title-input");
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await input.fill("Draft title");
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setMusicWaitingForLock(false);
+    });
+    await expect(music).toBeVisible();
+    await nextFrames(page, 4);
+
+    await expect(page.getByTestId("soundtrack-menu-items")).toHaveCount(0);
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("Draft title");
+  });
+
+  test("folding the column after the Music button disappears does not steal focus from the rename input", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setMusicControls(true);
+    });
+
+    const music = page.getByTestId("soundtrack-menu-button");
+    await expect(music).toBeVisible();
+    await music.click();
+    await expect(page.getByTestId("soundtrack-menu-items")).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setMusicWaitingForLock(true);
+    });
+    await expect(music).toHaveCount(0);
+    await expect(page.getByTestId("soundtrack-menu-items")).toHaveCount(0);
+
+    await page.getByTestId("epic-sidebar-task-header-rename").click();
+    const input = page.getByTestId("epic-sidebar-task-header-title-input");
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await input.fill("Draft title");
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(220);
+    });
+    await expect(page.getByTestId("task-panel-more")).toBeVisible();
+    await nextFrames(page, 4);
+
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("Draft title");
+  });
+
+  test("choosing pending changes from the status dot via keyboard returns focus to the dot after Escape in the dialog", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+      window.__taskColumnProbe?.setPendingChange(true);
+    });
+
+    const dot = page.getByTestId("task-column-status-dot");
+    await expect(dot).toBeVisible();
+    await dot.focus();
+    await page.keyboard.press("Enter");
+
+    const pendingButton = page
+      .getByTestId("task-column-status-popover")
+      .getByTestId("epic-write-commands-labelled-button");
+    await expect(pendingButton).toBeVisible();
+    await pendingButton.focus();
+    await page.keyboard.press("Enter");
+
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId("task-column-status-popover")).toHaveCount(0);
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(dot).toBeFocused();
+  });
+
+  test("folded More menu at 260px opens by click and keyboard and omits Files, Comments and Sharing", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(260);
+    });
+
+    const more = page.getByTestId("task-panel-more");
+    await expect(more).toBeVisible();
+
+    await more.click();
+    await expect(page.getByRole("menuitem").first()).toBeVisible();
+    for (const name of ["Files", "Comments", "Sharing"]) {
+      await expect(page.getByRole("menuitem", { name })).toHaveCount(0);
+    }
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+
+    await more.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("menuitem").first()).toBeVisible();
+    for (const name of ["Files", "Comments", "Sharing"]) {
+      await expect(page.getByRole("menuitem", { name })).toHaveCount(0);
+    }
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  });
 });

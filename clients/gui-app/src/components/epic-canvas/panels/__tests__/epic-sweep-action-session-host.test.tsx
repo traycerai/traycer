@@ -5,7 +5,9 @@ import {
   DropdownMenu,
   DropdownMenuContent,
 } from "@/components/ui/dropdown-menu";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
+  EpicSweepIconButton,
   EpicSweepMenuFlow,
   EpicSweepMenuItem,
 } from "@/components/epic-canvas/panels/epic-sweep-action";
@@ -261,5 +263,76 @@ describe("EpicSweepMenuItem on a task served by Traycer cloud", () => {
     expect(item.getAttribute("aria-disabled")).toBeNull();
     fireEvent.click(item);
     expect(captured.flowProps.length).toBeGreaterThan(0);
+  });
+});
+
+function SweepIconHarness() {
+  const [open, setOpen] = useState(false);
+  return (
+    <TooltipProvider>
+      <EpicSweepIconButton
+        epicId={EPIC_ID}
+        tabId={TAB_ID}
+        onSelect={() => setOpen(true)}
+      />
+      <EpicSweepMenuFlow
+        epicId={EPIC_ID}
+        tabId={TAB_ID}
+        open={open}
+        onClose={() => setOpen(false)}
+      />
+    </TooltipProvider>
+  );
+}
+
+describe("EpicSweepIconButton", () => {
+  beforeEach(() => {
+    state.worktreeCount = 1;
+    state.nodeHostIds = new Set([SESSION_HOST_ID]);
+    state.listingSucceeded = true;
+    useEpicCanvasStore.setState({
+      tabsById: { [TAB_ID]: { tabId: TAB_ID, epicId: EPIC_ID, name: "Epic" } },
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    captured.metadataClients = [];
+    captured.flowProps = [];
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it("shows the count badge when worktrees exist and opens the sweep flow on press", () => {
+    state.worktreeCount = 3;
+    render(<SweepIconHarness />);
+
+    const button = screen.getByTestId("epic-sweep-icon-button");
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(screen.getByTestId("epic-sweep-icon-count").textContent).toBe("3");
+
+    fireEvent.click(button);
+    expect(captured.flowProps.length).toBeGreaterThan(0);
+  });
+
+  it("omits the count badge at zero while enabled for another agent host", () => {
+    state.worktreeCount = 0;
+    state.nodeHostIds = new Set([SESSION_HOST_ID, "host-b"]);
+    render(<SweepIconHarness />);
+
+    const button = screen.getByTestId("epic-sweep-icon-button");
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByTestId("epic-sweep-icon-count")).toBeNull();
+  });
+
+  it("is disabled with no count badge when nothing can be swept", () => {
+    state.worktreeCount = 0;
+    state.nodeHostIds = new Set([SESSION_HOST_ID]);
+    render(<SweepIconHarness />);
+
+    const button = screen.getByTestId("epic-sweep-icon-button");
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByTestId("epic-sweep-icon-count")).toBeNull();
+
+    fireEvent.click(button);
+    expect(captured.flowProps).toEqual([]);
   });
 });

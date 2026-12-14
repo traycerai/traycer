@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { BuiltInReadOnlyLine } from "@/components/settings/environment/configuration-source-boundary";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -17,31 +16,25 @@ import {
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { InfoTip } from "./info-tip";
 import { SkillListTab } from "./skill-list-tab";
-import type { LevelFilter } from "./skill-list-model";
+import { hasSkillRow, type LevelFilter } from "./skill-list-model";
 
 /**
  * The Skills page where settings are open for an environment: the team's
- * skill store in Skills and Deleted, which need no computer, and the list a
- * computer serves under Built-in, as it was before the store had a page,
- * with the read-only line that only Built-in's controls follow.
+ * skill store in Skills and Deleted, which need no computer.
  */
 export function SkillsSettingsPage(props: {
   readonly environmentId: string;
-  readonly builtIn: ReactNode;
 }): ReactNode {
   const userId = useAuthStore(signedInUserId);
   const list = useSkillListQuery(props.environmentId);
   const deleted = useDeletedSkillsQuery(props.environmentId);
   useRereadSkillStoreOnFocus(props.environmentId);
   // The page is keyed by the configuration, so leaving it or switching
-  // configuration drops these. A trip through Built-in or Deleted does not.
+  // configuration drops these. A trip through Deleted does not.
   const [filter, setFilter] = useState<LevelFilter>("all");
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("skills");
-  // The bell's Review becomes this visit's own: it lands on Skills, where the
-  // list opens it, whichever tab was open, and the intent is used up at once.
-  // Leaving Skills or the page drops it with the visit, so coming back opens
-  // nothing.
+  // The bell's Review becomes this visit's own and is used up at once.
   const asked = useSkillReviewAsked(props.environmentId);
   const [review, setReview] = useState<SkillReviewIntent | null>(null);
   if (asked !== null && asked.id !== review?.id) {
@@ -56,9 +49,7 @@ export function SkillsSettingsPage(props: {
     setTab(next);
     if (next !== "skills") setReview(null);
   };
-  const rowCount = list.data?.skills.filter(
-    (skill) => skill.inUse !== null,
-  ).length;
+  const rowCount = list.data?.skills.filter(hasSkillRow).length;
   return (
     <SettingsPanelShell
       title="Skills"
@@ -77,7 +68,6 @@ export function SkillsSettingsPage(props: {
             Skills
             <TabCount count={rowCount} />
           </TabsTrigger>
-          <TabsTrigger value="built-in">Built-in</TabsTrigger>
           <TabsTrigger value="deleted">
             Deleted
             <TabCount count={deleted.data?.length} />
@@ -100,10 +90,7 @@ export function SkillsSettingsPage(props: {
             onSearch={setSearch}
           />
         </TabsContent>
-        <TabsContent value="built-in" className="flex flex-col gap-3">
-          <BuiltInReadOnlyLine />
-          {props.builtIn}
-        </TabsContent>
+
         <TabsContent value="deleted">
           <DeletedSkillsTab
             environmentId={props.environmentId}

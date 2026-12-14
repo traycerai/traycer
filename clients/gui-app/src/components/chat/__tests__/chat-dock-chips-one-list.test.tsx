@@ -7,6 +7,7 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
+import { useId } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { domAnimation, LazyMotion } from "motion/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -26,8 +27,15 @@ import {
   ChatDockCompactStripProvider,
   type ChatDockCompactChipModel,
 } from "@/components/chat/chat-dock-compact-strip";
-import { ChatDockRowLeadContext } from "@/components/chat/chat-dock-compact-context";
-import { CourierWorkingLine } from "@/components/courier/courier-working-line";
+import {
+  ChatDockRowLeadContext,
+  type ChatDockRowLead,
+} from "@/components/chat/chat-dock-compact-context";
+import {
+  CourierWorkerList,
+  CourierWorkerSegments,
+  CourierWorkingStatus,
+} from "@/components/courier/courier-working-line";
 import { CourierWorkersProvider } from "@/components/courier/courier-workers";
 import {
   CourierBotDoingContext,
@@ -175,20 +183,43 @@ function UnifiedChipDockHarness(props: {
   const chatKey = chatDockKey(props.epicId, props.chatId);
   const openSection = useChatDockOpenSection(chatKey);
   const toggleSection = useChatDockOpenStore((state) => state.toggleSection);
-  const lead = (
-    <CourierWorkingLine
-      epicId={props.epicId}
-      chatId={props.chatId}
-      workers={WORKERS}
-      stopTargets={[]}
-      working={false}
-    />
-  );
+  const workerListId = useId();
+  const openWorkerList = useWorkerListOpen(props.epicId, props.chatId);
+  const shownWorkerList =
+    openWorkerList !== null && WORKERS[openWorkerList].length > 0
+      ? openWorkerList
+      : null;
+  const lead: ChatDockRowLead = {
+    status: (
+      <CourierWorkingStatus working={false} workers={WORKERS.working.length} />
+    ),
+    segments: (
+      <CourierWorkerSegments
+        epicId={props.epicId}
+        chatId={props.chatId}
+        workers={WORKERS}
+        shownList={shownWorkerList}
+        listId={workerListId}
+      />
+    ),
+    list:
+      shownWorkerList === null ? null : (
+        <CourierWorkerList
+          epicId={props.epicId}
+          chatId={props.chatId}
+          list={shownWorkerList}
+          listId={workerListId}
+          workers={WORKERS[shownWorkerList]}
+          stopTargets={[]}
+          placement="frame"
+        />
+      ),
+  };
   return (
     <LazyMotion features={domAnimation}>
       <TabHostProvider hostId={HOST_ID}>
         <TooltipProvider delayDuration={0}>
-          <CourierSkinContext value={true}>
+          <CourierSkinContext value>
             <CourierBotDoingContext value="thinking">
               <ChatDockRowLeadContext value={lead}>
                 <ChatDockCompactStripProvider
@@ -717,10 +748,14 @@ describe("Escape and focus for both panel kinds", () => {
   });
 
   it("closes an open attached dock panel on Escape inside chat-dock-pill-actions and returns focus to its chip", () => {
-    render(<UnifiedChipDockHarness epicId={EPIC_ID} chatId={CHAT_ID} />);
+    const { rerender } = render(
+      <UnifiedChipDockHarness epicId={EPIC_ID} chatId={CHAT_ID} />,
+    );
     const chip = focusAndClickChip("filesChanged");
+    const slot = screen.getByTestId("chat-dock-attached-panel-slot");
     const actionsHost = screen.getByTestId("chat-dock-pill-actions");
     const undoAll = screen.getByTestId("accumulated-undo-all");
+    expect(slot.contains(actionsHost)).toBe(true);
     expect(actionsHost.contains(undoAll)).toBe(true);
     undoAll.focus();
 
@@ -728,6 +763,9 @@ describe("Escape and focus for both panel kinds", () => {
 
     assertOnlyListMounted(null, false);
     expect(document.activeElement).toBe(chip);
+
+    rerender(<UnifiedChipDockHarness epicId={EPIC_ID} chatId={CHAT_ID} />);
+    assertOnlyListMounted(null, false);
   });
 
   it("cancels an active resize drag on Escape while keeping the panel open, then closes on a second Escape", () => {
@@ -1028,7 +1066,7 @@ describe("skin switch clears hidden lists from the store", () => {
     );
 
     // Switch to bots skin: activeAgents is hidden and cleared from the store.
-    view.rerender(<ChromeProbe courierSkin={true} />);
+    view.rerender(<ChromeProbe courierSkin />);
     expect(screen.getByTestId("chrome-open").textContent).toBe("none");
     expect(screen.getByTestId("chrome-chips").textContent).not.toContain(
       "activeAgents",
@@ -1089,7 +1127,7 @@ describe("skin switch clears hidden lists from the store", () => {
       );
     }
 
-    const view = render(<WorkersSkinHarness courierSkin={true} />);
+    const view = render(<WorkersSkinHarness courierSkin />);
     act(() => {
       setWorkerListOpen(EPIC_ID, botId, "working");
     });

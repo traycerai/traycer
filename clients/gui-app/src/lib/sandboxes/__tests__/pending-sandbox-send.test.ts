@@ -53,6 +53,7 @@ import {
 import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
 import * as draftImageBytes from "@/lib/drafts/resolve-draft-image-bytes";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { runSilentCapableEpicTerminalCreate } from "@/lib/terminals/epic-terminal-silent-create";
@@ -667,6 +668,7 @@ describe("returnPendingSandboxSend", () => {
 
   it("puts a setup task stopped in the background in Drafts with its origin and opener target", async () => {
     const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    // Like the Web Locks API, the grant runs after the requesting call returns.
     Object.defineProperty(navigator, "locks", {
       configurable: true,
       value: {
@@ -674,7 +676,7 @@ describe("returnPendingSandboxSend", () => {
           _name: string,
           _options: LockOptions,
           callback: () => Promise<void>,
-        ) => callback(),
+        ) => Promise.resolve().then(callback),
       },
     });
     let release: (() => void) | null = null;
@@ -827,14 +829,14 @@ describe("returnPendingSandboxSend", () => {
     try {
       signInAsPendingSendOwner();
       const intro = {
-        kind: "factory" as const,
+        kind: "task" as const,
         environment: {
           id: "personal",
           bucket: "personal" as const,
           ownerId: null,
           hostId: null,
         },
-        badgeColor: "green" as const,
+        badgeColor: null,
         openedAt: 7,
         accountId: "user-1",
         hostId: "host-a",
@@ -859,6 +861,87 @@ describe("returnPendingSandboxSend", () => {
       expect(returned.kind).toBe("landing-draft");
       expect(useLandingDraftStore.getState().drafts).toMatchObject([
         { content: MESSAGE_CONTENT, closed: true, intro },
+      ]);
+    } finally {
+      usePendingSandboxSendStore.setState({ sends: {} });
+      useStagedSandboxStore.setState({ bySurface: {} });
+      if (originalLocks === undefined) {
+        Reflect.deleteProperty(navigator, "locks");
+      } else {
+        Object.defineProperty(navigator, "locks", originalLocks);
+      }
+    }
+  });
+
+  it("gives a message held as a New factory back as a New task under the same environment", async () => {
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Reflect.deleteProperty(navigator, "locks");
+    try {
+      signInAsPendingSendOwner();
+      const environment = {
+        id: "personal",
+        bucket: "personal" as const,
+        ownerId: null,
+        hostId: null,
+      };
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+      const id = handPendingSandboxSend({
+        fromSurfaceKey: SURFACE,
+        epicId: "epic-1",
+        request: { kind: "chat", parentId: null, placement: null },
+        content: MESSAGE_CONTENT,
+        intro: {
+          kind: "task",
+          environment,
+          badgeColor: null,
+          openedAt: 7,
+          accountId: "user-1",
+          hostId: "host-a",
+        },
+        text: "fix the login bug",
+        settings: PICKED_SETTINGS,
+        epicConfirmed: false,
+        now: 5_000,
+      });
+      if (id === null) throw new Error("expected the message handed");
+      // What a build that still started factories stored for the held send.
+      const key = recordMapStorageKey(
+        persistKey(STORE_KEYS.pendingSandboxSend),
+        id,
+      );
+      const stored: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
+      if (!isRecord(stored) || !isRecord(stored.intro)) {
+        throw new Error("expected the held send stored with its marker");
+      }
+      localStorage.setItem(
+        key,
+        JSON.stringify({
+          ...stored,
+          intro: { ...stored.intro, kind: "factory", badgeColor: "green" },
+        }),
+      );
+      await usePendingSandboxSendStore.persist.rehydrate();
+      expect(
+        usePendingSandboxSendStore.getState().sends[id]?.intro,
+      ).toMatchObject({
+        kind: "factory",
+      });
+
+      const returned = returnPendingSandboxSendToDraft(id);
+
+      expect(returned.kind).toBe("landing-draft");
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        {
+          content: MESSAGE_CONTENT,
+          intro: {
+            kind: "task",
+            environment,
+            badgeColor: null,
+            openedAt: 7,
+            accountId: "user-1",
+            hostId: "host-a",
+          },
+        },
       ]);
     } finally {
       usePendingSandboxSendStore.setState({ sends: {} });

@@ -19,7 +19,7 @@ import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
-import { TaskPanel } from "../task-panel";
+import { TaskPanel, TaskPanelMoreMenu } from "../task-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -498,5 +498,49 @@ describe("the task panel's More menu, its groups", () => {
     expect(separators(menu)[0].nextElementSibling).toBe(
       screen.getByTestId("epic-usage-menu-item"),
     );
+  });
+});
+
+describe("the task column header's Usage icon", () => {
+  it("opens the task's Usage dialog when host.usage.summary is supported", async () => {
+    recordNegotiatedHostMethods("host-test", ["host.usage.summary"]);
+    const controlled = installControlledFactory();
+    renderTask(
+      <>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSessionGate fallback={null}>
+          <EpicViewTabContext.Provider value={TAB_ID}>
+            <TaskPanelMoreMenu epicId={EPIC_ID} tabId={TAB_ID} inColumnHeader />
+          </EpicViewTabContext.Provider>
+        </EpicSessionGate>
+      </>,
+    );
+    await liveSession(controlled);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByTestId("epic-usage-icon-button"));
+    await waitFor(() => {
+      expect(usageDialogs()).toHaveLength(1);
+    });
+  });
+
+  it("is hidden when host.usage.summary is not supported", async () => {
+    recordNegotiatedHostMethods("host-test", []);
+    const controlled = installControlledFactory();
+    renderTask(
+      <>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSessionGate fallback={null}>
+          <EpicViewTabContext.Provider value={TAB_ID}>
+            <TaskPanelMoreMenu epicId={EPIC_ID} tabId={TAB_ID} inColumnHeader />
+          </EpicViewTabContext.Provider>
+        </EpicSessionGate>
+      </>,
+    );
+    await liveSession(controlled);
+
+    expect(screen.getByTestId("task-column-header-icons")).not.toBeNull();
+    expect(screen.queryByTestId("epic-usage-icon-button")).toBeNull();
   });
 });

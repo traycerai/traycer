@@ -33,9 +33,10 @@ import { useOrderedFrameThreads } from "@/components/comments/use-ordered-frame-
 import { ToolbarActionButton } from "@/editor-core/toolbar/toolbar-action-button";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
-import type {
-  CanvasCommentView,
-  CanvasFrameRegistry,
+import {
+  adoptedFrameText,
+  type CanvasCommentView,
+  type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
@@ -122,6 +123,43 @@ function boardPinsShown(view: CanvasCommentView | null, path: string): boolean {
   return view.commenting || view.playedBoard !== path;
 }
 
+/**
+ * The board's text, or the text it last had while a newer one loads. A first
+ * comment on an element writes the element's id into the board's file, and
+ * the file is read again once the host reports it; until then the pins keep
+ * drawing from the text they had. They are measured on the live frame, which
+ * still has every element they mark, so they stay where they are instead of
+ * vanishing for the reload.
+ */
+function useLastBoardText(text: string | null): string | null {
+  const [last, setLast] = useState(text);
+  if (text !== null && text !== last) setLast(text);
+  return text ?? last;
+}
+
+/**
+ * Each board's text, or while it is read again the text it last had, so its
+ * anchors keep their places in the comment list meanwhile rather than showing
+ * as missing and moving to the end. A changed query key starts a fresh query
+ * with no data, so the last text is kept here, by path and only within one
+ * artifact.
+ */
+function useLastBoardTexts(
+  artifactId: string,
+  loaded: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> {
+  const [last, setLast] = useState({ artifactId, texts: loaded });
+  const kept =
+    last.artifactId === artifactId ? last.texts : new Map<string, string>();
+  const texts = new Map([...kept, ...loaded]);
+  if (
+    last.artifactId !== artifactId ||
+    [...loaded].some(([path, text]) => kept.get(path) !== text)
+  )
+    setLast({ artifactId, texts });
+  return texts;
+}
+
 export function CanvasCommentPins(props: {
   readonly scope: CanvasAnnotationScope;
   readonly boardPath: string;
@@ -148,6 +186,8 @@ export function CanvasCommentPins(props: {
     props.registry,
     threads.length > 0,
   );
+  const lastBoardText = useLastBoardText(document.data?.text ?? null);
+  const source = adoptedFrameText(entry) ?? lastBoardText;
   const ordered = useOrderedFrameThreads(
     props.scope.epicId,
     props.scope.artifactId,
@@ -220,9 +260,7 @@ export function CanvasCommentPins(props: {
       artifactType={props.scope.artifactType}
       ordered={ordered ?? []}
       threads={threads}
-      source={
-        document.data?.sha256 === entry.sha256 ? document.data.text : null
-      }
+      source={source}
       bridge={entry.bridge}
       frame={entry.frame}
       onActivate={activate}
@@ -326,6 +364,10 @@ export function CanvasCommentIndex(props: {
   const { scope, registry } = props;
   const editorId = useId();
   const view = useSyncExternalStore(registry.subscribe, () => registry.view);
+  const adoptedTexts = useSyncExternalStore(
+    registry.subscribe,
+    registry.getAdoptedTexts,
+  );
   const threads = useFrameCommentThreads(
     scope.epicId,
     scope.artifactId,
@@ -355,11 +397,20 @@ export function CanvasCommentIndex(props: {
       });
     }),
   });
+  const texts = useLastBoardTexts(
+    scope.artifactId,
+    new Map(
+      paths.flatMap((path, index) => {
+        const text = queries[index].data?.text;
+        return text === undefined ? [] : [[path, text] as const];
+      }),
+    ),
+  );
   const positions = deriveFrameCommentPositions(
     threads ?? [],
-    paths.map((path, index) => ({
+    paths.map((path) => ({
       path,
-      text: queries[index].data?.text ?? null,
+      text: adoptedTexts.get(path) ?? texts.get(path) ?? null,
     })),
   );
   // A surface with no view yet, or showing a page comments do not anchor to

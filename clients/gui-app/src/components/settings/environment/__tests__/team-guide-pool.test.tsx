@@ -398,7 +398,7 @@ describe("TeamGuide when a team computer serves the configuration", () => {
   it("offers the guide editor from the team peer's current manifest", async () => {
     poolAdvertises(false);
     const teamMethods = accountWideManifestFixtures().current;
-    expect(teamMethods.size).toBe(23);
+    expect(teamMethods.size).toBe(19);
     recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [...teamMethods]);
     servingFixture.current = {
       servingPeer: {

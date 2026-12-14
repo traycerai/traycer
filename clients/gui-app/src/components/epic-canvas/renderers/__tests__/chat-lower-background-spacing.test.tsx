@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { use, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import type {
   HeldManagedCommandUpdate,
   ManagedCommand,
@@ -53,21 +53,40 @@ vi.mock(
 vi.mock("@/components/chat/composer/chat-composer", async () => {
   const { ComposerFocusLayoutContext } =
     await import("@/components/home/composer/composer-focus-layout-context");
+  const { ComposerShell } =
+    await import("@/components/home/composer/composer-shell");
+  const { createComposerPickerStore } =
+    await import("@/components/chat/composer/picker/composer-picker-store");
   const { KEYBOARD_FOCUS_OWNER_PROPS } =
     await import("@/hooks/ui/use-keyboard-focus-layout");
   return {
     ChatComposer: (props: {
       readonly topSpacing: ChatLowerSurfaceTopSpacing;
-    }) => (
-      <div
-        data-testid="composer-stub"
-        data-top-spacing={props.topSpacing}
-        data-focus-layout={String(use(ComposerFocusLayoutContext))}
-        {...KEYBOARD_FOCUS_OWNER_PROPS}
-      >
-        <textarea aria-label="Message" />
-      </div>
-    ),
+    }) => {
+      const [pickerStore] = useState(() => createComposerPickerStore());
+      return (
+        <div
+          data-testid="composer-stub"
+          data-top-spacing={props.topSpacing}
+          data-focus-layout={String(use(ComposerFocusLayoutContext))}
+          {...KEYBOARD_FOCUS_OWNER_PROPS}
+        >
+          <ComposerShell
+            pickerStore={pickerStore}
+            onDragOver={() => undefined}
+            onDrop={() => undefined}
+            onDragEnter={() => undefined}
+            onDragLeave={() => undefined}
+            dragOverlayVariant={null}
+            utilityRail={null}
+            attachmentsStrip={null}
+            editor={<textarea aria-label="Message" />}
+            toolbar={<div />}
+            expansion={null}
+          />
+        </div>
+      );
+    },
   };
 });
 vi.mock("@/components/chat/chat-stop-children-dialog", () => ({
@@ -112,6 +131,13 @@ import {
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import {
+  RestoredChatComposerOwner,
+  RestoredChatComposerSnapshot,
+} from "@/components/chat/composer/restored-chat-composer";
+import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
+import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import { SAMPLE_QUEUE } from "@/components/sample-workspace/sample-workspace-scene";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const EPIC_ID = "epic-1";
@@ -442,5 +468,97 @@ describe("the dock and the composer on a short viewport under the keyboard", () 
     lowerNativeKeyboard();
     expect(dock.closest("[inert]")).toBeNull();
     expect(focusLayoutOfComposer()).toBe("false");
+  });
+});
+
+function composerShellClasses(): ReadonlyArray<string> {
+  const el = document.querySelector("[data-composer-shell]");
+  if (!(el instanceof HTMLElement)) {
+    throw new Error("expected [data-composer-shell]");
+  }
+  return el.className.split(/\s+/);
+}
+
+describe("composer top-corner join under the dock frame", () => {
+  it("squares the composer shell top corners when the dock frame holds a queued message", () => {
+    const base = surfacesProps();
+    renderInChatTile(
+      <ChatLowerInteractionSurfaces
+        {...base}
+        queue={{
+          ...base.queue,
+          value: SAMPLE_QUEUE,
+        }}
+      />,
+    );
+
+    expect(composerShellClasses()).toContain("rounded-t-none");
+  });
+
+  it("keeps rounded composer shell top corners when the dock frame is empty", () => {
+    renderSurfaces();
+
+    expect(composerShellClasses()).not.toContain("rounded-t-none");
+  });
+
+  it("keeps rounded composer shell top corners when an escape hatch stands between the queued dock and composer", () => {
+    const base = surfacesProps();
+    renderInChatTile(
+      <ChatLowerInteractionSurfaces
+        {...base}
+        queue={{
+          ...base.queue,
+          value: SAMPLE_QUEUE,
+        }}
+        interview={{
+          ...base.interview,
+          unanswerable: [{ blockId: "block-stuck", requestedAt: 100 }],
+        }}
+      />,
+    );
+
+    expect(composerShellClasses()).not.toContain("rounded-t-none");
+  });
+
+  it("squares the restored-draft composer shell top corners when the dock frame holds a queued message", () => {
+    const base = surfacesProps();
+    const tile = {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      viewTabId: TAB_ID,
+      tileInstanceId: "tile-1",
+    };
+    const binding: BoundRestoredChatDraft = {
+      tile,
+      hostId: HOST_ID,
+      canRetain: () => true,
+      mayConfirm: () => true,
+      mayEdit: () => true,
+    };
+
+    renderInChatTile(
+      <RestoredChatComposerOwner
+        binding={binding}
+        showPending
+        liveRouteMatches
+        livePresented
+        maySettle
+        liveReadOnly={false}
+        composing={false}
+      >
+        <ComposerStartupTileContext value={tile}>
+          <RestoredChatComposerSnapshot tile={tile} verdict="writable" />
+          <ChatLowerInteractionSurfaces
+            {...base}
+            queue={{
+              ...base.queue,
+              value: SAMPLE_QUEUE,
+            }}
+          />
+        </ComposerStartupTileContext>
+      </RestoredChatComposerOwner>,
+    );
+
+    expect(composerShellClasses()).toContain("rounded-t-none");
   });
 });

@@ -10,6 +10,7 @@ import {
   quitOutcome,
   useBootHarness,
   WORDS,
+  UNTIL_SETTLED,
 } from "./boot-harness";
 
 // A refusal at the last check leaves the app as it was.
@@ -40,22 +41,16 @@ interface Late {
 }
 
 function held(renderer: FakeRenderer, count: number): Promise<void> {
-  return vi.waitFor(
-    () => {
-      expect(renderer.heldCount).toBe(count);
-    },
-    { timeout: 3_000 },
-  );
+  return vi.waitFor(() => {
+    expect(renderer.heldCount).toBe(count);
+  }, UNTIL_SETTLED);
 }
 
 /** The one system box is on screen after `before` native questions: Cancel. */
 async function cancelTheSystemBox(before: number): Promise<void> {
-  await vi.waitFor(
-    () => {
-      expect(shell.pendingDialogs).toHaveLength(before + 1);
-    },
-    { timeout: 3_000 },
-  );
+  await vi.waitFor(() => {
+    expect(shell.pendingDialogs).toHaveLength(before + 1);
+  }, UNTIL_SETTLED);
   expect(shell.dialogCalls.at(-1)).toMatchObject({
     message: "Traycer could not check for unsaved changes.",
     buttons: ["Quit anyway", "Cancel"],
@@ -99,12 +94,9 @@ async function quitRefusedAtTheLastCheck(
   shell.quit();
   await held(b, 1);
   await b.answerHeld("userConfirmedDiscard");
-  await vi.waitFor(
-    () => {
-      expect(shell.pendingDialogs.length + modal.requests.length).toBe(1);
-    },
-    { timeout: 3_000 },
-  );
+  await vi.waitFor(() => {
+    expect(shell.pendingDialogs.length + modal.requests.length).toBe(1);
+  }, UNTIL_SETTLED);
   await late.push(
     typist === "the window that agreed" ? [WORDS, OTHER_WORDS] : [OTHER_WORDS],
   );
@@ -318,13 +310,10 @@ async function closeRefusedAtTheLastCheck(
   // The next close is asked afresh once the refused one is over: a close
   // while it is still finishing only joins it, so the person's question
   // reaching them again is the settle point.
-  await vi.waitFor(
-    async () => {
-      await ask();
-      expect(b.heldCount).toBe(1);
-    },
-    { timeout: 3_000 },
-  );
+  await vi.waitFor(async () => {
+    await ask();
+    expect(b.heldCount).toBe(1);
+  }, UNTIL_SETTLED);
   await b.answerHeld("userCancelled");
   return { a, b };
 }
@@ -386,12 +375,9 @@ async function nextQuitAsksAboutAll(b: FakeRenderer): Promise<void> {
   await held(b, 1);
   expect(b.quitEpicIds.at(asked)).toEqual(["epic-words", "epic-other"]);
   await b.answerHeld("userCancelled");
-  await vi.waitFor(
-    () => {
-      expect(shell.quitStayedOpen).toBeGreaterThan(stayedOpen);
-    },
-    { timeout: 3_000 },
-  );
+  await vi.waitFor(() => {
+    expect(shell.quitStayedOpen).toBeGreaterThan(stayedOpen);
+  }, UNTIL_SETTLED);
   expect(await quitOutcome()).toBe("app stayed open");
 }
 
@@ -449,11 +435,8 @@ describe("typing while the app asks, and after the person keeps it open", () => 
 
     expect(b.quitEpicIds.at(-1)).toEqual(["epic-words", "epic-other"]);
     await b.answerHeld("userCancelled");
-    await vi.waitFor(
-      () => {
-        expect(shell.quitStayedOpen).toBeGreaterThan(stayedOpen);
-      },
-      { timeout: 3_000 },
-    );
+    await vi.waitFor(() => {
+      expect(shell.quitStayedOpen).toBeGreaterThan(stayedOpen);
+    }, UNTIL_SETTLED);
   });
 });

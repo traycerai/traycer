@@ -207,13 +207,22 @@ export class DesktopStateTestMain {
         onRetirementChange: () => () => undefined,
       });
     const stopLineage = windows.onDurableLandingLineage(() => {
-      this.service.pruneRetiredLandingPicks(() =>
-        windows.retiredLandingPickKeys(),
+      this.service.pruneRetiredLandingPicks((owner, accountId) =>
+        !windows.requiresLandingAdmission() && accountId !== null
+          ? windows.retiredLandingPickKeys(accountId)
+          : windows.retiredLandingPickKeysForOwner(owner),
       );
+    });
+    const stopClaim = windows.onDurableLandingClaim((accountId, isEligible) => {
+      const admitted = (): boolean =>
+        [...this.openWindowIds].some((id) => isEligible(id));
+      if (admitted())
+        this.bridge.landingMigration?.accountBound(accountId, admitted);
     });
     this.stopLandingLineage = () => {
       stopMirroredDraftRetirements();
       stopLineage();
+      stopClaim();
     };
     this.bridge.savedLandingWindows = windows;
     this.bridge.landingMigration = new LegacyLandingPickMigration(
@@ -438,7 +447,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   private readonly admissionWaiters: Array<() => void> = [];
   private readonly service: DesktopStateService;
   private readonly admissions: DesktopStateAdmissions;
-  private readonly windowId: string;
+  readonly windowId: string;
   private readonly enforceAdmissions: boolean;
   /** Main's window state, which judges a staging release as the IPC layer does. */
   landingWindows: PerWindowState | null = null;
@@ -721,8 +730,9 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
         ? {}
         : {
             landingDraftKeysToPrune: () =>
-              this.savedLandingWindows?.retiredLandingPickKeys() ??
-              new Set<string>(),
+              this.savedLandingWindows?.retiredLandingPickKeys(
+                request.accountId,
+              ) ?? new Set<string>(),
           }),
       admit: () =>
         this.enforceAdmissions

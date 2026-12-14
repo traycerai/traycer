@@ -86,8 +86,8 @@ type ConditionHostRpcMethod = {
     : never;
 }[keyof typeof HOST_METHOD_POLL_TABLE];
 
-type BaseHostQueryTanstackOptions<TData> = Omit<
-  UseQueryOptions<TData, HostRpcError, TData>,
+type BaseHostQueryTanstackOptions<TData, TSelected> = Omit<
+  UseQueryOptions<TData, HostRpcError, TSelected>,
   "queryKey" | "queryFn" | "refetchInterval"
 > & {
   /**
@@ -100,9 +100,10 @@ type BaseHostQueryTanstackOptions<TData> = Omit<
 export type HostQueryTanstackOptions<
   Method extends keyof HostRpcRegistry & string,
   TData,
+  TSelected = TData,
 > = Method extends ConditionHostRpcMethod
-  ? Omit<BaseHostQueryTanstackOptions<TData>, "retry">
-  : BaseHostQueryTanstackOptions<TData>;
+  ? Omit<BaseHostQueryTanstackOptions<TData, TSelected>, "retry">
+  : BaseHostQueryTanstackOptions<TData, TSelected>;
 
 /**
  * Everything that decides WHICH cache entry a host query reads: the client
@@ -131,6 +132,7 @@ export interface UseHostQueryWithResponseMapOptions<
   Method extends keyof Registry & keyof HostRpcRegistry & string,
   TData,
   TRequestContext = undefined,
+  TSelected = TData,
 > extends HostQueryEntryArgs<Registry, Method> {
   /** The drafts directory rechecks the viewer's recorded scope at dispatch. */
   readonly poolDraftsScopeId?: () => string | null;
@@ -181,7 +183,7 @@ export interface UseHostQueryWithResponseMapOptions<
    * Pass-through TanStack options (`enabled`, `staleTime`, etc.). Query key
    * and queryFn are owned by this hook so the invalidation contract holds.
    */
-  readonly options: HostQueryTanstackOptions<Method, TData> | null;
+  readonly options: HostQueryTanstackOptions<Method, TData, TSelected> | null;
   /** Captures ordering state at dispatch. The signal is shared by the fetch's retries. */
   readonly captureRequestContext?: (signal: AbortSignal) => TRequestContext;
   /**
@@ -227,11 +229,14 @@ export interface UseHostQueryWithResponseMapOptions<
 export type UseHostQueryOptions<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
+  TSelected = ResponseOfMethod<Registry, Method>,
 > = Omit<
   UseHostQueryWithResponseMapOptions<
     Registry,
     Method,
-    ResponseOfMethod<Registry, Method>
+    ResponseOfMethod<Registry, Method>,
+    undefined,
+    TSelected
   >,
   "mapResponse" | "poolDraftsScopeId"
 >;
@@ -389,6 +394,11 @@ export type HostQueryResult<TData> = UseQueryResult<TData, HostRpcError> & {
   readonly computerNeeded: boolean;
 };
 
+/** The cache slot selected by a single query in this render. */
+export type SingleHostQueryResult<TData> = HostQueryResult<TData> & {
+  readonly entryHash: string;
+};
+
 function hasComputerNeeded<TResult extends object>(
   result: TResult,
 ): result is TResult & { readonly computerNeeded: boolean } {
@@ -404,16 +414,45 @@ export function withComputerNeeded<TResult extends object>(
   result: TResult,
   computerNeeded: boolean,
 ): TResult & { readonly computerNeeded: boolean } {
+  return hostQueryView(result, computerNeeded, null);
+}
+
+function hostQueryView<TResult extends object>(
+  result: TResult,
+  computerNeeded: boolean,
+  entryHash: (() => string) | null,
+): TResult & { readonly computerNeeded: boolean } {
   const view = new Proxy(result, {
-    get: (target, key, receiver) =>
-      key === "computerNeeded"
-        ? computerNeeded
-        : Reflect.get(target, key, receiver),
-    has: (target, key) => key === "computerNeeded" || Reflect.has(target, key),
+    get: (target, key, receiver) => {
+      if (key === "computerNeeded") return computerNeeded;
+      if (key === "entryHash" && entryHash !== null) return entryHash();
+      return Reflect.get(target, key, receiver);
+    },
+    has: (target, key) =>
+      key === "computerNeeded" ||
+      (key === "entryHash" && entryHash !== null) ||
+      Reflect.has(target, key),
   });
   if (!hasComputerNeeded(view)) {
     throw new Error("The computer-needed view lost its field");
   }
+  return view;
+}
+
+function hasQueryEntryHash<TResult extends object>(
+  result: TResult,
+): result is TResult & { readonly entryHash: string } {
+  return "entryHash" in result;
+}
+
+function withQueryEntryHash<TResult extends object>(
+  result: TResult,
+  computerNeeded: boolean,
+  entryHash: () => string,
+): TResult & { readonly computerNeeded: boolean; readonly entryHash: string } {
+  const view = hostQueryView(result, computerNeeded, entryHash);
+  if (!hasQueryEntryHash(view))
+    throw new Error("The query view lost its entry hash");
   return view;
 }
 
@@ -430,13 +469,18 @@ export function withComputerNeeded<TResult extends object>(
 export function useHostQuery<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
+  // Inferred from a `select` alone (`NoInfer` on the result): a caller that
+  // returns the result as a `UseQueryResult` must not choose it by context.
+  TSelected = ResponseOfMethod<Registry, Method>,
 >(
-  args: UseHostQueryOptions<Registry, Method>,
-): HostQueryResult<ResponseOfMethod<Registry, Method>> {
+  args: UseHostQueryOptions<Registry, Method, TSelected>,
+): SingleHostQueryResult<NoInfer<TSelected>> {
   return useHostQueryWithResponseMap<
     Registry,
     Method,
-    ResponseOfMethod<Registry, Method>
+    ResponseOfMethod<Registry, Method>,
+    undefined,
+    TSelected
   >({
     ...args,
     mapResponse: (mapArgs) => mapArgs.response,
@@ -454,14 +498,16 @@ export function useHostQueryWithResponseMap<
   Method extends keyof Registry & keyof HostRpcRegistry & string,
   TData,
   TRequestContext = undefined,
+  TSelected = TData,
 >(
   args: UseHostQueryWithResponseMapOptions<
     Registry,
     Method,
     TData,
-    TRequestContext
+    TRequestContext,
+    TSelected
   >,
-): HostQueryResult<TData> {
+): SingleHostQueryResult<NoInfer<TSelected>> {
   const { client, method, params, mapResponse } = args;
   const queryClient = useQueryClient();
   const conditionPollCoordinator =
@@ -588,61 +634,64 @@ export function useHostQueryWithResponseMap<
       }
     });
 
-  const result = useQuery<TData, HostRpcError, TData>(
-    queryOptions<TData, HostRpcError, TData>({
-      ...queryOptionsWithoutReservedFields,
-      ...tablePollingOptions,
-      // The refusal is lasting until a computer serves, which moves the key.
-      ...(computerNeeded ? { retry: false } : {}),
-      ...(method === "host.status"
-        ? { structuralSharing: shareHostStatus }
-        : {}),
-      ...(method === "epic.getTaskContexts"
-        ? {
-            structuralSharing: (previous: unknown, incoming: unknown) => {
-              const share = baseOptions.structuralSharing;
-              let shared: unknown = incoming;
-              if (typeof share === "function")
-                shared = share(previous, incoming);
-              else if (share !== false)
-                shared = replaceEqualDeep(previous, incoming);
-              return admitTaskContextsWrite(queryKey, shared);
-            },
-          }
-        : {}),
-      // A throw inside a caller-supplied `select` is stored by the observer
-      // as `result.error` - the same `HostRpcError`-typed channel the queryFn
-      // boundary protects - so it must be normalized too.
-      select:
-        select === undefined
-          ? undefined
-          : (data) => {
-              try {
-                return select(data);
-              } catch (error) {
-                throw toHostRpcError(error, method);
-              }
-            },
-      queryKey,
-      queryFn: request,
-      // The builder's stamp is an identity input to the coordinator. It must
-      // be written after caller meta so no observer can replace the method.
-      meta: stampHostRpcMethod(meta, method),
-      // A function-form `enabled` must still be evaluated per-query - not
-      // collapsed to a boolean up front - or a caller's dynamic condition is
-      // silently replaced by "always true" the moment a client is bound.
-      enabled: (query) => {
-        // A computer-needed read runs, to settle on its refusal at once,
-        // rather than waiting for a host that will not come.
-        if (!computerNeeded && (client === null || !canExecute)) return false;
-        const callerEnabled = args.options?.enabled;
-        return typeof callerEnabled === "function"
-          ? callerEnabled(query)
-          : (callerEnabled ?? true);
-      },
-    }),
+  const finalOptions = queryOptions<TData, HostRpcError, TSelected>({
+    ...queryOptionsWithoutReservedFields,
+    ...tablePollingOptions,
+    // The refusal is lasting until a computer serves, which moves the key.
+    ...(computerNeeded ? { retry: false } : {}),
+    // With a `select`, TanStack shares the selected value through this
+    // function too. A part of the answer never carries the recorded
+    // capability, so it is shared as plain data.
+    ...(method === "host.status" ? { structuralSharing: shareHostStatus } : {}),
+    ...(method === "epic.getTaskContexts"
+      ? {
+          structuralSharing: (previous: unknown, incoming: unknown) => {
+            const share = baseOptions.structuralSharing;
+            let shared: unknown = incoming;
+            if (typeof share === "function") shared = share(previous, incoming);
+            else if (share !== false)
+              shared = replaceEqualDeep(previous, incoming);
+            return admitTaskContextsWrite(queryKey, shared);
+          },
+        }
+      : {}),
+    // A throw inside a caller-supplied `select` is stored by the observer
+    // as `result.error` - the same `HostRpcError`-typed channel the queryFn
+    // boundary protects - so it must be normalized too.
+    select:
+      select === undefined
+        ? undefined
+        : (data) => {
+            try {
+              return select(data);
+            } catch (error) {
+              throw toHostRpcError(error, method);
+            }
+          },
+    queryKey,
+    queryFn: request,
+    // The builder's stamp is an identity input to the coordinator. It must
+    // be written after caller meta so no observer can replace the method.
+    meta: stampHostRpcMethod(meta, method),
+    // A function-form `enabled` must still be evaluated per-query - not
+    // collapsed to a boolean up front - or a caller's dynamic condition is
+    // silently replaced by "always true" the moment a client is bound.
+    enabled: (query) => {
+      // A computer-needed read runs, to settle on its refusal at once,
+      // rather than waiting for a host that will not come.
+      if (!computerNeeded && (client === null || !canExecute)) return false;
+      const callerEnabled = args.options?.enabled;
+      return typeof callerEnabled === "function"
+        ? callerEnabled(query)
+        : (callerEnabled ?? true);
+    },
+  });
+  const result = useQuery<TData, HostRpcError, TSelected>(finalOptions);
+  return withQueryEntryHash(
+    result,
+    computerNeeded,
+    () => queryClient.defaultQueryOptions(finalOptions).queryHash,
   );
-  return withComputerNeeded(result, computerNeeded);
 }
 
 function shareHostStatus(previous: unknown, next: unknown): unknown {
@@ -774,9 +823,16 @@ export interface UseHostMutationOptions<
    * the same sentence wherever it is decided. Returning `cause` unchanged is
    * the identity, and omitting the option is the same thing.
    */
-  readonly mapDispatchError?: (cause: unknown) => unknown;
+  readonly mapDispatchError?: (
+    cause: unknown,
+    variables: TVariables,
+  ) => unknown;
   /** Cancellation is read at the actual dispatch, including redispatch. */
   readonly signalFor?:
+    | ((variables: TVariables) => AbortSignal | undefined)
+    | null;
+  /** A lifetime that also gates a queued transport dispatch. */
+  readonly dispatchSignalFor?:
     | ((variables: TVariables) => AbortSignal | undefined)
     | null;
 }
@@ -945,8 +1001,9 @@ function dispatchOnPress<
     // A keyed dispatch carries both retry identity and version floor.
     const dispatch = (): Promise<ResponseOfMethod<Registry, Method>> => {
       const signal = args.signalFor?.(variables) ?? undefined;
+      const dispatchSignal = args.dispatchSignalFor?.(variables) ?? undefined;
       signal?.throwIfAborted();
-      if (idempotencyKey !== null) {
+      if (idempotencyKey !== null || dispatchSignal !== undefined) {
         return client.requestWithOptions(args.method, params, {
           idempotencyKey,
           // The method's own scheduling budget. A keyed create is a small
@@ -956,6 +1013,7 @@ function dispatchOnPress<
           responseTimeoutMs: null,
           requiredHostMethodVersion: requirement,
           signal,
+          ...(dispatchSignal === undefined ? {} : { dispatchSignal }),
         });
       }
       if (requirement !== null)
@@ -979,7 +1037,7 @@ function dispatchOnPress<
         ? dispatch
         : (): Promise<ResponseOfMethod<Registry, Method>> =>
             dispatch().catch((cause: unknown) => {
-              throw mapDispatchError(cause);
+              throw mapDispatchError(cause, variables);
             });
     const send = (): Promise<ResponseOfMethod<Registry, Method>> =>
       sendOnPress(write, args.method, null, mappedDispatch);

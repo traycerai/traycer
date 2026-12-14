@@ -22,7 +22,14 @@ import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
  * cap matches the drag-time cap of half the layout row, so a persisted
  * width never starves the canvas on a small window.
  */
-import { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -137,9 +144,9 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
   const minWidthPx = useMinSidebarWidthPx();
   const effectiveWidthPx = Math.max(sidebarWidthPx, minWidthPx);
 
-  // The collapsed strip heads its icons with the task's menu, which the header
-  // holds while the column is open: its dot and live status keep warning
-  // about the task's sync, and its actions stay one press away.
+  // The collapsed strip heads its icons with the task's menu, whose entries
+  // the header holds while the column is open: its dot and live status keep
+  // warning about the task's sync, and its actions stay one press away.
   const collapsedRail = mainCollapsed ? (
     <div className="flex shrink-0 flex-col overflow-clip bg-background">
       {sessionReady ? (
@@ -148,7 +155,11 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
           className="flex w-12 shrink-0 justify-center pt-2"
         >
           <SidebarSnapshotScope>
-            <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+            <TaskPanelMoreMenu
+              epicId={epicId}
+              tabId={tabId}
+              inColumnHeader={false}
+            />
           </SidebarSnapshotScope>
         </div>
       ) : null}
@@ -282,8 +293,10 @@ function ColumnRail(props: {
 
 /**
  * The row at the top of the column, over the rail: the task's chip and title,
- * then the task's upkeep menu (once its session is open). The column collapses
- * to its strip of icons from the lit rail icon, its shortcut or the palette.
+ * then the task's upkeep (once its session is open), as icons where the row
+ * has room for them and as one menu where it does not; the row is the
+ * container that decides. The column collapses to its strip of icons from the
+ * lit rail icon, its shortcut or the palette.
  */
 function ColumnTaskHeader(props: {
   readonly epicId: string;
@@ -292,12 +305,15 @@ function ColumnTaskHeader(props: {
 }) {
   const { epicId, tabId } = props;
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
+    <div
+      data-column-task-header=""
+      className="@container flex min-w-0 shrink-0 items-center gap-0.5 pe-2 has-[[data-column-header-rename]]:[--header-rename:2rem]"
+    >
       <div className="min-w-0 flex-1">
         <PanelTaskHeader epicId={epicId} tabId={tabId} />
       </div>
       {props.sessionReady ? (
-        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} inColumnHeader />
       ) : null}
     </div>
   );
@@ -337,7 +353,7 @@ function PanelTaskHeaderRow(props: {
   });
   return (
     <PanelTaskHeaderBody
-      teamChip={teamId === null ? null : <TeamTaskChip teamId={teamId} />}
+      teamChip={teamId === null ? null : <HeaderTeamChip teamId={teamId} />}
       testId="epic-sidebar-task-header"
       chip={
         <MonogramChip
@@ -369,6 +385,7 @@ function PanelTaskHeaderRow(props: {
             size="icon-xs"
             aria-label="Rename task"
             data-testid="epic-sidebar-task-header-rename"
+            data-column-header-rename=""
             disabled={rename.titleBusy}
             onClick={rename.startEditing}
           >
@@ -377,6 +394,39 @@ function PanelTaskHeaderRow(props: {
         ) : null
       }
     />
+  );
+}
+
+/**
+ * The team's chip in the task's header. In the column's header row its width,
+ * with the gap before it, is the row's `--header-team`, which the row's tools
+ * leave the task's name room beside (`TaskPanelMoreMenu`). Measured only
+ * when the chip's own size changes, never while the column is dragged.
+ */
+function HeaderTeamChip(props: { readonly teamId: string }) {
+  const chipRef = useRef<HTMLSpanElement | null>(null);
+  useLayoutEffect(() => {
+    const chip = chipRef.current;
+    const row = chip?.closest<HTMLElement>("[data-column-task-header]") ?? null;
+    if (chip === null || row === null) return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries.at(-1);
+      if (entry === undefined) return;
+      row.style.setProperty(
+        "--header-team",
+        `calc(${String(entry.borderBoxSize[0]?.inlineSize ?? entry.contentRect.width)}px + 0.5rem)`,
+      );
+    });
+    observer.observe(chip);
+    return () => {
+      observer.disconnect();
+      row.style.removeProperty("--header-team");
+    };
+  }, []);
+  return (
+    <span ref={chipRef} className="flex shrink-0">
+      <TeamTaskChip teamId={props.teamId} />
+    </span>
   );
 }
 

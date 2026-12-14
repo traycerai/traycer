@@ -1,3 +1,14 @@
+import { NO_PART_CACHE } from "@traycer-clients/shared/cloud-chat/part-cache";
+import {
+  decodeBase64,
+  utf8Bytes,
+} from "@traycer-clients/shared/cloud-chat/bytes";
+import { publishedChatManifestSchema } from "@traycer/protocol/host/epic/published-chat-read";
+import type {
+  OpenViewRead,
+  OpenViewMaterial,
+} from "@traycer/protocol/host/open-view";
+import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   queryOptions,
@@ -775,5 +786,82 @@ export function useCloudChatPayload(args: {
       retry: (failureCount, error) =>
         !isUnservedMethodCode(error.code) && failureCount < 2,
     }),
+  );
+}
+
+/** An admitted read has no query observers, cache entries or replica fallback.
+ * Reuse the existing head/part decoder with only this read's bytes available. */
+export async function readPublishedChatMaterial(
+  node: PublishedChatTileRef,
+  read: OpenViewRead,
+  material: OpenViewMaterial,
+  signal: AbortSignal,
+) {
+  const cancelled = () => signal.aborted;
+  if (
+    cancelled() ||
+    material.kind !== "published" ||
+    read.manifestId === null ||
+    (await webCryptoSha256Hex(utf8Bytes(material.head))) !== read.manifestId
+  )
+    return null;
+  const { resolved, payloads } = publishedChatManifestSchema.parse(
+    JSON.parse(material.head),
+  );
+  const row = resolved.chat;
+  if (
+    cancelled() ||
+    resolved.outcome.status !== "ok" ||
+    payloads.outcome.status !== "ok" ||
+    row === null ||
+    !publishedIdentityMatches(node, row) ||
+    row.headSha256 !== read.cut.revision ||
+    resolved.outcome.headSha256 !== read.cut.revision
+  )
+    return null;
+  const pending = new Map(material.parts.map((part) => [part.id, part]));
+  if (pending.size !== material.parts.length) return null;
+  const verified = await readCloudChat({
+    identity: row.identity,
+    cache: NO_PART_CACHE,
+    sha256Hex: webCryptoSha256Hex,
+    port: {
+      resolveHead: () => Promise.resolve(resolved),
+      readPart({ sha256, declaredByteLength }) {
+        const part = pending.get(sha256);
+        if (
+          signal.aborted ||
+          part?.digest !== sha256 ||
+          decodeBase64(part.body).byteLength !== declaredByteLength
+        )
+          return Promise.resolve({ outcome: { status: "not-found" as const } });
+        pending.delete(sha256);
+        return Promise.resolve({
+          outcome: {
+            status: "ok" as const,
+            bytesBase64: part.body,
+            byteLength: declaredByteLength,
+          },
+        });
+      },
+    },
+  });
+  if (cancelled() || verified.outcome.kind !== "ok" || pending.size !== 0)
+    return null;
+  return { read: verified, payloadsOutcome: payloads.outcome };
+}
+
+function publishedIdentityMatches(
+  node: PublishedChatTileRef,
+  row: {
+    readonly identity: CloudChatIdentity;
+    readonly ownerHostId: string;
+  },
+) {
+  return (
+    row.identity.ownerUserId === node.ownerUserId &&
+    row.identity.taskId === node.taskId &&
+    row.identity.chatId === node.chatId &&
+    row.ownerHostId === node.ownerHostId
   );
 }

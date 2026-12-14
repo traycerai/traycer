@@ -123,27 +123,36 @@ describe("initialRouteForWindowSnapshot", () => {
     ).toBe("/draft/draft-a");
   });
 
-  it("does not restore a closed landing draft into the tab strip route", () => {
-    expect(
-      initialRouteForWindowSnapshot({
-        ...EMPTY_SNAPSHOT,
-        epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
-        activeTabId: "tab-a",
-        landingDrafts: [
-          {
-            id: "draft-a",
-            content: { type: "doc" },
-            selection: null,
-            lastTouchedAt: 0,
-            settings: null,
-            workspace: null,
-            closed: true,
-          },
-        ],
-        activeLandingDraftId: "draft-a",
-      }),
-    ).toBe("/epics/epic-a/tab-a");
-  });
+  it.each([
+    { closed: true, locallyClosed: false },
+    { closed: null, locallyClosed: true },
+  ])(
+    "does not restore a closed landing draft into the tab strip route",
+    (closure) => {
+      expect(
+        initialRouteForWindowSnapshot({
+          ...EMPTY_SNAPSHOT,
+          epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
+          activeTabId: "tab-a",
+          landingDrafts: [
+            {
+              id: "draft-a",
+              content: { type: "doc" },
+              selection: null,
+              lastTouchedAt: 0,
+              settings: null,
+              workspace: null,
+              closed: closure.closed,
+              ...(closure.locallyClosed
+                ? { closedOnThisDevice: true as const }
+                : {}),
+            },
+          ],
+          activeLandingDraftId: "draft-a",
+        }),
+      ).toBe("/epics/epic-a/tab-a");
+    },
+  );
 
   it("falls back to the root entry only when no active epic tab or draft exists", () => {
     expect(initialRouteForWindowSnapshot(EMPTY_SNAPSHOT)).toBe("/");
@@ -199,8 +208,6 @@ describe("initialRouteForRestoredWindow", () => {
     const windows = new PerWindowState(null);
     windows.bindDeliveredLandingDrafts({
       retiredState: () => "unknown",
-      sentFingerprints: () => new Set(),
-      latestSendSequence: () => null,
       retirementReady: () => false,
       deliveryRevision: () => 0,
       removalsWritten: () => undefined,

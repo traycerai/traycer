@@ -17,6 +17,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import * as preferenceStorage from "@/lib/persist/preference-storage";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import { applyLandingDraftLineageEdits } from "@traycer-clients/shared/landing-draft-lineage";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   setLandingDraftDesktopProjectionBridge,
@@ -186,6 +187,8 @@ it("finishes a landing draft undo offer once when the account changes", async ()
   act(() => signedIn("user-b"));
   const finishes = () => edits().filter((edit) => edit.kind === "finish-undo");
   expect(finishes()).toEqual([{ ...offered, kind: "finish-undo" }]);
+  // Landing in user-b's lineage, A's finish names no offer there: no entry.
+  expect(applyLandingDraftLineageEdits({}, finishes())).toEqual({});
   expect(toast.getToasts().map((entry) => entry.id)).not.toContain(shown.id);
   expect(screen.queryByText("Deleted")).toBeNull();
   await act(async () => {

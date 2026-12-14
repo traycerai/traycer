@@ -1,12 +1,13 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // Dark screenshots of the view eye in a real bot chat tile and on New task:
 // at rest, hovered (desktop) and just after a press, in both views, at 1280
 // and 390 wide. The images are the run's output; nothing here asserts them.
 
 const EYE = '[data-testid="courier-detailed-view-toggle"]';
+const WORDS = '[data-testid="courier-detailed-view-words"]';
 const COMPOSER_AREA = '[data-testid="chat-tile"]';
 
 type Variant = "desktop" | "phone";
@@ -19,13 +20,20 @@ const VARIANTS: ReadonlyArray<{
   { name: "phone", width: 390, height: 844 },
 ];
 
+async function wordsWidth(page: Page): Promise<number> {
+  const words = page.locator(WORDS);
+  if ((await words.count()) === 0) return 0;
+  const found = await words.boundingBox();
+  return found === null ? 0 : found.width;
+}
+
 async function shot(
   page: Page,
   testInfo: TestInfo,
   name: string,
 ): Promise<void> {
   // Let the 150 ms opening finish before the picture is taken.
-  await page.waitForTimeout(400);
+  await nextFrames(page, 20);
   await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
 }
 
@@ -54,22 +62,24 @@ for (const variant of VARIANTS) {
         if (detailed) {
           await eye.click();
           await expect(eye).toHaveAttribute("aria-pressed", "true");
-          await page.waitForTimeout(2_500);
         }
         await page.mouse.move(2, 2);
-        await expect(eye).toHaveAttribute("data-open", "false");
+        await expect.poll(async () => (await wordsWidth(page)) < 1).toBe(true);
         await shot(page, testInfo, `${view}-rest`);
 
         if (variant.name === "desktop") {
           await eye.hover();
-          await expect(eye).toHaveAttribute("data-open", "true");
+          await expect
+            .poll(async () => (await wordsWidth(page)) > 1)
+            .toBe(true);
           await shot(page, testInfo, `${view}-hover`);
           await page.mouse.move(2, 2);
         }
 
         await eye.click();
         await page.mouse.move(2, 2);
-        await expect(eye).toHaveAttribute("data-open", "true");
+        await expect.poll(async () => (await wordsWidth(page)) < 1).toBe(true);
+        await expect(page.getByRole("tooltip")).toHaveCount(0);
         await shot(page, testInfo, `${view}-just-switched`);
       });
     }

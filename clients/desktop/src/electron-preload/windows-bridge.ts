@@ -4,6 +4,8 @@ import {
   RunnerHostInvoke,
 } from "../ipc-contracts/ipc-channels";
 import type {
+  MarkedDraftMoveCompletion,
+  MarkedDraftMoveRequest,
   OpenDraftInNewWindowResult,
   OpenEpicInNewWindowResult,
   WindowSummary,
@@ -45,7 +47,13 @@ export interface WindowsBridgeSurface {
     ): Promise<OpenEpicInNewWindowResult>;
     requestOpenDraftInNewWindow(
       draftId: string,
+      admissionId: number | undefined,
+      marked: MarkedDraftMoveRequest | undefined,
     ): Promise<OpenDraftInNewWindowResult>;
+    finishMarkedDraftMove(
+      attemptId: string,
+      completion: MarkedDraftMoveCompletion | null,
+    ): Promise<boolean>;
     ownership: OwnershipBridgeSurface;
     epicVisibility: EpicVisibilityBridgeSurface;
     windowVisibility: WindowVisibilityBridgeSurface;
@@ -96,10 +104,18 @@ export function buildWindowsBridge(windowId: string): WindowsBridgeSurface {
           title,
           tabId,
         ) as Promise<OpenEpicInNewWindowResult>,
-      requestOpenDraftInNewWindow: (draftId) =>
+      requestOpenDraftInNewWindow: (draftId, admissionId, marked) =>
         invokeRunnerHost<OpenDraftInNewWindowResult>(
           RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
           draftId,
+          admissionId,
+          marked,
+        ),
+      finishMarkedDraftMove: (attemptId, completion) =>
+        invokeRunnerHost<boolean>(
+          RunnerHostInvoke.windowsFinishMarkedDraftMove,
+          attemptId,
+          completion,
         ),
       ownership: buildOwnershipBridge(),
       epicVisibility: buildEpicVisibilityBridge(),

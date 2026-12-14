@@ -65,9 +65,11 @@ export type TerminalLifecycleStatus =
 
 const MAX_PENDING_ACTIONS = 64;
 // Cap the pre-writer queue so a misconfigured tile that never registers a
-// writer can't grow the buffer unboundedly. The host's own scrollback is
-// 512 KB so 1 MB is generous headroom for snapshot + a burst of data frames.
+// writer can't grow the buffer unboundedly.
 const MAX_PENDING_BYTES = 1024 * 1024;
+// A bound viewer must retain the entire host snapshot (2 MiB) plus the
+// ordered catch-up batch (1 MiB) until its private xterm can parse them.
+const MAX_OPENING_BYTES = 3 * 1024 * 1024;
 
 // Ack-credit (terminal.subscribe@1.1) coalescing: acks are batched so a
 // steady stream of parsed chunks doesn't send one `ack` frame per chunk. A
@@ -205,6 +207,11 @@ export interface TerminalSessionState {
 }
 
 export interface TerminalSessionStoreOptions {
+  /** A bound pane never replays input or promotes an incomplete snapshot. */
+  readonly opening?: {
+    readonly canAct: () => boolean;
+    readonly fail: () => void;
+  };
   readonly scope: TerminalScope;
   readonly sessionId: string;
   readonly cols: number;
@@ -444,6 +451,10 @@ export function createTerminalSessionStore(
     if (write.chunk.length === 0 && write.kind !== "snapshot") return;
     pendingWrites.push(write);
     pendingBytes += write.chunk.length;
+    if (options.opening) {
+      if (pendingBytes > MAX_OPENING_BYTES) options.opening.fail();
+      return;
+    }
     while (pendingBytes > MAX_PENDING_BYTES && pendingWrites.length > 1) {
       const dropped = pendingWrites.shift();
       if (dropped !== undefined) {
@@ -552,6 +563,9 @@ export function createTerminalSessionStore(
     };
 
     const flushRequestedResize = (): void => {
+      // Bound subscriptions do not reconnect. Only their live renderer
+      // supplies a measured size, once, immediately before presentation.
+      if (options.opening) return;
       // Reconnect ordering is open -> snapshot. The open callback can see the
       // old effective grid and skip, then the snapshot can overwrite effective
       // with the host's stale serialized size. Re-check after both events so a
@@ -823,7 +837,7 @@ export function createTerminalSessionStore(
         // Replay stale pending actions from BEFORE this reconnect first, so the
         // fresh resize `flushRequestedResize` is about to dispatch isn't
         // immediately swept up and removed as one of those stale entries.
-        if (continuity !== "continued") {
+        if (!options.opening && continuity !== "continued") {
           replayPendingActionsAfterReconnect();
         }
         if (generation !== streamGuard.current()) return;
@@ -921,7 +935,11 @@ export function createTerminalSessionStore(
 
     const setViewer = (nextViewer: TerminalSubscribeViewer): void => {
       if (disposed) return;
-      if (nextViewer === viewer) return;
+      if (
+        nextViewer === viewer ||
+        (options.opening && !options.opening.canAct())
+      )
+        return;
       const generation = streamGuard.current();
       viewer = nextViewer;
       set({ viewer: nextViewer });
@@ -931,7 +949,11 @@ export function createTerminalSessionStore(
 
     const restateViewer = (nextViewer: TerminalSubscribeViewer): void => {
       if (disposed) return;
-      if (nextViewer === viewer) return;
+      if (
+        nextViewer === viewer ||
+        (options.opening && !options.opening.canAct())
+      )
+        return;
       const generation = streamGuard.current();
       viewer = nextViewer;
       set({ viewer: nextViewer });
@@ -979,7 +1001,12 @@ export function createTerminalSessionStore(
         }
       },
       writeInput: (data) => {
-        if (disposed || streamClient === null) return null;
+        if (
+          disposed ||
+          streamClient === null ||
+          (options.opening && !options.opening.canAct())
+        )
+          return null;
         const state = get();
         if (isTerminalOrDead(state.status)) return null;
         if (state.connectionStatus !== "open") {
@@ -998,7 +1025,12 @@ export function createTerminalSessionStore(
         return clientActionId;
       },
       requestResize: (cols, rows) => {
-        if (disposed || streamClient === null) return null;
+        if (
+          disposed ||
+          streamClient === null ||
+          (options.opening && !options.opening.canAct())
+        )
+          return null;
         const state = get();
         if (state.status === "exited" || state.status === "reaped") return null;
         // Dedupe only a size that is BOTH already requested and already the
@@ -1060,6 +1092,7 @@ export function createTerminalSessionStore(
         disposed = true;
         streamGuard.next();
         writer = null;
+        pendingWrites.length = 0;
         resetAckAccounting();
         closeStreamClient();
       },

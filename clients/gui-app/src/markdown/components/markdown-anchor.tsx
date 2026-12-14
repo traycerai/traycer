@@ -87,6 +87,7 @@ export function MarkdownAnchor({
           line: classified.line,
           col: classified.col,
           isDirectory: false,
+          mustExist: false,
         });
         if (opened === false) {
           toast(

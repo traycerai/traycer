@@ -345,6 +345,11 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
   }
   const obj = value as Record<string, unknown>;
   const patch: PerWindowStatePatch = {};
+  if (
+    typeof obj.landingAdmissionId === "number" &&
+    Number.isSafeInteger(obj.landingAdmissionId)
+  )
+    Object.assign(patch, { landingAdmissionId: obj.landingAdmissionId });
   if ("epicTabs" in obj) {
     Object.assign(patch, {
       epicTabs: parsePerWindowEpicTabs(obj.epicTabs),

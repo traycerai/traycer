@@ -40,7 +40,7 @@ async function checkThreadTile(page: Page): Promise<void> {
 
   await eye.click();
   await expect(eye).toHaveAttribute("aria-label", "Leave detailed view");
-  await expect(eye).toContainText("Detailed view");
+  await expect(eye).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(EYE)).toHaveCount(1);
 
   await eye.click();

@@ -158,15 +158,13 @@ function InventoryNames({
     .map((item) => item.itemKey.slice("variable:".length));
   return (
     <div className="flex min-w-0 flex-col gap-4 text-ui-sm wrap-anywhere">
-      <section className="flex flex-col gap-2" aria-label="Environment secrets">
-        <h3 className="font-medium">Environment secrets</h3>
+      <section className="flex flex-col gap-2" aria-label="Secret names">
+        <h3 className="font-medium">Secret names</h3>
         <p className="text-muted-foreground">
           Viewing these names doesn’t grant this host access.
         </p>
         {live.length === 0 ? (
-          <p className="text-muted-foreground">
-            No secrets in this environment.
-          </p>
+          <p className="text-muted-foreground">No secrets listed.</p>
         ) : (
           <ul className="divide-y divide-border/60 rounded-lg border border-border/60">
             {live.map((secret) => (
@@ -218,7 +216,7 @@ function InventoryWait({
   if (!query.isEnabled || unavailable) {
     return (
       <p role="status" className="text-ui-sm text-muted-foreground">
-        Environment details are unavailable for this host.
+        Secrets and variables are unavailable for this computer.
       </p>
     );
   }
@@ -228,7 +226,7 @@ function InventoryWait({
         role="status"
         className="flex flex-wrap items-center gap-2 text-ui-sm"
       >
-        Couldn't load environment secrets and variables.
+        Couldn't load secrets and variables.
         <Button type="button" variant="outline" size="sm" onClick={read.retry}>
           Retry
         </Button>
@@ -237,7 +235,7 @@ function InventoryWait({
   }
   return (
     <p role="status" className="text-ui-sm text-muted-foreground">
-      Loading environment secrets and variables…
+      Loading secrets and variables…
     </p>
   );
 }

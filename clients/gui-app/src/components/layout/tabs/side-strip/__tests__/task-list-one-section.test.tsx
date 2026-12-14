@@ -172,7 +172,7 @@ describe("a list of one section", () => {
     {
       name: "Personal only",
       key: "personal",
-      menu: "New in Personal",
+      label: "New task in Personal",
       arrange: () => {
         world.environments = taskListEnvironments([PERSONAL], []);
         openTabs([epicTab("a"), epicTab("b")], [mine("a"), mine("b")], "a");
@@ -181,7 +181,7 @@ describe("a list of one section", () => {
     {
       name: "one team only",
       key: TEAM.environmentId,
-      menu: "New in acme",
+      label: "New task in acme",
       arrange: () => {
         useSideTabStripStore.setState({
           excludedEnvironmentIds: ["personal"],
@@ -190,8 +190,8 @@ describe("a list of one section", () => {
       },
     },
   ])(
-    "draws $name with no heading, count or fold, and a menu of New task and New factory in the switcher's row",
-    async ({ key, menu, arrange }) => {
+    "draws $name with no heading, count or fold, and a plain New task button in the switcher's row",
+    async ({ key, label, arrange }) => {
       arrange();
       await renderStrip();
 
@@ -199,17 +199,14 @@ describe("a list of one section", () => {
       expect(headingToggles()).toEqual([]);
       expect(rowsOf(key).length).toBeGreaterThan(0);
       const slot = requireRowNew();
-      const trigger = within(slot).getByRole("button", { name: menu });
+      const button = within(slot).getByRole("button", { name: label });
       expect(
-        within(sectionOf(key)).queryByRole("button", { name: menu }),
+        within(sectionOf(key)).queryByRole("button", { name: label }),
       ).toBeNull();
-      openMenu(trigger);
-      expect(
-        await screen.findByRole("menuitem", { name: "New task" }),
-      ).toBeTruthy();
-      expect(
-        screen.getByRole("menuitem", { name: "New factory" }),
-      ).toBeTruthy();
+      fireEvent.click(button);
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(screen.queryAllByRole("menuitem")).toEqual([]);
+      expect(screen.queryByText("New factory")).toBeNull();
     },
   );
 
@@ -227,7 +224,7 @@ describe("a list of one section", () => {
     expect(
       within(slot).getByRole("button", { name: "New task in Ada's Mac" }),
     ).toBeTruthy();
-    expect(within(slot).queryByRole("button", { name: /^New in / })).toBeNull();
+    expect(within(slot).getAllByRole("button")).toHaveLength(1);
   });
 
   // The switcher cannot reach this state (a ticked environment always draws its
@@ -320,29 +317,13 @@ describe("the + in the switcher's row", () => {
   it("starts a task in the only section's environment", async () => {
     await renderStrip();
 
-    openMenu(
-      within(requireRowNew()).getByRole("button", { name: "New in acme" }),
+    fireEvent.click(
+      within(requireRowNew()).getByRole("button", { name: "New task in acme" }),
     );
-    fireEvent.click(await screen.findByRole("menuitem", { name: "New task" }));
 
+    expect(screen.queryByRole("menu")).toBeNull();
     expect(useLandingDraftStore.getState().drafts.at(-1)?.intro).toMatchObject({
       kind: "task",
-      environment: { id: TEAM.environmentId, bucket: "team" },
-    });
-  });
-
-  it("starts a factory in the only section's environment", async () => {
-    await renderStrip();
-
-    openMenu(
-      within(requireRowNew()).getByRole("button", { name: "New in acme" }),
-    );
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "New factory" }),
-    );
-
-    expect(useLandingDraftStore.getState().drafts.at(-1)?.intro).toMatchObject({
-      kind: "factory",
       environment: { id: TEAM.environmentId, bucket: "team" },
     });
   });
@@ -394,58 +375,40 @@ describe("rows as a second section comes and goes", () => {
   });
 });
 
-describe("the + menu when another environment becomes the only section", () => {
-  it.each([
-    { item: "New task", kind: "task" },
-    { item: "New factory", kind: "factory" },
-  ] as const)(
-    "closes an open menu instead of acting on the new environment, and starts $item in the new one only when reopened",
-    async ({ item, kind }) => {
-      // Personal is excluded, but while the directory only knows Personal the
-      // empty-selection fallback shows Personal alone.
-      world.environments = taskListEnvironments([PERSONAL], []);
-      useSideTabStripStore.setState({
-        excludedEnvironmentIds: ["personal"],
-      });
-      openTabs([], [], null);
-      const rerender = await renderStrip();
+describe("the + button when another environment becomes the only section", () => {
+  it("remounts the button for the new environment and starts a task in the new one", async () => {
+    // Personal is excluded, but while the directory only knows Personal the
+    // empty-selection fallback shows Personal alone.
+    world.environments = taskListEnvironments([PERSONAL], []);
+    useSideTabStripStore.setState({
+      excludedEnvironmentIds: ["personal"],
+    });
+    openTabs([], [], null);
+    const rerender = await renderStrip();
 
-      expect(sectionKeys()).toEqual(["personal"]);
-      openMenu(
-        within(requireRowNew()).getByRole("button", {
-          name: "New in Personal",
-        }),
-      );
-      expect(
-        await screen.findByRole("menuitem", { name: "New task" }),
-      ).toBeTruthy();
-      expect(
-        screen.getByRole("menuitem", { name: "New factory" }),
-      ).toBeTruthy();
+    expect(sectionKeys()).toEqual(["personal"]);
+    const personalPlus = within(requireRowNew()).getByRole("button", {
+      name: "New task in Personal",
+    });
 
-      // The directory answers with the team, which is now the only ticked one.
-      world.environments = taskListEnvironments([PERSONAL, TEAM], []);
-      rerender();
+    // The directory answers with the team, which is now the only ticked one.
+    world.environments = taskListEnvironments([PERSONAL, TEAM], []);
+    rerender();
 
-      expect(sectionKeys()).toEqual([TEAM.environmentId]);
-      expect(screen.queryByRole("menuitem", { name: "New task" })).toBeNull();
-      expect(
-        screen.queryByRole("menuitem", { name: "New factory" }),
-      ).toBeNull();
-      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(sectionKeys()).toEqual([TEAM.environmentId]);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
 
-      openMenu(
-        within(requireRowNew()).getByRole("button", { name: "New in acme" }),
-      );
-      fireEvent.click(await screen.findByRole("menuitem", { name: item }));
-      expect(
-        useLandingDraftStore.getState().drafts.at(-1)?.intro,
-      ).toMatchObject({
-        kind,
-        environment: { id: TEAM.environmentId, bucket: "team" },
-      });
-    },
-  );
+    const teamPlus = within(requireRowNew()).getByRole("button", {
+      name: "New task in acme",
+    });
+    expect(teamPlus).not.toBe(personalPlus);
+    fireEvent.click(teamPlus);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(useLandingDraftStore.getState().drafts.at(-1)?.intro).toMatchObject({
+      kind: "task",
+      environment: { id: TEAM.environmentId, bucket: "team" },
+    });
+  });
 });
 
 describe("keyboard focus as sections come and go", () => {
@@ -457,7 +420,7 @@ describe("keyboard focus as sections come and go", () => {
     await renderStrip();
 
     const lonePlus = within(requireRowNew()).getByRole("button", {
-      name: "New in Personal",
+      name: "New task in Personal",
     });
     lonePlus.focus();
     expect(document.activeElement).toBe(lonePlus);
@@ -468,7 +431,7 @@ describe("keyboard focus as sections come and go", () => {
     await screen.findByRole("button", { name: "acme, 0 open" });
 
     const headingPlus = within(sectionOf("personal")).getByRole("button", {
-      name: "New in Personal",
+      name: "New task in Personal",
     });
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(headingPlus);
@@ -492,7 +455,7 @@ describe("keyboard focus as sections come and go", () => {
     await waitForLone("personal");
 
     const lonePlus = within(requireRowNew()).getByRole("button", {
-      name: "New in Personal",
+      name: "New task in Personal",
     });
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(lonePlus);

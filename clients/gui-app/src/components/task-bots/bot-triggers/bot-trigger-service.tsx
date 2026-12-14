@@ -1,7 +1,10 @@
 import { useLayoutEffect, useState } from "react";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import { BotWebhookEndpoint } from "@/components/task-bots/bot-triggers/bot-webhook-endpoint";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -15,8 +18,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  bindingBelongsToCard,
   installReady,
   linksToConnectors,
+  selectionComplete,
   showsStoredTriggers,
   shownLabel,
   withParameter,
@@ -30,10 +35,69 @@ import {
   type BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import {
+  hasNewDraftEdit,
   serviceDraftKey,
   type BotTriggersController,
   type NewTriggerDraft,
 } from "@/hooks/bot-triggers/use-bot-triggers";
+
+function useTriggerDraftScopeEffects(args: {
+  readonly installKey: string | null;
+  readonly provider: string;
+  readonly optionsClosed: boolean;
+  readonly scopeStatus: BotTriggerScopeOptions["status"];
+  readonly hasNewDraft: boolean;
+  readonly draftScopeKey: string | null;
+  readonly setProviderClosed: BotTriggersController["setProviderClosed"];
+  readonly setScopeUnavailable: BotTriggersController["setScopeUnavailable"];
+}): void {
+  const {
+    installKey,
+    provider,
+    optionsClosed,
+    scopeStatus,
+    hasNewDraft,
+    draftScopeKey,
+    setProviderClosed,
+    setScopeUnavailable,
+  } = args;
+  useLayoutEffect(() => {
+    if (installKey === null) return;
+    const key = serviceDraftKey(provider, installKey);
+    setProviderClosed(key, optionsClosed);
+    const blocked =
+      scopeStatus === "unavailable" && hasNewDraft && draftScopeKey !== null;
+    setScopeUnavailable(key, blocked);
+    return () => {
+      setProviderClosed(key, false);
+      setScopeUnavailable(key, false);
+    };
+  }, [
+    draftScopeKey,
+    hasNewDraft,
+    installKey,
+    optionsClosed,
+    provider,
+    scopeStatus,
+    setProviderClosed,
+    setScopeUnavailable,
+  ]);
+}
+
+function triggerServiceChrome(
+  service: BotTriggerServiceAdvertisement,
+  scope: BotTriggerScopeOptions,
+  canEdit: boolean,
+  optionsClosed: boolean,
+) {
+  return {
+    inactive: !service.connected || optionsClosed || !canEdit,
+    showConnectors:
+      linksToConnectors(service.provider) &&
+      (!service.connected || scope.status === "not_connected"),
+    ...serviceLabels(service),
+  };
+}
 
 export function BotTriggerService(props: {
   readonly service: BotTriggerServiceAdvertisement;
@@ -58,45 +122,52 @@ export function BotTriggerService(props: {
     enabled: ready && newDraft !== null && scopeKind.length > 0,
   });
   const optionsClosed = scope.status === "not_connected";
-  const setProviderClosed = controller.setProviderClosed;
-  useLayoutEffect(() => {
-    if (service.installKey === null) return;
-    const key = serviceDraftKey(service.provider, service.installKey);
-    setProviderClosed(key, optionsClosed);
-    return () => {
-      setProviderClosed(key, false);
-    };
-  }, [setProviderClosed, optionsClosed, service.installKey, service.provider]);
-  const inactive = !service.connected || optionsClosed || !controller.canEdit;
-  const showConnectors =
-    linksToConnectors(service.provider) &&
-    (!service.connected || scope.status === "not_connected");
-  const rows = controller.bindings.filter(
-    (binding) => binding.provider === service.provider,
+  const draftScopeKey = newDraft?.scopeKey ?? null;
+  useTriggerDraftScopeEffects({
+    installKey: service.installKey,
+    provider: service.provider,
+    optionsClosed,
+    scopeStatus: scope.status,
+    hasNewDraft: newDraft !== null,
+    draftScopeKey,
+    setProviderClosed: controller.setProviderClosed,
+    setScopeUnavailable: controller.setScopeUnavailable,
+  });
+  const { inactive, showConnectors, provider, account, serviceName } =
+    triggerServiceChrome(service, scope, controller.canEdit, optionsClosed);
+  const rows = controller.bindings.filter((binding) =>
+    bindingBelongsToCard(binding, service),
   );
   return (
     <div
+      role="group"
+      aria-label={serviceName}
       className="flex flex-col gap-3"
       data-testid={`bot-trigger-service-${service.provider}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">
-          {connectorProviderLabel(service.provider)}
-        </span>
+        <ServiceTitle provider={provider} account={account} />
         {showConnectors ? (
           <Button
             type="button"
             size="xs"
             variant="outline"
+            aria-label={`Open Connectors to set up ${serviceName}`}
             data-testid={`bot-trigger-connectors-${service.provider}`}
             onClick={props.onConnectors}
           >
-            Connectors
+            Open Connectors
           </Button>
         ) : null}
       </div>
       {service.provider === "webhook" ? (
-        <BotWebhookEndpoint bot={props.bot} canEdit={controller.canEdit} />
+        <BotWebhookEndpoint
+          bot={props.bot}
+          canEdit={controller.canEdit}
+          pending={controller.webhookPending}
+          setAwaitingDisplay={controller.setWebhookAwaitingDisplay}
+          installKey={service.installKey}
+        />
       ) : null}
       {showsStoredTriggers(service)
         ? rows.map((binding) => {
@@ -129,6 +200,35 @@ export function BotTriggerService(props: {
         />
       ) : null}
     </div>
+  );
+}
+
+function serviceLabels(service: BotTriggerServiceAdvertisement) {
+  const provider = connectorProviderLabel(service.provider);
+  const account =
+    service.provider === "github"
+      ? connectorHeaderLabel(service.accountName ?? "")
+      : "";
+  const serviceName = account === "" ? provider : `${provider} (${account})`;
+  return { provider, account, serviceName };
+}
+
+function ServiceTitle(props: {
+  readonly provider: string;
+  readonly account: string;
+}) {
+  const { provider, account } = props;
+  return (
+    <span className="flex min-w-0 flex-col">
+      <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">
+        {provider}
+      </span>
+      {account === "" ? null : (
+        <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+          {account}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -172,6 +272,11 @@ function ExistingTrigger(props: {
         listKey={props.listKey}
         onTriggers={(triggers) => props.onDraft({ ...props.draft, triggers })}
       />
+      {!props.disabled && props.draft.triggers.length === 0 ? (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          Select at least one event or remove this trigger.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -185,7 +290,22 @@ function NewTrigger(props: {
   readonly listKey: string;
   readonly controller: BotTriggersController;
 }) {
-  const kinds = uniqueStrings(props.descriptor.scopeKinds);
+  // Sentry returns "All projects" and individual projects in one list.
+  const kinds =
+    props.draft.provider === "sentry"
+      ? []
+      : uniqueStrings(props.descriptor.scopeKinds);
+  const { prompt, plural } = scopeLabels(props.draft.scopeKind);
+  const edited = hasNewDraftEdit(props.draft);
+  const hint =
+    edited && !props.disabled
+      ? incompleteSelectionHint(
+          props.draft,
+          props.scope,
+          props.descriptor,
+          prompt,
+        )
+      : null;
   return (
     <div className="flex flex-col gap-3">
       {kinds.length > 1 ? (
@@ -213,15 +333,37 @@ function NewTrigger(props: {
           </SelectContent>
         </Select>
       ) : null}
-      <ScopePicker
-        provider={props.draft.provider}
-        scopeKey={props.draft.scopeKey}
-        scope={props.scope}
-        disabled={props.disabled}
-        onScopeKey={(scopeKey) =>
-          props.controller.setNewScopeKey(props.draftKey, scopeKey)
-        }
-      />
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <ScopePicker
+            provider={props.draft.provider}
+            prompt={prompt}
+            plural={plural}
+            scopeKey={props.draft.scopeKey}
+            scope={props.scope}
+            disabled={props.disabled}
+            onScopeKey={(scopeKey) =>
+              props.controller.setNewScopeKey(props.draftKey, scopeKey)
+            }
+          />
+        </div>
+        {edited ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={props.disabled}
+            onClick={() => props.controller.clearNewDraft(props.draftKey)}
+          >
+            Clear
+          </Button>
+        ) : null}
+      </div>
+      {hint !== null ? (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          {hint}
+        </p>
+      ) : null}
       <TriggerEditor
         descriptor={props.descriptor}
         triggers={props.draft.triggers}
@@ -236,8 +378,82 @@ function NewTrigger(props: {
   );
 }
 
+function scopeLabels(kind: string) {
+  switch (kind) {
+    case "project":
+      return { prompt: "Choose a project", plural: "projects" };
+    case "repo":
+      return { prompt: "Choose a repository", plural: "repositories" };
+    case "team":
+      return { prompt: "Choose a team", plural: "teams" };
+    case "service":
+      return { prompt: "Choose a service", plural: "services" };
+    default:
+      return { prompt: "Choose a scope", plural: "scopes" };
+  }
+}
+
+function incompleteSelectionHint(
+  draft: NewTriggerDraft,
+  scope: BotTriggerScopeOptions,
+  descriptor: ConnectorBindingSchema,
+  prompt: string,
+): string | null {
+  if (draft.scopeKey === null) {
+    if (scope.status === "loading")
+      return "Wait for scopes to load or clear this draft.";
+    if (scope.options.length === 0)
+      return scope.hasMore
+        ? "Select More to find a scope or clear this draft."
+        : null;
+    return `${prompt} or clear this draft.`;
+  }
+  if (draft.triggers.length === 0)
+    return "Select at least one event or clear this draft.";
+  return selectionComplete(draft.triggers, descriptor)
+    ? null
+    : "Complete the required event fields or clear this draft.";
+}
+
+function scopeUnavailablePicker(props: {
+  readonly plural: string;
+  readonly scopeKey: string | null;
+  readonly scope: BotTriggerScopeOptions;
+  readonly disabled: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span role="status" className="text-ui-xs text-destructive">
+          Couldn't load {props.plural}.
+        </span>
+        {props.scope.retry !== null ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={props.disabled}
+            onClick={props.scope.retry}
+          >
+            Retry
+          </Button>
+        ) : null}
+      </div>
+      {props.scopeKey === null ? null : (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          {props.scope.retry !== null
+            ? "Retry or use Clear to drop this selection."
+            : "Use Clear to drop this selection."}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function ScopePicker(props: {
   readonly provider: string;
+  readonly prompt: string;
+  readonly plural: string;
   readonly scopeKey: string | null;
   readonly scope: BotTriggerScopeOptions;
   readonly disabled: boolean;
@@ -253,6 +469,9 @@ function ScopePicker(props: {
       />
     );
   }
+  if (props.scope.status === "unavailable") {
+    return scopeUnavailablePicker(props);
+  }
   if (props.scope.status !== "ready") return null;
   const known = props.scope.options.some(
     (option) => option.key === props.scopeKey,
@@ -261,6 +480,13 @@ function ScopePicker(props: {
     props.scopeKey !== null && !known
       ? [{ key: props.scopeKey, label: props.scopeKey }, ...props.scope.options]
       : props.scope.options;
+  if (options.length === 0 && !props.scope.hasMore) {
+    return (
+      <p role="status" className="text-ui-xs text-muted-foreground">
+        No {props.plural} available. Check your access.
+      </p>
+    );
+  }
   return (
     <div className="flex flex-col gap-1.5">
       {options.length > 0 ? (
@@ -275,7 +501,7 @@ function ScopePicker(props: {
             aria-label="Scope"
             data-testid={`bot-trigger-scope-${props.provider}`}
           >
-            <SelectValue placeholder="Scope" />
+            <SelectValue placeholder={props.prompt} />
           </SelectTrigger>
           <SelectContent>
             {options.map((option) => (

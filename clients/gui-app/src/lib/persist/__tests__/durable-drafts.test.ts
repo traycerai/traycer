@@ -1,10 +1,12 @@
 import {
   ACCOUNT_A,
   ACCOUNT_B,
+  ADDRESS,
   doc,
   temporaryDirectories,
   mains,
   launchMain,
+  openDraftWindow,
   openWindowFile,
 } from "./durable-drafts.fixture";
 import "fake-indexeddb/auto";
@@ -31,6 +33,11 @@ import {
   DesktopStateTestMain,
 } from "./desktop-state-test-bridge";
 import { launchDesktopDraftWindow } from "./desktop-draft-window";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  composerDocument,
+  OWNER_HOST_ID,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
 
 describe("landing drafts saved by 1.5.x", () => {
   async function openLandingRenderer(
@@ -290,6 +297,114 @@ describe("landing drafts saved by 1.5.x", () => {
       }
     },
   );
+});
+
+it("applies a published chat draft after renderer reload without replaying the saved row", async () => {
+  vi.useRealTimers();
+  const firstMain = await launchMain();
+  const first = await openDraftWindow(firstMain, "w0");
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(ADDRESS, doc("saved before reload"), null);
+  const firstRow =
+    first.composer.useComposerDraftStore.getState().drafts[
+      chatDraftKey(ADDRESS)
+    ];
+  if (firstRow?.draftId === null || firstRow?.draftId === undefined)
+    throw new Error("expected a saved chat draft");
+  first.composer.composerDraftRememberSynced(
+    firstRow.draftId,
+    3,
+    firstRow.generation,
+    OWNER_HOST_ID,
+  );
+  await firstMain.flush();
+  await firstMain.quit();
+
+  const reloadedMain = await launchMain();
+  const reloaded = await openDraftWindow(reloadedMain, "w0");
+  const reloadedRow =
+    reloaded.composer.useComposerDraftStore.getState().drafts[
+      chatDraftKey(ADDRESS)
+    ];
+  expect(reloadedRow?.draftId).toBe(firstRow.draftId);
+  expect(reloadedRow?.content).toEqual(doc("saved before reload"));
+  const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+  const hostId = OWNER_HOST_ID;
+  const entry = { ...mockLocalHostEntry, hostId };
+  const hostText = doc("edited on the host after reload");
+  const listedDocument = composerDocument(firstRow.draftId, 8, ADDRESS);
+  if (listedDocument.kind !== "chat-composer")
+    throw new Error("expected a chat-composer document");
+  const hostDocument: DraftDocument = {
+    ...listedDocument,
+    lastTouchedAt: firstRow.lastTouchedAt + 1,
+    portable: { ...listedDocument.portable, content: hostText },
+  };
+  const messenger = new MockHostMessenger({
+    registry: hostRpcRegistry,
+    requestId: () => crypto.randomUUID(),
+    handlers: {},
+  });
+  messenger.setHandlerAtVersion(
+    "drafts.list",
+    DRAFT_LIST_OPTIONS.callerVersion,
+    () => ({ drafts: [hostDocument], tombstones: [], snapshotSeq: 8 }),
+  );
+  const upserts: string[] = [];
+  messenger.setHandlerAtVersion(
+    "drafts.upsert",
+    RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
+    ({ draft }) => {
+      upserts.push(draft.draftId);
+      return {
+        draft: {
+          ...hostDocument,
+          ...draft,
+          revision: hostDocument.revision + 1,
+        },
+      };
+    },
+  );
+  const host = new HostClient({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(new QueryClient()),
+    findHostById: (id) => (id === hostId ? entry : null),
+    messenger,
+  });
+  host.setRequestContext(
+    createRequestContextFixture({
+      identity: {
+        userId: ACCOUNT_A,
+        username: ACCOUNT_A,
+        providerHandle: null,
+      },
+      origin: "renderer",
+    }),
+  );
+  mirror.bindComposerDraftHost(ADDRESS, hostId);
+  const session = mirror.acquireDraftMirrorSession({
+    hostId,
+    streamClient: fakeDraftStreamClient(),
+    timing: undefined,
+    client: host.createRequester(entry),
+  });
+  try {
+    await session.refresh();
+
+    expect
+      .soft(
+        reloaded.composer.useComposerDraftStore.getState().drafts[
+          chatDraftKey(ADDRESS)
+        ]?.content,
+      )
+      .toEqual(hostText);
+    expect.soft(upserts).toEqual([]);
+  } finally {
+    mirror.releaseDraftMirrorSession(hostId);
+    mirror.unbindComposerDraftHost(ADDRESS, hostId);
+    host.dispose();
+  }
 });
 
 describe("landing draft folders during an import index hold", () => {

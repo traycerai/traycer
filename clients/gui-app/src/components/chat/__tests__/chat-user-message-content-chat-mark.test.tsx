@@ -39,6 +39,7 @@ function renderMention(epicId: string, chatId: string, open: boolean): void {
   }
   render(
     <ChatUserMessageContent
+      openMentions={false}
       content={`Ask @chat:${epicId}/${chatId} to look.`}
       attachments={[]}
     />,

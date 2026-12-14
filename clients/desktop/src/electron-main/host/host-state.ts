@@ -195,41 +195,23 @@ export function decodeHostLayer0Record(
   return { status: "unrecognized", raw: JSON.stringify(record) };
 }
 
-type Layer0UnavailableStringCause = Extract<Layer0UnavailableCause, string>;
-type Layer0UnavailableObjectCause = Exclude<Layer0UnavailableCause, string>;
-type Layer0UnavailableObjectKind = Layer0UnavailableObjectCause["kind"];
+// Extra cases violate the constraint. A missing case makes the guard's
+// literal checks below fail to satisfy the type.
+type ExhaustiveCases<All, Covered extends All> = [All] extends [Covered]
+  ? Covered
+  : never;
 
-type GuardedLayer0UnavailableStringCause =
+type Layer0UnavailableStringCause = ExhaustiveCases<
+  Extract<Layer0UnavailableCause, string>,
   | "addon-load-failed"
   | "fs-unsupported"
   | "lock-path-invalid"
-  | "sharing-violation-unattested";
-type GuardedLayer0UnavailableObjectKind = "os-error";
-
-type AssertNever<TValue extends never> = TValue;
-
-/**
- * Compile-time-only, bidirectional coverage tripwires for the runtime guard
- * below. A guarded literal outside the protocol union, or a protocol string
- * cause/object kind missing from the guard, fails the desktop compile. Runtime
- * decoding remains fail-open for version skew.
- */
-type _Layer0UnavailableStringGuardCoverage = [
-  AssertNever<
-    Exclude<GuardedLayer0UnavailableStringCause, Layer0UnavailableStringCause>
-  >,
-  AssertNever<
-    Exclude<Layer0UnavailableStringCause, GuardedLayer0UnavailableStringCause>
-  >,
-];
-type _Layer0UnavailableObjectGuardCoverage = [
-  AssertNever<
-    Exclude<GuardedLayer0UnavailableObjectKind, Layer0UnavailableObjectKind>
-  >,
-  AssertNever<
-    Exclude<Layer0UnavailableObjectKind, GuardedLayer0UnavailableObjectKind>
-  >,
-];
+  | "sharing-violation-unattested"
+>;
+type Layer0UnavailableObjectKind = ExhaustiveCases<
+  Exclude<Layer0UnavailableCause, string>["kind"],
+  "os-error"
+>;
 
 function isLayer0UnavailableCause(
   value: unknown,

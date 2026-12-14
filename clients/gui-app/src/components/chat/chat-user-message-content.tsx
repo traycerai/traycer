@@ -14,6 +14,8 @@ import { MaterialFileIcon } from "@/components/material-file-icon";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ComposerChipClipboardTwin } from "@/components/chat/composer/nodes/composer-chip-clipboard-twin";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
+import { MentionOpenButton } from "@/components/chat/mention-open-button";
+import { mentionTarget } from "@/components/chat/mention-target";
 import {
   createLegacyMentionAttachment,
   inferPathKind,
@@ -23,13 +25,15 @@ import {
   mentionPlainTextFromAttrs,
 } from "@/lib/composer/tiptap-json-content";
 import { splitPromptIntoComposerSegments } from "@/lib/composer/segments";
-import type { Attachment, MentionAttachment } from "@/lib/composer/types";
+import type {
+  Attachment,
+  ComposerPromptSegment,
+  MentionAttachment,
+} from "@/lib/composer/types";
 import { basenameOfPath } from "@/lib/path";
 import { cn } from "@/lib/utils";
-import {
-  COURIER_PERSON_FILL,
-  COURIER_TAP_RING,
-} from "@/components/courier/courier-cards";
+import { COURIER_PERSON_FILL } from "@/components/courier/courier-cards";
+import { COURIER_TAP_RING } from "@/components/courier/use-courier-touch-line";
 import { CourierSendingBar } from "@/components/courier/courier-sending-bar";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
@@ -56,6 +60,8 @@ function isGithubMentionContextType(
 interface ChatUserMessageContentProps {
   readonly content: string;
   readonly attachments: ReadonlyArray<Attachment>;
+  /** A mention's chip opens what it names (a sent message, not a sample). */
+  readonly openMentions: boolean;
 }
 
 /**
@@ -69,6 +75,7 @@ export const ChatUserMessageContent = memo(ChatUserMessageContentImpl);
 function ChatUserMessageContentImpl({
   content,
   attachments,
+  openMentions,
 }: ChatUserMessageContentProps): ReactNode {
   const segments = splitPromptIntoComposerSegments(content);
   if (segments.length === 0) return content;
@@ -81,27 +88,90 @@ function ChatUserMessageContentImpl({
       .map((mention) => [mention.path, mention]),
   );
   let offset = 0;
-  return segments.map((segment) => {
+  return withClosingMention(segments, mentionsByPath).flatMap((segment) => {
     const start = offset;
     if (segment.type === "mention") {
       offset += segment.path.length + 1;
-      return (
+      const sent = sentMentionAt(segment.path, mentionsByPath);
+      if (sent === null) {
+        // A token no attachment names is drawn from its text alone, which
+        // cannot tell where it ends or what it names: it opens nothing.
+        return [
+          <ChatUserMessageMentionChip
+            key={`m-${start}-${segment.path}`}
+            openable={false}
+            mention={createLegacyMentionAttachment(segment.path)}
+          />,
+        ];
+      }
+      const chip = (
         <ChatUserMessageMentionChip
           key={`m-${start}-${segment.path}`}
-          mention={
-            mentionsByPath.get(segment.path) ??
-            createLegacyMentionAttachment(segment.path)
-          }
+          openable={openMentions}
+          mention={sent.mention}
         />
       );
+      return sent.after.length === 0
+        ? [chip]
+        : [chip, <span key={`p-${start}`}>{sent.after}</span>];
     }
     offset += segment.text.length;
-    return <span key={`t-${start}`}>{segment.text}</span>;
+    return [<span key={`t-${start}`}>{segment.text}</span>];
   });
+}
+
+/** A mention token that ends the text, and the text before it. */
+const CLOSING_TOKEN = /(^|\s)@([^\s@]+)$/u;
+
+/**
+ * The segments with a last token an attachment names drawn as its mention.
+ * The split leaves a token that ends the text as text, as it may still be
+ * being typed; a sent message's attachment says it was not.
+ */
+function withClosingMention(
+  segments: ReadonlyArray<ComposerPromptSegment>,
+  mentionsByPath: ReadonlyMap<string, MentionAttachment>,
+): ReadonlyArray<ComposerPromptSegment> {
+  const last = segments.at(-1);
+  if (last?.type !== "text") return segments;
+  const match = CLOSING_TOKEN.exec(last.text);
+  if (match === null || sentMentionAt(match[2], mentionsByPath) === null) {
+    return segments;
+  }
+  const before = last.text.slice(0, match.index + match[1].length);
+  return [
+    ...segments.slice(0, -1),
+    ...(before.length === 0 ? [] : [{ type: "text" as const, text: before }]),
+    { type: "mention", path: match[2] },
+  ];
+}
+
+/** What may follow a mention in a sentence without being part of it. */
+const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]$/;
+
+/**
+ * The attachment a token names, and the text after it: the whole token when
+ * an attachment names it, else the longest one left after dropping the
+ * sentence's punctuation from its end, which stays as text.
+ */
+function sentMentionAt(
+  token: string,
+  mentionsByPath: ReadonlyMap<string, MentionAttachment>,
+): { readonly mention: MentionAttachment; readonly after: string } | null {
+  let path = token;
+  for (;;) {
+    const mention = mentionsByPath.get(path);
+    if (mention !== undefined) {
+      return { mention, after: token.slice(path.length) };
+    }
+    if (!TRAILING_PUNCTUATION.test(path)) return null;
+    path = path.slice(0, -1);
+  }
 }
 
 interface ChatUserMessageMentionChipProps {
   readonly mention: MentionAttachment;
+  readonly openable: boolean;
 }
 
 interface MentionChipIconProps {
@@ -114,8 +184,10 @@ const ChatUserMessageMentionChip = memo(ChatUserMessageMentionChipImpl);
 
 function ChatUserMessageMentionChipImpl({
   mention,
+  openable,
 }: ChatUserMessageMentionChipProps): ReactNode {
   useComposerChipSelection();
+  const target = openable ? mentionTarget(mention) : null;
   const pathKind = mention.pathKind ?? inferPathKind(mention.path);
   // A GitHub mention's `path` is a synthetic token (`github-pr:org/repo#12`),
   // not a filesystem path: taking its basename would read `repo#12`, and
@@ -141,6 +213,17 @@ function ChatUserMessageMentionChipImpl({
     "epicId" in mention
       ? mention.description
       : (mention.absolutePath ?? mention.path);
+  const body = (
+    <>
+      <MentionChipIcon
+        mention={mention}
+        pathKind={pathKind}
+        filename={filename}
+      />
+      <span className="truncate">{label}</span>
+      <MentionClipboardTwin mention={mention} />
+    </>
+  );
   return (
     <TooltipWrapper
       label={tooltip}
@@ -148,15 +231,20 @@ function ChatUserMessageMentionChipImpl({
       sideOffset={undefined}
       align={undefined}
     >
-      <span className={SENT_CHIP_CLASS} data-composer-chip="mention">
-        <MentionChipIcon
-          mention={mention}
-          pathKind={pathKind}
-          filename={filename}
-        />
-        <span className="truncate">{label}</span>
-        <MentionClipboardTwin mention={mention} />
-      </span>
+      {target !== null ? (
+        <MentionOpenButton
+          target={target}
+          title={mention.label}
+          className={SENT_CHIP_CLASS}
+          data-composer-chip="mention"
+        >
+          {body}
+        </MentionOpenButton>
+      ) : (
+        <span className={SENT_CHIP_CLASS} data-composer-chip="mention">
+          {body}
+        </span>
+      )}
     </TooltipWrapper>
   );
 }

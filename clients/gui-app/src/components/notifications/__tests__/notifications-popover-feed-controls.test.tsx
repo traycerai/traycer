@@ -2241,7 +2241,7 @@ function waitingNotesRequest(): SkillReviewRequest {
     environment: { kind: "team" as const, name: "Acme" },
     gone: false,
     name: "Notes",
-    by: { person: null, bot: { name: "Scribe" } },
+    by: { person: null, bot: { name: "Scribe" }, traycer: false },
     reason: "",
     at: 1_000,
   };
@@ -2253,6 +2253,7 @@ function waitingNotesRequest(): SkillReviewRequest {
       owner: { kind: "team", name: "Acme" },
       frozen: false,
       reviewer: true,
+      builtIn: null,
       shared: "v1",
       inUse: {
         version: "v1",

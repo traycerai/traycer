@@ -33,14 +33,12 @@ import {
   useChatQueueCollapsed,
 } from "@/stores/chats/chat-dock-open-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 
 import {
   ChatDockCompactStrip,
   ChatDockCompactStripProvider,
 } from "@/components/chat/chat-dock-compact-strip";
 import {
-  cancelActiveDockPanelResize,
   ChatDockAttachedPanelSlot,
   ChatDockPillActionsHostProvider,
 } from "@/components/chat/chat-dock-attached-panel";
@@ -48,6 +46,8 @@ import {
   ChatDockRowLeadContext,
   useChatDockCompactStrip,
   type ChatDockCompactStripValue,
+  type ChatDockPillJoin,
+  type ChatDockRowLead,
 } from "@/components/chat/chat-dock-compact-context";
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/region-drag";
 import { LayoutClusterContextMenu } from "@/components/layout-editor/region-quick-verbs";
@@ -55,6 +55,7 @@ import { dockMemberMaterialised } from "@/components/chat/chat-dock-fold";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import type { ChatPinnedStackTopSpacing } from "@/components/chat/chat-pinned-stack";
+import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 
 /** One dock row's hotspot, registered by the tile regardless of which of the
  *  two anchors (the full row in the frame below, or the compact chip in the
@@ -85,7 +86,10 @@ export interface DockRowHotspot {
  *
  * One frame tucked under the composer, not a stack of cards: `-mb-px` plus
  * `border-b-0` is what makes the dock and the input read as one surface, and
- * the panels inside it draw their own `border-t` separators.
+ * the panels inside it draw their own `border-t` separators. As wide as the
+ * box, whose top corners square under it (`ComposerTopJoinContext`), so the
+ * pill on its top-right corner stands where it stands on the bare box and
+ * does not move when a list opens.
  *
  * The fill is `bg-foreground/3`, not the `bg-muted/30` this frame used to
  * carry. gui-app's AGENTS.md bans a muted fill on a RAISED surface: every
@@ -100,7 +104,17 @@ export interface DockRowHotspot {
  * bordered box with nothing in it is not a frame, it is a bug.
  */
 const DOCK_FRAME_CLASS =
-  "@container relative isolate mx-3 -mb-px overflow-hidden rounded-t-lg border border-b-0 border-border bg-canvas empty:hidden before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3";
+  "@container relative isolate -mb-px overflow-hidden rounded-t-lg border border-b-0 border-border bg-canvas empty:hidden before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3";
+
+/** The side gutter, the one `chat-composer.tsx` gives the box below. */
+function dockGutter(oneRowBelow: boolean): string {
+  return oneRowBelow ? "px-2" : "px-4";
+}
+
+const DOCK_TOP_PADDING: Readonly<Record<ChatPinnedStackTopSpacing, string>> = {
+  compact: "pt-2",
+  normal: "pt-4",
+};
 
 export interface ChatLowerDockProps {
   readonly snapshotLoaded: boolean;
@@ -215,6 +229,10 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   const lead = use(ChatDockRowLeadContext);
   const courierSkin = useCourierSkin();
   const readingWidth = useReadingWidthStyle();
+  // The composer below on its one row (a phone on its side keeps the dock
+  // visible) takes the narrower gutter, and the frame standing on it takes
+  // the same, so the two keep one width.
+  const oneRowBelow = use(ComposerFocusLayoutContext);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const workerListOpen = useChatDockWorkerListOpen(props.epicId, props.chatId);
   // The node an open pill's actions are portalled into. State rather than a
@@ -237,11 +255,13 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
     planDockRow(section, props.hotspots[section], props.folded),
   );
   const anyRowVisible = rows.some((row) => row.showRow);
-  const anyChipVisible = strip !== null && strip.chips.length > 0;
+  const pillShown = dockPillShown(strip, lead);
   // The Message queue is not a dock member (G1-G2): never a pill, never hidden,
   // never reordered. Whenever it holds anything it is the frame's LAST child,
   // so it sits directly on the composer under every row and attached panel.
   const queueVisible = props.queue.items.length > 0;
+  // A row or the queue follows whatever opens at the frame's top.
+  const separatedBelow = anyRowVisible || queueVisible;
   // The attached panel is built ONCE, here, and everything that claims a panel
   // is open follows THE NODE rather than the pill that asked for it.
   //
@@ -276,23 +296,6 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
       )
       ?.focus();
   }, [strip, openSection]);
-  useEffect(() => {
-    if (pillActionsHost === null || openSection === null) return undefined;
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      if (cancelActiveDockPanelResize()) {
-        event.preventDefault();
-        return;
-      }
-      if (useEpicDndStore.getState().activeSource !== null) return;
-      event.preventDefault();
-      handleEscapeAttached();
-    };
-    pillActionsHost.addEventListener("keydown", onKeyDown);
-    return () => {
-      pillActionsHost.removeEventListener("keydown", onKeyDown);
-    };
-  }, [pillActionsHost, openSection, handleEscapeAttached]);
   // ONE slot, kept mounted across a switch and keyed by nothing (L-152): the
   // pills are a switcher over a single box, so replacing what is inside it
   // must ease the box's height from one content's to the other's rather than
@@ -305,9 +308,10 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
         key="attached"
         section={openSection}
         panelId={strip.panelId}
-        separated={anyRowVisible || queueVisible}
+        separated={separatedBelow}
         settled={stripSettled}
         onEscape={handleEscapeAttached}
+        actionsRef={setPillActionsHost}
       >
         {attached}
       </ChatDockAttachedPanelSlot>
@@ -320,75 +324,54 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
     [strip, openSection],
   );
 
-  if (!anyRowVisible && !anyChipVisible && !queueVisible && lead === null) {
+  if (!anyRowVisible && !pillShown && !queueVisible && lead === null) {
     return null;
   }
-
-  const topPadding = props.topSpacing === "compact" ? "pt-2" : "pt-4";
 
   return (
     <ChatDockCompactStripProvider value={drawnStrip}>
       <ChatDockPillActionsHostProvider value={pillActionsHost}>
         <div
           ref={dockRef}
-          className="pointer-events-none px-4"
+          className={cn("pointer-events-none", dockGutter(oneRowBelow))}
           data-testid="chat-lower-dock"
         >
           <div
             className={cn(
-              // `gap-3`, not the `gap-1.5` this stack shipped with (L-153).
-              // The pill row is a cluster of its own standing ABOVE the
-              // composer's joined frame, and at 6px it read as part of the
-              // frame's top edge - the owner saw the pills and the input
-              // "stuck together". 12px is the step the composer's own stack
-              // already keeps between its rows (`flex flex-col gap-3` in
-              // `chat-composer.tsx`), so the pill row now reads as one more
-              // band in that rhythm rather than as a lid on the frame. The
-              // gap is between two flex children, so a chat with no frame
-              // (`empty:hidden`) pays nothing for it and keeps the composer's
-              // own `pt-4` as its separation.
-              "mx-auto flex w-full flex-col gap-3",
+              // No gap: the pill stands on the frame, or on the composer
+              // under an empty frame, as a tab on its top-right corner.
+              "mx-auto flex w-full flex-col",
               // In the bots view, no fill and no pointer events of its own:
               // the conversation shows, and scrolls, through every part of
-              // the dock that is not a chip, the working line or the frame,
-              // each of which paints and takes the pointer itself. Every
-              // other chat keeps the dock on its own ground.
+              // the dock that is not the line or the frame, each of which
+              // paints itself. Every other chat keeps the dock on its own
+              // ground.
               courierSkin
                 ? "pointer-events-none"
                 : "pointer-events-auto bg-canvas",
               readingWidth.className,
-              topPadding,
+              DOCK_TOP_PADDING[props.topSpacing],
             )}
             style={{ maxWidth: readingWidth.maxWidth }}
           >
-            {/* One stack, two clusters (A.5, L-97): the pill row loose at the
-              composer's left edge, then the joined frame tucked under the
-              input. The pills sit ABOVE the frame rather than between it and
-              the composer, because anything between the two would have to
-              break the `-mb-px` tuck that makes dock and composer one surface.
+            {/* One stack, two clusters (A.5, L-97): the line with the pill,
+              then the joined frame tucked under the input. The pill stands
+              ON the frame rather than between it and the composer, because
+              anything between the two would have to break the `-mb-px` tuck
+              that makes dock and composer one surface.
 
               They stay separate `data-layout-cluster` containers because a
               drag between them would have to change the member's Size as a
               side effect of a move, which is not what L-68..L-71 describe - so
               `normalizeArrangement`'s cross-cluster refusal keeps meaning what
               it says. */}
-            {/* The chip row, with the bots view's working line on its left
-              and the chips at its right end, the line truncating before the
-              chips leave the row. The gap is the chips' own, since the
-              workers chip stands in this row beside the strip; the line
-              keeps its own margin. Hidden when it holds nothing, so its gap
-              goes with it. */}
-            <div
-              data-testid="chat-dock-chip-row"
-              className="flex flex-wrap items-center gap-x-1.5 gap-y-2 empty:hidden"
-            >
-              {lead}
-              <ChatDockCompactStrip
-                actionsRef={setPillActionsHost}
-                snapshotLoaded={props.snapshotLoaded}
-                onSettled={markStripSettled}
-              />
-            </div>
+            <ChatDockLine
+              lead={lead}
+              passThrough={courierSkin}
+              join={dockPillJoin(attachedSlot, lead, separatedBelow)}
+              snapshotLoaded={props.snapshotLoaded}
+              onSettled={markStripSettled}
+            />
             {/* The box the dock's rows are laid out in, which is what a canvas
               drag reorders inside, under ONE quick-verb menu for the
               whole stack (L-144). A right-click anywhere on a row that does
@@ -400,7 +383,8 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
             <LayoutClusterContextMenu>
               <div
                 {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
-                className={cn(DOCK_FRAME_CLASS, "pointer-events-auto")}
+                data-testid="chat-dock-frame"
+                className={dockFrameClass(pillShown)}
               >
                 {/* The one pill-opened panel, topmost and replaceable (L-142):
                   clicking another pill puts a different section here, clicking
@@ -426,6 +410,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
                 >
                   {attachedSlot}
                 </AnimatePresence>
+                <DockWorkerList lead={lead} separated={separatedBelow} />
                 {dockRows({
                   rows,
                   // `false`: the rule between the panel and the first row is
@@ -455,6 +440,188 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
         </div>
       </ChatDockPillActionsHostProvider>
     </ChatDockCompactStripProvider>
+  );
+}
+
+/** Whether the dock draws its pill: a section's segment or a worker's. */
+function dockPillShown(
+  strip: ChatDockCompactStripValue | null,
+  lead: ChatDockRowLead | null,
+): boolean {
+  if (strip !== null && strip.chips.length > 0) return true;
+  return lead !== null && lead.segments !== null;
+}
+
+/**
+ * What the pill stands on: the frame while it holds something (an open
+ * list, a row, the queue), the composer under an empty frame.
+ */
+function dockPillJoin(
+  attachedSlot: ReactNode,
+  lead: ChatDockRowLead | null,
+  separatedBelow: boolean,
+): ChatDockPillJoin {
+  if (attachedSlot !== null || separatedBelow) return "frame";
+  return lead !== null && lead.list !== null ? "frame" : "composer";
+}
+
+/** The frame, square at the corner under the pill. */
+function dockFrameClass(pillShown: boolean): string {
+  return cn(
+    DOCK_FRAME_CLASS,
+    "pointer-events-auto",
+    // The pill's sides continue the frame's border, at the line's end in
+    // either direction. A logical corner would lose to `rounded-t-lg` in the
+    // stylesheet's order; the direction variants come after it.
+    pillShown && "ltr:rounded-tr-none rtl:rounded-tl-none",
+  );
+}
+
+/**
+ * The presses a pointer-transparent band must not let through: everything that
+ * clicks, focuses, selects or opens a menu. The wheel and touch scrolling are
+ * not among them, so they still reach the conversation behind the band.
+ */
+const SWALLOWED_PRESSES = [
+  "pointerdown",
+  "pointerup",
+  "mousedown",
+  "mouseup",
+  "click",
+  "dblclick",
+  "auxclick",
+  "contextmenu",
+] as const;
+
+/**
+ * The conversation the line is drawn over: the one in the nearest element
+ * around the line that holds one. Where the dock is drawn decides nothing, so
+ * a restored draft's dock, drawn in a pane of its own beside the chat's, finds
+ * the same conversation as the chat's own dock.
+ */
+function coveredTranscript(line: HTMLElement): Element | null {
+  for (
+    let node = line.parentElement;
+    node !== null;
+    node = node.parentElement
+  ) {
+    const transcript = node.querySelector("[data-chat-transcript]");
+    if (transcript !== null) return transcript;
+  }
+  return null;
+}
+
+/**
+ * In the bots view the line takes no pointer, so the wheel and a touch scroll
+ * over it still move the conversation behind it. A press there must not reach
+ * that conversation, which the opaque line hides: this swallows, before anyone
+ * else sees it, a press that lands inside the line's rectangle on something in
+ * the conversation the line covers. The pill and anything drawn over the line
+ * from elsewhere (a menu, a dialog) answer as usual.
+ */
+function useLineSwallowsPresses(
+  line: HTMLDivElement | null,
+  enabled: boolean,
+): void {
+  useEffect(() => {
+    if (line === null || !enabled) return undefined;
+    const doc = line.ownerDocument;
+    const swallow = (event: MouseEvent): void => {
+      // Only a real pointer lands somewhere; a scripted click (a file picker's
+      // input, a synthetic test event) carries no place and is left alone.
+      if (!event.isTrusted) return;
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      const box = line.getBoundingClientRect();
+      // A line without a box (hidden while empty) covers nothing.
+      if (
+        box.width === 0 ||
+        box.height === 0 ||
+        event.clientX < box.left ||
+        event.clientX > box.right ||
+        event.clientY < box.top ||
+        event.clientY > box.bottom
+      ) {
+        return;
+      }
+      if (coveredTranscript(line)?.contains(target) !== true) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    for (const type of SWALLOWED_PRESSES) {
+      doc.addEventListener(type, swallow, true);
+    }
+    return () => {
+      for (const type of SWALLOWED_PRESSES) {
+        doc.removeEventListener(type, swallow, true);
+      }
+    };
+  }, [line, enabled]);
+}
+
+/**
+ * The line: the bots view's status text on the left, truncating before it
+ * reaches the pill, and the pill at the right end. One line of one height,
+ * whether or not the pill is there, so the conversation's inset never moves
+ * as segments come and go. Opaque across its whole width, so no message shows
+ * beside or under it, and in the bots view no pointer of its own outside the
+ * pill, so the wheel over the status text still scrolls the conversation
+ * (`useLineSwallowsPresses` keeps presses there off it). The status keeps a
+ * readable minimum while it has words, and the pill's segments scroll before
+ * it gives that up. Hidden when it holds nothing; the strip stays mounted
+ * with the dock either way, since its arrival latch is what keeps a chat
+ * opening from ringing every segment it opens with.
+ */
+function ChatDockLine(props: {
+  readonly lead: ChatDockRowLead | null;
+  readonly join: ChatDockPillJoin;
+  /** The bots view, where the line lets the pointer through. */
+  readonly passThrough: boolean;
+  readonly snapshotLoaded: boolean;
+  readonly onSettled: () => void;
+}): ReactNode {
+  const { lead } = props;
+  const [line, setLine] = useState<HTMLDivElement | null>(null);
+  useLineSwallowsPresses(line, props.passThrough);
+  return (
+    <div
+      ref={setLine}
+      data-testid="chat-dock-chip-row"
+      className="flex h-7 min-w-0 items-end justify-end gap-2 bg-canvas empty:hidden"
+    >
+      {lead === null ? null : (
+        <div
+          data-testid="chat-dock-line-status"
+          className="pointer-events-none flex min-w-0 flex-1 self-center has-[*]:min-w-24"
+        >
+          {lead.status}
+        </div>
+      )}
+      <ChatDockCompactStrip
+        leadSegments={lead === null ? null : lead.segments}
+        join={props.join}
+        snapshotLoaded={props.snapshotLoaded}
+        onSettled={props.onSettled}
+      />
+    </div>
+  );
+}
+
+/**
+ * The bots view's open worker list, where a section's list opens: one list at
+ * a time, so it and the attached slot never draw together. It draws the rule
+ * under itself as the slot does, or the pixel the frame's tuck takes.
+ */
+function DockWorkerList(props: {
+  readonly lead: ChatDockRowLead | null;
+  readonly separated: boolean;
+}): ReactNode {
+  const { lead } = props;
+  if (lead === null || lead.list === null) return null;
+  return (
+    <div className={props.separated ? "border-b border-border/50" : "pb-px"}>
+      {lead.list}
+    </div>
   );
 }
 

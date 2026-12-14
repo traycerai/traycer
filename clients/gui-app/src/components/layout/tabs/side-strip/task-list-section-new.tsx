@@ -1,15 +1,6 @@
 import type { ReactNode } from "react";
 import { Plus } from "lucide-react";
-import {
-  startNewFactory,
-  startNewTask,
-} from "@/components/task-bots/new-conversation-actions";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -25,10 +16,9 @@ export type TaskListNewTarget = Pick<
 >;
 
 /**
- * A section's "+": New task and New factory in its environment. A computer's
- * group starts only a task, as a factory is never kept on one computer, and
- * only while its computer is known to be the person's own. "Shared with me"
- * is no place to start anything.
+ * A section's "+": a new task in its environment, in a computer's group only
+ * while its computer is known to be the person's own. "Shared with me" is no
+ * place to start anything. A factory is a task with its Factory label ticked.
  */
 export function TaskListSectionNew(props: {
   readonly section: TaskListNewTarget;
@@ -43,65 +33,30 @@ export function TaskListSectionNew(props: {
   // A task kept only on a computer is the person's only on a computer known
   // to be theirs: a team's computer makes its tasks the team's.
   if (section.bucket === "local" && !computerIsOwn) return null;
-  // In the phone's drawer the draft it opens is the next thing to see, also
-  // when it is the draft already shown, which no change of surface closes
-  // the drawer for.
-  const leaveDrawer = (): void => {
-    if (inDrawer) useMobileNavStore.getState().setOpen(false);
-  };
-  const startTask = (): void => {
-    startNewTask({ replace: false, environmentId: section.key });
-    leaveDrawer();
-  };
-  const button = (label: string, onClick: (() => void) | undefined) => (
-    <button
-      type="button"
-      className={cn(SECTION_HEADER_ICON_BUTTON_CLASS, props.buttonClassName)}
-      aria-label={label}
-      data-section-new={section.key}
-      onClick={onClick}
-    >
-      <Plus className="size-3.5" aria-hidden />
-    </button>
-  );
-  if (section.bucket === "local") {
-    const label = `New task in ${section.heading}`;
-    return (
-      <TooltipWrapper
-        label={label}
-        side="bottom"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        {button(label, startTask)}
-      </TooltipWrapper>
-    );
-  }
-  const label = `New in ${section.heading}`;
+  const label = `New task in ${section.heading}`;
   return (
-    <DropdownMenu>
-      <TooltipWrapper
-        label={label}
-        side="bottom"
-        sideOffset={undefined}
-        align={undefined}
+    <TooltipWrapper
+      label={label}
+      side="bottom"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <button
+        type="button"
+        className={cn(SECTION_HEADER_ICON_BUTTON_CLASS, props.buttonClassName)}
+        aria-label={label}
+        data-section-new={section.key}
+        onClick={() => {
+          startNewTask({ replace: false, environmentId: section.key });
+          // In the phone's drawer the draft it opens is the next thing to
+          // see, also when it is the draft already shown, which no change of
+          // surface closes the drawer for.
+          if (inDrawer) useMobileNavStore.getState().setOpen(false);
+        }}
       >
-        <DropdownMenuTrigger asChild>
-          {button(label, undefined)}
-        </DropdownMenuTrigger>
-      </TooltipWrapper>
-      <DropdownMenuContent align="end" className="w-max min-w-40">
-        <DropdownMenuItem onSelect={startTask}>New task</DropdownMenuItem>
-        <DropdownMenuItem
-          onSelect={() => {
-            startNewFactory(section.key);
-            leaveDrawer();
-          }}
-        >
-          New factory
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+        <Plus className="size-3.5" aria-hidden />
+      </button>
+    </TooltipWrapper>
   );
 }
 
@@ -126,8 +81,8 @@ export function TaskListLoneSectionNew(props: {
       className="flex shrink-0 empty:hidden in-data-[switcher-alone]:ms-auto"
     >
       {section === null ? null : (
-        // Keyed by the section, so a menu opened for one environment closes
-        // rather than acting on another that takes the list's only place.
+        // Keyed by the section, so a tooltip shown for one environment closes
+        // rather than naming another that takes the list's only place.
         <TaskListSectionNew
           key={section.key}
           section={section}

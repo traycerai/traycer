@@ -12,9 +12,14 @@ import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
  * them through the same host authority; only the chrome around them differs.
  */
 import { useCallback, useEffect, useMemo } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
+import type {
+  HostRpcError,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { v4 as uuidv4 } from "uuid";
 import { toast } from "sonner";
-import { useHostDirectory } from "@/lib/host";
+import { useHostDirectory, type HostRpcRegistry } from "@/lib/host";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -37,7 +42,10 @@ import {
   isUnsupportedEpicTerminalRef,
   type EpicTerminalRef,
 } from "@/stores/epics/canvas/types";
-import { useHostPlainTerminalAuthority } from "@/hooks/terminal/use-plain-terminal-authority";
+import {
+  useHostPlainTerminalAuthority,
+  type PlainTerminalAuthorityResult,
+} from "@/hooks/terminal/use-plain-terminal-authority";
 import { useDelayedTerminalFleetWarning } from "@/hooks/terminal/use-delayed-terminal-fleet-warning";
 import { useHostPlainTerminalMutations } from "@/hooks/terminal/use-plain-terminal-mutations";
 import { requestEpicTerminalLifetimeClose } from "@/lib/terminals/epic-terminal-close-coordinator";
@@ -179,10 +187,30 @@ function terminalsListState(args: {
   };
 }
 
-export function useEpicTerminalsPanel(args: {
-  readonly epicId: string;
-}): EpicTerminalsPanel {
-  const { epicId } = args;
+/**
+ * The task's terminals as every surface lists them, read without any of the
+ * panel's actions, and the reads they come from: a surface that only opens
+ * a row mounts this alone.
+ */
+export interface EpicTerminalRowsRead {
+  /** See {@link EpicTerminalsPanel.computerNeeded}. */
+  readonly computerNeeded: boolean;
+  readonly sessionHostId: string | null;
+  /** The session's host, or the placeholder while there is none to read. */
+  readonly activeHostId: string;
+  readonly list: UseQueryResult<
+    ResponseOfMethod<HostRpcRegistry, "terminal.list">,
+    HostRpcError
+  >;
+  readonly durableAuthority: PlainTerminalAuthorityResult;
+  /** The durable read failed and holds no collection. */
+  readonly durableFailed: boolean;
+  readonly rows: ReadonlyArray<TerminalSidebarSessionRow>;
+  /** Some computer of the task has not answered for its terminals yet. */
+  readonly incompleteFleet: boolean;
+}
+
+export function useEpicTerminalRows(epicId: string): EpicTerminalRowsRead {
   // The Epic SESSION's host, not the app-wide effective one. Every surface
   // that mounts this sits OUTSIDE the tiles' `TabHostProvider` - the desktop
   // panel is a sibling of the canvas, the phone switcher a sibling of the
@@ -209,7 +237,6 @@ export function useEpicTerminalsPanel(args: {
     { kind: "epic", epicId },
     computerNeeded ? null : hostClient,
   );
-  const taskHomeFor = useTaskHomeDirectoryFor(epicId);
   const activeHostId =
     sessionHostId === null || computerNeeded
       ? UNKNOWN_HOST_PLACEHOLDER
@@ -218,14 +245,99 @@ export function useEpicTerminalsPanel(args: {
     hostId: activeHostId,
     scope: { kind: "epic", epicId },
   });
-  // Manual escape hatch for a stranded error state: host-scoped queries get
-  // no automatic retry/refetch routes (transport already retried), so without
-  // this the only recoveries are accidental (collapse/re-expand remounts the
-  // body) or the stream-driven `availability-recovered` invalidation.
   // A durable read that failed holds no collection: that is the list's
   // error, with its Retry, not a load that never ends.
   const durableFailed =
     durableAuthority.query.isError && durableAuthority.collection === undefined;
+  // Host keeps exited sessions for a 60s grace window; filter so a
+  // single kill click feels like "remove" instead of "mark dead".
+  const reconciled = useMemo(
+    () =>
+      reconcileTerminalSidebarSessions({
+        epicId,
+        servingHostId: activeHostId,
+        capability: durableAuthority.capability.status,
+        topology:
+          plainTerminalCapabilityTopology(durableAuthority.capability) ??
+          "fleet",
+        coverage: durableAuthority.coverage ?? null,
+        listed: list.data?.sessions ?? [],
+        durableCollection: durableAuthority.collection,
+      }),
+    [
+      activeHostId,
+      durableAuthority.capability,
+      durableAuthority.collection,
+      durableAuthority.coverage,
+      epicId,
+      list.data?.sessions,
+    ],
+  );
+  const armTerminals = useEnvironmentArmTerminals(epicId);
+  const rows = useMemo(
+    () => withEnvironmentArmTerminals(reconciled.rows, armTerminals),
+    [armTerminals, reconciled.rows],
+  );
+  return {
+    computerNeeded,
+    sessionHostId,
+    activeHostId,
+    list,
+    durableAuthority,
+    durableFailed,
+    rows,
+    incompleteFleet: reconciled.incompleteFleet,
+  };
+}
+
+/**
+ * The canvas ref a row opens as, or null when its owner host is unreachable
+ * (the person is told why). See {@link EpicTerminalsPanel.prepareOpenRow}.
+ */
+export function useEpicTerminalRowOpen(
+  epicId: string,
+): (row: TerminalSidebarSessionRow) => EpicTerminalRef | null {
+  const resolveOwnerClient = useResolvePlainTerminalOwnerHostClient();
+  const directory = useHostDirectory();
+  const taskHomeFor = useTaskHomeDirectoryFor(epicId);
+  return useCallback(
+    (row: TerminalSidebarSessionRow): EpicTerminalRef | null => {
+      if (row.durable && resolveOwnerClient(row.hostId) === null) {
+        toast(
+          `Can't open this terminal right now: ${hostNameFromLabel(directory.findById(row.hostId)?.label ?? null, row.hostId)} isn't reachable. Try again when it's back online.`,
+        );
+        return null;
+      }
+      return makeListedEpicTerminalRef({
+        session: row.session,
+        hostId: row.hostId,
+        instanceId: uuidv4(),
+        durable: row.durable,
+        taskHome: taskHomeFor(row.hostId),
+      });
+    },
+    [directory, resolveOwnerClient, taskHomeFor],
+  );
+}
+
+export function useEpicTerminalsPanel(args: {
+  readonly epicId: string;
+}): EpicTerminalsPanel {
+  const { epicId } = args;
+  const {
+    computerNeeded,
+    sessionHostId,
+    activeHostId,
+    list,
+    durableAuthority,
+    durableFailed,
+    rows,
+    incompleteFleet,
+  } = useEpicTerminalRows(epicId);
+  // Manual escape hatch for a stranded error state: host-scoped queries get
+  // no automatic retry/refetch routes (transport already retried), so without
+  // this the only recoveries are accidental (collapse/re-expand remounts the
+  // body) or the stream-driven `availability-recovered` invalidation.
   const refetchList = list.refetch;
   const refetchDurable = durableAuthority.query.refetch;
   const retry = useCallback(() => {
@@ -234,8 +346,6 @@ export function useEpicTerminalsPanel(args: {
     if (durableFailed) void refetchDurable();
   }, [durableFailed, refetchDurable, refetchList, sessionHostId]);
   const durableMutations = useHostPlainTerminalMutations(durableAuthority);
-  const resolveOwnerClient = useResolvePlainTerminalOwnerHostClient();
-  const directory = useHostDirectory();
 
   const closeCapability = durableAuthority.capability.status;
   const closeCanMutate = durableAuthority.canMutate;
@@ -274,56 +384,8 @@ export function useEpicTerminalsPanel(args: {
     [closeCanMutate, renameMutation],
   );
 
-  const prepareOpenRow = useCallback(
-    (row: TerminalSidebarSessionRow): EpicTerminalRef | null => {
-      if (row.durable && resolveOwnerClient(row.hostId) === null) {
-        toast(
-          `Can't open this terminal right now: ${hostNameFromLabel(directory.findById(row.hostId)?.label ?? null, row.hostId)} isn't reachable. Try again when it's back online.`,
-        );
-        return null;
-      }
-      return makeListedEpicTerminalRef({
-        session: row.session,
-        hostId: row.hostId,
-        instanceId: uuidv4(),
-        durable: row.durable,
-        taskHome: taskHomeFor(row.hostId),
-      });
-    },
-    [directory, resolveOwnerClient, taskHomeFor],
-  );
+  const prepareOpenRow = useEpicTerminalRowOpen(epicId);
 
-  // Host keeps exited sessions for a 60s grace window; filter so a
-  // single kill click feels like "remove" instead of "mark dead".
-  const reconciled = useMemo(
-    () =>
-      reconcileTerminalSidebarSessions({
-        epicId,
-        servingHostId: activeHostId,
-        capability: closeCapability,
-        topology:
-          plainTerminalCapabilityTopology(durableAuthority.capability) ??
-          "fleet",
-        coverage: durableAuthority.coverage ?? null,
-        listed: list.data?.sessions ?? [],
-        durableCollection: durableAuthority.collection,
-      }),
-    [
-      activeHostId,
-      closeCapability,
-      durableAuthority.capability,
-      durableAuthority.collection,
-      durableAuthority.coverage,
-      epicId,
-      list.data?.sessions,
-    ],
-  );
-  const armTerminals = useEnvironmentArmTerminals(epicId);
-  const rows = useMemo(
-    () => withEnvironmentArmTerminals(reconciled.rows, armTerminals),
-    [armTerminals, reconciled.rows],
-  );
-  const incompleteFleet = reconciled.incompleteFleet;
   // The list no longer captions partial fleet coverage - the epic status
   // pill owns that signal (one amber light, the sentence on hover). The grace
   // still matters here: until it elapses a catalog that is merely hydrating

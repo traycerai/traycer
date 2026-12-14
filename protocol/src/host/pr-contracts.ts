@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { openViewBindingSchema, openViewConfirmationSchema } from "./open-view";
 /**
  * Versioned RPC contracts for the `pr.*` host surface: two streaming methods
  * and three unaries (the whole-PR local diff, plus its split
@@ -17,6 +20,7 @@ import {
   prSubscribeListForEpicServerFrameSchemaV10,
   prSubscribeDetailOpenRequestSchema,
   prSubscribeDetailServerFrameSchema,
+  prSubscribeDetailServerFrameSchemaV11,
   prSubscribeClientFrameSchema,
   prGetLocalDiffRequestSchema,
   prGetLocalDiffResponseSchema,
@@ -66,6 +70,25 @@ export const prSubscribeDetailV10 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   openRequestSchema: prSubscribeDetailOpenRequestSchema,
   serverFrameSchema: prSubscribeDetailServerFrameSchema,
+  clientFrameSchema: prSubscribeClientFrameSchema,
+});
+
+export const prSubscribeDetailOpenRequestSchemaV11 = lazySchema(() =>
+  prSubscribeDetailOpenRequestSchema.extend({
+    opening: openViewBindingSchema.optional(),
+  }),
+);
+
+export const prSubscribeDetailV11 = defineStreamRpcContract({
+  method: "pr.subscribeDetail",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  openRequestSchema: prSubscribeDetailOpenRequestSchemaV11,
+  serverFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      ...prSubscribeDetailServerFrameSchemaV11.options,
+      openViewConfirmationSchema,
+    ]),
+  ),
   clientFrameSchema: prSubscribeClientFrameSchema,
 });
 

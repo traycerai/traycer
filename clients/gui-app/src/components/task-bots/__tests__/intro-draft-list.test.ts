@@ -92,15 +92,4 @@ describe("newTaskSpec: where a new task starts", () => {
       hostId: "host-a",
     });
   });
-
-  it.each([
-    { title: "a team", ticked: ["env-acme"] },
-    { title: "a computer", ticked: ["local:host-a"] },
-    { title: "none", ticked: [] as string[] },
-  ])("is always a task, never a factory, with $title ticked", ({ ticked }) => {
-    const spec = newTaskSpec(LISTED, new Set(ticked));
-
-    expect(spec.kind).toBe("task");
-    expect(spec.badgeColor).toBeNull();
-  });
 });

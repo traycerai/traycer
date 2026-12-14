@@ -19,6 +19,11 @@ export interface MarkdownFileLink {
   readonly col: number | null;
   /** Directory refs have no workspace-file preview; surfaces may ignore them. */
   readonly isDirectory: boolean;
+  /**
+   * Opens only a file the surface finds there, never a preview of a path it
+   * could not check: a mention names one file, which may since be gone.
+   */
+  readonly mustExist: boolean;
 }
 
 /**

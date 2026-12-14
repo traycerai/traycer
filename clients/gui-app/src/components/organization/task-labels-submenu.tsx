@@ -26,12 +26,14 @@ import {
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { OrganizationDot } from "./organization-metadata";
+import { useWideSubmenu } from "./use-wide-submenu";
 
 /**
- * A task's Labels, ticked in place: "Factory" first where the menu knows the
- * task's kind, then the person's own labels, then "Manage labels…", which
+ * A task's Labels, ticked in place: "Factory" first, read from the task
+ * itself, then the person's own labels, then "Manage labels…", which
  * opens the labels window for everything else (others' labels, creating,
- * renaming). A tick keeps the menu open.
+ * renaming). Ticking one of the person's labels keeps the menu open;
+ * Factory closes it, as the task then moves between factories and tasks.
  */
 export function TaskLabelsSubmenu(props: {
   readonly taskId: string;
@@ -41,8 +43,6 @@ export function TaskLabelsSubmenu(props: {
   readonly dropdown: boolean;
   /** A tab's menu: its labels may be changed where the cloud lists them for the task. */
   readonly poolLabelFallback: boolean;
-  /** Whether the menu knows the task's kind, so it offers "Factory". */
-  readonly factoryLabel: boolean;
   /** Whether the read that says if the person may change the task failed. */
   readonly rightsUnknown: boolean;
   /** Whether organization changes can be sent now. */
@@ -62,6 +62,7 @@ export function TaskLabelsSubmenu(props: {
   const Separator = props.dropdown
     ? DropdownMenuSeparator
     : ContextMenuSeparator;
+  const wideSubmenu = useWideSubmenu();
   const organization = useOrganization();
   const servedByCloud = useServedByCloud();
   const catalog = useOrganizationView((view) => view?.catalog, Object.is);
@@ -113,20 +114,14 @@ export function TaskLabelsSubmenu(props: {
         <Tag />
         Labels
       </SubTrigger>
-      {/* Kept to the room beside its menu, as the group submenu is, down to
-          less than a menu's usual least width: near a phone's edge its rows
-          wrap rather than run off the screen. */}
-      <SubContent className="max-w-(--radix-popper-available-width) min-w-0 wrap-anywhere">
-        {props.factoryLabel ? (
-          <>
-            <FactoryLabelItem
-              taskId={props.taskId}
-              canEdit={props.canEdit}
-              rightsUnknown={props.rightsUnknown}
-            />
-            <Separator />
-          </>
-        ) : null}
+      <SubContent {...wideSubmenu}>
+        <FactoryLabelItem
+          taskId={props.taskId}
+          canEdit={props.canEdit}
+          rightsUnknown={props.rightsUnknown}
+          dropdown={props.dropdown}
+        />
+        <Separator />
         {own.map((label) => (
           <CheckboxItem
             key={label.labelId}

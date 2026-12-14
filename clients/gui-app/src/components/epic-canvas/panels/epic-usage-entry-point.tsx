@@ -10,6 +10,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostRpcRegistry } from "@/lib/host";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summary-support";
@@ -221,6 +222,47 @@ function EpicUsageLabelledButtonBody(props: {
       <LineChart data-icon="inline-start" />
       Usage
     </Button>
+  );
+}
+
+/**
+ * The task's Usage as an icon button with its name as its label, offered on
+ * the same terms as {@link EpicUsageMenuItem}. It opens
+ * {@link EpicUsageMenuDialog}, which its caller mounts.
+ */
+export function EpicUsageIconButton(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="usage icon button">
+      <EpicUsageIconButtonBody onSelect={props.onSelect} />
+    </StatusRowChromeBoundary>
+  );
+}
+
+function EpicUsageIconButtonBody(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  if (useEpicUsageTarget() === null) return null;
+  return (
+    <TooltipWrapper
+      label="Usage"
+      side="bottom"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <Button
+        type="button"
+        variant="muted"
+        size="icon-sm"
+        aria-label="Usage"
+        aria-haspopup="dialog"
+        data-testid="epic-usage-icon-button"
+        onClick={props.onSelect}
+      >
+        <LineChart />
+      </Button>
+    </TooltipWrapper>
   );
 }
 

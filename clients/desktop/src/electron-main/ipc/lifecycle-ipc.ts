@@ -1,5 +1,4 @@
 import { app } from "electron";
-import { z } from "zod";
 import { log } from "../app/logger";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import type {

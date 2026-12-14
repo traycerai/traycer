@@ -65,6 +65,16 @@ function useHeldBrowserStates(epicId: string): readonly BrowserSessionsState[] {
   );
 }
 
+/**
+ * A host's sessions stream is live and has listed every session: what it
+ * lists is open there, and what it does not list is not.
+ */
+export function isLiveBrowserInventory(state: BrowserSessionsState): boolean {
+  return (
+    state.hostId !== null && state.lifecycle === "live" && state.inventoryReady
+  );
+}
+
 /** A connected owner's full inventory replaces that host's discovery rows. */
 function mergeBrowserSessions(
   records: readonly BrowserCatalogRecord[],
@@ -73,11 +83,7 @@ function mergeBrowserSessions(
 ): readonly BrowserSidebarSession[] {
   const owners = new Map<string, BrowserSessionsState>();
   for (const state of [ambient, ...states]) {
-    if (
-      state.hostId !== null &&
-      state.lifecycle === "live" &&
-      state.inventoryReady
-    )
+    if (isLiveBrowserInventory(state) && state.hostId !== null)
       owners.set(state.hostId, state);
   }
   return [

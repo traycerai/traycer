@@ -137,6 +137,10 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const renderedRef = useRef<MountedDocument | null>(null);
   const [documentReady, setDocumentReady] = useState(false);
+  const { onPaint } = props;
+  useEffect(() => {
+    if (documentReady) onPaint?.();
+  }, [documentReady, onPaint]);
   const [pageCount, setPageCount] = useState(0);
   const [pageNumber, setPageNumber] = useState(1);
   // Mirrors `pageNumber` for the scroll listener, which is bound once per

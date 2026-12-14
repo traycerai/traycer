@@ -26,6 +26,7 @@ import {
 } from "@/components/chat/chat-lower-dock";
 import { dockMemberFolded } from "@/components/chat/chat-dock-fold";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
+import { ComposerTopJoinContext } from "@/components/home/composer/composer-top-join-context";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -321,88 +322,91 @@ export function SampleWorkspaceBody() {
                     Always `connected`, the answer the real tile gives
                     whenever its frame has anything in it: the sample queue
                     is never empty, and the queue always sits in the frame,
-                    tucked into the input with `-mb-px` (G1-G2). */}
+                    tucked into the input with `-mb-px` (G1-G2), so the box
+                    squares its top corners under it as the real one does. */}
                 <div className="shrink-0">
                   <ComposerSlotShell
                     topSpacing="connected"
                     bottomSpacing="normal"
                   >
-                    {/* Its Model chip anchors the sample picker
+                    <ComposerTopJoinContext value="frame">
+                      {/* Its Model chip anchors the sample picker
                         (`layout-editor.css`). */}
-                    <div
-                      data-sample-model-anchor
-                      className={cn(
-                        "relative flex flex-col gap-3",
-                        !voiceInputEnabled &&
-                          "[&_[data-layout-region=mic]]:opacity-45",
-                      )}
-                    >
-                      {/* Ahead of the chip in document order on purpose:
+                      <div
+                        data-sample-model-anchor
+                        className={cn(
+                          "relative flex flex-col gap-3",
+                          !voiceInputEnabled &&
+                            "[&_[data-layout-region=mic]]:opacity-45",
+                        )}
+                      >
+                        {/* Ahead of the chip in document order on purpose:
                           it is a part of the Model region, not its node, so
                           no lookup of the region depends on which comes
                           first. */}
-                      <SampleModelPicker />
-                      <ComposerShell
-                        pickerStore={pickerStore}
-                        onDragOver={sampleNoop}
-                        onDragEnter={sampleNoop}
-                        onDragLeave={sampleNoop}
-                        onDrop={sampleNoop}
-                        dragOverlayVariant={null}
-                        utilityRail={null}
-                        expansion={null}
-                        attachmentsStrip={null}
-                        editor={
-                          // No marker of its own: `ComposerShell` already marks
-                          // `data-composer-editor-frame`, which this placeholder
-                          // renders inside, and a second marker on a descendant
-                          // would dim it twice.
-                          <p className="pb-5 text-ui text-muted-foreground">
-                            Describe the next change…
-                          </p>
-                        }
-                        toolbar={
-                          <ComposerToolbar
-                            presentation
-                            store={toolbarStore}
-                            onAttachImages={sampleNoop}
-                            onAttachFiles={sampleNoop}
-                            canSubmit={false}
-                            attachmentPending={false}
-                            onSubmit={sampleNoop}
-                            activeTurnStatus={null}
-                            stopDisabled
-                            onStopTurn={null}
-                            composerDisabledHint="Sample content"
-                            // The mic slot draws nothing without a control, so a
-                            // Microphone set to Shown had no chip to point at
-                            // (L-116). The scene's idle control is what the real
-                            // `ComposerMicButton` renders from.
-                            dictation={SAMPLE_DICTATION}
-                            dictationPreparing={null}
-                            settingsLocked
-                            settingsPending={false}
-                            createProfileHostId={null}
-                            runTargetHostId={null}
-                            terminalLoginSurface={null}
-                            chatLineCarriesAutoMode={null}
-                          />
-                        }
-                      />
-                      <ComposerWorkspaceRow
-                        workspaceControls={
-                          <>
-                            {/* The workspace chips' cell, left empty: the sample
+                        <SampleModelPicker />
+                        <ComposerShell
+                          pickerStore={pickerStore}
+                          onDragOver={sampleNoop}
+                          onDragEnter={sampleNoop}
+                          onDragLeave={sampleNoop}
+                          onDrop={sampleNoop}
+                          dragOverlayVariant={null}
+                          utilityRail={null}
+                          expansion={null}
+                          attachmentsStrip={null}
+                          editor={
+                            // No marker of its own: `ComposerShell` already marks
+                            // `data-composer-editor-frame`, which this placeholder
+                            // renders inside, and a second marker on a descendant
+                            // would dim it twice.
+                            <p className="pb-5 text-ui text-muted-foreground">
+                              Describe the next change…
+                            </p>
+                          }
+                          toolbar={
+                            <ComposerToolbar
+                              presentation
+                              store={toolbarStore}
+                              onAttachImages={sampleNoop}
+                              onAttachFiles={sampleNoop}
+                              canSubmit={false}
+                              attachmentPending={false}
+                              onSubmit={sampleNoop}
+                              activeTurnStatus={null}
+                              stopDisabled
+                              onStopTurn={null}
+                              composerDisabledHint="Sample content"
+                              // The mic slot draws nothing without a control, so a
+                              // Microphone set to Shown had no chip to point at
+                              // (L-116). The scene's idle control is what the real
+                              // `ComposerMicButton` renders from.
+                              dictation={SAMPLE_DICTATION}
+                              dictationPreparing={null}
+                              settingsLocked
+                              settingsPending={false}
+                              createProfileHostId={null}
+                              runTargetHostId={null}
+                              terminalLoginSurface={null}
+                              chatLineCarriesAutoMode={null}
+                            />
+                          }
+                        />
+                        <ComposerWorkspaceRow
+                          workspaceControls={
+                            <>
+                              {/* The workspace chips' cell, left empty: the sample
                                 notice above the canvas is the one caption, so
                                 there is no second one here (design craft 2.3). */}
-                            <span />
-                            <ContextUsageChip
-                              usage={CONTEXT_USAGE_PREVIEW_SAMPLE}
-                            />
-                          </>
-                        }
-                      />
-                    </div>
+                              <span />
+                              <ContextUsageChip
+                                usage={CONTEXT_USAGE_PREVIEW_SAMPLE}
+                              />
+                            </>
+                          }
+                        />
+                      </div>
+                    </ComposerTopJoinContext>
                   </ComposerSlotShell>
                 </div>
               </ChatDockCompactStripProvider>
@@ -615,6 +619,7 @@ function SampleTranscript() {
                           <ChatUserMessageContent
                             content={turn.prompt}
                             attachments={[]}
+                            openMentions={false}
                           />
                         </UserMessageBubble>
                       </div>

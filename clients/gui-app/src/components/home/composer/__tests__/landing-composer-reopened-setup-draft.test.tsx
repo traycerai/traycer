@@ -323,7 +323,11 @@ async function startFailedSetupDraft(
     closed: false,
   });
   setComposerPlacementUnavailable(true);
-  const composer = mountComposer(draftId, null);
+  const composer = mountComposerWithHostBinding(
+    draftId,
+    null,
+    attachment.binding,
+  );
   act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
   await waitFor(() =>
     expect(readStagedSandbox(ownKey)?.target).toMatchObject({
@@ -357,9 +361,13 @@ async function startFailedSetupDraft(
   };
 }
 
-async function reopenSetupDraft(draftId: string, ownKey: string) {
+async function reopenSetupDraft(
+  draftId: string,
+  ownKey: string,
+  binding: LandingAttachmentFixture["binding"],
+) {
   act(() => useLandingDraftStore.getState().openDraft(draftId));
-  const composer = mountComposer(draftId, null);
+  const composer = mountComposerWithHostBinding(draftId, null, binding);
   act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
   await waitFor(() =>
     expect(readStagedSandbox(ownKey)?.target).toMatchObject({
@@ -585,6 +593,7 @@ describe("a restored setup draft sent from the landing composer", () => {
 
   it("creates a fresh sandbox after the offer draft is reopened", async () => {
     const {
+      attachment,
       composer: firstComposer,
       ownKey,
       sandbox,
@@ -601,7 +610,11 @@ describe("a restored setup draft sent from the landing composer", () => {
       expect.any(Number),
     );
 
-    const reopenedComposer = await reopenSetupDraft(DRAFT_ID, ownKey);
+    const reopenedComposer = await reopenSetupDraft(
+      DRAFT_ID,
+      ownKey,
+      attachment.binding,
+    );
 
     await prepareComposerContent();
     await clickComposerSend();
@@ -654,7 +667,11 @@ describe("a restored setup draft sent from the landing composer", () => {
 
     setComposerPlacementUnavailable(true);
     act(() => useLandingDraftStore.getState().openDraft(DRAFT_ID));
-    const composer = mountComposer(DRAFT_ID, null);
+    const composer = mountComposerWithHostBinding(
+      DRAFT_ID,
+      null,
+      attachment.binding,
+    );
     act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
     await waitFor(() =>
       expect(readStagedSandbox(ownKey)).toMatchObject({
@@ -676,14 +693,16 @@ describe("a restored setup draft sent from the landing composer", () => {
   });
 
   it("recreates the sandbox after a reload and keeps the old sandbox on its idle timer", async () => {
-    const { composer, ownKey, sandbox } = await startFailedSetupDraft(
-      DRAFT_ID,
-      ORIGIN,
-    );
+    const { attachment, composer, ownKey, sandbox } =
+      await startFailedSetupDraft(DRAFT_ID, ORIGIN);
     composer.unmount();
     await simulateWindowReload(DRAFT_ID);
 
-    const reopenedComposer = await reopenSetupDraft(DRAFT_ID, ownKey);
+    const reopenedComposer = await reopenSetupDraft(
+      DRAFT_ID,
+      ownKey,
+      attachment.binding,
+    );
     await prepareComposerContent();
     await clickComposerSend();
     await waitFor(() => expect(sandbox.createRequests).toHaveLength(2));
@@ -715,7 +734,11 @@ describe("a restored setup draft sent from the landing composer", () => {
       stage: PERSONAL_NEW,
       closed: false,
     });
-    const composer = mountComposer(DRAFT_ID, null);
+    const composer = mountComposerWithHostBinding(
+      DRAFT_ID,
+      null,
+      accountA.binding,
+    );
     act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
     await waitFor(() =>
       expect(readStagedSandbox(ownKey)?.phase).toBe("staged"),
@@ -874,7 +897,11 @@ describe("a restored setup draft sent from the landing composer", () => {
     });
     setComposerPlacementUnavailable(true);
     act(() => useLandingDraftStore.getState().openDraft(DRAFT_ID));
-    const composer = mountComposer(DRAFT_ID, null);
+    const composer = mountComposerWithHostBinding(
+      DRAFT_ID,
+      null,
+      attachment.binding,
+    );
     act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
     await waitFor(() =>
       expect(readStagedSandbox(ownKey)?.phase).toBe("staged"),
@@ -955,7 +982,11 @@ describe("a restored setup draft sent from the landing composer", () => {
     setComposerPlacementUnavailable(true);
     act(() => useLandingDraftStore.getState().openDraft(returnedDraftId));
     const returnedOwnKey = landingDraftOwnSurfaceKey(returnedDraftId);
-    const returnedComposer = mountComposer(returnedDraftId, null);
+    const returnedComposer = mountComposerWithHostBinding(
+      returnedDraftId,
+      null,
+      accountB.binding,
+    );
     act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
     await waitFor(() =>
       expect(readStagedSandbox(returnedOwnKey)).toMatchObject({

@@ -17,7 +17,7 @@ import { useEpicCanvas, useEpicCanvasStore } from "@/stores/epics/canvas/store";
  */
 export type MobileTileListForm = "bar" | "pane";
 
-interface MobileTileReading {
+export interface MobileTileReading {
   readonly form: MobileTileListForm;
   /** How many of the open tiles show. */
   readonly tiles: MobileTileCount;

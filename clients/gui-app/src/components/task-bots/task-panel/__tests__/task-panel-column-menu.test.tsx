@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -8,8 +9,16 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   TaskPanelDrawerContext,
   TaskPanelDrawerFrontItemsContext,
@@ -97,6 +106,14 @@ vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", () => ({
       Usage
     </DropdownMenuItem>
   ),
+  EpicUsageIconButton: (props: { readonly onSelect: () => void }) => (
+    <button
+      type="button"
+      data-testid="epic-usage-icon-button"
+      aria-label="Usage"
+      onClick={props.onSelect}
+    />
+  ),
   EpicUsageMenuDialog: (props: { readonly open: boolean }) =>
     props.open ? <div data-testid="usage-dialog" /> : null,
 }));
@@ -109,6 +126,14 @@ vi.mock("@/components/epic-canvas/panels/epic-sweep-action", () => ({
     >
       Clean up worktrees
     </DropdownMenuItem>
+  ),
+  EpicSweepIconButton: (props: { readonly onSelect: () => void }) => (
+    <button
+      type="button"
+      data-testid="epic-sweep-icon-button"
+      aria-label="Clean up worktrees"
+      onClick={props.onSelect}
+    />
   ),
   EpicSweepMenuFlow: (props: { readonly open: boolean }) =>
     props.open ? <div data-testid="sweep-flow" /> : null,
@@ -127,6 +152,13 @@ vi.mock("@/components/soundtrack/soundtrack-playback-controls", async () => {
       <DropdownMenuGroup data-testid="soundtrack-menu-items">
         <DropdownMenuSeparator />
       </DropdownMenuGroup>
+    ),
+    SoundtrackMenuButton: () => (
+      <button
+        type="button"
+        data-testid="soundtrack-menu-button"
+        aria-label="Music"
+      />
     ),
   };
 });
@@ -151,10 +183,43 @@ function menuOrder(menu: HTMLElement): string[] {
   );
 }
 
+const noopStreamClientFactory: EpicStreamClientFactory = () => ({
+  applyUpdate: () => undefined,
+  awareness: () => undefined,
+  applyArtifactRoomUpdate: () => undefined,
+  artifactRoomAwareness: () => undefined,
+  retryMigration: () => undefined,
+  close: () => undefined,
+});
+
+let sessionHandle: OpenedStoreForTest | null = null;
+
+function ensureSessionHandle(): OpenedStoreForTest {
+  if (sessionHandle === null) {
+    sessionHandle = openStoreForTest({
+      epicId: "epic-1",
+      userId: null,
+      factories: {
+        streamClientFactory: noopStreamClientFactory,
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+  }
+  return sessionHandle;
+}
+
 function renderMenu(drawer: boolean): RenderResult {
+  const handle = ensureSessionHandle();
   const tree = (
     <TooltipProvider>
-      <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+      <EpicSessionContext value={handle}>
+        <TaskPanelMoreMenu
+          epicId="epic-1"
+          tabId="tab-1"
+          inColumnHeader={!drawer}
+        />
+      </EpicSessionContext>
     </TooltipProvider>
   );
   return render(
@@ -188,7 +253,11 @@ beforeEach(() => {
   state.exportMutate.mockReset();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  sessionHandle?.dispose();
+  sessionHandle = null;
+});
 
 describe("the task menu in the desktop column's header", () => {
   it("offers the status line, then Usage and Clean up worktrees, then the music, and none of the removed entries", async () => {
@@ -285,7 +354,9 @@ describe("the dot on the menu's button", () => {
     state.severity = "warning";
     view.rerender(
       <TooltipProvider>
-        <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+        <EpicSessionContext value={ensureSessionHandle()}>
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" inColumnHeader />
+        </EpicSessionContext>
       </TooltipProvider>,
     );
     expect(screen.getByTestId("task-panel-more-status")).not.toBeNull();
@@ -293,7 +364,9 @@ describe("the dot on the menu's button", () => {
     state.severity = "danger";
     view.rerender(
       <TooltipProvider>
-        <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+        <EpicSessionContext value={ensureSessionHandle()}>
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" inColumnHeader />
+        </EpicSessionContext>
       </TooltipProvider>,
     );
     expect(screen.getByTestId("task-panel-more-status")).not.toBeNull();
@@ -301,7 +374,9 @@ describe("the dot on the menu's button", () => {
     state.severity = "steady";
     view.rerender(
       <TooltipProvider>
-        <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+        <EpicSessionContext value={ensureSessionHandle()}>
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" inColumnHeader />
+        </EpicSessionContext>
       </TooltipProvider>,
     );
     expect(screen.queryByTestId("task-panel-more-status")).toBeNull();
@@ -335,5 +410,198 @@ describe("the phone drawer's menu", () => {
       "soundtrack-menu-items",
       "separator",
     ]);
+    expect(screen.queryByTestId("task-column-header-icons")).toBeNull();
+  });
+});
+
+describe("the task column header icons", () => {
+  it("keeps one task-panel-more, one live status region, and no duplicated ids or test ids", () => {
+    state.severity = "warning";
+    const { container } = renderMenu(false);
+
+    expect(screen.getByTestId("task-column-header-icons")).not.toBeNull();
+    expect(screen.getAllByTestId("task-panel-more")).toHaveLength(1);
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+
+    const ids = Array.from(container.querySelectorAll("[id]"), (node) =>
+      node.getAttribute("id"),
+    );
+    expect(new Set(ids).size).toBe(ids.length);
+
+    const testIds = Array.from(
+      container.querySelectorAll("[data-testid]"),
+      (node) => node.getAttribute("data-testid"),
+    );
+    expect(new Set(testIds).size).toBe(testIds.length);
+  });
+
+  it("opens Usage and Clean up worktrees from their header icons", async () => {
+    renderMenu(false);
+    const user = userEvent.setup();
+
+    await user.click(screen.getByTestId("epic-usage-icon-button"));
+    expect(screen.getByTestId("usage-dialog")).not.toBeNull();
+    expect(screen.queryByTestId("sweep-flow")).toBeNull();
+
+    await user.click(screen.getByTestId("epic-sweep-icon-button"));
+    expect(screen.getByTestId("sweep-flow")).not.toBeNull();
+  });
+
+  it("shows the status dot only for warning, danger, or held failed moves", () => {
+    const view = renderMenu(false);
+    expect(screen.queryByTestId("task-column-status-dot")).toBeNull();
+
+    state.severity = "warning";
+    view.rerender(
+      <TooltipProvider>
+        <EpicSessionContext value={ensureSessionHandle()}>
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" inColumnHeader />
+        </EpicSessionContext>
+      </TooltipProvider>,
+    );
+    expect(
+      screen
+        .getByTestId("task-column-status-dot")
+        .getAttribute("data-severity"),
+    ).toBe("warning");
+
+    state.severity = "danger";
+    view.rerender(
+      <TooltipProvider>
+        <EpicSessionContext value={ensureSessionHandle()}>
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" inColumnHeader />
+        </EpicSessionContext>
+      </TooltipProvider>,
+    );
+    expect(
+      screen
+        .getByTestId("task-column-status-dot")
+        .getAttribute("data-severity"),
+    ).toBe("danger");
+
+    state.severity = "steady";
+    act(() => {
+      ensureSessionHandle().store.setState({
+        poolReplacementReparentFailures: [
+          {
+            state: "abandoned",
+            commandId: "cmd-reparent-1",
+            intent: {
+              kind: "reparent-artifact",
+              artifactId: "spec-1",
+              parentId: null,
+            },
+          },
+        ],
+      });
+    });
+    view.rerender(
+      <TooltipProvider>
+        <EpicSessionContext value={ensureSessionHandle()}>
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" inColumnHeader />
+        </EpicSessionContext>
+      </TooltipProvider>,
+    );
+    expect(
+      screen
+        .getByTestId("task-column-status-dot")
+        .getAttribute("data-severity"),
+    ).toBe("activity");
+  });
+
+  it("opens the status popover with pending changes, opens the write-commands dialog, and returns focus on Escape", async () => {
+    state.severity = "warning";
+    state.commands = [{ id: "write-1" }, { id: "write-2" }];
+    renderMenu(false);
+    const user = userEvent.setup();
+
+    const dot = screen.getByTestId("task-column-status-dot");
+    await user.click(dot);
+    const popover = await screen.findByTestId("task-column-status-popover");
+    expect(
+      within(popover).getByTestId("epic-connection-status"),
+    ).not.toBeNull();
+    const pendingBtn = within(popover).getByTestId(
+      "epic-write-commands-labelled-button",
+    );
+    expect(pendingBtn.textContent).toContain("2 pending changes");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("task-column-status-popover")).toBeNull();
+    expect(document.activeElement).toBe(dot);
+
+    await user.click(dot);
+    await user.click(
+      await screen.findByTestId("epic-write-commands-labelled-button"),
+    );
+    expect(screen.queryByTestId("task-column-status-popover")).toBeNull();
+    expect(screen.getByTestId("write-commands-dialog")).not.toBeNull();
+  });
+
+  it("draws the grey dot for settled (abandoned or committed) writes when calm, and no dot for merely pending writes", async () => {
+    const makeWrite = (
+      commandId: string,
+      commandState: "pending" | "abandoned" | "committed",
+    ): CommandRecord<EpicWriteCommandIntent> => {
+      let resolution: CommandRecord<EpicWriteCommandIntent>["resolution"] =
+        null;
+      if (commandState === "abandoned") {
+        resolution = { kind: "abandoned" };
+      } else if (commandState === "committed") {
+        resolution = {
+          kind: "committed",
+          hostId: "host-test",
+          entityVersion: 1,
+        };
+      }
+      return {
+        commandId,
+        intent: {
+          kind: "rename-artifact",
+          artifactId: "spec-1",
+          title: "Updated spec",
+        },
+        state: commandState,
+        delivery: commandState === "pending" ? "queued" : "settled",
+        issuedAtMs: 1000,
+        attempts: 1,
+        expectedEntityVersion: null,
+        resolution,
+      };
+    };
+
+    const handle = ensureSessionHandle();
+    const pending = makeWrite("write-pending", "pending");
+    state.commands = [{ id: pending.commandId }];
+    handle.store.setState({ writeCommands: [pending] });
+    const view = renderMenu(false);
+    expect(screen.queryByTestId("task-column-status-dot")).toBeNull();
+
+    const user = userEvent.setup();
+    for (const settledState of ["abandoned", "committed"] as const) {
+      const record = makeWrite(`write-${settledState}`, settledState);
+      state.commands = [{ id: record.commandId }];
+      act(() => {
+        handle.store.setState({ writeCommands: [record] });
+      });
+      view.rerender(
+        <TooltipProvider>
+          <EpicSessionContext value={handle}>
+            <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" inColumnHeader />
+          </EpicSessionContext>
+        </TooltipProvider>,
+      );
+
+      const dot = screen.getByTestId("task-column-status-dot");
+      expect(dot.getAttribute("data-severity")).toBe("activity");
+      await user.click(dot);
+      const popover = await screen.findByTestId("task-column-status-popover");
+      expect(
+        within(popover).getByTestId("epic-write-commands-labelled-button")
+          .textContent,
+      ).toContain("1 pending change");
+      await user.keyboard("{Escape}");
+      expect(screen.queryByTestId("task-column-status-popover")).toBeNull();
+    }
   });
 });

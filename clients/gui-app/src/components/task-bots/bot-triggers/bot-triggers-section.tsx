@@ -2,19 +2,24 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   serviceDraftKey,
   type BotTriggersController,
 } from "@/hooks/bot-triggers/use-bot-triggers";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 
 export function BotTriggersSection(props: {
   readonly controller: BotTriggersController;
   readonly bot: ConnectorBotKey | null;
-  readonly showSave: boolean;
+  readonly saveMode: "button" | "hint" | "none";
   readonly onConnectors: () => void;
 }) {
   const { controller } = props;
   const bot = props.bot;
+  const viewer = useBotConnectorViewer();
+  const showSave = props.saveMode === "button" && controller.phase === "ready";
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -26,6 +31,17 @@ export function BotTriggersSection(props: {
       data-testid="bot-triggers"
     >
       <h2 className="text-ui-sm font-medium text-foreground">Triggers</h2>
+      {controller.needsSetup ? (
+        <p className="text-ui-xs text-muted-foreground">
+          In Connectors, select this bot’s environment before connecting a
+          service.
+        </p>
+      ) : null}
+      {props.saveMode === "hint" ? (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          Select Save to apply your trigger changes.
+        </p>
+      ) : null}
       {controller.loadFailed ? (
         <LoadFailed
           fetching={controller.loadFetching}
@@ -40,13 +56,35 @@ export function BotTriggersSection(props: {
           tone="muted"
         />
       ) : null}
-      {controller.phase === "ready" && bot !== null
+      {controller.discardUnavailableEdits !== null ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-ui-xs text-muted-foreground">
+            Some trigger edits can’t be saved right now.
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={controller.saving || !controller.canEdit}
+            onClick={controller.discardUnavailableEdits}
+          >
+            Discard unavailable edits
+          </Button>
+        </div>
+      ) : null}
+      {bot !== null
         ? controller.services.map((service) => (
             <BotTriggerService
-              key={serviceDraftKey(
-                service.provider,
-                service.installKey ?? service.provider,
-              )}
+              // The bot's single webhook gains an install on Create. Keep its
+              // one-time view mounted only within the same bot and session.
+              key={
+                service.provider === "webhook"
+                  ? hashAppQueryKey(botConnectorQueryKeys.webhook(viewer, bot))
+                  : serviceDraftKey(
+                      service.provider,
+                      service.installKey ?? service.provider,
+                    )
+              }
               service={service}
               bot={bot}
               controller={controller}
@@ -55,14 +93,12 @@ export function BotTriggersSection(props: {
             />
           ))
         : null}
-      {props.showSave &&
-      controller.saveFailed &&
-      controller.phase === "ready" ? (
+      {showSave && controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
           Couldn't save Triggers. Save again to retry.
         </p>
       ) : null}
-      {props.showSave && controller.phase === "ready" ? (
+      {showSave ? (
         <Button
           type="button"
           size="sm"

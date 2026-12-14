@@ -37,8 +37,7 @@ const BLOCKED_REASON: Record<ProviderSkillSourceBadge, string> = {
   shared: "",
   provider: "",
   plugin: "This skill comes from a plugin. Remove the plugin to remove it.",
-  managed:
-    "Built-in skills ship with the provider and can't be removed from here.",
+  managed: "Built-in skills can't be removed from here.",
 };
 
 /**

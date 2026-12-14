@@ -124,6 +124,7 @@ function chip(chatId: string, epicId: string): ReactNode {
     <ComposerMentionDecorator
       density="regular"
       clipboardTwin={null}
+      openable={false}
       mention={mention}
     />
   );

@@ -1,12 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
-  ANY_BUBBLE_IN_GROUP,
   SCROLLER,
   boxOf,
+  contentUnder,
   expectActionsShown,
   groupOf,
-  rowBoxes,
+  layoutOf,
+  settledBubble,
   tabUntilFocused,
   type Box,
 } from "./support/courier-bubble-line.ts";
@@ -82,31 +83,8 @@ interface Subject {
   readonly actions: Locator;
 }
 
-/** Scrolls the list until the message is drawn and in view, and has settled. */
 async function subjectOf(page: Page, text: string): Promise<Subject> {
-  const group = groupOf(page, text);
-  const scroller = page.locator(SCROLLER);
-  await expect
-    .poll(async () => {
-      if ((await group.count()) > 0) return true;
-      const top = await scroller.evaluate((el) => el.scrollTop);
-      await scroller.evaluate((el) =>
-        el.scrollBy({ top: -el.clientHeight / 2 }),
-      );
-      await nextFrames(page, 4);
-      return top === 0 && (await group.count()) > 0;
-    })
-    .toBe(true);
-  const bubble = group.locator(ANY_BUBBLE_IN_GROUP).first();
-  await bubble.scrollIntoViewIfNeeded();
-  await expect(bubble).toBeVisible();
-  await expect
-    .poll(async () => {
-      const before = await boxOf(bubble);
-      await nextFrames(page, 20);
-      return before.top === (await boxOf(bubble)).top;
-    })
-    .toBe(true);
+  const { group, bubble } = await settledBubble(page, text);
   return {
     group,
     bubble,
@@ -139,32 +117,6 @@ async function focusByKey(subject: Subject): Promise<void> {
   await nextFrames(page(subject), 4);
 }
 
-interface Layout {
-  readonly rows: Record<string, string>;
-  readonly bubbles: string[];
-  readonly scrollTop: number;
-}
-
-/** Every drawn row and bubble box, and where the list is scrolled to. */
-async function layoutOf(page: Page): Promise<Layout> {
-  const rows = await rowBoxes(page);
-  const rest = await page.evaluate((scroller) => {
-    const bubbles = Array.from(
-      document.querySelectorAll(
-        '[data-courier-bubble], [data-user-message-display] > [tabindex="-1"]',
-      ),
-    ).map((el) => {
-      const r = el.getBoundingClientRect();
-      return `${String(r.left)},${String(r.top)}+${String(r.width)}x${String(r.height)}`;
-    });
-    return {
-      bubbles,
-      scrollTop: document.querySelector(scroller)?.scrollTop ?? Number.NaN,
-    };
-  }, SCROLLER);
-  return { rows, ...rest };
-}
-
 interface StripReading {
   readonly placement: string | null;
   readonly line: Box;
@@ -177,67 +129,12 @@ interface StripReading {
 
 /** The shown strip against its bubble and every text and time box of its row. */
 async function readStrip(subject: Subject): Promise<StripReading> {
-  return subject.group.evaluate((group) => {
-    const line = group.querySelector(
-      '[data-testid="courier-bubble-line"]',
-    ) as HTMLElement | null;
-    const bubble =
+  const { line, bubble, placement } = await subject.group.evaluate((group) => {
+    const strip = group.querySelector('[data-testid="courier-bubble-line"]');
+    const frame =
       group.querySelector("[data-courier-bubble]") ??
       group.querySelector(':scope > [tabindex="-1"]');
-    if (line === null || bubble === null) throw new Error("no strip or bubble");
-    const l = line.getBoundingClientRect();
-    const meets = (r: DOMRect): boolean =>
-      r.width > 0 &&
-      r.height > 0 &&
-      r.right > l.left + 0.5 &&
-      r.left < l.right - 0.5 &&
-      r.bottom > l.top + 0.5 &&
-      r.top < l.bottom - 0.5;
-    const row = group.closest("[data-row-key]") ?? group;
-    const texts: DOMRect[] = [];
-    const hits: string[] = [];
-    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-    for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
-      if ((t.textContent ?? "").trim() === "" || line.contains(t)) continue;
-      const range = document.createRange();
-      range.selectNodeContents(t);
-      // Text a clamp or a scroll box cuts away paints nothing, so it is no
-      // text to cover: only what an ancestor's overflow leaves in view counts.
-      const cut = (rect: DOMRect): DOMRect | null => {
-        let bottom = rect.bottom;
-        let top = rect.top;
-        for (
-          let el: Element | null = t.parentElement;
-          el !== null && el !== row;
-          el = el.parentElement
-        ) {
-          if (getComputedStyle(el).overflowY === "visible") continue;
-          const box = el.getBoundingClientRect();
-          top = Math.max(top, box.top);
-          bottom = Math.min(bottom, box.bottom);
-        }
-        return bottom - top > 0.5
-          ? new DOMRect(rect.x, top, rect.width, bottom - top)
-          : null;
-      };
-      for (const raw of Array.from(range.getClientRects())) {
-        const rect = cut(raw);
-        if (rect === null) continue;
-        texts.push(rect);
-        if (meets(rect)) {
-          hits.push(`text "${(t.textContent ?? "").trim().slice(0, 30)}"`);
-        }
-      }
-    }
-    const times = Array.from(
-      row.querySelectorAll("[data-courier-bubble-stamp], time"),
-    )
-      .filter((el) => !line.contains(el))
-      .map((el) => el.getBoundingClientRect());
-    for (const rect of times) {
-      if (meets(rect)) hits.push("time");
-    }
-    const b = bubble.getBoundingClientRect();
+    if (strip === null || frame === null) throw new Error("no strip or bubble");
     const box = (r: DOMRect): Box => ({
       top: r.top,
       bottom: r.bottom,
@@ -245,14 +142,13 @@ async function readStrip(subject: Subject): Promise<StripReading> {
       right: r.right,
     });
     return {
-      placement: line.getAttribute("data-placement"),
-      line: box(l),
-      bubble: box(b),
-      textBoxes: texts.length,
-      timeBoxes: times.length,
-      hits,
+      placement: strip.getAttribute("data-placement"),
+      line: box(strip.getBoundingClientRect()),
+      bubble: box(frame.getBoundingClientRect()),
     };
   });
+  const content = await contentUnder(subject.group, line);
+  return { placement, line, bubble, ...content };
 }
 
 function expectClearOfContent(reading: StripReading): void {
@@ -916,30 +812,34 @@ test.describe("the hover area, desktop 1280x900", () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
   });
 
-  test("the rest of the row beside a short bot bubble shows no actions", async ({
+  test("the empty space beside a short bot bubble and outside the reading column shows its actions", async ({
     page,
   }) => {
     await openSide(page, "");
     const subject = await subjectOf(page, BOT_ONE.text);
     await pointAway(page);
+    const pane = await boxOf(page.locator(PANE));
     const row = await boxOf(subject.group);
     const bubble = await boxOf(subject.bubble);
     const x = row.right - 20;
+    const outside = pane.right - 12;
     const y = (bubble.top + bubble.bottom) / 2;
-    // The point is well past the bubble and the strip beside it.
+    // Both points are well past the bubble and the strip beside it; the second
+    // is outside the centred reading column near the pane's right edge.
     expect(x).toBeGreaterThan(bubble.right + 200);
+    expect(outside).toBeGreaterThan(row.right + 40);
 
     await page.mouse.move(x, y);
-    await nextFrames(page, 20);
-    expect(await hiddenNow(subject.actions)).toBe("0|none");
+    await expect.poll(() => hiddenNow(subject.actions)).toBe("1|auto");
 
-    // Shown from the bubble, then left for the blank row: they go.
-    await hoverBubble(subject);
-    await page.mouse.move(x, y, { steps: 10 });
+    await page.mouse.move(outside, y);
+    await expect.poll(() => hiddenNow(subject.actions)).toBe("1|auto");
+
+    await pointAway(page);
     await expectHidden(subject.actions);
   });
 
-  test("the thread chip, pointed at or focused by a key, shows no actions of its bubble", async ({
+  test("pointing at the thread chip shows its bubble's actions, while focusing the chip by a key hides them", async ({
     page,
   }) => {
     await openSide(page, "&group=1");
@@ -949,8 +849,7 @@ test.describe("the hover area, desktop 1280x900", () => {
     await pointAway(page);
 
     await chip.hover();
-    await nextFrames(page, 20);
-    expect(await hiddenNow(subject.actions)).toBe("0|none");
+    await expect.poll(() => hiddenNow(subject.actions)).toBe("1|auto");
 
     await pointAway(page);
     await subject.bubble.focus();
@@ -995,6 +894,382 @@ test.describe("the hover area, desktop 1280x900", () => {
         page.evaluate(() => window.__courierBubbleLineRoom?.replyText()),
       )
       .toContain("Bot one: done.");
+  });
+
+  interface RowHoverReading {
+    readonly shown: readonly string[];
+    readonly rowAtY: string | null;
+  }
+
+  /**
+   * The `data-row-key` of every strip currently shown by computed style, and
+   * of the row whose virtual-list box contains `y`.
+   */
+  function readRowHover(page: Page, y: number): Promise<RowHoverReading> {
+    return page.evaluate(
+      ({ lineSelector, targetY }) => {
+        const shown: string[] = [];
+        for (const line of document.querySelectorAll(lineSelector)) {
+          const style = getComputedStyle(line);
+          if (style.opacity !== "1" || style.pointerEvents !== "auto") continue;
+          shown.push(
+            line.closest("[data-row-key]")?.getAttribute("data-row-key") ??
+              "unknown",
+          );
+        }
+        let rowAtY: string | null = null;
+        for (const row of document.querySelectorAll("[data-row-key]")) {
+          const box = row.parentElement?.getBoundingClientRect();
+          if (box !== undefined && box.top <= targetY && targetY < box.bottom) {
+            rowAtY = row.getAttribute("data-row-key");
+            break;
+          }
+        }
+        return { shown, rowAtY };
+      },
+      { lineSelector: LINE, targetY: y },
+    );
+  }
+
+  /** Sweeps the mouse down the empty side outside the column from `first` to `second`. */
+  async function sweepOutsideColumn(
+    page: Page,
+    first: Subject,
+    second: Subject,
+  ): Promise<void> {
+    const scroller = await boxOf(page.locator(SCROLLER));
+    const firstGroup = await boxOf(first.group);
+    const secondGroup = await boxOf(second.group);
+    const firstBubble = await boxOf(first.bubble);
+    const secondBubble = await boxOf(second.bubble);
+    const x = scroller.right - 12;
+    expect(x).toBeGreaterThan(
+      Math.max(firstGroup.right, secondGroup.right) + 40,
+    );
+    const startY = Math.round((firstBubble.top + firstBubble.bottom) / 2);
+    const endY = Math.round((secondBubble.top + secondBubble.bottom) / 2);
+    const startRow = (await readRowHover(page, startY)).rowAtY;
+    const endRow = (await readRowHover(page, endY)).rowAtY;
+    expect(startRow).toBeTruthy();
+    expect(endRow).toBeTruthy();
+    expect(startRow).not.toBe(endRow);
+
+    await page.mouse.move(x, startY);
+    await expect
+      .poll(() => readRowHover(page, startY))
+      .toEqual({
+        shown: [startRow],
+        rowAtY: startRow,
+      });
+
+    for (let y = startY; y <= endY; y += 4) {
+      await page.mouse.move(x, y);
+      const reading = await readRowHover(page, y);
+      expect(reading.rowAtY, `at y=${String(y)}`).not.toBeNull();
+      expect(reading.shown, `at y=${String(y)}`).toEqual([reading.rowAtY]);
+    }
+  }
+
+  test("the empty space left of a person's bubble and at the pane's far left shows its actions", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, OWN_ONE.text);
+    await pointAway(page);
+    await expectHidden(subject.actions);
+
+    const pane = await boxOf(page.locator(PANE));
+    const group = await boxOf(subject.group);
+    const bubble = await boxOf(subject.bubble);
+    const y = (bubble.top + bubble.bottom) / 2;
+    const inColumn = group.left + 20;
+    const farLeft = pane.left + 12;
+    expect(inColumn).toBeLessThan(bubble.left - 200);
+    expect(farLeft).toBeLessThan(group.left - 40);
+
+    await page.mouse.move(inColumn, y);
+    await expect.poll(() => hiddenNow(subject.actions)).toBe("1|auto");
+
+    await page.mouse.move(farLeft, y);
+    await expect.poll(() => hiddenNow(subject.actions)).toBe("1|auto");
+
+    await pointAway(page);
+    await expectHidden(subject.actions);
+  });
+
+  test("moving down the empty side outside the column hands over between adjacent messages with no gap or overlap", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const first = await subjectOf(page, OWN_ONE.text);
+    const second = await subjectOf(page, BOT_ONE.text);
+    await pointAway(page);
+
+    await sweepOutsideColumn(page, first, second);
+  });
+
+  test("moving down the empty side across a two-bubble bot turn hands over from Yes to Hi with no gap or overlap", async ({
+    page,
+  }) => {
+    await page.goto(fixture("courier-bubble-line-room"));
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
+    await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
+    await nextFrames(page, 10);
+
+    const yes = await subjectOf(page, "block:running-two");
+    const hi = await subjectOf(page, "block:running-three");
+    await pointAway(page);
+
+    const [yesMessageId, hiMessageId] = await Promise.all([
+      yes.group.evaluate((el) =>
+        el.closest("[data-message-id]")?.getAttribute("data-message-id"),
+      ),
+      hi.group.evaluate((el) =>
+        el.closest("[data-message-id]")?.getAttribute("data-message-id"),
+      ),
+    ]);
+    expect(yesMessageId).toBeTruthy();
+    expect(yesMessageId).toBe(hiMessageId);
+
+    await sweepOutsideColumn(page, yes, hi);
+  });
+
+  test("dragging from the empty space beside a bubble across the next message's text selects that text", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const first = await subjectOf(page, OWN_ONE.text);
+    const second = await subjectOf(page, BOT_ONE.text);
+    await pointAway(page);
+
+    const firstGroup = await boxOf(first.group);
+    const firstBubble = await boxOf(first.bubble);
+    const secondBubble = await boxOf(second.bubble);
+    const startX = firstGroup.left + 20;
+    const startY = (firstBubble.top + firstBubble.bottom) / 2;
+    expect(startX).toBeLessThan(firstBubble.left - 200);
+
+    const endX = secondBubble.right - 4;
+    const endY = (secondBubble.top + secondBubble.bottom) / 2;
+
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(endX, endY, { steps: 12 });
+    await page.mouse.up();
+
+    const selected = await page.evaluate(
+      () => window.getSelection()?.toString() ?? "",
+    );
+    expect(selected).toContain("Bot one: done.");
+  });
+
+  test("clicking the empty side does not hit the actions strip or set a reply", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_ONE.text);
+    await pointAway(page);
+
+    const group = await boxOf(subject.group);
+    const bubble = await boxOf(subject.bubble);
+    const x = group.right - 20;
+    const y = (bubble.top + bubble.bottom) / 2;
+    expect(x).toBeGreaterThan(bubble.right + 200);
+
+    await page.mouse.move(x, y);
+    const hitInLine = await page.evaluate(
+      ({ px, py, lineSelector }) =>
+        (document.elementFromPoint(px, py)?.closest(lineSelector) ?? null) !==
+        null,
+      { px: x, py: y, lineSelector: LINE },
+    );
+    expect(hitInLine).toBe(false);
+
+    expect(
+      await page.evaluate(() => window.__courierBubbleLineRoom?.replyText()),
+    ).toBeNull();
+    await page.mouse.click(x, y);
+    expect(
+      await page.evaluate(() => window.__courierBubbleLineRoom?.replyText()),
+    ).toBeNull();
+  });
+
+  test("an open message details card keeps only its strip shown when the pointer moves to another row's empty side, and hands over on Escape", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const first = await subjectOf(page, BOT_ONE.text);
+    const other = await subjectOf(page, OWN_ONE.text);
+    await pointAway(page);
+
+    const pane = await boxOf(page.locator(PANE));
+    const firstGroup = await boxOf(first.group);
+    const firstBubble = await boxOf(first.bubble);
+    const otherGroup = await boxOf(other.group);
+    const otherBubble = await boxOf(other.bubble);
+    const firstY = Math.round((firstBubble.top + firstBubble.bottom) / 2);
+    const otherY = Math.round((otherBubble.top + otherBubble.bottom) / 2);
+    const firstRow = (await readRowHover(page, firstY)).rowAtY;
+    const otherRow = (await readRowHover(page, otherY)).rowAtY;
+    expect(firstRow).toBeTruthy();
+    expect(otherRow).toBeTruthy();
+    expect(firstRow).not.toBe(otherRow);
+
+    await page.mouse.move(firstGroup.right - 20, firstY);
+    await expect.poll(() => hiddenNow(first.actions)).toBe("1|auto");
+    await first.line.getByRole("button", { name: "Message details" }).click();
+    await expect(page.getByTestId("courier-message-details")).toBeVisible();
+
+    await page.mouse.move(otherGroup.left + 20, otherY);
+    await expect(page.getByTestId("courier-message-details")).toBeVisible();
+    await expect
+      .poll(async () => (await readRowHover(page, otherY)).shown)
+      .toEqual([firstRow]);
+
+    await page.mouse.move(pane.left + 12, otherY);
+    await expect
+      .poll(async () => (await readRowHover(page, otherY)).shown)
+      .toEqual([firstRow]);
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+    await expect
+      .poll(async () => (await readRowHover(page, otherY)).shown)
+      .toEqual([otherRow]);
+  });
+
+  test("keyboard-opened message details hides other rows' pointer actions until Escape, when both the focused and pointed strips show", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const first = await subjectOf(page, BOT_ONE.text);
+    const other = await subjectOf(page, OWN_ONE.text);
+    await pointAway(page);
+
+    const firstBubble = await boxOf(first.bubble);
+    const otherGroup = await boxOf(other.group);
+    const otherBubble = await boxOf(other.bubble);
+    const firstY = Math.round((firstBubble.top + firstBubble.bottom) / 2);
+    const otherY = Math.round((otherBubble.top + otherBubble.bottom) / 2);
+    const firstRow = (await readRowHover(page, firstY)).rowAtY;
+    const otherRow = (await readRowHover(page, otherY)).rowAtY;
+    expect(firstRow).toBeTruthy();
+    expect(otherRow).toBeTruthy();
+    expect(firstRow).not.toBe(otherRow);
+
+    await focusByKey(first);
+    await tabUntilFocused(page, "Message details");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("courier-message-details")).toBeVisible();
+
+    await page.mouse.move(otherGroup.left + 20, otherY);
+    await expect
+      .poll(async () => (await readRowHover(page, otherY)).shown)
+      .toEqual([firstRow]);
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+    await expect
+      .poll(async () => [...(await readRowHover(page, otherY)).shown].sort())
+      .toEqual([firstRow, otherRow].sort());
+  });
+
+  test("a sandbox tools update above a message leaves the message's empty side active and shows no strip beside the update", async ({
+    page,
+  }) => {
+    await openSide(page, "&toolswitch=1");
+    const subject = await subjectOf(page, OWN_ONE.text);
+    await page.locator(SCROLLER).evaluate((el) => el.scrollTo({ top: 0 }));
+    await nextFrames(page, 6);
+
+    const update = page.getByText("Tools updated", { exact: true });
+    await expect(update).toBeVisible();
+    const sameListItem = await subject.group.evaluate((group) => {
+      const updateEl = Array.from(document.querySelectorAll("span")).find(
+        (el) => el.textContent === "Tools updated",
+      );
+      const updateItem = updateEl?.closest('[style*="absolute"]') ?? null;
+      const rowItem = group.closest('[style*="absolute"]') ?? null;
+      return updateItem !== null && updateItem === rowItem;
+    });
+    expect(sameListItem).toBe(true);
+
+    await pointAway(page);
+    const pane = await boxOf(page.locator(PANE));
+    const group = await boxOf(subject.group);
+    const bubble = await boxOf(subject.bubble);
+    const updateBox = await boxOf(update);
+    const ownY = Math.round((bubble.top + bubble.bottom) / 2);
+    const updateY = Math.round((updateBox.top + updateBox.bottom) / 2);
+    const inColumn = group.left + 20;
+    const farLeft = pane.left + 12;
+    expect(inColumn).toBeLessThan(bubble.left - 200);
+    expect(farLeft).toBeLessThan(group.left - 40);
+
+    const ownRow = (await readRowHover(page, ownY)).rowAtY;
+    expect(ownRow).toBeTruthy();
+
+    await page.mouse.move(inColumn, ownY);
+    await expect
+      .poll(async () => (await readRowHover(page, ownY)).shown)
+      .toEqual([ownRow]);
+
+    await page.mouse.move(farLeft, ownY);
+    await expect
+      .poll(async () => (await readRowHover(page, ownY)).shown)
+      .toEqual([ownRow]);
+
+    await page.mouse.move(farLeft, updateY);
+    await expect
+      .poll(async () => (await readRowHover(page, updateY)).shown)
+      .toEqual([]);
+  });
+
+  test("scrolling under a still pointer on the empty side hands over to the message now under the pointer", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const initial = await subjectOf(page, BOT_ONE.text);
+    await pointAway(page);
+
+    const scroller = await boxOf(page.locator(SCROLLER));
+    const initialGroup = await boxOf(initial.group);
+    const initialBubble = await boxOf(initial.bubble);
+    const x = scroller.right - 12;
+    const y = Math.round((initialBubble.top + initialBubble.bottom) / 2);
+    expect(x).toBeGreaterThan(initialGroup.right + 40);
+
+    const initialRow = (await readRowHover(page, y)).rowAtY;
+    expect(initialRow).toBeTruthy();
+    await page.mouse.move(x, y);
+    await expect
+      .poll(() => readRowHover(page, y))
+      .toEqual({
+        shown: [initialRow],
+        rowAtY: initialRow,
+      });
+
+    const scrollBefore = await page
+      .locator(SCROLLER)
+      .evaluate((el) => el.scrollTop);
+    await page.mouse.wheel(0, 260);
+    await expect
+      .poll(() => page.locator(SCROLLER).evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(scrollBefore + 50);
+
+    await expect
+      .poll(async () => {
+        const { shown, rowAtY } = await readRowHover(page, y);
+        return (
+          rowAtY !== null &&
+          rowAtY !== initialRow &&
+          shown.length === 1 &&
+          shown[0] === rowAtY
+        );
+      })
+      .toBe(true);
   });
 });
 
@@ -1191,40 +1466,36 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     expect(moved.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
   });
 
-  test("guard: a tall bubble drawn under the pointer keeps its strip in view and follows a scroll", async ({
+  test("guard: actions that mount under a resting pointer keep the strip on the visible part and follow a scroll", async ({
     page,
   }) => {
-    await openSide(page, "&stream=1");
-    // At the foot of the list, with the pointer resting where the bubble will be.
-    await page.mouse.move(300, 150);
-    await page.mouse.wheel(0, 5000);
-    await nextFrames(page, 30);
-    const group = groupOf(page, "Stream tall line 1");
-    await expect(group).toHaveCount(0);
-
-    await page.evaluate(() => window.__courierBubbleLineRoom?.finishStream());
-    await expect(group).toHaveCount(1);
-    await nextFrames(page, 10);
-    // The pointer did not leave: it rests on the bubble that came under it.
-    await page.mouse.move(301, 151);
-    const subject: Subject = {
-      group,
-      bubble: group.locator(ANY_BUBBLE_IN_GROUP).first(),
-      line: group.locator(LINE),
-      actions: group.locator(LINE),
-    };
+    await openSide(page, "&scope=late");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
     const scroller = await view(page);
+    // Half the bubble above the list's top, and the pointer inside the part in view.
+    await scrollBubbleTo(page, subject, -150);
     const drawn = await boxOf(subject.bubble);
-    // Taller than the list, and its centre is out of view.
-    expect((drawn.top + drawn.bottom) / 2).toBeLessThan(scroller.top);
+    expect(drawn.top).toBeLessThan(scroller.top);
+    await page.mouse.move(drawn.left + 30, scroller.top + 40);
+    await nextFrames(page, 6);
+    // No actions yet: the bubble is drawn and hovered, and the pointer stays.
+    await expect(subject.line).toHaveCount(0);
+
+    await page.evaluate(() => window.__courierBubbleLineRoom?.bindScope());
+    await expect(subject.line).toHaveCount(1);
     await expectActionsShown(subject.actions);
     await nextFrames(page, 6);
     await expectStripOnVisiblePart(page, subject);
+    const before = await boxOf(subject.line);
 
-    await page.mouse.wheel(0, -60);
+    // The wheel moves the list, not the pointer.
+    await page.mouse.wheel(0, 120);
     await nextFrames(page, 20);
     await expectActionsShown(subject.actions);
     await expectStripOnVisiblePart(page, subject);
+    expect(
+      Math.abs((await boxOf(subject.line)).top - before.top),
+    ).toBeGreaterThan(20);
   });
 
   test("only the last 24px of the bubble in view: the strip stays inside the list", async ({
@@ -1245,7 +1516,125 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     expect(line.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
     expect(line.bottom).toBeLessThanOrEqual(scroller.bottom + 0.5);
   });
+
+  test("5px of the bubble in view: no strip is drawn, and none of it can be clicked outside the bubble's row", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    const before = await boxOf(subject.bubble);
+    await scrollBubbleTo(page, subject, 5 - (before.bottom - before.top));
+    const bubble = await boxOf(subject.bubble);
+    expect(Math.abs(bubble.bottom - scroller.top - 5)).toBeLessThanOrEqual(1);
+
+    await page.mouse.move(bubble.left + 30, scroller.top + 2);
+    await nextFrames(page, 6);
+
+    expect(await unreachableButtons(subject)).toEqual([]);
+    // 13px of row cannot hold a 28px strip.
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).toBe("hidden");
+  });
+
+  test("a strip hidden for a sliver is back in the key order once the pointer leaves and the bubble is in view", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    const before = await boxOf(subject.bubble);
+    await scrollBubbleTo(page, subject, 5 - (before.bottom - before.top));
+    const bubble = await boxOf(subject.bubble);
+
+    await page.mouse.move(bubble.left + 30, scroller.top + 2);
+    await nextFrames(page, 6);
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).toBe("hidden");
+
+    await pointAway(page);
+    await expect
+      .poll(() =>
+        subject.actions.evaluate((el) => getComputedStyle(el).opacity),
+      )
+      .toBe("0");
+
+    await scrollBubbleTo(page, subject, 40);
+    await nextFrames(page, 4);
+
+    // The next bubble's Reply is where Shift+Tab starts.
+    const nextReply = groupOf(page, "Threaded:").getByRole("button", {
+      name: "Reply",
+    });
+    await nextReply.focus();
+    await expect(nextReply).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+
+    expect(
+      await subject.line.evaluate((line) =>
+        line.contains(document.activeElement),
+      ),
+    ).toBe(true);
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).not.toBe("hidden");
+  });
+
+  test("30px of the bubble in view: the strip is shown, inside the bubble's row and the list", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    const before = await boxOf(subject.bubble);
+    await scrollBubbleTo(page, subject, 30 - (before.bottom - before.top));
+    const bubble = await boxOf(subject.bubble);
+    expect(Math.abs(bubble.bottom - scroller.top - 30)).toBeLessThanOrEqual(1);
+
+    await page.mouse.move(bubble.left + 30, scroller.top + 15);
+    await expectActionsShown(subject.actions);
+    await nextFrames(page, 4);
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).not.toBe("hidden");
+    const line = await boxOf(subject.line);
+    const row = await subject.bubble.evaluate((el) => {
+      const box = el.closest("[data-row-key]")?.getBoundingClientRect();
+      if (box === undefined) throw new Error("the bubble is in no row");
+      return { top: box.top, bottom: box.bottom };
+    });
+    expect(line.top).toBeGreaterThanOrEqual(row.top - 0.5);
+    expect(line.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
+    expect(await unreachableButtons(subject)).toEqual([]);
+    expect(line.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
+    expect(line.bottom).toBeLessThanOrEqual(scroller.bottom + 0.5);
+  });
 });
+
+/**
+ * The labels of the strip's drawn buttons whose centre another element covers:
+ * a button that is shown must be clickable where it is drawn.
+ */
+async function unreachableButtons(subject: Subject): Promise<string[]> {
+  return subject.line.evaluate((line) => {
+    const found: string[] = [];
+    if (getComputedStyle(line).visibility === "hidden") return found;
+    for (const button of line.querySelectorAll("button")) {
+      const box = button.getBoundingClientRect();
+      if (box.height <= 0) continue;
+      const hit = document.elementFromPoint(
+        box.left + box.width / 2,
+        box.top + box.height / 2,
+      );
+      if (hit === null || !button.contains(hit)) {
+        found.push(button.getAttribute("aria-label") ?? "a button");
+      }
+    }
+    return found;
+  });
+}
 
 /** The column a bubble's width is a share of, and the bubble's own width. */
 async function capWidths(

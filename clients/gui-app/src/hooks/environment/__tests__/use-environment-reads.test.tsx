@@ -51,20 +51,13 @@ function PersonalReaders(props: {
     params: PERSONAL,
     options: {},
   });
-  useHostQuery<HostRpcRegistry, "environment.configuration.skills.list">({
-    cacheKeyIdentity: undefined,
-    client: props.client,
-    method: "environment.configuration.skills.list",
-    params: PERSONAL,
-    options: {},
-  });
   return (
     <p data-testid="revision">{String(status.data?.receivedRevision ?? "")}</p>
   );
 }
 
 describe("a Personal revision change", () => {
-  it("rereads the Personal MCP servers and Skills a change elsewhere moved", async () => {
+  it("rereads the Personal MCP servers a change elsewhere moved", async () => {
     let status: EnvironmentStatusResponseV13 = environmentStatusFixture({
       principal: { kind: "personal" },
       receivedRevision: 1,
@@ -72,7 +65,6 @@ describe("a Personal revision change", () => {
     });
     let listAsked = 0;
     let mcpAsked = 0;
-    let skillsAsked = 0;
     const handlers: MockHandlerMap<HostRpcRegistry> = {
       "environment.status": () => status,
       "environment.list": () => {
@@ -97,16 +89,6 @@ describe("a Personal revision change", () => {
         mcpAsked += 1;
         return { servers: [] };
       },
-      "environment.configuration.skills.list": () => {
-        skillsAsked += 1;
-        return {
-          outcome: "listed" as const,
-          revision: null,
-          policyRevision: null,
-          skills: [],
-          deletedBundled: [],
-        };
-      },
     };
     const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers });
     const harness = mountTeamPage(personalPoolSource(), handlers);
@@ -121,7 +103,6 @@ describe("a Personal revision change", () => {
     await waitFor(() => {
       expect(screen.getByTestId("revision").textContent).toBe("1");
       expect(mcpAsked).toBe(1);
-      expect(skillsAsked).toBe(1);
       // Personal's id has been read, so the next revision can name it.
       expect(listAsked).toBe(1);
     });
@@ -141,7 +122,6 @@ describe("a Personal revision change", () => {
     });
     await waitFor(() => {
       expect(mcpAsked).toBe(2);
-      expect(skillsAsked).toBe(2);
     });
   });
 });

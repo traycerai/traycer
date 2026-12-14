@@ -14,6 +14,11 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  applyUndeliveredSendWrites,
+  NO_WRITER_JUDGE,
+  type UndeliveredSendWrite,
+} from "@traycer-clients/shared/undelivered-sends-operations";
+import {
   decodePendingSandboxObservation,
   pendingSandboxOperationResultCurrent,
   type PendingSandboxObservation,
@@ -1639,6 +1644,7 @@ function defaultFacts(rowId: string): PendingSendFacts {
     epicConfirmed: true,
     stageStatus: "handoff",
     stageRested: false,
+    stageGone: false,
     terminalDisposition: false,
     stopRequested: false,
     sandboxKnown: true,
@@ -3173,7 +3179,7 @@ describe("guard: a stage retry request is published only where its action is eli
   );
 });
 
-describe("guard: a consumed retry request is always acknowledged and never masks the observation", () => {
+describe("guard: a current retry request is acknowledged and never masks the observation", () => {
   const consume = (rowId: string, overlay: Partial<PendingSendFacts>) =>
     run(stateOf("chat", rowId), "consume-retry", {
       ...defaultFacts(rowId),
@@ -3604,5 +3610,198 @@ describe("guard: a missing row is no evidence of absence for a create never seen
         sentAt: 50,
       }),
     ).toBe("unknown");
+  });
+});
+
+describe("a proved-gone stage fences its Retry without consuming an older mailbox", () => {
+  const cases = [
+    { action: "retry-stage", rowId: "W.wake" },
+    { action: "retry-creation", rowId: "W.notsent" },
+  ] as const;
+
+  it.each(cases)(
+    "$action is neither published nor executed once its otherwise eligible stage is gone",
+    ({ action, rowId }) => {
+      const state = stateOf("chat", rowId);
+      const base = {
+        ...defaultFacts(rowId),
+        stageStatus: "creating" as const,
+        retryAction: action,
+      };
+      const published = run(state, "request-retry", base);
+      const executed = run(state, action, base);
+      expect(published.effects).toEqual(["request-retry"]);
+      expect(sortedEffects(executed)).toEqual(["poll", "retry", "run-stage"]);
+
+      const gone = { ...base, stageGone: true };
+      expect(run(state, "request-retry", gone).effects).toEqual([]);
+      expect(run(state, action, gone).effects).toEqual([]);
+    },
+  );
+
+  const sendKey = "send";
+  const stageKey = "stage";
+  const retryKey = "retry";
+  const userId = "user-a";
+  const clientRequestId = "create-a";
+  const send = JSON.stringify({
+    userId,
+    delivery: null,
+    dispatch: null,
+    epicConfirmed: true,
+    landingSource: {
+      draftId: "draft-a",
+      windowId: "window-a",
+      ownershipEpoch: null,
+      clearRevision: 0,
+    },
+  });
+  const stage = JSON.stringify({
+    clientRequestId,
+    failure: { kind: "failed", code: "boot", step: "booting", gone: false },
+  });
+  const goneStage = JSON.stringify({
+    clientRequestId,
+    failure: { kind: "failed", code: "boot", step: "booting", gone: true },
+  });
+  const entries = () =>
+    new Map([
+      [sendKey, send],
+      [stageKey, stage],
+      ["unrelated", "keep"],
+    ]);
+  const stageRetry = (
+    action: "retry-stage" | "retry-creation" | "send-again",
+    id: string,
+  ): Extract<UndeliveredSendWrite, { kind: "put-retry" }> => ({
+    kind: "put-retry",
+    key: retryKey,
+    value: JSON.stringify({ id, action, userId, clientRequestId }),
+    guard: { kind: "stage", sendKey, stageKey, userId, clientRequestId },
+  });
+
+  it.each(cases)(
+    "$action published before a newer gone proof stays unacknowledged and is not run",
+    ({ action, rowId }) => {
+      const write = stageRetry(action, "before-gone");
+      const accepted = applyUndeliveredSendWrites(
+        entries(),
+        [write],
+        NO_WRITER_JUDGE,
+      );
+      expect(accepted.outcomes).toEqual(["written"]);
+      const updated = applyUndeliveredSendWrites(
+        accepted.entries,
+        [
+          {
+            kind: "put",
+            key: stageKey,
+            expected: stage,
+            value: goneStage,
+          },
+        ],
+        NO_WRITER_JUDGE,
+      );
+      expect(updated.outcomes).toEqual(["written"]);
+      expect(updated.entries.get(retryKey)).toBe(write.value);
+      expect(updated.entries.get(stageKey)).toBe(goneStage);
+      expect(updated.entries.get("unrelated")).toBe("keep");
+
+      const base = {
+        ...defaultFacts(rowId),
+        stageStatus: "creating" as const,
+        retryAction: action,
+        retryObservation: "observe" as const,
+      };
+      const current = run(stateOf("chat", rowId), "consume-retry", base);
+      expect(sortedEffects(current)).toEqual([
+        "acknowledge-retry",
+        "poll",
+        "retry",
+        "run-stage",
+      ]);
+      const obsolete = run(stateOf("chat", rowId), "consume-retry", {
+        ...base,
+        stageGone: true,
+      });
+      expect(obsolete.state).toEqual(stateOf("chat", rowId));
+      expect(obsolete.effects).toEqual(["poll"]);
+    },
+  );
+
+  it.each(cases)(
+    "a new $action mailbox write after the gone proof is refused without changing the records",
+    ({ action }) => {
+      const current = entries();
+      current.set(stageKey, goneStage);
+      const attempt = applyUndeliveredSendWrites(
+        current,
+        [stageRetry(action, "after-gone")],
+        NO_WRITER_JUDGE,
+      );
+      expect(attempt.outcomes).toEqual(["refused"]);
+      expect(attempt.changedKeys).toEqual([]);
+      expect([...attempt.entries]).toEqual([...current]);
+      expect(attempt.entries.has(retryKey)).toBe(false);
+    },
+  );
+
+  it("does not apply the stage-gone veto to send-again or a claimed dispatch Retry", () => {
+    const waiting = stateOf("chat", "W.notsent");
+    const facts = {
+      ...defaultFacts("W.notsent"),
+      stageGone: true,
+      retryAction: "send-again" as const,
+    };
+    expect(run(waiting, "request-retry", facts).effects).toEqual([
+      "request-retry",
+    ]);
+    const current = entries();
+    current.set(stageKey, goneStage);
+    const sendAgain = stageRetry("send-again", "send-again-id");
+    const stageWrite = applyUndeliveredSendWrites(
+      current,
+      [sendAgain],
+      NO_WRITER_JUDGE,
+    );
+    expect(stageWrite.outcomes).toEqual(["written"]);
+    expect(stageWrite.entries.get(retryKey)).toBe(sendAgain.value);
+
+    const claimed = stateOf("chat", "Q.none");
+    expect(
+      run(claimed, "request-dispatch-retry", {
+        ...defaultFacts("Q.none"),
+        stageGone: true,
+      }).effects,
+    ).toEqual(["request-dispatch-retry"]);
+    current.set(
+      sendKey,
+      JSON.stringify({
+        userId,
+        delivery: null,
+        dispatch: { input: { chatId: "chat-a", hostId: "host-a" } },
+      }),
+    );
+    const dispatchRetry: Extract<UndeliveredSendWrite, { kind: "put-retry" }> =
+      {
+        kind: "put-retry",
+        key: "dispatch-retry",
+        value: JSON.stringify({
+          id: "dispatch-id",
+          userId,
+          chatId: "chat-a",
+          hostId: "host-a",
+        }),
+        guard: { kind: "dispatch", sendKey },
+      };
+    const dispatchWrite = applyUndeliveredSendWrites(
+      current,
+      [dispatchRetry],
+      NO_WRITER_JUDGE,
+    );
+    expect(dispatchWrite.outcomes).toEqual(["written"]);
+    expect(dispatchWrite.entries.get("dispatch-retry")).toBe(
+      dispatchRetry.value,
+    );
   });
 });

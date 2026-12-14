@@ -1005,12 +1005,12 @@ describe("task create --sandbox", () => {
     });
   });
 
-  it("keeps the sandbox record when provisioning hits its deadline", async () => {
+  it("keeps the sandbox record when the wake fails", async () => {
     readyMock.mockRejectedValueOnce(
       cliError({
         code: CLI_ERROR_CODES.HOST_BUSY,
         message:
-          "traycer: the sandbox didn't become ready in time. Run the same command to check again.",
+          "traycer: couldn't wake the sandbox (resume:provider-timeout).",
         details: null,
         exitCode: 1,
       }),
@@ -1020,7 +1020,7 @@ describe("task create --sandbox", () => {
     );
     expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
     expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
-    expect(error.message).toContain("Run the same command");
+    expect(error.message).toContain("couldn't wake the sandbox");
     expect(createSandboxMock).toHaveBeenCalledTimes(1);
     const recordPath = taskCreateKeyRecordPath(
       keysDir.current,
@@ -1032,6 +1032,50 @@ describe("task create --sandbox", () => {
     if (kept.kind !== "sandbox") throw new Error("expected sandbox record");
     expect(kept.record.hostId).toBe("host-sbx-1");
     expect(kept.record.taskId).toBe(createSandboxMock.mock.calls[0][2]);
+  });
+
+  it("keeps and reuses the purchased sandbox after readiness rejects the bearer", async () => {
+    readyMock.mockRejectedValueOnce(
+      cliError({
+        code: CLI_ERROR_CODES.AUTH_REJECTED,
+        message: "traycer: sign in again with `traycer login`, then retry.",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+
+    const firstError = await rejection(
+      run({ sandbox: true, idempotencyKey: "auth-ready-1" }),
+    );
+    expect(firstError.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(firstError).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "auth-ready-1",
+    );
+    const kept = await readTaskCreateKey(recordPath, Date.now());
+    expect(kept.kind).toBe("sandbox");
+    if (kept.kind !== "sandbox") throw new Error("expected sandbox record");
+    expect(kept.record.hostId).toBe("host-sbx-1");
+
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const result = await run({ sandbox: true, idempotencyKey: "auth-ready-1" });
+
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(result.data).toMatchObject({
+      taskId: kept.record.taskId,
+      alreadyCreated: false,
+      sandboxName: PLAN.name,
+    });
   });
 
   it("keeps the sandbox record when a list read cannot place the sandbox", async () => {

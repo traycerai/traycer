@@ -1122,7 +1122,7 @@ it("uses the shared host switcher for a live chat", () => {
   const switcher = screen.getByRole("button", { name: "Host: Test host" });
   const switcherSlot = screen.getByTestId("host-workspace-selector-host-slot");
   expect(switcherSlot.className).toContain("flex-[0_1_auto]");
-  expect(switcherSlot.className).toContain("max-w-[min(50%,50vw)]");
+  expect(switcherSlot.className).toContain("max-w-[min(50cqw,50vw)]");
   expect(switcher.className).toContain("w-fit");
   expect(switcher.className).toContain("max-w-full");
 

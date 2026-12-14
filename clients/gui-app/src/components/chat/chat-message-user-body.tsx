@@ -19,6 +19,7 @@ import {
   COURIER_PERSON_REPLY_AUTHOR,
   courierPersonName,
   courierReplyQuoteAuthor,
+  courierReplyQuoteFirstBlock,
   courierReplyQuoteOf,
   replyQuoteTargetOf,
   type CourierReplyQuote,
@@ -79,7 +80,7 @@ import {
   omitImageAtomsByHash,
 } from "@/lib/composer/image-atoms";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { openWithTranscriptJump } from "@/stores/chats/chat-transcript-jump-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
@@ -91,6 +92,7 @@ import {
   type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
 import {
+  courierBubbleTabIndex,
   useCourierBesideActions,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
@@ -255,6 +257,7 @@ export function UserMessageBody({
           <ChatUserMessageContent
             content={message.content}
             attachments={message.attachments}
+            openMentions
           />
         </div>
       </>
@@ -575,22 +578,17 @@ function AgentMessageDisplayView({
   const expectReply =
     agentMessage?.reply.expectsReply ?? agentSenderInfo.expectReply;
 
-  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
   const openSenderTab = useCallback(() => {
     if (sender === null) return;
-    openPeer(sender, senderName);
-    // Mirror of the sent card's receiver link: park a jump for the sender's
-    // tile, which picks it up whether it is already mounted or is being
-    // opened by the call above. This row's own id IS the receipt the sender's
-    // harness stamped on its send block, so the landing is the exact "Sent
-    // message" card. A sender reported as a terminal has no transcript, and a send
-    // persisted before receipts existed just leaves the tile open at rest.
-    if (sender.surface !== "gui") return;
-    requestJump(sender.hostId, sender.agentId, {
-      kind: "receipt",
-      messageId,
-    });
-  }, [messageId, sender, openPeer, requestJump, senderName]);
+    const open = () => openPeer(sender, senderName);
+    if (sender.surface !== "gui") return open();
+    // The receiver's message ID is the receipt on the sender's tool card.
+    openWithTranscriptJump(
+      { hostId: sender.hostId, chatId: sender.agentId, tileId: undefined },
+      { kind: "receipt", messageId },
+      open,
+    );
+  }, [messageId, sender, openPeer, senderName]);
 
   // Same shape as the sent card's header (`A2ASendToolSegment`): the sender
   // name is the only element allowed to shrink, so the direction words are
@@ -623,7 +621,10 @@ function AgentMessageDisplayView({
   );
 
   const preview = (
-    <p className="m-0 line-clamp-2 text-ui-sm leading-6 text-foreground/85">
+    <p
+      data-chat-message-preview=""
+      className="m-0 line-clamp-2 text-ui-sm leading-6 text-foreground/85"
+    >
       {/* Uncapped: `line-clamp-2` cuts it at two lines of the card's width. */}
       {collapseToSingleLine(messageText)}
     </p>
@@ -726,6 +727,7 @@ function UserMessageDisplayBody(props: {
       <ChatUserMessageContent
         content={props.message.content}
         attachments={props.message.attachments}
+        openMentions
       />
     );
   }
@@ -766,7 +768,7 @@ function UserMessageReplyQuote(props: {
         quotedAuthor,
         message.senderUserId === undefined,
       )}
-      text={quote.lines.find((line) => line.trim().length > 0) ?? ""}
+      text={courierReplyQuoteFirstBlock(quote)}
       target={target}
     />
   );
@@ -807,6 +809,23 @@ function userMessageReplyAuthor(message: ChatMessageModel): string {
     : externalSenderName(message.externalMessage.sender);
 }
 
+/**
+ * A person's bubble frame is focusable only in a bot's conversation where it
+ * draws actions, as `userMessageCourierLineActions` decides: in a chat scope,
+ * and for a message the host has not stored yet only with text to copy.
+ */
+function userBubbleTabIndex(input: {
+  readonly courierSkin: boolean;
+  readonly scoped: boolean;
+  readonly unstored: boolean;
+  readonly copyText: string;
+  readonly touch: boolean;
+}): 0 | -1 | undefined {
+  if (!input.courierSkin || !input.scoped) return undefined;
+  if (input.unstored && input.copyText.trim().length === 0) return undefined;
+  return courierBubbleTabIndex(input.touch);
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -821,6 +840,8 @@ function UserMessageDisplayView({
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
   const besideActions = useCourierBesideActions();
+  const touch = useCourierTouchLine();
+  const courierScope = useCourierChatScope();
   const otherPerson = useCourierOtherPerson();
 
   // The room a bot's conversation keeps for the corner is part of the text's
@@ -906,14 +927,20 @@ function UserMessageDisplayView({
     >
       <UserMessageSteerBadgeRow badge={visibleSteerBadge} />
       <div
-        // In a bot's conversation a click or tap focuses the bubble, which is
-        // what shows its actions in the line under it where there is no hover.
-        // A markdown quote there is an inset card on the chat's ground, without
-        // a side bar; the ground, not a tint over the fill, keeps its text
-        // 4.5:1 in every preset.
+        // In a bot's conversation a bubble with actions takes focus from a
+        // click or tap, and on a touch screen is the tab stop a key selects
+        // it from (`courierBubbleTabIndex`). A markdown quote there is an
+        // inset card on the chat's ground, without a side bar; the ground, not
+        // a tint over the fill, keeps its text 4.5:1 in every preset.
         ref={setBubble}
         data-courier-bubble-box=""
-        tabIndex={courierSkin ? -1 : undefined}
+        tabIndex={userBubbleTabIndex({
+          courierSkin,
+          scoped: courierScope !== null,
+          unstored,
+          copyText,
+          touch,
+        })}
         className={userBubbleFrameClass(courierSkin, besideActions)}
       >
         <UserMessageBubble onItsWay={status !== null}>
@@ -934,6 +961,17 @@ function UserMessageDisplayView({
               // last line of text where a time in its corner can share it.
               data-courier-stamp-text={displayContent === null ? "" : undefined}
               style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
+              // A key reaching a control under the fade shows all of it, so
+              // the focus is never hidden, nor the text scrolled inside it.
+              onFocus={
+                clamped
+                  ? (event) => {
+                      if (!event.target.matches(":focus-visible")) return;
+                      event.currentTarget.scrollTop = 0;
+                      setExpanded(true);
+                    }
+                  : undefined
+              }
               className={cn(
                 "min-w-0",
                 clamped && [
@@ -1095,7 +1133,7 @@ function UserMessageStamp(props: {
 
 /** What the line under the person's bubble in a bot's conversation reads. */
 interface UserMessageCourierInput {
-  /** On the bubble's edge, inside its frame, or below it and its thread. */
+  /** Its actions, inside the bubble's frame, or its thread, below it. */
   readonly place: "edge" | "below";
   readonly messageId: string;
   readonly at: number;
@@ -1125,9 +1163,9 @@ function courierBubbleAuthor(message: ChatMessageModel): string {
 
 /**
  * In a bot's conversation, what follows the person's bubble: the thread opened
- * from it, then the line with the same actions a bot's bubble has (on the
- * bubble's edge off a phone, `place`), the last of
- * which copies the message's text, and Edit where the message offers it.
+ * from it below the bubble, and the same actions a bot's bubble has, drawn
+ * from inside the bubble's frame (`place`), the last of which copies the
+ * message's text, and Edit where the message offers it.
  * Deleting a message stays in the Detailed view, so a delete waiting there for
  * its confirm shows no Edit here, and one the host has stored no message for
  * yet offers only to copy its text.
@@ -1141,10 +1179,6 @@ function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
 function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
   const scope = useCourierChatScope();
   const otherPerson = useCourierOtherPerson();
-  const touch = useCourierTouchLine();
-  // Each place draws the line only in its own case, so only that one builds
-  // its actions.
-  const drawsLine = touch === (props.place === "below");
   return (
     <>
       {scope === null || props.place === "edge" ? null : (
@@ -1162,7 +1196,7 @@ function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
           />
         </div>
       )}
-      {drawsLine ? (
+      {props.place === "edge" ? (
         <CourierUserMessageActionsLine
           scope={scope}
           input={props}
@@ -1191,7 +1225,6 @@ function CourierUserMessageActionsLine(props: {
       : [];
   return (
     <CourierBubbleLine
-      place={input.place}
       align={props.align}
       actions={userMessageCourierLineActions(props.scope, input, more)}
       bubble={input.bubble}

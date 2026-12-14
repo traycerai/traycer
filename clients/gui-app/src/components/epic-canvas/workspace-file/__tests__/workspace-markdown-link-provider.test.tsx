@@ -55,6 +55,7 @@ describe("WorkspaceMarkdownLinkProvider", () => {
             line: null,
             col: null,
             isDirectory: false,
+            mustExist: false,
           }}
         />
       </WorkspaceMarkdownLinkProvider>,

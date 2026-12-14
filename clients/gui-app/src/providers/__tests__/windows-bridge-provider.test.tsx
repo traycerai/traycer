@@ -15,6 +15,8 @@ import { EpicCanvasPersistLifecycleBridge } from "@/providers/epic-canvas-persis
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { epicCanvasKey } from "@/lib/persist";
+import * as preferenceStorage from "@/lib/persist/preference-storage";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
   useWindowsBridge,
   useWindowsBridgeHydrated,
@@ -41,14 +43,18 @@ import { clear, createStore } from "idb-keyval";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   EMPTY_LANDING_DRAFT_CONTENT,
+  resetLandingDraftsForTests,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { emptyTabStripLayout, flattenLayoutRefs } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useHeaderTabForRef } from "@/stores/tabs/use-header-tabs";
 import {
   consumeDesktopRestoredRoute,
+  desktopLandingRoutePending,
   flushDesktopTabsPersistence,
+  noteDesktopStartupNavigation,
   updateDesktopTabsActiveRoute,
 } from "@/stores/tabs/desktop-tabs-persistence";
 import { getTabSplitCompatibility } from "@/stores/tabs/tab-split-compatibility";
@@ -234,6 +240,11 @@ function HydrationProbe() {
       {hasHydrated ? "hydrated" : "pending"}
     </div>
   );
+}
+
+function LandingDraftVisibilityProbe(props: { readonly draftId: string }) {
+  const tab = useHeaderTabForRef({ kind: "draft", id: props.draftId });
+  return <div data-testid="account-draft-tab">{tab?.id ?? "hidden"}</div>;
 }
 
 function createDeferred<T>() {
@@ -2218,6 +2229,982 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
       setEpicSurfaceVisibility(EPIC, VIEW, false);
     }
   });
+
+  it("holds B's admitted landing projection until the renderer and installed account both bind to B", async () => {
+    const main = await DesktopStateTestMain.create();
+    const fake = createDesktopWindowsBridge();
+    const authBefore = useAuthStore.getState();
+    const accountBindingBefore = preferenceStorage.boundAccountPreferences();
+    const draftId = "admitted-main-account-draft";
+    const contentMarker = "synthetic admitted account content";
+    main.setSignedIn("account-a", "synthetic-account-a");
+    const accountAAdmission = main.admissions.current();
+    main.setSignedIn("account-b", "synthetic-account-b");
+    await preferenceStorage.openDesktopPreferences(main.bridge);
+    const admission = main.admissions.current();
+    const projection: DesktopPerWindowSnapshot = {
+      ...emptyPerWindowSnapshot(),
+      landingDrafts: [
+        {
+          id: draftId,
+          content: landingDesktopContent(contentMarker),
+          selection: null,
+          lastTouchedAt: 1,
+          settings: null,
+          workspace: null,
+          closed: false,
+        },
+      ],
+      activeLandingDraftId: draftId,
+      activeRoute: `/draft/${draftId}`,
+      landingAdmissionId: admission.admissionId,
+      revision: 1,
+    };
+    const bridge: DesktopWindowsBridge = {
+      ...fake.bridge,
+      perWindowState: {
+        ...fake.bridge.perWindowState,
+        get: () => Promise.resolve(projection),
+      },
+    };
+
+    try {
+      preferenceStorage.bindAccountPreferences({
+        accountId: "account-a",
+        legacyEmail: null,
+      });
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "account-a",
+          userName: "Account A",
+          email: "account-a-contact",
+        },
+        contextMetadata: { userId: "account-a", username: "Account A" },
+      });
+      render(
+        <RunnerHostProvider runnerHost={createRunnerHostWithWindows(bridge)}>
+          <WindowsBridgeProvider>
+            <HydrationProbe />
+            <LandingDraftVisibilityProbe draftId={draftId} />
+          </WindowsBridgeProvider>
+        </RunnerHostProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("hydration-state").textContent).toBe(
+          "hydrated",
+        );
+      });
+      expect(preferenceStorage.desktopWriteAdmission()?.accountId).toBe(
+        "account-b",
+      );
+      expect(preferenceStorage.boundAccountPreferences()?.accountId).toBe(
+        "account-a",
+      );
+      expect(preferenceStorage.installedAccountPreferences()).toBeNull();
+      expect(screen.getByTestId("account-draft-tab").textContent).toBe(
+        "hidden",
+      );
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+      act(() => {
+        const localDraftId = useLandingDraftStore.getState().createDraft(null);
+        useLandingDraftStore
+          .getState()
+          .setDraftContent(
+            localDraftId,
+            landingTextContent("A-side edit"),
+            null,
+          );
+      });
+      await act(async () => {
+        await expect(flushActiveDesktopPerWindowProjection()).rejects.toThrow(
+          "landing projection admission changed or was refused",
+        );
+      });
+      expect(
+        fake.perWindowUpdates.filter(
+          ({ landingDraftEdits }) => (landingDraftEdits?.length ?? 0) > 0,
+        ),
+      ).toEqual([]);
+
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "account-b",
+          userName: "Account B",
+          email: "account-b-contact",
+        },
+        contextMetadata: { userId: "account-b", username: "Account B" },
+      });
+      preferenceStorage.bindAccountPreferences({
+        accountId: "account-b",
+        legacyEmail: null,
+      });
+      await waitFor(() => {
+        expect(preferenceStorage.installedAccountPreferences()).toBe(
+          "account-b",
+        );
+      });
+      act(() => {
+        fake.emitPerWindowSnapshot({ ...projection, revision: 2 });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("account-draft-tab").textContent).toBe(
+          draftId,
+        );
+        expect(useLandingDraftStore.getState().drafts[0]?.content).toEqual(
+          landingDesktopContent(contentMarker),
+        );
+      });
+
+      const staleAccountAProjection: DesktopPerWindowSnapshot = {
+        ...projection,
+        landingDrafts: [
+          {
+            id: draftId,
+            content: landingDesktopContent("synthetic stale account A content"),
+            selection: null,
+            lastTouchedAt: 1,
+            settings: null,
+            workspace: null,
+            closed: false,
+          },
+        ],
+        landingAdmissionId: accountAAdmission.admissionId,
+        landingDraftOwnershipChange: draftId,
+        landingDraftsRestored: [draftId],
+        landingDraftsRemoved: [draftId],
+        landingDraftLineageOnly: true,
+        landingDraftLineage: {
+          [draftId]: { key: draftId, status: "retired", sequence: 1 },
+        },
+        revision: 3,
+      };
+      const editedMarker = "B edit awaiting projection";
+      act(() => {
+        useLandingDraftStore
+          .getState()
+          .setDraftContent(draftId, landingTextContent(editedMarker), null);
+        fake.emitPerWindowSnapshot(staleAccountAProjection);
+      });
+      expect(screen.getByTestId("account-draft-tab").textContent).toBe(draftId);
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId)?.content,
+      ).toEqual(landingDesktopContent(editedMarker));
+
+      await act(async () => {
+        await flushActiveDesktopPerWindowProjection();
+      });
+      expect(
+        fake.perWindowUpdates
+          .filter(
+            (update) => update.landingAdmissionId === admission.admissionId,
+          )
+          .flatMap((update) => update.landingDraftEdits ?? [])
+          .flatMap((edit) =>
+            edit.kind === "set" && edit.draftId === draftId
+              ? [edit.fields.content]
+              : [],
+          ),
+      ).toContainEqual(landingDesktopContent(editedMarker));
+
+      act(() => {
+        fake.emitPerWindowSnapshot({
+          ...projection,
+          landingAdmissionId: admission.admissionId + 1,
+          revision: 4,
+        });
+      });
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(screen.getByTestId("account-draft-tab").textContent).toBe(
+        "hidden",
+      );
+    } finally {
+      cleanup();
+      preferenceStorage.bindAccountPreferences(accountBindingBefore);
+      useAuthStore.setState(authBefore, true);
+      await main.close();
+    }
+  });
+
+  it.each([
+    "matching bind",
+    "repeated bind",
+    "newer navigation",
+    "Clear",
+    "account loss",
+  ] as const)(
+    "handles early neutral navigation through %s before preferences install",
+    async (transition) => {
+      const main = await DesktopStateTestMain.create();
+      const fake = createDesktopWindowsBridge();
+      const authBefore = useAuthStore.getState();
+      const accountBindingBefore = preferenceStorage.boundAccountPreferences();
+      const accountId = "synthetic-pending-account";
+      const settings = { kind: "settings" as const, id: "settings" };
+      const capabilities: DesktopPerWindowStateCapabilities = {
+        schemaVersion: 2,
+        features: ["tab-strip-layout-v2", "active-route-v1"],
+      };
+      const heldCapabilities =
+        createDeferred<DesktopPerWindowStateCapabilities>();
+      const delayedProjection = createDeferred<DesktopPerWindowSnapshot>();
+      const delayedProjectionStarted = createDeferred<void>();
+      const delayedProjectionReturned = createDeferred<void>();
+      let holdNextProjection = false;
+      let projectionReads = 0;
+      let snapshot: DesktopPerWindowSnapshot = {
+        ...emptyPerWindowSnapshot(),
+        revision: 1,
+        landingRoutePending: true,
+        activeRoute: "/settings/general",
+        tabStripLayout: {
+          version: 2,
+          items: [{ kind: "tab", id: "settings-item", ref: settings }],
+          activeItemId: "settings-item",
+          systemTabs: {
+            history: null,
+            settings: {
+              id: "settings",
+              kind: "settings",
+              name: "Settings",
+              lastPath: "/settings/general",
+            },
+          },
+        },
+      };
+      const bridge: DesktopWindowsBridge = {
+        ...fake.bridge,
+        perWindowState: {
+          ...fake.bridge.perWindowState,
+          get: () => {
+            projectionReads += 1;
+            if (!holdNextProjection) return Promise.resolve(snapshot);
+            holdNextProjection = false;
+            delayedProjectionStarted.resolve();
+            return delayedProjection.promise.then((value) => {
+              delayedProjectionReturned.resolve();
+              return value;
+            });
+          },
+          capabilities: () =>
+            transition === "newer navigation" || transition === "repeated bind"
+              ? heldCapabilities.promise
+              : Promise.resolve(capabilities),
+          update: () =>
+            Promise.resolve({ revision: snapshot.revision ?? 0, capabilities }),
+        },
+      };
+
+      try {
+        main.setSignedIn(accountId, "Synthetic account");
+        await preferenceStorage.openDesktopPreferences(main.bridge);
+        useAuthStore.setState({
+          status: "signed-in",
+          profile: {
+            userId: accountId,
+            userName: "Synthetic account",
+            email: "Synthetic identity",
+          },
+          contextMetadata: { userId: accountId, username: "Synthetic account" },
+        });
+        main.bridge.holdNextLoad = true;
+        preferenceStorage.bindAccountPreferences({
+          accountId,
+          legacyEmail: null,
+        });
+        await main.bridge.waitForHeldLoadCount(1);
+        expect(preferenceStorage.installedAccountPreferences()).toBeNull();
+
+        if (transition === "repeated bind") {
+          const warmBridge: DesktopWindowsBridge = {
+            ...bridge,
+            perWindowState: {
+              ...bridge.perWindowState,
+              capabilities: () => Promise.resolve(capabilities),
+            },
+          };
+          const warmup = render(
+            <RunnerHostProvider
+              runnerHost={createRunnerHostWithWindows(warmBridge)}
+            >
+              <WindowsBridgeProvider>
+                <HydrationProbe />
+              </WindowsBridgeProvider>
+            </RunnerHostProvider>,
+          );
+          await waitFor(() => {
+            expect(screen.getByTestId("hydration-state").textContent).toBe(
+              "hydrated",
+            );
+          });
+          warmup.unmount();
+        }
+
+        render(
+          <RunnerHostProvider runnerHost={createRunnerHostWithWindows(bridge)}>
+            <WindowsBridgeProvider>
+              <HydrationProbe />
+            </WindowsBridgeProvider>
+          </RunnerHostProvider>,
+        );
+        await waitFor(() => {
+          if (
+            transition === "newer navigation" ||
+            transition === "repeated bind"
+          )
+            expect(desktopLandingRoutePending()).toBe(true);
+          else
+            expect(screen.getByTestId("hydration-state").textContent).toBe(
+              "hydrated",
+            );
+        });
+
+        let privateDraftId = "";
+        act(() => {
+          privateDraftId = useLandingDraftStore.getState().createDraft(null);
+          useTabsStore.setState({
+            items: [
+              {
+                kind: "split",
+                id: "live-settings-split",
+                left: { kind: "tab", ref: settings },
+                right: {
+                  kind: "tab",
+                  ref: { kind: "draft", id: privateDraftId },
+                },
+                focusedSide: "left",
+                routeBackingSide: "left",
+                leftRatio: 0.4,
+              },
+            ],
+            activeItemId: "live-settings-split",
+            activationHistory: [
+              settings,
+              { kind: "draft", id: privateDraftId },
+            ],
+            systemTabs: {
+              history: null,
+              settings: {
+                id: "settings",
+                kind: "settings",
+                name: "Settings",
+                lastPath: "/settings/general",
+              },
+            },
+          });
+          noteDesktopStartupNavigation();
+        });
+
+        const initialAdmission = main.admissions.current();
+        snapshot = {
+          ...snapshot,
+          revision: 2,
+          landingAdmissionId:
+            initialAdmission.writeAdmissionId ?? initialAdmission.admissionId,
+          landingAccountChanged: true,
+        };
+        act(() => fake.emitPerWindowSnapshot(snapshot));
+        if (transition === "repeated bind") {
+          expect(useTabsStore.getState().items).not.toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ id: "live-settings-split" }),
+            ]),
+          );
+          snapshot = { ...snapshot, revision: 3 };
+          act(() => fake.emitPerWindowSnapshot(snapshot));
+          snapshot = { ...snapshot, revision: 4, landingRoutePending: false };
+          const heldLoad = main.bridge.heldLoads.at(0);
+          if (heldLoad === undefined)
+            throw new Error("preference load was not held");
+          main.bridge.releaseLoad(heldLoad.requestId);
+          await waitFor(() => {
+            expect(preferenceStorage.installedAccountPreferences()).toBe(
+              accountId,
+            );
+            expect(projectionReads).toBeGreaterThan(1);
+            expect(desktopLandingRoutePending()).toBe(false);
+          });
+          heldCapabilities.resolve(capabilities);
+          await waitFor(() => {
+            expect(screen.getByTestId("hydration-state").textContent).toBe(
+              "hydrated",
+            );
+            expect(getTabSplitCompatibility().supported).toBe(true);
+            expect(useTabsStore.getState().activeItemId).toBe(
+              "live-settings-split",
+            );
+            expect(desktopLandingRoutePending()).toBe(false);
+          });
+          expect(useTabsStore.getState().items).toEqual([
+            expect.objectContaining({
+              id: "live-settings-split",
+              left: { kind: "tab", ref: settings },
+              right: { kind: "empty" },
+              leftRatio: 0.4,
+            }),
+          ]);
+          expect(consumeDesktopRestoredRoute()).toBeNull();
+          return;
+        }
+        if (transition === "newer navigation") {
+          act(() => {
+            useTabsStore.setState({
+              items: [
+                {
+                  kind: "split",
+                  id: "newer-settings-split",
+                  left: { kind: "tab", ref: settings },
+                  right: { kind: "empty" },
+                  focusedSide: "right",
+                  routeBackingSide: "left",
+                  leftRatio: 0.7,
+                },
+              ],
+              activeItemId: "newer-settings-split",
+              activationHistory: [settings],
+            });
+            noteDesktopStartupNavigation();
+            heldCapabilities.resolve(capabilities);
+          });
+          await waitFor(() => {
+            expect(screen.getByTestId("hydration-state").textContent).toBe(
+              "hydrated",
+            );
+            expect(getTabSplitCompatibility().supported).toBe(true);
+            expect(useTabsStore.getState().activeItemId).toBe(
+              "newer-settings-split",
+            );
+            expect(useTabsStore.getState().items).toEqual([
+              expect.objectContaining({
+                id: "newer-settings-split",
+                focusedSide: "right",
+                routeBackingSide: "left",
+                leftRatio: 0.7,
+              }),
+            ]);
+          });
+          return;
+        }
+        expect(useTabsStore.getState().activeItemId).toBe(
+          "live-settings-split",
+        );
+
+        if (transition !== "matching bind") {
+          if (transition === "Clear") {
+            main.bridge.holdNextLoad = true;
+            const cleared = await preferenceStorage.requestDesktopClear();
+            expect(cleared).not.toBeNull();
+            preferenceStorage.applyDesktopClear(cleared);
+            await main.bridge.waitForHeldLoadCount(2);
+            expect(preferenceStorage.installedAccountPreferences()).toBeNull();
+          } else {
+            holdNextProjection = true;
+            const heldLoad = main.bridge.heldLoads.at(0);
+            if (heldLoad === undefined)
+              throw new Error("preference load was not held");
+            main.bridge.releaseLoad(heldLoad.requestId);
+            await delayedProjectionStarted.promise;
+            main.setSignedOut();
+            useAuthStore.setState({
+              status: "signed-out",
+              profile: null,
+              contextMetadata: null,
+            });
+          }
+          const delayedSnapshot: DesktopPerWindowSnapshot = {
+            ...snapshot,
+            revision: 3,
+            tabStripLayout: {
+              version: 2,
+              items: [
+                {
+                  kind: "split",
+                  id: "stale-response-split",
+                  left: { kind: "tab", ref: settings },
+                  right: { kind: "empty" },
+                  focusedSide: "right",
+                  routeBackingSide: "left",
+                  leftRatio: 0.7,
+                },
+              ],
+              activeItemId: "stale-response-split",
+              systemTabs: {
+                history: null,
+                settings: {
+                  id: "settings",
+                  kind: "settings",
+                  name: "Settings",
+                  lastPath: "/settings/general",
+                },
+              },
+            },
+          };
+          snapshot = {
+            ...snapshot,
+            revision: 3,
+            landingAccountChanged: true,
+            landingAdmissionId: undefined,
+            landingClearRevision: main.service.publishedClearRevision(),
+          };
+          act(() => fake.emitPerWindowSnapshot(snapshot));
+          if (transition === "account loss") {
+            await act(async () => {
+              delayedProjection.resolve(delayedSnapshot);
+              await delayedProjectionReturned.promise;
+            });
+            expect(useTabsStore.getState().items).not.toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ id: "stale-response-split" }),
+              ]),
+            );
+          }
+          expect(useTabsStore.getState().items).not.toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ id: "live-settings-split" }),
+            ]),
+          );
+          expect(useLandingDraftStore.getState().drafts).toEqual([]);
+          if (transition === "Clear") {
+            const admission = main.admissions.current();
+            snapshot = {
+              ...snapshot,
+              revision: 4,
+              landingAdmissionId:
+                admission.writeAdmissionId ?? admission.admissionId,
+            };
+            act(() => fake.emitPerWindowSnapshot(snapshot));
+            expect(useTabsStore.getState().items).not.toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ id: "live-settings-split" }),
+              ]),
+            );
+          }
+          return;
+        }
+
+        expect(useTabsStore.getState().items).toEqual([
+          expect.objectContaining({
+            id: "live-settings-split",
+            left: { kind: "tab", ref: settings },
+            right: { kind: "empty" },
+            focusedSide: "left",
+            routeBackingSide: "left",
+            leftRatio: 0.4,
+          }),
+        ]);
+        expect(useTabsStore.getState().activationHistory).toEqual([settings]);
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+        snapshot = { ...snapshot, revision: 3, landingRoutePending: false };
+        const heldLoad = main.bridge.heldLoads.at(0);
+        if (heldLoad === undefined)
+          throw new Error("preference load was not held");
+        main.bridge.releaseLoad(heldLoad.requestId);
+        await waitFor(() => {
+          expect(preferenceStorage.installedAccountPreferences()).toBe(
+            accountId,
+          );
+          expect(useTabsStore.getState().activeItemId).toBe(
+            "live-settings-split",
+          );
+          expect(desktopLandingRoutePending()).toBe(false);
+        });
+        expect(consumeDesktopRestoredRoute()).toBeNull();
+      } finally {
+        heldCapabilities.resolve(capabilities);
+        delayedProjection.resolve(snapshot);
+        for (const held of [...main.bridge.heldLoads])
+          main.bridge.releaseLoad(held.requestId);
+        cleanup();
+        preferenceStorage.bindAccountPreferences(accountBindingBefore);
+        useAuthStore.setState(authBefore, true);
+        await main.close();
+      }
+    },
+  );
+
+  it("reads B's admitted projection again when the first read after B binds fails", async () => {
+    const main = await DesktopStateTestMain.create();
+    const fake = createDesktopWindowsBridge();
+    const authBefore = useAuthStore.getState();
+    const accountBindingBefore = preferenceStorage.boundAccountPreferences();
+    const draftId = "admitted-after-failed-read";
+    main.setSignedIn("account-b", "synthetic-account-b");
+    await preferenceStorage.openDesktopPreferences(main.bridge);
+    const admission = main.admissions.current();
+    const projection: DesktopPerWindowSnapshot = {
+      ...emptyPerWindowSnapshot(),
+      landingDrafts: [
+        {
+          id: draftId,
+          content: landingDesktopContent(
+            "synthetic content after a failed read",
+          ),
+          selection: null,
+          lastTouchedAt: 1,
+          settings: null,
+          workspace: null,
+          closed: false,
+        },
+      ],
+      activeLandingDraftId: draftId,
+      activeRoute: `/draft/${draftId}`,
+      landingAdmissionId: admission.admissionId,
+      revision: 1,
+    };
+    let failNextRead = false;
+    const bridge: DesktopWindowsBridge = {
+      ...fake.bridge,
+      perWindowState: {
+        ...fake.bridge.perWindowState,
+        get: () => {
+          if (!failNextRead) return Promise.resolve(projection);
+          failNextRead = false;
+          return Promise.reject(new Error("synthetic read failure"));
+        },
+      },
+    };
+
+    try {
+      preferenceStorage.bindAccountPreferences({
+        accountId: "account-a",
+        legacyEmail: null,
+      });
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "account-a",
+          userName: "Account A",
+          email: "account-a-contact",
+        },
+        contextMetadata: { userId: "account-a", username: "Account A" },
+      });
+      render(
+        <RunnerHostProvider runnerHost={createRunnerHostWithWindows(bridge)}>
+          <WindowsBridgeProvider>
+            <HydrationProbe />
+            <LandingDraftVisibilityProbe draftId={draftId} />
+          </WindowsBridgeProvider>
+        </RunnerHostProvider>,
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId("hydration-state").textContent).toBe(
+          "hydrated",
+        );
+      });
+      expect(screen.getByTestId("account-draft-tab").textContent).toBe(
+        "hidden",
+      );
+
+      failNextRead = true;
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "account-b",
+          userName: "Account B",
+          email: "account-b-contact",
+        },
+        contextMetadata: { userId: "account-b", username: "Account B" },
+      });
+      preferenceStorage.bindAccountPreferences({
+        accountId: "account-b",
+        legacyEmail: null,
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("account-draft-tab").textContent).toBe(
+          draftId,
+        );
+      });
+      expect(failNextRead).toBe(false);
+    } finally {
+      cleanup();
+      preferenceStorage.bindAccountPreferences(accountBindingBefore);
+      useAuthStore.setState(authBefore, true);
+      await main.close();
+    }
+  });
+
+  it("keeps a live edit and its owed projection through a same-account view renewal while preferences reload", async () => {
+    const main = await DesktopStateTestMain.create();
+    const diskPath = join(main.directory, "desktop-windows.json");
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const windowId = main.bridge.windowId;
+    const accountId = "synthetic-view-renewal-account";
+    const draftId = "live-draft-during-view-renewal";
+    const originalText = "saved before view renewal";
+    const editedText = "edited while preference reload is held";
+    const authBefore = useAuthStore.getState();
+    const accountBindingBefore = preferenceStorage.boundAccountPreferences();
+    const disk = new DesktopStateStore({ filePath: diskPath, logger });
+    let stopAccounts: (() => void) | null = null;
+    let stopWindowEvents: (() => void) | null = null;
+    const heldProjectionPatch = createDeferred<DesktopPerWindowStatePatch>();
+    let holdNextProjection = false;
+    const updateStarted = createDeferred<void>();
+    const releaseUpdate = createDeferred<void>();
+    const sentPatches: DesktopPerWindowStatePatch[] = [];
+
+    try {
+      await disk.load();
+      disk.bindClearFence(main.service);
+      const perWindow = new PerWindowState(disk);
+      stopAccounts = perWindow.followAccounts(main.admissions);
+      main.attachSavedLandingWindows(perWindow, disk);
+
+      main.setSignedIn(accountId, "Synthetic account");
+      await preferenceStorage.openDesktopPreferences(main.bridge);
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: accountId,
+          userName: "Synthetic account",
+          email: "Synthetic identity",
+        },
+        contextMetadata: { userId: accountId, username: "Synthetic account" },
+      });
+      preferenceStorage.bindAccountPreferences({
+        accountId,
+        legacyEmail: null,
+      });
+      await waitFor(() => {
+        expect(preferenceStorage.installedAccountPreferences()).toBe(accountId);
+      });
+
+      const initialAdmission = main.admissions.current();
+      const initialWriteAdmission =
+        initialAdmission.writeAdmissionId ?? initialAdmission.admissionId;
+      expect(
+        main.admissions.bind(
+          windowId,
+          initialAdmission.admissionId,
+          accountId,
+          initialAdmission.clearRevision ?? 0,
+        ),
+      ).toBe(true);
+      expect(
+        await perWindow.bindLandingAccount(
+          windowId,
+          accountId,
+          initialAdmission.admissionId,
+        ),
+      ).toBe(true);
+      await perWindow.update(windowId, {
+        landingAdmissionId: initialWriteAdmission,
+        landingDrafts: [
+          {
+            id: draftId,
+            content: landingDesktopContent(originalText),
+            selection: null,
+            lastTouchedAt: 1,
+            settings: null,
+            workspace: null,
+            closed: false,
+          },
+        ],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+      await disk.flush();
+      const initialProjection = perWindow.landingProjection(windowId);
+      expect(main.admissions.current().accountId).toBe(accountId);
+      expect(
+        main.admissions.canWrite(
+          windowId,
+          accountId,
+          initialAdmission.admissionId,
+        ),
+      ).toBe(true);
+      expect(useAuthStore.getState().profile?.userId).toBe(accountId);
+      expect(preferenceStorage.boundAccountPreferences()?.accountId).toBe(
+        accountId,
+      );
+      expect(preferenceStorage.desktopWriteAdmission()?.accountId).toBe(
+        accountId,
+      );
+      expect(initialProjection).toMatchObject({
+        landingAdmissionId: initialWriteAdmission,
+        landingDrafts: [
+          { id: draftId, content: landingDesktopContent(originalText) },
+        ],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      });
+
+      const fake = createDesktopWindowsBridge();
+      const bridge: DesktopWindowsBridge = {
+        ...fake.bridge,
+        authSession: {
+          ...fake.bridge.authSession,
+          get: () =>
+            Promise.resolve({
+              status: "signed-in",
+              token: "synthetic-renderer-token",
+              profile: {
+                userId: accountId,
+                userName: "Synthetic account",
+                email: "Synthetic identity",
+              },
+              credentialVersion: 0,
+            }),
+        },
+        perWindowState: {
+          ...fake.bridge.perWindowState,
+          get: () => Promise.resolve(perWindow.landingProjection(windowId)),
+          update: async (patch) => {
+            sentPatches.push(patch);
+            if (holdNextProjection) {
+              holdNextProjection = false;
+              heldProjectionPatch.resolve(patch);
+              updateStarted.resolve(undefined);
+              await releaseUpdate.promise;
+            }
+            return perWindow.update(windowId, patch);
+          },
+          onChange: (handler) => {
+            const listener: Parameters<typeof perWindow.on>[1] = (change) => {
+              if (change.windowId === windowId) handler(change.snapshot);
+            };
+            perWindow.on("change", listener);
+            return {
+              dispose: () => perWindow.off("change", listener),
+            };
+          },
+        },
+      };
+
+      render(
+        <RunnerHostProvider runnerHost={createRunnerHostWithWindows(bridge)}>
+          <WindowsBridgeProvider>
+            <HydrationProbe />
+            <LandingDraftVisibilityProbe draftId={draftId} />
+          </WindowsBridgeProvider>
+        </RunnerHostProvider>,
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId("hydration-state").textContent).toBe(
+          "hydrated",
+        );
+        expect(screen.getByTestId("account-draft-tab").textContent).toBe(
+          draftId,
+        );
+      });
+      expect(preferenceStorage.installedAccountPreferences()).toBe(accountId);
+
+      holdNextProjection = true;
+      act(() => {
+        useLandingDraftStore
+          .getState()
+          .setDraftContent(draftId, landingTextContent(editedText), null);
+      });
+      const owedEdit = flushActiveDesktopPerWindowProjection();
+      owedEdit.catch(() => undefined);
+      await updateStarted.promise;
+      const capturedPatch = await heldProjectionPatch.promise;
+      expect(capturedPatch.landingAdmissionId).toBe(initialWriteAdmission);
+      expect(
+        useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId)
+          ?.content,
+      ).toEqual(landingTextContent(editedText));
+
+      main.bridge.holdNextLoad = true;
+      main.admissions.renewAccountView();
+      await main.bridge.waitForHeldLoadCount(1);
+      expect(preferenceStorage.installedAccountPreferences()).toBeNull();
+      expect(preferenceStorage.desktopWriteAdmission()?.accountId).toBe(
+        accountId,
+      );
+
+      const renewedAdmission = main.admissions.current();
+      expect(renewedAdmission.writeAdmissionId).toBe(initialWriteAdmission);
+      expect(
+        main.admissions.bind(
+          windowId,
+          renewedAdmission.admissionId,
+          accountId,
+          renewedAdmission.clearRevision ?? 0,
+        ),
+      ).toBe(true);
+      const mainEvent = createDeferred<DesktopPerWindowSnapshot>();
+      const observeMainEvent: Parameters<typeof perWindow.on>[1] = (change) => {
+        if (
+          change.windowId === windowId &&
+          change.origin === "landing-restore" &&
+          change.snapshot.landingAdmissionId === initialWriteAdmission
+        )
+          mainEvent.resolve(change.snapshot);
+      };
+      perWindow.on("change", observeMainEvent);
+      stopWindowEvents = () => perWindow.off("change", observeMainEvent);
+      expect(
+        await perWindow.bindLandingAccount(
+          windowId,
+          accountId,
+          renewedAdmission.admissionId,
+        ),
+      ).toBe(true);
+      const renewedMainSnapshot = await mainEvent.promise;
+      expect(renewedMainSnapshot.landingAdmissionId).toBe(
+        initialWriteAdmission,
+      );
+      expect(renewedMainSnapshot.landingDrafts).toMatchObject([
+        { id: draftId, content: landingDesktopContent(originalText) },
+      ]);
+      expect(
+        useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId)
+          ?.content,
+      ).toEqual(landingTextContent(editedText));
+
+      const heldLoad = main.bridge.heldLoads.at(0);
+      if (heldLoad === undefined)
+        throw new Error("preference reload was not held");
+      main.bridge.releaseLoad(heldLoad.requestId);
+      await waitFor(() => {
+        expect(preferenceStorage.installedAccountPreferences()).toBe(accountId);
+      });
+
+      releaseUpdate.resolve(undefined);
+      await owedEdit;
+      await flushActiveDesktopPerWindowProjection();
+      await disk.flush();
+      expect(
+        sentPatches.filter(
+          ({ landingDraftEdits }) => (landingDraftEdits?.length ?? 0) > 0,
+        ),
+      ).toHaveLength(1);
+      expect(capturedPatch.landingDraftEdits).toMatchObject([
+        {
+          kind: "set",
+          draftId,
+          fields: { content: landingDesktopContent(editedText) },
+        },
+      ]);
+      expect(
+        perWindow.get(windowId).landingDrafts.find(({ id }) => id === draftId)
+          ?.content,
+      ).toEqual(landingDesktopContent(editedText));
+      expect(
+        useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId)
+          ?.content,
+      ).toEqual(landingTextContent(editedText));
+    } finally {
+      releaseUpdate.resolve(undefined);
+      for (const load of [...main.bridge.heldLoads])
+        main.bridge.releaseLoad(load.requestId);
+      stopWindowEvents?.();
+      stopAccounts?.();
+      cleanup();
+      preferenceStorage.bindAccountPreferences(accountBindingBefore);
+      useAuthStore.setState(authBefore, true);
+      await disk.flush();
+      await main.close();
+    }
+  });
 });
 
 function resetStores(): void {
@@ -2226,7 +3213,7 @@ function resetStores(): void {
   setActiveDesktopPerWindowProjectionBridge(null);
   setDesktopEpicOwnershipBridge(null);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  resetLandingDraftsForTests();
   useTabsStore.setState({ ...emptyTabStripLayout(), stripOrder: [] });
   useAuthStore.setState({
     status: "signed-out",

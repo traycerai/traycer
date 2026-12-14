@@ -200,6 +200,7 @@ describe("chat links in a chat read from Traycer cloud", () => {
           line: null,
           col: null,
           isDirectory: false,
+          mustExist: false,
         }}
       />,
     );
@@ -230,6 +231,7 @@ describe("chat links in a chat read from Traycer cloud", () => {
           line: null,
           col: null,
           isDirectory: false,
+          mustExist: false,
         }}
       />,
     );
@@ -262,6 +264,7 @@ describe("chat links in a chat read from Traycer cloud", () => {
           line: null,
           col: null,
           isDirectory: false,
+          mustExist: false,
         }}
       />,
     );

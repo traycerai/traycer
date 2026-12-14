@@ -1182,6 +1182,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.windowSetDocumentEdited,
           RunnerHostInvoke.windowSetContentProtection,
           RunnerHostInvoke.diagnosticsGetMetrics,
+          RunnerHostInvoke.diagnosticsGetAppMetrics,
           RunnerHostInvoke.diagnosticsTakeHeapSnapshot,
           RunnerHostInvoke.diagnosticsMeasureJsHeaps,
           RunnerHostInvoke.diagnosticsTraceStart,
@@ -1248,6 +1249,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewPagePromptAnswer,
           RunnerHostInvoke.browserViewPasskeyPickerAnswer,
           RunnerHostInvoke.browserViewAgentFocusReport,
+          RunnerHostInvoke.browserViewWaitForGuestFrame,
           RunnerHostInvoke.browserViewAttachSurface,
           RunnerHostInvoke.browserViewDetachSurface,
           RunnerHostInvoke.browserViewControlElectronTab,
@@ -8010,8 +8012,6 @@ exit 1
     const perWindowState = new PerWindowState(null);
     perWindowState.bindDeliveredLandingDrafts({
       retiredState: () => "unknown",
-      sentFingerprints: () => new Set(),
-      latestSendSequence: () => null,
       retirementReady: () => false,
       deliveryRevision: () => 0,
       removalsWritten: () => undefined,

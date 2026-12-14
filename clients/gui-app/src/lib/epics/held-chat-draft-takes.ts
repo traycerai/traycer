@@ -36,6 +36,10 @@ import {
   type InitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { flushLandingDraftProjection } from "@/stores/home/landing-draft-store";
+import {
+  usePendingSandboxSendStore,
+  type PendingSandboxSend,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 
 type HeldChatDraftTakesDeps = Pick<
   HeldLandingSendsDeps,
@@ -69,6 +73,7 @@ export function startHeldChatDraftTakes(
     for (const take of takes) {
       const key = takeKey(take);
       if (inFlight.has(key)) continue;
+      const acceptedSandbox = acceptedSandboxOpening(take);
       const current = (): boolean => {
         if (driver.signal.aborted || localDraftAccount() !== accountId)
           return false;
@@ -83,12 +88,23 @@ export function startHeldChatDraftTakes(
       };
       if (
         !take.returned &&
-        (requested.has(key) || !take.initialCreate || take.queueEdit)
+        (requested.has(key) ||
+          (!take.initialCreate && !acceptedSandbox) ||
+          take.queueEdit)
       )
         continue;
       inFlight.add(key);
       if (!take.returned) requested.add(key);
       const run = async (): Promise<void> => {
+        if (acceptedSandbox) {
+          await confirmAcceptedSandboxOpening(
+            take,
+            deps,
+            current,
+            driver.signal,
+          );
+          return;
+        }
         // An older or replaced handoff cannot prove the original time.
         const openingSentAt = take.returned
           ? null
@@ -197,6 +213,15 @@ export function startHeldChatDraftTakes(
   });
   const stopClients = deps.subscribeClientChanges?.(reachable);
   const stopHandoffs = useInitialChatHandoffStore.subscribe(schedule);
+  const stopSandboxSends = usePendingSandboxSendStore.subscribe(
+    (state, previous) => {
+      if (
+        acceptedSandboxChats(state.sends) !==
+        acceptedSandboxChats(previous.sends)
+      )
+        schedule();
+    },
+  );
   schedule();
   return () => {
     driver.abort();
@@ -204,7 +229,57 @@ export function startHeldChatDraftTakes(
     stopAuth();
     stopClients?.();
     stopHandoffs();
+    stopSandboxSends();
   };
+}
+
+function acceptedSandboxChats(
+  sends: Readonly<Record<string, PendingSandboxSend>>,
+): string {
+  return JSON.stringify(
+    Object.values(sends).flatMap((send) =>
+      send.delivery === null ? [] : [send.delivery.chatId],
+    ),
+  );
+}
+
+/**
+ * Main tracks a sandbox chat's opening as no initial create: the pending send
+ * owns its return. Once that send's create was accepted, its row is delivered
+ * and only the opening's delivered receipt can still be owed.
+ */
+function acceptedSandboxOpening(take: ChatDraftTakeProjection): boolean {
+  if (take.returned || take.initialCreate || take.queueEdit) return false;
+  const { accountId, hostId, epicId, chatId } = take.scope;
+  return Object.values(usePendingSandboxSendStore.getState().sends).some(
+    (send) =>
+      send.userId === accountId &&
+      send.epicId === epicId &&
+      send.delivery?.hostId === hostId &&
+      send.delivery.chatId === chatId,
+  );
+}
+
+/**
+ * A replica match proves delivery even if the receipt never reached main.
+ * Retry while main still holds the take, without returning the accepted draft.
+ */
+async function confirmAcceptedSandboxOpening(
+  take: ChatDraftTakeProjection,
+  deps: HeldChatDraftTakesDeps,
+  current: () => boolean,
+  signal: AbortSignal,
+): Promise<void> {
+  for (let attempt = 0; current(); attempt += 1) {
+    const client = deps.clientFor(take.scope.hostId);
+    if (
+      client !== null &&
+      (await confirmOpeningMessage(take, client, current)) &&
+      !current()
+    )
+      return;
+    await waitForLandingSendRetry(attempt, signal);
+  }
 }
 
 function takeKey(take: ChatDraftTakeProjection): string {

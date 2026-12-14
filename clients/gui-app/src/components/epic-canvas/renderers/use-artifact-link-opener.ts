@@ -340,6 +340,7 @@ function markdownFileLink(
     line: link.line,
     col: link.col,
     isDirectory: false,
+    mustExist: false,
   };
 }
 
@@ -436,7 +437,7 @@ export function useArtifactTreeOnlyOpener(args: {
       void resolveAndOpenArtifactRelativeHref(
         chatDeps,
         newLifecycle(),
-        { path, line: null, col: null, isDirectory: false },
+        { path, line: null, col: null, isDirectory: false, mustExist: false },
         {
           epicId: args.epicId,
           selfFolderChain: folderChain,

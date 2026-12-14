@@ -61,6 +61,7 @@ describe("a bare artifact path in agent-reference markdown", () => {
       line: null,
       col: null,
       isDirectory: false,
+      mustExist: false,
     });
   });
 });

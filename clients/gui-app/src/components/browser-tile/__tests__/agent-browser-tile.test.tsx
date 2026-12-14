@@ -13,6 +13,19 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  OpenViewBinding,
+  OpenViewConfirmation,
+} from "@traycer/protocol/host/open-view";
+import {
+  FakeStreamClient,
+  type FakeStreamSession,
+} from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import {
+  TaskAdmission,
+  TaskPresentationContext,
+} from "@/lib/registries/task-presentation";
+import { BrowserNativeRecoveryContext } from "@/components/browser-tile/browser-tile-placement-context";
 import {
   ElectronTabSurface,
   settleMatchesLatch,
@@ -2578,3 +2591,346 @@ function tabStatus(
     navigationAttempt,
   };
 }
+
+describe("native task frame recovery", () => {
+  const admissions: TaskAdmission[] = [];
+  let stopPrompts: (() => void) | null = null;
+
+  function createTileTaskAdmission(canWrite: boolean): {
+    readonly admission: TaskAdmission;
+    readonly session: FakeStreamSession;
+  } {
+    const client = new FakeStreamClient(true);
+    const admission = new TaskAdmission({
+      epicId: "epic-1",
+      hostId: "host-1",
+      userId: "viewer-1",
+      transport: null,
+      retained: client,
+      changed: () => undefined,
+    });
+    admissions.push(admission);
+    const session = client.sessions.at(0);
+    if (session === undefined) {
+      throw new Error("expected TaskAdmission stream");
+    }
+    session.negotiatedSchemaVersion = { major: 1, minor: 0 };
+    const binding: OpenViewBinding = {
+      attemptId: "attempt-1",
+      viewId: "view-1",
+    };
+    const confirmation: OpenViewConfirmation = {
+      kind: "openViewConfirmed",
+      hasBinaryPayload: false,
+      confirmationId: "conf-1",
+      binding,
+      subscriberId: "sub-1",
+      readId: null,
+      cut: { revision: "1", anchor: "state", window: 0, empty: false },
+    };
+    session.emit(
+      {
+        kind: "reserved",
+        hasBinaryPayload: false,
+        binding,
+        subscriberId: "sub-1",
+        readId: null,
+        preview: null,
+      },
+      null,
+    );
+    session.emit(
+      {
+        kind: "granted",
+        hasBinaryPayload: false,
+        binding,
+        sequence: 0,
+        remainingMs: 15_000,
+        canDraft: false,
+        home: { kind: "local", hostId: "host-1", generation: 1 },
+        environmentId: null,
+      },
+      null,
+    );
+    admission.opening.confirm(confirmation);
+    admission.appliedSnapshot(binding.attemptId, "1");
+    const confirmed = admission.presentation.confirmation;
+    if (confirmed === null) {
+      throw new Error("expected confirmed task admission");
+    }
+    admission.painted(confirmed);
+    session.emit(
+      {
+        kind: "ready",
+        hasBinaryPayload: false,
+        binding,
+        confirmationId: "conf-1",
+        canWrite,
+      },
+      null,
+    );
+    return { admission, session };
+  }
+
+  beforeEach(() => {
+    state.certificateError = null;
+    state.hostLabel = "Studio Mac";
+    state.visible = true;
+    state.bridge = new TestBridge();
+    state.chromeInputs = [];
+    state.sessions = liveSessions();
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    while (admissions.length > 0) {
+      admissions.pop()?.close("test");
+    }
+    stopPrompts?.();
+    stopPrompts = null;
+    cleanup();
+    stopGuestHost?.();
+    stopGuestHost = null;
+    resetPrimaryFocusCoordinatorForTests();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("renders reachable Open chat on bindSurface attachment error and dead status without duplicating GuestReconnect", async () => {
+    const bridge = state.bridge;
+    if (bridge === null) throw new Error("bridge missing");
+    const openChat = vi.fn();
+    const view = renderWithQueryClient(
+      <BrowserNativeRecoveryContext
+        value={
+          <button type="button" onClick={openChat}>
+            Open chat
+          </button>
+        }
+      >
+        {surfaceElement(
+          NODE,
+          createBinding(() =>
+            Promise.reject(new Error("surface attach rejected")),
+          ),
+        )}
+      </BrowserNativeRecoveryContext>,
+    );
+
+    expect(await screen.findByText("Browser tab unavailable")).toBeTruthy();
+    expect(screen.getByText("surface attach rejected")).toBeTruthy();
+    expect(document.querySelector("[data-open-fallback]")).toBeNull();
+    const openChatAfterAttachError = screen.getByRole("button", {
+      name: "Open chat",
+    });
+    const attachErrorLayer = openChatAfterAttachError.closest("[aria-hidden]");
+    expect(attachErrorLayer?.getAttribute("aria-hidden")).toBe("false");
+    expect(attachErrorLayer?.className).toContain("opacity-100");
+    expect(attachErrorLayer?.className).toContain("pointer-events-auto");
+    fireEvent.click(openChatAfterAttachError);
+    expect(openChat).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      <BrowserNativeRecoveryContext
+        value={
+          <button type="button" onClick={openChat}>
+            Open chat
+          </button>
+        }
+      >
+        {surfaceElement(NODE, createRecordingBinding())}
+      </BrowserNativeRecoveryContext>,
+    );
+    await act(() => Promise.resolve());
+    act(() => {
+      bridge.emitStatus(tabStatus("dead", "native guest crashed", 1));
+    });
+
+    expect(screen.getByText("Browser tab unavailable")).toBeTruthy();
+    expect(screen.getByText("native guest crashed")).toBeTruthy();
+    expect(document.querySelector("[data-open-fallback]")).toBeNull();
+    const openChatAfterDead = screen.getByRole("button", { name: "Open chat" });
+    const deadLayer = openChatAfterDead.closest("[aria-hidden]");
+    expect(deadLayer?.getAttribute("aria-hidden")).toBe("false");
+    expect(deadLayer?.className).toContain("opacity-100");
+    expect(deadLayer?.className).toContain("pointer-events-auto");
+    fireEvent.click(openChatAfterDead);
+    expect(openChat).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a rejected retained frame masked and offers Retry and Open chat beside an independent prompt", async () => {
+    state.realChrome = true;
+    const bridge = state.bridge;
+    if (bridge === null) throw new Error("bridge missing");
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class ImmediateIntersectionObserver implements IntersectionObserver {
+        readonly root = null;
+        readonly rootMargin = "";
+        readonly scrollMargin = "";
+        readonly thresholds: readonly number[] = [];
+        private readonly callback: IntersectionObserverCallback;
+
+        constructor(callback: IntersectionObserverCallback) {
+          this.callback = callback;
+        }
+
+        observe(target: Element): void {
+          const rect = new DOMRect(0, 0, 800, 600);
+          this.callback(
+            [
+              {
+                boundingClientRect: rect,
+                intersectionRatio: 1,
+                intersectionRect: rect,
+                isIntersecting: true,
+                rootBounds: null,
+                target,
+                time: 0,
+              },
+            ],
+            this,
+          );
+        }
+
+        unobserve(): void {}
+        disconnect(): void {}
+        takeRecords(): IntersectionObserverEntry[] {
+          return [];
+        }
+      },
+    );
+    const guestBridge = mountGuestForTile();
+    const waitForGuestFrame = vi
+      .spyOn(guestBridge, "waitForGuestFrame")
+      .mockResolvedValue(false);
+    stopPrompts = startPagePrompts(guestBridge);
+    const { admission } = createTileTaskAdmission(true);
+    const openChat = vi.fn();
+    const control = vi.fn(() => Promise.resolve());
+    const binding = { ...createRecordingBinding(), control };
+
+    renderWithQueryClient(
+      <TaskPresentationContext value={admission.presentation}>
+        <BrowserNativeRecoveryContext
+          value={<button onClick={openChat}>Open chat</button>}
+        >
+          {surfaceElement(NODE, binding)}
+        </BrowserNativeRecoveryContext>
+      </TaskPresentationContext>,
+    );
+    await waitFor(() => expect(state.events).toContain("bind"));
+    act(() => bridge.emitStatus(tabStatus("ready", null, 1)));
+    await waitFor(() => expect(waitForGuestFrame).toHaveBeenCalledOnce());
+
+    const wrapper = queryTileGuestWrapper();
+    expect(wrapper.getAttribute("data-browser-guest-state")).toBe("waiting");
+    expect(wrapper.inert).toBe(true);
+    expect(
+      wrapper.querySelector("webview")?.getAttribute("elementtiming"),
+    ).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("No new frame");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open chat" }));
+    expect(openChat).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(waitForGuestFrame).toHaveBeenCalledTimes(2));
+    expect(control).not.toHaveBeenCalled();
+    expect(wrapper.inert).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(control).toHaveBeenCalledWith({ kind: "reload" }, "tileChrome");
+
+    act(() =>
+      guestBridge.emitPagePromptChange({
+        kind: "opened",
+        registrationId: "registration-1",
+        promptId: "prompt-frame-rejected",
+        message: "Confirm action?",
+        defaultValue: "",
+      }),
+    );
+    expect(
+      browserGuestOverlay("registration-1")?.contains(
+        screen.getByText("Confirm action?"),
+      ),
+    ).toBe(true);
+    expect(wrapper.inert).toBe(true);
+  });
+
+  it("renders reachable Open chat on stalled navigation and hides the dead status overlay behind a certificate interstitial", async () => {
+    vi.useFakeTimers();
+    const bridge = state.bridge;
+    if (bridge === null) throw new Error("bridge missing");
+    mountGuestForTile();
+    const openChat = vi.fn();
+    const { admission, session } = createTileTaskAdmission(true);
+
+    renderWithQueryClient(
+      <TaskPresentationContext value={admission.presentation}>
+        <BrowserNativeRecoveryContext
+          value={
+            <button type="button" onClick={openChat}>
+              Open chat
+            </button>
+          }
+        >
+          {surfaceElement(NODE, createRecordingBinding())}
+        </BrowserNativeRecoveryContext>
+      </TaskPresentationContext>,
+    );
+    await act(() => Promise.resolve());
+
+    for (const sequence of [1, 2, 3]) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      session.emit(
+        {
+          kind: "granted",
+          hasBinaryPayload: false,
+          binding: { attemptId: "attempt-1", viewId: "view-1" },
+          sequence,
+          remainingMs: 15_000,
+          canDraft: false,
+          home: { kind: "local", hostId: "host-1", generation: 1 },
+          environmentId: null,
+        },
+        null,
+      );
+    }
+
+    expect(screen.getByText("This page did not load")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(document.querySelector("[data-open-fallback]")).toBeNull();
+    const openChatOnStall = screen.getByRole("button", { name: "Open chat" });
+    const stallLayer = openChatOnStall.closest("[aria-hidden]");
+    expect(stallLayer?.getAttribute("aria-hidden")).toBe("false");
+    expect(stallLayer?.className).toContain("opacity-100");
+    expect(stallLayer?.className).toContain("pointer-events-auto");
+    fireEvent.click(openChatOnStall);
+    expect(openChat).toHaveBeenCalledTimes(1);
+
+    state.certificateError = certificateErrorFixture();
+    act(() => {
+      bridge.emitStatus(
+        tabStatus("dead", BROWSER_VIEW_CERTIFICATE_ERROR_REASON, 1),
+      );
+    });
+
+    const proceed = screen.getByRole("button", {
+      name: "Proceed for this origin",
+    });
+    expect(browserGuestOverlay("registration-1")?.contains(proceed)).toBe(true);
+    expect(screen.queryByText("Browser tab unavailable")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open chat" })).toBeNull();
+    const hiddenLayer = screen.getByText("Loading").closest("[aria-hidden]");
+    expect(hiddenLayer?.getAttribute("aria-hidden")).toBe("true");
+    expect(hiddenLayer?.className).toContain("opacity-0");
+    expect(hiddenLayer?.className).toContain("pointer-events-none");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  });
+});

@@ -5,7 +5,12 @@ import type {
   PrLightItem,
 } from "@traycer/protocol/host/pr-schemas";
 import { Button } from "@/components/ui/button";
+import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { cn } from "@/lib/utils";
+import {
+  COURIER_TAP_RING,
+  courierBubbleTabIndex,
+} from "@/components/courier/use-courier-touch-line";
 
 /** The frame a card under a bot bubble is drawn in, on the bot's hairline. */
 function CourierCard(props: {
@@ -67,14 +72,6 @@ export const COURIER_BOT_BUBBLE = "rounded-4xl border border-input px-4 py-3";
 export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
 
 /**
- * A tapped bubble's ring, on a touch screen, where it is what holds the
- * bubble's actions open. Drawn inside the edge, because a list row paints
- * only inside its own box and a bubble can start at its row's top.
- */
-export const COURIER_TAP_RING =
-  "pointer-coarse:group-focus-within/courier-bubble:ring-2 pointer-coarse:group-focus-within/courier-bubble:ring-inset pointer-coarse:group-focus-within/courier-bubble:ring-info-foreground/80";
-
-/**
  * A bubble's widest, off a touch screen, where its actions stand beside it:
  * the room the strip needs (`rail`) is kept free in its column, down to a
  * 13rem reading width, and the bubble never exceeds its own cap (`share` of
@@ -90,9 +87,9 @@ export const COURIER_PERSON_BUBBLE_WIDTH =
 
 /**
  * The bot's message bubble, on the left. A `focusable` one takes focus from a
- * click or tap, not from Tab: on a touch screen holding focus is what shows
- * the actions in the line under it. With a mouse only a key's focus shows
- * them, so a click leaves nothing showing once the pointer goes.
+ * click or tap, so a key can move on from it, and from Tab only on a touch
+ * screen (`courierBubbleTabIndex`). With a mouse only a key's focus shows its
+ * actions, so a click leaves nothing showing once the pointer goes.
  *
  * Its text is set closer than the transcript's prose, and its inline code is
  * a tint inside the sentence (`[data-courier-bubble]` in `index.css`). The
@@ -108,12 +105,13 @@ export function CourierBotBubble(props: {
   readonly children: ReactNode;
 }) {
   const { ref, focusable, besideActions, children } = props;
+  const touch = useCourierTouchLine();
   return (
     <div
       ref={ref}
       data-courier-bubble=""
       data-courier-bubble-box={focusable ? "" : undefined}
-      tabIndex={focusable ? -1 : undefined}
+      tabIndex={focusable ? courierBubbleTabIndex(touch) : undefined}
       className={cn(
         "w-fit min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
         besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
@@ -122,8 +120,9 @@ export function CourierBotBubble(props: {
         // `SHOWN_WHILE_POINTED` in courier-bubble-actions.tsx decides.
         focusable &&
           cn(
-            "transition-colors pointer-fine:hover:border-foreground/25 pointer-fine:focus-visible:border-foreground/25",
-            "pointer-fine:group-has-[[data-courier-line]:hover]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_:focus-visible]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_[data-state=open]]/courier-bubble:border-foreground/25",
+            "transition-colors pointer-fine:not-in-[[data-courier-menu-open]]:hover:border-foreground/25 pointer-fine:focus-visible:border-foreground/25",
+            "pointer-fine:not-in-[[data-courier-menu-open]]:group-has-[[data-courier-line]:hover]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_:focus-visible]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_[data-state=open]]/courier-bubble:border-foreground/25",
+            "pointer-fine:not-in-[[data-courier-menu-open]]:in-[[data-courier-row-box]:hover]:border-foreground/25",
             COURIER_TAP_RING,
           ),
       )}

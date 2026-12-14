@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { X } from "lucide-react";
+import { courierReplyExcerpt } from "@/components/courier/courier-reply-quote";
 import { useCourierQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { Button } from "@/components/ui/button";
@@ -31,7 +32,7 @@ export function CourierReplyBar(props: {
   const replyKey = useMemo(() => ({ hostId, chatId }), [chatId, hostId]);
   const reply = useCourierReply(replyKey);
   const excerpt = useMentionNamesInText(
-    reply === null ? "" : replyExcerpt(reply.text),
+    reply === null ? "" : courierReplyExcerpt(reply),
     "kept",
   );
   const quoteColor = useCourierQuoteColor(chatId);
@@ -114,22 +115,4 @@ function CourierReplyAuthorMark(props: { readonly chatId: string }): ReactNode {
       fallback={null}
     />
   );
-}
-
-/**
- * The message as running text: its lines joined, without the marks that
- * start a heading, quote or list item, or the backticks and bold marks inside
- * a line. Underscores and slashes stay, so a path reads as written.
- */
-function replyExcerpt(text: string): string {
-  return text
-    .split(/\r\n?|\n/)
-    .map((line) =>
-      line
-        .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")
-        .replace(/`|\*\*/g, "")
-        .trim(),
-    )
-    .filter((line) => line.length > 0)
-    .join(" ");
 }

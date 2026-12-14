@@ -2336,17 +2336,6 @@ vi.mock(
   }),
 );
 vi.mock(
-  "@/components/settings/environment/environment-skills",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/settings/environment/environment-skills")
-    >()),
-    EnvironmentProviderSkillsTab: (props: { readonly providerId: string }) => (
-      <div data-testid="environment-skills-tab">{props.providerId}</div>
-    ),
-  }),
-);
-vi.mock(
   "@/components/settings/environment/configuration-source-boundary",
   () => ({
     ConfigurationSourceBoundary: (props: {
@@ -11976,10 +11965,9 @@ describe("<ProvidersSettingsPanel /> MCP and Skills tabs by pick", () => {
       screen.getByRole("textbox", { name: "Search skills" }),
     ).toBeDefined();
     expect(screen.queryByTestId("environment-mcp-tab")).toBeNull();
-    expect(screen.queryByTestId("environment-skills-tab")).toBeNull();
   });
 
-  it("draws Personal's servers and skills for the provider, inside Personal's boundary, on the Personal pick", () => {
+  it("draws Personal's servers for the provider inside Personal's boundary, and the computer's own Skills tab, on the Personal pick", () => {
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <TooltipProvider>
@@ -11996,10 +11984,7 @@ describe("<ProvidersSettingsPanel /> MCP and Skills tabs by pick", () => {
     expect(screen.queryByTestId("provider-mcp-tab")).toBeNull();
     selectTab("Skills");
     expect(
-      within(screen.getByTestId("boundary-personal")).getByTestId(
-        "environment-skills-tab",
-      ).textContent,
-    ).toBe("opencode");
-    expect(screen.queryByRole("textbox", { name: "Search skills" })).toBeNull();
+      screen.getByRole("textbox", { name: "Search skills" }),
+    ).toBeDefined();
   });
 });

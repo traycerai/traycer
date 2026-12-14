@@ -81,13 +81,6 @@ import { AppTelemetryBridge } from "@/providers/app-telemetry-bridge";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { createAppRouter, type AppRouter } from "@/router";
 import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
-import {
-  SelectedRestoredChatDraftContext,
-  useClaimedRestoredChatDraft,
-  useSelectedRestoredChatDraft,
-} from "@/lib/composer/restored-chat-draft";
-import { epicPathname } from "@/lib/routes";
-import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 // Side-effect import: installs the WCO → `.wco` class bridge at module
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
@@ -101,7 +94,7 @@ import { appLogger, describeLogError } from "@/lib/logger";
 startMainThreadBlockProbe();
 markStartupFirstPaint();
 import { QueryClientProvider } from "@tanstack/react-query";
-import { RouterProvider, useRouterState } from "@tanstack/react-router";
+import { RouterProvider } from "@tanstack/react-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { LazyMotion, domMax } from "motion/react";
@@ -305,36 +298,15 @@ function AppHostReadinessController(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const startPageShown = useStartPageShown(props.router);
-  const restoredDraft = useSelectedRestoredChatDraft();
-  const pathname = useRouterState({
-    router: props.router,
-    select: (state) => state.location.pathname,
-  });
-  const onboardingDone = useOnboardingStore(
-    (state) => state.completedAt !== null,
-  );
-  const matchesRestoredRoute =
-    onboardingDone &&
-    restoredDraft !== null &&
-    pathname ===
-      epicPathname({
-        epicId: restoredDraft.tile.epicId,
-        tabId: restoredDraft.tile.viewTabId,
-      });
-  const claimedRestore = useClaimedRestoredChatDraft(
-    matchesRestoredRoute ? restoredDraft : null,
-  );
   return (
-    <SelectedRestoredChatDraftContext value={claimedRestore}>
-      <HostReadinessControllerProvider
-        onConfigureShell={props.onConfigureShell}
-        onOpenSettings={props.onOpenSettings}
-        startPageShown={startPageShown}
-        restoredChatShown={claimedRestore !== null}
-      >
-        {props.children}
-      </HostReadinessControllerProvider>
-    </SelectedRestoredChatDraftContext>
+    <HostReadinessControllerProvider
+      onConfigureShell={props.onConfigureShell}
+      onOpenSettings={props.onOpenSettings}
+      startPageShown={startPageShown}
+      restoredChatShown={false}
+    >
+      {props.children}
+    </HostReadinessControllerProvider>
   );
 }
 

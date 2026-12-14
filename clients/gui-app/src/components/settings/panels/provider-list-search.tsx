@@ -17,7 +17,8 @@ import { isProviderListSearchActive } from "./provider-list-search-filter";
 export function ProviderListSearch(props: {
   readonly query: string;
   readonly onQueryChange: (query: string) => void;
-  readonly resultCount: number;
+  /** Null while there is no list to count, so no result is announced. */
+  readonly resultCount: number | null;
   readonly resourceLabel: string;
 }): ReactNode {
   const active = isProviderListSearchActive(props.query);
@@ -77,10 +78,10 @@ export function ProviderListSearchEmptyState(props: {
 
 function providerListSearchStatusMessage(
   active: boolean,
-  count: number,
+  count: number | null,
   resourceLabel: string,
 ): string {
-  if (!active) return "";
+  if (!active || count === null) return "";
   if (count === 0) return `No ${resourceLabel.toLowerCase()} match.`;
   return `${count} ${count === 1 ? resourceLabel.slice(0, -1) : resourceLabel} shown.`;
 }

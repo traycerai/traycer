@@ -1560,12 +1560,12 @@ function ResourceMonitorPanel(props: {
       <div
         ref={panelRef}
         {...{ [RESOURCE_MONITOR_PANEL_ATTRIBUTE]: "" }}
-        className="min-w-0"
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
         onPointerDownCapture={dismissSortMenuFromPanelClick}
         onClickCapture={swallowDismissedSortMenuClick}
         onKeyDownCapture={handlePanelKeyDown}
       >
-        <div className="border-b border-border/60 px-3.5 pb-3 pt-3">
+        <div className="shrink-0 border-b border-border/60 px-3.5 pb-3 pt-3">
           <div className="flex items-center justify-between gap-3">
             <h4 className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground">
               Resources
@@ -1705,7 +1705,7 @@ function ResourceMonitorPanel(props: {
           )}
         </div>
 
-        <div className="max-h-[min(58vh,36rem)] overflow-y-auto">
+        <div className="min-h-0 max-h-[min(58vh,36rem)] flex-1 overflow-y-auto">
           {search.desktopApp === null ? null : (
             <DesktopAppResourceSection
               app={search.desktopApp}

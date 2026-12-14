@@ -1,3 +1,4 @@
+import { noteChatBytes } from "@/lib/perf/task-open";
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -114,6 +115,14 @@ import {
 import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-transcript/row-context";
+import {
+  addOpeningRangeScope,
+  MAX_OPENING_OVERLAP_KEYS,
+  MAX_OPENING_RANGE_ATTEMPTS,
+  MAX_OPENING_RANGE_SCOPES,
+  nextOpeningRecoveryRange,
+  openingRangeKeys,
+} from "@/stores/chats/opening-range-recovery";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type {
   ChatAccumulatedFileChangeSummary,
@@ -128,6 +137,7 @@ import {
   type ImageWitnessStore,
 } from "@/stores/chats/image-witness-store";
 import {
+  MAX_OUTSTANDING_HYDRATION_REQUESTS,
   createRecoveryLedger,
   type PassiveRangeRead,
   type RecoveryRangeEntry,
@@ -2778,6 +2788,13 @@ export interface ChatSessionState {
 }
 
 export interface ChatSessionStoreOptions {
+  /** A bound subscriber receives ordered bootstrap ranges. Its draft effects
+   * wait for the installed, writable presentation. */
+  readonly opening?: {
+    readonly canAct: () => boolean;
+    readonly canSeatInitialRange: () => boolean;
+    readonly window?: () => number;
+  };
   readonly hostId: string;
   readonly epicId: string;
   readonly chatId: string;
@@ -3009,7 +3026,7 @@ const MAX_PASSIVE_READ_ATTEMPTS = 2;
  * The value itself lives on the recovery ledger now, which owns the eviction;
  * re-exported here for the consumers that size scenarios by it.
  */
-export { MAX_OUTSTANDING_HYDRATION_REQUESTS } from "@/stores/chats/recovery-ledger";
+export { MAX_OUTSTANDING_HYDRATION_REQUESTS };
 
 /**
  * How long a chunked delivery may go quiet before it is treated as stalled
@@ -4284,6 +4301,11 @@ export function createChatSessionStoreWithNotificationDependencies(
     },
     sendTimingEnabled,
   );
+  const canRestoreDrafts = () =>
+    options.opening === undefined || options.opening.canAct();
+  const canRestoreDesktopDrafts = () =>
+    canRestoreDrafts() && desktopLandingSends();
+  let resumeOpeningDrafts: (() => void) | undefined;
   const chatDraftScope =
     options.userId === null
       ? null
@@ -4309,6 +4331,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     messages: readonly { readonly messageId: string }[],
     queue: OpenChatQueueState,
   ): void => {
+    if (!canRestoreDrafts()) return;
     observeDesktopChatDraftSends(chatDraftScope, [
       ...messages.map(({ messageId }) => messageId),
       ...queue.items.flatMap((item) =>
@@ -4327,7 +4350,12 @@ export function createChatSessionStoreWithNotificationDependencies(
     messages: readonly OpenMessage[],
     queue: OpenChatQueueState | null,
   ): void => {
-    if (!desktopLandingSends() || chatDraftScope === null) return;
+    if (
+      !canRestoreDrafts() ||
+      !desktopLandingSends() ||
+      chatDraftScope === null
+    )
+      return;
     if (messages.length === 0 && (queue === null || queue.items.length === 0))
       return;
     const wanted = desktopQueueEditProofTargets(chatDraftScope);
@@ -4408,6 +4436,11 @@ export function createChatSessionStoreWithNotificationDependencies(
   };
   const retainLiveView = (): (() => void) => {
     liveViewDemand += 1;
+    if (resumeOpeningDrafts !== undefined && canRestoreDrafts()) {
+      const resume = resumeOpeningDrafts;
+      resumeOpeningDrafts = undefined;
+      resume();
+    }
     if (notificationAttempt?.open === true) {
       notificationAttempt.mayNotify = true;
     }
@@ -5697,6 +5730,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     const reviewResumedDraftTakes = (): void => {
+      if (!canRestoreDrafts()) return;
       const state = get();
       const scope = chatDraftScope;
       if (
@@ -5716,7 +5750,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     const restorePendingDraftTakes = (): void => {
-      if (chatDraftScope === null || !desktopLandingSends()) return;
+      if (chatDraftScope === null || !canRestoreDesktopDrafts()) return;
       const takes = readDesktopChatDraftTakes(chatDraftScope.accountId);
       if (takes === null) return;
       const state = get();
@@ -5775,6 +5809,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     const restoreDisplacedChatDrafts = (): void => {
+      if (!canRestoreDrafts()) return;
       const state = get();
       const drafts = readDesktopDisplacedChatDrafts(chatDraftScope);
       const outstanding =
@@ -6831,6 +6866,29 @@ export function createChatSessionStoreWithNotificationDependencies(
     let bodyWriteMark = 0;
     let activeTurnWriteMark = 0;
 
+    // The first cut can send a byte-cut page, an anchor and a shed tail.
+    let openingRangeCut:
+      | {
+          readonly epoch: number;
+          readonly write: number;
+          readonly body: number;
+          readonly window: number;
+          readonly ordinary: Set<string>;
+        }
+      | null
+      | undefined = options.opening === undefined ? null : undefined;
+    const recentOpeningReplies = new Set<string>();
+    interface OpeningRecovery {
+      readonly epoch: number;
+      readonly window: number;
+      readonly attempts: Map<number, number>;
+      scopes: readonly OrdinalRange[];
+      sends: number;
+    }
+    let openingRecovery: OpeningRecovery | null = null;
+    let openingRead: HydrationRequest | null = null;
+    let openingWake: number | null = null;
+
     /**
      * The write mark and original wait for each outstanding range request.
      * The saved row and the viewport can take turns driving the same planner.
@@ -6845,6 +6903,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly write: number;
       readonly body: number;
       readonly completeIndex: boolean;
+      readonly deadline: number;
       writtenTurns: Set<string> | null;
       partialRewrites: Set<number> | null;
       wait: HydrationRequest | null;
@@ -7440,7 +7499,59 @@ export function createChatSessionStoreWithNotificationDependencies(
       };
     };
 
+    const clearOpeningWake = (): void => {
+      if (openingWake !== null) window.clearTimeout(openingWake);
+      openingWake = null;
+    };
+
+    const releaseOpeningRead = (): void => {
+      clearOpeningWake();
+      const reading = openingRead;
+      openingRead = null;
+      if (reading === null) return;
+      recovery.closeRange(reading.requestId);
+      hydrationRequestMarks.delete(reading.requestId);
+      retireObservedTurnWrites();
+    };
+
+    const currentOpeningRecovery = (
+      transcript: TranscriptWindow,
+    ): OpeningRecovery | null => {
+      const opening = options.opening;
+      if (
+        disposed ||
+        opening?.canSeatInitialRange() !== true ||
+        transcript.invalidated
+      ) {
+        releaseOpeningRead();
+        openingRecovery = null;
+        return null;
+      }
+      const selection = opening.window?.() ?? 0;
+      if (
+        openingRecovery?.epoch !== transcript.epoch ||
+        openingRecovery.window !== selection
+      ) {
+        releaseOpeningRead();
+        openingRecovery = {
+          epoch: transcript.epoch,
+          window: selection,
+          attempts: new Map(),
+          scopes: [],
+          sends: 0,
+        };
+      }
+      return openingRecovery;
+    };
+
     const resetHydration = (interviewEpoch: number | null): void => {
+      if (openingRangeCut !== undefined) openingRangeCut = null;
+      releaseOpeningRead();
+      if (openingRecovery?.epoch === interviewEpoch) {
+        openingRecovery.scopes = [];
+      } else {
+        openingRecovery = null;
+      }
       clearInFlightHydration();
       pendingTail = null;
       passiveFollowDemands.clear();
@@ -8028,6 +8139,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       client: ChatStreamClientHandle,
       request: HydrationRequest,
       passive: PlannedPassiveRead | null,
+      forOpening: boolean,
     ): void => {
       const passiveRead = passive?.read;
       const { requestId, epoch, range: next } = request;
@@ -8050,6 +8162,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // check the NEXT turn's first request over those same rows was charged as
       // that turn's first repair before it had asked for anything.
       const repairs =
+        !forOpening &&
         pendingCatchUp !== null &&
         pendingCatchUp.turnId === catchUpBudget?.turnId &&
         pendingCatchUp.ordinals.some(
@@ -8063,12 +8176,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         write: activeTurnWriteMark,
         body: bodyWriteMark,
         completeIndex: get().transcriptWindow.skeletonComplete,
+        deadline: request.deadline,
         writtenTurns: null,
         partialRewrites: null,
       };
       hydrationRequestMarks.set(requestId, {
         ...requestMark,
-        wait: writingTurnId() === null ? request : null,
+        wait: !forOpening && writingTurnId() === null ? request : null,
       });
       if (repairs) {
         pendingCatchUp = null;
@@ -8189,7 +8303,92 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
-    const requestPlannedHydration = (): void => {
+    const coveringOpeningRead = (
+      epoch: number,
+      fromOrdinal: number,
+      now: number,
+    ): number | undefined => {
+      for (const [requestId, mark] of hydrationRequestMarks) {
+        const entry = recovery.range(requestId);
+        if (
+          entry?.epoch === epoch &&
+          entry.range.fromOrdinal <= fromOrdinal &&
+          entry.range.toOrdinal > fromOrdinal &&
+          mark.body === bodyWriteMark &&
+          mark.deadline > now &&
+          !recovery.rangeAnswerIsStale({
+            requestId,
+            fromOrdinal,
+            servedCount: 1,
+          })
+        )
+          return mark.deadline;
+      }
+      return undefined;
+    };
+
+    const wakeOpeningRead = (deadline: number): void => {
+      clearOpeningWake();
+      openingWake = window.setTimeout(
+        () => {
+          releaseOpeningRead();
+          if (!disposed) requestPlannedHydration();
+        },
+        Math.max(0, deadline - performance.now()),
+      );
+    };
+
+    const requestOpeningHydration = (): void => {
+      const client = streamClient;
+      const transcript = get().transcriptWindow;
+      const pending = currentOpeningRecovery(transcript);
+      if (
+        client === null ||
+        pending === null ||
+        openingRead !== null ||
+        pending.sends >= MAX_OPENING_RANGE_SCOPES * MAX_OPENING_RANGE_ATTEMPTS
+      )
+        return;
+      const next = nextOpeningRecoveryRange(
+        transcript,
+        pending.scopes,
+        pending.attempts,
+      );
+      if (next === null) {
+        pending.scopes = [];
+        clearOpeningWake();
+        return;
+      }
+      const now = performance.now();
+      const coveringDeadline = coveringOpeningRead(
+        transcript.epoch,
+        next.fromOrdinal,
+        now,
+      );
+      if (coveringDeadline !== undefined) {
+        wakeOpeningRead(coveringDeadline);
+        return;
+      }
+      clearOpeningWake();
+      if (hydrationRequestMarks.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS)
+        return;
+      const request: HydrationRequest = {
+        requestId: uuidv4(),
+        epoch: transcript.epoch,
+        range: next,
+        deadline: now + HYDRATION_REQUEST_TIMEOUT_MS,
+      };
+      pending.sends += 1;
+      pending.attempts.set(
+        next.fromOrdinal,
+        (pending.attempts.get(next.fromOrdinal) ?? 0) + 1,
+      );
+      openingRead = request;
+      wakeOpeningRead(request.deadline);
+      sendHydrationRequest(client, request, null, true);
+    };
+
+    const requestOrdinaryHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
       const state = get();
@@ -8222,8 +8421,20 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (next.toOrdinal === transcriptWindow.rowCount) {
         pendingTail = request;
       }
+      // Opening recovery borrows a ledger slot. Ordinary work can reclaim it
+      // without forcing the cap to evict an unrelated passive or Find read.
+      if (
+        hydrationRequestMarks.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS &&
+        openingRead !== null
+      )
+        releaseOpeningRead();
       awaitHydration(request);
-      sendHydrationRequest(client, request, passive);
+      sendHydrationRequest(client, request, passive, false);
+    };
+
+    const requestPlannedHydration = (): void => {
+      requestOrdinaryHydration();
+      if (options.opening !== undefined) requestOpeningHydration();
     };
 
     /**
@@ -8361,6 +8572,93 @@ export function createChatSessionStoreWithNotificationDependencies(
       });
     };
 
+    const noteOpeningRangeCut = (accepted: boolean, epoch: number): void => {
+      if (!accepted) return;
+      if (openingRangeCut === undefined) {
+        openingRangeCut = {
+          epoch,
+          write: activeTurnWriteMark,
+          body: bodyWriteMark,
+          window: options.opening?.window?.() ?? 0,
+          ordinary: new Set(),
+        };
+      } else {
+        openingRangeCut = null;
+        releaseOpeningRead();
+        if (openingRecovery !== null) openingRecovery.scopes = [];
+      }
+    };
+
+    const rememberOpeningReply = (requestId: string): boolean => {
+      if (recentOpeningReplies.has(requestId)) return false;
+      recentOpeningReplies.add(requestId);
+      if (recentOpeningReplies.size > MAX_OPENING_RANGE_SCOPES) {
+        const oldest = recentOpeningReplies.values().next();
+        if (!oldest.done) recentOpeningReplies.delete(oldest.value);
+      }
+      return true;
+    };
+
+    const recordOrdinaryOpeningOverlap = (
+      response: OpenChatRangeResponse,
+    ): void => {
+      const cut = openingRangeCut;
+      if (!cut) return;
+      for (const key of openingRangeKeys(response)) {
+        cut.ordinary.add(key);
+        if (cut.ordinary.size > MAX_OPENING_OVERLAP_KEYS) {
+          openingRangeCut = null;
+          return;
+        }
+      }
+    };
+
+    const takeOpeningRangeMark = (
+      range: OpenChatRangeResponse,
+    ): HydrationRequestMark | undefined => {
+      const transcript = get().transcriptWindow;
+      const pending = currentOpeningRecovery(transcript);
+      if (
+        pending === null ||
+        range.epoch !== transcript.epoch ||
+        !transcript.skeletonComplete ||
+        range.rowIds.length === 0 ||
+        !range.rowIds.every(
+          (id, offset) =>
+            transcript.skeleton[range.fromOrdinal + offset]?.rowId === id,
+        ) ||
+        !rememberOpeningReply(range.requestId)
+      )
+        return undefined;
+
+      const cut = openingRangeCut;
+      if (
+        !cut ||
+        cut.epoch !== range.epoch ||
+        cut.window !== pending.window ||
+        cut.body !== bodyWriteMark ||
+        [...openingRangeKeys(range)].some((key) => cut.ordinary.has(key))
+      ) {
+        // A post-replacement frame identifies current holes only. Its bodies
+        // cannot close a gap or a fence without a tracked answer.
+        pending.scopes = addOpeningRangeScope(pending.scopes, {
+          fromOrdinal: range.fromOrdinal,
+          toOrdinal: range.fromOrdinal + range.rowIds.length,
+        });
+        requestOpeningHydration();
+        return undefined;
+      }
+      return {
+        write: cut.write,
+        body: cut.body,
+        completeIndex: false,
+        deadline: 0,
+        writtenTurns: null,
+        partialRewrites: null,
+        wait: null,
+      };
+    };
+
     /**
      * Should this `range` response be thrown away rather than seated?
      *
@@ -8416,6 +8714,50 @@ export function createChatSessionStoreWithNotificationDependencies(
           mark.partialRewrites,
         )(response)
       );
+    };
+
+    const retireRangeAnswerMark = (response: OpenChatRangeResponse) => {
+      const hostOpening = response.requestId.startsWith("opening-");
+      const openingMark = hostOpening
+        ? takeOpeningRangeMark(response)
+        : undefined;
+      if (hostOpening && openingMark === undefined) return null;
+      const reading = openingRead;
+      let outsideOpeningRead = false;
+      if (reading?.requestId === response.requestId) {
+        const current = currentOpeningRecovery(get().transcriptWindow);
+        outsideOpeningRead =
+          current === null ||
+          reading.epoch !== response.epoch ||
+          reading.range.fromOrdinal !== response.fromOrdinal ||
+          response.rowIds.length === 0 ||
+          response.fromOrdinal + response.rowIds.length >
+            reading.range.toOrdinal;
+        openingRead = null;
+        clearOpeningWake();
+      }
+      const stale =
+        outsideOpeningRead ||
+        (openingMark === undefined && rangeResponseIsStale(response));
+      const sentUnderMark =
+        takeHydrationRequestMark(response.requestId) ?? openingMark;
+      return { stale, sentUnderMark };
+    };
+
+    const rememberRangePrefix = (
+      response: OpenChatRangeResponse,
+      request: RecoveryRangeEntry | undefined,
+      window: TranscriptWindow,
+    ): void => {
+      // The host continues its own truncated opening page. Only a client
+      // read can shift the viewport planner's next request.
+      if (request === undefined || response.truncatedAtOrdinal === undefined)
+        return;
+      servedPrefix = {
+        epoch: window.epoch,
+        rowCount: window.rowCount,
+        toOrdinal: response.truncatedAtOrdinal,
+      };
     };
 
     /**
@@ -8778,6 +9120,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         ? { ...authority, servedOnly: limit }
         : authority;
 
+    const noteMessageBytes = (count: number): void => {
+      if (count > 0)
+        noteChatBytes(options.epicId, options.hostId, options.chatId);
+    };
+
     /**
      * Seat one non-stale `range` answer, logging the two ways the fold can
      * still refuse it, and re-ask for a body that predates a dropped write.
@@ -8903,6 +9250,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         });
         return seated;
       }
+      if (seated.invalidated) openingRangeCut = null;
+      else if (request !== undefined) recordOrdinaryOpeningOverlap(response);
       if (!before.invalidated && seated.invalidated) {
         appLogger.warn(
           response.epoch > before.epoch
@@ -8925,6 +9274,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         request,
         retryRows: unconfirmedInterviewRows,
       });
+      noteMessageBytes(response.messages.length);
       return settleActiveTurnCatchUp({
         response,
         before,
@@ -11622,6 +11972,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         // straggler), and every acceptance mints a new window - so identity IS
         // the acceptance fact, read before the evict below can obscure it.
         const snapshotAccepted = seated !== windowBeforeSnapshot;
+        if (snapshotAccepted)
+          noteMessageBytes(frame.snapshot.tail.messages.length);
         const proof = noteAcceptedWindowedSnapshot(
           frame.snapshot,
           snapshotAccepted,
@@ -11698,6 +12050,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           forgetCatchUpBudget();
           imageWitnesses.invalidateAll();
         }
+        noteOpeningRangeCut(snapshotAccepted, window.epoch);
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
         }
@@ -11811,6 +12164,8 @@ export function createChatSessionStoreWithNotificationDependencies(
           frame.retainedRows,
         );
         const window = applySkeletonChunk(before, chunk);
+        if (before.skeletonComplete || window.invalidated)
+          openingRangeCut = null;
         if (recovery.hasOpenRanges()) {
           const revised = restreamBodyObservations(before, chunk);
           if (revised.length > 0) {
@@ -11924,8 +12279,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           changes: frame.changes,
           activeTurnId,
         });
-        if (!streamingEcho && window !== beforeFold) {
-          supersedeInFlightHydration(frame, window);
+        if (window !== beforeFold) {
+          openingRangeCut = null;
+          releaseOpeningRead();
+          openingRecovery = null;
+          if (!streamingEcho) supersedeInFlightHydration(frame, window);
         }
         if (streamingEcho && window !== beforeFold && activeTurnId !== null) {
           // Same acceptance gate as the supersede: a frame the window rejected
@@ -11964,15 +12322,16 @@ export function createChatSessionStoreWithNotificationDependencies(
         ) {
           return;
         }
+        const isOpeningRecovery =
+          openingRead?.requestId === frame.range.requestId;
         const tracked =
           inFlightHydrationRequest?.requestId === frame.range.requestId
             ? inFlightHydrationRequest
             : null;
-        const stale = rangeResponseIsStale(frame.range);
-        // Retired here rather than beside the seat, so an answer that never
-        // reaches the seat - stale, or refused by the fold - does not leave its
-        // mark behind for a request id that will never be answered again.
-        const sentUnderMark = takeHydrationRequestMark(frame.range.requestId);
+        // Retire the mark even when the answer is stale or refused by the fold.
+        const admission = retireRangeAnswerMark(frame.range);
+        if (admission === null) return;
+        const { stale, sentUnderMark } = admission;
         // This request is answered: it can neither be superseded nor seat
         // anything again, whichever way the staleness check just went.
         const answered = recovery.closeRange(frame.range.requestId);
@@ -12048,13 +12407,8 @@ export function createChatSessionStoreWithNotificationDependencies(
           // no viewport to scroll away from and would loop hardest of all.
           requiredHydrationOrdinalsOf(get()).all,
         );
-        if (frame.range.truncatedAtOrdinal !== undefined) {
-          servedPrefix = {
-            epoch: window.epoch,
-            rowCount: window.rowCount,
-            toOrdinal: frame.range.truncatedAtOrdinal,
-          };
-        }
+        if (!isOpeningRecovery)
+          rememberRangePrefix(frame.range, answered, window);
         // Rides the same `set` as the rows it describes, so no consumer can
         // observe the rows without the fact that a range delivered them.
         const hydrated = {
@@ -13878,6 +14232,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           if (!streamGuard.isCurrent(streamGeneration)) return;
           if (matchesChat(options, frame.epicId, frame.chatId)) {
             if (!acceptPoolSnapshot(frame.snapshot)) return;
+            noteMessageBytes(frame.snapshot.chat.messages.length);
             noteSendSnapshot(
               frame.snapshot.chat.messages,
               frame.snapshot.queue,
@@ -14125,6 +14480,17 @@ export function createChatSessionStoreWithNotificationDependencies(
     const unsubscribeSweptObserver = useWorktreeIntentStagingStore.subscribe(
       observeSweptForLiveConsumers,
     );
+    if (options.opening !== undefined) {
+      resumeOpeningDrafts = () => {
+        const state = get();
+        if (disposed || !state.snapshotLoaded) return;
+        noteSendSnapshot(state.messages, state.queue);
+        noteQueueEditContent(state.messages, state.queue);
+        restoreDisplacedChatDrafts();
+        restorePendingDraftTakes();
+        reviewResumedDraftTakes();
+      };
+    }
     const stopDisplacedRecovery = desktopLandingSends()
       ? useLandingSendStamps.subscribe(({ view }, previous) => {
           if (

@@ -10,6 +10,7 @@ import {
   setupLandingComposerActions,
 } from "./use-landing-composer-actions.fixture";
 
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
@@ -17,35 +18,37 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftDocument } from "@traycer/protocol/host";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
-import type {
-  LandingSendSettlement,
-  LandingSendStamp,
-  LandingSendsView,
-} from "@traycer-clients/shared/landing-send-operations";
 
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import * as landingSendsPort from "@/lib/persist/landing-sends-port";
+import { DesktopStateTestAuthSession } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
-  installDesktopLandingSends,
-  type LandingSendSettleResult,
-  useLandingSendStamps,
-} from "@/lib/persist/landing-sends-port";
-import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
-import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+  applyDesktopClear,
+  requestDesktopClear,
+} from "@/lib/persist/preference-storage";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import {
   createAccountHost,
   type AccountHost,
 } from "@/lib/host/__tests__/account-host-fixtures";
-import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
-  applyLandingDraftDesktopProjection,
+  finishLandingFixture,
+  openBoundLandingWindow,
+  type BoundLandingWindow,
+} from "./bound-landing-window.fixture";
+import {
+  draftRuntimeRegistry,
+  type DraftSubmissionAttempt,
+} from "@/stores/home/draft-runtime-registry";
+import {
+  applyLandingHostDocument,
   flushLandingDraftProjection,
-  landingDraftFingerprint,
+  resetLandingDraftsForTests,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -57,13 +60,14 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { startHeldLandingSends } from "@/lib/epics/held-landing-sends";
+import { setLandingPlacementHostReader } from "@/lib/drafts/draft-local-edits";
 
 const IMAGE_BYTES = new Uint8Array([104, 101, 108, 108, 111]);
 const IMAGE_HASH = "d".repeat(64);
 const PROMPT = "send this across the switch";
 let signIn: RealSignInBinding | null = null;
-let desktopSends: LandingSendsTestMain | null = null;
-const landingStampWaiterDisposers = new Set<() => void>();
+let boundWindow: BoundLandingWindow | null = null;
 
 function imageEditor(byHashEligible: boolean): ComposerPromptEditorHandle {
   const content: JsonContent = {
@@ -136,7 +140,7 @@ function mountLandingInContext(
     isPinned: false,
     namedHostDead: false,
   };
-  const HostWrapper = hostRuntimeWrapper(landingMocks.writePressBinding);
+  const HostWrapper = hostRuntimeWrapper(signIn?.binding ?? null);
   const QueryWrapper = queryClientWrapper(host.queryClient);
   const view = renderHook(() => useLandingComposerActions(target), {
     wrapper: ({ children }: { readonly children: ReactNode }) => (
@@ -177,36 +181,45 @@ function observeSubmissionCompletion(): Promise<void> {
   return completed.promise;
 }
 
-function waitForMainLandingStamp(draftId: string): Promise<LandingSendStamp> {
-  const readStamp = (): LandingSendStamp | undefined =>
-    desktopSends?.stamps()[draftId];
-  const current = readStamp();
-  if (current !== undefined) return Promise.resolve(current);
-  if (desktopSends === null)
-    throw new Error("desktop landing sends main is not installed");
-
-  const admitted = Promise.withResolvers<LandingSendStamp>();
-  let unsubscribe: (() => void) | null = null;
-  let disposed = false;
-  const dispose = (): void => {
-    if (disposed) return;
-    disposed = true;
-    unsubscribe?.();
-    landingStampWaiterDisposers.delete(dispose);
-  };
-  unsubscribe = useLandingSendStamps.subscribe(() => {
-    const stamp = readStamp();
-    if (stamp === undefined) return;
-    dispose();
-    admitted.resolve(stamp);
+/** Track only the attempt actually started by this synchronous submit. */
+function sendBoundDraft(
+  bound: BoundLandingWindow,
+  draftId: string,
+  submit: () => void,
+): Promise<void> {
+  const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+  if (runtime === null) throw new Error("missing submitted runtime");
+  const completed = Promise.withResolvers<void>();
+  const start = runtime.startSubmission.bind(runtime);
+  const finish = draftRuntimeRegistry.complete.bind(draftRuntimeRegistry);
+  const tracked: { attempt: DraftSubmissionAttempt | null } = { attempt: null };
+  const startSpy = vi
+    .spyOn(runtime, "startSubmission")
+    .mockImplementation((placement, settled) => {
+      const attempt = start(placement, settled);
+      if (attempt !== null) {
+        tracked.attempt = attempt;
+        bound.track(completed.promise);
+      }
+      return attempt;
+    });
+  vi.spyOn(draftRuntimeRegistry, "complete").mockImplementation((attempt) => {
+    try {
+      finish(attempt);
+      if (attempt === tracked.attempt) completed.resolve();
+    } catch (error) {
+      if (attempt === tracked.attempt) completed.reject(error);
+      throw error;
+    }
   });
-  landingStampWaiterDisposers.add(dispose);
-  const afterSubscribe = readStamp();
-  if (afterSubscribe !== undefined) {
-    dispose();
-    admitted.resolve(afterSubscribe);
+  try {
+    submit();
+  } finally {
+    startSpy.mockRestore();
   }
-  return admitted.promise;
+  if (tracked.attempt === null)
+    throw new Error("Send refused before starting a draft submission");
+  return completed.promise;
 }
 
 function holdLandingProjectionFlush(): {
@@ -255,8 +268,11 @@ async function editBoundDraftBeforeSubmit(
   readonly contentRevision: number;
   readonly draftGeneration: number;
 }> {
+  const owner = boundWindow;
+  if (owner === null) throw new Error("expected bound window");
   const runtime = draftRuntimeRegistry.attach(draftId);
   if (runtime === null) throw new Error("draft runtime was not bound");
+  owner.beforeClose(() => draftRuntimeRegistry.detachRuntime(runtime));
   runtime.setSnapshot(content, null);
   runtime.flush();
   await flushLandingDraftProjection();
@@ -268,7 +284,7 @@ async function editBoundDraftBeforeSubmit(
     .drafts.find(({ id }) => id === draftId);
   expect(localDraft?.content).toEqual(content);
   const mainSnapshot =
-    desktopSends?.windows.landingProjection("account-switch");
+    boundWindow?.desktop.windows.landingProjection("account-switch");
   const mainDraft = mainSnapshot?.landingDrafts.find(
     ({ id }) => id === draftId,
   );
@@ -284,38 +300,85 @@ async function editBoundDraftBeforeSubmit(
 describe("home Send across an account change", () => {
   setupLandingComposerActions();
 
-  beforeEach(async () => {
+  let testSignal: AbortSignal;
+  beforeEach(async ({ signal }) => {
+    testSignal = signal;
     signIn = await createRealSignInBinding();
     landingMocks.writePressBinding = signIn.binding;
   });
 
   afterEach(async () => {
-    for (const dispose of landingStampWaiterDisposers) dispose();
-    cleanup();
-    setLandingDraftDesktopProjectionBridge(null);
-    vi.restoreAllMocks();
-    signIn?.dispose();
+    const window = boundWindow;
+    const binding = signIn;
+    boundWindow = null;
     signIn = null;
     landingMocks.writePressBinding = null;
-    await desktopSends?.remove();
-    desktopSends = null;
-    vi.useRealTimers();
+    await finishLandingFixture(
+      () => {
+        vi.useRealTimers();
+      },
+      () => window?.close(false),
+      () => cleanup(),
+      () => setLandingDraftDesktopProjectionBridge(null),
+      () => {
+        // Each directory begins at Clear revision zero.
+        if (window !== null) resetLandingDraftsForTests();
+      },
+      () => setLandingPlacementHostReader(null),
+      () => {
+        vi.restoreAllMocks();
+      },
+      () => binding?.dispose(),
+    );
   });
 
-  async function installLandingSendsMain(): Promise<void> {
-    const main = await LandingSendsTestMain.start(null);
-    desktopSends = main;
-    const preload = main.openWindow("account-switch");
-    installDesktopLandingSends(preload.landingSends);
-    setLandingDraftDesktopProjectionBridge(
-      createDesktopPerWindowProjectionBridge({
-        update: preload.updateWindowState,
-      }),
-    );
-    applyLandingDraftDesktopProjection(preload.firstSnapshot());
-    preload.onSnapshot(applyLandingDraftDesktopProjection);
-    useLandingDraftStore.getState().createDraftWithId("owner-read-send", null);
-    await flushLandingDraftProjection();
+  async function installAccountLandingSendsMain(
+    bindSends: boolean,
+  ): Promise<BoundLandingWindow> {
+    landingMocks.imagePartition = "account-switch";
+    const bound = await openBoundLandingWindow(testSignal, {
+      accountId: "user-a",
+      windowId: "account-switch",
+      directory: null,
+      bindSends,
+    });
+    boundWindow = bound;
+    return bound;
+  }
+
+  function landingHostDocument(input: {
+    readonly draftId: string;
+    readonly ownerHostId: string;
+    readonly origin: "own" | "replica";
+    readonly revision: number;
+    readonly content: JsonContent;
+  }): Extract<DraftDocument, { readonly kind: "landing" }> {
+    return {
+      draftId: input.draftId,
+      kind: "landing",
+      target: { epicId: null, chatId: null, blockId: null },
+      revision: input.revision,
+      lastTouchedAt: 1,
+      workspace: null,
+      supersedes: null,
+      ownerHostId: input.ownerHostId,
+      origin: input.origin,
+      adoption: { state: "adopted", hostId: input.ownerHostId },
+      publication: {
+        status: "unpublished",
+        lastPublishedAt: null,
+        publishedRevision: null,
+        halted: null,
+      },
+      portable: {
+        content: input.content,
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: [],
+        closed: false,
+      },
+    };
   }
 
   function holdOwnerRead(hostId: string): {
@@ -343,93 +406,6 @@ describe("home Send across an account change", () => {
           },
         }),
     };
-  }
-
-  async function makeHeldListWithOtherDraftDelete(
-    host: AccountHost,
-    draftId: string,
-    stamp: LandingSendStamp,
-  ): Promise<{
-    readonly otherDraftId: string;
-    readonly view: LandingSendsView;
-  }> {
-    const main = desktopSends;
-    if (main === null) throw new Error("desktop landing sends main is missing");
-
-    const otherDraftId = "other-draft-with-pending-delete";
-    useLandingDraftStore.getState().createDraftWithId(otherDraftId, null);
-    await flushLandingDraftProjection();
-    const otherDraft = useLandingDraftStore
-      .getState()
-      .drafts.find(({ id }) => id === otherDraftId);
-    if (otherDraft === undefined)
-      throw new Error("other draft was not created");
-
-    const otherStamp: LandingSendStamp = {
-      ...stamp,
-      epicId: `${stamp.epicId}-other-draft`,
-      draftHostId: host.hostId,
-      sentAt: stamp.sentAt + 1,
-      fingerprint: landingDraftFingerprint(otherDraft),
-    };
-    expect(landingSendsPort.stampLandingSend(otherDraftId, otherStamp)).toBe(
-      "stamped",
-    );
-    const syncFailure = vi
-      .spyOn(main.fs, "syncDirectory")
-      .mockImplementationOnce(() => {
-        throw Object.assign(new Error("directory sync failed"), {
-          code: "EIO",
-        });
-      });
-    const settlement = landingSendsPort.settleLandingSend({
-      draftId: otherDraftId,
-      stamp: otherStamp,
-      outcome: "landed",
-    });
-    syncFailure.mockRestore();
-    expect(settlement).toBe("unavailable");
-
-    const view = landingSendsPort.readLandingSendStamps();
-    expect(view?.coverage).toBe("fresh-only");
-    expect(Object.hasOwn(view?.stamps ?? {}, draftId)).toBe(false);
-    expect(Object.hasOwn(view?.clearedStamps ?? {}, draftId)).toBe(false);
-    expect(view?.deliveries).toContainEqual(
-      expect.objectContaining({ draftId: otherDraftId, writePending: true }),
-    );
-    if (view === null) throw new Error("held main list was unavailable");
-    return { otherDraftId, view };
-  }
-
-  function observeSendSettlement(draftId: string): {
-    readonly result: Promise<{
-      readonly request: {
-        readonly draftId: string;
-        readonly stamp: LandingSendStamp;
-        readonly outcome: LandingSendSettlement;
-      };
-      readonly response: LandingSendSettleResult;
-    }>;
-    readonly restore: () => void;
-  } {
-    const completed = Promise.withResolvers<{
-      readonly request: {
-        readonly draftId: string;
-        readonly stamp: LandingSendStamp;
-        readonly outcome: LandingSendSettlement;
-      };
-      readonly response: LandingSendSettleResult;
-    }>();
-    const settle = landingSendsPort.settleLandingSend;
-    const spy = vi
-      .spyOn(landingSendsPort, "settleLandingSend")
-      .mockImplementation((request) => {
-        const response = settle(request);
-        if (request.draftId === draftId)
-          completed.resolve({ request, response });
-        return response;
-      });
-    return { result: completed.promise, restore: () => spy.mockRestore() };
   }
 
   it.each([
@@ -818,449 +794,631 @@ describe("home Send across an account change", () => {
     );
   });
 
-  it("waits for the original owner read, refuses a competing stamp, then creates on time", async () => {
-    const host = createAccountHost({
-      "epic.create": () => ({ roomInfo: null, task: null }),
-    });
-    host.signIn("user-a");
-    await installLandingSendsMain();
-    const ownerRead = holdOwnerRead(host.hostId);
-    const { send, settled } = mountLanding(host);
-    await ownerRead.started;
-    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
-    expect(draftId).toBeDefined();
-
-    if (draftId === undefined) throw new Error("draft was not created");
-    const editor = editorHandleForPrompt(PROMPT);
-    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
-    const stampAdmission = waitForMainLandingStamp(draftId);
-    send(editor);
-    const originalStamp = await stampAdmission;
-    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
-    expect(originalStamp).toMatchObject({
-      accountId: "user-a",
-      hostId: host.hostId,
-    });
-    expect(Number.isFinite(originalStamp.sentAt)).toBe(true);
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-
-    const competingAdmission = landingSendsPort.stampLandingSend(draftId, {
-      ...originalStamp,
-      epicId: `${originalStamp.epicId}-competitor`,
-      sentAt: originalStamp.sentAt + 1,
-    });
-    expect(competingAdmission).toBe("sending");
-    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
-    expect(landingSendsPort.readLandingSendStamps()?.stamps[draftId]).toEqual(
-      originalStamp,
-    );
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-
-    await act(async () => {
-      ownerRead.resolve();
-      await waitFor(() => expect(settled).toHaveBeenCalledWith(true));
-    });
-
-    expect(host.sent()).toEqual([{ method: "epic.create", account: "user-a" }]);
-    expect(draftContainingPrompt()).toBeUndefined();
-    expect(draftsHoldingPrompt()).toBe(0);
-  });
-
-  it("reports an unreadable stamp while the original press is current", async () => {
-    const host = createAccountHost({
-      "epic.create": () => ({ roomInfo: null, task: null }),
-    });
-    host.signIn("user-a");
-    await installLandingSendsMain();
-    const ownerRead = holdOwnerRead(host.hostId);
-    const completion = observeSubmissionCompletion();
-    const { send } = mountLanding(host);
-    await ownerRead.started;
-
-    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
-    if (draftId === undefined) throw new Error("draft was not created");
-    const editor = editorHandleForPrompt(PROMPT);
-    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
-    const stampAdmission = waitForMainLandingStamp(draftId);
-    send(editor);
-    const originalStamp = await stampAdmission;
-    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
-    expect(signIn?.auth.chosenSignIn().userId).toBe("user-a");
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-
-    const heldList = await makeHeldListWithOtherDraftDelete(
-      host,
-      draftId,
-      originalStamp,
-    );
-    const settlement = observeSendSettlement(draftId);
-    await act(async () => {
-      ownerRead.resolve();
-      await completion;
-      await settlement.result;
-    });
-
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-    expect(desktopSends?.stamps()[draftId]).toBeUndefined();
-    expect(heldList.view.coverage).toBe("fresh-only");
-    expect(heldList.view.deliveries).toContainEqual(
-      expect.objectContaining({ draftId: heldList.otherDraftId }),
-    );
-    expect(await settlement.result).toEqual({
-      request: { draftId, stamp: originalStamp, outcome: "given-up" },
-      response: "settled",
-    });
-    expect(draftContainingPrompt()?.id).toBe(draftId);
-    expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
-      "Couldn't create task.",
-      expect.objectContaining({
-        description: "Your message couldn't be saved. Try again.",
-      }),
-    );
-    expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1);
-    settlement.restore();
-  });
-
-  it("keeps the unreadable held-list silent when the original press ends", async () => {
-    const host = createAccountHost({
-      "epic.create": () => ({ roomInfo: null, task: null }),
-    });
-    host.signIn("user-a");
-    await installLandingSendsMain();
-    const ownerRead = holdOwnerRead(host.hostId);
-    const completion = observeSubmissionCompletion();
-    const { send } = mountLanding(host);
-    await ownerRead.started;
-
-    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
-    if (draftId === undefined) throw new Error("draft was not created");
-    const editor = editorHandleForPrompt(PROMPT);
-    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
-    const stampAdmission = waitForMainLandingStamp(draftId);
-    send(editor);
-    const originalStamp = await stampAdmission;
-    const generation = signIn?.auth.chosenSignIn().identityGeneration;
-    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-
-    const heldList = await makeHeldListWithOtherDraftDelete(
-      host,
-      draftId,
-      originalStamp,
-    );
-    const settlement = observeSendSettlement(draftId);
-    const heldRead = Promise.withResolvers<LandingSendsView | null>();
-    const signOutCompleted = Promise.withResolvers<boolean>();
-    const read = landingSendsPort.readLandingSendStamps;
-    vi.spyOn(landingSendsPort, "readLandingSendStamps").mockImplementation(
-      () => {
-        const view = read();
-        heldRead.resolve(view);
-        if (signIn === null) throw new Error("sign-in binding is missing");
-        void signIn.auth.signOut().then(
-          (signedOut) => signOutCompleted.resolve(signedOut),
-          (error: unknown) => signOutCompleted.reject(error),
-        );
-        return view;
-      },
-    );
-
-    await act(async () => {
-      ownerRead.resolve();
-      await completion;
-      await settlement.result;
-    });
-    const observedList = await heldRead.promise;
-    let signOutSucceeded = false;
-    await act(async () => {
-      signOutSucceeded = await signOutCompleted.promise;
-    });
-
-    expect(observedList?.coverage).toBe("fresh-only");
-    expect(observedList?.deliveries).toContainEqual(
-      expect.objectContaining({ draftId: heldList.otherDraftId }),
-    );
-    expect(signIn?.auth.chosenSignIn().identityGeneration).toBeGreaterThan(
-      generation ?? 0,
-    );
-    expect(signOutSucceeded).toBe(true);
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-    expect(desktopSends?.stamps()[draftId]).toBeUndefined();
-    expect(await settlement.result).toEqual({
-      request: { draftId, stamp: originalStamp, outcome: "given-up" },
-      response: "settled",
-    });
-    expect(draftContainingPrompt()?.id).toBe(draftId);
-    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
-    settlement.restore();
-  });
-
-  it("keeps a readable absent stamp silent when the original press is current", async () => {
-    const host = createAccountHost({
-      "epic.create": () => ({ roomInfo: null, task: null }),
-    });
-    host.signIn("user-a");
-    await installLandingSendsMain();
-    const ownerRead = holdOwnerRead(host.hostId);
-    const completion = observeSubmissionCompletion();
-    const { send } = mountLanding(host);
-    await ownerRead.started;
-
-    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
-    if (draftId === undefined) throw new Error("draft was not created");
-    const editor = editorHandleForPrompt(PROMPT);
-    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
-    const stampAdmission = waitForMainLandingStamp(draftId);
-    send(editor);
-    const originalStamp = await stampAdmission;
-    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
-    expect(signIn?.auth.chosenSignIn().userId).toBe("user-a");
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-
-    expect(
-      landingSendsPort.settleLandingSend({
-        draftId,
-        stamp: originalStamp,
-        outcome: "given-up",
-      }),
-    ).toBe("settled");
-    expect(desktopSends?.stamps()[draftId]).toBeUndefined();
-    const readableView = landingSendsPort.readLandingSendStamps();
-    expect(readableView?.coverage).toBe("complete");
-    expect(Object.hasOwn(readableView?.clearedStamps ?? {}, draftId)).toBe(
-      false,
-    );
-
-    await act(async () => {
-      ownerRead.resolve();
-      await completion;
-    });
-
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-    expect(desktopSends?.stamps()[draftId]).toBeUndefined();
-    expect(draftContainingPrompt()?.id).toBe(draftId);
-    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
-  });
-
-  it("keeps a visible replacement stamp and its send silent", async () => {
-    const host = createAccountHost({
-      "epic.create": () => ({ roomInfo: null, task: null }),
-    });
-    host.signIn("user-a");
-    await installLandingSendsMain();
-    const ownerRead = holdOwnerRead(host.hostId);
-    const completion = observeSubmissionCompletion();
-    const { send } = mountLanding(host);
-    await ownerRead.started;
-
-    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
-    if (draftId === undefined) throw new Error("draft was not created");
-    const editor = editorHandleForPrompt(PROMPT);
-    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
-    const stampAdmission = waitForMainLandingStamp(draftId);
-    send(editor);
-    const originalStamp = await stampAdmission;
-
-    expect(
-      landingSendsPort.settleLandingSend({
-        draftId,
-        stamp: originalStamp,
-        outcome: "given-up",
-      }),
-    ).toBe("settled");
-    const replacementStamp: LandingSendStamp = {
-      ...originalStamp,
-      epicId: `${originalStamp.epicId}-replacement`,
-      sentAt: originalStamp.sentAt + 1,
-    };
-    expect(landingSendsPort.stampLandingSend(draftId, replacementStamp)).toBe(
-      "stamped",
-    );
-    const view = landingSendsPort.readLandingSendStamps();
-    expect(view?.coverage).toBe("complete");
-    expect(view?.stamps[draftId]).toEqual(replacementStamp);
-    expect(Object.hasOwn(view?.clearedStamps ?? {}, draftId)).toBe(false);
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-
-    const settlement = observeSendSettlement(draftId);
-    await act(async () => {
-      ownerRead.resolve();
-      await completion;
-      await settlement.result;
-    });
-
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-    expect(desktopSends?.stamps()[draftId]).toEqual(replacementStamp);
-    expect(await settlement.result).toEqual({
-      request: { draftId, stamp: originalStamp, outcome: "given-up" },
-      response: "stale",
-    });
-    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
-    settlement.restore();
-  });
-
-  it("keeps an explicitly cleared stamp silent", async () => {
-    const host = createAccountHost({
-      "epic.create": () => ({ roomInfo: null, task: null }),
-    });
-    host.signIn("user-a");
-    await installLandingSendsMain();
-    const ownerRead = holdOwnerRead(host.hostId);
-    const completion = observeSubmissionCompletion();
-    const { send } = mountLanding(host);
-    await ownerRead.started;
-
-    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
-    if (draftId === undefined) throw new Error("draft was not created");
-    const editor = editorHandleForPrompt(PROMPT);
-    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
-    const stampAdmission = waitForMainLandingStamp(draftId);
-    send(editor);
-    const originalStamp = await stampAdmission;
-    const main = desktopSends;
-    if (main === null) throw new Error("desktop landing sends main is missing");
-
-    await main.service.clear({ requestId: "clear-stamped-send" });
-    const view = landingSendsPort.readLandingSendStamps();
-    expect(view?.coverage).toBe("complete");
-    expect(Object.hasOwn(view?.stamps ?? {}, draftId)).toBe(false);
-    expect(view?.clearedStamps[draftId]).toEqual(originalStamp);
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-
-    const settlement = observeSendSettlement(draftId);
-    await act(async () => {
-      ownerRead.resolve();
-      await completion;
-      await settlement.result;
-    });
-
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-    expect(await settlement.result).toEqual({
-      request: { draftId, stamp: originalStamp, outcome: "given-up" },
-      response: "stale",
-    });
-    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
-    settlement.restore();
-  });
-
   it("does not create after the same user re-enters while owner is unresolved", async () => {
     const host = createAccountHost({
       "epic.create": () => ({ roomInfo: null, task: null }),
     });
     host.signIn("user-a");
-    await installLandingSendsMain();
+    const bound = await installAccountLandingSendsMain(true);
+    useLandingDraftStore.getState().createDraftWithId("owner-read-send", null);
+    await flushLandingDraftProjection();
     const ownerRead = holdOwnerRead(host.hostId);
-    const completion = observeSubmissionCompletion();
-    const { send } = mountLanding(host);
-    await ownerRead.started;
-    const generation = signIn?.auth.chosenSignIn().identityGeneration;
+    testSignal.addEventListener("abort", ownerRead.resolve, { once: true });
+    try {
+      const { send } = mountLanding(host);
+      await untilAborted(ownerRead.started, testSignal);
+      const generation = signIn?.auth.chosenSignIn().identityGeneration;
 
-    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
-    if (draftId === undefined) throw new Error("draft was not created");
-    const editor = editorHandleForPrompt(PROMPT);
-    const seeded = await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
-    const stampAdmission = waitForMainLandingStamp(draftId);
-    send(editor);
-    const originalStamp = await stampAdmission;
-    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-
-    await act(async () => {
-      if (signIn === null) throw new Error("sign-in binding is missing");
-      await signIn.reenter();
-      expect(signIn.auth.chosenSignIn().userId).toBe("user-a");
-      expect(signIn.auth.chosenSignIn().identityGeneration).toBeGreaterThan(
-        generation ?? 0,
+      const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
+      if (draftId === undefined) throw new Error("draft was not created");
+      const editor = editorHandleForPrompt(PROMPT);
+      const seeded = await editBoundDraftBeforeSubmit(
+        draftId,
+        editor.getJSON(),
       );
-      expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
+      const completion = sendBoundDraft(bound, draftId, () => send(editor));
+      expect(host.sent()).toEqual([]);
+      expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+
+      await act(async () => {
+        if (signIn === null) throw new Error("sign-in binding is missing");
+        await signIn.reenter();
+        expect(signIn.auth.chosenSignIn().userId).toBe("user-a");
+        expect(signIn.auth.chosenSignIn().identityGeneration).toBeGreaterThan(
+          generation ?? 0,
+        );
+        ownerRead.resolve();
+        await untilAborted(completion, testSignal);
+      });
+
+      expect(host.sent()).toEqual([]);
+      expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+      expect(draftContainingPrompt()?.id).toBe(draftId);
+      expect(draftsHoldingPrompt()).toBe(1);
+      expect(
+        draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState(),
+      ).toMatchObject({
+        content: editor.getJSON(),
+        contentRevision: seeded.contentRevision,
+      });
+      expect(
+        useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId)
+          ?.generation,
+      ).toBe(seeded.draftGeneration);
+      expect(
+        boundWindow?.desktop.windows
+          .landingProjection("account-switch")
+          .landingDrafts.find(({ id }) => id === draftId)?.content,
+      ).toEqual(editor.getJSON());
+    } finally {
+      testSignal.removeEventListener("abort", ownerRead.resolve);
       ownerRead.resolve();
-      await completion;
-    });
-
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-    expect(desktopSends?.stamps()[draftId]).toBeUndefined();
-    expect(draftContainingPrompt()?.id).toBe(draftId);
-    expect(draftsHoldingPrompt()).toBe(1);
-    expect(
-      draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState(),
-    ).toMatchObject({
-      content: editor.getJSON(),
-      contentRevision: seeded.contentRevision,
-    });
-    expect(
-      useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId)
-        ?.generation,
-    ).toBe(seeded.draftGeneration);
-    expect(
-      desktopSends?.windows
-        .landingProjection("account-switch")
-        .landingDrafts.find(({ id }) => id === draftId)?.content,
-    ).toEqual(editor.getJSON());
+    }
   });
-
-  it("leaves a stamped Send to its deadline when owner resolves afterward", async () => {
+  it("settles an unadopted published Send after Clear and same-account retry", async () => {
+    const createStarted = Promise.withResolvers<void>();
+    const createReply = Promise.withResolvers<{ roomInfo: null; task: null }>();
+    const deleteStarted = Promise.withResolvers<void>();
     const host = createAccountHost({
-      "epic.create": () => ({ roomInfo: null, task: null }),
+      "epic.create": () => {
+        createStarted.resolve();
+        return createReply.promise;
+      },
+      "drafts.delete": () => {
+        deleteStarted.resolve();
+        return { deleted: false };
+      },
+      "drafts.retract": () => ({ retracted: true }),
     });
     host.signIn("user-a");
-    await installLandingSendsMain();
-    const ownerRead = holdOwnerRead(host.hostId);
-    const completion = observeSubmissionCompletion();
-    const { send } = mountLanding(host);
-    await ownerRead.started;
+    const bound = await installAccountLandingSendsMain(true);
+    const { desktop: main, preferences: preferenceMain, session } = bound;
+    setLandingPlacementHostReader(() => host.hostId);
 
-    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
-    if (draftId === undefined) throw new Error("draft was not created");
     const editor = editorHandleForPrompt(PROMPT);
-    const seeded = await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    const stampAdmission = waitForMainLandingStamp(draftId);
-    send(editor);
-    const originalStamp = await stampAdmission;
-    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(90_001);
-      expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
-    });
-    ownerRead.resolve();
-    await completion;
-
-    expect(host.sent()).toEqual([]);
-    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
-    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
-    expect(draftContainingPrompt()?.id).toBe(draftId);
-    expect(draftsHoldingPrompt()).toBe(1);
+    const draftId = "account-start-clear-receipt";
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
     expect(
-      draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState(),
+      landingSendsPort.admitDesktopDraftPublication(draftId, {
+        hostId: host.hostId,
+        accountId: "user-a",
+      }),
+    ).toBe(true);
+
+    const { send, settled } = mountLanding(host);
+    recordNegotiatedHostManifest(host.hostId, {
+      "epic.create": { major: 1, minor: 2 },
+      "drafts.delete": { major: 1, minor: 0 },
+      "drafts.retract": { major: 1, minor: 0 },
+    });
+    const admission = preferenceMain.admissions.current();
+    const calls = vi.spyOn(bound.sends, "call");
+    const releaseCreate = () =>
+      createReply.resolve({ roomInfo: null, task: null });
+    testSignal.addEventListener("abort", releaseCreate, { once: true });
+    try {
+      const completion = sendBoundDraft(bound, draftId, () => send(editor));
+      const first = await untilAborted(
+        Promise.race([
+          createStarted.promise.then(() => "started"),
+          completion.then(() => "settled"),
+        ]),
+        testSignal,
+      );
+      expect(first).toBe("started");
+      expect(host.sent()).toEqual([
+        { method: "epic.create", account: "user-a" },
+      ]);
+
+      const clearing = requestDesktopClear();
+      bound.track(clearing.then(() => undefined));
+      const clear = await untilAborted(clearing, testSignal);
+      if (clear === null) throw new Error("desktop Clear was unavailable");
+      expect(clear.revision).toBeGreaterThan(admission.clearRevision ?? 0);
+      main.fs.failNext = "write";
+      applyDesktopClear(clear);
+
+      createReply.resolve({ roomInfo: null, task: null });
+      await untilAborted(completion, testSignal);
+      expect(calls).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "retire-draft",
+          draftId,
+          confirmedAccountId: "user-a",
+          confirmedSource: {
+            kind: "after-clear",
+            clearRevision: admission.clearRevision ?? 0,
+            writeAdmissionId:
+              admission.writeAdmissionId ?? admission.admissionId,
+            ownershipEpoch: null,
+          },
+        }),
+      );
+    } finally {
+      testSignal.removeEventListener("abort", releaseCreate);
+      releaseCreate();
+    }
+    expect(settled).toHaveBeenCalledWith(true);
+
+    expect(useLandingDraftStore.getState().drafts).not.toContainEqual(
+      expect.objectContaining({ id: draftId }),
+    );
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+    expect(main.fs.failNext).toBeNull();
+    expect(main.store.retirementSnapshot().pendingIds).toContain(draftId);
+    expect(main.view().deliveries).not.toContainEqual(
+      expect.objectContaining({ draftId }),
+    );
+
+    const originalSession = session.get();
+    preferenceMain.setSignedOut();
+    if (signIn === null) throw new Error("account session is missing");
+    const reentering = signIn.reenter();
+    bound.track(reentering);
+    await untilAborted(reentering, testSignal);
+    session.set(originalSession);
+    const targeted = main.whenView((view) =>
+      view.deliveries.some(
+        (delivery) =>
+          delivery.draftId === draftId &&
+          delivery.deleteTarget?.hostId === host.hostId,
+      ),
+    );
+    main.clock.advance(1_000);
+    await untilAborted(targeted, testSignal);
+    expect(
+      main.view().deliveries.find((delivery) => delivery.draftId === draftId),
     ).toMatchObject({
-      content: editor.getJSON(),
-      contentRevision: seeded.contentRevision,
+      deleteTarget: { hostId: host.hostId, accountId: "user-a" },
     });
+
+    const acknowledged = main.whenView((view) =>
+      view.deliveries.some(
+        (delivery) => delivery.draftId === draftId && delivery.final,
+      ),
+    );
+    const stopAcknowledgement = startHeldLandingSends({
+      clientFor: () => null,
+      deleteClientFor: () => null,
+    });
+    try {
+      await untilAborted(acknowledged, testSignal);
+      expect(
+        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+      ).toMatchObject({
+        final: true,
+        deleteTarget: { hostId: host.hostId, accountId: "user-a" },
+      });
+    } finally {
+      stopAcknowledgement();
+    }
+
+    const stopSends = startHeldLandingSends({
+      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
+      deleteClientFor: (hostId) =>
+        hostId === host.hostId ? host.client : null,
+    });
+    try {
+      await untilAborted(deleteStarted.promise, testSignal);
+      expect(host.sent()).toContainEqual({
+        method: "drafts.delete",
+        account: "user-a",
+      });
+      // Main announces no notice when the retracted delivery leaves its view.
+      await waitFor(() => {
+        expect(host.sent()).toContainEqual({
+          method: "drafts.retract",
+          account: "user-a",
+        });
+        expect(
+          main
+            .view()
+            .deliveries.some((delivery) => delivery.draftId === draftId),
+        ).toBe(false);
+      });
+    } finally {
+      stopSends();
+    }
+  });
+
+  it("preserves the draft in the receiving window when the original Send finishes after a move", () =>
+    settleMovingDraft("destination"));
+
+  it("keeps the rolled-back draft when the original Send completes before either move notice", () =>
+    settleMovingDraft("rollback"));
+
+  async function settleMovingDraft(outcome: "destination" | "rollback") {
+    const createStarted = Promise.withResolvers<void>();
+    const createReply = Promise.withResolvers<{ roomInfo: null; task: null }>();
+    const draftId = "moved-during-send";
+    const hostRows = new Set([draftId]);
+    const host = createAccountHost({
+      "epic.create": () => {
+        createStarted.resolve();
+        return createReply.promise;
+      },
+      "drafts.delete": ({ draftId: id }) => {
+        return { deleted: hostRows.delete(id) };
+      },
+    });
+    host.signIn("user-a");
+    const bound = await installAccountLandingSendsMain(true);
+    const { desktop: main, preferences } = bound;
+    setLandingPlacementHostReader(() => host.hostId);
+    recordNegotiatedHostManifest(host.hostId, {
+      "epic.create": { major: 1, minor: 2 },
+      "drafts.delete": { major: 1, minor: 0 },
+      "drafts.retract": { major: 1, minor: 0 },
+    });
+
+    const editor = editorHandleForPrompt(PROMPT);
     expect(
-      useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId)
-        ?.generation,
-    ).toBe(seeded.draftGeneration);
+      applyLandingHostDocument(
+        landingHostDocument({
+          draftId,
+          ownerHostId: host.hostId,
+          origin: "own",
+          revision: 0,
+          content: editor.getJSON(),
+        }),
+        editor.getJSON(),
+      ),
+    ).toBe(true);
+    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
+    const destinationId = "move-destination";
+    const destination = main.openWindow(destinationId);
+    preferences.openWindow(destinationId);
+    const admission = preferences.admissions.current();
     expect(
-      desktopSends?.windows
-        .landingProjection("account-switch")
-        .landingDrafts.find(({ id }) => id === draftId)?.content,
-    ).toEqual(editor.getJSON());
+      preferences.admissions.bind(
+        destinationId,
+        admission.admissionId,
+        "user-a",
+        admission.clearRevision ?? 0,
+      ),
+    ).toBe(true);
+    expect(
+      await main.windows.bindLandingAccount(
+        destinationId,
+        "user-a",
+        admission.admissionId,
+      ),
+    ).toBe(true);
+
+    const { send, settled } = mountLanding(host);
+    const releaseCreate = () =>
+      createReply.resolve({ roomInfo: null, task: null });
+    testSignal.addEventListener("abort", releaseCreate, { once: true });
+    try {
+      const completion = sendBoundDraft(bound, draftId, () => send(editor));
+      const first = await untilAborted(
+        Promise.race([
+          createStarted.promise.then(() => "started" as const),
+          completion.then(() => "settled" as const),
+        ]),
+        testSignal,
+      );
+      expect(first).toBe("started");
+      if (outcome === "rollback") main.hold("account-switch");
+      const moved = main.windows.moveLandingDraft(
+        "account-switch",
+        destinationId,
+        draftId,
+      );
+      if (moved === null) throw new Error("draft did not move");
+      bound.track(moved.accepted);
+      await untilAborted(moved.accepted, testSignal);
+      const received = destination
+        .firstSnapshot()
+        .landingDrafts.find((row) => row.id === draftId);
+      if (!received?.ownershipEpoch)
+        throw new Error("destination did not receive ownership");
+      expect(received.content).toEqual(editor.getJSON());
+      expect(main.draftIds("account-switch")).not.toContain(draftId);
+      let owner = destinationId;
+      let saved = received;
+      const receipts: { epoch: string | null; answer: string }[] = [];
+      const rollBackToSource = async () => {
+        const rollback = main.windows.rollbackLandingDraftMove(moved);
+        if (rollback === null) throw new Error("rollback refused");
+        bound.track(rollback);
+        await untilAborted(rollback, testSignal);
+        const row = main.windows
+          .landingProjection("account-switch")
+          .landingDrafts.find((draft) => draft.id === draftId);
+        if (!row?.ownershipEpoch) throw new Error("no restored owner");
+        expect(row.ownershipEpoch).not.toBe(received.ownershipEpoch);
+        expect(destination.firstSnapshot().landingDrafts).toEqual([]);
+        const stale = useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId);
+        if (stale === undefined) throw new Error("source notice was not held");
+        expect(stale.ownershipEpoch ?? null).toBeNull();
+        const call = bound.sends.call.bind(bound.sends);
+        vi.spyOn(bound.sends, "call").mockImplementation((request) => {
+          const answer = call(request);
+          if (
+            request.kind === "retire-draft" &&
+            request.draftId === draftId &&
+            request.confirmedSource?.kind === "row"
+          )
+            receipts.push({
+              epoch: request.confirmedSource.ownershipEpoch,
+              answer: answer.kind,
+            });
+          return answer;
+        });
+        return row;
+      };
+      if (outcome === "rollback") {
+        saved = await rollBackToSource();
+        owner = "account-switch";
+      } else {
+        expect(useLandingDraftStore.getState().drafts).not.toContainEqual(
+          expect.objectContaining({ id: draftId }),
+        );
+      }
+
+      createReply.resolve({ roomInfo: null, task: null });
+      await untilAborted(completion, testSignal);
+      expect(settled).toHaveBeenCalledWith(true);
+      await main.disk.flush();
+      expect(main.store.retiredState(draftId)).toBe("live");
+      const retirement = main.store.retirementSnapshot();
+      expect(retirement.retiredIds).not.toBeNull();
+      expect(retirement.pendingIds ?? []).not.toContain(draftId);
+      expect(
+        main.view().deliveries.some((delivery) => delivery.draftId === draftId),
+      ).toBe(false);
+      if (outcome === "rollback") {
+        expect(receipts).toEqual([{ epoch: null, answer: "unavailable" }]);
+        expect(landingMocks.navigate).not.toHaveBeenCalled();
+        main.deliver("account-switch");
+        expect(useLandingDraftStore.getState().drafts).toContainEqual(
+          expect.objectContaining({
+            id: draftId,
+            ownershipEpoch: saved.ownershipEpoch,
+            content: editor.getJSON(),
+          }),
+        );
+      }
+      expect(
+        main.windows.landingProjection(owner).landingDrafts,
+      ).toContainEqual(saved);
+      expect(
+        main.disk.durableWindowSnapshots()?.[owner]?.landingDrafts,
+      ).toContainEqual(
+        expect.objectContaining({
+          id: draftId,
+          ownershipEpoch: saved.ownershipEpoch,
+          content: editor.getJSON(),
+        }),
+      );
+      expect(hostRows.has(draftId)).toBe(true);
+      expect(
+        host.sent().filter(({ method }) => method === "epic.create"),
+      ).toHaveLength(1);
+    } finally {
+      testSignal.removeEventListener("abort", releaseCreate);
+      releaseCreate();
+      if (outcome === "rollback" && !testSignal.aborted)
+        main.deliver("account-switch");
+    }
+  }
+
+  it("rejects a confirmed receipt before account binding and while signed out", async () => {
+    const {
+      desktop: main,
+      preferences,
+      session,
+      sends,
+    } = await installAccountLandingSendsMain(false);
+    const windowId = "account-switch";
+    const draftId = "unbound-confirmed-receipt";
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    await editBoundDraftBeforeSubmit(
+      draftId,
+      editorHandleForPrompt(PROMPT).getJSON(),
+    );
+    const admission = preferences.admissions.current();
+    const clearRevision = admission.clearRevision ?? 0;
+    const confirmedSource = {
+      kind: "row",
+      ownershipEpoch: null,
+      writeAdmissionId: admission.writeAdmissionId ?? admission.admissionId,
+      clearRevision,
+    } as const;
+    const request = {
+      kind: "retire-draft",
+      draftId,
+      clearRevision,
+      deleteTarget: null,
+      hostDeleted: false,
+      hostDelivered: true,
+      confirmedAccountId: "user-a",
+      confirmedSource,
+    } as const;
+    expect(
+      main.windows.canRetireConfirmedLandingDraft(
+        windowId,
+        draftId,
+        "user-a",
+        confirmedSource,
+      ),
+    ).toBe(true);
+    const call = () => sends.call(request);
+    expect(call().kind).toBe("unavailable");
+    const storeSession = new DesktopStateTestAuthSession();
+    main.store.bindDraftAccountSession(storeSession);
+    expect(call().kind).toBe("unavailable");
+    expect(main.store.retiredState(draftId)).toBe("live");
+    storeSession.set(session.get());
+    expect(call().kind).toBe("draft-retired");
+    expect(main.store.retiredState(draftId)).toBe("retired");
+  });
+
+  it("routes an unchanged foreign Send receipt to its current placement host and retries it", async () => {
+    let retractCalls = 0;
+    const retractStarted = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ];
+    // The placement host's own handler: each attempt reaching it names its draft.
+    const retractedDraftIds: string[] = [];
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+      "drafts.retract": ({ draftId: retracted }) => {
+        retractCalls += 1;
+        retractedDraftIds.push(retracted);
+        retractStarted[retractCalls - 1]?.resolve();
+        if (retractCalls === 1)
+          return Promise.reject(new Error("temporary retract failure"));
+        return { retracted: true };
+      },
+    });
+    host.signIn("user-a");
+    const bound = await installAccountLandingSendsMain(true);
+    const { desktop: main } = bound;
+    setLandingPlacementHostReader(() => host.hostId);
+    recordNegotiatedHostManifest(host.hostId, {
+      "epic.create": { major: 1, minor: 2 },
+      "drafts.delete": { major: 1, minor: 0 },
+      "drafts.retract": { major: 1, minor: 0 },
+    });
+
+    const editor = editorHandleForPrompt(PROMPT);
+    const draftId = "unchanged-foreign-send";
+    expect(
+      applyLandingHostDocument(
+        landingHostDocument({
+          draftId,
+          ownerHostId: "offline-owner-a",
+          origin: "replica",
+          revision: 0,
+          content: editor.getJSON(),
+        }),
+        editor.getJSON(),
+      ),
+    ).toBe(true);
+    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
+    await flushLandingDraftProjection();
+    expect(
+      useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId),
+    ).toMatchObject({
+      id: draftId,
+      ownerHostId: "offline-owner-a",
+      origin: "replica",
+      hostRevision: 0,
+      content: editor.getJSON(),
+    });
+
+    const { send, settled } = mountLanding(host);
+    recordNegotiatedHostManifest(host.hostId, {
+      "epic.create": { major: 1, minor: 2 },
+      "drafts.delete": { major: 1, minor: 0 },
+      "drafts.retract": { major: 1, minor: 0 },
+    });
+    const completion = sendBoundDraft(bound, draftId, () => send(editor));
+    await untilAborted(completion, testSignal);
+    expect(settled).toHaveBeenCalledWith(true);
+
+    await untilAborted(
+      main.whenView((view) =>
+        view.deliveries.some(
+          (delivery) =>
+            delivery.draftId === draftId &&
+            delivery.deleteTarget?.hostId === "offline-owner-a",
+        ),
+      ),
+      testSignal,
+    );
+    expect(
+      main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+    ).toMatchObject({
+      deleteTarget: {
+        hostId: "offline-owner-a",
+        accountId: "user-a",
+      },
+    });
+    expect(host.sent()).toContainEqual({
+      method: "epic.create",
+      account: "user-a",
+    });
+    expect(retractCalls).toBe(0);
+
+    const acknowledged = main.whenView((view) =>
+      view.deliveries.some(
+        (delivery) => delivery.draftId === draftId && delivery.final,
+      ),
+    );
+    const stopAcknowledgement = startHeldLandingSends({
+      clientFor: () => null,
+      deleteClientFor: () => null,
+    });
+    try {
+      await untilAborted(acknowledged, testSignal);
+      expect(
+        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+      ).toMatchObject({
+        final: true,
+        deleteTarget: {
+          hostId: "offline-owner-a",
+          accountId: "user-a",
+        },
+      });
+    } finally {
+      stopAcknowledgement();
+    }
+
+    const stopFirstAttempt = startHeldLandingSends({
+      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
+      deleteClientFor: (hostId) =>
+        hostId === host.hostId ? host.client : null,
+    });
+    try {
+      await untilAborted(retractStarted[0].promise, testSignal);
+      expect(retractCalls).toBe(1);
+      expect(
+        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+      ).toMatchObject({
+        deleteTarget: {
+          hostId: "offline-owner-a",
+          accountId: "user-a",
+        },
+      });
+    } finally {
+      stopFirstAttempt();
+    }
+
+    const stopRetry = startHeldLandingSends({
+      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
+      deleteClientFor: (hostId) =>
+        hostId === host.hostId ? host.client : null,
+    });
+    try {
+      await untilAborted(retractStarted[1].promise, testSignal);
+      expect(retractCalls).toBe(2);
+      // Main announces no notice when the retracted delivery leaves its view.
+      await waitFor(() => {
+        expect(
+          main
+            .view()
+            .deliveries.some((delivery) => delivery.draftId === draftId),
+        ).toBe(false);
+      });
+    } finally {
+      stopRetry();
+    }
+    expect(
+      host.sent().filter((request) => request.method === "drafts.retract"),
+    ).toEqual([
+      { method: "drafts.retract", account: "user-a" },
+      { method: "drafts.retract", account: "user-a" },
+    ]);
+    expect(retractedDraftIds).toEqual([draftId, draftId]);
+    expect(
+      host.sent().some((request) => request.method === "drafts.delete"),
+    ).toBe(false);
   });
 });

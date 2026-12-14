@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, rm } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import { renameWithWindowsRetry } from "@traycer/protocol/config/credentials-fs";
 // The READ side of this record moved to `@traycer/protocol/config`, so
 // `traycer-host` can project it into `host.status` without importing this
@@ -47,7 +47,6 @@ import {
   type HostUpdateAttemptRecord,
   type HostUpdateTrigger,
 } from "./record";
-import { updateAttemptRecordPath } from "./paths";
 import {
   advanceAttempt,
   advanceParkSequence,

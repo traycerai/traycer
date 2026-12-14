@@ -1,7 +1,9 @@
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { consumeMainDraftHandBack } from "@/lib/persist/landing-sends-port";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -11,10 +13,12 @@ import type {
   FailedSendRestorationState,
 } from "@/stores/chats/chat-session-store";
 import {
+  restoreTaskFollowUps,
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
   type InitialChatHandoffScope,
+  type TaskFollowUp,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
   restoreComposerDraftIdentity,
@@ -86,9 +90,12 @@ export interface InitialChatHandoffDriverOptions {
   readonly isQueueEditOpen: () => boolean;
 }
 
+const noEditSubscription = () => () => undefined;
+
+/** True while the withdrawn opening must wait for its follow-ups to be returned. */
 export function useInitialChatHandoffDriver(
   options: InitialChatHandoffDriverOptions,
-): void {
+): boolean {
   const {
     handle,
     nodeId,
@@ -118,20 +125,32 @@ export function useInitialChatHandoffDriver(
       acceptedActions: s.acceptedActions,
       messages: s.messages,
       failedSendRestoration: s.failedSendRestoration,
-      // The host's delivery view, narrowed to the message it names: the only
-      // thing about it this driver acts on is whether it names the handoff's.
-      deliveryMessageId: s.messageDelivery?.messageId ?? null,
+      // An opening can change phase without changing its id.
+      delivery: s.messageDelivery,
     })),
   );
   const {
     acceptedActions,
     canAct,
     connectionStatus,
-    deliveryMessageId,
+    delivery,
     failedSendRestoration,
     messages,
     snapshotLoaded,
   } = chatSnapshot;
+  const hasFollowUps =
+    handoff?.chatId === nodeId && Boolean(handoff.followUps?.length);
+  const withdrawing =
+    hasFollowUps &&
+    delivery?.state.phase === "withdrawn" &&
+    delivery.messageId === handoff.messageId;
+  // Closing the last edit publishes to the staging store even if no folder
+  // was picked. Only a held restoration needs to listen for that change.
+  const held = withdrawing || (hasFollowUps && failedSendRestoration !== null);
+  const editing = useSyncExternalStore(
+    held ? useWorktreeIntentStagingStore.subscribe : noEditSubscription,
+    () => held && isQueueEditOpen(),
+  );
   const sendContent = useSeededSendContent(
     handoff,
     nodeId,
@@ -141,6 +160,7 @@ export function useInitialChatHandoffDriver(
   const sender = useHostBinding()?.hostClient ?? null;
 
   useEffect(() => {
+    if (editing) return;
     const state = handle.store.getState();
     if (
       state.failedSendRestoration !== null &&
@@ -156,7 +176,7 @@ export function useInitialChatHandoffDriver(
       acceptedActions,
       messages,
       failedSendRestoration,
-      deliveryMessageId,
+      deliveryMessageId: delivery?.messageId ?? null,
     });
     applyInitialChatHandoffStep({
       builtFrom: failedSendRestoration,
@@ -176,7 +196,8 @@ export function useInitialChatHandoffDriver(
     acceptedActions,
     canAct,
     connectionStatus,
-    deliveryMessageId,
+    delivery,
+    editing,
     failedSendRestoration,
     handle.epicId,
     handle.store,
@@ -191,6 +212,7 @@ export function useInitialChatHandoffDriver(
     sender,
     snapshotLoaded,
   ]);
+  return withdrawing;
 }
 
 /**
@@ -381,6 +403,66 @@ export function composerDraftIsEmpty(address: ChatDraftAddress): boolean {
   return !contentIsSubmittable(draft.content);
 }
 
+/** The host can hold an opening long before the agent has it. Only the
+ * started phase or a legacy acknowledgement may release its follow-ups. */
+function settleFollowUps(
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+  items: readonly TaskFollowUp[],
+): boolean {
+  const { state, scope } = input;
+  const owner = handoff.userId;
+  if (
+    owner === null ||
+    input.profileUserId !== owner ||
+    scope.hostId !== handoff.hostId ||
+    !state.snapshotLoaded ||
+    state.connectionStatus !== "open" ||
+    state.access?.canAct !== true ||
+    selectInitialChatHandoff(useInitialChatHandoffStore.getState(), scope) !==
+      handoff
+  )
+    return false;
+  const phase =
+    state.messageDelivery?.messageId === handoff.messageId
+      ? state.messageDelivery.state.phase
+      : null;
+  if (phase === "pending" || phase === "preparing") return false;
+  if (phase === "withdrawn") {
+    if (input.isQueueEditOpen()) return false;
+    restoreTaskFollowUps(input.draftAddress, items, null);
+    return true;
+  }
+  return deliverFollowUps(input, owner, items, handoff);
+}
+
+function deliverFollowUps(
+  input: ApplyInitialChatHandoffStepInput,
+  owner: string,
+  items: readonly TaskFollowUp[],
+  handoff: InitialChatHandoff,
+): boolean {
+  const { state, sender } = input;
+  for (const [index, item] of items.entries()) {
+    if (!sendsAsQueueOwner(sender, owner)) return false;
+    const sent = state.sendSeededUserMessage({
+      messageId: item.messageId,
+      clientActionId: item.clientActionId,
+      content: { type: "doc", content: plainTextParagraphs(item.text) },
+      sender: { type: "user", userId: owner },
+      settings: handoff.settings,
+      accountContext: handoff.accountContext,
+      worktreeIntent: null,
+      deliveryPolicy: "after_turn",
+    });
+    if (sent === null) {
+      restoreTaskFollowUps(input.draftAddress, items.slice(index), null);
+      break;
+    }
+  }
+  return true;
+}
+
 /**
  * A handoff finishes for the account that registered it, once that account
  * signs back in or the app reloads, and never goes out under another
@@ -432,13 +514,9 @@ function applyInitialChatHandoffStep(
         );
       return;
     }
-    case "consume": {
-      useInitialChatHandoffStore.getState().consume(input.scope);
-      if (input.step.clientActionId !== null) {
-        input.state.ackAcceptedAction(input.step.clientActionId);
-      }
+    case "consume":
+      consumeOpening(input, input.step.clientActionId);
       return;
-    }
     case "markFailedByAction": {
       useInitialChatHandoffStore
         .getState()
@@ -456,61 +534,83 @@ function applyInitialChatHandoffStep(
   }
 }
 
+function consumeOpening(
+  input: ApplyInitialChatHandoffStepInput,
+  actionId: string | null,
+): void {
+  const handoff = input.handoff;
+  if (
+    handoff?.followUps?.length &&
+    !settleFollowUps(input, handoff, handoff.followUps)
+  )
+    return;
+  useInitialChatHandoffStore.getState().consume(input.scope);
+  if (actionId !== null) input.state.ackAcceptedAction(actionId);
+}
+
+/** An empty list means an ordinary restoration. Leave the handoff in
+ * charge if another pane owns the edit or the saved queue changed. */
+function takeRefusedFollowUps(
+  input: ApplyInitialChatHandoffStepInput,
+  clientActionId: string,
+  editing: boolean,
+): readonly TaskFollowUp[] | null {
+  const { handoff, nodeId, scope } = input;
+  if (
+    handoff?.chatId !== nodeId ||
+    handoff.clientActionId !== clientActionId ||
+    handoff.messageId === null ||
+    !handoff.followUps?.length
+  )
+    return [];
+  const store = useInitialChatHandoffStore.getState();
+  if (editing || selectInitialChatHandoff(store, scope) !== handoff)
+    return null;
+  return store.attachFollowUps(scope, nodeId, handoff.messageId, [])
+    ? handoff.followUps
+    : null;
+}
+
 function restoreRefusedComposerDraft(
   input: ApplyInitialChatHandoffStepInput,
   step: Extract<HandoffStep, { kind: "restoreAndAckFailed" }>,
 ): void {
-  // THE consumption point for every restoration path - the pending pass,
-  // the settled pass, the rejection winner and the accepted-send pass all
-  // arrive here - so the newer-draft rule belongs here rather than at any
-  // one of them. `replaceDraftContent` is unconditional, and a queued send
-  // followed by more typing is the ordinary way to use a queue, so an
-  // unguarded restore overwrites work the user can still see themselves
-  // doing.
-  //
-  // The newer draft wins the composer and the older prompt is STATED with
-  // its text inlined. That keeps the founding invariant intact - restored
-  // XOR stated, never neither - with the composer going to whichever text
-  // the user is actually looking at. An open queue edit, in any pane of
-  // this chat, is occupied too, whatever its editor holds: the text would
-  // land in that edit.
-  //
-  // Only for the restoration the store still holds. Another pane's driver
-  // on this chat may have consumed the one this step was built from
-  // earlier in the same commit; writing its text now would put a draft in
-  // the composer that the store has already stated or adopted elsewhere.
   if (input.state.failedSendRestoration !== input.builtFrom) return;
-  if (
+  const editing = input.isQueueEditOpen();
+  const queued = takeRefusedFollowUps(input, step.clientActionId, editing);
+  if (queued === null) return;
+  const handedBack =
     input.builtFrom !== null &&
     consumeMainDraftHandBack(
       input.builtFrom.messageId,
       input.builtFrom.clientActionId,
-    )
-  ) {
-    input.state.ackFailedSendRestoration(step.clientActionId);
-    return;
-  }
-  if (!input.isQueueEditOpen() && composerDraftIsEmpty(input.draftAddress)) {
-    input.replaceDraftContent(input.draftAddress, step.content, null);
-    restoreComposerDraftIdentity(
-      input.draftAddress,
-      input.builtFrom,
-      input.profileUserId,
     );
+  const empty = !editing && composerDraftIsEmpty(input.draftAddress);
+  if (queued.length > 0) {
+    restoreTaskFollowUps(
+      input.draftAddress,
+      queued,
+      handedBack ? null : step.content,
+    );
+  } else if (!handedBack) {
+    if (!empty) {
+      // A newer draft or an active queue edit keeps the composer. The
+      // refused prompt remains visible in its existing recovery notice.
+      input.state.stateFailedSendRestoration(step.clientActionId);
+      return;
+    }
+    input.replaceDraftContent(input.draftAddress, step.content, null);
+  }
+  if (!handedBack) {
+    if (empty)
+      restoreComposerDraftIdentity(
+        input.draftAddress,
+        input.builtFrom,
+        input.profileUserId,
+      );
     useComposerDraftStore
       .getState()
       .restoreBrowserAnnotations(input.draftAddress, step.browserAnnotations);
-    input.state.ackFailedSendRestoration(step.clientActionId);
-    return;
   }
-  // The worktree hand-back already ran at RECONCILE time, so the stated
-  // prompt's binding is now staged under the user's newer draft. Left
-  // deliberately: a staged pick is VISIBLE in the composer's worktree
-  // picker, which makes it a wrong-looking choice rather than a silent
-  // local run - and the notice's own worktree clause names the binding. -
-  // Unwinding it here would mean a blind clear from a seam that does not
-  // know whose pick it is, re-opening exactly the cross-dispatch
-  // sweep-evidence lifecycle `restoreIntentForDispatch` exists to protect.
-  input.state.stateFailedSendRestoration(step.clientActionId);
-  return;
+  input.state.ackFailedSendRestoration(step.clientActionId);
 }

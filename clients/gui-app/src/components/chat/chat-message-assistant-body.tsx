@@ -695,8 +695,8 @@ function courierTurnDetails(input: {
 
 /**
  * A text block in a bot's conversation: the bot's bubble with its time in
- * its corner, the thread opened from it, the pull requests opened just before
- * it, and the line under them with its actions.
+ * its corner and its actions, the thread opened from it, and the pull
+ * requests opened just before it.
  */
 function CourierTextItem({
   id,
@@ -792,7 +792,6 @@ function CourierTextItem({
             </CourierBotBubble>
           </ChatBlockNavigationAnchor>
           <CourierBubbleLine
-            place="edge"
             align="start"
             actions={actions}
             bubble={bubble}
@@ -823,13 +822,6 @@ function CourierTextItem({
               />
             ))}
       </div>
-      <CourierBubbleLine
-        place="below"
-        align="start"
-        actions={actions}
-        bubble={bubble}
-        column={column}
-      />
     </div>
   );
 }

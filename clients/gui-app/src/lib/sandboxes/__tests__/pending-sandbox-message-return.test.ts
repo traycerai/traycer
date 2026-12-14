@@ -181,7 +181,7 @@ describe("returnPendingSandboxMessage into a free chat composer", () => {
     release();
   });
 
-  it("answers the same promise to a second Cancel while the first is still returning", async () => {
+  it("joins a second Cancel to the first while it is still returning", async () => {
     const release = await ownedMessageSend({
       kind: "message",
       chatId: CHAT_ID,
@@ -190,11 +190,13 @@ describe("returnPendingSandboxMessage into a free chat composer", () => {
     const first = returnPendingSandboxMessage(SEND_ID, false, true);
     const second = returnPendingSandboxMessage(SEND_ID, false, true);
 
-    expect(second).toBe(first);
-    await first;
-    expect(Object.keys(useComposerDraftStore.getState().drafts)).toContain(
-      chatDraftKey(ADDRESS),
-    );
+    // A second return of its own would find the record gone and answer none.
+    const [firstReturned, secondReturned] = await Promise.all([first, second]);
+    expect(firstReturned).toMatchObject({ kind: "chat", chatId: CHAT_ID });
+    expect(secondReturned).toEqual(firstReturned);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(MESSAGE_CONTENT);
     release();
   });
 
@@ -329,14 +331,19 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     const first = returnPendingSandboxMessage(SEND_ID, false, true);
     const second = returnPendingSandboxMessage(SEND_ID, false, true);
 
-    expect(second).toBe(first);
     expect(handoff).toHaveBeenCalledTimes(1);
     outcome.resolve({
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
       complete: true,
       readsSettled: Promise.resolve(),
     });
-    await first;
+    const [firstReturned, secondReturned] = await Promise.all([first, second]);
+    expect(firstReturned).toEqual({
+      kind: "landing-draft",
+      draftId: pendingSandboxRecoveryDraftId(SEND_ID),
+    });
+    expect(secondReturned).toEqual(firstReturned);
+    expect(handoff).toHaveBeenCalledTimes(1);
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     release();
   });

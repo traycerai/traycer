@@ -18,7 +18,141 @@ import {
   replicaOwner,
   savedProjection,
   savedWindowFile,
+  savedWindowFileWithAccountBindings,
 } from "./draft-mirror-account-switch.fixture";
+
+it("keeps persisted A drafts out of B's blank renderer when the host listing fails", async () => {
+  const file = await savedWindowFileWithAccountBindings();
+  const { windows, projectInto, readWindows, admit } = file;
+  await admit(windows, previous, ["first", "second"]);
+  const initialAdmission = file.admissions.current();
+  const activeSelectionWrite = projectInto("first").update({
+    landingAdmissionId:
+      initialAdmission.writeAdmissionId ?? initialAdmission.admissionId,
+    activeLandingDraftId: "outgoing-clean",
+    activeRoute: "/draft/outgoing-clean",
+  });
+  await projectInto("first").flushDisk();
+  await activeSelectionWrite;
+
+  expect(windows.get("first")).toMatchObject({
+    activeLandingDraftId: "outgoing-clean",
+    activeRoute: "/draft/outgoing-clean",
+  });
+
+  const persisted = windows
+    .get("first")
+    .landingDrafts.find(({ id }) => id === "outgoing-clean");
+  expect(persisted?.content).toEqual(content("outgoing-clean"));
+  expect(
+    windows
+      .get("second")
+      .landingDrafts.find(({ id }) => id === "outgoing-clean")?.content,
+  ).toEqual(content("outgoing-clean"));
+
+  const reopened = await readWindows();
+  const { DesktopAuthSession } =
+    await import("../../../../../desktop/src/electron-main/auth/desktop-auth-session");
+  const { DesktopStateAdmissions } =
+    await import("../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions");
+  const incomingSession = new DesktopAuthSession();
+  const incomingAdmissions = new DesktopStateAdmissions(incomingSession);
+  const stopFollowing = reopened.followAccounts(incomingAdmissions);
+  try {
+    incomingSession.setVerified(
+      {
+        status: "signed-in",
+        token: "synthetic-token-account-after",
+        profile: {
+          userId: incoming,
+          userName: "Account account-after",
+          email: "synthetic test identity",
+        },
+        credentialVersion: 0,
+      },
+      incomingSession.beginSet(),
+    );
+    const admission = incomingAdmissions.current();
+    expect(admission.accountId).toBe(incoming);
+    expect(
+      incomingAdmissions.bind(
+        "first",
+        admission.admissionId,
+        incoming,
+        admission.clearRevision ?? 0,
+      ),
+    ).toBe(true);
+    expect(
+      await reopened.bindLandingAccount(
+        "first",
+        incoming,
+        admission.admissionId,
+      ),
+    ).toBe(true);
+    const projection = reopened.landingProjection("first");
+    expect(projection).toMatchObject({
+      landingDrafts: [],
+      activeLandingDraftId: null,
+    });
+    expect(projection.activeRoute?.startsWith("/draft/") ?? false).toBe(false);
+
+    const renderer = await openWindow(
+      incoming,
+      projection,
+      () => {
+        throw new Error("synthetic host listing unavailable");
+      },
+      null,
+    );
+    await afterLandingApply(() => {
+      expect(renderer.failedListingAccounts()).toContain(incoming);
+    });
+    expect(renderer.successfulListingAccounts()).toEqual([]);
+    expect(renderer.rows()).toEqual([]);
+
+    incomingSession.setVerified(
+      {
+        status: "signed-in",
+        token: "synthetic-token-account-before",
+        profile: {
+          userId: previous,
+          userName: "Account account-before",
+          email: "synthetic test identity",
+        },
+        credentialVersion: 0,
+      },
+      incomingSession.beginSet(),
+    );
+    const returnedAdmission = incomingAdmissions.current();
+    expect(returnedAdmission.accountId).toBe(previous);
+    expect(
+      incomingAdmissions.bind(
+        "first",
+        returnedAdmission.admissionId,
+        previous,
+        returnedAdmission.clearRevision ?? 0,
+      ),
+    ).toBe(true);
+    expect(
+      await reopened.bindLandingAccount(
+        "first",
+        previous,
+        returnedAdmission.admissionId,
+      ),
+    ).toBe(true);
+    const restored = reopened.landingProjection("first");
+    expect(restored.landingDrafts.map(({ id }) => id)).toContain(
+      "outgoing-clean",
+    );
+    expect(restored).toMatchObject({
+      activeLandingDraftId: "outgoing-clean",
+      activeRoute: "/draft/outgoing-clean",
+    });
+  } finally {
+    stopFollowing();
+    incomingAdmissions.dispose();
+  }
+});
 
 it("treats a saved caret move as clean when the incoming account lists drafts", async () => {
   const { projectInto, readWindows, windows } = await savedWindowFile();

@@ -351,6 +351,7 @@ function ProviderPluginsTabBody({
           context={accountContext}
           selection={accountSelection}
           surfaceLabel="plugins"
+          listOnly={false}
         />
       ) : null}
       {/*

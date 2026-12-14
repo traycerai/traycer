@@ -11,9 +11,9 @@
  * authoritative open-epic Yjs projection and opens as an `EpicArtifactRef`
  * (stale/deleted disk results resolve to nothing and are dropped).
  *
- * The pane opener disables cmdk filtering for the result step so host Fuse
- * ranking, typo-tolerant matches, and search-state notices are preserved. The
- * source-picker step and unrelated opener pages keep cmdk filtering enabled.
+ * The pane opener leaves the result step unranked so host Fuse ranking,
+ * typo-tolerant matches, and search-state notices are preserved. The
+ * source-picker step and unrelated opener pages are filtered and ranked.
  */
 import { useMemo } from "react";
 import { v4 as uuidv4 } from "uuid";
@@ -144,8 +144,9 @@ function codeFileLeaves(args: CodeFileLeavesArgs): ReadonlyArray<CommandItem> {
         gitStatus: undefined,
         item: openerActionLeaf({
           id: `open:files:${workspacePath}:${result.relPath}`,
+          openerNavigation: true,
           // Workspace-relative path so duplicate basenames are distinguishable,
-          // and so the host-searched text is what cmdk re-filters on.
+          // and so the host-searched text is what the opener re-filters on.
           label: result.relPath,
           keywords: [result.relPath, result.name],
           run: () => {
@@ -193,6 +194,7 @@ function liveCodeFileLeaves(args: {
     gitStatus: undefined,
     item: openerActionLeaf({
       id: `open:files:${args.workspacePath}:${path}`,
+      openerNavigation: true,
       label: path,
       keywords: [path, name],
       run: () => {
@@ -383,9 +385,10 @@ function artifactLeaves(args: ArtifactLeavesArgs): ReadonlyArray<CommandItem> {
         gitStatus: undefined,
         item: openerActionLeaf({
           id: `open:files:artifacts:${entry.id}`,
+          openerNavigation: true,
           // Ancestor-title path distinguishes duplicate leaf titles and reads
           // better than the folder slug; the slug path rides in keywords so the
-          // host match survives cmdk's re-filter.
+          // host match survives the opener's re-filter.
           label: entry.titlePath.length > 0 ? entry.titlePath : entry.title,
           keywords: [result.relPath, result.name, entry.title, entry.titlePath],
           run: () => {

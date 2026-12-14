@@ -43,6 +43,7 @@ export function dismissNewTerminalSandboxStage(surfaceKey: string): void {
 }
 
 export interface LandingDraftSandboxMove {
+  readonly releaseReturned: (ownershipEpoch: string) => void;
   readonly current: () => boolean;
   readonly finish: (moved: boolean) => void;
 }
@@ -51,6 +52,7 @@ export interface LandingDraftSandboxMove {
 export function prepareLandingDraftSandboxMove(
   windowId: string,
   draftId: string,
+  accountCurrent: () => boolean,
 ): LandingDraftSandboxMove | "already-moving" | null {
   const drafts = useLandingDraftStore.getState();
   const draft = drafts.drafts.find((entry) => entry.id === draftId);
@@ -87,7 +89,7 @@ export function prepareLandingDraftSandboxMove(
     );
   const finish = (moved: boolean): void => {
     hold.finish(moved);
-    if (!moved && destinationStillCurrent()) {
+    if (!moved && accountCurrent() && destinationStillCurrent()) {
       useLandingDraftStore
         .getState()
         .setDraftReturnedSandbox(draftId, draft.returnedSandbox);
@@ -99,5 +101,20 @@ export function prepareLandingDraftSandboxMove(
     finish(false);
     throw error;
   }
-  return { current: () => hold.current() && destinationStillCurrent(), finish };
+  return {
+    current: () => hold.current() && destinationStillCurrent(),
+    // Main restored the draft under `ownershipEpoch`; its notice may still be
+    // on the way. Any other local incarnation keeps the hold.
+    releaseReturned: (ownershipEpoch) => {
+      const rows = useLandingDraftStore
+        .getState()
+        .drafts.filter((entry) => entry.id === draftId);
+      if (
+        rows.length === 0 ||
+        (rows.length === 1 && rows[0].ownershipEpoch === ownershipEpoch)
+      )
+        hold.releaseReturned();
+    },
+    finish,
+  };
 }

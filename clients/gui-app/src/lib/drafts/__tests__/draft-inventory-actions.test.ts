@@ -41,9 +41,18 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  applyLandingDraftDesktopProjection,
+  setLandingDraftDesktopProjectionBridge,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import * as preferenceStorage from "@/lib/persist/preference-storage";
+import type {
+  DesktopPerWindowSnapshot,
+  DesktopPerWindowStatePatch,
+} from "@/lib/windows/types";
 
 function currentWritePress(): WritePress {
   return {
@@ -472,6 +481,101 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
 });
 
 describe("deleteLandingDraftRow", () => {
+  it("does not restore A's deleted draft when its Undo runs after B admission", () => {
+    const authBefore = useAuthStore.getState();
+    const accountBindingBefore = preferenceStorage.boundAccountPreferences();
+    const desktopPreferences = vi
+      .spyOn(preferenceStorage, "accountPreferencesServedByMainProcess")
+      .mockReturnValue(true);
+    const patches: DesktopPerWindowStatePatch[] = [];
+    setLandingDraftDesktopProjectionBridge({
+      update: (patch) => {
+        patches.push(patch);
+        return Promise.resolve();
+      },
+      flush: () => Promise.resolve(),
+      dispose: () => undefined,
+    });
+
+    try {
+      const draftId = "undo-after-account-change";
+      const content = typed("synthetic saved content");
+      const accountA: DesktopPerWindowSnapshot = {
+        epicTabs: [],
+        activeTabId: null,
+        canvasByTabId: {},
+        landingDrafts: [
+          {
+            id: draftId,
+            content,
+            selection: null,
+            lastTouchedAt: 1,
+            settings: null,
+            workspace: null,
+            closed: false,
+          },
+        ],
+        activeLandingDraftId: draftId,
+      };
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "account-a",
+          userName: "Account A",
+          email: "account-a-contact",
+        },
+        contextMetadata: { userId: "account-a", username: "Account A" },
+      });
+      preferenceStorage.bindAccountPreferences({
+        accountId: "account-a",
+        legacyEmail: null,
+      });
+      applyLandingDraftDesktopProjection(accountA);
+      const draft = useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === draftId);
+      if (draft === undefined) throw new Error("expected the saved draft");
+      expect(draft.content).toEqual(content);
+
+      const outcome = deleteLandingDraftRow(draft, null, null);
+      if (!outcome.deleted || outcome.undo === null) {
+        throw new Error("expected an undoable delete");
+      }
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "account-b",
+          userName: "Account B",
+          email: "account-b-contact",
+        },
+        contextMetadata: { userId: "account-b", username: "Account B" },
+      });
+      preferenceStorage.bindAccountPreferences({
+        accountId: "account-b",
+        legacyEmail: null,
+      });
+      applyLandingDraftDesktopProjection({
+        ...accountA,
+        revision: 2,
+        landingDrafts: [],
+        activeLandingDraftId: null,
+      });
+      patches.length = 0;
+
+      expect.soft(outcome.undo(currentWritePress())).toBe(false);
+      expect.soft(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect.soft(useLandingDraftStore.getState().activeDraftId).toBeNull();
+      expect.soft(patches).toEqual([]);
+    } finally {
+      setLandingDraftDesktopProjectionBridge(null);
+      desktopPreferences.mockRestore();
+      preferenceStorage.bindAccountPreferences(accountBindingBefore);
+      useAuthStore.setState(authBefore, true);
+    }
+  });
+
   it("Undo re-installs the draft under a fresh id, keeping it put away", () => {
     const id = useLandingDraftStore.getState().createDraft(null);
     useLandingDraftStore.getState().setDraftContent(id, typed("kept"), null);

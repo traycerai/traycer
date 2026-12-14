@@ -9,6 +9,9 @@ import type {
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { epicDisplayTitle, displayTitle } from "@/lib/display-title";
 import { hostNameFromLabel } from "@/lib/host/host-name";
+import { TASK_LIST_BADGE_COLORS } from "@traycer-clients/shared/landing-draft-intro";
+
+export { TASK_LIST_BADGE_COLORS } from "@traycer-clients/shared/landing-draft-intro";
 
 /** Switcher id of the person's own environment. Stable across directory ids. */
 export const TASK_LIST_PERSONAL_ID = "personal";
@@ -42,16 +45,6 @@ const SHARED_HEADING = "Shared with me";
 export const TASK_LIST_SHARED_KEY = "shared";
 
 export type TaskListBucket = "personal" | "team" | "local";
-
-/** The factory tile colours the app draws, in the order new factories take them. */
-export const TASK_LIST_BADGE_COLORS = [
-  "blue",
-  "green",
-  "amber",
-  "purple",
-  "pink",
-  "red",
-] as const;
 
 export type TaskListBadgeColor = (typeof TASK_LIST_BADGE_COLORS)[number];
 
@@ -197,20 +190,52 @@ export function tickedEnvironmentIds(
   return new Set(ticked.length > 0 ? ticked : ids);
 }
 
+export interface EnvironmentSwitchLabel {
+  /** Every environment, exactly one, or some. */
+  readonly kind: "all" | "one" | "some";
+  /** What the switcher's label draws: "All", the name, or how many. */
+  readonly text: string;
+  /** The same in full words, where `text` falls short. */
+  readonly tooltip: string;
+  readonly ariaLabel: string;
+}
+
 /**
  * What the switcher says: "All", the one environment's name, or how many,
- * since several names do not fit; its menu says which.
+ * since several names do not fit; its menu says which. How many is drawn as
+ * the bare number and said in full.
  */
 export function environmentSwitchLabel(
   environments: readonly TaskListEnvironmentOption[],
   ticked: ReadonlySet<string>,
-): string {
+): EnvironmentSwitchLabel {
   const picked = environments.filter((environment) =>
     ticked.has(environment.id),
   );
-  if (picked.length === environments.length) return "All";
-  if (picked.length === 1) return picked[0]?.label ?? "All";
-  return `${String(picked.length)} environments`;
+  if (picked.length === environments.length) {
+    return {
+      kind: "all",
+      text: "All",
+      tooltip: "All environments",
+      ariaLabel: "Environments: All",
+    };
+  }
+  if (picked.length === 1) {
+    const name = picked[0]?.label ?? "All";
+    return {
+      kind: "one",
+      text: name,
+      tooltip: name,
+      ariaLabel: `Environments: ${name}`,
+    };
+  }
+  const count = String(picked.length);
+  return {
+    kind: "some",
+    text: count,
+    tooltip: `${count} environments`,
+    ariaLabel: `Environments: ${count} environments`,
+  };
 }
 
 /**

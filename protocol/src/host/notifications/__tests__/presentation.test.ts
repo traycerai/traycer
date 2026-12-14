@@ -27,6 +27,26 @@ const CASES: readonly {
   readonly body: string;
 }[] = [
   {
+    name: "unread person replies show the latest message",
+    entry: {
+      ...BASE,
+      kind: "agent.stopped",
+      severity: "done",
+      outcome: "completed",
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        agentName: "Sam",
+        taskTitle: "Checkout",
+        outcome: "completed",
+        personReply: { count: 2, preview: "The fix is ready." },
+      },
+    },
+    title: "Checkout",
+    body: "Sam • 2 unread • The fix is ready.",
+  },
+  {
     name: "completed GUI agent",
     entry: {
       ...BASE,
@@ -750,7 +770,7 @@ describe("FALLBACK_RUNG_LABELS", () => {
 function erroredChatEntry(
   reason: string,
   providerId: string | undefined,
-): HostNotificationEntry {
+): Extract<HostNotificationEntry, { kind: "agent.stopped" }> {
   return {
     ...BASE,
     kind: "agent.stopped",
@@ -770,6 +790,19 @@ function erroredChatEntry(
 }
 
 describe("agentStoppedFailureStatus byte-identity pins", () => {
+  it("keeps reconnect instructions on an errored entry carrying reply metadata", () => {
+    const failure = erroredChatEntry("auth", "codex");
+    expect(
+      formatHostNotificationPresentation({
+        ...failure,
+        payload: {
+          ...failure.payload,
+          personReply: { count: 1, preview: "Starting." },
+        },
+      }).body,
+    ).toBe("Long refactor • Codex is signed out. Reconnect to continue.");
+  });
+
   it("auth", () => {
     expect(
       formatHostNotificationPresentation(erroredChatEntry("auth", undefined))

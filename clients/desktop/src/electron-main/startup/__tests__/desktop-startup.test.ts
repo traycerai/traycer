@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
@@ -30,7 +31,12 @@ import {
   type StubStreamWebSocket,
 } from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
+import { systemDesktopStateClock } from "../../desktop-state/desktop-state-service";
+import type { DraftImageLedger } from "../../draft-images/draft-image-store";
 import { appIconBadgeWindows } from "../../windows/app-icon-badge-windows";
+import { PerWindowState } from "../../windows/per-window-state";
+import { DesktopStateStore } from "../../windows/desktop-state-store";
 import {
   WindowRegistry,
   type RegistryManagedWindow,
@@ -157,7 +163,9 @@ vi.mock("../../draft-images/draft-image-store", async (importOriginal) => ({
     load(): Promise<void> {
       return Promise.resolve();
     }
-    registerPersistedImageRootSource(): void {}
+    registerPersistedImageRootSource(source: () => Iterable<string>): void {
+      startupWiring.persistedImageRootSources.push(source);
+    }
   },
 }));
 vi.mock("../../windows/window-zoom", () => ({
@@ -206,8 +214,21 @@ const startupWiring = vi.hoisted(() => ({
   hostTokenSources: [] as Array<
     import("@traycer-clients/shared/auth/host-token-source").HostTokenSource
   >,
+  persistedImageRootSources: [] as Array<() => Iterable<string>>,
   constructCredentialsStore: false,
 }));
+
+function persistedImageRootSource(
+  hash: string,
+): (() => Iterable<string>) | undefined {
+  return startupWiring.persistedImageRootSources.find((source) => {
+    try {
+      return [...source()].includes(hash);
+    } catch {
+      return false;
+    }
+  });
+}
 
 vi.mock("../../auth/desktop-auth-session", async (importOriginal) => {
   const actual =
@@ -231,9 +252,14 @@ vi.mock("../../menu/menu-controller", () => ({
     dispose(): void {}
   },
 }));
-vi.mock("../window-initial-route", () => ({
-  initialRouteForWindowSnapshot: () => null,
-}));
+vi.mock("../window-initial-route", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../window-initial-route")>();
+  return {
+    ...actual,
+    initialRouteForWindowSnapshot: () => null,
+  };
+});
 vi.mock("../shell-quit-state", () => ({
   ShellQuitState: class {
     markQuitting(): void {}
@@ -554,6 +580,7 @@ class FakeRegistryWindow implements RegistryManagedWindow {
 // several cases run the real startup: each case counts only its own calls.
 beforeEach(async () => {
   startupPaths.userData = await mkdtemp(join(tmpdir(), "traycer-startup-"));
+  startupWiring.persistedImageRootSources.splice(0);
   vi.clearAllMocks();
 });
 
@@ -958,17 +985,23 @@ describe("released host memory across a desktop sign-out", () => {
 describe("the sign-in main's host token source mints with", () => {
   const SIGN_IN = "desktop-main-verified-sign-in";
   const HOST_ID = "desktop-main-sign-in-host";
+  const profile = {
+    userId: RELEASED_USER_ID,
+    userName: "person",
+    email: "person@example.com",
+  };
   const signedIn: StartupAuthSnapshot = {
     status: "signed-in",
     token: SIGN_IN,
-    profile: {
-      userId: RELEASED_USER_ID,
-      userName: "person",
-      email: "person@example.com",
-    },
+    profile,
   };
 
-  afterEach(() => {
+  // Startup stops with desktop-windows.json still owed a write; it lands
+  // before the case's folder is removed.
+  const startedStores: DesktopStateStore[] = [];
+
+  afterEach(async () => {
+    for (const store of startedStores.splice(0)) await store.flush();
     startupWiring.constructCredentialsStore = false;
     startupWiring.hostTokenSources.splice(0);
     capturedAuthSessions.sessions.splice(0);
@@ -985,9 +1018,16 @@ describe("the sign-in main's host token source mints with", () => {
       token: { token: "minted-host-token", expiresAtMs: Date.now() + 600_000 },
     });
     const { runDesktopStartup } = await import("../desktop-startup");
-    await expect(runDesktopStartup()).rejects.toThrow(
-      "stop-after-host-token-source",
-    );
+    const load = vi.spyOn(DesktopStateStore.prototype, "load");
+    try {
+      await expect(runDesktopStartup()).rejects.toThrow(
+        "stop-after-host-token-source",
+      );
+    } finally {
+      for (const store of load.mock.contexts)
+        if (store instanceof DesktopStateStore) startedStores.push(store);
+      load.mockRestore();
+    }
     const session = capturedAuthSessions.sessions[0];
     const source = startupWiring.hostTokenSources[0];
     if (session === undefined || source === undefined) {
@@ -997,6 +1037,292 @@ describe("the sign-in main's host token source mints with", () => {
   }
 
   const ask = { signal: null, owner: null } as const;
+
+  it("wires startup's real per-window state to verified account admissions", async () => {
+    const followAccounts = vi.spyOn(PerWindowState.prototype, "followAccounts");
+    try {
+      const { session } = await startMain();
+      const followCall = followAccounts.mock.calls[0];
+      const perWindowState = followAccounts.mock.contexts[0];
+      if (
+        followCall === undefined ||
+        !(perWindowState instanceof PerWindowState)
+      ) {
+        throw new Error("startup did not bind its per-window state");
+      }
+      const admissions = followCall[0];
+      expect(admissions).toBeInstanceOf(DesktopStateAdmissions);
+      expect(perWindowState.requiresLandingAdmission()).toBe(true);
+
+      session.setVerified(signedIn, session.beginSet());
+      expect(admissions.current().accountId).toBe(RELEASED_USER_ID);
+
+      session.setVerified(
+        {
+          ...signedIn,
+          profile: { ...profile, userId: "synthetic-account-b" },
+        },
+        session.beginSet(),
+      );
+      expect(admissions.current().accountId).toBe("synthetic-account-b");
+    } finally {
+      followAccounts.mockRestore();
+    }
+  });
+
+  it("keeps an unclaimed and then A-owned hidden draft image through startup collection while B is mounted", async () => {
+    const hash = createHash("sha256")
+      .update("synthetic hidden draft image", "utf8")
+      .digest("hex");
+    const bytes = new TextEncoder().encode("synthetic hidden draft image");
+    const windowId = "synthetic-window-a";
+    const draftId = "synthetic-draft-a";
+    const row = {
+      id: draftId,
+      content: {
+        type: "doc",
+        content: [{ type: "imageAttachment", attrs: { hash } }],
+      },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+      closed: false,
+    };
+    await writeFile(
+      join(startupPaths.userData, "desktop-windows.json"),
+      JSON.stringify({
+        version: 2,
+        windows: {
+          [windowId]: {
+            revision: 1,
+            epicTabs: [],
+            activeTabId: null,
+            canvasByTabId: {},
+            landingDrafts: [row],
+            activeLandingDraftId: draftId,
+            tabStripLayout: null,
+            activeRoute: `/draft/${draftId}`,
+          },
+        },
+      }),
+    );
+
+    const followAccounts = vi.spyOn(PerWindowState.prototype, "followAccounts");
+    const { session } = await startMain();
+    const followCall = followAccounts.mock.calls[0];
+    const perWindowState = followAccounts.mock.contexts[0];
+    if (followCall === undefined || !(perWindowState instanceof PerWindowState))
+      throw new Error("startup did not bind its per-window state");
+    const admissions = followCall[0];
+    const stopFollowing = followAccounts.mock.results[0]?.value;
+    const actual = await vi.importActual<
+      typeof import("../../draft-images/draft-image-store")
+    >("../../draft-images/draft-image-store");
+    let collector: InstanceType<typeof actual.DraftImageStore> | null = null;
+    try {
+      const rootSource = persistedImageRootSource(hash);
+      expect(rootSource).toBeDefined();
+      if (rootSource === undefined)
+        throw new Error("startup image roots missing");
+
+      const ledger: DraftImageLedger = {
+        clearFence: () => ({
+          revision: 0,
+          generation: 0,
+          cutoff: 0,
+          imagesFrom: 0,
+        }),
+        legacyImageCollection: () => ({ held: false, pinLegacy: false }),
+        onChange: () => () => undefined,
+      };
+      collector = new actual.DraftImageStore({
+        directory: join(startupPaths.userData, "collector-images"),
+        logger: { info: () => undefined, warn: () => undefined },
+        ledger,
+        clock: systemDesktopStateClock,
+      });
+      collector.registerPersistedImageRootSource(rootSource);
+      await collector.load();
+      await collector.put(hash, bytes, 0);
+
+      expect(
+        await collector.collect(async () => ({
+          rooted: new Set<string>(),
+          current: () => true,
+        })),
+      ).toEqual({ kind: "collected", hashes: [] });
+      expect((await collector.get(hash)).bytes).toEqual(Buffer.from(bytes));
+
+      session.setVerified(signedIn, session.beginSet());
+      let admission = admissions.current();
+      expect(
+        admissions.bind(
+          windowId,
+          admission.admissionId,
+          RELEASED_USER_ID,
+          admission.clearRevision ?? 0,
+        ),
+      ).toBe(true);
+      expect(
+        await perWindowState.bindLandingAccount(
+          windowId,
+          RELEASED_USER_ID,
+          admission.admissionId,
+        ),
+      ).toBe(true);
+      expect(perWindowState.get(windowId).landingDrafts).toMatchObject([
+        { id: draftId },
+      ]);
+
+      session.setVerified(
+        {
+          ...signedIn,
+          profile: { ...profile, userId: "synthetic-account-b" },
+        },
+        session.beginSet(),
+      );
+      admission = admissions.current();
+      expect(
+        admissions.bind(
+          windowId,
+          admission.admissionId,
+          "synthetic-account-b",
+          admission.clearRevision ?? 0,
+        ),
+      ).toBe(true);
+      expect(
+        await perWindowState.bindLandingAccount(
+          windowId,
+          "synthetic-account-b",
+          admission.admissionId,
+        ),
+      ).toBe(true);
+      expect(perWindowState.get(windowId).landingDrafts).toEqual([]);
+      expect(
+        await collector.collect(async () => ({
+          rooted: new Set<string>(),
+          current: () => true,
+        })),
+      ).toEqual({ kind: "collected", hashes: [] });
+      expect((await collector.get(hash)).bytes).toEqual(Buffer.from(bytes));
+    } finally {
+      collector?.dispose();
+      if (typeof stopFollowing === "function") stopFollowing();
+      admissions.dispose();
+      followAccounts.mockRestore();
+    }
+  });
+
+  it("keeps a held window draft image through startup collection while the desktop ledger is unread", async () => {
+    const hash = createHash("sha256")
+      .update("synthetic held draft image", "utf8")
+      .digest("hex");
+    const bytes = new TextEncoder().encode("synthetic held draft image");
+    const draftId = "synthetic-held-draft";
+    await mkdir(join(startupPaths.userData, "desktop-state"), {
+      recursive: true,
+    });
+    await writeFile(
+      join(startupPaths.userData, "desktop-state", "import.json"),
+      "{ unread ledger",
+    );
+    await writeFile(
+      join(startupPaths.userData, "desktop-windows.json"),
+      JSON.stringify({
+        version: 2,
+        windows: {
+          "synthetic-held-window": {
+            revision: 1,
+            epicTabs: [],
+            activeTabId: null,
+            canvasByTabId: {},
+            landingDrafts: [
+              {
+                id: draftId,
+                content: {
+                  type: "doc",
+                  content: [{ type: "imageAttachment", attrs: { hash } }],
+                },
+                selection: null,
+                lastTouchedAt: 1,
+                settings: null,
+                workspace: null,
+                closed: false,
+              },
+            ],
+            activeLandingDraftId: draftId,
+            tabStripLayout: null,
+            activeRoute: `/draft/${draftId}`,
+          },
+        },
+      }),
+    );
+
+    await startMain();
+    const rootSource = persistedImageRootSource(hash);
+    expect(rootSource).toBeDefined();
+    if (rootSource === undefined)
+      throw new Error("startup image roots missing");
+
+    const actual = await vi.importActual<
+      typeof import("../../draft-images/draft-image-store")
+    >("../../draft-images/draft-image-store");
+    const ledger: DraftImageLedger = {
+      clearFence: () => ({
+        revision: 0,
+        generation: 0,
+        cutoff: 0,
+        imagesFrom: 0,
+      }),
+      legacyImageCollection: () => ({ held: false, pinLegacy: false }),
+      onChange: () => () => undefined,
+    };
+    const collector = new actual.DraftImageStore({
+      directory: join(startupPaths.userData, "collector-images"),
+      logger: { info: () => undefined, warn: () => undefined },
+      ledger,
+      clock: systemDesktopStateClock,
+    });
+    try {
+      collector.registerPersistedImageRootSource(rootSource);
+      await collector.load();
+      await collector.put(hash, bytes, 0);
+      expect(
+        await collector.collect(async () => ({
+          rooted: new Set<string>(),
+          current: () => true,
+        })),
+      ).toEqual({ kind: "collected", hashes: [] });
+      expect((await collector.get(hash)).bytes).toEqual(Buffer.from(bytes));
+
+      const allRootsCollector = new actual.DraftImageStore({
+        directory: join(startupPaths.userData, "collector-all-roots"),
+        logger: { info: () => undefined, warn: () => undefined },
+        ledger,
+        clock: systemDesktopStateClock,
+      });
+      try {
+        for (const source of startupWiring.persistedImageRootSources)
+          allRootsCollector.registerPersistedImageRootSource(source);
+        await allRootsCollector.load();
+        await allRootsCollector.put(hash, bytes, 0);
+        expect(
+          await allRootsCollector.collect(async () => ({
+            rooted: new Set<string>(),
+            current: () => true,
+          })),
+        ).toEqual({ kind: "held", reason: "roots unreadable" });
+        expect((await allRootsCollector.get(hash)).bytes).toEqual(
+          Buffer.from(bytes),
+        );
+      } finally {
+        allRootsCollector.dispose();
+      }
+    } finally {
+      collector.dispose();
+    }
+  });
 
   it("is the sign-in main verified for that person, and the mint sends it", async () => {
     const { session, source } = await startMain();

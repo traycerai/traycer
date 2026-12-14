@@ -318,6 +318,26 @@ describe("useMentionItems mounted publication", () => {
     await waitFor(() => expect(mentionDirectory.subscribed).toBe(false));
   });
 
+  it("lists Hosts once, after Artifacts and before the workspace categories", async () => {
+    mentionDirectory.data = [
+      { hostId: "studio-1", label: "Studio", kind: "personal" },
+    ];
+    const pickerStore = createComposerPickerStore();
+    openMention(pickerStore, 1, "");
+    renderMentionItems(pickerStore, null);
+    await waitFor(() => {
+      expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
+        "provider:artifacts",
+        "provider:hosts",
+        "provider:files",
+        "provider:folders",
+        "provider:worktree",
+        "provider:git",
+        "provider:epic",
+      ]);
+    });
+  });
+
   it("omits pool entries while retaining an unavailable host", async () => {
     mentionDirectory.data = [
       { hostId: "offline-1", label: "Studio Offline", kind: "personal" },

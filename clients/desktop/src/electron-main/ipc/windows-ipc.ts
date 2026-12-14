@@ -1,7 +1,8 @@
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { LandingDraftTransfer } from "../windows/per-window-state";
 import { movedTabLayout } from "../windows/moved-tab-layout";
-import { dialog } from "electron";
+import { dialog, type IpcMainInvokeEvent } from "electron";
+import { z } from "zod";
 import { config } from "../../config";
 import { log } from "../app/logger";
 import {
@@ -10,6 +11,8 @@ import {
   RunnerHostSync,
 } from "../../ipc-contracts/ipc-channels";
 import type {
+  MarkedDraftMove,
+  MarkedDraftMoveRequest,
   OpenDraftInNewWindowResult,
   OpenEpicInNewWindowResult,
   PerWindowEpicViewTab,
@@ -22,6 +25,13 @@ import {
   parseOptionalTitle,
 } from "./ipc-parsers";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
+
+const markedMoveRequest = z.object({
+  attemptId: z.string().min(1),
+  recoveryDraftId: z.string().min(1),
+  ownershipEpoch: z.string().min(1).nullable(),
+  clearRevision: z.number().int().nonnegative(),
+});
 
 export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(RunnerHostInvoke.workspaceFoldersPick, async () => {
@@ -86,7 +96,7 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
 
   bridge.handleInvoke(
     RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
-    async (event, draftId: unknown) => {
+    async (event, draftId: unknown, admissionId: unknown, marked: unknown) => {
       assertString(draftId, "windows.requestOpenDraftInNewWindow");
       const sourceWindowId = bridge.resolveSenderWindowId(event);
       if (sourceWindowId === null) {
@@ -96,7 +106,18 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
         );
         return { result: "not-found", windowId: "" };
       }
-      return openDraftInNewWindow(bridge, sourceWindowId, draftId);
+      const parsed = markedMoveRequest.optional().safeParse(marked);
+      if (!parsed.success) return { result: "not-found", windowId: "" };
+      return openDraftInNewWindow(
+        bridge,
+        event,
+        sourceWindowId,
+        draftId,
+        typeof admissionId === "number" && Number.isSafeInteger(admissionId)
+          ? admissionId
+          : undefined,
+        parsed.data,
+      );
     },
   );
 
@@ -137,6 +158,11 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
       quitting: bridge.quitState.isQuitting(),
       remainingWindowCount: nextLiveWindowIds.size,
     });
+    const focused = bridge.windowRegistry.mostRecentlyFocusedId();
+    const survivors = [
+      ...(focused !== null && nextLiveWindowIds.has(focused) ? [focused] : []),
+      ...nextLiveWindowIds,
+    ];
     for (const windowId of liveWindowIds) {
       if (nextLiveWindowIds.has(windowId)) {
         continue;
@@ -146,7 +172,7 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
       // and keeps live-session ownership consistent with the closed window.
       bridge.ownership.releaseWindow(windowId);
       if (!preserveClosedSnapshots) {
-        bridge.perWindowState.clear(windowId);
+        bridge.perWindowState.closeWindow(windowId, survivors);
       }
     }
     liveWindowIds = nextLiveWindowIds;
@@ -315,34 +341,72 @@ async function openEpicInNewWindow(
  * IndexedDB partition the main process cannot reach, so the renderer stages
  * them in a handoff DB before invoking this (see `landing-image-move.ts`).
  *
- * The source snapshot is trusted as current because the renderer flushes its
- * per-window projection before invoking this - the same barrier the epic move
- * uses. A draft absent from the flushed snapshot is a refused move, never a
- * guess.
+ * The renderer flushes before requesting a move. Edits can still reach main
+ * before acceptance, so only the actual transfer can identify what moved.
  */
 async function openDraftInNewWindow(
   bridge: RunnerIpcBridge,
+  event: IpcMainInvokeEvent,
   sourceWindowId: string,
   draftId: string,
+  admissionId: number | undefined,
+  marked: MarkedDraftMoveRequest | undefined,
 ): Promise<OpenDraftInNewWindowResult> {
   const refused = { result: "not-found", windowId: "" } as const;
-  if (
+  const bound = bridge.perWindowState.landingMoveLifetime(
+    sourceWindowId,
+    admissionId,
+  );
+  // A marked request reaches its attempt first: a refusal before any
+  // transfer is attested only once no outstanding attempt shares its IDs.
+  if (marked === undefined && !bound()) return refused;
+  const sourceRetired =
     bridge.perWindowState.landingDraftMoveAdmission(sourceWindowId, draftId) ===
-    "retired"
-  )
-    return refused;
+    "retired";
+  if (sourceRetired && marked === undefined) return refused;
+  const notTransferred =
+    marked === undefined
+      ? refused
+      : { ...refused, notTransferredAttemptId: marked.attemptId };
+  const lifetime = new AbortController();
+  const attempt =
+    marked === undefined
+      ? null
+      : (bridge.beginMarkedDraftMove?.(
+          event,
+          sourceWindowId,
+          marked,
+          bound,
+          lifetime,
+          sourceRetired,
+        ) ?? null);
+  if (attempt === "declined") return notTransferred;
+  if (marked !== undefined && attempt === null) return refused;
+  const current = (): boolean =>
+    attempt === null ? bound() : !lifetime.signal.aborted && attempt.current();
+  const request = {
+    draftId,
+    current,
+    marked:
+      attempt !== null && marked !== undefined
+        ? { ...marked, witness: attempt.witness }
+        : undefined,
+  };
   const move: {
     windowId: string | null;
+    // Set before main is asked to transfer. Until then no exit can have
+    // moved the draft, so a marked attempt can attest that it did not.
+    started: boolean;
     transfer: LandingDraftTransfer | null;
     pending: Promise<LandingDraftTransfer | null> | null;
-    refused: boolean;
+    refusal: OpenDraftInNewWindowResult | null;
   } = {
     windowId: null,
+    started: false,
     transfer: null,
     pending: null,
-    refused: false,
+    refusal: null,
   };
-  const lifetime = new AbortController();
   const windowChanged = (): void => {
     if (move.windowId === null) return;
     const records = bridge.windowRegistry.records();
@@ -353,74 +417,162 @@ async function openDraftInNewWindow(
     )
       lifetime.abort();
   };
-  bridge.windowRegistry.on("change", windowChanged);
+  const afterDestinationClose =
+    async (): Promise<OpenDraftInNewWindowResult | null> => {
+      const transfer = move.transfer;
+      if (
+        transfer?.readAfterClose === undefined ||
+        bridge.windowRegistry
+          .records()
+          .some(({ windowId }) => windowId === transfer.destinationWindowId)
+      )
+        return null;
+      // A close can reject the window load while a deferred transfer is writing.
+      // Only an accepted transfer can be attested to its original document.
+      try {
+        await transfer.accepted;
+      } catch {
+        return null;
+      }
+      if (!attempt?.current()) return null;
+      const holder = transfer.readAfterClose();
+      if (holder === null) return null;
+      return holder.windowId === sourceWindowId
+        ? { result: "returned", ...holder }
+        : {
+            result: "moved",
+            windowId: holder.windowId,
+            landingDraftMove: holder.landingDraftMove,
+          };
+    };
   try {
+    if (!current()) return notTransferred;
+    bridge.windowRegistry.on("change", windowChanged);
     const destinationWindowId = await bridge.windowRegistry.create({
-      initialRoute: buildDraftInitialRoute(draftId),
+      initialRoute: bridge.perWindowState.requiresLandingAdmission()
+        ? "/"
+        : buildDraftInitialRoute(draftId),
       beforeLoad: async (windowId) => {
         move.windowId = windowId;
+        if (!current()) {
+          move.refusal = notTransferred;
+          throw new Error("The source draft account changed");
+        }
         if (
           bridge.perWindowState.landingDraftMoveAdmission(
             sourceWindowId,
             draftId,
           ) === "unknown"
         ) {
+          move.started = true;
           move.pending = bridge.perWindowState.waitForLandingDraftMove(
             sourceWindowId,
             windowId,
-            draftId,
+            request,
             lifetime.signal,
           );
           return;
         }
+        move.started = true;
         const transfer = bridge.perWindowState.moveLandingDraft(
           sourceWindowId,
           windowId,
-          draftId,
+          request,
         );
         if (transfer === null) {
-          move.refused = true;
+          // Only an explicit null establishes that main declined the move.
+          // An exception can follow publication before the transfer returns.
+          move.refusal = notTransferred;
           throw new Error("The source draft is no longer open");
         }
         move.transfer = transfer;
         await transfer.accepted;
       },
     });
-    bridge.windowRegistry.focusById(destinationWindowId);
     if (move.pending !== null) {
       move.transfer = await move.pending;
       if (move.transfer === null) {
+        // The wait resolves null only when it moved nothing.
         await closeWindowHoldingNoTabs(bridge, destinationWindowId);
-        return refused;
+        return notTransferred;
       }
       await move.transfer.accepted;
     }
-    return { result: "moved", windowId: destinationWindowId };
+    if (!current()) return (await afterDestinationClose()) ?? refused;
+    bridge.windowRegistry.focusById(destinationWindowId);
+    const landingDraftMove = move.transfer?.readSourceMove?.(
+      sourceWindowId,
+      "reply",
+    );
+    return {
+      result: "moved",
+      windowId: destinationWindowId,
+      ...(landingDraftMove === undefined ? {} : { landingDraftMove }),
+    };
   } catch (error) {
+    // Only an issued forward notice can be repeated. Aborting the pending
+    // move ends that read, and undoing the transfer replaces its owner.
+    let forward: MarkedDraftMove | undefined;
+    try {
+      forward = move.transfer?.readSourceMove?.(sourceWindowId, "reply");
+    } catch {
+      // Losing the frame must not prevent the original rollback.
+    }
     lifetime.abort();
     if (move.pending !== null && move.transfer === null)
       move.transfer = await move.pending;
+    if (forward === undefined && move.transfer !== null) {
+      const returned = await afterDestinationClose();
+      if (returned !== null) return returned;
+    }
     if (move.windowId !== null) {
+      const state = bridge.perWindowState;
+      const witnessed =
+        move.transfer !== null && forward !== undefined
+          ? state.beginLandingDraftRollback(move.transfer)
+          : null;
       const rollback =
         move.transfer === null
           ? Promise.resolve()
-          : bridge.perWindowState.rollbackLandingDraftMove(move.transfer);
+          : forward === undefined
+            ? state.rollbackLandingDraftMove(move.transfer)
+            : (witnessed?.accepted ?? null);
       if (rollback !== null) {
-        try {
-          await rollback;
-        } finally {
-          // Main has accepted the rollback even if its first write failed.
-          // Queue the removal with the owed snapshot and recheck the live
-          // destination, which could have received work during that write.
-          await closeWindowHoldingNoTabs(bridge, move.windowId);
+        // A witnessed rollback stays applied when its first write fails, and
+        // the store retries that write, so it still answers `rolled-back`.
+        const failure: { error: unknown } | null = await rollback.then(
+          () => null,
+          (rollbackError: unknown) => ({ error: rollbackError }),
+        );
+        // Main has accepted the rollback even if its first write failed.
+        // Queue the removal with the owed snapshot and recheck the live
+        // destination, which could have received work during that write.
+        await closeWindowHoldingNoTabs(bridge, move.windowId);
+        if (
+          witnessed !== null &&
+          marked !== undefined &&
+          forward !== undefined &&
+          attempt?.current()
+        ) {
+          const ownershipEpoch = witnessed.currentEpoch(marked.clearRevision);
+          if (ownershipEpoch !== null)
+            return {
+              result: "rolled-back",
+              windowId: sourceWindowId,
+              landingDraftMove: forward,
+              ownershipEpoch,
+            };
         }
+        if (failure !== null) throw failure.error;
       }
     }
-    if (move.refused) return refused;
+    if (move.refusal !== null) return move.refusal;
+    if (marked !== undefined && !move.started) return notTransferred;
     throw error;
   } finally {
     lifetime.abort();
     bridge.windowRegistry.off("change", windowChanged);
+    attempt?.returned();
   }
 }
 

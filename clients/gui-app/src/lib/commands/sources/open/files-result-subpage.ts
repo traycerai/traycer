@@ -4,11 +4,11 @@
  *
  * Step 2 lists come straight from `workspace.searchPaths` - already scoped to
  * the query and ranked by the host's Fuse (typo/transposition tolerant). The
- * pane opener recognizes these ids to turn cmdk's own filtering OFF for them, so
- * the host order is preserved unchanged and cmdk's strict subsequence scorer
+ * pane opener recognizes these ids to leave their rows unranked, so the host
+ * order is preserved unchanged and the palette's strict subsequence scorer
  * neither re-ranks the rows nor hides typo matches or the typed
- * notice/truncation rows. cmdk filtering stays ON for the step-1 SOURCE picker
- * (`open:category:files`) and every unrelated opener page.
+ * notice/truncation rows. The opener still filters and ranks the step-1 SOURCE
+ * picker (`open:category:files`) and every unrelated opener page.
  *
  * The target is carried IN the id (like `search-target.ts`) so no other sub-page
  * constructor or the shared `CommandSubpage` type has to change.

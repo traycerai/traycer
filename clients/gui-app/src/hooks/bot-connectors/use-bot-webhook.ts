@@ -19,6 +19,7 @@ import {
   sendBotConnectorCall,
   sendBotConnectorRead,
   useBotConnectorViewer,
+  type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   liveSignIn,
@@ -58,8 +59,10 @@ interface PressedWebhook {
   readonly bot: ConnectorBotKey;
 }
 
-function usePressedWebhook(bot: ConnectorBotKey): () => PressedWebhook {
-  const viewer = useBotConnectorViewer();
+function usePressedWebhook(
+  bot: ConnectorBotKey,
+  viewer: BotConnectorViewer,
+): () => PressedWebhook {
   const queryClient = useQueryClient();
   return () => {
     const drawn = viewer.signIn;
@@ -101,13 +104,14 @@ async function sendWebhookWrite<T>(
 export function useBotWebhookCreateMutation(
   bot: ConnectorBotKey,
 ): UseMutationResult<IssuedBotWebhook, Error, void> {
+  const viewer = useBotConnectorViewer();
   return usePressCapturedMutation<
     IssuedBotWebhook,
     Error,
     void,
     PressedWebhook
-  >(usePressedWebhook(bot), {
-    mutationKey: botConnectorMutationKeys.createWebhook(),
+  >(usePressedWebhook(bot, viewer), {
+    mutationKey: botConnectorMutationKeys.createWebhook(viewer, bot),
     mutationFn: (_variables, pressed) =>
       sendWebhookWrite(
         pressed,
@@ -128,10 +132,11 @@ export function useBotWebhookCreateMutation(
 export function useBotWebhookRemoveMutation(
   bot: ConnectorBotKey,
 ): UseMutationResult<void, Error, void> {
+  const viewer = useBotConnectorViewer();
   return usePressCapturedMutation<void, Error, void, PressedWebhook>(
-    usePressedWebhook(bot),
+    usePressedWebhook(bot, viewer),
     {
-      mutationKey: botConnectorMutationKeys.removeWebhook(),
+      mutationKey: botConnectorMutationKeys.removeWebhook(viewer, bot),
       mutationFn: (_variables, pressed) =>
         sendWebhookWrite(
           pressed,

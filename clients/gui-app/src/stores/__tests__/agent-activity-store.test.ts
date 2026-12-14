@@ -1,3 +1,4 @@
+import { notificationBody } from "@/lib/notifications/reply-body";
 import { outdatedTimeout } from "y-protocols/awareness";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -32,6 +33,57 @@ const HOST_B = "host-b";
 
 afterEach(() => {
   __resetAgentActivityStoreForTests();
+});
+
+it("updates a reply in place as work and expected replies settle", () => {
+  const body = () =>
+    notificationBody(
+      {
+        body: "Sam • Deployed",
+        payload: {
+          kind: "chat",
+          hostId: HOST_A,
+          chatId: "sam",
+          epicId: "epic",
+          personReply: { blockId: "reply" },
+        },
+      },
+      useAgentActivityStore.getState().byHost,
+    );
+  expect(body()).toBe("Sam • Deployed");
+  __setHostAgentActivityHealthForTests(HOST_B, {
+    connectionStatus: "open",
+    servedBy: "cloud",
+    stateFrameSeenThisEpoch: true,
+    cloudSyncStatus: "connected",
+  });
+  __setHostAgentActivityStateForTests(
+    HOST_B,
+    { epic: { working: [], turn: [], awaitingReplies: ["sam"] } },
+    "cloud",
+    "connected",
+  );
+  expect(body()).toBe("Waiting on another agent • Sam • Deployed");
+  __setHostAgentActivityHealthForTests(HOST_A, {
+    connectionStatus: "open",
+    servedBy: "local",
+    stateFrameSeenThisEpoch: true,
+    cloudSyncStatus: null,
+  });
+  const frame = (working: string[], awaitingReplies: string[]) => {
+    __setHostAgentActivityStateForTests(
+      HOST_A,
+      { epic: { working, turn: [], awaitingReplies } },
+      "local",
+      null,
+    );
+  };
+  frame(["sam"], ["sam"]);
+  expect(body()).toBe("Still working • Sam • Deployed");
+  frame([], ["sam"]);
+  expect(body()).toBe("Waiting on another agent • Sam • Deployed");
+  frame([], []);
+  expect(body()).toBe("Done • Sam • Deployed");
 });
 
 describe("agentActivityPlaneAnswers", () => {

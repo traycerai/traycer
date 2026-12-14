@@ -1,3 +1,4 @@
+import { withTaskInput, type ChatAnchor } from "@/lib/perf/task-open";
 // Notification payload contract consumed by `NotificationFocusBridge`.
 //
 // Payloads travel from the runner (desktop / mobile) as `unknown`. The GUI
@@ -37,6 +38,7 @@ import {
   makeBrowserSessionTileRef,
 } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import {
+  chatTranscriptEventRowId,
   type ChatTranscriptJumpTarget,
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
@@ -108,6 +110,7 @@ export interface ChatNotificationPayload {
   readonly hostId?: string;
   /** Optional transcript row associated with the notification occurrence. */
   readonly messageId?: string;
+  readonly personReply?: { readonly blockId?: string };
   /** Optional durable event associated with an inline transcript occurrence. */
   readonly eventId?: string;
   /** Explicit current-state navigation. Final Done always supersedes an older
@@ -249,14 +252,24 @@ function parseChatPayload(
   const hostId = readString(value.hostId);
   const messageId = readString(value.messageId);
   const eventId = readString(value.eventId);
+  const reply =
+    value.outcome !== "errored" && isRecord(value.personReply)
+      ? value.personReply
+      : null;
+  const blockId = readString(reply?.blockId);
   const scrollToEnd =
-    value.outcome === "completed" && value.backgroundWorkRunning !== true;
+    reply === null &&
+    value.outcome === "completed" &&
+    value.backgroundWorkRunning !== true;
   const includeTranscriptAnchor = !scrollToEnd;
   return {
     kind: "chat",
     epicId,
     chatId: chatId === null ? undefined : chatId,
     ...(hostId === null ? {} : { hostId }),
+    ...(reply === null
+      ? {}
+      : { personReply: blockId === null ? {} : { blockId } }),
     messageId:
       includeTranscriptAnchor && messageId !== null ? messageId : undefined,
     eventId: includeTranscriptAnchor && eventId !== null ? eventId : undefined,
@@ -554,6 +567,63 @@ export interface NotificationHostRouteContext {
  * for an approval or interview that only its origin host can serve.
  */
 export function routeNotificationForHost(
+  navigate: NotificationNavigate,
+  payload: NotificationPayload,
+  receivedAt: number,
+  context: NotificationHostRouteContext,
+): boolean {
+  const jump =
+    payload.kind === "chat" ? chatNotificationTranscriptTarget(payload) : null;
+  return withTaskInput(
+    "notification",
+    notificationDestination(payload, context.originHostId),
+    openingAnchor(payload, jump),
+    () => routePayload(navigate, payload, receivedAt, context),
+  );
+}
+
+function notificationDestination(
+  payload: NotificationPayload,
+  originHostId: string | null,
+) {
+  if (payload.kind === "terminal")
+    return { id: payload.terminalId, hostId: originHostId ?? undefined };
+  if (payload.kind === "browserSession")
+    return {
+      id: browserSessionTileId(payload),
+      hostId: originHostId ?? undefined,
+    };
+  if (!("chatId" in payload) || payload.chatId === undefined) return undefined;
+  const hostId =
+    payload.kind === "chat" ? (payload.hostId ?? originHostId) : originHostId;
+  return { id: payload.chatId, hostId: hostId ?? undefined };
+}
+
+function openingAnchor(
+  payload: NotificationPayload,
+  jump: ChatTranscriptJumpTarget | null,
+): ChatAnchor | undefined {
+  if (payload.kind === "feedbackDraft")
+    return { kind: "block", id: payload.blockId };
+  if (payload.kind === "interview" && payload.interviewBlockId !== undefined)
+    return { kind: "block", id: payload.interviewBlockId };
+  if (payload.kind === "approval" && payload.approvalId !== undefined)
+    return { kind: "block", id: payload.approvalId };
+  switch (jump?.kind) {
+    case "block":
+      return { kind: "block", id: jump.blockId };
+    case "message":
+      return { kind: "message", id: jump.messageId };
+    case "event":
+      return { kind: "event", id: chatTranscriptEventRowId(jump.eventId) };
+    case "end":
+      return jump;
+    default:
+      return undefined;
+  }
+}
+
+function routePayload(
   navigate: NotificationNavigate,
   payload: NotificationPayload,
   receivedAt: number,
@@ -956,6 +1026,9 @@ interface ChatNotificationRouteContext {
 function chatNotificationTranscriptTarget(
   payload: ChatNotificationPayload,
 ): ChatTranscriptJumpTarget | null {
+  if (payload.personReply?.blockId !== undefined) {
+    return { kind: "block", blockId: payload.personReply.blockId };
+  }
   if (payload.scrollToEnd === true) {
     return { kind: "end" };
   }
@@ -965,7 +1038,7 @@ function chatNotificationTranscriptTarget(
   if (payload.messageId !== undefined) {
     return { kind: "message", messageId: payload.messageId };
   }
-  return null;
+  return payload.personReply === undefined ? null : { kind: "end" };
 }
 
 function parkChatTranscriptJump(

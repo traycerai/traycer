@@ -9816,6 +9816,9 @@ describe("<ChatTile />", () => {
       }
       useComposerHarnessMemoryStore
         .getState()
+        .recordProfileSelection(HOST_ID, "codex", "profile-home");
+      useComposerHarnessMemoryStore
+        .getState()
         .recordExplicitProfilePick("codex", "profile-home");
 
       await openHydratedChat(BLANK_CHAT);
@@ -9828,6 +9831,23 @@ describe("<ChatTile />", () => {
       });
     },
   );
+
+  it("sends a blank chat with its saved Work account when Terminal is signed in", async () => {
+    installResolvedToolbarCatalog();
+    composerProvidersTestState.providers = [signedInTerminalCodex()];
+    const saved = {
+      ...QUEUED_SETTINGS,
+      reasoningEffort: "high",
+      profileId: "profile-work",
+    };
+    useComposerRunSettingsStore
+      .getState()
+      .setEpicRunSettings(EPIC_ID, HOST_ID, saved, 1);
+
+    await openHydratedChat(BLANK_CHAT);
+
+    expect(await sendDraft()).toMatchObject(saved);
+  });
 
   it("an unedited blank chat returns to Terminal when it signs in, saving nothing", async () => {
     installSignedOutCodexAccounts();
@@ -11317,7 +11337,7 @@ describe("<ChatTile />", () => {
     expect(screen.queryByText("Assistant turn")).toBeNull();
     // A bot's conversation says its turn is running on the working line above
     // the message box, whose verb and timer move, so its test id is asserted.
-    expect(screen.getByTestId("courier-working-line")).not.toBeNull();
+    expect(screen.getByTestId("courier-working-status")).not.toBeNull();
 
     const stopButton = screen.getByRole("button", { name: "Stop" });
     expect(stopButton).toBe(screen.getByTestId("chat-stop-button"));
@@ -16870,11 +16890,16 @@ describe("<ChatTile />", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-    render(
-      chatTileTestTree(queryClient, true, {
-        ...CHAT_ARTIFACT,
-        ownerUserId: "owner-1",
-      }),
+    const view = render(
+      chatTileTestTreeWithOptions(
+        queryClient,
+        true,
+        {
+          ...CHAT_ARTIFACT,
+          ownerUserId: "owner-1",
+        },
+        { tabHostId: HOST_ID, probeTabHost: true },
+      ),
     );
     await advanceLegendListTime(0);
     const handle = __getChatSessionRegistryForTests()
@@ -16890,7 +16915,18 @@ describe("<ChatTile />", () => {
     await waitFor(() =>
       expect(screen.getByText("Windowed pool message")).toBeTruthy(),
     );
+    expect(screen.getByTestId("bound-tab-host-id").textContent).toBe(HOST_ID);
+    expect(
+      __getChatSessionRegistryForTests()
+        .listHandles()
+        .find((candidate) => candidate.servingHostId === POOL_HOST_ID)
+        ?.servingHostId,
+    ).toBe(POOL_HOST_ID);
 
+    const consumeJump = vi.spyOn(
+      useChatTranscriptJumpStore.getState(),
+      "consumeJump",
+    );
     act(() => {
       useChatTranscriptJumpStore
         .getState()
@@ -16934,6 +16970,40 @@ describe("<ChatTile />", () => {
       ).toBeUndefined();
     });
     expect(screen.getByText("Pool located assistant text")).toBeTruthy();
+    expect(consumeJump).toHaveBeenCalledTimes(1);
+
+    const scroll = screen.getByTestId("chat-messages-scroll");
+    fireEvent.wheel(scroll, { deltaY: 120 });
+    act(() => {
+      scroll.scrollTop = 240;
+      fireEvent.scroll(scroll);
+    });
+    await settleLegendList();
+    await waitFor(() =>
+      expect(handle?.store.getState().jumpTargetOrdinal).toBeNull(),
+    );
+
+    // The selected tab remains stamped with H even while its retained handle
+    // is served by the pool. Replacing the tile surface must not replay the
+    // already consumed jump after the reader has scrolled onward.
+    if (!handle)
+      throw new Error("expected the pool chat handle to remain mounted");
+    view.rerender(
+      chatTileSessionViewTestTree(queryClient, handle, true, {
+        tabHostId: HOST_ID,
+        ownerHostId: undefined,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
+        ],
+      ).toBeUndefined(),
+    );
+    expect(chatLocateTestState.requests).toHaveLength(1);
+    expect(consumeJump).toHaveBeenCalledTimes(1);
+    expect(handle.store.getState().jumpTargetOrdinal).toBeNull();
   });
 
   it("drops a late direct locate from the prior pool subscription before it can move the tile", async () => {

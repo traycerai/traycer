@@ -14,10 +14,12 @@ import {
   createTaskSandbox,
   planTaskSandbox,
   readyTaskSandbox,
+  TaskSandboxNeedsFreshKeyError,
 } from "../task-sandbox";
 import type { TaskSandboxPlan } from "../../store/task-create-keys";
 import type { CommandContext } from "../../runner/runner";
 import { noopLogger } from "../../logger";
+import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 
 const paths = vi.hoisted(() => ({ credentials: "" }));
 const USER_ID = "sandbox-send-recovery-user";
@@ -55,6 +57,10 @@ vi.mock("../task-placement", async (importOriginal) => {
     ...actual,
     waitForTaskHost: vi.fn(async () => ({ hostId: "host-sbx-1" })),
   };
+});
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:timers/promises")>();
+  return { ...actual, setTimeout: vi.fn(async () => undefined) };
 });
 
 async function saveToken(token: string): Promise<void> {
@@ -367,4 +373,44 @@ describe("task sandbox request bearer recovery", () => {
     ).rejects.toThrow();
     expect(sent).toEqual([`Bearer ${tokenA}`]);
   });
+
+  it.each([401, 403])(
+    "reports a final HTTP %d on a readiness poll and stops",
+    async (status) => {
+      const sent: string[] = [];
+      const replace = status === 401;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+            if (new URL(String(input)).pathname !== "/api/sandboxes")
+              return Response.json({}, { status: 404 });
+            sent.push(new Headers(init?.headers).get("authorization") ?? "");
+            if (replace && sent.length === 1) {
+              await saveToken(tokenB);
+              return Response.json({}, { status: 401 });
+            }
+            if (sent.length === (replace ? 2 : 1))
+              return Response.json({}, { status });
+            return Response.json({ sandboxes: [summary("awake")] });
+          },
+        ),
+      );
+
+      const error = await readyTaskSandbox(
+        await cloud(),
+        "host-sbx-1",
+        summary("creating"),
+        null,
+      ).catch((failure: unknown) => failure);
+
+      expect(error).toBeInstanceOf(CliError);
+      expect(error).toMatchObject({
+        code: CLI_ERROR_CODES.AUTH_REJECTED,
+        message: expect.stringContaining("traycer login"),
+      });
+      expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+      expect(sent).toEqual(replace ? bearerPair : [`Bearer ${tokenA}`]);
+    },
+  );
 });

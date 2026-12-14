@@ -13,6 +13,7 @@ import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-de
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
 import {
+  HANDLE_FIELD,
   useBotChannelsForm,
   type BotChannelsForm,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
@@ -268,12 +269,14 @@ function connectorWritesOf(
   return [...connectors.channels.writes, ...connectors.triggers.writes];
 }
 
-/** Save is off while a field holds what it cannot send. */
+/** The footer and the section hints share the same Save state. */
 function isSaveBlocked(state: {
   readonly nameTaken: boolean;
+  readonly saving: boolean;
   readonly connectors: BotConnectorForms | null;
 }): boolean {
   return (
+    state.saving ||
     state.nameTaken ||
     (state.connectors !== null &&
       (state.connectors.channels.saveBlocked ||
@@ -284,13 +287,18 @@ function isSaveBlocked(state: {
 function ConnectorSections(props: {
   readonly connectors: BotConnectorForms | null;
   readonly saving: boolean;
+  readonly saveDisabled: boolean;
 }): ReactNode {
   if (props.connectors === null) return null;
   const { channels, triggers } = props.connectors;
   const showTriggers = triggers.services.length > 0 || triggers.loadFailed;
   return (
     <>
-      <BotChannelsSection form={channels} disabled={props.saving} />
+      <BotChannelsSection
+        form={channels}
+        disabled={props.saving}
+        saveDisabled={props.saveDisabled}
+      />
       {showTriggers ? (
         <BotTriggersSection
           controller={{
@@ -299,7 +307,7 @@ function ConnectorSections(props: {
             canEdit: triggers.canEdit && !props.saving,
           }}
           bot={channels.bot}
-          showSave={false}
+          saveMode={!props.saveDisabled && triggers.canSave ? "hint" : "none"}
           onConnectors={() => {
             navigateToSettingsSection("mcp-servers");
           }}
@@ -332,13 +340,71 @@ function BotSettingsFormWithConnectors(
   });
   const triggers = useBotTriggers({
     bot,
-    environmentKind: null,
     services: [],
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),
     canEdit,
   });
   return <BotSettingsForm {...formProps} connectors={{ channels, triggers }} />;
+}
+
+function botSettingsFooterNote(
+  last: boolean,
+  deleteRefusal: string | null,
+): string | null {
+  if (last) return LAST_BOT_REASON;
+  if (deleteRefusal !== null) return `Delete bot: ${deleteRefusal}`;
+  return null;
+}
+
+function BotSettingsDeleteNote(props: {
+  readonly canEdit: boolean;
+  readonly note: string | null;
+  readonly id: string;
+}): ReactNode {
+  if (!props.canEdit || props.note === null) return null;
+  return (
+    <p id={props.id} className="text-ui-xs text-muted-foreground">
+      {props.note}
+    </p>
+  );
+}
+
+function BotSettingsFormFooter(props: {
+  readonly canEdit: boolean;
+  readonly boxes: FormBoxes;
+  readonly epicId: string;
+  readonly opening: number;
+  readonly chat: ChatProjection;
+  readonly hostId: string;
+  readonly last: boolean;
+  readonly deleteRefused: boolean;
+  readonly describedBy: string | undefined;
+  readonly saveDisabled: boolean;
+  readonly saving: boolean;
+  readonly onSave: () => void;
+}): ReactNode {
+  if (props.canEdit) {
+    return (
+      <EditFooterActions
+        epicId={props.epicId}
+        opening={props.opening}
+        chat={props.chat}
+        hostId={props.hostId}
+        last={props.last}
+        deleteRefused={props.deleteRefused}
+        describedBy={props.describedBy}
+        saveDisabled={props.saveDisabled}
+        saving={props.saving}
+        onSave={props.onSave}
+      />
+    );
+  }
+  return (
+    <Button type="button" variant="ghost" size="sm" onClick={closeBotSettings}>
+      Close
+    </Button>
+  );
 }
 
 function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
@@ -382,6 +448,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   // Every field is locked while Save runs: Save sent what they held, and its
   // answer closes the form, which would drop an edit made meanwhile.
   const saving = saveFields.isPending;
+  const saveDisabled = isSaveBlocked({ nameTaken, saving, connectors });
   const ownLocked = !canWriteOwn || saving;
   const unsaved = saveFields.data ?? [];
   const last = useIsLastBot(epicId, chat.id);
@@ -389,11 +456,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const footerNoteId = useId();
   // Why Archive or Delete is off, in the form rather than on hover, so a
   // keyboard, a screen reader and a touch reach it too.
-  let footerNote: string | null = null;
-  if (last) footerNote = LAST_BOT_REASON;
-  else if (deleteOffer.refusal !== null) {
-    footerNote = `Delete bot: ${deleteOffer.refusal}`;
-  }
+  const footerNote = botSettingsFooterNote(last, deleteOffer.refusal);
 
   const save = (): void => {
     const writes: FieldWrite[] = [];
@@ -484,40 +547,36 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           disabled={ownLocked || !appearanceSupported}
           onChange={setMascot}
         />
-        <ConnectorSections connectors={connectors} saving={saving} />
+        <ConnectorSections
+          connectors={connectors}
+          saving={saving}
+          saveDisabled={saveDisabled}
+        />
         <UnsavedNotice
           fields={unsaved.filter((field) => field !== NAME_FIELD)}
+          channels={connectors?.channels ?? null}
         />
-        {canEditTask && footerNote !== null ? (
-          <p id={footerNoteId} className="text-ui-xs text-muted-foreground">
-            {footerNote}
-          </p>
-        ) : null}
+        <BotSettingsDeleteNote
+          canEdit={canEditTask}
+          note={footerNote}
+          id={footerNoteId}
+        />
       </div>
       <DialogFooter className={props.boxes.footer}>
-        {canEditTask ? (
-          <EditFooterActions
-            epicId={epicId}
-            opening={props.opening}
-            chat={chat}
-            hostId={hostId}
-            last={last}
-            deleteRefused={deleteOffer.refusal !== null}
-            describedBy={footerNote === null ? undefined : footerNoteId}
-            saveDisabled={isSaveBlocked({ nameTaken, connectors })}
-            saving={saving}
-            onSave={save}
-          />
-        ) : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={closeBotSettings}
-          >
-            Close
-          </Button>
-        )}
+        <BotSettingsFormFooter
+          canEdit={canEditTask}
+          boxes={props.boxes}
+          epicId={epicId}
+          opening={props.opening}
+          chat={chat}
+          hostId={hostId}
+          last={last}
+          deleteRefused={deleteOffer.refusal !== null}
+          describedBy={footerNote === null ? undefined : footerNoteId}
+          saveDisabled={saveDisabled}
+          saving={saving}
+          onSave={save}
+        />
       </DialogFooter>
     </>
   );
@@ -598,7 +657,7 @@ function EditFooterActions(props: {
       <Button
         type="button"
         size="sm"
-        disabled={props.saveDisabled || saving}
+        disabled={props.saveDisabled}
         onClick={props.onSave}
       >
         Save
@@ -697,14 +756,30 @@ const DESCRIPTION_COUNT_FROM = 400;
 
 /** The fields the last Save could not write, while the form keeps them. */
 function UnsavedNotice(props: {
-  readonly fields: ReadonlyArray<string> | undefined;
+  readonly fields: ReadonlyArray<string>;
+  readonly channels: BotChannelsForm | null;
 }): ReactNode {
-  if (props.fields === undefined || props.fields.length === 0) return null;
-  return (
-    <p className="text-ui-xs text-destructive">
-      {`Couldn't save ${props.fields.join(", ")}. Save again to retry.`}
-    </p>
+  const { fields, channels } = props;
+  const notices: string[] = [];
+  const handleNotice = channels?.handleUnsavedNotice ?? null;
+  if (handleNotice !== null && fields.includes(HANDLE_FIELD)) {
+    notices.push(handleNotice);
+  }
+  // A disabled Slack row already directs the person to Connect. Only
+  // offer to retry a rename that the next Save can actually send.
+  const retry = fields.filter(
+    (field) =>
+      field !== HANDLE_FIELD ||
+      channels?.writes.some((write) => write.field === HANDLE_FIELD),
   );
+  if (retry.length > 0) {
+    notices.push(`Couldn't save ${retry.join(", ")}. Save again to retry.`);
+  }
+  return notices.map((notice) => (
+    <p key={notice} className="text-ui-xs text-destructive">
+      {notice}
+    </p>
+  ));
 }
 
 /** A completed write may close only the dialog opening that sent it. */

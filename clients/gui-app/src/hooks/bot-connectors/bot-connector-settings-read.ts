@@ -29,16 +29,19 @@ export class BotConnectorSettingsError extends Error {
   }
 }
 
-/** Only an outage is worth asking again; every other answer is the server's decision. */
+/** Only an outage is worth asking again. Every other answer is the server's decision. */
+export function isBotConnectorOutage(error: unknown): boolean {
+  return (
+    !(error instanceof BotConnectorSettingsError) ||
+    error.failure.kind === "unavailable"
+  );
+}
+
 export function retryBotConnectorRead(
   failureCount: number,
   error: Error,
 ): boolean {
-  return (
-    failureCount < 2 &&
-    (!(error instanceof BotConnectorSettingsError) ||
-      error.failure.kind === "unavailable")
-  );
+  return failureCount < 2 && isBotConnectorOutage(error);
 }
 
 /** Answers every call as signed out; what a read holds while no client exists. */

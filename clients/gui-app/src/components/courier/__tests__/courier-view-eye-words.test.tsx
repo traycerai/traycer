@@ -6,10 +6,14 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
-  NewBotsDetailedViewToggle,
-  VIEW_EYE_WORDS_AFTER_SWITCH_MS,
-} from "@/components/courier/courier-detailed-view-toggle";
+  restoreElementSizeProps,
+  stubElementRectWidth,
+  stubElementSizeProp,
+} from "@/__tests__/stub-element-size";
+import { NewBotsDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import { ViewEyeSlot } from "@/components/courier/view-eye-slot";
 import {
   setNewBotsDetailedView,
   useNewBotsDetailedView,
@@ -18,19 +22,22 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 
 /**
  * The view eye's own behaviour, the same control in a chat's footer row and in
- * the New task row: an icon at rest, its words while the pointer is over it, it
- * has keyboard focus, or for two seconds after a press that switched the view.
+ * the New task row: when its slot has room (or outside any slot) it renders
+ * its inline words opened by hover/focus-visible styles alone and keeps the
+ * tooltip shut; when its slot does not have room it omits the words and uses
+ * the standard tooltip.
  */
 
 beforeEach(() => {
-  vi.useFakeTimers();
   setNewBotsDetailedView(false);
 });
 
 afterEach(() => {
   cleanup();
+  restoreElementSizeProps();
+  DeliverableResizeObserver.instances.clear();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  vi.useRealTimers();
   setNewBotsDetailedView(false);
   useThemeLibraryStore.setState({ panelAnimations: true });
 });
@@ -55,104 +62,59 @@ function eye(): HTMLElement {
   return screen.getByTestId("courier-detailed-view-toggle");
 }
 
+function queryWords(): HTMLElement | null {
+  return screen.queryByTestId("courier-detailed-view-words");
+}
+
 function words(): HTMLElement {
   return screen.getByTestId("courier-detailed-view-words");
 }
 
-function isOpen(): boolean {
-  return (
-    eye().getAttribute("data-open") === "true" &&
-    words().className.includes("grid-cols-[1fr]")
+function mountInSlot(slotWidth: number): {
+  readonly slot: HTMLElement;
+  readonly button: HTMLElement;
+} {
+  vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+  render(
+    <ViewEyeSlot>
+      <NewBotsDetailedViewToggle />
+    </ViewEyeSlot>,
   );
-}
-
-/** Answers `:focus-visible` as a browser does after a key press, or a click. */
-function focusIsVisible(visible: boolean): void {
-  const matches: unknown = Reflect.get(Element.prototype, "matches");
-  if (typeof matches !== "function") throw new Error("no Element.matches");
-  vi.spyOn(Element.prototype, "matches").mockImplementation(function (
-    this: Element,
-    selector: string,
-  ) {
-    if (selector === ":focus-visible") return visible;
-    return Reflect.apply(matches, this, [selector]) === true;
-  });
-}
-
-function pass(ms: number): void {
+  const button = eye();
+  const slot = button.parentElement?.parentElement;
+  if (slot === null || slot === undefined) {
+    throw new Error("no ViewEyeSlot element");
+  }
+  slot.style.fontSize = "14px";
+  stubElementSizeProp(slot, "clientWidth", slotWidth);
+  stubElementRectWidth(slot, slotWidth);
   act(() => {
-    vi.advanceTimersByTime(ms);
+    DeliverableResizeObserver.deliver();
   });
+  return { slot, button };
 }
 
 describe("the view eye", () => {
-  it("is the icon alone at rest, and the words are hidden from assistive tech", () => {
+  it("renders the icon and CSS-driven words outside a slot, hidden from assistive tech", () => {
     mount();
 
-    expect(isOpen()).toBe(false);
     expect(words().className).toContain("grid-cols-[0fr]");
+    expect(words().className).toContain("group-hover/button:grid-cols-[1fr]");
+    expect(words().className).toContain(
+      "group-focus-visible/button:grid-cols-[1fr]",
+    );
     expect(words().getAttribute("aria-hidden")).toBe("true");
     expect(eye().querySelector("svg")).not.toBeNull();
   });
 
-  it("opens while the pointer is over it and closes when the pointer leaves", () => {
+  it("keeps the tooltip shut outside a slot even when focused", () => {
     mount();
-
-    fireEvent.pointerEnter(eye(), { pointerType: "mouse" });
-    expect(isOpen()).toBe(true);
-
-    fireEvent.pointerLeave(eye(), { pointerType: "mouse" });
-    expect(isOpen()).toBe(false);
-  });
-
-  it("does not open for a finger's touch", () => {
-    mount();
-
-    fireEvent.pointerEnter(eye(), { pointerType: "touch" });
-
-    expect(isOpen()).toBe(false);
-  });
-
-  it("opens with visible keyboard focus and closes when the focus leaves", () => {
-    mount();
-    focusIsVisible(true);
-
-    act(() => {
-      eye().focus();
-    });
-    expect(isOpen()).toBe(true);
-
-    act(() => {
-      eye().blur();
-    });
-    expect(isOpen()).toBe(false);
-  });
-
-  it.each([" ", "Enter"])(
-    "opens when %j is pressed on an eye the mouse focused, where no new focus event comes",
-    (key) => {
-      mount();
-      focusIsVisible(false);
-      act(() => {
-        eye().focus();
-      });
-      expect(isOpen()).toBe(false);
-
-      fireEvent.keyDown(eye(), { key });
-
-      expect(isOpen()).toBe(true);
-    },
-  );
-
-  it("does not open for focus that is not visible, as after a mouse press", () => {
-    mount();
-    focusIsVisible(false);
 
     act(() => {
       eye().focus();
     });
 
-    expect(isOpen()).toBe(false);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("names the view the person is in, and its accessible name the action", () => {
@@ -163,47 +125,10 @@ describe("the view eye", () => {
 
     fireEvent.click(eye());
 
+    expect(screen.getByTestId("default").textContent).toBe("detailed");
     expect(words().textContent).toBe("Detailed view");
     expect(eye().getAttribute("aria-label")).toBe("Leave detailed view");
     expect(eye().getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it("shows its words for two seconds after a press that switched the view", () => {
-    mount();
-
-    fireEvent.click(eye());
-    expect(screen.getByTestId("default").textContent).toBe("detailed");
-    expect(isOpen()).toBe(true);
-
-    pass(VIEW_EYE_WORDS_AFTER_SWITCH_MS - 1);
-    expect(isOpen()).toBe(true);
-    pass(1);
-    expect(isOpen()).toBe(false);
-  });
-
-  it("restarts the two seconds on each press", () => {
-    mount();
-    fireEvent.click(eye());
-    pass(1500);
-
-    fireEvent.click(eye());
-    pass(1500);
-    expect(isOpen()).toBe(true);
-
-    pass(500);
-    expect(isOpen()).toBe(false);
-  });
-
-  it("stays open past the two seconds while the pointer is over it, and closes when the pointer leaves", () => {
-    mount();
-    fireEvent.pointerEnter(eye(), { pointerType: "mouse" });
-    fireEvent.click(eye());
-
-    pass(VIEW_EYE_WORDS_AFTER_SWITCH_MS + 1000);
-    expect(isOpen()).toBe(true);
-
-    fireEvent.pointerLeave(eye(), { pointerType: "mouse" });
-    expect(isOpen()).toBe(false);
   });
 
   it("is the same button across a switch, and keeps the focus on it", () => {
@@ -230,21 +155,74 @@ describe("the view eye", () => {
     mount();
 
     expect(words().className).not.toContain("transition");
-    fireEvent.pointerEnter(eye(), { pointerType: "mouse" });
-    expect(isOpen()).toBe(true);
   });
 });
 
-describe("the view eye on a phone, with no hover", () => {
-  it("shows the icon, and a tap switches the view and shows the words for two seconds", () => {
-    mount();
-    expect(isOpen()).toBe(false);
+describe("the view eye inside a ViewEyeSlot", () => {
+  it("renders the words and keeps the tooltip shut when the slot is roomy", () => {
+    const { button } = mountInSlot(200);
 
-    fireEvent.pointerEnter(eye(), { pointerType: "touch" });
-    fireEvent.click(eye());
-    expect(isOpen()).toBe(true);
+    expect(queryWords()).not.toBeNull();
+    expect(words().textContent).toBe("Focused view");
 
-    pass(VIEW_EYE_WORDS_AFTER_SWITCH_MS);
-    expect(isOpen()).toBe(false);
+    act(() => {
+      button.focus();
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("omits the words and shows the tooltip on focus when the slot is narrow", () => {
+    const { button } = mountInSlot(100);
+
+    expect(queryWords()).toBeNull();
+
+    act(() => {
+      button.focus();
+    });
+    expect(screen.getByRole("tooltip").textContent).toBe("Focused view");
+
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+
+    act(() => {
+      button.blur();
+      button.focus();
+    });
+    expect(screen.getByRole("tooltip").textContent).toBe("Detailed view");
+
+    act(() => {
+      button.blur();
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("closes the narrow-slot tooltip on Escape", () => {
+    const { button } = mountInSlot(100);
+
+    act(() => {
+      button.focus();
+    });
+    expect(screen.getByRole("tooltip").textContent).toBe("Focused view");
+
+    fireEvent.keyDown(button, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("drops the words and enables the tooltip when a roomy slot shrinks", () => {
+    const { slot, button } = mountInSlot(200);
+
+    expect(queryWords()).not.toBeNull();
+
+    stubElementSizeProp(slot, "clientWidth", 100);
+    stubElementRectWidth(slot, 100);
+    act(() => {
+      DeliverableResizeObserver.deliver();
+    });
+
+    expect(queryWords()).toBeNull();
+    act(() => {
+      button.focus();
+    });
+    expect(screen.getByRole("tooltip").textContent).toBe("Focused view");
   });
 });
