@@ -121,7 +121,10 @@ import {
   ChatOpencodeLineContext,
   useChatOpencodeLine,
 } from "@/hooks/harnesses/chat-opencode-line-context";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import {
+  useHostClientForHostId,
+  useHostDirectoryEntryForHostId,
+} from "@/hooks/host/use-host-client-for-host-id";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
   useSandboxList,
@@ -267,13 +270,18 @@ import {
   ownsPendingSandboxSend,
   ownsPendingSandboxSendExclusively,
   pendingSandboxLandingInFlight,
+  pendingSandboxLandingIssue,
   subscribePendingSandboxLandings,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
   getHostBindingSnapshot,
   subscribeHostBindingSnapshot,
 } from "@/lib/host/runtime";
-import { probeEpicExistence } from "@/lib/epics/epic-existence-poll";
+import {
+  probeEpicExistence,
+  type EpicExistenceClient,
+} from "@/lib/epics/epic-existence-poll";
+import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import {
   settleVerdict,
   stagedRunActive,
@@ -572,17 +580,77 @@ function PendingSendDriver(props: { readonly id: string }): ReactNode {
   return <ActivePendingSendDriver {...props} />;
 }
 
-/** How long a lookup that could not tell waits before it asks again. */
+/** How long a held give-back or a lookup that could not tell waits before it asks again. */
 const UNCONFIRMED_LOOKUP_RETRY_MS = 30_000;
 
 /**
- * An unconfirmed marked send no landing is finishing, whose source main
- * proves gone, may still have created its task: its message goes back to
- * Drafts only once the task is proven absent. A task that exists is
- * confirmed through main, and the confirmed send is driven. A lookup or a
- * confirmation that cannot finish asks again later,
- * and whenever the record, its stage, the window's binding or the landing
- * changes.
+ * Settle an unconfirmed marked send its landing left, as a held Start-page
+ * Send is: a create this window proved never sent goes back to Drafts at
+ * once. Otherwise only the host the task was created on decides: a task it
+ * finds is confirmed through main, and one it proves absent goes back. Past
+ * the held-landing deadline anything but a found task goes back, so the
+ * message is never kept where nothing shows it.
+ */
+function settleLeftMarkedSend(input: {
+  readonly send: PendingSandboxSend;
+  readonly stage: StagedSandbox | null;
+  readonly client: EpicExistenceClient | null;
+  readonly isCurrent: () => boolean;
+  readonly retryIn: (ms: number) => void;
+}): void {
+  const { send, stage, client, isCurrent, retryIn } = input;
+  const accountId = send.userId;
+  const sameAccount = (): boolean =>
+    (useAuthStore.getState().profile?.userId ?? null) === accountId;
+  const giveBack = (): void => {
+    void returnMarkedPendingSandboxSend(
+      send.id,
+      {
+        ended: null,
+        destination: stage === null ? null : stagedSandboxDestination(stage),
+      },
+      sameAccount,
+    ).then((returned) => {
+      if (!returned) {
+        retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
+        return;
+      }
+      // Nobody may be looking at its task: say where the message went.
+      recordRecoveredSandboxSend(send, {
+        kind: "landing-draft",
+        draftId: pendingSandboxRecoveryDraftId(send.id),
+      });
+    });
+  };
+  if (pendingSandboxLandingIssue(send.id) === "never") {
+    giveBack();
+    return;
+  }
+  const undecided = (): void => {
+    const left = send.createdAt + HELD_LANDING_SEND_DEADLINE_MS - Date.now();
+    if (left <= 0) giveBack();
+    else retryIn(Math.min(UNCONFIRMED_LOOKUP_RETRY_MS, left));
+  };
+  if (client === null) {
+    undecided();
+    return;
+  }
+  void probeEpicExistence(client, send.epicId).then((verdict) => {
+    if (!isCurrent()) return;
+    if (verdict === "exists")
+      void confirmExistingMarkedSend(send.id, sameAccount).then((confirmed) => {
+        if (!confirmed) retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
+      });
+    else if (verdict === "absent") giveBack();
+    else undecided();
+  });
+}
+
+/**
+ * Drives {@link settleLeftMarkedSend} for an unconfirmed marked send no
+ * landing is finishing, whose source main proves gone. It runs again after
+ * a wait, and whenever the record, its stage, the window's binding, the
+ * landing or its task host changes.
  */
 function UnconfirmedMarkedSendReturn(props: {
   readonly send: PendingSandboxSend;
@@ -597,60 +665,34 @@ function UnconfirmedMarkedSendReturn(props: {
   );
   const stage = useStagedSandbox(pendingSendSurfaceKey(send.id));
   const [attempt, setAttempt] = useState(0);
-  // Only the host the task was created on can prove it absent. A record that
-  // does not name it, or a host this window cannot reach, keeps the message.
-  const client = useHostClientForHostId(send.taskHostId ?? null);
+  // A null host id names the app's host, which never held this task.
+  const taskHostId = send.taskHostId ?? null;
+  const client = useHostClientForHostId(taskHostId);
+  const taskHost = useHostDirectoryEntryForHostId(taskHostId);
   useEffect(() => {
     if (
       binding === null ||
-      client === null ||
       landing ||
       !canCancelMarkedPendingSandboxSend(send.id)
     )
       return;
     let disposed = false;
     let retry: number | null = null;
-    const accountId = send.userId;
-    const retryLater = (): void => {
-      if (disposed) return;
-      retry = window.setTimeout(
-        () => setAttempt((count) => count + 1),
-        UNCONFIRMED_LOOKUP_RETRY_MS,
-      );
-    };
-    const sameAccount = (): boolean =>
-      (useAuthStore.getState().profile?.userId ?? null) === accountId;
-    void probeEpicExistence(client, send.epicId).then((verdict) => {
-      // A host that refuses the lookup is asked again only when something changes.
-      if (disposed || verdict === "give-up") return;
-      // Its task exists: main confirms it, and the confirmed send is driven.
-      if (verdict === "exists") {
-        void confirmExistingMarkedSend(send.id, sameAccount).then(
-          (confirmed) => {
-            if (!confirmed) retryLater();
-          },
-        );
-        return;
-      }
-      if (verdict === "absent") {
-        void returnMarkedPendingSandboxSend(
-          send.id,
-          {
-            ended: null,
-            destination:
-              stage === null ? null : stagedSandboxDestination(stage),
-          },
-          sameAccount,
-        );
-        return;
-      }
-      retryLater();
+    settleLeftMarkedSend({
+      send,
+      stage,
+      client: taskHostId === null ? null : client,
+      isCurrent: () => !disposed,
+      retryIn: (ms) => {
+        if (disposed) return;
+        retry = window.setTimeout(() => setAttempt((count) => count + 1), ms);
+      },
     });
     return () => {
       disposed = true;
       if (retry !== null) window.clearTimeout(retry);
     };
-  }, [attempt, binding, client, landing, send, stage]);
+  }, [attempt, binding, client, landing, send, stage, taskHost, taskHostId]);
   return null;
 }
 

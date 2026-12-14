@@ -1,8 +1,12 @@
 // The harness installs the desktop bridge before the stores load: keep it first.
 import {
+  endLandingNeverIssued,
   main,
   mocks,
   mount,
+  mountWithoutTask,
+  receiptRecordedFor,
+  seedUnconfirmedMarkedAt,
   publishAccountBinding,
   endLanding,
   recoveryDraftIdOf,
@@ -128,6 +132,49 @@ describe("an unconfirmed marked send its landing left behind", () => {
     expect(mocks.taskLookups).toEqual([]);
     expect(main.commits).toBe(0);
     expect(main.raw(row.pendingKey)).not.toBe("null");
+  });
+
+  it("returns a send whose create was never sent at once, with no host asked", async () => {
+    // The task host cannot answer: the give-back must not need it.
+    mocks.taskLookup = null;
+    const row = await seedUnconfirmedMarked();
+    publishAccountBinding();
+    endLandingNeverIssued(row);
+    mount();
+
+    await waitFor(() => {
+      expect(main.commits).toBe(1);
+    });
+    expect(mocks.taskLookups).toEqual([]);
+    expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
+    expect(receiptRecordedFor(row.id)).toBeDefined();
+  });
+
+  it("returns an issued send whose task host cannot tell once its deadline passed", async () => {
+    mocks.taskLookup = null;
+    const row = await seedUnconfirmedMarkedAt(Date.now() - 91_000);
+    publishAccountBinding();
+    endLanding(row);
+    await reloadFromMain();
+    mount();
+
+    await waitFor(() => {
+      expect(main.commits).toBe(1);
+    });
+    expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
+  });
+
+  it("returns a send with no task tab shown", async () => {
+    const row = await seedUnconfirmedMarked();
+    publishAccountBinding();
+    endLanding(row);
+    await reloadFromMain();
+    mountWithoutTask();
+
+    await waitFor(() => {
+      expect(main.commits).toBe(1);
+    });
+    expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
   });
 });
 

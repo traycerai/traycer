@@ -2906,6 +2906,7 @@ export function useLandingComposerActions(
             if (!ready) reportHeld();
           }
         }
+        desktop?.markCreateIssued();
         await createLandingEpic({
           epicId,
           hostId,
