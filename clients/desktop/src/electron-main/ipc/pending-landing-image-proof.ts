@@ -10,7 +10,10 @@ export async function pendingLandingImagesReadable(
   current: () => boolean,
   get: (hash: string) => Promise<DraftImageRead>,
 ): Promise<boolean> {
-  const checked = new Map<string, { readonly mimeType: string; readonly size: number }>();
+  const checked = new Map<
+    string,
+    { readonly mimeType: string; readonly size: number }
+  >();
   for (const image of images) {
     if (!current()) return false;
     let result = checked.get(image.hash);
@@ -21,14 +24,23 @@ export async function pendingLandingImagesReadable(
       } catch {
         return false;
       }
-      if (!current() || read.revision !== revision || read.buffered === true || read.bytes === null ||
-          createHash("sha256").update(read.bytes).digest("hex") !== image.hash) return false;
+      if (
+        !current() ||
+        read.revision !== revision ||
+        read.buffered === true ||
+        read.bytes === null ||
+        createHash("sha256").update(read.bytes).digest("hex") !== image.hash
+      )
+        return false;
       const mimeType = sniffImageMimeType(read.bytes);
       if (mimeType === null) return false;
       result = { mimeType, size: read.bytes.byteLength };
       checked.set(image.hash, result);
     }
-    if (image.mimeType !== result.mimeType || (image.size !== null && image.size !== result.size))
+    if (
+      image.mimeType !== result.mimeType ||
+      (image.size !== null && image.size !== result.size)
+    )
       return false;
   }
   return current();

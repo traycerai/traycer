@@ -2,7 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import type { ReactNode } from "react";
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { RevokeUserSessionResponse, UserSessionListItem } from "@traycer/protocol/auth/devices-sessions";
+import type {
+  RevokeUserSessionResponse,
+  UserSessionListItem,
+} from "@traycer/protocol/auth/devices-sessions";
 import {
   Clock,
   Globe,
@@ -49,7 +52,9 @@ import { savedEmailOrNull, useAuthStore } from "@/stores/auth/auth-store";
 
 interface SessionMutation {
   readonly isPending: boolean;
-  readonly mutateAsync: (input: RevokeUserSessionInput) => Promise<RevokeUserSessionResponse>;
+  readonly mutateAsync: (
+    input: RevokeUserSessionInput,
+  ) => Promise<RevokeUserSessionResponse>;
 }
 
 function sessionClientLabel(session: UserSessionListItem): string {

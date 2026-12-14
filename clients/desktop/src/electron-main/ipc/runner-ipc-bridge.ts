@@ -160,7 +160,10 @@ import {
 import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
-import { captureUndeliveredSendsNotifier, registerUndeliveredSendsIpc } from "./undelivered-sends-ipc";
+import {
+  captureUndeliveredSendsNotifier,
+  registerUndeliveredSendsIpc,
+} from "./undelivered-sends-ipc";
 import { PendingLandingReturnMain } from "./pending-landing-return-main";
 import { registerPendingLandingReturnIpc } from "./pending-landing-return-ipc";
 import {
@@ -1086,12 +1089,20 @@ export class RunnerIpcBridge {
     images: DraftImageStore,
   ): void {
     const returns = new PendingLandingReturnMain(
-      accounts, windows, preferences, sends, images,
-      (document) => document.isDestroyed() ? null :
-        (this.windowRegistry.getRecordByWebContentsId(document.id)?.windowId ?? null),
-      (writer) => captureUndeliveredSendsNotifier(this, writer, (keys, wholeStore) => {
-        this.pendingLandingReturns?.invalidate(keys, wholeStore);
-      }),
+      accounts,
+      windows,
+      preferences,
+      sends,
+      images,
+      (document) =>
+        document.isDestroyed()
+          ? null
+          : (this.windowRegistry.getRecordByWebContentsId(document.id)
+              ?.windowId ?? null),
+      (writer) =>
+        captureUndeliveredSendsNotifier(this, writer, (keys, wholeStore) => {
+          this.pendingLandingReturns?.invalidate(keys, wholeStore);
+        }),
     );
     this.pendingLandingReturns = returns;
     registerPendingLandingReturnIpc(this, returns);

@@ -111,7 +111,9 @@ function stillHoldsMovedDeviceOnlyDraft(
   );
 }
 
-type RequestMove = NonNullable<DesktopWindowsBridge["requestOpenDraftInNewWindow"]>;
+type RequestMove = NonNullable<
+  DesktopWindowsBridge["requestOpenDraftInNewWindow"]
+>;
 type FinishMove = NonNullable<DesktopWindowsBridge["finishMarkedDraftMove"]>;
 
 /** What one draft move has committed to; its cleanup reads this after any exit. */
@@ -144,10 +146,17 @@ function beginMarkedMoveFor(
   bridge: DesktopWindowsBridge,
   draftId: string,
   scoped: boolean,
-): { readonly scope: MarkedDraftMoveScope; readonly finish: FinishMove } | "refused" | null {
-  const markedSource = scoped && useLandingDraftStore.getState().drafts.some(
-    (draft) => draft.id === draftId && draft.intro !== undefined,
-  );
+):
+  | { readonly scope: MarkedDraftMoveScope; readonly finish: FinishMove }
+  | "refused"
+  | null {
+  const markedSource =
+    scoped &&
+    useLandingDraftStore
+      .getState()
+      .drafts.some(
+        (draft) => draft.id === draftId && draft.intro !== undefined,
+      );
   if (!markedSource) return null;
   const finish = bridge.finishMarkedDraftMove?.bind(bridge);
   const scope = beginMarkedDraftMove(draftId, bridge.windowId);
@@ -192,7 +201,11 @@ async function prepareDraftMove(
   if (draft === undefined) return null;
   // Stage bytes BEFORE the IPC: the destination adopts on its first
   // projection, which can run the moment the window exists.
-  const preparation = prepareLandingDraftSandboxMove(windowId, draftId, sourceCurrent);
+  const preparation = prepareLandingDraftSandboxMove(
+    windowId,
+    draftId,
+    sourceCurrent,
+  );
   if (preparation === "already-moving") return null;
   state.sandbox = preparation;
   await stageDraftImageHandoff(draftId, draftImageHashes(draft.content));
@@ -220,8 +233,13 @@ function stillMovable(move: DraftMove, ref: TabRef): boolean {
     .getState()
     .drafts.some((candidate) => candidate.id === move.draftId);
   const sandbox = move.state.sandbox;
-  return move.sourceCurrent() && live && (sandbox === null || sandbox.current()) &&
-    !isTabStructurallyLocked(ref) && !isRefGroupedInLayout(ref);
+  return (
+    move.sourceCurrent() &&
+    live &&
+    (sandbox === null || sandbox.current()) &&
+    !isTabStructurallyLocked(ref) &&
+    !isRefGroupedInLayout(ref)
+  );
 }
 
 /** Step 6 for a marked draft: only main's answer releases what the move holds. */
@@ -235,8 +253,12 @@ async function moveMarkedDraft(
   // The restored source is a new incarnation. It keeps its stage and
   // restored choice; only the old move hold is released.
   const outcome = await requestMarkedDraftMove(
-    marked.scope, requestMove, marked.finish,
-    (ownershipEpoch) => { state.sandbox?.releaseRollback(ownershipEpoch); },
+    marked.scope,
+    requestMove,
+    marked.finish,
+    (ownershipEpoch) => {
+      state.sandbox?.releaseRollback(ownershipEpoch);
+    },
   );
   switch (outcome) {
     case "refused":
@@ -249,15 +271,21 @@ async function moveMarkedDraft(
         toast.error("Couldn't open a new window. The draft was returned.");
       return;
     case "held":
-      if (move.accountCurrent()) toast.error("Couldn't verify the draft move or save all edits.");
+      if (move.accountCurrent())
+        toast.error("Couldn't verify the draft move or save all edits.");
       return;
     case "moved":
       state.confirmed = true;
       state.sandbox?.finish(true);
       // The source change already reconciled the tab strip. A rollback
       // can have placed a new draft under the original ID.
-      if (move.accountCurrent() && move.showing() &&
-          !useLandingDraftStore.getState().drafts.some((draft) => draft.id === draftId))
+      if (
+        move.accountCurrent() &&
+        move.showing() &&
+        !useLandingDraftStore
+          .getState()
+          .drafts.some((draft) => draft.id === draftId)
+      )
         move.leave();
   }
 }
@@ -368,13 +396,19 @@ export function useDraftOpenInNewWindowFlow(
         return;
       }
       const scope = marked?.scope ?? null;
-      const state: DraftMoveState = { confirmed: false, uncertain: false, sandbox: null };
+      const state: DraftMoveState = {
+        confirmed: false,
+        uncertain: false,
+        sandbox: null,
+      };
       const move: DraftMove = {
         draftId,
         accountCurrent,
-        sourceCurrent: () => accountCurrent() && (scope === null || scope.sourceCurrent()),
+        sourceCurrent: () =>
+          accountCurrent() && (scope === null || scope.sourceCurrent()),
         state,
-        showing: () => router.state.location.pathname === draftPathname(draftId),
+        showing: () =>
+          router.state.location.pathname === draftPathname(draftId),
         leave: () => {
           void navigate(LANDING_ROUTE);
         },
@@ -384,11 +418,21 @@ export function useDraftOpenInNewWindowFlow(
         if (prepared === null) return;
         // Step 6: the move IPC.
         if (marked !== null) await moveMarkedDraft(move, marked, requestMove);
-        else await moveUnmarkedDraft(move, requestMove, admissionId, prepared.moved);
+        else
+          await moveUnmarkedDraft(
+            move,
+            requestMove,
+            admissionId,
+            prepared.moved,
+          );
       })()
         .finally(() => {
           try {
-            if (!state.confirmed && !state.uncertain && (scope === null || scope.sourceCurrent()))
+            if (
+              !state.confirmed &&
+              !state.uncertain &&
+              (scope === null || scope.sourceCurrent())
+            )
               state.sandbox?.finish(false);
           } finally {
             scope?.end();

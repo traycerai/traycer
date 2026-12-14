@@ -12,8 +12,15 @@ import type {
   FileAttachmentUploadTarget,
 } from "@/lib/composer/file-attachment-upload";
 import type { AuthService } from "@/lib/auth/auth-service";
-import { BUILD_LOG_FILE_NAME, type SandboxSetupFixFile } from "./sandbox-setup-fix-file-schema";
-export { BUILD_LOG_FILE_NAME, sandboxSetupFixFileSchema, type SandboxSetupFixFile } from "./sandbox-setup-fix-file-schema";
+import {
+  BUILD_LOG_FILE_NAME,
+  type SandboxSetupFixFile,
+} from "./sandbox-setup-fix-file-schema";
+export {
+  BUILD_LOG_FILE_NAME,
+  sandboxSetupFixFileSchema,
+  type SandboxSetupFixFile,
+} from "./sandbox-setup-fix-file-schema";
 
 const maxAttachmentBytes = 64 * 1024;
 

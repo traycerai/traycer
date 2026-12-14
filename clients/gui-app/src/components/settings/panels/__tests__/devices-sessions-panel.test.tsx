@@ -101,8 +101,11 @@ vi.mock("@/lib/host", () => ({
   useAuthService: () => ({
     prepareSessionRevocation: (familyId: string | null) => ({
       isCurrent: () => true,
-      confirmRevoked: () => familyId === null ||
-        sessionsState.sessions.some((session) => session.familyId === familyId && session.current),
+      confirmRevoked: () =>
+        familyId === null ||
+        sessionsState.sessions.some(
+          (session) => session.familyId === familyId && session.current,
+        ),
       finishSignOut: signOutMock,
     }),
     prepareSignOut: () => () => {
@@ -113,8 +116,11 @@ vi.mock("@/lib/host", () => ({
     auth: {
       prepareSessionRevocation: (familyId: string | null) => ({
         isCurrent: () => true,
-        confirmRevoked: () => familyId === null ||
-          sessionsState.sessions.some((session) => session.familyId === familyId && session.current),
+        confirmRevoked: () =>
+          familyId === null ||
+          sessionsState.sessions.some(
+            (session) => session.familyId === familyId && session.current,
+          ),
         finishSignOut: signOutMock,
       }),
       requestStepUpChallenge,

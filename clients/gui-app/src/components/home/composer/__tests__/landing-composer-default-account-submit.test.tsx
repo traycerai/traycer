@@ -201,7 +201,12 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
 
   it("dispatches a placement that follows the effective host on that host", async () => {
     // The effective computer is not the harness's default placement host.
-    const computer = { hostId: "effective-computer", kind: "remote", teamOwned: false, route: "relay" } as const;
+    const computer = {
+      hostId: "effective-computer",
+      kind: "remote",
+      teamOwned: false,
+      route: "relay",
+    } as const;
     setComposerPlacementFollowsEffective(true);
     const authority = mountTestSelectionAuthority({
       hosts: [computer],

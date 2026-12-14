@@ -4,7 +4,11 @@ import type { SubmittedCommandWitness } from "@/lib/composer/tiptap-json-content
 import { pendingLandingSourceContent } from "@/lib/sandboxes/pending-landing-source-content";
 import { pendingLandingMarkerMatch } from "@/lib/sandboxes/pending-landing-marker";
 import type { PerWindowLandingDraft } from "../../ipc-contracts/window-types";
-import { pendingLandingContentMatch, pendingLandingSetupFileLinked, type PendingLandingImage } from "./pending-landing-content-match";
+import {
+  pendingLandingContentMatch,
+  pendingLandingSetupFileLinked,
+  type PendingLandingImage,
+} from "./pending-landing-content-match";
 import { pendingLandingSetup } from "./pending-landing-setup";
 
 /** Compare a validated initial pending message to its exact original window row. */
@@ -15,16 +19,36 @@ export function pendingLandingSourceMatch(
   command: SubmittedCommandWitness | null,
 ): readonly PendingLandingImage[] | null {
   try {
-    if (!pendingLandingMarkerMatch(raw, expected.content, expected.deviceOnly, accountId)) return null;
+    if (
+      !pendingLandingMarkerMatch(
+        raw,
+        expected.content,
+        expected.deviceOnly,
+        accountId,
+      )
+    )
+      return null;
     const setup = pendingLandingSetup(raw);
-    if (setup === null || !jsonValuesEqual(expected.sandboxSetupOrigin, setup.sandboxSetupOrigin) ||
-        !jsonValuesEqual(expected.sandboxSetupStage, setup.sandboxSetupStage) ||
-        !jsonValuesEqual(expected.sandboxSetupFixFile, setup.sandboxSetupFixFile)) return null;
-    const source = isFieldRecord(expected.deviceOnly) ? expected.deviceOnly.content : expected.content;
+    if (
+      setup === null ||
+      !jsonValuesEqual(expected.sandboxSetupOrigin, setup.sandboxSetupOrigin) ||
+      !jsonValuesEqual(expected.sandboxSetupStage, setup.sandboxSetupStage) ||
+      !jsonValuesEqual(expected.sandboxSetupFixFile, setup.sandboxSetupFixFile)
+    )
+      return null;
+    const source = isFieldRecord(expected.deviceOnly)
+      ? expected.deviceOnly.content
+      : expected.content;
     const submitted = pendingLandingSourceContent(source, raw.content, command);
     if (submitted === null) return null;
     const images = pendingLandingContentMatch(submitted, raw.content);
-    if (images === null || !pendingLandingSetupFileLinked(submitted, setup.sandboxSetupFixFile)) return null;
+    if (
+      images === null ||
+      !pendingLandingSetupFileLinked(submitted, setup.sandboxSetupFixFile)
+    )
+      return null;
     return images;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }

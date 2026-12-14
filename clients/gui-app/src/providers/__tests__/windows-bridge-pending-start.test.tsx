@@ -67,10 +67,7 @@ import {
   desktopStartupNavigationObserved,
   flushDesktopTabsPersistence,
 } from "@/stores/tabs/desktop-tabs-persistence";
-import {
-  isHomeTabEnabled,
-  useLayoutStore,
-} from "@/stores/layout/layout-store";
+import { isHomeTabEnabled, useLayoutStore } from "@/stores/layout/layout-store";
 import {
   EMPTY_LANDING_DRAFT_CONTENT,
   sameJsonContent,
@@ -487,7 +484,10 @@ function expectFreshDraftAfterClear(
 
 /** Post-Clear history: the index replay, then /draft/new, then the fresh draft, all replacing. */
 function expectPostClearHistory(
-  afterNotices: ReadonlyArray<{ readonly action: string; readonly pathname: string }>,
+  afterNotices: ReadonlyArray<{
+    readonly action: string;
+    readonly pathname: string;
+  }>,
   freshPath: string,
 ): void {
   const entry = afterNotices.findIndex(
@@ -512,8 +512,7 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
   let indexReadable = options.initiallyReadable === true;
   let holdProjectionNotices = false;
   let holdAdmissionNotices = false;
-  let holdBootstrapVerification =
-    options.holdBootstrapVerification === true;
+  let holdBootstrapVerification = options.holdBootstrapVerification === true;
   let releaseBootstrapVerification: (() => void) | null = null;
   const bootstrapVerificationStarted = Promise.withResolvers<void>();
   const bootstrapVerificationGate = new Promise<void>((resolve) => {
@@ -606,11 +605,9 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
       for (const deliver of delayedAdmissions.splice(0)) deliver();
       main.bridge.holdCleared = false;
       main.bridge.releaseCleared();
-      useLayoutStore
-        .getState()
-        .setRegionValues("homeTab", {
-          shown: homeTabWasEnabled ? "shown" : "hidden",
-        });
+      useLayoutStore.getState().setRegionValues("homeTab", {
+        shown: homeTabWasEnabled ? "shown" : "hidden",
+      });
       try {
         await main.service.recoverLegacy().catch(() => undefined);
         await main.service.flush();
@@ -765,10 +762,7 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
             settingsPersistenceStarted.resolve();
             await settingsPersistenceGate;
           }
-          if (
-            holdBootstrapVerification &&
-            Object.keys(patch).length === 0
-          ) {
+          if (holdBootstrapVerification && Object.keys(patch).length === 0) {
             holdBootstrapVerification = false;
             bootstrapVerificationStarted.resolve();
             await bootstrapVerificationGate;
@@ -860,9 +854,7 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
       navigate: router.navigate,
       answered: false,
     });
-    useLayoutStore
-      .getState()
-      .setRegionValues("homeTab", { shown: "hidden" });
+    useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
     const historyEntries: Array<{
       readonly action: string;
       readonly pathname: string;
@@ -874,7 +866,9 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
       });
     });
     render(
-      <RunnerHostProvider runnerHost={createRunnerHostWithWindows(desktopBridge)}>
+      <RunnerHostProvider
+        runnerHost={createRunnerHostWithWindows(desktopBridge)}
+      >
         <WindowsBridgeProvider>
           <HydrationProbe />
           <RouterProvider router={router} />
@@ -883,15 +877,21 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
     );
     if (options.holdBootstrapVerification === true) {
       await act(() => bootstrapVerificationStarted.promise);
-      expect(screen.getByTestId("hydration-state").textContent).toBe(
-        "pending",
-      );
+      expect(screen.getByTestId("hydration-state").textContent).toBe("pending");
       expect(desktopLandingRoutePending()).toBe(true);
     } else if (options.holdStartupRouteSettlement === true) {
       await act(() => startupRouteIsPending.promise);
-      await waitFor(() => {
-        expectHeldStartupRoute(perWindow, router.state.status, readable, facts);
-      }, { timeout: 2000 });
+      await waitFor(
+        () => {
+          expectHeldStartupRoute(
+            perWindow,
+            router.state.status,
+            readable,
+            facts,
+          );
+        },
+        { timeout: 2000 },
+      );
     } else {
       await waitFor(() => {
         expect(screen.getByTestId("hydration-state").textContent).toBe(
@@ -1088,11 +1088,7 @@ describe("<WindowsBridgeProvider />", () => {
         clearRevision,
       });
       expect(pins.requestId).toBe(pinRequestId);
-      const stagedDrafts = [
-        pending.legacyDraftId,
-        idleDraftId,
-        workingDraftId,
-      ];
+      const stagedDrafts = [pending.legacyDraftId, idleDraftId, workingDraftId];
       const stageRequests = await Promise.all(
         stagedDrafts.map(async (draftId) => ({
           draftId,
@@ -1241,16 +1237,15 @@ describe("<WindowsBridgeProvider />", () => {
       await act(async () => {
         await flushActiveDesktopPerWindowProjection();
       });
-      const reopenedCloseAcknowledgement =
-        pending.updateAcknowledgements.find(
-          ({ patch }) =>
-            patch.landingDraftEdits?.some(
-              (edit) =>
-                edit.kind === "set" &&
-                edit.draftId === idleDraftId &&
-                edit.fields.closedOnThisDevice === null,
-            ) === true,
-        )?.acknowledgement;
+      const reopenedCloseAcknowledgement = pending.updateAcknowledgements.find(
+        ({ patch }) =>
+          patch.landingDraftEdits?.some(
+            (edit) =>
+              edit.kind === "set" &&
+              edit.draftId === idleDraftId &&
+              edit.fields.closedOnThisDevice === null,
+          ) === true,
+      )?.acknowledgement;
       expect(reopenedCloseAcknowledgement?.revision).toBeGreaterThan(
         closeAcknowledgement?.revision ?? 0,
       );
@@ -1259,8 +1254,9 @@ describe("<WindowsBridgeProvider />", () => {
       await pending.main.service.flush();
       await waitFor(() => {
         const drafts = useLandingDraftStore.getState().drafts;
-        expect(drafts.find(({ id }) => id === idleDraftId)?.closedOnThisDevice)
-          .not.toBe(true);
+        expect(
+          drafts.find(({ id }) => id === idleDraftId)?.closedOnThisDevice,
+        ).not.toBe(true);
         expect(
           drafts.find(({ id }) => id === pending.legacyDraftId)
             ?.closedOnThisDevice,
@@ -1272,7 +1268,8 @@ describe("<WindowsBridgeProvider />", () => {
       expect(
         pending.perWindow
           .landingProjection("window-1")
-          .landingDrafts.find(({ id }) => id === idleDraftId)?.closedOnThisDevice,
+          .landingDrafts.find(({ id }) => id === idleDraftId)
+          ?.closedOnThisDevice,
       ).not.toBe(true);
       const reopenedStageRequestId = await stage(idleDraftId);
       await pending.main.service.flush();
@@ -1349,8 +1346,9 @@ describe("<WindowsBridgeProvider />", () => {
       expect(
         pending.historyEntries
           .slice(beforeRecovery)
-          .some(({ pathname }) =>
-            pathname.startsWith("/draft/") && pathname !== "/draft/new",
+          .some(
+            ({ pathname }) =>
+              pathname.startsWith("/draft/") && pathname !== "/draft/new",
           ),
       ).toBe(false);
       const idleDraftClosed: unknown = expect.arrayContaining([
@@ -1376,9 +1374,10 @@ describe("<WindowsBridgeProvider />", () => {
         ]),
       );
       expect(
-        pending.perWindow.landingProjection("window-1").landingDrafts.find(
-          ({ id }) => id === idleDraftId,
-        )?.closedOnThisDevice,
+        pending.perWindow
+          .landingProjection("window-1")
+          .landingDrafts.find(({ id }) => id === idleDraftId)
+          ?.closedOnThisDevice,
       ).not.toBe(true);
     } finally {
       stopOnClose();
@@ -1429,9 +1428,9 @@ describe("<WindowsBridgeProvider />", () => {
           pending.accountId,
         );
         expect(preferenceStorage.installedAccountPreferences()).toBeNull();
-        expect(
-          preferenceStorage.desktopWriteAdmission()?.accountId,
-        ).toBe(pending.accountId);
+        expect(preferenceStorage.desktopWriteAdmission()?.accountId).toBe(
+          pending.accountId,
+        );
         expect(pending.main.admissions.isVerified(pending.accountId)).toBe(
           true,
         );
@@ -1447,9 +1446,9 @@ describe("<WindowsBridgeProvider />", () => {
         await waitFor(() => {
           expect(pending.router.state.location.pathname).toBe("/settings");
           expect(desktopStartupNavigationObserved()).toBe(true);
-          expect(
-            useTabsStore.getState().systemTabs.settings?.lastPath,
-          ).toBe("/settings");
+          expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
+            "/settings",
+          );
         });
         // Drain the untagged local write before the distinct main notice.
         // The bootstrap writer is not installed until verification returns.
@@ -1458,7 +1457,9 @@ describe("<WindowsBridgeProvider />", () => {
           beforeNeutralNavigationSnapshot,
         );
         expect(pendingNeutralProof.navigationId).not.toBeNull();
-        expect(pendingNeutralProof.neutralLayout?.systemTabs.history).toBeNull();
+        expect(
+          pendingNeutralProof.neutralLayout?.systemTabs.history,
+        ).toBeNull();
         const layoutChangesBeforeHydration = hydratedLayoutChanges;
         if (phase === "incremental") hydrationStarted = true;
         const noticeStartIndex = pending.deliveredProjectionNotices.length;
@@ -1492,7 +1493,9 @@ describe("<WindowsBridgeProvider />", () => {
         expect(persistedNeutralProof.navigationId).toBe(
           pendingNeutralProof.navigationId,
         );
-        expect(persistedNeutralProof.neutralLayout?.systemTabs.history).toBeNull();
+        expect(
+          persistedNeutralProof.neutralLayout?.systemTabs.history,
+        ).toBeNull();
         expect(preferenceStorage.installedAccountPreferences()).toBeNull();
         if (phase === "bootstrap") {
           hydrationStarted = true;
@@ -1519,11 +1522,13 @@ describe("<WindowsBridgeProvider />", () => {
         await waitFor(() => {
           expect(accountLossTriggered).toBe(true);
           expect(pending.router.state.location.pathname).toBe("/settings");
-          expect(
-            useTabsStore.getState().systemTabs.settings?.lastPath,
-          ).toBe("/settings");
+          expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
+            "/settings",
+          );
           expect(useTabsStore.getState().items).toEqual(neutralLayout.items);
-          expect(useTabsStore.getState().activeItemId).toBe(neutralLayout.activeItemId);
+          expect(useTabsStore.getState().activeItemId).toBe(
+            neutralLayout.activeItemId,
+          );
           expect(useLandingDraftStore.getState().drafts).toEqual([]);
           expect(desktopPendingLandingStartAdmission()).toBeNull();
           if (phase === "bootstrap")
@@ -1535,14 +1540,14 @@ describe("<WindowsBridgeProvider />", () => {
         expect(transactionDepthAtAccountLoss).toBe(1);
         expect(tabCommandCoordinator.getLedger().suppressionDepth).toBe(0);
         expect(nestedTabStoreNotification).toBe(false);
-        const afterLossSnapshot = pending.perWindow.landingProjection("window-1");
+        const afterLossSnapshot =
+          pending.perWindow.landingProjection("window-1");
         expect(afterLossSnapshot.activeRoute).toBe("/settings");
         expect(afterLossSnapshot.tabStripLayout).toEqual(
           persistedSettingsSnapshot.tabStripLayout,
         );
-        const revokedNeutralProof = captureDesktopPendingBind(
-          afterLossSnapshot,
-        );
+        const revokedNeutralProof =
+          captureDesktopPendingBind(afterLossSnapshot);
         expect(revokedNeutralProof.navigationId).toBeNull();
         expect(revokedNeutralProof.neutralLayout).toBeNull();
         const anyDraftClosed: unknown = expect.arrayContaining([
@@ -1571,7 +1576,11 @@ describe("<WindowsBridgeProvider />", () => {
     },
   );
 
-  it.each(["normal startup offer", "same-token view renewal", "accepted Clear"] as const)(
+  it.each([
+    "normal startup offer",
+    "same-token view renewal",
+    "accepted Clear",
+  ] as const)(
     "consumes the ready saved-draft route safely after router settlement: %s",
     async (scenario) => {
       const pending = await mountVerifiedPendingStart({
@@ -1584,8 +1593,7 @@ describe("<WindowsBridgeProvider />", () => {
         const initialClearRevision =
           preferenceStorage.currentDesktopClearRevision();
         expect(initialClearRevision).not.toBeNull();
-        const admittedOffer =
-          pending.perWindow.landingProjection("window-1");
+        const admittedOffer = pending.perWindow.landingProjection("window-1");
         expect(admittedOffer).toMatchObject({
           landingAdmissionId: pending.writeAdmissionId,
           activeLandingDraftId: pending.legacyDraftId,
@@ -1605,9 +1613,9 @@ describe("<WindowsBridgeProvider />", () => {
         expect(screen.getByTestId("hydration-state").textContent).toBe(
           "hydrated",
         );
-        expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
-          pending.legacyDraftId,
-        ]);
+        expect(
+          useLandingDraftStore.getState().drafts.map(({ id }) => id),
+        ).toEqual([pending.legacyDraftId]);
         expect(useLandingDraftStore.getState().activeDraftId).toBe(
           pending.legacyDraftId,
         );
@@ -1659,9 +1667,9 @@ describe("<WindowsBridgeProvider />", () => {
 
         expect(pending.historyEntries).toEqual(historyAtParkedOffer);
         expect(desktopRestoredRouteWaiting()).toBe(true);
-        expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
-          pending.legacyDraftId,
-        ]);
+        expect(
+          useLandingDraftStore.getState().drafts.map(({ id }) => id),
+        ).toEqual([pending.legacyDraftId]);
         pending.releaseStartupRouteSettlement();
         await waitFor(() => {
           expect(tabNavigationController.hasHydrated()).toBe(true);
@@ -1686,7 +1694,8 @@ describe("<WindowsBridgeProvider />", () => {
           expect(offerHistory.length).toBeGreaterThan(0);
           expect(
             offerHistory.every(
-              ({ action, pathname }) => action === "REPLACE" && pathname === "/",
+              ({ action, pathname }) =>
+                action === "REPLACE" && pathname === "/",
             ),
             "Only the neutral index replaced the parked offer",
           ).toBe(true);
@@ -1776,12 +1785,10 @@ describe("<WindowsBridgeProvider />", () => {
         expect(pending.router.state.status).toBe("pending");
         expect(pending.router.state.location.pathname).toBe("/draft/new");
         expect(
-          pending.perWindow.landingProjection("window-1")
-            .landingRoutePending,
+          pending.perWindow.landingProjection("window-1").landingRoutePending,
         ).not.toBe(true);
         expect(
-          pending.perWindow.landingProjection("window-1")
-            .activeLandingDraftId,
+          pending.perWindow.landingProjection("window-1").activeLandingDraftId,
         ).toBe(pending.legacyDraftId);
       });
       expect(screen.getByTestId("hydration-state").textContent).toBe(
@@ -1794,9 +1801,9 @@ describe("<WindowsBridgeProvider />", () => {
       ).toBe(pending.writeAdmissionId);
       expect(desktopLandingRoutePending()).toBe(false);
       expect(desktopRestoredRouteWaiting()).toBe(true);
-      expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
-        pending.legacyDraftId,
-      ]);
+      expect(
+        useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toEqual([pending.legacyDraftId]);
       expect(pending.historyEntries).toEqual(historyAtPendingStart);
       pending.releaseStartupRouteSettlement();
       await waitFor(() => {
@@ -1808,15 +1815,17 @@ describe("<WindowsBridgeProvider />", () => {
         expect(useLandingDraftStore.getState().activeDraftId).toBe(
           pending.legacyDraftId,
         );
-        expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
-          pending.legacyDraftId,
-        ]);
+        expect(
+          useLandingDraftStore.getState().drafts.map(({ id }) => id),
+        ).toEqual([pending.legacyDraftId]);
       });
       expect(desktopStartupNavigationObserved()).toBe(false);
       expect(
-        pending.historyEntries.slice(initialHistoryLength).find(
-          ({ pathname }) => pathname === `/draft/${pending.legacyDraftId}`,
-        ),
+        pending.historyEntries
+          .slice(initialHistoryLength)
+          .find(
+            ({ pathname }) => pathname === `/draft/${pending.legacyDraftId}`,
+          ),
       ).toEqual({
         action: "REPLACE",
         pathname: `/draft/${pending.legacyDraftId}`,
@@ -1879,9 +1888,9 @@ describe("<WindowsBridgeProvider />", () => {
         expect(pending.router.state.location.pathname).toBe("/settings");
         expect(pending.historyEntries).toEqual(historyAtSettings);
       });
-      expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
-        pending.legacyDraftId,
-      ]);
+      expect(
+        useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toEqual([pending.legacyDraftId]);
       expect(desktopStartupNavigationObserved()).toBe(true);
       pending.releaseSettingsPersistence();
       await waitFor(() => {
@@ -1911,7 +1920,8 @@ describe("<WindowsBridgeProvider />", () => {
     "keeps a verified pending Start actionable through %s",
     async (scenario) => {
       const pending = await mountVerifiedPendingStart({});
-      const initialClearRevision = preferenceStorage.currentDesktopClearRevision();
+      const initialClearRevision =
+        preferenceStorage.currentDesktopClearRevision();
       const initialHistoryLength = pending.historyEntries.length;
       try {
         expect(desktopLandingRoutePending()).toBe(true);
@@ -1990,14 +2000,14 @@ describe("<WindowsBridgeProvider />", () => {
             landingAdmissionId: pending.writeAdmissionId,
             activeRoute: `/draft/${draftId}`,
           });
-          expect(
-            pending.perWindow.landingProjection("window-1"),
-          ).toMatchObject({
-            landingAdmissionId: pending.writeAdmissionId,
-            activeLandingDraftId: draftId,
-            activeRoute: `/draft/${draftId}`,
-            landingDrafts: [expect.objectContaining({ id: draftId })],
-          });
+          expect(pending.perWindow.landingProjection("window-1")).toMatchObject(
+            {
+              landingAdmissionId: pending.writeAdmissionId,
+              activeLandingDraftId: draftId,
+              activeRoute: `/draft/${draftId}`,
+              landingDrafts: [expect.objectContaining({ id: draftId })],
+            },
+          );
           expect(preferenceStorage.currentDesktopClearRevision()).toBe(
             initialClearRevision,
           );
@@ -2016,14 +2026,10 @@ describe("<WindowsBridgeProvider />", () => {
               pending.perWindow
                 .landingProjection("window-1")
                 .landingDrafts.map(({ id }) => id),
-            ).toEqual(
-              expect.arrayContaining([pending.legacyDraftId, draftId]),
-            );
+            ).toEqual(expect.arrayContaining([pending.legacyDraftId, draftId]));
             expect(
               useLandingDraftStore.getState().drafts.map(({ id }) => id),
-            ).toEqual(
-              expect.arrayContaining([pending.legacyDraftId, draftId]),
-            );
+            ).toEqual(expect.arrayContaining([pending.legacyDraftId, draftId]));
             expect(desktopLandingRoutePending()).toBe(false);
             expect(desktopRestoredRouteWaiting()).toBe(false);
             expect(pending.router.state.status).toBe("idle");
@@ -2092,8 +2098,7 @@ describe("<WindowsBridgeProvider />", () => {
         expect(desktopStartupNavigationObserved()).toBe(false);
         expect(
           pending.updates.some(
-            ({ landingDraftEdits }) =>
-              (landingDraftEdits?.length ?? 0) > 0,
+            ({ landingDraftEdits }) => (landingDraftEdits?.length ?? 0) > 0,
           ),
         ).toBe(false);
       } finally {

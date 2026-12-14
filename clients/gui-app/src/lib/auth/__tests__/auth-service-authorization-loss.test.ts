@@ -1821,7 +1821,8 @@ describe("AuthService credential end recording", () => {
       await service.start();
       await deviceSignIn(service, host, "live-token");
       const fact = service.captureLocalCredentialRemoval();
-      if (fact === null) throw new Error("the signed-in session holds no removal fact");
+      if (fact === null)
+        throw new Error("the signed-in session holds no removal fact");
 
       // Main's retirement is recorded before the window's own sign-out work.
       const ingest = service.ingestProjectedSessionSnapshot({

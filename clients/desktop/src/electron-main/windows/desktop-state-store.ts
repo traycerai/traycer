@@ -347,7 +347,8 @@ export class DesktopStateStore {
       case "payload":
         this.payload = read.payload;
         this.durableLandingSections = read.payload.landingByAccount;
-        this.durableLandingGeneration = read.payload.landingClearGeneration ?? 0;
+        this.durableLandingGeneration =
+          read.payload.landingClearGeneration ?? 0;
         this.durableWindows = read.payload.windows;
         this.durableText = read.text;
         this.durableRecoveryWrites = new Set(
@@ -399,10 +400,7 @@ export class DesktopStateStore {
       else {
         const changed = this.admitArchivedLanding();
         if (hadHeldRows) this.judgeHeldLanding();
-        if (
-          (!hadHeldRows && this.rebaseLandingGeneration("stored")) ||
-          changed
-        )
+        if ((!hadHeldRows && this.rebaseLandingGeneration("stored")) || changed)
           void this.scheduleWrite().catch(() => undefined);
       }
       if (this.landingSweepWaiting && this.landingSweepReady()) {
@@ -859,7 +857,10 @@ export class DesktopStateStore {
             activeLandingDraftId: kept.activeLandingDraftId,
             activeRoute:
               kept.activeLandingDraftId !== null &&
-              isLandingDraftRoute(landing.activeRoute, kept.activeLandingDraftId)
+              isLandingDraftRoute(
+                landing.activeRoute,
+                kept.activeLandingDraftId,
+              )
                 ? landing.activeRoute
                 : null,
             placements: retainLandingPlacements(landing.placements, ids),
@@ -1130,7 +1131,8 @@ export class DesktopStateStore {
           ? (splitLandingSnapshot(neutral).neutral.activeRoute ?? null)
           : (neutral.activeRoute ?? null),
         activeRoute:
-          this.landingOwnerIndexHeld && isSelectedNeutralRoute(neutral.activeRoute)
+          this.landingOwnerIndexHeld &&
+          isSelectedNeutralRoute(neutral.activeRoute)
             ? neutral.activeRoute
             : (merged.activeRoute ?? neutral.activeRoute),
         landingPlacements: merged.placements,
@@ -1201,19 +1203,17 @@ export class DesktopStateStore {
         ))
     )
       return true;
-    return this.pendingLandingClaims.some(
-      (claim) => {
-        const window = claim.windows[windowId];
-        return (
-          (owner === null || claim.owner === owner) &&
-          window !== undefined &&
-          mayHavePendingLandingSelection(
-            window.activeLandingDraftId,
-            window.landingDrafts,
-          )
-        );
-      },
-    );
+    return this.pendingLandingClaims.some((claim) => {
+      const window = claim.windows[windowId];
+      return (
+        (owner === null || claim.owner === owner) &&
+        window !== undefined &&
+        mayHavePendingLandingSelection(
+          window.activeLandingDraftId,
+          window.landingDrafts,
+        )
+      );
+    });
   }
 
   durableWindowSnapshots(): Readonly<Record<string, PerWindowSnapshot>> | null {
@@ -1357,7 +1357,9 @@ export class DesktopStateStore {
     const fence = this.clearFence?.clearFence();
     if (fence != null && this.durableLandingGeneration < fence.generation)
       return null;
-    if (Object.hasOwn(this.payload.pendingLandingWrites ?? {}, candidate.draftId))
+    if (
+      Object.hasOwn(this.payload.pendingLandingWrites ?? {}, candidate.draftId)
+    )
       return null;
     if (!this.landingIsolated)
       return containsLandingRecovery(this.durableWindows, candidate);
@@ -1532,7 +1534,8 @@ export class DesktopStateStore {
   }
 
   private releaseLandingLineageWait(): void {
-    if (!this.landingLineageWaiting || !this.durableLandingLineageReady()) return;
+    if (!this.landingLineageWaiting || !this.durableLandingLineageReady())
+      return;
     this.landingLineageWaiting = false;
     for (const listener of this.landingLineageListeners) listener();
   }
@@ -1543,7 +1546,8 @@ export class DesktopStateStore {
       this.landingSweepReady() &&
       (fence == null || this.durableLandingGeneration >= fence.generation) &&
       Object.values(this.durableLandingSections ?? {}).every(
-        (section) => Object.keys(section.pendingLineageWrites ?? {}).length === 0,
+        (section) =>
+          Object.keys(section.pendingLineageWrites ?? {}).length === 0,
       )
     );
   }
@@ -2572,7 +2576,10 @@ export class DesktopStateStore {
         const placements = retainLandingPlacements(admitted.placements, ids);
         const activeRoute =
           admitted.activeLandingDraftId !== null &&
-          isLandingDraftRoute(admitted.activeRoute, admitted.activeLandingDraftId)
+          isLandingDraftRoute(
+            admitted.activeRoute,
+            admitted.activeLandingDraftId,
+          )
             ? admitted.activeRoute
             : null;
         if (
@@ -2647,7 +2654,10 @@ export class DesktopStateStore {
         ),
         activeRoute:
           admitted.activeLandingDraftId !== null &&
-          isLandingDraftRoute(admitted.activeRoute, admitted.activeLandingDraftId)
+          isLandingDraftRoute(
+            admitted.activeRoute,
+            admitted.activeLandingDraftId,
+          )
             ? admitted.activeRoute
             : split.neutral.activeRoute,
       };
@@ -2861,7 +2871,9 @@ export class DesktopStateStore {
       ].find(
         (candidate) =>
           candidate != null &&
-          rows.some((row) => row.id === candidate && isLandingDraftOpenHere(row)),
+          rows.some(
+            (row) => row.id === candidate && isLandingDraftOpenHere(row),
+          ),
       );
       windows[id] =
         legacy === undefined && held === undefined
@@ -2962,10 +2974,9 @@ export class DesktopStateStore {
             (current.activeRoute?.startsWith("/draft/") === true
               ? null
               : (current.activeRoute ?? null)),
-          activeRoute:
-            isSelectedNeutralRoute(current.activeRoute)
-              ? current.activeRoute
-              : (merged.activeRoute ?? current.activeRoute),
+          activeRoute: isSelectedNeutralRoute(current.activeRoute)
+            ? current.activeRoute
+            : (merged.activeRoute ?? current.activeRoute),
           landingPlacements: merged.placements,
         };
         restored.set(id, [
@@ -3181,7 +3192,11 @@ function locateLandingDraft(
 /** Only the exact document in the serialized window batch can establish an offer. */
 function containsLandingRecovery(
   windows: Readonly<Record<string, LandingRows>>,
-  { windowId, draftId, fingerprint }: Pick<
+  {
+    windowId,
+    draftId,
+    fingerprint,
+  }: Pick<
     LandingRecoveryReceiptCandidate,
     "windowId" | "draftId" | "fingerprint"
   >,

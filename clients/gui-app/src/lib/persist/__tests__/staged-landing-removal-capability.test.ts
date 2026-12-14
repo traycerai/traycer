@@ -9,9 +9,15 @@ import {
   installDesktopUndeliveredSends,
   resetUndeliveredSendsForTests,
 } from "../undelivered-sends-port";
-import { DesktopStateTestAuthSession, DesktopStateTestMain } from "./desktop-state-test-bridge";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+} from "./desktop-state-test-bridge";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
-import { ManualSendsClock, UndeliveredSendsTestMain } from "./undelivered-sends-test-main";
+import {
+  ManualSendsClock,
+  UndeliveredSendsTestMain,
+} from "./undelivered-sends-test-main";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -31,7 +37,10 @@ describe("staged landing source-removal capability", () => {
     main.setSignedIn("user-a", "user-a@example.com");
     const clock = new ManualSendsClock();
     // The window state is built without following the accounts yet.
-    const ledger = await LandingSendsTestMain.attachWithDraftAccountAndWindows([main.service, main.directory, clock, session], () => () => undefined);
+    const ledger = await LandingSendsTestMain.attachWithDraftAccountAndWindows(
+      [main.service, main.directory, clock, session],
+      () => () => undefined,
+    );
     cleanups.push(() => ledger.close());
     const images = new DraftImageStore({
       directory: join(main.directory, "draft-images"),
@@ -42,7 +51,10 @@ describe("staged landing source-removal capability", () => {
     cleanups.push(() => images.dispose());
     await images.load();
     const sends = await UndeliveredSendsTestMain.attach({
-      service: main.service, folder: main.directory, clock, fs: nodeUndeliveredSendsFs,
+      service: main.service,
+      folder: main.directory,
+      clock,
+      fs: nodeUndeliveredSendsFs,
     });
     cleanups.push(() => sends.close());
 
@@ -53,18 +65,25 @@ describe("staged landing source-removal capability", () => {
     sends.attachPendingLandingReturn(main.admissions, ledger.windows, images);
     resetUndeliveredSendsForTests();
     const bridge = sends.bridgeFor("window-1");
-    if (bridge.finishLandingReturn === undefined) throw new Error("missing pending return IPC");
+    if (bridge.finishLandingReturn === undefined)
+      throw new Error("missing pending return IPC");
     installDesktopUndeliveredSends(bridge);
-    expect(bridge.finishLandingReturn({ kind: "source-removal-capability" })).toBe("held");
+    expect(
+      bridge.finishLandingReturn({ kind: "source-removal-capability" }),
+    ).toBe("held");
     expect(captureDesktopStagedLandingRemovalCapability()).toBeNull();
 
     const stopFollowing = ledger.windows.followAccounts(main.admissions);
-    expect(bridge.finishLandingReturn({ kind: "source-removal-capability" })).toBe("source-removal-v1");
+    expect(
+      bridge.finishLandingReturn({ kind: "source-removal-capability" }),
+    ).toBe("source-removal-v1");
     const capability = captureDesktopStagedLandingRemovalCapability();
     expect(capability?.()).toBe(true);
 
     stopFollowing();
-    expect(bridge.finishLandingReturn({ kind: "source-removal-capability" })).toBe("held");
+    expect(
+      bridge.finishLandingReturn({ kind: "source-removal-capability" }),
+    ).toBe("held");
     expect(captureDesktopStagedLandingRemovalCapability()).toBeNull();
   });
 });

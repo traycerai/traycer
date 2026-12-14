@@ -194,10 +194,13 @@ export function sharedComposerMocks() {
 
 const PLACEMENT_CLIENT = vi.hoisted(() => {
   let activeHost: null | undefined = undefined;
-  const clients = new Map<string, {
-    readonly getActiveHostId: () => string;
-    readonly getActiveHost: () => null | undefined;
-  }>();
+  const clients = new Map<
+    string,
+    {
+      readonly getActiveHostId: () => string;
+      readonly getActiveHost: () => null | undefined;
+    }
+  >();
   return {
     /** The client addressing `hostId`, as the real binding gives one per host. */
     forHost: (hostId: string) => {
@@ -480,7 +483,9 @@ vi.mock("@/hooks/host/use-composer-placement", async () => {
         (host.hostlessSource ? null : ambientHostId);
       const placementClient =
         host.placementClient ??
-        (resolvedHostId === null ? null : PLACEMENT_CLIENT.forHost(resolvedHostId));
+        (resolvedHostId === null
+          ? null
+          : PLACEMENT_CLIENT.forHost(resolvedHostId));
       const target = {
         resolvedHostId,
         client: placementClient,

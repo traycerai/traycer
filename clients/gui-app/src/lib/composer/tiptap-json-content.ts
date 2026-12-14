@@ -162,10 +162,17 @@ export function buildSubmittedChatJSONContent(
 export function captureSubmittedChatJSONContent(
   promptContent: JsonContent,
   catalog: SlashCommandCatalog | null,
-): { readonly content: JsonContent; readonly command: SubmittedCommandWitness | null } {
-  const captured: { command: SubmittedCommandWitness | null } = { command: null };
+): {
+  readonly content: JsonContent;
+  readonly command: SubmittedCommandWitness | null;
+} {
+  const captured: { command: SubmittedCommandWitness | null } = {
+    command: null,
+  };
   const content = contentWithLeadingSlashCommandNode(
-    normalizeComposerContent(promptContent), catalog, (key, command) => {
+    normalizeComposerContent(promptContent),
+    catalog,
+    (key, command) => {
       captured.command = {
         key,
         name: command.name,
@@ -173,7 +180,10 @@ export function captureSubmittedChatJSONContent(
         kind: command.kind,
         description: command.description,
         argumentHint: command.argumentHint,
-        path: typeof command.metadata.path === "string" ? command.metadata.path : null,
+        path:
+          typeof command.metadata.path === "string"
+            ? command.metadata.path
+            : null,
       };
     },
   );
@@ -185,7 +195,11 @@ export function replaySubmittedChatJSONContent(
   promptContent: JsonContent,
   witness: SubmittedCommandWitness | null,
 ): { readonly content: JsonContent; readonly consumed: boolean } {
-  if (witness === null) return { content: buildSubmittedChatJSONContent(promptContent, null), consumed: true };
+  if (witness === null)
+    return {
+      content: buildSubmittedChatJSONContent(promptContent, null),
+      consumed: true,
+    };
   const command: SlashCommand = {
     name: witness.name,
     harnessId: witness.harnessId,
@@ -196,7 +210,10 @@ export function replaySubmittedChatJSONContent(
     source: "provider",
     preview: { kind: "text", primary: "", secondary: null, mono: false },
   };
-  const replay = captureSubmittedChatJSONContent(promptContent, new Map([[witness.key, command]]));
+  const replay = captureSubmittedChatJSONContent(
+    promptContent,
+    new Map([[witness.key, command]]),
+  );
   return { content: replay.content, consumed: replay.command !== null };
 }
 
@@ -458,7 +475,8 @@ function textWithLeadingSlashCommandNode(
   // `$` is meaningless without a catalog hit - see the note on
   // `buildSubmittedChatJSONContent` - so leave the prose alone.
   if (resolved === null && parsed.trigger === "$") return [node];
-  if (resolved !== null) state.onResolved?.(parsed.name.toLowerCase(), resolved);
+  if (resolved !== null)
+    state.onResolved?.(parsed.name.toLowerCase(), resolved);
   const indent = text.slice(0, parsed.start);
   state.changed = true;
   return [

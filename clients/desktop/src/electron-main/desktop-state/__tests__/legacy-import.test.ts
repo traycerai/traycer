@@ -1185,12 +1185,10 @@ describe("the legacy import's destinations and cutoffs", () => {
       if (seededClearFence === null)
         throw new Error("expected the accepted Clear fence before reopen");
       expect(seededClearFence.generation).toBeGreaterThan(0);
-      expect(
-        seedPerWindow.get("w1").landingDrafts.map(({ id }) => id),
-      ).toEqual([postClearId]);
-      expect(await readFile(windowFile, "utf8")).toContain(
-        "saved after clear",
+      expect(seedPerWindow.get("w1").landingDrafts.map(({ id }) => id)).toEqual(
+        [postClearId],
       );
+      expect(await readFile(windowFile, "utf8")).toContain("saved after clear");
       const seededDeliveries = new LandingSendStore({
         directory,
         fs: nodeUndeliveredSendsFs,
@@ -1398,13 +1396,18 @@ describe("the legacy import's destinations and cutoffs", () => {
         seededClearFence.generation,
       );
       expect(
-        persistedAccountWindow(freshUnreadyImage, accountId, "w1")?.landingDrafts,
+        persistedAccountWindow(freshUnreadyImage, accountId, "w1")
+          ?.landingDrafts,
       ).toHaveLength(2);
       expect(
-        persistedAccountWindow(freshUnreadyImage, accountId, "w1")?.landingDrafts,
+        persistedAccountWindow(freshUnreadyImage, accountId, "w1")
+          ?.landingDrafts,
       ).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ id: postClearId, content: postClearContent }),
+          expect.objectContaining({
+            id: postClearId,
+            content: postClearContent,
+          }),
           expect.objectContaining({ id: freshId, content: freshContent }),
         ]),
       );
@@ -1416,9 +1419,8 @@ describe("the legacy import's destinations and cutoffs", () => {
       });
       expect(
         Object.hasOwn(
-          freshUnreadyImage.landingByAccount?.[
-            credentialAccountHash(accountId)
-          ]?.pendingLandingWrites ?? {},
+          freshUnreadyImage.landingByAccount?.[credentialAccountHash(accountId)]
+            ?.pendingLandingWrites ?? {},
           freshId,
         ),
       ).toBe(true);
@@ -1435,9 +1437,9 @@ describe("the legacy import's destinations and cutoffs", () => {
         activeRoute: `/draft/${freshId}`,
       });
       expect(deliveries.retiredState(freshId)).toBe("live");
-      expect(perWindow.get("w1").landingDrafts.map(({ id }) => id)).not.toContain(
-        postClearId,
-      );
+      expect(
+        perWindow.get("w1").landingDrafts.map(({ id }) => id),
+      ).not.toContain(postClearId);
       expect(removalProofs.length).toBeGreaterThan(0);
       const firstRemovalProof = removalProofs[0];
       if (firstRemovalProof === undefined)
@@ -1462,9 +1464,8 @@ describe("the legacy import's destinations and cutoffs", () => {
       });
       expect(
         Object.hasOwn(
-          firstRemovalImage.landingByAccount?.[
-            credentialAccountHash(accountId)
-          ]?.pendingLandingWrites ?? {},
+          firstRemovalImage.landingByAccount?.[credentialAccountHash(accountId)]
+            ?.pendingLandingWrites ?? {},
           freshId,
         ),
       ).toBe(false);
@@ -1501,7 +1502,9 @@ describe("the legacy import's destinations and cutoffs", () => {
       const reopenedAdmissions = new DesktopStateAdmissions(reopenedSession);
       const reopenedPerWindow = new PerWindowState(reopened);
       reopenedPerWindow.followAccounts(reopenedAdmissions);
-      reopenedPerWindow.followAcceptedClear(() => relaunched.publishedClearRevision());
+      reopenedPerWindow.followAcceptedClear(() =>
+        relaunched.publishedClearRevision(),
+      );
       const reopenedDeliveries = new LandingSendStore({
         directory,
         fs: nodeUndeliveredSendsFs,
@@ -1600,8 +1603,7 @@ describe("the legacy import's destinations and cutoffs", () => {
         }),
       ).resolves.toMatchObject({ outcome: "applied" });
       await seededService.flush();
-      const expectedAccountRecordName =
-        `composer-run-settings.${credentialAccountHash(accountId)}.json`;
+      const expectedAccountRecordName = `composer-run-settings.${credentialAccountHash(accountId)}.json`;
       expect(await readdir(directory)).toContain(expectedAccountRecordName);
       accountRecordName = expectedAccountRecordName;
       await seededWindows.flush();
@@ -1704,9 +1706,7 @@ describe("the legacy import's destinations and cutoffs", () => {
         if (acknowledgements.length === 0) {
           firstAcknowledgementWasReady = deliveries.retirementReady();
           firstAcknowledgementWindowWasReady = windows.landingSweepReady();
-          firstAcknowledgedImage = JSON.parse(
-            readFileSync(windowFile, "utf8"),
-          );
+          firstAcknowledgedImage = JSON.parse(readFileSync(windowFile, "utf8"));
         }
         acknowledgements.push(revision);
         if (acknowledgementEvent === -1)
@@ -1723,7 +1723,11 @@ describe("the legacy import's destinations and cutoffs", () => {
       await service.load();
       windows.bindClearFence(service);
       const session = new DesktopAuthSession();
-      signInSyntheticAccount(session, accountId, "synthetic-record-token-a-reopen");
+      signInSyntheticAccount(
+        session,
+        accountId,
+        "synthetic-record-token-a-reopen",
+      );
       admissions = new DesktopStateAdmissions(session);
       const perWindow = new PerWindowState(windows);
       stopAccounts = perWindow.followAccounts(admissions);
@@ -1821,7 +1825,9 @@ describe("the legacy import's destinations and cutoffs", () => {
           persistedAccountWindow(firstAckImage, accountId, "w1"),
         ),
       ).not.toContain(draftId);
-      expect(persistedDraftIds(firstAckImage.windows?.w1)).not.toContain(draftId);
+      expect(persistedDraftIds(firstAckImage.windows?.w1)).not.toContain(
+        draftId,
+      );
       expect(acknowledgements.length).toBeGreaterThan(0);
       expect(acknowledgements[0]).toBe(knownDeliveryRevision);
       expect(acknowledgementEvent).toBeGreaterThan(sendReadyEvent);
@@ -1872,8 +1878,10 @@ describe("the legacy import's destinations and cutoffs", () => {
       if (change.kind === "cleared")
         seedClearWrite = seedPerWindow.clearLandingDrafts(change.revision);
     });
-    let seedFence: { readonly revision: number; readonly generation: number } | null =
-      null;
+    let seedFence: {
+      readonly revision: number;
+      readonly generation: number;
+    } | null = null;
     try {
       await seedService.clear({ requestId: "seed-retained-edit-clear-cutoff" });
       await seedClearWrite;
@@ -1934,11 +1942,17 @@ describe("the legacy import's destinations and cutoffs", () => {
       expect(windows.landingSweepReady()).toBe(false);
 
       const session = new DesktopAuthSession();
-      signInSyntheticAccount(session, accountId, "synthetic-live-retained-held");
+      signInSyntheticAccount(
+        session,
+        accountId,
+        "synthetic-live-retained-held",
+      );
       admissions = new DesktopStateAdmissions(session);
       perWindow = new PerWindowState(windows);
       stopAccounts = perWindow.followAccounts(admissions);
-      perWindow.followAcceptedClear(() => service?.publishedClearRevision() ?? 0);
+      perWindow.followAcceptedClear(
+        () => service?.publishedClearRevision() ?? 0,
+      );
       stopClear = service.onChange((change) => {
         if (change.kind !== "cleared") return;
         clearWrite =
@@ -1964,7 +1978,8 @@ describe("the legacy import's destinations and cutoffs", () => {
       );
       expect(admissions.canWrite("w1", accountId, admissionId)).toBe(true);
       const writeAdmissionId =
-        admissions.current().writeAdmissionId ?? admissions.current().admissionId;
+        admissions.current().writeAdmissionId ??
+        admissions.current().admissionId;
       expect(admissions.canWrite("w1", accountId, writeAdmissionId)).toBe(true);
       expect(service.unreadIndexRevision()).not.toBeNull();
       expect(windows.landingSweepReady()).toBe(false);
@@ -1975,7 +1990,9 @@ describe("the legacy import's destinations and cutoffs", () => {
         {},
       ).response;
       if (allocated.kind !== "draft-allocated")
-        throw new Error("expected LandingSendStore to allocate a held draft id");
+        throw new Error(
+          "expected LandingSendStore to allocate a held draft id",
+        );
       const draftId = allocated.draftId;
       expect(deliveries.retiredState(draftId)).toBe("live");
       const draft: PerWindowLandingDraft = {
@@ -2086,7 +2103,10 @@ describe("the legacy import's destinations and cutoffs", () => {
         filePath: windowFile,
         logger: new RecordingLogger(),
       });
-      openedWindowFiles.push({ folder: windowsDirectory, file: restoredWindow });
+      openedWindowFiles.push({
+        folder: windowsDirectory,
+        file: restoredWindow,
+      });
       await restoredWindow.load();
       restoredWindow.bindClearFence(restoredService);
       const restoredSession = new DesktopAuthSession();
@@ -2097,7 +2117,8 @@ describe("the legacy import's destinations and cutoffs", () => {
       );
       restoredAdmissions = new DesktopStateAdmissions(restoredSession);
       const restoredPerWindow = new PerWindowState(restoredWindow);
-      stopRestoredAccounts = restoredPerWindow.followAccounts(restoredAdmissions);
+      stopRestoredAccounts =
+        restoredPerWindow.followAccounts(restoredAdmissions);
       restoredPerWindow.followAcceptedClear(
         () => restoredService?.publishedClearRevision() ?? 0,
       );
@@ -2183,11 +2204,15 @@ describe("the legacy import's destinations and cutoffs", () => {
     let reopenedDeliveries: LandingSendStore | null = null;
     let reopenedAdmissions: DesktopStateAdmissions | null = null;
     try {
-      await seededService.clear({ requestId: "accept-clear-before-retained-edit" });
+      await seededService.clear({
+        requestId: "accept-clear-before-retained-edit",
+      });
       await clearApplied;
       const seedFence = seededService.clearFence();
       if (seedFence === null)
-        throw new Error("expected the accepted Clear fence before retained edit");
+        throw new Error(
+          "expected the accepted Clear fence before retained edit",
+        );
       seedClearGeneration = seedFence.generation;
       expect(seedClearGeneration).toBeGreaterThan(0);
       const admissionId = await bindSyntheticLandingAccount(
@@ -2257,7 +2282,9 @@ describe("the legacy import's destinations and cutoffs", () => {
       admissions = new DesktopStateAdmissions(session);
       const perWindow = new PerWindowState(windows);
       stopAccounts = perWindow.followAccounts(admissions);
-      perWindow.followAcceptedClear(() => service?.publishedClearRevision() ?? 0);
+      perWindow.followAcceptedClear(
+        () => service?.publishedClearRevision() ?? 0,
+      );
       deliveries = new LandingSendStore({
         directory,
         fs: nodeUndeliveredSendsFs,
@@ -2286,7 +2313,9 @@ describe("the legacy import's destinations and cutoffs", () => {
       await windows.flush();
       await emptyUpdate;
       expect(perWindow.get("w1").landingDrafts).toEqual([]);
-      const heldImage = persistedWindowImage(await readFile(windowFile, "utf8"));
+      const heldImage = persistedWindowImage(
+        await readFile(windowFile, "utf8"),
+      );
       expect(heldImage.landingClearGeneration).toBe(seedClearGeneration);
       expect(
         persistedAccountWindow(heldImage, accountId, "w1")?.landingDrafts,
@@ -2328,8 +2357,12 @@ describe("the legacy import's destinations and cutoffs", () => {
         activeLandingDraftId: draftId,
         activeRoute: `/draft/${draftId}`,
       });
-      const judgedImage = persistedWindowImage(await readFile(windowFile, "utf8"));
-      expect(judgedImage.landingClearGeneration).toBe(recoveredFence.generation);
+      const judgedImage = persistedWindowImage(
+        await readFile(windowFile, "utf8"),
+      );
+      expect(judgedImage.landingClearGeneration).toBe(
+        recoveredFence.generation,
+      );
       expect(
         persistedAccountWindow(judgedImage, accountId, "w1")?.landingDrafts,
       ).toEqual([
@@ -2347,12 +2380,16 @@ describe("the legacy import's destinations and cutoffs", () => {
       await reopened.load();
       reopened.bindClearFence(reopenedService);
       const reopenedSession = new DesktopAuthSession();
-      signInSyntheticAccount(reopenedSession, accountId, "synthetic-retained-reopen");
+      signInSyntheticAccount(
+        reopenedSession,
+        accountId,
+        "synthetic-retained-reopen",
+      );
       reopenedAdmissions = new DesktopStateAdmissions(reopenedSession);
       const reopenedPerWindow = new PerWindowState(reopened);
       reopenedPerWindow.followAccounts(reopenedAdmissions);
-      reopenedPerWindow.followAcceptedClear(() =>
-        reopenedService?.publishedClearRevision() ?? 0,
+      reopenedPerWindow.followAcceptedClear(
+        () => reopenedService?.publishedClearRevision() ?? 0,
       );
       reopenedDeliveries = new LandingSendStore({
         directory,
@@ -2401,7 +2438,11 @@ describe("the legacy import's destinations and cutoffs", () => {
           landingAccountChanged: true,
           landingAdmissionId: reopenedAdmissionId,
           landingDrafts: [
-            expect.objectContaining({ id: draftId, content, retainedEdit: true }),
+            expect.objectContaining({
+              id: draftId,
+              content,
+              retainedEdit: true,
+            }),
           ],
         });
       } finally {
@@ -2433,7 +2474,9 @@ describe("the legacy import's destinations and cutoffs", () => {
     const draftId = "draft-after-quarantine-clear";
     const content: StashRow = {
       type: "doc",
-      content: [{ type: "paragraph", text: "saved after quarantined-file clear" }],
+      content: [
+        { type: "paragraph", text: "saved after quarantined-file clear" },
+      ],
     };
     const windowFile = join(windowsDirectory, "desktop-windows.json");
     await writeFile(windowFile, "{invalid synthetic window snapshot");
@@ -2463,12 +2506,7 @@ describe("the legacy import's destinations and cutoffs", () => {
     let reopenedAdmissions: DesktopStateAdmissions | null = null;
     let reopenedService: DesktopStateService | null = null;
     try {
-      await bindSyntheticLandingAccount(
-        perWindow,
-        admissions,
-        "w1",
-        accountId,
-      );
+      await bindSyntheticLandingAccount(perWindow, admissions, "w1", accountId);
       await service.clear({ requestId: "clear-quarantined-window-file" });
       await clearApplied;
       await windows.flush();
@@ -2656,7 +2694,10 @@ describe("the legacy import's destinations and cutoffs", () => {
 
       expect(perWindow.get("w1")).toMatchObject({
         landingDrafts: [
-          expect.objectContaining({ id: accountDraftId, content: accountContent }),
+          expect.objectContaining({
+            id: accountDraftId,
+            content: accountContent,
+          }),
         ],
         activeLandingDraftId: accountDraftId,
         activeRoute: `/draft/${accountDraftId}`,
@@ -2666,7 +2707,9 @@ describe("the legacy import's destinations and cutoffs", () => {
         expect.objectContaining({ id: legacyId, content: legacyContent }),
       ]);
       expect(written.windows.w1.activeLandingDraftId).not.toBe(accountDraftId);
-      expect(written.windows.w1.activeRoute).not.toBe(`/draft/${accountDraftId}`);
+      expect(written.windows.w1.activeRoute).not.toBe(
+        `/draft/${accountDraftId}`,
+      );
 
       faults.read = null;
       await passTime(service);

@@ -226,7 +226,9 @@ export async function confirmAttachmentsByHash(input: {
       client: input.client,
       hashes: pending,
       ownerUserId: input.ownerUserId,
-      ...(input.writeSignal === undefined ? {} : { writeSignal: input.writeSignal }),
+      ...(input.writeSignal === undefined
+        ? {}
+        : { writeSignal: input.writeSignal }),
       onProgress: input.onProgress,
     });
   }

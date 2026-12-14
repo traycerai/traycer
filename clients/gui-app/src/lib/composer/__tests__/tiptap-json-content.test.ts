@@ -198,47 +198,101 @@ describe("buildSubmittedChatJSONContent leading trigger", () => {
   it("replays the exact submitted command from the captured alias and attributes", () => {
     const input: JsonContent = {
       type: "doc",
-      content: [{ type: "paragraph", content: [
-        { type: "text", text: "$ALIAS polish", marks: [{ type: "bold" }] },
-      ] }],
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "$ALIAS polish", marks: [{ type: "bold" }] },
+          ],
+        },
+      ],
     };
-    const captured = captureSubmittedChatJSONContent(input, new Map([["alias", SKILL]]));
-    expect(captured.command).toMatchObject({ key: "alias", name: SKILL.name, path: SKILL.metadata.path });
-    expect(replaySubmittedChatJSONContent(input, captured.command)).toEqual({ consumed: true, content: {
-      type: "doc",
-      content: [{ type: "paragraph", content: [
-        { type: "slashCommand", attrs: {
-          commandName: "frontend-design", harnessId: "claude", kind: "skill",
-          description: "Use frontend-design", argumentHint: null,
-          path: "/repo/.agents/skills/frontend-design/SKILL.md", trigger: "$",
-        } },
-        { type: "text", text: " polish", marks: [{ type: "bold" }] },
-      ] }],
-    } });
-    expect(captured.content).toEqual(replaySubmittedChatJSONContent(input, captured.command).content);
+    const captured = captureSubmittedChatJSONContent(
+      input,
+      new Map([["alias", SKILL]]),
+    );
+    expect(captured.command).toMatchObject({
+      key: "alias",
+      name: SKILL.name,
+      path: SKILL.metadata.path,
+    });
+    expect(replaySubmittedChatJSONContent(input, captured.command)).toEqual({
+      consumed: true,
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "slashCommand",
+                attrs: {
+                  commandName: "frontend-design",
+                  harnessId: "claude",
+                  kind: "skill",
+                  description: "Use frontend-design",
+                  argumentHint: null,
+                  path: "/repo/.agents/skills/frontend-design/SKILL.md",
+                  trigger: "$",
+                },
+              },
+              { type: "text", text: " polish", marks: [{ type: "bold" }] },
+            ],
+          },
+        ],
+      },
+    });
+    expect(captured.content).toEqual(
+      replaySubmittedChatJSONContent(input, captured.command).content,
+    );
   });
 
   it("replays a missing catalog without inventing a skill", () => {
     const input: JsonContent = {
       type: "doc",
-      content: [{ type: "paragraph", content: [{ type: "text", text: "$PATH stays text" }] }],
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "$PATH stays text" }],
+        },
+      ],
     };
     const captured = captureSubmittedChatJSONContent(input, null);
     expect(captured.command).toBeNull();
     expect(captured.content).toEqual(input);
-    expect(replaySubmittedChatJSONContent(input, captured.command)).toEqual({ content: input, consumed: true });
+    expect(replaySubmittedChatJSONContent(input, captured.command)).toEqual({
+      content: input,
+      consumed: true,
+    });
   });
 
   it("rejects an unused command witness", () => {
-    const input: JsonContent = { type: "doc", content: [{ type: "paragraph", content: [
-      { type: "text", text: "$PATH stays text" },
-    ] }] };
+    const input: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "$PATH stays text" }],
+        },
+      ],
+    };
     const used = captureSubmittedChatJSONContent(
-      { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "$frontend-design" }] }] },
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "$frontend-design" }],
+          },
+        ],
+      },
       CATALOG,
     );
     if (used.command === null) throw new Error("expected captured command");
-    expect(replaySubmittedChatJSONContent(input, used.command)).toEqual({ content: input, consumed: false });
+    expect(replaySubmittedChatJSONContent(input, used.command)).toEqual({
+      content: input,
+      consumed: false,
+    });
   });
 
   it("chips a resolved leading $skill with the option's kind and path", () => {

@@ -2112,11 +2112,17 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const { tab, canvas } = claim;
           const inserted = { current: false };
           set((state) => {
-            if (state.tabsById[tab.tabId] !== undefined || state.openTabOrder.includes(tab.tabId))
+            if (
+              state.tabsById[tab.tabId] !== undefined ||
+              state.openTabOrder.includes(tab.tabId)
+            )
               return state;
             const next = appendedEpicTabState(state, tab);
             inserted.current = true;
-            return { ...next, canvasByTabId: { ...next.canvasByTabId, [tab.tabId]: canvas } };
+            return {
+              ...next,
+              canvasByTabId: { ...next.canvasByTabId, [tab.tabId]: canvas },
+            };
           });
           return inserted.current;
         },
@@ -2124,22 +2130,39 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         discardGuardedEpicTab: (claim) => {
           const tab = claim.tab;
           const canvas = claim.canvas;
-          const result: { tabs: Readonly<Record<string, EpicViewTab | undefined>> | null } = { tabs: null };
+          const result: {
+            tabs: Readonly<Record<string, EpicViewTab | undefined>> | null;
+          } = { tabs: null };
           set((state) => {
-            if (state.tabsById[tab.tabId] !== tab || state.canvasByTabId[tab.tabId] !== canvas ||
-                !state.openTabOrder.includes(tab.tabId) ||
-                isTabStructurallyLocked({ kind: "epic", id: tab.tabId })) return state;
+            if (
+              state.tabsById[tab.tabId] !== tab ||
+              state.canvasByTabId[tab.tabId] !== canvas ||
+              !state.openTabOrder.includes(tab.tabId) ||
+              isTabStructurallyLocked({ kind: "epic", id: tab.tabId })
+            )
+              return state;
             const removed = new Set([tab.tabId]);
             const nextTabs = withoutTabIds(state.tabsById, removed);
             result.tabs = nextTabs;
             return {
               tabsById: nextTabs,
-              canvasByTabId: withoutCanvasByTabIds(state.canvasByTabId, removed),
-              closedTilePayloadsByTabId: withoutClosedTilePayloadsByTabIds(state.closedTilePayloadsByTabId, removed),
+              canvasByTabId: withoutCanvasByTabIds(
+                state.canvasByTabId,
+                removed,
+              ),
+              closedTilePayloadsByTabId: withoutClosedTilePayloadsByTabIds(
+                state.closedTilePayloadsByTabId,
+                removed,
+              ),
               openTabOrder: state.openTabOrder.filter((id) => id !== tab.tabId),
-              activeTabId: state.activeTabId === tab.tabId
-                ? nextOpenTabAfterClose(state.openTabOrder, tab.tabId) : state.activeTabId,
-              mostRecentTabIdByEpicId: withoutRecentTabIds(state.mostRecentTabIdByEpicId, removed),
+              activeTabId:
+                state.activeTabId === tab.tabId
+                  ? nextOpenTabAfterClose(state.openTabOrder, tab.tabId)
+                  : state.activeTabId,
+              mostRecentTabIdByEpicId: withoutRecentTabIds(
+                state.mostRecentTabIdByEpicId,
+                removed,
+              ),
             };
           });
           if (result.tabs === null) return false;

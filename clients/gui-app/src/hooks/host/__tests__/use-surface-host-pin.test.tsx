@@ -400,9 +400,15 @@ describe("recovery and deregistration", () => {
         attached: true,
         leases: boundary.leases,
         servingPeer: { kind: "computer", hostId: "effective-host" },
-        fleetMembership: { accountId: "bob", complete: true, hostIds: ["pinned-host"] },
+        fleetMembership: {
+          accountId: "bob",
+          complete: true,
+          hostIds: ["pinned-host"],
+        },
       });
-      useSurfaceHostSelectionStore.getState().setSelection(surfaceKey, "pinned-host");
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(surfaceKey, "pinned-host");
       const { result } = renderHook(() => useSurfaceHostPin(surfaceKey));
       expect(result.current.resolvedHostId).toBe("effective-host");
       expect(result.current.readResolvedHostId()).toBe("effective-host");
@@ -410,7 +416,11 @@ describe("recovery and deregistration", () => {
       const readBeforeRender = result.current.readResolvedHostId;
       act(() => {
         useSelectionAuthorityStore.setState({
-          fleetMembership: { accountId: "alice", complete: true, hostIds: ["pinned-host"] },
+          fleetMembership: {
+            accountId: "alice",
+            complete: true,
+            hostIds: ["pinned-host"],
+          },
         });
         expect(readBeforeRender()).toBe("pinned-host");
       });
@@ -419,7 +429,10 @@ describe("recovery and deregistration", () => {
     } finally {
       cleanup();
       boundary.heldEffects = null;
-      useAuthStore.setState({ status: previous.status, profile: previous.profile });
+      useAuthStore.setState({
+        status: previous.status,
+        profile: previous.profile,
+      });
     }
   });
 
