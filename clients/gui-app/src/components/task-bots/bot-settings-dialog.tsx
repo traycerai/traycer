@@ -764,21 +764,24 @@ const DESCRIPTION_COUNT_FROM = 400;
 
 /** The fields the last Save could not write, while the form keeps them. */
 function UnsavedNotice(props: {
-  readonly fields: ReadonlyArray<string> | undefined;
-  readonly fieldNotices?: Readonly<Partial<Record<string, string>>>;
+  readonly fields: ReadonlyArray<string>;
+  readonly fieldNotices: Readonly<Partial<Record<string, string>>> | undefined;
 }): ReactNode {
-  if (props.fields === undefined || props.fields.length === 0) return null;
-  const custom = props.fields
-    .map((field) => props.fieldNotices?.[field] ?? null)
-    .filter((message): message is string => message !== null);
-  if (custom.length === props.fields.length) {
-    return <p className="text-ui-xs text-destructive">{custom.join(" ")}</p>;
+  const notices: string[] = [];
+  const retry: string[] = [];
+  for (const field of props.fields) {
+    const notice = props.fieldNotices?.[field];
+    if (notice === undefined) retry.push(field);
+    else notices.push(notice);
   }
-  return (
-    <p className="text-ui-xs text-destructive">
-      {`Couldn't save ${props.fields.join(", ")}. Save again to retry.`}
+  if (retry.length > 0) {
+    notices.push(`Couldn't save ${retry.join(", ")}. Save again to retry.`);
+  }
+  return notices.map((notice) => (
+    <p key={notice} className="text-ui-xs text-destructive">
+      {notice}
     </p>
-  );
+  ));
 }
 
 /** A completed write may close only the dialog opening that sent it. */

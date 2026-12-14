@@ -5,6 +5,7 @@ import {
   OWNER_ID,
   deferred,
   dialogState,
+  host,
   openDialog,
   saveButton,
   setupDialogChannelsHooks,
@@ -464,72 +465,97 @@ async function openWithEditedSlackHandle(): Promise<{
 }
 
 describe("bot settings dialog Slack rename verification and stale preflight", () => {
-  it("does not apply a T1 handle rename to enabled T2 on a second Save after verification returns T2", async () => {
-    const { server, gatedClient, user, dialog, channels } =
-      await openWithEditedSlackHandle();
+  it.each(["Handle", "Handle and Mascot"] as const)(
+    "never retries a T1 rename on T2 when Save fails for %s",
+    async (fields) => {
+      const mascotFailed = fields === "Handle and Mascot";
+      if (mascotFailed) {
+        host.methods.add("epic.setChatAppearance");
+        host.appearanceUpdated = false;
+      }
+      const { server, gatedClient, user, dialog, channels } =
+        await openWithEditedSlackHandle();
+      if (mascotFailed) {
+        const [otherMascot] = within(dialog).getAllByRole("button", {
+          name: /^Mascot: /,
+          pressed: false,
+        });
+        await user.click(otherMascot);
+      }
 
-    const updateGate = deferred();
-    server.state.channelUpdateGate = updateGate.promise;
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(opsOf(server, "channels.update")).toEqual([
-        {
-          op: "channels.update",
-          write: {
-            ...KEY,
-            provider: "slack",
-            installKey: "T1",
-            enabled: true,
-            handle: "night-watch",
+      const updateGate = deferred();
+      server.state.channelUpdateGate = updateGate.promise;
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(opsOf(server, "channels.update")).toEqual([
+          {
+            op: "channels.update",
+            write: {
+              ...KEY,
+              provider: "slack",
+              installKey: "T1",
+              enabled: true,
+              handle: "night-watch",
+            },
           },
-        },
-      ]);
-    });
+        ]);
+      });
 
-    const verificationGate = deferred();
-    const channelsReadsBefore = gatedClient.channelsListStarted;
-    gatedClient.holdNextChannelsRead(verificationGate.promise);
-    server.state.channelUpdateGate = null;
-    updateGate.resolve();
-    await waitFor(() => {
-      expect(gatedClient.channelsListStarted).toBeGreaterThan(
-        channelsReadsBefore,
+      const verificationGate = deferred();
+      const channelsReadsBefore = gatedClient.channelsListStarted;
+      gatedClient.holdNextChannelsRead(verificationGate.promise);
+      server.state.channelUpdateGate = null;
+      updateGate.resolve();
+      await waitFor(() => {
+        expect(gatedClient.channelsListStarted).toBeGreaterThan(
+          channelsReadsBefore,
+        );
+      });
+
+      server.state.channels = [
+        { ...ENABLED_SLACK, installKey: "T2", handle: "other-bot" },
+      ];
+      verificationGate.resolve();
+      await waitFor(() => {
+        expect(dialogState.queryClient.isMutating()).toBe(0);
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+      });
+
+      expect(screen.getByRole("dialog")).toBe(dialog);
+      expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+      await within(dialog).findByText(
+        "The Slack workspace changed. Check the handle before saving.",
       );
-    });
+      if (mascotFailed) {
+        expect(
+          within(dialog).getByText(
+            "Couldn't save Mascot. Save again to retry.",
+          ),
+        ).not.toBeNull();
+        host.appearanceUpdated = true;
+      }
+      expect(within(dialog).queryByText(/Couldn't save .*Handle/)).toBeNull();
+      expect(
+        within(channels).getByRole("textbox", { name: "Handle" }),
+      ).toHaveProperty("value", "other-bot");
+      expect(
+        within(dialog).queryByText(
+          "Select Save to apply your changes to Channels.",
+        ),
+      ).toBeNull();
+      await waitFor(() => {
+        expect(saveButton().disabled).toBe(false);
+      });
 
-    server.state.channels = [
-      { ...ENABLED_SLACK, installKey: "T2", handle: "other-bot" },
-    ];
-    verificationGate.resolve();
-    await waitFor(() => {
-      expect(dialogState.queryClient.isMutating()).toBe(0);
-      expect(dialogState.queryClient.isFetching()).toBe(0);
-    });
-
-    expect(screen.getByRole("dialog")).toBe(dialog);
-    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
-    await within(dialog).findByText(
-      "The Slack workspace changed. Check the handle before saving.",
-    );
-    expect(
-      within(channels).getByRole("textbox", { name: "Handle" }),
-    ).toHaveProperty("value", "other-bot");
-    expect(
-      within(dialog).queryByText(
-        "Select Save to apply your changes to Channels.",
-      ),
-    ).toBeNull();
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
-
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(opsOf(server, "channels.update")).toHaveLength(1);
-  });
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(opsOf(server, "channels.update")).toHaveLength(1);
+      if (mascotFailed) expect(host.appearanceWrites).toBe(2);
+    },
+  );
 
   it("does not send an old rename after Escape and reopen once a newer Disconnect is pending", async () => {
     const { server, gatedClient, user } = await openWithEditedSlackHandle();

@@ -153,7 +153,7 @@ function ChannelEntry(props: {
     );
   }
   return entry.provider === "slack" ? (
-    <SlackChannel form={form} slack={form.slack ?? entry} locked={locked} />
+    <SlackChannel form={form} slack={entry} locked={locked} />
   ) : (
     <InstallChannel form={form} channel={entry} locked={locked} />
   );
@@ -514,7 +514,7 @@ function SlackChannel(props: {
     ? BOT_CHANNELS_COPY.disconnect
     : BOT_CHANNELS_COPY.connect;
   const updateRefusal = refusalOf(update.error);
-  const refusal = updateRefusal ?? slack.refusal;
+  const refusal = updateRefusal ?? form.slackRefusal;
   const failedAction =
     update.isError && updateRefusal === null ? update.variables : null;
   const pending = update.isPending;
@@ -564,7 +564,7 @@ function SlackChannel(props: {
       {failedAction === null ? null : <ActionFailed action={failedAction} />}
       <HandleField
         text={form.handleText}
-        taken={updateRefusal === "handle_taken" || form.handleTaken}
+        taken={refusal === "handle_taken"}
         disabled={disabled}
         connecting={!slack.enabled && refusal === null}
         descriptionId={handleHintId}

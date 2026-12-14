@@ -134,8 +134,6 @@ export interface BotChannelsForm {
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
   readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
-  /** The connected Slack install, when the server reported one. */
-  readonly slack: SlackConnectedChannel | null;
   /**
    * Telegram's Connect was pressed in this window for this bot and sign-in:
    * the channels read is sent again every few seconds until Telegram reads
@@ -146,8 +144,8 @@ export interface BotChannelsForm {
   /** The handle field's text: the person's edit, else Slack's, else the prefill. */
   readonly handleText: string;
   readonly setHandleText: (text: string) => void;
-  /** Whether Slack refused the handle the field shows as taken. */
-  readonly handleTaken: boolean;
+  /** The refusal that still applies to the displayed Slack handle. */
+  readonly slackRefusal: SlackChannelRefusal | null;
   readonly handleUnsavedNotice: string | null;
   readonly channelList: ReadStatus;
   /** A read of the bound channels is in flight, a retry's included. */
@@ -289,7 +287,7 @@ export function useBotChannelsForm(args: {
     channelList === "ready"
       ? channelRows(bindings.data ?? [], draft.edits, draft.added)
       : [];
-  const handle = handleDraft(slack, draft.handleEdit, args.botName);
+  const handle = handleDraft(slack, draft, args.botName);
   const context: WriteContext = {
     viewer,
     queryClient,
@@ -330,21 +328,17 @@ export function useBotChannelsForm(args: {
     bot,
     canEdit,
     channels,
-    slack: slackWithRenameRefusal(slack, draft.renameRefusal, handle.text),
     pressTelegram: () => setTelegramPressed(stamp),
     options,
     handleText: handle.text,
     setHandleText: (text) =>
       update((current) => ({
         ...current,
-        handleEdit: {
-          installKey: slack === null ? null : slack.installKey,
-          text,
-        },
+        handleEdit: { installKey, text },
         handleUnsavedNotice: null,
         renameRefusal: null,
       })),
-    handleTaken: isHandleTaken(slack, draft, handle.text),
+    slackRefusal: handle.refusal,
     handleUnsavedNotice: draft.handleUnsavedNotice,
     channelList,
     channelListFetching: bindings.isFetching,
@@ -614,95 +608,40 @@ function readStatusOf(read: UseQueryResult): ReadStatus {
   return read.isSuccess ? "ready" : "pending";
 }
 
-function handleEditApplies(
-  slack: SlackConnectedChannel | null,
-  edit: HandleEdit | null,
-): edit is HandleEdit {
-  if (edit === null) return false;
-  if (slack === null || !slack.enabled) return false;
-  if (edit.installKey !== null && edit.installKey !== slack.installKey) {
-    return false;
-  }
-  return true;
-}
-
-function handleFieldText(
-  slack: SlackConnectedChannel | null,
-  edit: HandleEdit | null,
-  botName: string,
-): string {
-  if (edit === null) {
-    return slack?.handle ?? prefillHandle(botName);
-  }
-  if (
-    slack !== null &&
-    edit.installKey !== null &&
-    edit.installKey !== slack.installKey
-  ) {
-    return slack.handle ?? prefillHandle(botName);
-  }
-  return edit.text;
-}
-
 /**
- * The handle field's text (the person's edit, else Slack's, else the
- * prefill) and, while the handle is live, the rename it asks for.
+ * Editing clears a stored taken mark on this install even before Connect.
+ * Only a live handle can be renamed by Save.
  */
 function handleDraft(
   slack: SlackConnectedChannel | null,
-  edit: HandleEdit | null,
-  botName: string,
-): { readonly text: string; readonly rename: string | null } {
-  const text = handleFieldText(slack, edit, botName);
-  if (!handleEditApplies(slack, edit)) {
-    return { text, rename: null };
-  }
-  const connected = slack;
-  if (connected === null || !connected.enabled) {
-    return { text, rename: null };
-  }
-  const handle = handleOfInput(text);
-  return { text, rename: handle === connected.handle ? null : handle };
-}
-
-/** Keeps a rename refusal with its install and attempted handle across reads. */
-function slackWithRenameRefusal(
-  slack: SlackConnectedChannel | null,
-  refusal: Draft["renameRefusal"],
-  text: string,
-): SlackConnectedChannel | null {
-  if (
-    slack === null ||
-    refusal === null ||
-    slack.installKey !== refusal.installKey ||
-    handleOfInput(text) !== refusal.handle
-  )
-    return slack;
-  return { ...slack, refusal: refusal.code };
-}
-
-/**
- * A taken mark belongs to the handle it was given for: a refused rename while
- * the field still shows it, or the server's stored refusal until the person
- * edits the field.
- */
-function isHandleTaken(
-  slack: SlackConnectedChannel | null,
   draft: Draft,
-  text: string,
-): boolean {
-  const refusal = draft.renameRefusal;
-  if (
-    refusal !== null &&
-    refusal.code === "handle_taken" &&
-    slack?.installKey === refusal.installKey &&
-    handleOfInput(text) === refusal.handle
-  )
-    return true;
-  return (
-    slack?.refusal === "handle_taken" &&
-    !handleEditApplies(slack, draft.handleEdit)
-  );
+  botName: string,
+): {
+  readonly text: string;
+  readonly rename: string | null;
+  readonly refusal: SlackChannelRefusal | null;
+} {
+  const edit = draft.handleEdit;
+  if (slack === null || edit?.installKey !== slack.installKey) {
+    return {
+      text: slack?.handle ?? prefillHandle(botName),
+      rename: null,
+      refusal: slack?.refusal ?? null,
+    };
+  }
+  const handle = handleOfInput(edit.text);
+  const refused = draft.renameRefusal;
+  let refusal = slack.refusal;
+  if (refused?.installKey === slack.installKey && refused.handle === handle) {
+    refusal = refused.code;
+  } else if (refusal === "handle_taken") {
+    refusal = null;
+  }
+  return {
+    text: edit.text,
+    rename: slack.enabled && handle !== slack.handle ? handle : null,
+    refusal,
+  };
 }
 
 function editOf(edits: ChannelEdits, id: string): ChannelEdit | null {

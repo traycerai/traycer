@@ -347,7 +347,7 @@ describe("a taken handle", () => {
     expect(handleInput().value).toBe("taken-name2");
   });
 
-  it("is marked from the server's stored refusal until the first edit of the field", async () => {
+  it("replaces a stored refusal with validation on edit, then offers Connect for a valid handle", async () => {
     const server = createServer({
       channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
     });
@@ -360,6 +360,24 @@ describe("a taken handle", () => {
     expect(handleInput().value).toBe("triage-bot");
     await user.type(handleInput(), "2");
     expect(screen.queryByText("That handle is taken in Slack.")).toBeNull();
+
+    await user.clear(handleInput());
+    await user.type(handleInput(), "has space");
+    const hint = screen.getByText(/^Start with a letter or number/);
+    expect(handleInput().getAttribute("aria-describedby")).toBe(hint.id);
+    expect(handleInput().getAttribute("aria-invalid")).toBe("true");
+    expect(buttonNamed("Connect Slack").disabled).toBe(true);
+
+    await user.clear(handleInput());
+    await user.type(handleInput(), "clean-handle");
+
+    expect(handleInput().getAttribute("aria-invalid")).toBe("false");
+    expect(buttonNamed("Connect Slack").disabled).toBe(false);
+    expect(
+      screen.getByText("Select Connect to use this handle now."),
+    ).not.toBeNull();
+    expect(pendingFields()).toBe("");
+    expect(opsOf(server, "channels.update")).toHaveLength(0);
   });
 });
 
