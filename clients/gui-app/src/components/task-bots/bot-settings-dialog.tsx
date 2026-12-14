@@ -48,8 +48,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
-import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
+import { useBotArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
@@ -1051,15 +1050,6 @@ function useNameTakenByOtherBot(bot: ChatProjection, name: string): boolean {
   );
 }
 
-/** Whether the host that writes the bot's record takes Archive bot. */
-export function useArchiveSupported(hostId: string): boolean {
-  const servingHostId = useRecordWriteServingHostId(
-    hostId,
-    "epic.setChatArchived",
-  );
-  return useHostSupportsMethod(servingHostId, SET_CHAT_ARCHIVED_METHOD);
-}
-
 function ArchiveBotButton(props: {
   readonly hostId: string;
   readonly last: boolean;
@@ -1068,7 +1058,7 @@ function ArchiveBotButton(props: {
   /** Called with the button, which the confirmation returns focus to. */
   readonly onArchive: (opener: HTMLElement) => void;
 }): ReactNode {
-  const supported = useArchiveSupported(props.hostId);
+  const supported = useBotArchiveSupported(props.hostId);
   return (
     <Button
       type="button"

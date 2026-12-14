@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Archive, Pencil, Plus, Trash2 } from "lucide-react";
-import { useArchiveSupported } from "@/components/task-bots/bot-settings-dialog";
 import {
   openBotConfirm,
   openBotSettings,
@@ -10,6 +9,7 @@ import {
   useBotDeleteOffer,
   useIsLastBot,
 } from "@/hooks/epic/use-bot-delete-refusal";
+import { useBotArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { startFreshThread } from "@/lib/bots-in-tasks";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -123,17 +123,17 @@ function OwnBotRowMenuContent(props: {
   const { target, chat } = props;
   const { epicId } = target;
   const hostId = chat.hostId ?? target.sessionHostId;
-  const archiveSupported = useArchiveSupported(hostId);
+  const archiveSupported = useBotArchiveSupported(hostId);
   const last = useIsLastBot(epicId, chat.id);
   const deleteRefusal = useBotDeleteOffer(epicId, chat).refusal;
   const confirm = (view: "archive" | "delete"): void => {
-    openBotConfirm(
-      epicId,
-      chat.id,
+    openBotConfirm({
+      taskId: epicId,
+      botChatId: chat.id,
       view,
-      target.opener(),
-      target.holdAnchor?.() ?? null,
-    );
+      opener: target.opener(),
+      releaseAnchor: target.holdAnchor?.() ?? null,
+    });
   };
   const archive: ReadonlyArray<SidebarRowMenuEntry> = archiveSupported
     ? [

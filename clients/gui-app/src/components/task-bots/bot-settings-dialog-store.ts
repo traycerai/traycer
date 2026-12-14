@@ -69,27 +69,29 @@ export function openBotSettings(
   opener: HTMLElement | null,
   releaseAnchor: (() => void) | null,
 ): void {
-  openBotView(taskId, botChatId, "settings", opener, releaseAnchor);
+  openBotView({ taskId, botChatId, view: "settings", opener, releaseAnchor });
+}
+
+/** An opening of the bot's settings, or of one of their confirms alone. */
+interface BotViewRequest {
+  readonly taskId: string;
+  readonly botChatId: string;
+  readonly view: BotSettingsView;
+  /** The control that opened it, which closing returns focus to. */
+  readonly opener: HTMLElement | null;
+  /** Called once the opening has closed and given focus back. */
+  readonly releaseAnchor: (() => void) | null;
 }
 
 /** Archive bot's or Delete bot's confirm, without the settings around it. */
 export function openBotConfirm(
-  taskId: string,
-  botChatId: string,
-  view: "archive" | "delete",
-  opener: HTMLElement | null,
-  releaseAnchor: (() => void) | null,
+  request: BotViewRequest & { readonly view: "archive" | "delete" },
 ): void {
-  openBotView(taskId, botChatId, view, opener, releaseAnchor);
+  openBotView(request);
 }
 
-function openBotView(
-  taskId: string,
-  botChatId: string,
-  view: BotSettingsView,
-  opener: HTMLElement | null,
-  releaseAnchor: (() => void) | null,
-): void {
+function openBotView(request: BotViewRequest): void {
+  const { taskId, botChatId, view, opener, releaseAnchor } = request;
   const previous = useBotSettingsDialogStore.getState().target;
   previous?.anchor.close();
   nextSettingsOpening += 1;
