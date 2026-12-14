@@ -60,7 +60,9 @@ export function useViewEyeWordsFit(
   wordsText: string,
 ): boolean {
   const slot = use(ViewEyeSlotContext);
-  const [fit, setFit] = useState(true);
+  // `null` until the slot is first measured: the first answer has no open
+  // words to keep.
+  const [fit, setFit] = useState<boolean | null>(null);
   useLayoutEffect(() => {
     if (slot === null) return;
     const measure = (): void => {
@@ -71,7 +73,9 @@ export function useViewEyeWordsFit(
       const rest = button.offsetWidth - opening.offsetWidth;
       const free = slot.clientWidth - rest;
       const full = opening.scrollWidth;
-      setFit((fitBefore) => viewEyeWordsFit({ free, words: full, fitBefore }));
+      setFit((before) =>
+        viewEyeWordsFit({ free, words: full, fitBefore: before === true }),
+      );
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -80,5 +84,5 @@ export function useViewEyeWordsFit(
       observer.disconnect();
     };
   }, [slot, eye, words, wordsText]);
-  return fit;
+  return fit ?? true;
 }
