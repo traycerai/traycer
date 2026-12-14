@@ -427,11 +427,13 @@ test("the joined pill follows the writing direction", async ({ page }) => {
     chips: "many",
     view: "detailed",
     working: "none",
-    queue: true,
+    queue: "1",
   });
   await page.evaluate(() => {
     document.documentElement.dir = "rtl";
   });
+  await expect(page.locator(DOCK_FRAME)).toBeVisible();
+  await expect(page.locator(PILL)).toBeVisible();
   const frameRadii = await page.locator(DOCK_FRAME).evaluate((node) => {
     const style = getComputedStyle(node);
     return {
