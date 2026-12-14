@@ -2,7 +2,10 @@ import {
   epicArtifactKindSchema,
   type JsonContent,
 } from "@traycer/protocol/common/registry";
-import { artifactMentionContextType } from "@traycer/protocol/common/composer-mention-attrs";
+import {
+  artifactMentionContextType,
+  stringValue,
+} from "@traycer/protocol/common/composer-mention-attrs";
 import { imageAttachmentHasPayload } from "@traycer/protocol/common/image-attachment-payload";
 import {
   personReactionOfContent,
@@ -66,110 +69,103 @@ export function richTextCopy(document: JsonContent): JsonContent {
 
 type Check = (value: unknown) => boolean;
 
-/** One line of at most `max` characters. */
-function line(max: number): Check {
-  return (value) =>
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= max &&
-    !/[\n\r]/.test(value);
-}
+/*
+ * Each check accepts every value one of the field's readers takes, and
+ * rejects only what none does. A string's cap exists only against abuse,
+ * far above any path, name or reference a message carries.
+ */
+const MAX_STRING = 65_536;
 
-/** Text of at most `max` characters. */
-function text(max: number): Check {
-  return (value) => typeof value === "string" && value.length <= max;
-}
+/** A string a reader takes (`stringValue`, `readStringAttr`): not empty. */
+const isString: Check = (value) =>
+  typeof value === "string" && value.length > 0 && value.length <= MAX_STRING;
+
+/** A number a reader takes (`numberValue`, `readNumberAttr`): finite. */
+const isFiniteNumber: Check = (value) =>
+  typeof value === "number" && Number.isFinite(value);
 
 function oneOf(values: readonly unknown[]): Check {
   return (value) => values.includes(value);
 }
 
-function integer(min: number, max: number): Check {
-  return (value) =>
-    typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= min &&
-    value <= max;
-}
-
-const isId = line(256);
-const isPath = line(4096);
-const isLabel = line(1024);
-const isDescription = text(4096);
-const isSha256: Check = (value) =>
+/** A file's hash, as the wire schema reads it (`fileAttachmentAttrsSchema`). */
+const isFileHash: Check = (value) =>
   typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
-const isByteCount = integer(0, Number.MAX_SAFE_INTEGER);
-const isUrl: Check = (value) =>
-  isPath(value) && typeof value === "string" && /^https?:\/\//.test(value);
 
 /**
  * The attributes each kept node kind is read by, each with the values its
- * readers accept. A mention's are by its context
- * (`FOCUSED_MENTION_ATTRIBUTES`).
+ * readers accept (the readers per attribute are listed in the tests and the
+ * pull request). A mention's are by its context (`FOCUSED_MENTION_ATTRIBUTES`).
  */
 export const FOCUSED_NODE_ATTRIBUTES: Readonly<
   Record<string, Readonly<Record<string, Check>>>
 > = {
-  heading: { level: integer(1, 6) },
-  orderedList: {
-    start: integer(0, Number.MAX_SAFE_INTEGER),
-    type: oneOf(["1", "a", "A", "i", "I"]),
+  heading: { level: isFiniteNumber },
+  // `numberValue` (renderer, Copy); the editor keeps a signed start.
+  orderedList: { start: isFiniteNumber, type: isString },
+  codeBlock: { language: isString },
+  sourcedQuote: {
+    sourceType: isString,
+    sourceId: isString,
+    sourceEpicId: isString,
   },
-  codeBlock: { language: line(64) },
-  sourcedQuote: { sourceType: line(64), sourceId: isId, sourceEpicId: isId },
   imageAttachment: {
-    id: isId,
-    fileName: isLabel,
-    mimeType: (value) =>
-      typeof value === "string" && /^image\/[\w.+-]{1,64}$/.test(value),
-    hash: isSha256,
-    b64content: (value) =>
-      typeof value === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(value),
-    size: isByteCount,
+    id: isString,
+    fileName: isString,
+    mimeType: isString,
+    hash: isString,
+    // Bytes are as large as the image: no cap.
+    b64content: (value) => typeof value === "string" && value.length > 0,
+    size: isFiniteNumber,
+    // `imageAttachmentByHashEligible`: anything else reads as false.
     byHashEligible: oneOf([true, "true"]),
   },
   fileAttachment: {
-    id: isId,
-    hash: isSha256,
-    fileName: isLabel,
-    mediaType: (value) =>
-      typeof value === "string" &&
-      /^[\w.+-]{1,64}\/[\w.+-]{1,128}$/.test(value),
-    // A number; a digit string after an HTML clipboard round trip.
+    // `fileAttachmentAttrsOf`: the wire schema, its size through
+    // `fileAttachmentSizeValue`; a name alone when they fail.
+    id: isString,
+    hash: isFileHash,
+    fileName: isString,
+    mediaType: isString,
     size: (value) =>
-      isByteCount(value) ||
-      (typeof value === "string" && /^\d{1,15}$/.test(value)),
+      isFiniteNumber(value) ||
+      (typeof value === "string" && /^\d+$/.test(value)),
   },
   slashCommand: {
-    commandName: line(256),
-    name: line(256),
-    id: line(256),
+    commandName: isString,
+    name: isString,
+    id: isString,
+    // Read as "$" or not (`slashCommandLabelFromAttrs`).
     trigger: oneOf(["/", "$"]),
+    // Read as a skill or not (the send path; `content-recovery.ts`).
     kind: oneOf(["slash-command", "skill"]),
   },
 };
 
 const GITHUB_MENTION: Readonly<Record<string, Check>> = {
-  organizationLogin: line(128),
-  repositoryName: line(128),
-  issueNumber: (value) =>
-    integer(1, Number.MAX_SAFE_INTEGER)(value) ||
-    (typeof value === "string" && /^[1-9]\d{0,15}$/.test(value)),
-  githubHost: (value) =>
-    typeof value === "string" &&
-    /^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/.test(value),
-  url: isUrl,
-  path: isPath,
-  label: isLabel,
-  description: isDescription,
+  organizationLogin: isString,
+  repositoryName: isString,
+  // `issueNumberValue`: a positive safe integer, or its digit string.
+  issueNumber: (value) => {
+    const number =
+      typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+    return (
+      typeof number === "number" && Number.isSafeInteger(number) && number > 0
+    );
+  },
+  githubHost: isString,
+  url: isString,
+  path: isString,
+  label: isString,
+  description: isString,
 };
 
 const ENTITY_MENTION = {
-  id: isId,
-  epicId: isId,
-  path: isPath,
-  label: isLabel,
-  description: isDescription,
+  id: isString,
+  epicId: isString,
+  path: isString,
+  label: isString,
+  description: isString,
 };
 
 /**
@@ -178,7 +174,8 @@ const ENTITY_MENTION = {
  */
 const ARTIFACT_MENTION: Readonly<Record<string, Check>> = {
   ...ENTITY_MENTION,
-  artifactId: isId,
+  artifactId: isString,
+  // `artifactKindValue`.
   artifactType: oneOf(epicArtifactKindSchema.options),
 };
 
@@ -190,50 +187,65 @@ const ARTIFACT_MENTION: Readonly<Record<string, Check>> = {
 export const FOCUSED_MENTION_ATTRIBUTES: Readonly<
   Record<string, Readonly<Record<string, Check>>>
 > = {
-  file: { id: isId, path: isPath, relPath: isPath, absolutePath: isPath },
-  folder: { id: isId, path: isPath, relPath: isPath, absolutePath: isPath },
+  file: {
+    id: isString,
+    path: isString,
+    relPath: isString,
+    absolutePath: isString,
+  },
+  folder: {
+    id: isString,
+    path: isString,
+    relPath: isString,
+    absolutePath: isString,
+  },
   worktree: {
-    id: isId,
-    worktreePath: isPath,
-    path: isPath,
-    label: isLabel,
-    description: isDescription,
+    id: isString,
+    worktreePath: isString,
+    path: isString,
+    label: isString,
+    description: isString,
   },
   git: {
-    id: isId,
-    path: isPath,
+    id: isString,
+    path: isString,
+    // `gitTypeValue`.
     gitType: oneOf([
       "against_uncommitted_changes",
       "against_branch",
       "against_commit",
     ]),
-    branchName: line(256),
-    commitHash: (value) =>
-      typeof value === "string" && /^[0-9a-f]{4,64}$/.test(value),
-    label: isLabel,
-    description: isDescription,
+    branchName: isString,
+    commitHash: isString,
+    label: isString,
+    description: isString,
   },
-  host: { id: isId, hostId: isId, label: isLabel, description: isDescription },
+  host: {
+    id: isString,
+    hostId: isString,
+    label: isString,
+    description: isString,
+  },
   "browser-tab": {
-    id: isId,
-    tabId: isId,
-    sessionId: isId,
-    label: isLabel,
-    url: isPath,
+    id: isString,
+    tabId: isString,
+    sessionId: isString,
+    label: isString,
+    url: isString,
   },
   github_pull_request: GITHUB_MENTION,
   github_issue: GITHUB_MENTION,
-  epic: { ...ENTITY_MENTION, relPath: isPath },
-  chat: { ...ENTITY_MENTION, chatId: isId },
-  "terminal-agent": { ...ENTITY_MENTION, terminalAgentId: isId },
-  terminal: { ...ENTITY_MENTION, terminalId: isId },
+  epic: { ...ENTITY_MENTION, relPath: isString },
+  chat: { ...ENTITY_MENTION, chatId: isString },
+  "terminal-agent": { ...ENTITY_MENTION, terminalAgentId: isString },
+  terminal: { ...ENTITY_MENTION, terminalId: isString },
   bot: {
-    epicId: isId,
-    botId: isId,
-    botTrunkChatId: isId,
-    path: isPath,
-    label: isLabel,
-    description: isDescription,
+    epicId: isString,
+    botId: isString,
+    botTrunkChatId: isString,
+    path: isString,
+    label: isString,
+    description: isString,
   },
   ...Object.fromEntries(
     epicArtifactKindSchema.options.map((kind) => [
@@ -376,7 +388,7 @@ function textCopy(node: JsonContent): JsonContent {
     if (mark.type !== "link") return [];
     const href = mark.attrs?.["href"];
     return [
-      isPath(href) ? { type: "link", attrs: { href } } : { type: "link" },
+      isString(href) ? { type: "link", attrs: { href } } : { type: "link" },
     ];
   });
   return {
@@ -386,15 +398,19 @@ function textCopy(node: JsonContent): JsonContent {
   };
 }
 
-/** An image; one stored by its hash keeps no inline bytes. */
+/**
+ * An image. One with a hash keeps no inline bytes, whatever its hash: the
+ * gallery draws an image with a hash by it and never by its bytes.
+ */
 function imageCopy(node: JsonContent): JsonContent {
   const { b64content, ...rest } = checked(
     node.attrs,
     FOCUSED_NODE_ATTRIBUTES["imageAttachment"],
   );
+  const hashed = stringValue(node.attrs?.["hash"]) !== null;
   return withAttrs(
     { type: "imageAttachment" },
-    "hash" in rest || b64content === undefined ? rest : { ...rest, b64content },
+    hashed || b64content === undefined ? rest : { ...rest, b64content },
   );
 }
 
