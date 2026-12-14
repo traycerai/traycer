@@ -332,18 +332,24 @@ describe("a marked draft move through the hook", () => {
         )?.ownershipEpoch;
         expect(typeof forwardEpoch).toBe("string");
 
-        if (mounted !== null)
+        const closeDestination = () => {
+          if (mounted === null) {
+            desktop.closeWindow(DESTINATION);
+            return null;
+          }
+          const request = transport.requests.at(0);
+          if (request === undefined) throw new Error("missing move request");
           act(() => mounted.editor.insertDictatedText(" late edit"));
-        const lateContent = mounted?.runtime.store.getState().content;
-        const recoveryDraftId = transport.requests.at(0)?.recoveryDraftId;
-        at("destination closes after ownership changes");
-        desktop.closeWindow(DESTINATION);
-        if (mounted !== null) {
+          const content = mounted.runtime.store.getState().content;
+          desktop.closeWindow(DESTINATION);
           // The forward notice writes the late edit into main before the close write finishes.
           act(() => desktop.deliver(SOURCE));
-          expect(JSON.stringify(lateContent)).toContain("late edit");
-          expect(desktop.draftIds(SOURCE)).toContain(recoveryDraftId);
-        }
+          expect(JSON.stringify(content)).toContain("late edit");
+          expect(desktop.draftIds(SOURCE)).toContain(request.recoveryDraftId);
+          return { id: request.recoveryDraftId, closed: true, content };
+        };
+        at("destination closes after ownership changes");
+        const recovery = closeDestination();
         await owned(desktop.disk.flush());
         if (order === "deferred transfer") {
           expect(rowsOf(id)).toHaveLength(1);
@@ -372,14 +378,12 @@ describe("a marked draft move through the hook", () => {
               returnedSandbox: destination,
             },
           ]);
-          if (mounted !== null) {
+          if (recovery !== null) {
             expect(
               useLandingDraftStore
                 .getState()
                 .drafts.filter((row) => row.id !== id),
-            ).toMatchObject([
-              { id: recoveryDraftId, closed: true, content: lateContent },
-            ]);
+            ).toMatchObject([recovery]);
           }
           expect(
             useStagedSandboxStore.getState().begin(surfaceKey, false, 2, false),
