@@ -431,14 +431,15 @@ export function pendingSandboxSendStorageRecord(send: PendingSandboxSend) {
 }
 
 /**
- * Reload this window's pending sends for `send`, as the kernel's `rehydrate`
- * asks. A marked send's record is main's: it reloads only when this window's
- * copy differs from what main serves, since reloading the same bytes would
- * only ask again.
+ * Reload this window's pending sends for send `id`, as the kernel's
+ * `rehydrate` asks. A marked send's record is main's: it reloads only when
+ * this window's copy differs from what main serves, since reloading the same
+ * bytes would only ask again.
  */
-export function rehydratePendingSandboxSend(send: PendingSandboxSend): void {
-  if (Object.hasOwn(send, "landingSource")) {
-    const stored = storedSend(send.id);
+export function rehydratePendingSandboxSend(id: string): void {
+  const send = readPendingSandboxSend(id);
+  if (send !== null && Object.hasOwn(send, "landingSource")) {
+    const stored = storedSend(id);
     if (stored !== null && JSON.stringify(stored) === pendingSandboxSendRecordText(send)) return;
   }
   void usePendingSandboxSendStore.persist.rehydrate();
