@@ -643,6 +643,64 @@ test.describe("wide pane", () => {
       .toEqual([expectedChatId]);
   });
 
+  test("parent bot rename across 500 unfiltered threads keeps the selected row and scroll position", async ({
+    page,
+  }) => {
+    await openPage(page, openerUrl("lone", "dark"));
+    await page.evaluate(() =>
+      window.__paneOpenerGridProbe?.addLocalThreads(
+        "bot-release",
+        500,
+        "Ticket",
+      ),
+    );
+    await option(page, "Threads").click();
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Threads");
+    await expect(option(page, /^Ticket 000/)).toBeVisible();
+
+    await page.keyboard.press("End");
+    const selectedOption = page
+      .getByTestId("pane-opener")
+      .first()
+      .locator('[role="option"][aria-selected="true"]');
+    await expect(selectedOption).toBeVisible();
+    const selectedLabelBefore =
+      (await selectedOption.getAttribute("aria-label")) ??
+      (await selectedOption.textContent()) ??
+      "";
+    const expectedTitle = selectedLabelBefore.split(" · ")[0] ?? "";
+    expect(expectedTitle.length).toBeGreaterThan(0);
+
+    const list = page.locator("[data-pane-opener-list]");
+    await expect
+      .poll(() => list.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(0);
+    const scrollBefore = await list.evaluate((element) => element.scrollTop);
+
+    await page.evaluate(() =>
+      window.__paneOpenerGridProbe?.renameBot("bot-release", "Support desk"),
+    );
+    await expect(option(page, /^Ticket 000/)).toContainText("Support desk");
+
+    const selectedLabelAfter =
+      (await selectedOption.getAttribute("aria-label")) ??
+      (await selectedOption.textContent()) ??
+      "";
+    expect(selectedLabelAfter.split(" · ")[0]).toBe(expectedTitle);
+    expect(await list.evaluate((element) => element.scrollTop)).toBe(
+      scrollBefore,
+    );
+
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.__paneOpenerGridProbe?.tiles().map((t) => t.name) ?? [],
+        ),
+      )
+      .toEqual([expectedTitle]);
+  });
+
   test("live parent bot rename in an inactive split never steals focus when the row still matches", async ({
     page,
   }) => {
