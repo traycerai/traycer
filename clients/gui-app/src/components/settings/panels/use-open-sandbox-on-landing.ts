@@ -2,7 +2,6 @@ import { useNavigate } from "@tanstack/react-router";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { restingVerb } from "@/components/composer/use-sandbox-staging";
 import {
-  startStagedTerminal,
   startPickedTerminal,
   useStagedSandboxRunner,
 } from "@/components/composer/use-staged-sandbox-send";
@@ -84,9 +83,11 @@ export function useOpenSandboxOnLanding(): (
             resume: false,
             press: true,
           });
-        const ask = live
-          ? startStagedTerminal(surfaceKey, start)
-          : startPickedTerminal(surfaceKey, target, start);
+        const ask = startPickedTerminal(
+          surfaceKey,
+          live ? "selected" : target,
+          start,
+        );
         if (ask.kind === "refused") return;
       } else if (!live) {
         void useStagedSandboxStore

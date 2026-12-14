@@ -235,6 +235,14 @@ export type StagedTerminalAsk =
   /** The stage cannot take it: the caller opens its terminal as it would. */
   | { readonly kind: "not-taken" };
 
+/** The composer's own Open always protects its draft. */
+export function startStagedTerminal(
+  surfaceKey: string,
+  start: (fresh: boolean) => void,
+): StagedTerminalAsk {
+  return startSelectedTerminal(surfaceKey, "composer", start);
+}
+
 /**
  * An explicit terminal ask on a surface's stage (a Settings row's Open
  * terminal, the landing panel's `+`) is a first action, as a send is: the
@@ -247,8 +255,9 @@ export type StagedTerminalAsk =
  * only a stage in its handoff (the surface is already on the sandbox) leaves
  * it to the caller.
  */
-export function startStagedTerminal(
+function startSelectedTerminal(
   surfaceKey: string,
+  from: "settings" | "composer",
   start: (fresh: boolean) => void,
 ): StagedTerminalAsk {
   const shown = stageTakingTerminal(selectedTerminalStage(surfaceKey));
@@ -263,22 +272,39 @@ export function startStagedTerminal(
         .report(surfaceKey, { openTerminal: false });
     return { kind: "awake", hostId: current.createdHostId };
   }
+  const fresh = stagedCreateNeedsFreshKey(current);
+  if (!takeSelectedTerminal(surfaceKey, current, fresh, from))
+    return { kind: "refused" };
+  if (current.phase === "staged" || current.failure !== null) start(fresh);
+  return { kind: "taken" };
+}
+
+function takeSelectedTerminal(
+  surfaceKey: string,
+  current: StagedSandbox,
+  fresh: boolean,
+  from: "settings" | "composer",
+): boolean {
+  // Settings' Open a tab can already have selected this resting sandbox.
+  if (
+    from === "settings" &&
+    current.target.kind === "existing" &&
+    current.ownerId === null &&
+    !current.sendTaken
+  )
+    return takeComposerStage(surfaceKey, current, fresh, "settings-open");
   const draftId =
     current.ownerId ??
     landingDraftIdOfOwnSurfaceKey(surfaceKey) ??
     useLandingDraftStore.getState().activeDraftId;
-  const fresh = stagedCreateNeedsFreshKey(current);
-  if (
-    !saveLandingComposerDraft(draftId) ||
-    !takeComposerStage(surfaceKey, current, fresh, {
+  return (
+    saveLandingComposerDraft(draftId) &&
+    takeComposerStage(surfaceKey, current, fresh, {
       openTerminal: true,
       ownerId:
         current.ownerId ?? (current.target.kind === "new" ? draftId : null),
     })
-  )
-    return { kind: "refused" };
-  if (current.phase === "staged" || current.failure !== null) start(fresh);
-  return { kind: "taken" };
+  );
 }
 
 function saveLandingComposerDraft(draftId: string | null): boolean {
@@ -303,13 +329,14 @@ function saveLandingComposerDraft(draftId: string | null): boolean {
   }
 }
 
-/** Settings can select a different resting sandbox. The previous target
- * remains the composer's until the new target and key have been saved. */
+/** Settings can join a live pick, resume a saved Open or pick another row. */
 export function startPickedTerminal(
   surfaceKey: string,
-  target: StagedSandboxTarget,
+  target: StagedSandboxTarget | "selected",
   start: (fresh: boolean) => void,
 ): StagedTerminalAsk {
+  if (target === "selected")
+    return startSelectedTerminal(surfaceKey, "settings", start);
   if (!openPressReady(target)) return { kind: "refused" };
   const saved =
     readStagedSandbox(surfaceKey) === null
@@ -318,9 +345,12 @@ export function startPickedTerminal(
   const resume =
     saved?.openTerminal === true && sameSavedPick(saved.target, target);
   if (
-    !takeComposerStage(surfaceKey, resume ? saved : target, !resume, {
-      openTerminal: true,
-    })
+    !takeComposerStage(
+      surfaceKey,
+      resume ? saved : target,
+      !resume,
+      "settings-open",
+    )
   )
     return { kind: "refused" };
   start(!resume);

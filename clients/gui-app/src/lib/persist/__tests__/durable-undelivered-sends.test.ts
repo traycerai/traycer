@@ -459,6 +459,95 @@ describe("undelivered sends on the desktop", () => {
     });
   });
 
+  it.each(["picking it", "Settings' Open terminal"] as const)(
+    "wakes an existing sandbox after %s while main refuses to retire the draft's hidden saved Open, which stays retired",
+    async (press) => {
+      const fs = new SwitchableFs();
+      const main = await start(null, fs);
+      const first = await openWindow(main, "w1");
+      const { startStagedTerminal } =
+        await import("@/components/composer/use-staged-sandbox-send");
+      const { composerSurfaceKey } =
+        await import("@/stores/host/surface-host-selection-store");
+      const surface = composerSurfaceKey("w1");
+      const earlier = first.staged.useStagedSandboxStore;
+      earlier.getState().stage(surface, TARGET);
+      const hidden: Array<string | null> = [];
+      startStagedTerminal(surface, (fresh) => {
+        hidden.push(earlier.getState().begin(surface, fresh, 1000, false));
+      });
+      expect(hidden).toEqual([expect.any(String)]);
+      await main.close();
+
+      const relaunched = await start(main.directory, fs);
+      const second = await openWindow(relaunched, "w1");
+      const after =
+        await import("@/components/composer/use-staged-sandbox-send");
+      const stages = second.staged.useStagedSandboxStore;
+      expect(
+        second.staged.savedComposerCreate(surface, null)?.clientRequestId,
+      ).toBe(hidden[0]);
+      const { runStagedSandbox } =
+        await import("@/lib/sandboxes/staged-sandbox-run");
+      const { harness, NEW_HOST_ID, SANDBOX_ID } =
+        await import("@/lib/sandboxes/__tests__/staged-sandbox-run-harness");
+      const { useLandingPanelStore } =
+        await import("@/stores/home/landing-panel-store");
+      const row = {
+        ...RESTING_TARGET,
+        hostId: NEW_HOST_ID,
+        sandboxId: SANDBOX_ID,
+      };
+      const run = harness({}, true, Date.now());
+      const runs: Promise<void>[] = [];
+      const wake = (fresh: boolean): void => {
+        runs.push(
+          runStagedSandbox(
+            surface,
+            fresh,
+            { taskId: null, resume: false, press: true },
+            { ...run.deps, userId: USER, windowSurfaceKey: () => surface },
+          ),
+        );
+      };
+      fs.failWrites = true;
+      try {
+        if (press === "picking it") {
+          await stages.getState().pick(surface, row, row.hostId);
+          expect(after.startStagedTerminal(surface, wake).kind).toBe("taken");
+        } else {
+          expect(after.startPickedTerminal(surface, row, wake).kind).toBe(
+            "taken",
+          );
+        }
+        const key = second.staged.readStagedSandbox(surface)?.clientRequestId;
+        await Promise.all(runs);
+        expect(key).toEqual(expect.any(String));
+        expect(key).not.toBe(hidden[0]);
+        expect(fs.rejectedWriteData.length).toBeGreaterThan(0);
+        expect(run.auth.requests).toHaveLength(0);
+        expect(run.wake).toHaveBeenCalledExactlyOnceWith(
+          NEW_HOST_ID,
+          "open-terminal",
+        );
+        expect(useLandingPanelStore.getState().terminalRequest?.hostId).toBe(
+          NEW_HOST_ID,
+        );
+        expect(second.staged.readStagedSandbox(surface)).toBeNull();
+        expect(second.staged.savedComposerCreate(surface, null)).toBeNull();
+      } finally {
+        fs.failWrites = false;
+        run.directory.dispose();
+      }
+
+      // The next write main accepts retires the hidden Open there too.
+      stages.getState().stage(surface, TARGET);
+      await relaunched.close();
+      const third = await openWindow(await start(main.directory, fs), "w1");
+      expect(third.staged.savedComposerCreate(surface, null)).toBeNull();
+    },
+  );
+
   it("keeps a claimed send and its create key across a Chromium wipe and a relaunch", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const first = await openWindow(main, "w1");
