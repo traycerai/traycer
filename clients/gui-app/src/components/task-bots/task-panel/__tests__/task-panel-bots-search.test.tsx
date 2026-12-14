@@ -410,7 +410,7 @@ function teammateRow(
 }
 
 describe("TaskPanelBotsTab task search", () => {
-  it("skips building hidden rows during search and restores the list when cleared", async () => {
+  it("skips building hidden rows during search and restores the built list when cleared", async () => {
     const user = userEvent.setup();
     putBots(180);
     taskPanelLayout.setViewport(240);
@@ -456,8 +456,9 @@ describe("TaskPanelBotsTab task search", () => {
     await user.click(screen.getByRole("button", { name: "Clear search" }));
     expect(await screen.findByText("Bots", { exact: true })).toBeTruthy();
     expect(visibleBotIds().length).toBeGreaterThan(0);
-    expect(listBuild.threadSorts).toBeGreaterThan(listBuildsBeforeSearch);
-    expect(listBuild.archivedDerivations).toBeGreaterThan(archivesBeforeSearch);
+    // The task's chats did not change, so the list comes back as built.
+    expect(listBuild.threadSorts).toBe(listBuildsBeforeSearch);
+    expect(listBuild.archivedDerivations).toBe(archivesBeforeSearch);
     expect(screen.getByTestId("task-panel-bots-search-input")).toBe(input);
     expect(document.activeElement).toBe(input);
   });

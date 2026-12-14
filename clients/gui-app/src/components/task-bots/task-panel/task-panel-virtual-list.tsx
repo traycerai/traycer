@@ -236,7 +236,7 @@ function insertionIndex(indexes: readonly number[], target: number): number {
 export function TaskPanelVirtualList(props: {
   readonly rows: readonly PanelVirtualRow[];
   readonly testId: string;
-  readonly canFocusRow: (key: string, cache: Map<string, boolean>) => boolean;
+  readonly canFocusRow: (key: string) => boolean;
   readonly revealActive: boolean;
 }): ReactNode {
   "use no memo";
@@ -316,9 +316,8 @@ export function TaskPanelVirtualList(props: {
   }, [region, scroller]);
   const focusableIndexes = useMemo(() => {
     const indexes: number[] = [];
-    const cache = new Map<string, boolean>();
     for (let index = 0; index < rows.length; index += 1) {
-      if (canFocusRow(rows[index].key, cache)) indexes.push(index);
+      if (canFocusRow(rows[index].key)) indexes.push(index);
     }
     return indexes;
   }, [canFocusRow, rows]);
