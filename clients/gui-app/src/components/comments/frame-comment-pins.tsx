@@ -91,6 +91,30 @@ function pinPosition(
     : { x, y, width: 0, height: 0 };
 }
 
+/**
+ * Comments on one element measure the same box, so their pins would land on
+ * one spot and hide each other. Each later pin there steps down, lowest number
+ * on top, so a new comment leaves the earlier pins where they were.
+ */
+function stackPinsOnOneSpot(
+  pins: readonly { threadId: string; box: CanvasBox; number: number }[],
+): readonly {
+  threadId: string;
+  box: CanvasBox;
+  number: number;
+  stacked: number;
+}[] {
+  const taken = new Map<string, number>();
+  return [...pins]
+    .sort((a, b) => a.number - b.number)
+    .map((pin) => {
+      const spot = `${Math.round(pin.box.x)}:${Math.round(pin.box.y)}`;
+      const stacked = taken.get(spot) ?? 0;
+      taken.set(spot, stacked + 1);
+      return { ...pin, stacked };
+    });
+}
+
 function samePins(
   previous: readonly { threadId: string; box: CanvasBox }[],
   next: readonly { threadId: string; box: CanvasBox }[],
@@ -200,39 +224,45 @@ export function FrameCommentPins(props: {
     >
       {bridge === null || frame === null || source === null
         ? null
-        : pins
-            .filter((pin) =>
-              present.some((thread) => thread.threadId === pin.threadId),
-            )
-            .map((pin) => {
+        : stackPinsOnOneSpot(
+            pins.flatMap((pin) => {
+              if (!present.some((thread) => thread.threadId === pin.threadId))
+                return [];
               const entry = props.ordered.find(
                 ({ thread }) => thread.threadId === pin.threadId,
               );
-              if (entry === undefined) return null;
-              return (
-                <button
-                  key={pin.threadId}
-                  type="button"
-                  data-comment-pin={pin.threadId}
-                  aria-label={`Open comment ${entry.number}`}
-                  className={cn(
-                    "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 -translate-x-full items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
-                    (flash?.threadId === pin.threadId ||
-                      activeThreadId === pin.threadId) &&
-                      "ring-2 ring-ring ring-offset-2",
-                    flash?.threadId === pin.threadId && "animate-pulse",
-                  )}
-                  style={{ left: pin.box.x, top: pin.box.y }}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onActivate(pin.threadId);
-                  }}
-                >
-                  {entry.number}
-                </button>
-              );
-            })}
+              return entry === undefined
+                ? []
+                : [{ ...pin, number: entry.number }];
+            }),
+          ).map((pin) => (
+            <button
+              key={pin.threadId}
+              type="button"
+              data-comment-pin={pin.threadId}
+              aria-label={`Open comment ${pin.number}`}
+              className={cn(
+                "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 -translate-x-full items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+                (flash?.threadId === pin.threadId ||
+                  activeThreadId === pin.threadId) &&
+                  "ring-2 ring-ring ring-offset-2",
+                flash?.threadId === pin.threadId && "animate-pulse",
+              )}
+              // A pin is size-6 (1.5rem): each one stacked under another on
+              // its spot sits a pin and a 0.25rem gap lower.
+              style={{
+                left: pin.box.x,
+                top: `calc(${pin.box.y}px + ${pin.stacked} * 1.75rem)`,
+              }}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onActivate(pin.threadId);
+              }}
+            >
+              {pin.number}
+            </button>
+          ))}
     </div>
   );
 }
