@@ -7299,10 +7299,13 @@ describe("<ProvidersSettingsPanel />", () => {
     "providers.list error",
     "selection changed before commit",
     "provider focus changed before commit",
+    "live scope read refused before commit",
   ] as const)(
     "does not dispatch a Local sign-in retry after its queued host report %s",
     async (failureMode) => {
       const hostId = "local";
+      const scopeHost = hostScopeOptionFixture({ hostId });
+      const scopeHosts = [scopeHost];
       let providerRow = uncoveredLocalSignInProviderState();
       let providersListFails = false;
       let startCalls = 0;
@@ -7360,6 +7363,8 @@ describe("<ProvidersSettingsPanel />", () => {
       providerMocks.realStartLogin = true;
       const startLoginDispatches = vi.spyOn(client, "requestForWithOptions");
       hostScopeMocks.hostId = hostId;
+      hostScopeMocks.host = scopeHost;
+      hostScopeMocks.hosts = scopeHosts;
       hostScopeMocks.client = { getActiveHostId: () => hostId };
       useSettingsEnvironmentPickStore.setState({
         pick: { kind: "local", hostId, hostName: "dev-box" },
@@ -7468,15 +7473,18 @@ describe("<ProvidersSettingsPanel />", () => {
 
         if (
           failureMode === "selection changed before commit" ||
-          failureMode === "provider focus changed before commit"
+          failureMode === "provider focus changed before commit" ||
+          failureMode === "live scope read refused before commit"
         ) {
           await act(async () => {
             if (failureMode === "selection changed before commit") {
               useSettingsEnvironmentPickStore.getState().setPick({
                 kind: "personal",
               });
-            } else {
+            } else if (failureMode === "provider focus changed before commit") {
               useProvidersFocusStore.getState().setFocusHarnessId("claude");
+            } else {
+              scopeHosts.splice(0);
             }
             releaseHeldStart(notStarted);
             await heldRequest;
@@ -7512,9 +7520,13 @@ describe("<ProvidersSettingsPanel />", () => {
               kind: "local",
               hostId,
             });
-            expect(useProvidersFocusStore.getState().focusHarnessId).toBe(
-              "claude",
-            );
+            if (failureMode === "provider focus changed before commit") {
+              expect(useProvidersFocusStore.getState().focusHarnessId).toBe(
+                "claude",
+              );
+            } else {
+              expect(scopeHosts).toEqual([]);
+            }
           }
           return;
         }
