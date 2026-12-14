@@ -185,6 +185,18 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     getActiveHostId: () => hostId ?? "default",
     getActiveHost: () => ({ websocketUrl: "ws://127.0.0.1:59998/stream" }),
   }),
+  useHostDirectoryEntryForHostId: (hostId: string | null) =>
+    hostId === null
+      ? null
+      : {
+          hostId,
+          kind: "local" as const,
+          label: "Local host",
+          websocketUrl: "ws://127.0.0.1:0",
+          version: null,
+          transportDialability: "dialable" as const,
+          owner: null,
+        },
 }));
 
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
