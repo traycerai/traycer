@@ -1835,6 +1835,24 @@ export function chatSubscribeSupportsRetirementHold(
   );
 }
 
+/**
+ * Older peers receive no chat port-forward row that names a port below 1024:
+ * the host drops such a row from `snapshot.portForwards` and
+ * `portForwardsChanged` below it (`withholdLowPortChatForwards`). 1.56 is
+ * released, so this is a new minor.
+ */
+export const CHAT_SUBSCRIBE_LOW_PORT_FORWARD_MINOR = 57;
+
+export function chatSubscribeSupportsLowPortForwards(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_LOW_PORT_FORWARD_MINOR
+  );
+}
+
 export const CHAT_SUBSCRIBE_ULTRACODE_MINOR = 41;
 
 export function chatLineCarriesUltracode(
