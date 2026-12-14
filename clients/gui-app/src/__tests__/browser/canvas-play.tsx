@@ -141,6 +141,8 @@ interface PlayProbe {
   readonly serve: (url: string) => Promise<ServedFile>;
   /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
   readonly addPointThread: () => void;
+  /** Adds a second thread on board A's `name` element, the one `THREAD_A` is on. */
+  readonly addSecondThreadOnBoardA: () => void;
   /** Makes board B's thread older than board A's, against their page order. */
   readonly makeBoardBThreadOlder: () => void;
   /** Rewrites board A's file, as an agent's edit does: new bytes, new hash. */
@@ -281,6 +283,10 @@ function elementThread(threadId: string, artboard: string): CommentThreadWire {
 }
 const THREAD_A = elementThread("thread-a", BOARD_A_PATH);
 const THREAD_B = elementThread("thread-b", BOARD_B_PATH);
+const THREAD_A_SECOND: CommentThreadWire = {
+  ...elementThread("thread-a-second", BOARD_A_PATH),
+  createdAt: 2,
+};
 // Pinned on empty canvas. It sits before the board threads in the page but is
 // created after them, so it is added by `addPointThread` only for the test
 // that needs it, not seeded. At the
@@ -527,6 +533,17 @@ probeWindow.__playProbe = {
         },
       },
     }),
+  addSecondThreadOnBoardA: () =>
+    epicHandle.store.setState((state) => ({
+      commentThreads: {
+        byArtifactId: {
+          [ARTIFACT_ID]: [
+            ...(state.commentThreads.byArtifactId[ARTIFACT_ID] ?? []),
+            THREAD_A_SECOND,
+          ],
+        },
+      },
+    })),
   rewriteBoardA: () =>
     epicHandle.store.setState({
       artifacts: {
