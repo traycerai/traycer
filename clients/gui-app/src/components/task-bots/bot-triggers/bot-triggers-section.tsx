@@ -2,10 +2,13 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   serviceDraftKey,
   type BotTriggersController,
 } from "@/hooks/bot-triggers/use-bot-triggers";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 
 export function BotTriggersSection(props: {
   readonly controller: BotTriggersController;
@@ -15,6 +18,7 @@ export function BotTriggersSection(props: {
 }) {
   const { controller } = props;
   const bot = props.bot;
+  const viewer = useBotConnectorViewer();
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -59,10 +63,16 @@ export function BotTriggersSection(props: {
       {controller.phase === "ready" && bot !== null
         ? controller.services.map((service) => (
             <BotTriggerService
-              key={serviceDraftKey(
-                service.provider,
-                service.installKey ?? service.provider,
-              )}
+              // The bot's single webhook gains an install on Create. Keep its
+              // one-time view mounted only within the same bot and session.
+              key={
+                service.provider === "webhook"
+                  ? hashAppQueryKey(botConnectorQueryKeys.webhook(viewer, bot))
+                  : serviceDraftKey(
+                      service.provider,
+                      service.installKey ?? service.provider,
+                    )
+              }
               service={service}
               bot={bot}
               controller={controller}

@@ -17,11 +17,15 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 export function BotWebhookEndpoint(props: {
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
+  readonly installKey: string | null;
 }) {
   const read = useBotWebhookQuery(props.bot);
   const create = useBotWebhookCreateMutation(props.bot);
   const remove = useBotWebhookRemoveMutation(props.bot);
-  const [issued, setIssued] = useState<IssuedBotWebhook | null>(null);
+  const { key, setIssued } = useIssuedWebhookKey(
+    props.installKey,
+    read.data?.installKey,
+  );
   const pending = create.isPending || remove.isPending;
   if (read.isPending) {
     return (
@@ -54,10 +58,6 @@ export function BotWebhookEndpoint(props: {
     );
   }
   const webhook = read.data;
-  const key =
-    issued !== null && webhook?.installKey === issued.installKey
-      ? issued.key
-      : null;
   return (
     <div className="flex flex-col gap-3">
       {webhook === null ? null : (
@@ -107,6 +107,29 @@ export function BotWebhookEndpoint(props: {
       ) : null}
     </div>
   );
+}
+
+/**
+ * The descriptor can still be empty just after Create. Once it advertises
+ * the install, either read can retire the key, even if a stale read follows.
+ */
+function useIssuedWebhookKey(
+  installKey: string | null,
+  addressInstallKey: string | undefined,
+): {
+  readonly key: string | null;
+  readonly setIssued: (value: IssuedBotWebhook | null) => void;
+} {
+  const [issued, setIssued] = useState<IssuedBotWebhook | null>(null);
+  const [previousInstallKey, setPreviousInstallKey] = useState(installKey);
+  if (previousInstallKey !== installKey) setPreviousInstallKey(installKey);
+  const matches =
+    issued !== null &&
+    issued.installKey === addressInstallKey &&
+    (issued.installKey === installKey ||
+      (installKey === null && previousInstallKey === null));
+  if (issued !== null && !matches) setIssued(null);
+  return { key: matches ? issued.key : null, setIssued };
 }
 
 function CopyField(props: {
