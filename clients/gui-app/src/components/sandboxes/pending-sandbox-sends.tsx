@@ -2244,7 +2244,7 @@ async function wakeMarkedClaim(
 ): Promise<"awake" | "settled"> {
   const { id, reservation, refetchRows } = claim;
   const boundary = await holdFreshMarkedWakeBoundary(id, reservation);
-  if (boundary === null) return "settled";
+  if (boundary === null || !reservation()) return "settled";
   const outcome = await claim.wake();
   if (outcome?.kind === "awake") {
     void refetchRows();
@@ -3113,29 +3113,9 @@ function handlePendingDispatchFailure(
   dispatch: PendingSandboxSendDispatch,
   error: unknown,
 ): void {
-  if (error instanceof OlderComputerError) {
-    // Nothing was sent: the computer it was aimed at runs an older Traycer
-    // and takes no chat from here until it updates.
+  if (pendingDispatchRefusal(error)) {
     refusePendingDispatch(send, dispatch);
-    toast.error(error.message);
-  } else if (
-    error instanceof HostRpcError &&
-    CHAT_CLOSED_CODES.has(error.code)
-  ) {
-    refusePendingDispatch(send, dispatch);
-    sayChatClosed(error.code, pendingSendChatKind(send));
-  } else if (
-    error instanceof HostRpcError &&
-    error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED"
-  ) {
-    refusePendingDispatch(send, dispatch);
-  } else if (
-    error instanceof HostRpcError &&
-    error.code === "removed-by-person"
-  ) {
-    // A retry cannot succeed, so it is refused and says why.
-    refusePendingDispatch(send, dispatch);
-    toastFromHostError(error, REMOVED_PROFILE_PIN_TEXT);
+    sayPendingDispatchRefusal(send, error);
   } else {
     usePendingSandboxSendStore
       .getState()
@@ -3143,7 +3123,7 @@ function handlePendingDispatchFailure(
   }
 }
 
-/** The same definite refusals `handlePendingDispatchFailure` refuses. */
+/** A definite create refusal: nothing was sent, and a retry cannot succeed. */
 function pendingDispatchRefusal(error: unknown): boolean {
   if (error instanceof OlderComputerError) return true;
   return (
