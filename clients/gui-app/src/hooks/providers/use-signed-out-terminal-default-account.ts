@@ -2,10 +2,7 @@ import { useLayoutEffect } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
-import type {
-  ProviderCliState,
-  ProvidersListResponse,
-} from "@traycer/protocol/host/provider-schemas";
+import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   defaultProfileForSignedOutTerminal,
@@ -28,16 +25,23 @@ import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-st
 
 export const ACCOUNTS_LOADING_HINT = "Loading accounts";
 
+function keepsExplicitLocalPin(
+  provider: ProvidersListResponse["providers"][number],
+): boolean {
+  const status = provider.localSignIn?.status;
+  if (status === undefined) return isProviderAmbientAuthenticated(provider);
+  return status !== "disabled";
+}
+
 function defaultProfileId(
-  provider: ProviderCliState,
+  provider: ProvidersListResponse["providers"][number],
   seededProfileId: string | null,
   local: string | null,
   explicit: string | null | undefined,
 ): string | null {
-  // Only a profile click updates the explicit pick. Editing a different
-  // chat's permissions can change the local record without choosing a login.
-  if (explicit === null && isProviderAmbientAuthenticated(provider))
-    return null;
+  // Only an account pick updates the persisted default. A null seed or
+  // per-computer memory can come from history without an account choice.
+  if (explicit === null && keepsExplicitLocalPin(provider)) return null;
   const picked = usableNamedProfileId(provider, explicit ?? null);
   if (picked !== null) return picked;
 
@@ -53,7 +57,7 @@ function defaultProfileId(
 export function useComposerDefaultProfileId(
   hostId: string | null,
   harnessId: GuiHarnessId,
-  provider: ProviderCliState | undefined,
+  provider: ProvidersListResponse["providers"][number] | undefined,
   seededProfileId: string | null,
 ): string | null {
   return useComposerHarnessMemoryStore((state) =>
@@ -155,20 +159,47 @@ export function useSignedOutTerminalDefaultAccount(
     provider,
     seededProfileId,
   );
-  const hasDefault =
-    !holdSeed &&
-    (profileId !== null ||
-      (provider !== undefined && isProviderAmbientAuthenticated(provider)));
+  const explicitLocalPin = useComposerHarnessMemoryStore(
+    (state) => state.lastExplicitProfileByHarness[harnessId] === null,
+  );
+  const defaultAccount = defaultAccountForComposer({
+    provider,
+    profileId,
+    explicitLocalPin,
+    holdSeed,
+  });
 
   // Synchronize the imperative Send source before the picker paints.
   useLayoutEffect(() => {
     toolbarStore
       .getState()
       .setDefaultAccount(
-        hostId !== null && hasDefault ? { hostId, harnessId, profileId } : null,
+        hostId !== null && defaultAccount !== undefined
+          ? { hostId, harnessId, profileId: defaultAccount }
+          : null,
       );
-  }, [harnessId, hasDefault, hostId, profileId, toolbarStore]);
+  }, [defaultAccount, harnessId, hostId, toolbarStore]);
   // The provider query already retries an initial failure. Keep waiting for
   // that first result while the composer still needs an automatic account.
   return !shouldResolve || data !== undefined;
+}
+
+function defaultAccountForComposer(input: {
+  readonly provider: ProvidersListResponse["providers"][number] | undefined;
+  readonly profileId: string | null;
+  readonly explicitLocalPin: boolean;
+  readonly holdSeed: boolean;
+}): string | null | undefined {
+  const { provider, profileId, explicitLocalPin, holdSeed } = input;
+  if (holdSeed) return undefined;
+  if (
+    provider !== undefined &&
+    explicitLocalPin &&
+    keepsExplicitLocalPin(provider)
+  )
+    return null;
+  if (profileId !== null) return profileId;
+  return provider !== undefined && isProviderAmbientAuthenticated(provider)
+    ? null
+    : undefined;
 }
