@@ -848,7 +848,7 @@ function usePendingSendRecovery(
       )
         recordRecoveredSandboxSend(send, returned);
     }
-    if (plan.effects.includes("rehydrate")) rehydratePendingSandboxSend(send);
+    if (plan.effects.includes("rehydrate")) rehydratePendingSandboxSend(id);
   }, [id, send, stage]);
 }
 
@@ -1540,7 +1540,7 @@ function useWatchedSandboxRow(
         returnWatchedSend(send, stage, rowState, null);
       }
     }
-    if (decision.effects.includes("rehydrate")) rehydratePendingSandboxSend(send);
+    if (decision.effects.includes("rehydrate")) rehydratePendingSandboxSend(send.id);
     if (
       decision.effects.includes("return-message") ||
       decision.effects.includes("remove")
@@ -3052,7 +3052,7 @@ function usePendingDispatchLifecycle(
         },
       );
     if (decision === null) return;
-    if (decision.effects.includes("rehydrate")) rehydratePendingSandboxSend(send);
+    if (decision.effects.includes("rehydrate")) rehydratePendingSandboxSend(send.id);
     if (decision.effects.includes("end-host")) {
       if (
         usePendingSandboxSendStore

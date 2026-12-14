@@ -130,6 +130,24 @@ type OutcomeKind =
   | "presence-driver";
 type DriverRequest = Extract<PendingLandingReturnSync, { kind: OutcomeKind }>;
 
+/** Every token-scoped driver write main answers through `driverWrite`. */
+const OUTCOME_KINDS: Readonly<Record<OutcomeKind, true>> = {
+  "record-driver-receipt": true,
+  "refuse-driver": true,
+  "uncertain-driver": true,
+  "retry-driver": true,
+  "return-driver": true,
+  "wake-failed-driver": true,
+  "stop-driver": true,
+  "presence-driver": true,
+};
+
+function isDriverRequest(
+  request: PendingLandingReturnSync,
+): request is DriverRequest {
+  return Object.hasOwn(OUTCOME_KINDS, request.kind);
+}
+
 /** The record a token-scoped driver write targets. */
 interface DriverTarget {
   readonly kind: OutcomeKind;
@@ -370,6 +388,7 @@ class FakeMain {
   /** The reply of `finishLandingReturn`, by kind. */
   finish(request: PendingLandingReturnSync): unknown {
     this.recordSync(request);
+    if (isDriverRequest(request)) return this.driverWrite(request);
     switch (request.kind) {
       case "source-removal-capability":
         return "source-removal-v1";
@@ -390,15 +409,6 @@ class FakeMain {
           request.token,
           request.strict === true,
         );
-      case "record-driver-receipt":
-      case "refuse-driver":
-      case "uncertain-driver":
-      case "retry-driver":
-      case "wake-failed-driver":
-      case "return-driver":
-      case "stop-driver":
-      case "presence-driver":
-        return this.driverWrite(request);
       case "finish":
         return this.commit(request.pendingId, request.token);
       case "cancel":
