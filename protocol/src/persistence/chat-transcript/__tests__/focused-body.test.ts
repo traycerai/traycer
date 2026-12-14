@@ -18,6 +18,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
   approval,
+  ARTIFACT_STAMP,
   artifactOperation,
   assistantTurnWith,
   blockBase,
@@ -743,6 +744,76 @@ describe("focusedTurnBody declines", () => {
     expect(declinedOf([turn], [], "t-unkept", false)).toBe("unkept-request");
   });
 
+  it("declines a settled request whose copied block lost the settlement", () => {
+    const settledStamp = {
+      ...PERMISSION_REQUEST_STAMP,
+      settlement: { ...SETTLED, note: "keep the original" },
+    };
+    const answerRecord = userMessageWith(
+      `request-answer:${settledStamp.requestId}`,
+      SYSTEM_AGENT_SENDER,
+      PLAIN_DOC,
+      {},
+    );
+    const steerBlock = steer({
+      blockId: "answer-steer",
+      messageId: `request-answer:${settledStamp.requestId}`,
+      sender: SYSTEM_AGENT_SENDER,
+    });
+    const turnOf = (middle: Record<string, unknown>) =>
+      assistantTurnWith(
+        [
+          sendToPerson({ blockId: "send-a" }),
+          middle,
+          steerBlock,
+          sendToPerson({ blockId: "send-c" }),
+        ],
+        "t-lost",
+        {},
+      );
+    const openApproval = approval({
+      blockId: "ap",
+      decision: null,
+      request: settledStamp,
+    });
+    const artifactCall = toolCall({
+      blockId: "art-call",
+      artifact: ARTIFACT_STAMP,
+      request: settledStamp,
+    });
+    for (const middle of [openApproval, artifactCall]) {
+      expect(
+        declinedOf([answerRecord, turnOf(middle)], [], "t-lost", true),
+      ).toBe("unkept-request");
+    }
+  });
+
+  it("declines when a drawn part's card ancestor is missing from the records", () => {
+    const first = assistantTurnWith(
+      [subagent({ blockId: "card-b" })],
+      "t-anc",
+      { messageId: "m1" },
+    );
+    const second = assistantTurnWith(
+      [
+        steer({
+          blockId: "steer-1",
+          messageId: "m-gone",
+          sender: PERSON_SENDER,
+          content: PLAIN_DOC,
+        }),
+        sendToPerson({ blockId: "send-a", parentBlockId: "card-b" }),
+      ],
+      "t-anc",
+      { messageId: "m2", timestamp: 20 },
+    );
+    const input = turnInputOf([first, second], [], "t-anc", false);
+    expect(bodyOf(input).records.length).toBeGreaterThan(0);
+    expect(focusedTurnBody({ ...input, records: [second] })).toEqual({
+      declined: "missing-input",
+    });
+  });
+
   it("declines when a selected block or a slice's model is missing", () => {
     const turn = assistantTurnWith(
       [sendToPerson({ blockId: "send-1" })],
@@ -849,6 +920,42 @@ describe("focusedTurnBody versions", () => {
     expect(versionOfTurn([sendToPerson({ blockId: "send-1" })])).not.toBe(
       versionOfTurn([sendToPerson({ blockId: "send-2" })]),
     );
+  });
+
+  it("keeps a send's version under private work inside an emptied run", () => {
+    const versionWith = (hidden: readonly Record<string, unknown>[]) =>
+      buildTurnBody(
+        [
+          assistantTurnWith(
+            [
+              ...hidden,
+              steer({
+                blockId: "steer-1",
+                messageId: "m-gone",
+                sender: PERSON_SENDER,
+                content: PLAIN_DOC,
+              }),
+              sendToPerson({ blockId: "send-a" }),
+            ],
+            "t-run-v",
+            { startedAt: 1, timestamp: 90 },
+          ),
+        ],
+        [],
+        "t-run-v",
+        true,
+      ).slices.get(0)?.version;
+    const base = versionWith([text({ blockId: "d", text: "first draft" })]);
+    expect(base).toBeDefined();
+    expect(versionWith([text({ blockId: "d", text: "edited draft" })])).toBe(
+      base,
+    );
+    expect(
+      versionWith([
+        text({ blockId: "d0", text: "earlier draft" }),
+        text({ blockId: "d", text: "first draft" }),
+      ]),
+    ).toBe(base);
   });
 });
 
