@@ -1,6 +1,7 @@
 import { use, useEffect, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useShallow } from "zustand/react/shallow";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
   ReadThreadStartsRequest,
@@ -25,13 +26,18 @@ import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
-/** The thread a tile shows, as the opening line and the header both see it. */
-type ThreadStartIdentity = {
+/**
+ * The thread a tile shows, as the opening line and the header both see it,
+ * with neutral values when there is no start to ask about (`asked: false`).
+ */
+type ThreadStartInputs = {
+  readonly asked: boolean;
   /** The host that holds the thread, and so its bot: the one asked. */
-  readonly hostId: string;
+  readonly hostId: string | null;
   readonly ownerUserId: string;
-  readonly anchorMessageId: string;
+  readonly anchorMessageId: string | null;
   readonly botChatId: string;
   /** Whether this window holds the bot's record; the three below are `null` when not. */
   readonly botVisible: boolean;
@@ -63,48 +69,95 @@ export function useThreadStart(input: {
 }): ThreadStart {
   const { taskId, chatId } = input;
   const tile = use(ThreadStartTileContext);
-  const identity = useEpicStore(
-    useShallow((s) => threadStartIdentity(s, chatId, tile)),
-  );
-  const accessLost = useEpicStore((s) => s.accessLost);
-  const botHead = useEpicChatRecordHead(
-    taskId,
-    identity?.botUserId ?? null,
-    identity?.botChatId ?? chatId,
+  const thread = useEpicStore(
+    useShallow((s) => threadStartInputs(s, chatId, tile)),
   );
   const seen = useThreadAnchorSeen({
     taskId,
-    botChatId: identity?.botChatId ?? chatId,
-    botHostId: identity?.botHostId ?? identity?.hostId ?? null,
-    anchorMessageId: identity?.anchorMessageId ?? null,
+    botChatId: thread.botChatId,
+    botHostId: thread.botHostId ?? thread.hostId,
+    anchorMessageId: thread.anchorMessageId,
   });
+  const client = useThreadHostClient(thread.hostId);
+  const askable = useThreadHostAskable(
+    client,
+    thread.asked ? thread.hostId : null,
+  );
+  const reply = useThreadStartReply({
+    taskId,
+    chatId,
+    thread,
+    client,
+    reading: thread.asked && askable && !seen,
+  });
+  if (seen) return "present";
+  return reply === null
+    ? "unknown"
+    : threadStartFromReply(reply, chatId, thread.ownerUserId);
+}
+
+/** The requester for the host that holds the thread. */
+function useThreadHostClient(
+  hostId: string | null,
+): HostClient<HostRpcRegistry> | null {
   const binding = useHostBinding();
-  const hostId = identity?.hostId ?? null;
-  const client = useMemo(
+  return useMemo(
     () => (hostId === null ? null : resolveNamedHostClient(binding, hostId)),
     [binding, hostId],
   );
+}
+
+/**
+ * Whether the host that holds the thread can be asked now: it has an endpoint
+ * and the viewer's sign-in, its lease is ready (or it has none), and the task
+ * has not lost the viewer's access. `hostId` is `null` when there is nothing
+ * to ask, which subscribes to nothing.
+ */
+function useThreadHostAskable(
+  client: HostClient<HostRpcRegistry> | null,
+  hostId: string | null,
+): boolean {
   const readiness = useReactiveHostReadiness(client);
-  const ownerPool = useChatOwnerPoolState(tile?.live === true ? hostId : null);
-  const reading =
-    tile?.live === true &&
-    identity !== null &&
+  const ownerPool = useChatOwnerPoolState(hostId);
+  const accessLost = useEpicStore((s) => s.accessLost);
+  return (
+    hostId !== null &&
     !accessLost &&
-    !seen &&
     readiness.canExecute &&
-    (ownerPool === "legacy" || ownerPool === "ready");
+    (ownerPool === "legacy" || ownerPool === "ready")
+  );
+}
+
+/**
+ * The host's reply for the thread while `reading`, `null` otherwise. Its
+ * entry is dropped whenever reading stops, and it is asked again on focus
+ * without cancelling a read already out.
+ */
+function useThreadStartReply(input: {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly thread: ThreadStartInputs;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly reading: boolean;
+}): ReadThreadStartsResponse | null {
+  const { taskId, chatId, thread, client, reading } = input;
+  const botHead = useEpicChatRecordHead(
+    taskId,
+    thread.botUserId,
+    thread.botChatId,
+  );
   const params: ReadThreadStartsRequest = {
     epicId: taskId,
-    threads: [{ chatId, ownerUserId: identity?.ownerUserId ?? "" }],
+    threads: [{ chatId, ownerUserId: thread.ownerUserId }],
   };
   const entry = {
     client,
     method: "epic.readThreadStarts",
     params,
     cacheKeyIdentity: [
-      identity?.botChatId ?? null,
-      botHead?.headSha256 ?? null,
-      identity?.botUpdatedAt ?? null,
+      thread.botChatId,
+      botHead === null ? null : botHead.headSha256,
+      thread.botUpdatedAt,
     ],
   } as const;
   const query = useHostQuery<HostRpcRegistry, "epic.readThreadStarts">({
@@ -113,7 +166,7 @@ export function useThreadStart(input: {
       enabled: reading,
       // Only while the bot's record is hidden: otherwise a change of its
       // chat is a new entry, read at once.
-      poll: identity !== null && !identity.botVisible,
+      poll: thread.asked && !thread.botVisible,
     },
   });
   const entryHash = useHostQueryEntryHash<
@@ -130,52 +183,74 @@ export function useThreadStart(input: {
   useRefetchOnWindowFocus(() =>
     reading ? query.refetch({ cancelRefetch: false }) : Promise.resolve(),
   );
-  if (seen) return "present";
-  if (!reading || identity === null || query.data === undefined) {
-    return "unknown";
-  }
-  return threadStartFromReply(query.data, chatId, identity.ownerUserId);
+  return reading ? (query.data ?? null) : null;
 }
 
+const NOT_ASKED: Omit<ThreadStartInputs, "botChatId"> = {
+  asked: false,
+  hostId: null,
+  ownerUserId: "",
+  anchorMessageId: null,
+  botVisible: true,
+  botHostId: null,
+  botUserId: null,
+  botUpdatedAt: null,
+};
+
 /**
- * The thread the tile shows, or `null` when there is no start to ask about
- * for it: not a thread, a fresh one, a record that is not the tile's (another
- * computer or person), or a bot record whose computer or owner is another's.
- * A hidden bot record is no reason: its threads still answer.
+ * The thread the tile shows, or neutral inputs when there is no start to ask
+ * about for it: not a thread, a fresh one, a record that is not the tile's
+ * (another computer or person), or a bot record whose computer or owner is
+ * another's. A hidden bot record is no reason: its threads still answer.
  */
-function threadStartIdentity(
+function threadStartInputs(
   s: OpenEpicState,
   chatId: string,
   tile: ThreadStartTile | null,
-): ThreadStartIdentity | null {
-  if (tile === null) return null;
+): ThreadStartInputs {
   const chats = s.chats.byId;
-  if (!Object.hasOwn(chats, chatId)) return null;
-  const thread = chats[chatId];
-  const botChatId = thread.threadOf;
-  const anchorMessageId = thread.anchorMessageId ?? null;
-  const tileHostId = tile.owner.hostId ?? tile.sessionHostId;
-  if (
-    botChatId === undefined ||
-    anchorMessageId === null ||
-    thread.hostId === null ||
-    thread.hostId !== tileHostId ||
-    thread.userId === null ||
-    (tile.owner.userId !== null && tile.owner.userId !== thread.userId)
-  ) {
-    return null;
+  const thread = Object.hasOwn(chats, chatId) ? chats[chatId] : null;
+  const anchored =
+    tile === null || thread === null ? null : tilesAnchoredThread(thread, tile);
+  if (anchored === null) return { ...NOT_ASKED, botChatId: chatId };
+  const bot = Object.hasOwn(chats, anchored.botChatId)
+    ? chats[anchored.botChatId]
+    : null;
+  if (bot !== null && knownChatAuthorityMismatch(anchored, bot)) {
+    return { ...NOT_ASKED, botChatId: anchored.botChatId };
   }
-  const bot = Object.hasOwn(chats, botChatId) ? chats[botChatId] : null;
-  if (bot !== null && knownChatAuthorityMismatch(thread, bot)) return null;
   return {
-    hostId: thread.hostId,
-    ownerUserId: thread.userId,
-    anchorMessageId,
-    botChatId,
+    asked: true,
+    ...anchored,
     botVisible: bot !== null,
-    botHostId: bot?.hostId ?? null,
-    botUserId: bot?.userId ?? null,
-    botUpdatedAt: bot?.updatedAt ?? null,
+    botHostId: bot === null ? null : bot.hostId,
+    botUserId: bot === null ? null : bot.userId,
+    botUpdatedAt: bot === null ? null : bot.updatedAt,
+  };
+}
+
+/** The record's start, when it is the tile's thread and started from a message. */
+function tilesAnchoredThread(
+  thread: ChatProjection,
+  tile: ThreadStartTile,
+): {
+  readonly hostId: string;
+  readonly userId: string;
+  readonly ownerUserId: string;
+  readonly anchorMessageId: string;
+  readonly botChatId: string;
+} | null {
+  const { threadOf, anchorMessageId, hostId, userId } = thread;
+  if (threadOf === undefined || anchorMessageId === undefined) return null;
+  if (hostId !== (tile.owner.hostId ?? tile.sessionHostId)) return null;
+  if (userId === null) return null;
+  if (tile.owner.userId !== null && tile.owner.userId !== userId) return null;
+  return {
+    hostId,
+    userId,
+    ownerUserId: userId,
+    anchorMessageId,
+    botChatId: threadOf,
   };
 }
 
@@ -188,8 +263,8 @@ function threadStartFromReply(
   chatId: string,
   ownerUserId: string,
 ): ThreadStart {
-  const [only, ...more] = reply.threads.filter(
+  const matches = reply.threads.filter(
     (thread) => thread.chatId === chatId && thread.ownerUserId === ownerUserId,
   );
-  return only !== undefined && more.length === 0 ? only.start : "unknown";
+  return matches.length === 1 ? matches[0].start : "unknown";
 }
