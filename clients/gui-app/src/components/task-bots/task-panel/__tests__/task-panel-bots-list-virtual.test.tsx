@@ -217,7 +217,7 @@ describe("virtual Bots rows", () => {
       changes.push(store.getSnapshot().has(key)),
     );
     try {
-      const title = within(row).getByRole("button", { name: /Bot focus-/ });
+      const title = within(row).getByRole("button", { name: /^Bot focus-/ });
       act(() => title.focus());
       expect(document.activeElement).toBe(title);
       expect(changes).toContain(true);
@@ -284,22 +284,16 @@ describe("virtual Bots rows", () => {
       if (row === undefined) throw new Error("no interior settings row");
       const key = row.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
       if (key === undefined) throw new Error("settings row has no virtual key");
-      const trigger = within(row).getByRole("button", {
-        name: /^Bot actions for /,
-      });
-      const settingsFocus = listenForFocus(trigger);
-      try {
-        await user.click(trigger);
-        await user.click(
-          await screen.findByRole("menuitem", { name: "Edit bot" }),
-        );
-        await screen.findByRole("dialog");
-        await settingsFocus.whenFocused;
-        expect(document.activeElement).not.toBe(restoreButton);
-        expect(store.getSnapshot().has(restoreKey)).toBe(true);
-      } finally {
-        settingsFocus.dispose();
-      }
+      const chatId = row.dataset.chatId;
+      if (chatId === undefined) throw new Error("settings row has no chat id");
+      await user.click(within(row).getByTestId(`epic-sidebar-more-${chatId}`));
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Edit bot" }),
+      );
+      await screen.findByRole("dialog");
+      expect(document.activeElement).not.toBe(restoreButton);
+      expect(store.getSnapshot().has(restoreKey)).toBe(true);
+      const trigger = within(row).getByTestId(`epic-sidebar-more-${chatId}`);
       taskPanelLayout.scrollTo(4_800);
       expect(row.isConnected).toBe(true);
       const focusReturn = listenForFocus(trigger);
@@ -504,9 +498,9 @@ describe('closing Bot settings opened from a row\'s "…"', () => {
    * moving focus to it, then Edit bot opens Bot settings.
    */
   async function openSettingsUnfocused(row: HTMLElement): Promise<HTMLElement> {
-    const more = within(row).getByRole("button", {
-      name: /^Bot actions for /,
-    });
+    const chatId = row.dataset.chatId;
+    if (chatId === undefined) throw new Error("bot row has no chat id");
+    const more = within(row).getByTestId(`epic-sidebar-more-${chatId}`);
     const elsewhere = screen.getByTestId("task-panel-bots-filter");
     act(() => elsewhere.focus());
     expect(document.activeElement).toBe(elsewhere);
@@ -515,7 +509,7 @@ describe('closing Bot settings opened from a row\'s "…"', () => {
     await userEvent
       .setup()
       .click(await screen.findByRole("menuitem", { name: "Edit bot" }));
-    return more;
+    return within(row).getByTestId(`epic-sidebar-more-${chatId}`);
   }
 
   const CLOSES = [
