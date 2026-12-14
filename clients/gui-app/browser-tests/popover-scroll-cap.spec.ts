@@ -1,0 +1,182 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
+
+// Real-layout and real-wheel regression tests for popovers that pin chrome
+// outside an inner scroll list:
+// 1. ResourceMonitorPopover on a short desktop window.
+// 2. ProviderCliCandidatesSection's VersionMenuTrigger inside Settings'
+//    PromotableModalFrame.
+//
+// jsdom lays nothing out, so clipping against `--radix-popover-content-available-height`
+// and native wheel delivery through Radix's modal scroll lock must be verified
+// in Chrome.
+
+interface Box {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
+interface ScrollMetrics {
+  readonly scrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+}
+
+async function requireBox(locator: Locator, label: string): Promise<Box> {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error(`no layout box for ${label}`);
+  return {
+    top: box.y,
+    bottom: box.y + box.height,
+    left: box.x,
+    right: box.x + box.width,
+  };
+}
+
+async function readScroll(locator: Locator): Promise<ScrollMetrics> {
+  return locator.evaluate((element) => ({
+    scrollTop: element.scrollTop,
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+  }));
+}
+
+async function wheelToBottom(
+  page: Page,
+  scroller: Locator,
+  visibleBounds: Box,
+): Promise<ScrollMetrics> {
+  const scrollerBox = await requireBox(scroller, "scroller");
+  const top = Math.max(scrollerBox.top, visibleBounds.top);
+  const bottom = Math.min(scrollerBox.bottom, visibleBounds.bottom);
+  const left = Math.max(scrollerBox.left, visibleBounds.left);
+  const right = Math.min(scrollerBox.right, visibleBounds.right);
+  expect(bottom - top, "visible scroller height").toBeGreaterThan(8);
+  await page.mouse.move(
+    Math.round((left + right) / 2),
+    Math.round((top + bottom) / 2),
+  );
+  await wheelsDelivered(
+    page,
+    Array.from({ length: 12 }, () => ({ deltaX: 0, deltaY: 200 })),
+    1,
+  );
+  await nextFrames(page, 2);
+  return readScroll(scroller);
+}
+
+test.describe("ResourceMonitorPopover on a short viewport", () => {
+  test.use({ viewport: { width: 1024, height: 420 } });
+
+  test("scrolls to the last process row by mouse wheel without clipping past the popover", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("popover-scroll-cap")}?surface=resources`);
+    const trigger = page.getByTestId("resource-monitor-header-button");
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+
+    const popover = page.getByRole("dialog", { name: "Resources" });
+    await expect(popover).toBeVisible();
+    const lastRow = popover.getByText("worker-16", { exact: true });
+    await expect(lastRow).toBeAttached();
+    await nextFrames(page, 3);
+
+    const popoverBox = await requireBox(popover, "resources popover");
+    const scroller = popover.locator("div.overflow-y-auto");
+    const scrollerBox = await requireBox(scroller, "resources list scroller");
+
+    expect(popoverBox.bottom).toBeLessThanOrEqual(420 + 1);
+    expect(scrollerBox.bottom).toBeLessThanOrEqual(popoverBox.bottom + 1);
+
+    const before = await readScroll(scroller);
+    expect(before.scrollHeight).toBeGreaterThan(before.clientHeight);
+    expect(before.scrollTop).toBe(0);
+
+    const after = await wheelToBottom(page, scroller, popoverBox);
+    expect(after.scrollTop).toBeGreaterThan(0);
+    expect(after.scrollTop + after.clientHeight).toBeGreaterThanOrEqual(
+      after.scrollHeight - 2,
+    );
+
+    const lastRowBox = await requireBox(lastRow, "last worker row");
+    expect(lastRowBox.top).toBeGreaterThanOrEqual(popoverBox.top - 1);
+    expect(lastRowBox.bottom).toBeLessThanOrEqual(popoverBox.bottom + 1);
+
+    const heading = popover.getByRole("heading", { name: "Resources" });
+    const headingBox = await requireBox(heading, "Resources heading");
+    expect(headingBox.top).toBeGreaterThanOrEqual(popoverBox.top - 1);
+  });
+});
+
+test.describe("VersionMenuTrigger inside Settings modal", () => {
+  test.use({ viewport: { width: 1024, height: 640 } });
+
+  test("stays inside the modal bounds and reaches the last version by mouse wheel", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("popover-scroll-cap")}?surface=version-menu`);
+    const modal = page.locator('[data-slot="dialog-content"]');
+    await expect(modal).toBeVisible();
+
+    const trigger = page.getByRole("button", { name: "opencode CLI version" });
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+
+    const popover = page.locator('[data-slot="popover-content"]');
+    await expect(popover).toBeVisible();
+    const panel = popover.getByTestId("provider-pack-version-manager");
+    await expect(panel).toBeVisible();
+    await nextFrames(page, 3);
+
+    const modalBox = await requireBox(modal, "settings modal");
+    const popoverBox = await requireBox(popover, "version menu popover");
+    expect(popoverBox.top).toBeGreaterThanOrEqual(modalBox.top - 1);
+    expect(popoverBox.bottom).toBeLessThanOrEqual(modalBox.bottom + 1);
+
+    const sharedLine = popover.getByTestId("provider-pack-shared-line");
+    const sharedLineBox = await requireBox(
+      sharedLine,
+      "version manager shared banner",
+    );
+    expect(sharedLineBox.top).toBeGreaterThanOrEqual(popoverBox.top - 1);
+
+    const footer = popover.getByText("Auto-download updates");
+    const footerBox = await requireBox(footer, "version manager footer");
+    expect(footerBox.bottom).toBeLessThanOrEqual(popoverBox.bottom + 1);
+
+    const list = panel.locator("ul");
+    const listBox = await requireBox(list, "version list");
+    expect(listBox.bottom).toBeLessThanOrEqual(popoverBox.bottom + 1);
+
+    const before = await readScroll(list);
+    expect(before.scrollHeight).toBeGreaterThan(before.clientHeight);
+    expect(before.scrollTop).toBe(0);
+
+    const visibleBounds: Box = {
+      top: Math.max(popoverBox.top, modalBox.top),
+      bottom: Math.min(popoverBox.bottom, modalBox.bottom),
+      left: Math.max(popoverBox.left, modalBox.left),
+      right: Math.min(popoverBox.right, modalBox.right),
+    };
+    const after = await wheelToBottom(page, list, visibleBounds);
+    expect(after.scrollTop).toBeGreaterThan(0);
+    expect(after.scrollTop + after.clientHeight).toBeGreaterThanOrEqual(
+      after.scrollHeight - 2,
+    );
+
+    const lastVersion = list.getByText("2.1.0", { exact: true });
+    const lastVersionBox = await requireBox(lastVersion, "last version row");
+    expect(lastVersionBox.top).toBeGreaterThanOrEqual(listBox.top - 1);
+    expect(lastVersionBox.bottom).toBeLessThanOrEqual(listBox.bottom + 1);
+
+    const footerAfter = await requireBox(
+      footer,
+      "version manager footer after wheel",
+    );
+    expect(footerAfter.bottom).toBeLessThanOrEqual(popoverBox.bottom + 1);
+  });
+});

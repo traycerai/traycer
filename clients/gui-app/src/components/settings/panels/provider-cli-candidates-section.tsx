@@ -1514,16 +1514,12 @@ function VersionMenuTrigger({
         container={dialogContainer ?? undefined}
         collisionBoundary={dialogContainer ?? undefined}
         collisionPadding={8}
-        // Bounded in BOTH axes. Width was already viewport-derived; height was
-        // not, and the list is `managedVersions.available` in full - every
-        // published version plus every retained install. Past the dialog's
-        // collision boundary the older rows and their Use / Delete controls
-        // were simply unreachable, because `overflow-hidden` clips rather than
-        // scrolls. The panel scrolls its own list, so its banners and its
-        // auto-download footer stay put. This cap is now the outer of two -
-        // the list carries its own, tighter one - and remains the binding
-        // constraint only when the banners and a long notice are all present.
-        className="flex max-h-[min(70vh,32rem)] w-[min(90vw,26rem)] flex-col overflow-hidden"
+        // Bounded in BOTH axes and clamped to Radix's available height inside
+        // the dialog collision boundary, because passing an unprefixed `max-h-*`
+        // displaces `PopoverContent`'s own available-height cap. The panel
+        // scrolls its own list (`min-h-0 overflow-y-auto`), so banners and the
+        // auto-download footer stay inside the modal bounds when space is tight.
+        className="flex max-h-[min(var(--radix-popover-content-available-height,70vh),70vh,32rem)] w-[min(90vw,26rem)] flex-col overflow-hidden"
       >
         {data.kind === "unavailable" ? (
           <div className="px-4 py-3" data-testid="version-manager-unavailable">
