@@ -323,6 +323,7 @@ export interface IpcPerWindowState
     | void
     | Promise<PerWindowStateUpdateAcknowledgement | void>;
   clear(windowId: string): void;
+  closeWindow(windowId: string, survivors: readonly string[]): void;
   on(event: "change", listener: (change: PerWindowStateChange) => void): void;
   off(event: "change", listener: (change: PerWindowStateChange) => void): void;
 }

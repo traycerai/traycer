@@ -1727,7 +1727,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     // In-memory snapshot is gone -> get falls back to the empty snapshot.
     expect(perWindowState.get("window-a")).toEqual(empty);
     // Disk entry removed via the store.
-    expect(deleteSpy).toHaveBeenCalledWith("window-a");
+    expect(deleteSpy).toHaveBeenCalledWith("window-a", false);
     // The change event carries the empty snapshot.
     expect(emitted).toEqual([empty]);
 
@@ -1787,7 +1787,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     perWindowState.clear("window-a");
     expect(origins).toEqual(["update", "clear"]);
     // Durable delete still happens on clear (IPC only suppresses the push).
-    expect(deleteSpy).toHaveBeenCalledWith("window-a");
+    expect(deleteSpy).toHaveBeenCalledWith("window-a", false);
     expect(perWindowState.get("window-a")).toEqual({
       revision: 0,
       epicTabs: [],

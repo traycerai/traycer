@@ -534,7 +534,7 @@ describe("DesktopStateStore across an account switch", () => {
       () => true,
     );
     expect(restoredIds(first.store)).toEqual([]);
-    first.store.deleteWindowSnapshot("shared");
+    first.store.deleteWindowSnapshot("shared", false);
     await first.store.flush();
     first.stop();
 
@@ -607,7 +607,7 @@ describe("DesktopStateStore with a file it could not read", () => {
       cause: { code: "EIO" },
     });
     expect(await readFile(filePath, "utf8")).toBe(before);
-    store.deleteWindowSnapshot("window-a");
+    store.deleteWindowSnapshot("window-a", false);
 
     await store.flush();
     expect(await reopenedNames(filePath)).toEqual({ "window-b": "Bravo" });

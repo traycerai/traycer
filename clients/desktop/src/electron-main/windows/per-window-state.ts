@@ -2785,11 +2785,89 @@ export class PerWindowState {
     }
   }
 
+  /**
+   * A window closed while others stay open. Its drafts are often the only
+   * copy (a moved or device-only draft has no other), so they go, closed, to
+   * the first surviving window of the same account, where Drafts lists them.
+   * With no such window the account keeps them under this window. A draft
+   * whose Send or move holds it stays with that operation.
+   */
+  closeWindow(windowId: string, survivors: readonly string[]): void {
+    if (this.handOffClosingDrafts(windowId, survivors)) this.clear(windowId);
+    else this.clearWindow(windowId, true);
+  }
+
+  /** Answers whether the closing window's drafts are all accounted for. */
+  private handOffClosingDrafts(
+    windowId: string,
+    survivors: readonly string[],
+  ): boolean {
+    const binding = this.landingBindings.get(windowId);
+    if (this.accounts !== null && (binding === undefined || !this.isLandingBound(windowId)))
+      return false;
+    const moving = new Set(this.pendingLandingMoves.values());
+    const drafts = this.reconcileLandingSnapshot(
+      this.storedSnapshot(windowId),
+      "store",
+    ).landingDrafts.filter(({ id }) => {
+      const owner = this.transferredDrafts.get(id);
+      return (
+        !moving.has(id) &&
+        (owner === undefined || owner.windowId === windowId) &&
+        this.handsOff(windowId, id)
+      );
+    });
+    if (drafts.length === 0) return true;
+    const target = survivors.find(
+      (id) =>
+        id !== windowId &&
+        (this.accounts === null ||
+          (this.isLandingBound(id) &&
+            this.landingBindings.get(id)?.accountId === binding?.accountId)),
+    );
+    if (target === undefined) return false;
+    const destination = this.storedSnapshot(target);
+    const present = new Set(destination.landingDrafts.map(({ id }) => id));
+    const handed = drafts
+      .filter(({ id }) => !present.has(id))
+      .map((draft) => ({ ...draft, closedOnThisDevice: true as const }));
+    // A row keeps its incarnation; only its holder changes.
+    for (const { id, ownershipEpoch } of handed)
+      if (ownershipEpoch !== undefined)
+        this.transferredDrafts.set(id, {
+          windowId: target,
+          epoch: ownershipEpoch,
+        });
+    void this.commitSnapshots(
+      {
+        [target]: {
+          ...destination,
+          revision: (destination.revision ?? 0) + 1,
+          landingDrafts: [...destination.landingDrafts, ...handed],
+        },
+      },
+      null,
+    ).catch(() => undefined);
+    return true;
+  }
+
+  /** A draft no Send or retirement holds; its own path decides the rest. */
+  private handsOff(windowId: string, draftId: string): boolean {
+    return (
+      this.landingDraftMoveAdmission(windowId, draftId) === "live" &&
+      this.delivered?.hasPendingRetirement?.(draftId) !== true
+    );
+  }
+
   clear(windowId: string): void {
+    this.clearWindow(windowId, false);
+  }
+
+  private clearWindow(windowId: string, keepLanding: boolean): void {
     this.snapshots.delete(windowId);
     this.landingBindings.delete(windowId);
     this.projectedOrganizationWindows.delete(windowId);
-    this.store?.deleteWindowSnapshot(windowId);
+    this.store?.deleteWindowSnapshot(windowId, keepLanding);
     // Local listeners (e.g. the menu controller) still observe the wipe so they
     // rebuild; the IPC forwarder drops `origin: "clear"` before it can reach a
     // renderer, so a still-alive window is never handed an empty snapshot.

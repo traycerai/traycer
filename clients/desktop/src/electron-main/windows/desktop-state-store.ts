@@ -1724,13 +1724,23 @@ export class DesktopStateStore {
     });
   }
 
-  deleteWindowSnapshot(windowId: string): void {
+  /** `keepLanding` keeps the mounted account's drafts under this window. */
+  deleteWindowSnapshot(windowId: string, keepLanding: boolean): void {
     const windows: Record<string, PerWindowSnapshot> = {
       ...this.payload.windows,
     };
     const sections = { ...this.payload.landingByAccount };
     const owner = this.landingOwner;
+    // Only rows are kept; a window with none goes as any closed window does.
+    const kept = keepLanding && this.landingIsolated
+      ? keptLandingRows(
+          splitLandingSnapshot(windows[windowId] ?? emptyPerWindowSnapshot())
+            .landing,
+          owner === null ? undefined : sections[owner]?.windows[windowId],
+        )
+      : null;
     if (
+      kept === null &&
       this.landingIsolated &&
       owner !== null &&
       sections[owner] !== undefined
@@ -1741,8 +1751,20 @@ export class DesktopStateStore {
       sections[owner] = { ...section, windows: landing };
     }
     const retained =
-      this.landingIsolated && this.retainsLandingWindow(windowId);
-    if (retained) windows[windowId] = emptyPerWindowSnapshot();
+      this.landingIsolated &&
+      (kept !== null || this.retainsLandingWindow(windowId));
+    // The writer rebuilds the mounted section from these rows, so the window
+    // keeps them, with nothing else, until its account mounts it again.
+    if (retained)
+      windows[windowId] = {
+        ...emptyPerWindowSnapshot(),
+        ...(kept === null
+          ? {}
+          : {
+              landingDrafts: kept.landingDrafts,
+              landingPlacements: [...kept.placements],
+            }),
+      };
     else delete windows[windowId];
     this.payload = {
       ...this.payload,
@@ -3214,6 +3236,15 @@ function hasLandingRows(snapshot: PerWindowSnapshot): boolean {
   return (
     snapshot.landingDrafts.length > 0 || snapshot.activeLandingDraftId !== null
   );
+}
+
+/** The rows a closing window keeps: its own, else its account section's. */
+function keptLandingRows(
+  live: AccountLandingWindow,
+  saved: AccountLandingWindow | undefined,
+): AccountLandingWindow | null {
+  if (live.landingDrafts.length > 0) return live;
+  return saved !== undefined && saved.landingDrafts.length > 0 ? saved : null;
 }
 
 function splitLandingSnapshot(snapshot: PerWindowSnapshot): {
