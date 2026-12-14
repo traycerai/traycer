@@ -61,6 +61,7 @@ declare global {
       } | null;
       readonly reset: () => void;
       readonly mountSecondInactivePane: () => void;
+      readonly resolvePublicationRedirect: () => void;
     };
   }
 }
@@ -436,6 +437,122 @@ test.describe("wide pane", () => {
         .toEqual([tile]);
     });
   }
+
+  test("backspacing from zero hits at root re-ranks before selecting so Enter opens the top match", async ({
+    page,
+  }) => {
+    await openPage(page, openerUrl("lone", "dark"));
+
+    await searchField(page).fill("agents runningx");
+    await expect(page.getByText("No matches")).toBeVisible();
+
+    await page.keyboard.press("Backspace");
+    await expect(searchField(page)).toHaveValue("agents running");
+    await expect(option(page, /^Workers → Running worker/)).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.__paneOpenerGridProbe?.tiles().map((t) => t.id) ?? [],
+        ),
+      )
+      .toEqual(["worker-running"]);
+  });
+
+  test("backspacing from zero hits on Threads re-ranks before selecting so Enter opens the top match", async ({
+    page,
+  }) => {
+    await openPage(page, openerUrl("lone", "dark"));
+    await option(page, "Threads").click();
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Threads");
+
+    await searchField(page).fill("closedx");
+    await expect(page.getByText("No matches")).toBeVisible();
+
+    await page.keyboard.press("Backspace");
+    await expect(searchField(page)).toHaveValue("closed");
+    await expect(option(page, /^Closed thread/)).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.__paneOpenerGridProbe?.tiles().map((t) => t.id) ?? [],
+        ),
+      )
+      .toEqual(["thread-closed"]);
+  });
+
+  test("hovering an option in an inactive split never steals focus from the active pane", async ({
+    page,
+  }) => {
+    await openPage(page, openerUrl("lone", "dark"));
+    await page.keyboard.type("file");
+    await expect(searchField(page)).toBeFocused();
+
+    await page.evaluate(() =>
+      window.__paneOpenerGridProbe?.mountSecondInactivePane(),
+    );
+    await expect(page.getByTestId("pane-opener")).toHaveCount(2);
+
+    const secondPane = page.getByTestId("pane-opener").nth(1);
+    const secondInput = secondPane.getByRole("combobox", {
+      name: "Open into pane",
+    });
+    await secondPane.getByRole("option", { name: "Worker office" }).hover();
+    await page.keyboard.press("s");
+
+    await expect(searchField(page)).toBeFocused();
+    await expect(searchField(page)).toHaveValue("files");
+    await expect(secondInput).toHaveValue("");
+  });
+
+  test("delayed publication redirect re-indexes a thread's parent bot while filtering", async ({
+    page,
+  }) => {
+    await openPage(page, `${openerUrl("lone", "dark")}&delayedfork=1`);
+    await option(page, "Threads").click();
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Threads");
+
+    await searchField(page).fill("Incumbent");
+    await expect(option(page, /^Incumbent/)).toBeVisible();
+    await expect(option(page, /^Incumbent/)).toContainText("Release helper");
+
+    await page.evaluate(() =>
+      window.__paneOpenerGridProbe?.resolvePublicationRedirect(),
+    );
+    await expect(option(page, /^Incumbent/)).toContainText("Zyzzbot");
+
+    await searchField(page).fill("Zyzzbot");
+    await expect(
+      option(page, /^Incumbent/).and(page.locator('[aria-selected="true"]')),
+    ).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.__paneOpenerGridProbe?.tiles().map((t) => t.id) ?? [],
+        ),
+      )
+      .toEqual(["post-1"]);
+
+    await page.evaluate(() => window.__paneOpenerGridProbe?.reset());
+    await expect(option(page, "Bots")).toBeVisible();
+    await option(page, "Threads").click();
+    await searchField(page).fill("Release helper");
+    await expect(option(page, /^Incumbent/)).toHaveCount(0);
+  });
+
+  test("a whitespace-only root query keeps the full categorized grid unfiltered", async ({
+    page,
+  }) => {
+    await openPage(page, openerUrl("lone", "dark"));
+
+    await searchField(page).fill("        ");
+
+    await expect(page.locator('[data-opener-layout="grid"]')).toBeVisible();
+    await expect(option(page, "Files")).toBeVisible();
+    await expect(option(page, /.*/)).toHaveCount(12);
+  });
 });
 
 test.describe("split pane", () => {
@@ -530,13 +647,8 @@ test.describe("phone", () => {
     await option(page, "Bots").tap();
     const back = page.getByRole("button", { name: "Back" });
     const backBox = await rect(back);
-    expect(backBox.height).toBe(40);
-    const twoRem = await page.evaluate(
-      () =>
-        2 *
-        Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
-    );
-    expect(Math.abs(backBox.width - twoRem)).toBeLessThan(0.5);
+    expect(backBox.width).toBeGreaterThanOrEqual(43.5);
+    expect(backBox.height).toBeGreaterThanOrEqual(43.5);
     await expect(searchField(page)).not.toBeFocused();
   });
 });

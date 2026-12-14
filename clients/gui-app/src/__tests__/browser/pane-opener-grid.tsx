@@ -91,6 +91,7 @@ interface PaneOpenerGridProbe {
   } | null;
   readonly reset: () => void;
   readonly mountSecondInactivePane: () => void;
+  readonly resolvePublicationRedirect: () => void;
 }
 
 declare global {
@@ -106,6 +107,7 @@ const CHROME: Chrome =
   CHROME_PARAM === "split" || CHROME_PARAM === "phone" ? CHROME_PARAM : "lone";
 const RECOVERY = params.get("recovery") !== "0";
 const LONG_HOST = params.get("longhost") === "1";
+const DELAYED_FORK = params.get("delayedfork") === "1";
 
 useSettingsStore.getState().setTheme(THEME);
 // The app's own root font size (`ThemeProvider`), which every rem in the
@@ -136,6 +138,9 @@ useAuthStore.setState({
 recordNegotiatedHostManifest(HOST_ID, {
   ...manifestOf(BRANCH_COMPUTER_METHODS, {
     "epic.listCloudChats": { major: 1, minor: 3 },
+    ...(DELAYED_FORK
+      ? { "epic.listChatPublicationTargets": { major: 1, minor: 0 } }
+      : {}),
   }),
   ...(RECOVERY
     ? {
@@ -287,6 +292,41 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
       ownerUserId: VIEWER_ID,
     },
   }),
+  ...(DELAYED_FORK
+    ? [
+        cloudRow("bot-release", "Zyzzbot", {
+          chatKind: "bot",
+          isOwnedByViewer: true,
+          ownerHostId: OTHER_HOST_ID,
+          identity: {
+            taskId: EPIC_ID,
+            chatId: "bot-release",
+            ownerUserId: VIEWER_ID,
+          },
+        }),
+        cloudRow("bot-fork-clone", "Release helper", {
+          chatKind: "bot",
+          isOwnedByViewer: true,
+          ownerHostId: HOST_ID,
+          identity: {
+            taskId: EPIC_ID,
+            chatId: "bot-fork-clone",
+            ownerUserId: VIEWER_ID,
+          },
+        }),
+        cloudRow("post-1", "Incumbent", {
+          chatKind: "thread",
+          threadOf: "bot-release",
+          isOwnedByViewer: true,
+          ownerHostId: OTHER_HOST_ID,
+          identity: {
+            taskId: EPIC_ID,
+            chatId: "post-1",
+            ownerUserId: VIEWER_ID,
+          },
+        }),
+      ]
+    : []),
 ];
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -335,6 +375,12 @@ SESSION.store.setState({
     allIds: CHATS.map((entry) => entry.id),
     byId: Object.fromEntries(CHATS.map((entry) => [entry.id, entry])),
   },
+  ...(DELAYED_FORK
+    ? {
+        chatRecordListAuthoritative: true,
+        chatPublicationRedirectRevisionSupported: false,
+      }
+    : {}),
 });
 SESSION.store.setState({
   artifacts: {
@@ -446,10 +492,30 @@ const fixtureRemoteFetcher: RemoteHostFetcher = () =>
     kind: "hosts",
     entries: LONG_HOST ? [LONG_HOST_ENTRY] : [],
   });
+const PUBLICATION_REDIRECT_RESPONSE = {
+  redirected: [{ chatId: "bot-release", publicationChatId: "bot-fork-clone" }],
+};
+let publicationRedirectResolved = false;
+const pendingPublicationRedirects: (() => void)[] = [];
+
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "pane-opener-grid",
   extra: {
     "epic.listCloudChats": () => Promise.resolve({ chats: [...CLOUD_ROWS] }),
+    ...(DELAYED_FORK
+      ? {
+          "epic.listChatPublicationTargets": () => {
+            if (publicationRedirectResolved) {
+              return Promise.resolve(PUBLICATION_REDIRECT_RESPONSE);
+            }
+            return new Promise((resolve) => {
+              pendingPublicationRedirects.push(() => {
+                resolve(PUBLICATION_REDIRECT_RESPONSE);
+              });
+            });
+          },
+        }
+      : {}),
   },
 });
 
@@ -486,6 +552,13 @@ window.__paneOpenerGridProbe = {
   mountSecondInactivePane: () => {
     secondPane.mounted = true;
     for (const listener of secondPane.listeners) listener();
+  },
+  resolvePublicationRedirect: () => {
+    publicationRedirectResolved = true;
+    while (pendingPublicationRedirects.length > 0) {
+      const release = pendingPublicationRedirects.shift();
+      release?.();
+    }
   },
 };
 
