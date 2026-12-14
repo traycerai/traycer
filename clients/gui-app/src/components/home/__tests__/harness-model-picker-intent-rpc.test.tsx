@@ -13,12 +13,27 @@ const systemTabModalMock = vi.hoisted(() => ({
   close: vi.fn(),
   setSection: vi.fn(),
 }));
+const reachabilityMock = vi.hoisted(() => ({ hostId: null as string | null }));
 const providersQueryMock = vi.hoisted(() => ({
   providers: [] as ReadonlyArray<ProviderCliState>,
+  reads: [] as Array<string | null>,
+  read: null as
+    | ((hostId: string | null) => Promise<{ providers: ReadonlyArray<ProviderCliState> }>)
+    | null,
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => systemTabModalMock,
 }));
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/agent/use-host-reachability")>();
+  return {
+    ...actual,
+    useHostReachability: (hostId: string) =>
+      hostId === reachabilityMock.hostId
+        ? { status: "reachable", hostLabel: "Mock target" }
+        : actual.useHostReachability(hostId),
+  };
+});
 vi.mock("@/components/home/pickers/terminal-account-first-mention", () => ({
   TerminalAccountFirstMention: () => null,
 }));
@@ -76,31 +91,58 @@ interface QueryActivity {
   readonly subscribed: boolean;
 }
 
-vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersList: (activity: QueryActivity) => ({
-    data: activity.enabled
-      ? { providers: providersQueryMock.providers }
-      : undefined,
-    isPending: false,
-    isError: false,
-    isFetching: false,
-  }),
-  useProvidersListForClient: (
-    _client: string | null,
-    activity: QueryActivity,
-  ) => ({
-    data: activity.enabled
-      ? { providers: providersQueryMock.providers }
-      : undefined,
-    isPending: false,
-    isError: false,
-    isFetching: false,
-  }),
-}));
+vi.mock("@/hooks/providers/use-providers-list-query", async () => {
+  const { useQuery } = await import("@tanstack/react-query");
+  const { providersListQueryKey } = await import(
+    "@/lib/query-keys/providers-query-keys"
+  );
 
-// `runTargetHostId` is always `null` in this suite's fixtures (see
-// `renderPickerWithFixture`), so this mirrors the real hook's `null` branch
-// exactly: fall back to the app-wide default host's client
+  function usableHostClient(
+    client: unknown,
+  ): { readonly getActiveHostId: () => string } | null {
+    if (
+      typeof client !== "object" ||
+      client === null ||
+      !("getActiveHostId" in client) ||
+      typeof client.getActiveHostId !== "function"
+    ) {
+      return null;
+    }
+    const getActiveHostId = client.getActiveHostId;
+    return { getActiveHostId: () => getActiveHostId.call(client) };
+  }
+
+  function useList(client: unknown, activity: QueryActivity) {
+    const hostId = usableHostClient(client)?.getActiveHostId() ?? null;
+    return useQuery({
+      queryKey:
+        hostId === null
+          ? ["providers.list", "no-host"]
+          : providersListQueryKey(hostId),
+      queryFn: async ({ signal }) => {
+        void signal;
+        providersQueryMock.reads.push(hostId);
+        if (providersQueryMock.read !== null) {
+          return providersQueryMock.read(hostId);
+        }
+        return { providers: providersQueryMock.providers };
+      },
+      enabled: activity.enabled,
+      staleTime: 15 * 60 * 1_000,
+    });
+  }
+
+  return {
+    useProvidersList: (activity: QueryActivity) =>
+      useList(hostBindingMock.current?.hostClient, activity),
+    useProvidersListForClient: (client: unknown, activity: QueryActivity) =>
+      useList(client, activity),
+  };
+});
+
+// Most fixtures leave `runTargetHostId` null, so this mirrors the real hook's
+// `null` branch: fall back to the app-wide default host's client. The cold
+// sign-in regression supplies an explicit target host to pin that path.
 // (`hostBindingMock.current?.hostClient`, the same real `HostClient` over a
 // `MockHostMessenger` the suite's RPC-count assertions depend on) rather than
 // a bare sentinel string. The picker now threads this client straight into
@@ -110,7 +152,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 // in this file before this fix.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
-    hostId === null
+    hostId === null || hostId === mockLocalHostEntry.hostId
       ? (hostBindingMock.current?.hostClient ?? null)
       : { getActiveHostId: () => hostId },
   useHostDirectoryEntryForHostId: (_hostId: string | null): null => null,
@@ -244,7 +286,9 @@ vi.mock("react-virtuoso", async () => {
 });
 
 const hostBindingMock = vi.hoisted(() => ({
-  current: null as { readonly hostClient: unknown } | null,
+  current: null as {
+    readonly hostClient: { readonly getActiveHostId: () => string };
+  } | null,
 }));
 vi.mock("@/lib/host/runtime", () => ({
   useHostBinding: () => hostBindingMock.current,
@@ -294,6 +338,7 @@ import {
   type ListGuiHarnessesResponse,
 } from "@traycer/protocol/host/index";
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
+import { providerSignedOutMessage } from "@traycer/protocol/host/provider-display";
 import type {
   ProviderCliState,
   ProviderProfile,
@@ -302,6 +347,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { HeldTimers } from "@/lib/host/test-support/held-timers";
 import { createAppQueryClient } from "@/lib/query-client";
+import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { HarnessModelPicker } from "@/components/home/pickers/harness-model-picker";
 import { HARNESS_CATALOG_REFRESH_AFTER_MS } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
@@ -497,6 +543,7 @@ function createPickerRpcFixture(
   options: {
     readonly refuseProfileModels?: boolean;
     readonly profileModelsErrorMessage?: string;
+    readonly ambientModelsErrorMessage?: string;
   },
 ): PickerRpcFixture {
   const calls: RpcCallLog = { listModels: [], listCommands: [] };
@@ -537,10 +584,16 @@ function createPickerRpcFixture(
             const profileId = params.profileId ?? null;
             calls.listModels.push({ harnessId: params.harnessId, profileId });
             if (
-              params.profileId !== null &&
+              profileId !== null &&
               options.profileModelsErrorMessage !== undefined
             ) {
               throw new Error(options.profileModelsErrorMessage);
+            }
+            if (
+              profileId === null &&
+              options.ambientModelsErrorMessage !== undefined
+            ) {
+              throw new Error(options.ambientModelsErrorMessage);
             }
             const nth = calls.listModels.filter(
               (entry) =>
@@ -626,8 +679,9 @@ function commandProfiles(
 function renderPickerWithFixture(
   fixture: PickerRpcFixture,
   selection: HarnessModelSelection,
+  runTargetHostId: string | null = null,
 ): ComposerToolbarStore {
-  return renderPickerWithActivity(fixture, selection, true).store;
+  return renderPickerWithActivity(fixture, selection, true, runTargetHostId).store;
 }
 
 interface ActivityPickerHandle {
@@ -640,6 +694,7 @@ function renderPickerWithActivity(
   fixture: PickerRpcFixture,
   selection: HarnessModelSelection,
   surfaceActive: boolean,
+  runTargetHostId: string | null = null,
 ): ActivityPickerHandle {
   const store = createComposerToolbarStore({
     purpose: "run",
@@ -671,7 +726,7 @@ function renderPickerWithActivity(
             disabled={false}
             registerActivation={false}
             createProfileHostId={null}
-            runTargetHostId={null}
+            runTargetHostId={runTargetHostId}
             profileAdmission={null}
             terminalLoginSurface={null}
             embedding={null}
@@ -732,6 +787,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
   afterEach(() => {
     vi.useRealTimers();
     hostBindingMock.current = null;
+    reachabilityMock.hostId = null;
     cleanup();
     useKeybindingStore.getState().resetAll();
     useComposerHarnessMemoryStore.getState().resetForTests();
@@ -742,6 +798,8 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     systemTabModalMock.close.mockReset();
     systemTabModalMock.setSection.mockReset();
     providersQueryMock.providers = [];
+    providersQueryMock.reads = [];
+    providersQueryMock.read = null;
   });
 
   beforeEach(() => {
@@ -1063,6 +1121,96 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
 
     expect(countFor(fixture.calls.listModels, "opencode")).toBe(0);
     expect(countFor(fixture.calls.listCommands, "opencode")).toBe(0);
+  });
+
+  it("refreshes a held cold run-target providers list after ambient sign-out and keeps the exact host sign-in action", async () => {
+    const targetHostId = mockLocalHostEntry.hostId;
+    reachabilityMock.hostId = targetHostId;
+    vi.setSystemTime(new Date(1_000));
+    let releaseInitial: ((response: { providers: ReadonlyArray<ProviderCliState> }) => void) | null = null;
+    let firstReadSettled = false;
+    const initialRead = new Promise<{ providers: ReadonlyArray<ProviderCliState> }>((resolve) => {
+      releaseInitial = resolve;
+    });
+    void initialRead.then(() => {
+      firstReadSettled = true;
+    });
+    providersQueryMock.providers = [];
+    providersQueryMock.read = async () => {
+      if (providersQueryMock.reads.length === 1) return initialRead;
+      return {
+        providers: [
+          {
+            ...codexProviderWithProfiles(),
+            profiles: [],
+            localSignIn: { status: "signed-out", needsSignIn: true },
+          },
+        ],
+      };
+    };
+    const fixture = createPickerRpcFixture([harnessEntry("codex", true)], {
+      ambientModelsErrorMessage: providerSignedOutMessage("codex"),
+    });
+    const defaults = fixture.queryClient.getDefaultOptions();
+    fixture.queryClient.setDefaultOptions({
+      ...defaults,
+      queries: { ...defaults.queries, retry: false },
+    });
+    renderPickerWithFixture(
+      fixture,
+      defaultSelection("codex"),
+      targetHostId,
+    );
+    await openPickerByTriggerName(/^Select model/);
+
+    await waitFor(() => {
+      expect(fixture.calls.listModels).toContainEqual({
+        harnessId: "codex",
+        profileId: null,
+      });
+    });
+    await waitFor(() => {
+      const modelsQuery = fixture.queryClient
+        .getQueryCache()
+        .getAll()
+        .find((query) => query.queryKey[2] === "agent.gui.listModels");
+      expect(modelsQuery?.state.errorUpdatedAt).toBeGreaterThan(0);
+    });
+    await waitFor(() => {
+      expect(providersQueryMock.reads).toEqual([targetHostId, targetHostId]);
+    });
+    await waitFor(() => {
+      expect(fixture.queryClient.getQueryData(providersListQueryKey(targetHostId))).toMatchObject({
+        providers: [{ localSignIn: { status: "signed-out", needsSignIn: true } }],
+      });
+    });
+    expect(firstReadSettled).toBe(false);
+    expect(providersQueryMock.reads.every((hostId) => hostId === targetHostId)).toBe(true);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    expect(systemTabModalMock.openSettings).toHaveBeenCalledWith({
+      section: "providers",
+      resetToGeneral: false,
+      tab: null,
+      draft: null,
+      hostId: null,
+    });
+    expect(useProvidersFocusStore.getState()).toMatchObject({
+      focusHostId: targetHostId,
+      focusTargetHostId: targetHostId,
+      startSignIn: true,
+    });
+
+    await openPickerByTriggerName(/^Select model/);
+    if (releaseInitial === null) throw new Error("the held providers.list read was not created");
+    releaseInitial({ providers: [] });
+    await waitFor(() => {
+      expect(fixture.queryClient.getQueryData(providersListQueryKey(targetHostId))).toMatchObject({
+        providers: [{ localSignIn: { status: "signed-out", needsSignIn: true } }],
+      });
+    });
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(providersQueryMock.reads).toEqual([targetHostId, targetHostId]);
   });
 
   it("shows an account-specific host update state when the host refuses profile model reads", async () => {
