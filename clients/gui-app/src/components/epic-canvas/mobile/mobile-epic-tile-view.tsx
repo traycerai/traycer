@@ -261,7 +261,7 @@ function MobileTiles(props: MobileEpicTileViewProps) {
           is not by itself a decision to show anything. Whether a report is
           ever presented is the strip's call, and it gates on `isMobileApp()`
           so the row stays absent on desktop exactly as it always has been. */}
-        <MobileTabSwitcherMount tabId={tabId} />
+        <MobileTabSwitcherMount epicId={epicId} tabId={tabId} />
       </MobileTilePane>
       {secondary === null ? null : (
         <MobileTilePane

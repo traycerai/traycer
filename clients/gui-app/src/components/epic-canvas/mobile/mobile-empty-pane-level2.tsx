@@ -20,7 +20,7 @@ export function MobileEmptyPaneLevel2(props: {
     return (
       <>
         {children}
-        <MobileTabSwitcherMount tabId={tabId} />
+        <MobileTabSwitcherMount epicId={epicId} tabId={tabId} />
         {/* The front tab's header carries the panel; with no tile it is here. */}
         <MobileTaskPanelDrawer
           epicId={epicId}
