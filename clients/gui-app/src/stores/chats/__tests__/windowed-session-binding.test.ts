@@ -6241,7 +6241,9 @@ describe("a person's reaction a windowed snapshot does not show", () => {
     );
   }
 
-  function windowedAtTail(): ReturnType<typeof windowedSnapshot> {
+  function windowedAtTail(): Parameters<
+    ChatStreamCallbacks["onWindowedSnapshot"]
+  >[0] {
     return windowedSnapshot({
       epoch: 1,
       rowCount: 40,
