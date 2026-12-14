@@ -1338,10 +1338,17 @@ function readerEndArrivalProven(input: {
   const residual = geometry.scrollTop - travel.accountedTop;
   const shift = readerEndShift(list, candidate);
   if (shift === null) return false;
+  // Only movement shared by the target and accounted origin translates both
+  // into the same frame. Unrelated list writes cannot reduce required travel.
+  const accountedShift = travel.accountedTop - candidate.scrollTopAtGesture;
+  const sharedShift =
+    Math.sign(shift) *
+    Math.min(Math.abs(shift), Math.max(0, Math.sign(shift) * accountedShift));
   const requiredTravel = Math.max(
     0,
     endScrollTopOf(candidate.targetContentEnd, geometry, shift) -
-      candidate.scrollTopAtGesture,
+      candidate.scrollTopAtGesture -
+      sharedShift,
   );
   if (
     residual > CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
@@ -4892,7 +4899,8 @@ export function useChatTimelineFollowLatch(
     const handleWheel = (event: WheelEvent): void => {
       // A canceled wheel scrolls nothing (a history swipe's opening tick is
       // canceled before it reaches here).
-      if (event.deltaY === 0 || event.defaultPrevented) return;
+      if (concealedRef.current || event.deltaY === 0 || event.defaultPrevented)
+        return;
       const direction = event.deltaY > 0 ? "toward-end" : "away-from-end";
       // The wheel scrolls a nested element, not the transcript: no gesture
       // of the transcript's, and no arm waiting for a scroll that will not
@@ -4986,7 +4994,7 @@ export function useChatTimelineFollowLatch(
     // (only their input can chain one out; the frame's own programmatic
     // scrolls are contained in the frame); it departs like any pan.
     const handleFrameScrollGesture = (event: Event): void => {
-      if (!(event instanceof CustomEvent)) return;
+      if (concealedRef.current || !(event instanceof CustomEvent)) return;
       const detail: unknown = event.detail;
       const wheel =
         typeof detail === "object" &&

@@ -368,6 +368,34 @@ function makeHeldCommandListRef(
 describe("useChatTimelineFollowLatch", () => {
   let shim: ScrollableNodeShim;
 
+  it("keeps follow detached when an iframe wheel arrives after concealment without scrolling", () => {
+    const node = shim.makeNode({
+      scrollTop: 300,
+      scrollHeight: 1000,
+      clientHeight: 500,
+    });
+    const onFollowIntentChange = vi.fn();
+    const { result } = renderHook(() =>
+      useChatTimelineFollowLatch(makeFakeListRef(node), false, true, {
+        ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+        onFollowIntentChange,
+      }),
+    );
+    result.current.setConcealed(true);
+    shim.setGeometry(node, { scrollTop: 500 });
+    expect(
+      onFollowIntentChange,
+      "still detached before the relayed wheel",
+    ).not.toHaveBeenCalledWith(true);
+    node.dispatchEvent(
+      new CustomEvent(SANDBOX_SCROLL_GESTURE_EVENT, {
+        bubbles: true,
+        detail: { direction: "toward-end", source: "wheel" },
+      }),
+    );
+    expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+  });
+
   /** The list remeasuring rows above the view: it moves the view to keep the
    *  content under it still, and announces that write, as its visible-content
    *  adjustment does. */
@@ -7489,6 +7517,116 @@ describe("useChatTimelineFollowLatch", () => {
             ([following]) => following === true,
           ),
         ).toBe(readerTravel);
+      },
+    );
+
+    it("credits one first wheel report through announced tail growth", () => {
+      const { node, listRef, onFollowIntentChange } = mountDetachedReader();
+
+      // Rows grow above the reader. The list carries the reader and tail by
+      // the same 300px before the original wheel reports its own travel.
+      listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + SHIFT_PX);
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 700 + SHIFT_PX,
+        scrollHeight: 1500 + SHIFT_PX,
+      });
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+
+      shim.setGeometry(node, { scrollTop: 1000 + SHIFT_PX });
+      fireNativeScroll(node);
+
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+    });
+
+    it("retires unreported shifted wheel travel when a reader is concealed", () => {
+      const { node, listRef, result, onFollowIntentChange } =
+        mountDetachedReader();
+      listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + SHIFT_PX);
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 700 + SHIFT_PX,
+        scrollHeight: 1500 + SHIFT_PX,
+      });
+      result.current.setConcealed(true);
+      shim.setGeometry(node, {
+        scrollTop: 0,
+        scrollHeight: 0,
+        clientHeight: 0,
+      });
+      fireNativeScroll(node);
+      shim.setGeometry(node, {
+        scrollTop: 1000 + SHIFT_PX,
+        scrollHeight: 1500 + SHIFT_PX,
+        clientHeight: 500,
+      });
+      result.current.setConcealed(false);
+      fireNativeScroll(node);
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+
+      node.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 40, bubbles: true }),
+      );
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+    });
+
+    it.each(["direct", "relayed"] as const)(
+      "withholds a delayed %s wheel while a concealed node retains its dimensions",
+      (source) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountDetachedReader();
+        listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + SHIFT_PX);
+        fireAnnouncedListAdjust(node, {
+          scrollTop: 1000 + SHIFT_PX,
+          scrollHeight: 1500 + SHIFT_PX,
+        });
+        result.current.setConcealed(true);
+        const send = () => {
+          if (source === "direct")
+            node.dispatchEvent(
+              new WheelEvent("wheel", { deltaY: 120, bubbles: true }),
+            );
+          else
+            node.dispatchEvent(
+              new CustomEvent(SANDBOX_SCROLL_GESTURE_EVENT, {
+                bubbles: true,
+                detail: { direction: "toward-end", source: "wheel" },
+              }),
+            );
+        };
+        send();
+        expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+        result.current.setConcealed(false);
+        expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+        send();
+        expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+      },
+    );
+
+    it.each([
+      { offset: 50, tail: 300, proves: true },
+      { offset: 100, tail: 300, proves: true },
+      { offset: -50, tail: 300, proves: true },
+      { offset: -50, tail: -50, proves: true },
+      { offset: -20, tail: -50, proves: true },
+      { offset: 200, tail: -50, proves: false },
+      { offset: 300, tail: 50, proves: false },
+      { offset: 350, tail: 50, proves: false },
+    ])(
+      "isolates reader travel with announced offset $offset and tail shift $tail",
+      ({ offset, tail, proves }) => {
+        const { node, listRef, onFollowIntentChange } = mountDetachedReader();
+        listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + tail);
+        fireAnnouncedListAdjust(node, {
+          scrollTop: 700 + offset,
+          scrollHeight: 1500 + tail,
+        });
+        expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+
+        shim.setGeometry(node, { scrollTop: 1000 + tail });
+        fireNativeScroll(node);
+
+        expect(
+          onFollowIntentChange.mock.calls.some(([value]) => value === true),
+        ).toBe(proves);
       },
     );
 
