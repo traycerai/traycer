@@ -10,7 +10,7 @@ import {
   seedUnconfirmedMarked,
 } from "./marked-pending-send-harness";
 import { describe, expect, it } from "vitest";
-import { act, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 
 describe("an unconfirmed marked send its landing left behind", () => {
   it("goes back to Drafts after a reload, with its record gone", async () => {
@@ -89,6 +89,9 @@ describe("an unconfirmed marked send its landing left behind", () => {
     expect(main.commits).toBe(0);
     expect(main.drafts.size).toBe(0);
     expect(main.raw(row.pendingKey)).not.toBe("null");
+    // Its task holds the message: the strip offers nothing to take it back.
+    expect(screen.queryByTestId("pending-sandbox-send")).toBeNull();
+    expect(screen.queryByTestId("sandbox-refusal-cancel")).toBeNull();
   });
 
   it("keeps a send while the lookup cannot tell, and returns it once the task is proven absent", async () => {
