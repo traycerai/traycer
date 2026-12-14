@@ -73,7 +73,7 @@ import {
   parseSystemTabOverlayView,
   withOverlayCleared,
 } from "@/lib/system-tab-overlay-search";
-import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { isSettingsModalAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
 export {
@@ -601,11 +601,12 @@ function sameQueuedLocation(
 
 /**
  * Whether Settings shows as the modal rather than the routed page: on a window
- * wider than a phone, once the app is up and the modal's host is mounted. A
- * blocked startup keeps the routed page, the one form of Settings it can show.
+ * wider than a phone, once the app is up past the host-readiness gate
+ * (`isSettingsModalAvailable`). A gated startup keeps the routed page, the one
+ * form of Settings the gate lets through.
  */
-function settingsShowsAsModal(): boolean {
-  return !isMobileViewport() && getSystemTabModalApi() !== null;
+export function settingsShowsAsModal(): boolean {
+  return !isMobileViewport() && isSettingsModalAvailable();
 }
 
 /**

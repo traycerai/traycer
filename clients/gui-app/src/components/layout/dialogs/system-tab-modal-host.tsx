@@ -13,7 +13,11 @@ import {
   useSettingsPageBecomesModal,
   type SystemModalActive,
 } from "@/stores/tabs/use-system-tab-modal";
-import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import {
+  setSettingsModalAvailable,
+  setSystemTabModalApi,
+} from "@/stores/tabs/system-tab-modal-bridge";
+import { useDefaultHostGateOpen } from "@/components/layout/use-default-host-gate-open";
 import {
   overlayConsumesEscape,
   overlayMeta,
@@ -38,6 +42,16 @@ import { useRulesEditLifetime } from "@/components/settings/panels/permissions/r
 export function SystemTabModalHost(): ReactNode {
   const modal = useSystemTabModalController();
   useSystemTabModalRefreshGuard();
+  // Mounted on Settings' routed page too, which the readiness gate lets
+  // through while it holds the rest of the app: Settings becomes the modal
+  // only once the gate would let an ordinary route through.
+  const gateOpen = useDefaultHostGateOpen();
+  useEffect(() => {
+    setSettingsModalAvailable(gateOpen);
+    return () => {
+      setSettingsModalAvailable(false);
+    };
+  }, [gateOpen]);
   useSettingsPageBecomesModal();
   const open = modal.active !== null;
   const editingTheme = useThemeLibraryStore((state) => state.draft !== null);

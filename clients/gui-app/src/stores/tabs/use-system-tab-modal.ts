@@ -29,10 +29,12 @@ import {
   activateTabIntent,
   dropSettingsTab,
   settingsModalReplacesPath,
+  settingsShowsAsModal,
   tabNavigationController,
   type TabNavigationIntent,
 } from "@/lib/tab-navigation";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { useSettingsModalAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { beginRulesEditHandoff } from "@/components/settings/panels/permissions/rules-edit-store";
 import {
   parseSystemTabOverlayView,
@@ -105,12 +107,15 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       // reads the same intent whichever surface mounts it. A call with
       // neither clears what an earlier one left unconsumed.
       armSettingsOpenIntent(opts);
-      // On phones the two-pane modal never opens: settings is only the
-      // full-page drill-down. Every modal entry point (user menu, deep-links,
-      // the bridge for palette/keybindings) funnels through here, so this one
-      // gate routes them all to `/settings` (the section list) or straight to
-      // the requested section. History keeps its modal on every viewport.
-      if (isMobileViewport()) {
+      // The modal opens only on a window wider than a phone once the app is up
+      // past the host-readiness gate (`settingsShowsAsModal`). Otherwise
+      // Settings is its routed page: the phone's drill-down, or the page a
+      // gated startup lets through. Every modal entry point (user menu,
+      // deep-links, the bridge for palette/keybindings) funnels through here,
+      // so this one gate routes them all to `/settings` (the section list) or
+      // straight to the requested section. History keeps its modal on every
+      // viewport.
+      if (!settingsShowsAsModal()) {
         // No `search` reducer: leaving the current route drops the overlay
         // params on its own, and the settings routes carry no search schema.
         if (opts.section !== null) {
@@ -510,10 +515,11 @@ export function useSystemTabModalRefreshGuard(): void {
 
 /**
  * The phone's Settings page on a window that is not a phone's, once the app is
- * up (mounted in `<SystemTabModalHost />`, behind the readiness gate, and
- * acting only once this window's tabs have hydrated): a window widened past
- * the phone width while showing it, a launch that restored its route, or a
- * blocked startup's Settings page when the gate opens. A wide window shows
+ * up past the host-readiness gate (`useSettingsModalAvailable`; the bypass that
+ * shows the routed Settings page does not count) and this window's tabs have
+ * hydrated: a window widened past the phone width while showing it, a launch
+ * that restored its route, or a gated startup's Settings page when the gate
+ * opens. Mounted in `<SystemTabModalHost />`. A wide window shows
  * Settings only as the modal, so the page becomes the modal on the same
  * section, and a Settings page held out of sight (a background tab, a split's
  * pane) is dropped without opening anything.
@@ -539,12 +545,13 @@ export function useSettingsPageBecomesModal(): void {
   const settingsPageHeld = useTabsStore(
     (state) => state.systemTabs.settings !== null,
   );
+  const appUp = useSettingsModalAvailable();
   const router = useRouter();
   const wasMobileRef = useRef(isMobile);
   useEffect(() => {
     const widened = wasMobileRef.current && !isMobile;
     wasMobileRef.current = isMobile;
-    if (isMobile || !hydrated) return;
+    if (isMobile || !hydrated || !appUp) return;
     if (!isSettingsPath(pathname)) {
       if (settingsPageHeld) dropSettingsTab();
       return;
@@ -568,7 +575,7 @@ export function useSettingsPageBecomesModal(): void {
       showModal();
     });
     router.history.go(-steps);
-  }, [hydrated, isMobile, pathname, router, settingsPageHeld]);
+  }, [appUp, hydrated, isMobile, pathname, router, settingsPageHeld]);
 }
 
 /**
