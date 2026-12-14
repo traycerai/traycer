@@ -7,7 +7,10 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { captureConfirmedLandingSource } from "@/lib/persist/confirmed-landing-source";
-import type { ConfirmedLandingDraftSource } from "@traycer-clients/shared/landing-send-operations";
+import {
+  HELD_LANDING_SEND_DEADLINE_MS,
+  type ConfirmedLandingDraftSource,
+} from "@traycer-clients/shared/landing-send-operations";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
@@ -177,6 +180,7 @@ import {
   decideAtDeadline,
   rememberTaskEnvironment,
   startLandingSendDeadline,
+  waitForDeadlineReadiness,
   type LandingSendDeadline,
 } from "@/lib/epics/held-landing-sends";
 import {
@@ -295,7 +299,10 @@ function stagedSubmissionCurrent(args: LandingComposerSubmitArgs): boolean {
 function startablePreparedSubmission(
   args: LandingComposerSubmitArgs,
   attempt: DraftSubmissionAttempt,
-): { readonly editor: ComposerPromptEditorHandle; readonly runtime: DraftRuntime } | null {
+): {
+  readonly editor: ComposerPromptEditorHandle;
+  readonly runtime: DraftRuntime;
+} | null {
   if (!stagedSubmissionCurrent(args)) return null;
   const { editor } = args;
   if (editor === null) return null;
@@ -1839,9 +1846,7 @@ export function useLandingComposerActions(
           }
         };
         const ownerAtSend = ():
-          | LandingOwnerTeam
-          | null
-          | Promise<LandingOwnerTeam | null> =>
+          LandingOwnerTeam | null | Promise<LandingOwnerTeam | null> =>
           landingOwnerStateOf(attempt.draftId) === "settled"
             ? args.owner
             : ownerForCreate(activeHostId, args.owner);
@@ -2831,28 +2836,44 @@ export function useLandingComposerActions(
       // A create that may have reached the host is decided by looking the
       // task up: found, it is placed; not found, the message goes back.
       const settleUnknownCreate = async (): Promise<void> => {
-        if (dispatchUserId === null || !currentDesktopIssue()) return;
-        const outcome = await decideAtDeadline(
-          {
-            accountId: dispatchUserId,
-            hostId,
-            epicId,
-            lookupBudget: "landing",
-          },
-          {
-            clientFor: (lookupHostId) =>
-              lookupHostId === hostId ? placement.client : null,
-          },
-          Date.now() + 1_000,
-        ).catch(() => "deadline-given-up" as const);
-        if (!sameAccount()) return;
-        if (outcome === "landed")
-          await settleCreated(
-            args.owner === null
-              ? { kind: "person" }
-              : { kind: "team", teamId: args.owner.teamId },
+        if (dispatchUserId === null) return;
+        const target = {
+          accountId: dispatchUserId,
+          hostId,
+          epicId,
+          lookupBudget: "landing" as const,
+        };
+        const deps = {
+          clientFor: (lookupHostId: string) =>
+            lookupHostId === hostId ? placement.client : null,
+        };
+        const readyBy = Date.now() + HELD_LANDING_SEND_DEADLINE_MS;
+        // Only a proven absence returns the message: a lookup that cannot
+        // tell keeps the pending record, which its driver looks up again.
+        const attempt = async (): Promise<void> => {
+          if (!currentDesktopIssue()) return;
+          const outcome = await decideAtDeadline(target, deps, readyBy).catch(
+            () => "deadline-given-up" as const,
           );
-        else await returnUnissued();
+          if (!sameAccount()) return;
+          if (outcome === "landed")
+            await settleCreated(
+              args.owner === null
+                ? { kind: "person" }
+                : { kind: "team", teamId: args.owner.teamId },
+            );
+          else if (outcome === "deadline-absent") await returnUnissued();
+          else if (outcome === "awaiting-readiness") {
+            await waitForDeadlineReadiness(
+              target,
+              deps,
+              readyBy,
+              new AbortController().signal,
+            );
+            await attempt();
+          }
+        };
+        await attempt();
       };
       const launch = async (): Promise<void> => {
         if (desktop !== undefined) {

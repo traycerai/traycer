@@ -1,6 +1,7 @@
 // The harness installs the desktop bridge before the stores load: keep it first.
 import {
   main,
+  mocks,
   mount,
   publishAccountBinding,
   endLanding,
@@ -9,7 +10,7 @@ import {
   seedUnconfirmedMarked,
 } from "./marked-pending-send-harness";
 import { describe, expect, it } from "vitest";
-import { waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 
 describe("an unconfirmed marked send its landing left behind", () => {
   it("goes back to Drafts after a reload, with its record gone", async () => {
@@ -70,5 +71,47 @@ describe("an unconfirmed marked send its landing left behind", () => {
     });
     expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
     expect(main.raw(row.pendingKey)).toBe("null");
+  });
+
+  it("keeps a send whose task exists, with no draft", async () => {
+    mocks.taskLookup = "found";
+    const row = await seedUnconfirmedMarked();
+    publishAccountBinding();
+    endLanding(row);
+    await reloadFromMain();
+    mount();
+    await waitFor(() => {
+      expect(mocks.taskLookups).toBe(1);
+    });
+    // The lookup's answer settles inside React's flush.
+    await act(() => Promise.resolve());
+
+    expect(main.commits).toBe(0);
+    expect(main.drafts.size).toBe(0);
+    expect(main.raw(row.pendingKey)).not.toBe("null");
+  });
+
+  it("keeps a send while the lookup cannot tell, and returns it once the task is proven absent", async () => {
+    mocks.taskLookup = null;
+    const row = await seedUnconfirmedMarked();
+    publishAccountBinding();
+    endLanding(row);
+    await reloadFromMain();
+    mount();
+    await waitFor(() => {
+      expect(mocks.taskLookups).toBe(1);
+    });
+    // The lookup's answer settles inside React's flush.
+    await act(() => Promise.resolve());
+    expect(main.commits).toBe(0);
+    expect(main.raw(row.pendingKey)).not.toBe("null");
+
+    mocks.taskLookup = "confirmed-absent";
+    publishAccountBinding();
+
+    await waitFor(() => {
+      expect(main.commits).toBe(1);
+    });
+    expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
   });
 });
