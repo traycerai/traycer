@@ -114,9 +114,7 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   // sent - the turn is stopping, an approval is pending, an attachment is
   // still being prepared - Stop shows, as it does on desktop, so Stop is never
   // out of reach during a turn.
-  const showsSend =
-    activeTurnStatus === null ||
-    (phone && activeTurnStatus !== "stopping" && canSubmit);
+  const sendsMidTurn = phone && activeTurnStatus !== "stopping" && canSubmit;
   const stopHeldNow = useSyncExternalStore(
     subscribeStopHold,
     readStopHold,
@@ -125,16 +123,7 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   const touchSlop = phone && activeTurnStatus !== null;
 
   const button =
-    !showsSend && activeTurnStatus !== null ? (
-      <StopButton
-        activeTurnStatus={activeTurnStatus}
-        disabled={(phone && stopHeldNow) || stopDisabled || onStopTurn === null}
-        onPress={() => {
-          onStopTurn?.();
-        }}
-        touchSlop={touchSlop}
-      />
-    ) : (
+    activeTurnStatus === null || sendsMidTurn ? (
       <SendButton
         canSubmit={canSubmit}
         attachmentPending={attachmentPending}
@@ -144,6 +133,15 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
         }}
         disabledHint={disabledHint}
         queueing={activeTurnStatus !== null}
+        touchSlop={touchSlop}
+      />
+    ) : (
+      <StopButton
+        activeTurnStatus={activeTurnStatus}
+        disabled={(phone && stopHeldNow) || stopDisabled || onStopTurn === null}
+        onPress={() => {
+          onStopTurn?.();
+        }}
         touchSlop={touchSlop}
       />
     );
