@@ -15,6 +15,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
  * THE VIEW EYE IN A COMPOSER FOOTER ROW (New task), in real Chrome.
