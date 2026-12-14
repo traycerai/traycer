@@ -15,6 +15,7 @@ import {
   type HostDispatchAdmission,
 } from "@/hooks/host/use-host-query";
 import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
+import { patchSuccessfulProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -58,17 +59,18 @@ export function useProvidersSetProfileEnabledForClient(
           return { hostId: null, previousEnabled: undefined };
         }
         const queryKey = providersListQueryKey(capturedHostId);
-        await queryClient.cancelQueries({ queryKey, exact: true });
-        const previous =
-          queryClient.getQueryData<ProvidersListResponse>(queryKey);
+        if (queryClient.getQueryState(queryKey)?.status === "success")
+          await queryClient.cancelQueries({ queryKey, exact: true });
+        const previous = patchSuccessfulProvidersList(
+          queryClient,
+          capturedHostId,
+          (current) => setProfileEnabled(current, variables, variables.enabled),
+        );
         const previousEnabled = previous?.providers
           .find((provider) => provider.providerId === variables.providerId)
           ?.profiles.find(
             (profile) => profile.profileId === variables.profileId,
           )?.enabled;
-        queryClient.setQueryData<ProvidersListResponse>(queryKey, (current) =>
-          setProfileEnabled(current, variables, variables.enabled),
-        );
         return { hostId: capturedHostId, previousEnabled };
       },
       onError: (error, variables, context) => {
@@ -78,9 +80,8 @@ export function useProvidersSetProfileEnabledForClient(
           context?.hostId !== undefined &&
           previousEnabled !== undefined
         ) {
-          queryClient.setQueryData<ProvidersListResponse>(
-            providersListQueryKey(context.hostId),
-            (current) => setProfileEnabled(current, variables, previousEnabled),
+          patchSuccessfulProvidersList(queryClient, context.hostId, (current) =>
+            setProfileEnabled(current, variables, previousEnabled),
           );
         }
         toastFromHostError(error, "Couldn't update profile availability.");
@@ -135,11 +136,10 @@ function isSetProfileEnabledRequest(
 }
 
 function setProfileEnabled(
-  current: ProvidersListResponse | undefined,
+  current: ProvidersListResponse,
   variables: RequestOfMethod<HostRpcRegistry, "providers.setProfileEnabled">,
   enabled: boolean,
-): ProvidersListResponse | undefined {
-  if (current === undefined) return current;
+): ProvidersListResponse {
   return {
     ...current,
     providers: current.providers.map((provider) =>
