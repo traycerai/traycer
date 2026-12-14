@@ -2828,6 +2828,106 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
     },
   );
 
+  it("reads B's admitted projection again when the first read after B binds fails", async () => {
+    const main = await DesktopStateTestMain.create();
+    const fake = createDesktopWindowsBridge();
+    const authBefore = useAuthStore.getState();
+    const accountBindingBefore = preferenceStorage.boundAccountPreferences();
+    const draftId = "admitted-after-failed-read";
+    main.setSignedIn("account-b", "synthetic-account-b");
+    await preferenceStorage.openDesktopPreferences(main.bridge);
+    const admission = main.admissions.current();
+    const projection: DesktopPerWindowSnapshot = {
+      ...emptyPerWindowSnapshot(),
+      landingDrafts: [
+        {
+          id: draftId,
+          content: landingDesktopContent("synthetic content after a failed read"),
+          selection: null,
+          lastTouchedAt: 1,
+          settings: null,
+          workspace: null,
+          closed: false,
+        },
+      ],
+      activeLandingDraftId: draftId,
+      activeRoute: `/draft/${draftId}`,
+      landingAdmissionId: admission.admissionId,
+      revision: 1,
+    };
+    let failNextRead = false;
+    const bridge: DesktopWindowsBridge = {
+      ...fake.bridge,
+      perWindowState: {
+        ...fake.bridge.perWindowState,
+        get: () => {
+          if (!failNextRead) return Promise.resolve(projection);
+          failNextRead = false;
+          return Promise.reject(new Error("synthetic read failure"));
+        },
+      },
+    };
+
+    try {
+      preferenceStorage.bindAccountPreferences({
+        accountId: "account-a",
+        legacyEmail: null,
+      });
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "account-a",
+          userName: "Account A",
+          email: "account-a-contact",
+        },
+        contextMetadata: { userId: "account-a", username: "Account A" },
+      });
+      render(
+        <RunnerHostProvider runnerHost={createRunnerHostWithWindows(bridge)}>
+          <WindowsBridgeProvider>
+            <HydrationProbe />
+            <LandingDraftVisibilityProbe draftId={draftId} />
+          </WindowsBridgeProvider>
+        </RunnerHostProvider>,
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId("hydration-state").textContent).toBe(
+          "hydrated",
+        );
+      });
+      expect(screen.getByTestId("account-draft-tab").textContent).toBe(
+        "hidden",
+      );
+
+      failNextRead = true;
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "account-b",
+          userName: "Account B",
+          email: "account-b-contact",
+        },
+        contextMetadata: { userId: "account-b", username: "Account B" },
+      });
+      preferenceStorage.bindAccountPreferences({
+        accountId: "account-b",
+        legacyEmail: null,
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("account-draft-tab").textContent).toBe(
+          draftId,
+        );
+      });
+      expect(failNextRead).toBe(false);
+    } finally {
+      cleanup();
+      preferenceStorage.bindAccountPreferences(accountBindingBefore);
+      useAuthStore.setState(authBefore, true);
+      await main.close();
+    }
+  });
+
   it("keeps a live edit and its owed projection through a same-account view renewal while preferences reload", async () => {
     const main = await DesktopStateTestMain.create();
     const diskPath = join(main.directory, "desktop-windows.json");
