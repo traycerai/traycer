@@ -133,6 +133,8 @@ function defineTests(mode: Mode, phone: Phone): void {
       .getByTestId("mobile-task-list")
       .locator('[data-section-new="env-acme"]');
     await expect(plus).toBeVisible();
+    await plus.scrollIntoViewIfNeeded();
+    await nextFrames(page, 2);
 
     const { x, y } = await centreOf(plus);
     await page.mouse.click(x, y);
