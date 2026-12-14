@@ -18,6 +18,10 @@ interface PlayProbe {
   readonly addSecondThreadOnBoardA: () => void;
   readonly makeBoardBThreadOlder: () => void;
   readonly rewriteBoardA: () => void;
+  readonly holdBoardReloadRead: () => void;
+  readonly isBoardReloadReadHeld: () => boolean;
+  readonly releaseBoardReloadRead: () => void;
+  readonly publishStampedBoardA: () => boolean;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -26,6 +30,13 @@ interface PlayProbe {
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
+}
+interface PinWatchResult {
+  readonly frames: number;
+  readonly missingFrames: number;
+}
+interface PinWatcherWindow extends Window {
+  __stopPinWatcher?: () => PinWatchResult;
 }
 
 function board(page: Page, title: string) {
@@ -1356,6 +1367,126 @@ test.describe("the comment draft composer", () => {
       0,
     );
     await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+test.describe("existing pins while a board's text reloads", () => {
+  test("existing pins on a board stay visible throughout a first comment's in-place adoption and text reload", async ({
+    page,
+  }) => {
+    await open(page);
+    const tokenBefore = await tokenOf(page, "A");
+    const existingPin = page.locator('[data-comment-pin="thread-a"]');
+    await expect(existingPin).toBeVisible();
+
+    await commentsToggle(page).click();
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+
+    const frame = page.locator('iframe[title="A"]');
+    const frameBox = await frame.boundingBox();
+    if (frameBox === null) throw new Error("board A has no box");
+    const unmarked = await board(page, "A")
+      .locator("#unmarked")
+      .evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return {
+          x: rect.x + rect.width / 2,
+          y: rect.y + rect.height / 2,
+          viewportWidth: innerWidth,
+        };
+      });
+    const scale = frameBox.width / unmarked.viewportWidth;
+    await page.mouse.click(
+      frameBox.x + unmarked.x * scale,
+      frameBox.y + unmarked.y * scale,
+    );
+
+    const dialog = page.getByRole("dialog", { name: "New comment" });
+    await expect(dialog).toBeVisible();
+    await dialog
+      .locator('[contenteditable="true"]')
+      .fill("First comment on an unmarked element");
+
+    // Watch every painted frame from before submit until the reloaded text is
+    // in: both the gap after `adoptInsertedTid` advances the served hash and
+    // the read of the new bytes must keep board A's existing pin on screen.
+    await page.evaluate(() => {
+      let running = true;
+      let frames = 0;
+      let missingFrames = 0;
+      (window as PinWatcherWindow).__stopPinWatcher = () => {
+        running = false;
+        return { frames, missingFrames };
+      };
+      const sample = () => {
+        const pin = document.querySelector('[data-comment-pin="thread-a"]');
+        const rect = pin?.getBoundingClientRect();
+        const visible = rect !== undefined && rect.width > 0 && rect.height > 0;
+        frames += 1;
+        if (!visible) missingFrames += 1;
+        if (running) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+
+    let watched: PinWatchResult | undefined;
+    try {
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.holdBoardReloadRead(),
+      );
+      await dialog
+        .getByRole("button", { name: "Comment", exact: true })
+        .click();
+      await expect(dialog).toHaveCount(0);
+
+      // Phase 1: `adoptInsertedTid` stamped the id into the live page and moved
+      // the served hash ahead, while the host has not reported the new file yet.
+      await expect(board(page, "A").locator("#unmarked")).toHaveAttribute(
+        "data-tid",
+        /.+/,
+      );
+      await nextFrames(page, 6);
+
+      // Phase 2: the host reports the new file and the board's text read runs
+      // while held open so the loading window spans several frames.
+      const published = await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.publishStampedBoardA(),
+      );
+      expect(published).toBe(true);
+      await page.waitForFunction(
+        () =>
+          (window as ProbeWindow).__playProbe?.isBoardReloadReadHeld() === true,
+      );
+      await nextFrames(page, 6);
+
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.releaseBoardReloadRead(),
+      );
+      // Positive completion: the newly posted comment's pin only renders once
+      // the reloaded text carrying its inserted `data-tid` has landed.
+      await expect(
+        page.locator('[data-comment-pin="thread-posted"]'),
+      ).toBeVisible();
+      await nextFrames(page, 2);
+
+      watched = await page.evaluate(() =>
+        (window as PinWatcherWindow).__stopPinWatcher?.(),
+      );
+    } finally {
+      await page.evaluate(() => {
+        (window as ProbeWindow).__playProbe?.releaseBoardReloadRead();
+        (window as PinWatcherWindow).__stopPinWatcher?.();
+      });
+    }
+
+    if (watched === undefined) throw new Error("pin watcher did not report");
+    expect(watched.frames).toBeGreaterThanOrEqual(12);
+    expect(
+      watched.missingFrames,
+      "existing board A pin disappeared while board text reloaded",
+    ).toBe(0);
+    await expect(existingPin).toBeVisible();
+    expect(await tokenOf(page, "A")).toBe(tokenBefore);
   });
 });
 
