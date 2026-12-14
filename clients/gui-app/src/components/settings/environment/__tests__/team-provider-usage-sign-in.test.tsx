@@ -333,6 +333,7 @@ describe("team Providers usage sign-in", () => {
               ...state,
               loginCapability: {
                 ...state.loginCapability,
+                token: state.loginCapability.token ?? null,
                 oauthArgs: [],
                 remoteSafe: {},
               },
@@ -353,8 +354,8 @@ describe("team Providers usage sign-in", () => {
                   kind: "ambient",
                   identity: {
                     email: "local@example.com",
-                    name: null,
                     tier: null,
+                    accountUuid: null,
                   },
                 },
               ],
@@ -442,8 +443,8 @@ describe("team Providers usage sign-in", () => {
               kind: "ambient",
               identity: {
                 email: "local@example.com",
-                name: null,
                 tier: null,
+                accountUuid: null,
               },
             },
           ],
