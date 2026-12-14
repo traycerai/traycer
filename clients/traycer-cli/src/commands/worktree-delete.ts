@@ -35,7 +35,7 @@ import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol"
 import type { StreamSignInVerdict } from "@traycer/protocol/host-transport/stream-session";
 import { readLeaseBearer } from "../../../shared/auth/bearer-source";
 import { hostSignInKey } from "../../../shared/auth/host-token-source";
-import type { WsStreamClient } from "../../../shared/host-transport/ws-stream-client";
+import { WsStreamClient } from "../../../shared/host-transport/ws-stream-client";
 import { WorktreeDeleteBatchStreamClient } from "../../../shared/host-transport/worktree-delete-batch-stream-client";
 import { createCliLocalStreamWebSocketFactory } from "../internal/cli-websocket";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
@@ -46,6 +46,25 @@ import type {
 import { createCliHostCredentialMintFlow } from "../auth/host-credential-mint";
 import { resolveHostAuth } from "../internal/host-auth";
 import { FRAME_TIMEOUT_MS, resolveEndpoint } from "../internal/host-rpc";
+import {
+  isManagedSignIn,
+  managedHostStopped,
+  managedUnavailable,
+  managedWaiting,
+  readManagedHostCredential,
+} from "../internal/managed-host-auth";
+import {
+  PROCESS_AGENT_ENVIRONMENT,
+  readAgentCommandCredential,
+} from "../internal/agent-session-capability";
+import { isValidLocalHostWebsocketUrl } from "../host/pid-metadata";
+import {
+  encodeManagedCliOpen,
+  MANAGED_CLI_NOT_AVAILABLE,
+  MANAGED_CLI_RETRY,
+  MANAGED_CLI_RPC_PATH,
+  MANAGED_CLI_WAITING,
+} from "@traycer/protocol/host/managed-cli-auth";
 import { cliError, CLI_ERROR_CODES, type CliError } from "../runner/errors";
 import type { CommandContext, CommandFn } from "../runner/runner";
 import { writeStderr } from "../runner/std-write";
@@ -147,6 +166,7 @@ async function runWorktreeDelete(
   worktreePath: string,
   ctx: CommandContext,
 ): Promise<WorktreeDeleteOutcome> {
+  if (isManagedSignIn()) return runManagedWorktreeDelete(worktreePath, ctx);
   const auth = await resolveHostAuth("required");
   if (auth === null) throw signedOutCliError();
   const endpoint = await resolveEndpoint();
@@ -162,6 +182,146 @@ async function runWorktreeDelete(
   } finally {
     session.dispose();
   }
+}
+
+/** The transport's user label for the managed open; it names no account. */
+const MANAGED_CLI_STREAM_USER = "managed-cli";
+
+/**
+ * The same delete from this machine's own command line where sign-in is
+ * managed (a sandbox's): the one-target command on the host's managed stream
+ * door, opened with the host's own credential, as `/rpc` calls are. There is
+ * no sign-in to mint, rotate or judge, so it dials once. A host without the
+ * batch method has no managed stream door either, so nothing falls back to
+ * the released stream.
+ */
+async function runManagedWorktreeDelete(
+  worktreePath: string,
+  ctx: CommandContext,
+): Promise<WorktreeDeleteOutcome> {
+  const endpoint = await resolveEndpoint();
+  if (
+    endpoint.websocketUrl === null ||
+    !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
+  )
+    throw managedHostStopped();
+  const stored = await readManagedHostCredential(endpoint, null);
+  // On a team's machine the host acts for no person: the calling agent's own
+  // chat is named by its session capability, as on the managed `/rpc` door.
+  const agent =
+    stored.identity.kind === "team"
+      ? readAgentCommandCredential(PROCESS_AGENT_ENVIRONMENT)
+      : null;
+  const open = encodeManagedCliOpen({
+    token: stored.token,
+    taskCapability:
+      agent?.kind === "capability"
+        ? agent.capability.bearer.getBearerToken()
+        : null,
+  });
+  const url = new URL(endpoint.websocketUrl);
+  url.pathname = MANAGED_CLI_RPC_PATH;
+  const managedEndpoint = { ...endpoint, websocketUrl: url.href };
+  const door: {
+    admitted: boolean;
+    refusal: FatalErrorDetails | null;
+  } = { admitted: false, refusal: null };
+  const client = new WsStreamClient<HostStreamRpcRegistry>({
+    registry: hostStreamRpcRegistry,
+    hostId: endpoint.hostId,
+    userId: MANAGED_CLI_STREAM_USER,
+    endpoint: () => managedEndpoint,
+    bearer: (hostId) =>
+      hostId === endpoint.hostId
+        ? {
+            identity: { userId: MANAGED_CLI_STREAM_USER },
+            getBearerToken: () => open,
+          }
+        : null,
+    door: {
+      admitted: () => {
+        door.admitted = true;
+        return () => {};
+      },
+      refused: (details) => {
+        door.refusal = details;
+      },
+    },
+    auth: null,
+    clock: null,
+    hostCredentialMint: null,
+    onHostCredentialState: null,
+    evidence: NO_TRANSPORT_EVIDENCE,
+    webSocketFactory: createCliLocalStreamWebSocketFactory(),
+    dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
+    openAckTimeoutMs: OPEN_ACK_TIMEOUT_MS,
+    pingIntervalMs: PING_INTERVAL_MS,
+    pongTimeoutMs: PONG_TIMEOUT_MS,
+    initialBackoffMs: INITIAL_BACKOFF_MS,
+    maxBackoffMs: MAX_BACKOFF_MS,
+    clientIdentity: CLI_CLIENT_IDENTITY,
+  });
+  const managedClose = (details: FatalErrorDetails): CliError => {
+    if (details.code === "VERB_NOT_ALLOWED")
+      return managedNotAvailableCliError();
+    const refusal = managedRefusalCliError(details);
+    if (refusal === null)
+      return fatalCloseToCliError(details, endpoint.hostVersion);
+    // After an admitted open the delete may be running: the door's later
+    // refusal of the credential says nothing about it.
+    return door.admitted ? streamDroppedCliError() : refusal;
+  };
+  try {
+    const attempt = await runDeleteCommand(
+      worktreePath,
+      ctx,
+      client,
+      (details) => Promise.resolve(managedClose(details)),
+      managedClose,
+      null,
+    );
+    if (attempt.kind !== "settled") throw managedDeleteUnreachableCliError();
+    if (attempt.error === null)
+      return { deleted: attempt.deleted, declined: attempt.declined };
+    // No open was admitted, so the host started nothing: the worktree is
+    // still there, and the door's last answer says why.
+    if (!door.admitted)
+      throw door.refusal === null
+        ? managedDeleteUnreachableCliError()
+        : managedClose(door.refusal);
+    throw attempt.error;
+  } finally {
+    client.close("worktree-delete-settled");
+  }
+}
+
+/** The managed door's refusals of the credential, in this machine's managed sign-in lines. */
+function managedRefusalCliError(details: FatalErrorDetails): CliError | null {
+  if (details.reason === MANAGED_CLI_WAITING) return managedWaiting();
+  if (details.reason === MANAGED_CLI_RETRY) return managedUnavailable(true);
+  if (details.code === "UNAUTHORIZED") return managedUnavailable(false);
+  return null;
+}
+
+/** The host's policy refused the delete before it started. */
+function managedNotAvailableCliError(): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.AUTH_REJECTED,
+    message: MANAGED_CLI_NOT_AVAILABLE,
+    details: null,
+    exitCode: 1,
+  });
+}
+
+/** The managed stream door never answered: nothing was started. */
+function managedDeleteUnreachableCliError(): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+    message:
+      "traycer: worktree delete could not reach Traycer on this machine - the worktree was not removed. Update Traycer on this machine if it is out of date, then retry.",
+    details: null,
+    exitCode: 1,
+  });
 }
 
 /**
