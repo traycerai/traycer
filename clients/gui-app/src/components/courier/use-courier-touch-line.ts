@@ -41,6 +41,14 @@ export function ownHitArea(size: CourierActionSize): "" | undefined {
   return size === "icon-sm-touch" ? "" : undefined;
 }
 
+/**
+ * A touch screen's strip is a toolbar: its actions are reached from the
+ * bubble and by the arrow keys, never by Tab from elsewhere in the page.
+ */
+export function actionTabIndex(size: CourierActionSize): -1 | undefined {
+  return size === "icon-sm-touch" ? -1 : undefined;
+}
+
 /** What the line a bubble's actions are drawn in tells each of them. */
 export interface CourierActionLine {
   readonly size: CourierActionSize;

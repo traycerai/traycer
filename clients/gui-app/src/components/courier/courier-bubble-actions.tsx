@@ -21,6 +21,7 @@ import {
   CourierActionLineContext,
   useCourierActionLine,
   useCourierTouchLine,
+  actionTabIndex,
   ownHitArea,
   type CourierActionLine,
 } from "@/components/courier/use-courier-touch-line";
@@ -552,6 +553,7 @@ export function CourierBubbleMore(props: {
             size={size}
             aria-label="More"
             data-own-hit-area={ownHitArea(size)}
+            tabIndex={actionTabIndex(size)}
           >
             <MoreHorizontal className="size-3.5" aria-hidden />
           </Button>
@@ -623,6 +625,7 @@ export function BubbleActionButton(props: {
         size={size}
         aria-label={props.label}
         data-own-hit-area={ownHitArea(size)}
+        tabIndex={actionTabIndex(size)}
         onMouseDown={(event) => {
           event.preventDefault();
         }}

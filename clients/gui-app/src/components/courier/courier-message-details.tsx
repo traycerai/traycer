@@ -2,6 +2,7 @@ import { useRef, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
 import {
+  actionTabIndex,
   ownHitArea,
   useCourierActionLine,
   useCourierTouchLine,
@@ -122,6 +123,7 @@ export function CourierMessageDetailsButton(props: {
               openedByPointer.current = false;
             }}
             data-own-hit-area={ownHitArea(size)}
+            tabIndex={actionTabIndex(size)}
           >
             <Info className="size-3.5" aria-hidden />
           </Button>

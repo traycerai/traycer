@@ -109,8 +109,75 @@ function createCourierTouchSelection(): CourierTouchSelection {
   };
 }
 
+/**
+ * The room the docked strip takes at the conversation's foot, which "Jump to
+ * latest" stands above (`--courier-touch-dock` on the layer's parent).
+ */
+interface CourierTouchDock {
+  /** Lifts what stands above the strip by `px`, or lets it down with `null`. */
+  readonly lift: (px: number | null) => void;
+}
+
+/**
+ * The dock as the layer drives it. A lift let down while a press is held
+ * waits for the press to end in its click: a tap on "Jump to latest" lets the
+ * strip go, and the pill must not move from under the finger before its
+ * click lands.
+ */
+interface CourierTouchDockControl extends CourierTouchDock {
+  readonly attach: (root: HTMLElement | null) => void;
+  readonly press: () => void;
+  /** The press is over, or will be in `afterMs`. */
+  readonly settle: (afterMs: number) => void;
+}
+
+/** The longest a tap's click trails its release: a double tap's wait. */
+const CLICK_AFTER_RELEASE_MS = 400;
+
+function createCourierTouchDock(): CourierTouchDockControl {
+  let root: HTMLElement | null = null;
+  let wanted: number | null = null;
+  let pressing = false;
+  let timer: number | null = null;
+  const apply = (): void => {
+    if (root === null) return;
+    if (wanted === null) root.style.removeProperty(DOCK_PROPERTY);
+    else root.style.setProperty(DOCK_PROPERTY, `${String(wanted)}px`);
+  };
+  const clearTimer = (): void => {
+    if (timer !== null) window.clearTimeout(timer);
+    timer = null;
+  };
+  return {
+    lift: (px) => {
+      wanted = px;
+      if (px !== null || !pressing) apply();
+    },
+    attach: (next) => {
+      clearTimer();
+      pressing = false;
+      wanted = null;
+      apply();
+      root = next;
+    },
+    press: () => {
+      clearTimer();
+      pressing = true;
+    },
+    settle: (afterMs) => {
+      clearTimer();
+      timer = window.setTimeout(() => {
+        timer = null;
+        pressing = false;
+        apply();
+      }, afterMs);
+    },
+  };
+}
+
 interface CourierTouchLayerValue {
   readonly selection: CourierTouchSelection;
+  readonly dock: CourierTouchDock;
   /** The layer over the conversation the actions are drawn in. */
   readonly layer: HTMLElement | null;
 }
@@ -132,6 +199,9 @@ const STRIP = "[data-courier-touch-key]";
 const INTERACTIVE =
   'a[href], button, input, textarea, select, summary, [role="button"], [role="link"], [contenteditable="true"]';
 
+/** The button a screen reader opens a message's actions with. */
+const TRIGGER = "data-courier-touch-trigger";
+
 /** A card or menu opened from one of the actions, drawn outside the strip. */
 const POPPER = "[data-radix-popper-content-wrapper]";
 
@@ -152,17 +222,34 @@ const LONG_PRESS_MS = 500;
  * arrow keys, Home and End move along them, and Escape takes them away and
  * returns to the bubble. Tab or Shift+Tab in them takes them away and hands
  * the key back to the bubble, from which the browser moves on as it would,
- * through the message's own links and chips.
+ * through the message's own links and chips. A click with no press before it
+ * (a screen reader's, or a switch's) acts as Enter does.
  */
 export function CourierTouchLayer(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const [selection] = useState(createCourierTouchSelection);
+  const [dock] = useState(createCourierTouchDock);
   const [layer, setLayer] = useState<HTMLDivElement | null>(null);
-  const value = useMemo(() => ({ selection, layer }), [layer, selection]);
+  const value = useMemo(
+    () => ({ selection, dock, layer }),
+    [dock, layer, selection],
+  );
   useLayoutEffect(() => {
     const root = layer?.parentElement ?? null;
     if (layer === null || root === null) return;
+    dock.attach(root);
+    // Ahead of every other listener, so a press is known before anything it
+    // lets go of lets the dock down; over once its click has been handled.
+    const onPressStart = (): void => {
+      dock.press();
+    };
+    const onPressEnd = (): void => {
+      dock.settle(CLICK_AFTER_RELEASE_MS);
+    };
+    const onPressDone = (): void => {
+      dock.settle(0);
+    };
     let pressedAt: number | null = null;
     const onPress = (event: PointerEvent): void => {
       pressedAt = event.timeStamp;
@@ -175,6 +262,7 @@ export function CourierTouchLayer(props: {
       const target = event.target;
       // A press long enough to be a long press selects text, not the message;
       // a click a key or assistive technology made has no press.
+      const pressed = pressedAt !== null;
       const held =
         pressedAt !== null && event.timeStamp - pressedAt > LONG_PRESS_MS;
       pressedAt = null;
@@ -185,26 +273,42 @@ export function CourierTouchLayer(props: {
       if (key === null) return;
       const text = window.getSelection();
       if (text !== null && !text.isCollapsed) return;
-      toggle(selection, key);
+      if (pressed) toggle(selection, key);
+      else activate(selection, key);
     };
     const onKey = (event: KeyboardEvent): void => {
       const target = event.target;
       if (!(target instanceof HTMLElement)) return;
+      // A held Enter or Space acts once: its repeats would press the action
+      // its first press moved to.
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        return;
+      }
       const key = selection.keyOf(target);
       if (key !== null) onBubbleKey(selection, key, event);
       else onStripKey(selection, target, event);
     };
+    window.addEventListener("pointerdown", onPressStart, true);
+    window.addEventListener("pointerup", onPressEnd, true);
+    window.addEventListener("pointercancel", onPressDone, true);
+    window.addEventListener("click", onPressDone);
     root.addEventListener("pointerdown", onPress, true);
     root.addEventListener("pointercancel", onCancel, true);
     root.addEventListener("click", onTap);
     root.addEventListener("keydown", onKey);
     return () => {
+      window.removeEventListener("pointerdown", onPressStart, true);
+      window.removeEventListener("pointerup", onPressEnd, true);
+      window.removeEventListener("pointercancel", onPressDone, true);
+      window.removeEventListener("click", onPressDone);
       root.removeEventListener("pointerdown", onPress, true);
       root.removeEventListener("pointercancel", onCancel, true);
       root.removeEventListener("click", onTap);
       root.removeEventListener("keydown", onKey);
+      dock.attach(null);
     };
-  }, [layer, selection]);
+  }, [dock, layer, selection]);
   return (
     <CourierTouchLayerContext value={value}>
       {props.children}
@@ -230,6 +334,14 @@ function onBubbleKey(
 ): void {
   if (event.key !== "Enter" && event.key !== " ") return;
   event.preventDefault();
+  activate(selection, key);
+}
+
+/**
+ * Shows a message's actions and moves to the first, or takes them away when
+ * they show: a key on the bubble, a screen reader's click, or its button.
+ */
+function activate(selection: CourierTouchSelection, key: string): void {
   if (selection.selected() === key) {
     selection.release(key, "fade");
     return;
@@ -290,9 +402,14 @@ const TOUCH_LINE: CourierActionLine = {
  * or a key opens them, then one strip of 44px targets docked at the foot of
  * the conversation in view, just above the message box, on the sender's side,
  * while the message shows its selection ring. "Jump to latest" stands above
- * it while it shows. A tap on the message again, a tap anywhere else, a
+ * it while it shows. Where the strip would cover a control of the selected
+ * message (a link, a chip, "Show more"), it docks at the top of the
+ * conversation instead. A tap on the message again, a tap anywhere else, a
  * scroll or Escape takes it away; selecting another message moves the ring.
- * Nothing in the list moves for it, and it covers no control.
+ * Nothing in the list moves for it.
+ *
+ * A screen reader finds the actions by a button beside the message, which
+ * opens them as Enter on the message does.
  */
 export function CourierBubbleTouchLine(props: {
   readonly align: "start" | "end";
@@ -307,9 +424,17 @@ export function CourierBubbleTouchLine(props: {
       actions={props.actions}
       bubble={props.bubble}
       selection={context.selection}
+      dock={context.dock}
       layer={context.layer}
     />
   );
+}
+
+/** Where the strip stands: over the conversation's foot, or at its top. */
+interface DockPlace {
+  readonly edge: "bottom" | "top";
+  /** From that edge of the layer, in px. */
+  readonly offset: number;
 }
 
 function TouchLine(props: {
@@ -317,9 +442,10 @@ function TouchLine(props: {
   readonly actions: ReactNode;
   readonly bubble: HTMLElement | null;
   readonly selection: CourierTouchSelection;
+  readonly dock: CourierTouchDock;
   readonly layer: HTMLElement;
 }): ReactNode {
-  const { bubble, selection, layer } = props;
+  const { bubble, selection, dock, layer } = props;
   const key = useId();
   const selected = useSyncExternalStore(
     (listener) => selection.subscribe(key, listener),
@@ -328,9 +454,10 @@ function TouchLine(props: {
   );
   const [fading, setFading] = useState(false);
   const stripRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const entryRef = useRef<CourierTouchEntry | null>(null);
-  // How far above the layer's foot the strip stands, `null` until measured.
-  const [bottom, setBottom] = useState<number | null>(null);
+  // Where the strip stands, `null` until measured.
+  const [place, setPlace] = useState<DockPlace | null>(null);
 
   // Known to the conversation's one set of listeners by its bubble.
   useLayoutEffect(() => {
@@ -360,6 +487,7 @@ function TouchLine(props: {
       target instanceof Node &&
       (bubble.contains(target) ||
         stripRef.current?.contains(target) === true ||
+        triggerRef.current?.contains(target) === true ||
         (target instanceof Element && target.closest(POPPER) !== null));
     const onOutside = (event: PointerEvent): void => {
       if (ours(event.target)) return;
@@ -404,7 +532,7 @@ function TouchLine(props: {
     setFading(
       !selected && selection.leftBy() === "fade" && !prefersReducedMotion(),
     );
-    if (selected) setBottom(null);
+    if (selected) setPlace(null);
   }
   useLayoutEffect(() => {
     if (!fading) return;
@@ -414,32 +542,24 @@ function TouchLine(props: {
   }, [fading, selection]);
 
   // Docked before it paints, just above the message box over the list's foot
-  // (or the keyboard), and again when that changes while it shows. "Jump to
-  // latest" stands above it meanwhile (`--courier-touch-dock`).
+  // (or the keyboard), and again when that or the message changes while it
+  // shows. "Jump to latest" stands above it there meanwhile.
   useLayoutEffect(() => {
     const strip = stripRef.current;
-    const root = layer.parentElement;
-    if (!selected || strip === null || bubble === null || root === null) {
-      return;
-    }
+    if (!selected || strip === null || bubble === null) return;
     const entry = entryRef.current;
     if (entry !== null) entry.strip = strip;
     const scroller = scrollParent(bubble);
+    const group = bubble.closest(BUBBLE_GROUP) ?? bubble;
     const measure = (inCommit: boolean): void => {
-      // A toolbar: its actions are reached from the bubble and by the arrow
-      // keys, never by Tab from elsewhere in the page.
-      for (const button of strip.querySelectorAll("button")) {
-        button.tabIndex = -1;
-      }
-      const next = dockOffset(layer, scroller);
-      root.style.setProperty(
-        DOCK_PROPERTY,
-        `${String(strip.offsetHeight + DOCK_GAP_PX)}px`,
+      const next = dockPlace(layer, strip, group, dockOffset(layer, scroller));
+      dock.lift(
+        next.edge === "bottom" ? strip.offsetHeight + DOCK_GAP_PX : null,
       );
-      if (inCommit) setBottom(next);
+      if (inCommit) setPlace(next);
       else
         flushSync(() => {
-          setBottom(next);
+          setPlace(next);
         });
     };
     const measureNow = (): void => {
@@ -448,64 +568,125 @@ function TouchLine(props: {
     measure(true);
     const sizes = new ResizeObserver(measureNow);
     sizes.observe(layer);
+    sizes.observe(group);
     if (scroller !== null) sizes.observe(scroller);
     const inset = new MutationObserver(measureNow);
     if (scroller !== null) {
       inset.observe(scroller, { attributes: true, attributeFilter: ["style"] });
     }
+    // The actions change while they show (Edit comes or goes, a message the
+    // host stores gains Reply): a key's focus on one that goes moves to the
+    // one of the same name, else to the one in its place, else to the bubble.
+    let focused: { readonly label: string | null; readonly at: number } | null =
+      null;
+    const onFocusIn = (event: FocusEvent): void => {
+      const buttons = [...strip.querySelectorAll("button")];
+      const target = event.target;
+      if (!(target instanceof HTMLButtonElement)) return;
+      const at = buttons.indexOf(target);
+      focused =
+        at < 0 ? null : { label: target.getAttribute("aria-label"), at };
+    };
+    const onFocusOut = (event: FocusEvent): void => {
+      if (event.relatedTarget !== null) focused = null;
+    };
+    const actions = new MutationObserver(() => {
+      const lost = focused;
+      const active = document.activeElement;
+      if (lost !== null && (active === null || active === document.body)) {
+        const buttons = [...strip.querySelectorAll("button")];
+        const same =
+          buttons.find((b) => b.getAttribute("aria-label") === lost.label) ??
+          buttons[Math.min(lost.at, buttons.length - 1)];
+        (same ?? bubble).focus({ preventScroll: true });
+      }
+      measure(false);
+    });
+    actions.observe(strip, { childList: true, subtree: true });
+    strip.addEventListener("focusin", onFocusIn);
+    strip.addEventListener("focusout", onFocusOut);
     const viewport = window.visualViewport;
     viewport?.addEventListener("resize", measureNow);
     viewport?.addEventListener("scroll", measureNow);
     return () => {
       if (entry !== null) entry.strip = null;
-      root.style.removeProperty(DOCK_PROPERTY);
+      dock.lift(null);
       sizes.disconnect();
       inset.disconnect();
+      actions.disconnect();
+      strip.removeEventListener("focusin", onFocusIn);
+      strip.removeEventListener("focusout", onFocusOut);
       viewport?.removeEventListener("resize", measureNow);
       viewport?.removeEventListener("scroll", measureNow);
     };
-  }, [bubble, layer, selected]);
+  }, [bubble, dock, layer, selected]);
 
-  if (!selected && !fading) return null;
-  return createPortal(
-    <CourierActionLineContext value={TOUCH_LINE}>
-      <TooltipsSuppressedProvider value>
-        <div
-          ref={stripRef}
-          data-testid="courier-bubble-line"
-          data-courier-touch-key={key}
-          role="toolbar"
-          aria-label="Message actions"
-          data-placement="docked"
-          onAnimationEnd={() => {
-            if (!selected) setFading(false);
-          }}
-          style={bottom === null ? undefined : { bottom }}
-          className={cn(
-            // Only its opacity moves: the duration below times the fade, and
-            // with no transition of its own the strip would also glide from
-            // where it was measured to where it stands. Its 44px buttons
-            // give it its height.
-            "absolute flex items-center rounded-lg bg-background px-0.75 text-muted-foreground ring-1 ring-input transition-none ring-inset [&_svg]:size-4",
-            // On the sender's side, in from the edge as the rows' own text.
-            props.align === "end" ? "right-4" : "left-4",
-            // Measured before it paints, then docked.
-            bottom === null && "invisible bottom-0",
-            selected
-              ? "pointer-events-auto ease-out motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150"
-              : "pointer-events-none ease-in [animation-fill-mode:forwards] motion-safe:animate-out motion-safe:fade-out-0 motion-safe:duration-100",
-          )}
-        >
-          <div
-            data-testid="courier-bubble-actions"
-            className="flex items-center"
-          >
-            {props.actions}
-          </div>
-        </div>
-      </TooltipsSuppressedProvider>
-    </CourierActionLineContext>,
-    layer,
+  const trigger = (
+    <button
+      ref={triggerRef}
+      type="button"
+      data-courier-touch-trigger=""
+      tabIndex={-1}
+      className="sr-only"
+      aria-label="Message actions"
+      aria-expanded={selected}
+      onClick={() => {
+        activate(selection, key);
+      }}
+    />
+  );
+
+  if (!selected && !fading) return trigger;
+  return (
+    <>
+      {trigger}
+      {createPortal(
+        <CourierActionLineContext value={TOUCH_LINE}>
+          <TooltipsSuppressedProvider value>
+            <div
+              ref={stripRef}
+              data-testid="courier-bubble-line"
+              data-courier-touch-key={key}
+              role="toolbar"
+              aria-label="Message actions"
+              data-placement={place?.edge === "top" ? "docked-top" : "docked"}
+              onAnimationEnd={() => {
+                if (!selected) setFading(false);
+              }}
+              style={
+                place === null
+                  ? undefined
+                  : place.edge === "bottom"
+                    ? { bottom: place.offset }
+                    : { top: place.offset }
+              }
+              className={cn(
+                // Only its opacity moves: the duration below times the fade, and
+                // with no transition of its own the strip would also glide from
+                // where it was measured to where it stands. Its 44px buttons
+                // give it its height.
+                "absolute flex items-center rounded-lg bg-background px-0.75 text-muted-foreground ring-1 ring-input transition-none ring-inset [&_svg]:size-4",
+                // On the sender's side, in from the edge as the rows' own text.
+                props.align === "end" ? "right-4" : "left-4",
+                // Measured before it paints, then docked.
+                place === null && "invisible bottom-0",
+                selected
+                  ? "pointer-events-auto ease-out motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150"
+                  : "pointer-events-none ease-in [animation-fill-mode:forwards] motion-safe:animate-out motion-safe:fade-out-0 motion-safe:duration-100",
+              )}
+            >
+              <div
+                data-testid="courier-bubble-actions"
+                className="flex items-center"
+              >
+                {props.actions}
+              </div>
+            </div>
+          </TooltipsSuppressedProvider>
+        </CourierActionLineContext>,
+        layer,
+      )}
+    </>
   );
 }
 
@@ -525,6 +706,38 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
     if (overflow === "auto" || overflow === "scroll") return at;
   }
   return null;
+}
+
+/**
+ * Where the strip docks: `foot` above the layer's foot, unless there it would
+ * cover a control of the selected message's `group`; then at the layer's top,
+ * unless that would cover one too.
+ */
+function dockPlace(
+  layer: HTMLElement,
+  strip: HTMLElement,
+  group: Element,
+  foot: number,
+): DockPlace {
+  const l = layer.getBoundingClientRect();
+  const s = strip.getBoundingClientRect();
+  const height = strip.offsetHeight;
+  const controls = [...group.querySelectorAll(INTERACTIVE)]
+    .filter((control) => !control.hasAttribute(TRIGGER))
+    .map((control) => control.getBoundingClientRect())
+    .filter((box) => box.width > 0 && box.height > 0);
+  const covers = (top: number): boolean =>
+    controls.some(
+      (box) =>
+        box.left < s.right &&
+        box.right > s.left &&
+        box.top < top + height &&
+        box.bottom > top,
+    );
+  if (!covers(l.bottom - foot - height))
+    return { edge: "bottom", offset: foot };
+  if (!covers(l.top + DOCK_GAP_PX)) return { edge: "top", offset: DOCK_GAP_PX };
+  return { edge: "bottom", offset: foot };
 }
 
 /**

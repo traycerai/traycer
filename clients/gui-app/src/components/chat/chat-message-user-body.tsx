@@ -828,6 +828,7 @@ function UserMessageDisplayView({
   const courierSkin = useCourierSkin();
   const besideActions = useCourierBesideActions();
   const touch = useCourierTouchLine();
+  const courierScope = useCourierChatScope();
   const otherPerson = useCourierOtherPerson();
 
   // The room a bot's conversation keeps for the corner is part of the text's
@@ -888,6 +889,10 @@ function UserMessageDisplayView({
   // The host has stored no message for it yet: in a bot's conversation it
   // offers only to copy its text.
   const unstored = isUnstoredLocalSend(message);
+  // Whether its bubble draws actions in a bot's conversation, as
+  // `userMessageCourierLineActions` decides: only then is it focusable.
+  const courierActions =
+    courierScope !== null && (!unstored || copyText.trim().length > 0);
   // The line under the bubble in a bot's conversation, which draws on the
   // bubble's edge or below it.
   const courierLine: Omit<UserMessageCourierInput, "place"> = {
@@ -913,14 +918,18 @@ function UserMessageDisplayView({
     >
       <UserMessageSteerBadgeRow badge={visibleSteerBadge} />
       <div
-        // In a bot's conversation a click or tap focuses the bubble, which is
-        // what shows its actions in the line under it where there is no hover.
-        // A markdown quote there is an inset card on the chat's ground, without
-        // a side bar; the ground, not a tint over the fill, keeps its text
-        // 4.5:1 in every preset.
+        // In a bot's conversation a bubble with actions takes focus from a
+        // click or tap, and on a touch screen is the tab stop a key selects
+        // it from (`courierBubbleTabIndex`). A markdown quote there is an
+        // inset card on the chat's ground, without a side bar; the ground, not
+        // a tint over the fill, keeps its text 4.5:1 in every preset.
         ref={setBubble}
         data-courier-bubble-box=""
-        tabIndex={courierSkin ? courierBubbleTabIndex(touch) : undefined}
+        tabIndex={
+          courierSkin && courierActions
+            ? courierBubbleTabIndex(touch)
+            : undefined
+        }
         className={userBubbleFrameClass(courierSkin, besideActions)}
       >
         <UserMessageBubble onItsWay={status !== null}>
