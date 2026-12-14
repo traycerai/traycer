@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   SandboxListResponse,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useSandboxHostReport } from "@/hooks/sandboxes/use-sandbox-as-reported";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { sandboxAsReported } from "@traycer-clients/shared/sandboxes/sandbox-as-reported";
 
 interface ReachabilityObservation {
   readonly sandboxId: string;
@@ -26,14 +26,14 @@ export function useSandboxRowUnreachable(
   statusFailed: boolean,
   list: UseQueryResult<SandboxListResponse | null>,
 ): boolean {
-  const entry = useHostDirectoryEntry(summary.hostId);
+  const { entry, offline: hostOffline } = useSandboxHostReport(summary.hostId);
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const { refetch } = list;
   const unavailable =
     summary.state === "awake" &&
     !summary.frozen &&
-    summary.guestConfigured !== false &&
-    (statusFailed || entry === null || hostUnavailability(entry) === "offline");
+    sandboxAsReported(summary, hostOffline).guestConfigured !== false &&
+    (statusFailed || entry === null || hostOffline);
   const [observation, setObservation] = useState<ReachabilityObservation>({
     sandboxId: summary.id,
     userId,
@@ -71,7 +71,7 @@ export function useSandboxRowUnreachable(
         row.id === summary.id &&
         row.state === "awake" &&
         !row.frozen &&
-        row.guestConfigured !== false,
+        sandboxAsReported(row, hostOffline).guestConfigured !== false,
     ) ??
       false)
   );

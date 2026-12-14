@@ -1,4 +1,5 @@
 import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
+import { useSandboxHostReport } from "@/hooks/sandboxes/use-sandbox-as-reported";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { StagedStopFailure } from "@/components/composer/staged-sandbox-stop-failure";
 import {
@@ -470,7 +471,7 @@ export function useStagedSandboxSend(input: {
         <SandboxSetupLine
           stage={stage}
           name={stage.target.name}
-          facts={facts}
+          facts={{ ...facts, hostOffline: newHost.offline }}
           actions={{
             onKeepWaiting: () => runFromLine(false),
             onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
@@ -847,7 +848,7 @@ export interface StagedSandboxTerminal {
  * and its failure says nothing of the settings.
  */
 function newHostRepairs(
-  row: SandboxSummary | undefined,
+  row: SandboxSummary | null,
   retrySupported: boolean,
   guestRepairSupported: boolean,
 ): {
@@ -874,6 +875,7 @@ export function useNewHostActions(
   terminal: StagedSandboxTerminal | null,
   run: (fresh: boolean) => void,
 ): {
+  readonly offline: boolean;
   readonly onRetryApplying: (() => void) | null;
   readonly onRepairSetup: (() => void) | null;
   readonly repairSetupPending: boolean;
@@ -888,15 +890,22 @@ export function useNewHostActions(
     createdHostId ?? "",
   );
   const guestRepair = useSandboxRepairGuestSetupOnHost(createdHostId ?? "");
-  const row = useSandboxList().data?.sandboxes.find(
-    (sandbox) => sandbox.hostId === createdHostId,
-  );
+  const { offline } = useSandboxHostReport(createdHostId);
+  const row =
+    useSandboxList().data?.sandboxes.find(
+      (sandbox) => sandbox.hostId === createdHostId,
+    ) ?? null;
   const terminalTarget = useFolderlessTerminalTarget(
     terminal === null ? "" : terminal.epicId,
     terminal === null ? null : createdHostId,
   );
-  const offered = newHostRepairs(row, retrySupported, guestRepairSupported);
+  const offered = newHostRepairs(
+    offline ? null : row,
+    retrySupported,
+    guestRepairSupported,
+  );
   return {
+    offline,
     applyingPending: operation === "pending",
     applyingError: offered.awake && operation === "failed",
     onRepairSetup: offered.setup ? () => guestRepair.mutate({}) : null,

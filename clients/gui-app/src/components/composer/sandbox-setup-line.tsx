@@ -26,6 +26,7 @@ import {
   CHOOSE_A_SMALLER_SHAPE,
   DETAILS,
   COPY_SUPPORT_REFERENCE,
+  CREATING_AGENT,
   COULDNT_VERIFY_BALANCE,
   KEEP_WAITING,
   MESSAGE_STILL_PENDING,
@@ -45,6 +46,7 @@ import {
   STEP_OPENING_TERMINAL,
   STEP_RESUMING,
   STOP,
+  WAITING_FOR_SANDBOX,
   configurationLabel,
   couldntResumeLine,
   couldntStartLine,
@@ -68,6 +70,7 @@ import {
   type StagedSandboxFailure,
   type StagedSandboxStep,
 } from "@/stores/composer/staged-sandbox-store";
+import type { PendingSandboxSendRequest } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { sandboxSettingsStepsLine } from "@traycer/protocol/host/sandbox-settings";
 
@@ -174,6 +177,7 @@ export interface SandboxSetupLineActions {
 
 /** The facts the line reads beyond the stage. */
 export interface SandboxSetupLineFacts {
+  readonly hostOffline?: boolean;
   readonly readinessLine?: string | null;
   /** The cost line of the staged shape, shown when the line is expanded. */
   readonly costLine: string;
@@ -195,6 +199,17 @@ export interface SandboxSetupLineFacts {
   readonly sandboxWakeRefusalMessage: string | null;
 }
 
+/** A new chat and a message to an existing chat share the same setup copy. */
+type SetupAction = Exclude<PendingSandboxSendRequest["kind"], "chat">;
+
+function waitingTitle(action: SetupAction): string {
+  return action === "message" ? MESSAGE_STILL_PENDING : WAITING_FOR_SANDBOX;
+}
+
+function cancelLabel(action: SetupAction): string {
+  return action === "message" ? CANCEL_THE_MESSAGE : CANCEL_THE_START;
+}
+
 /**
  * The setup line a staged sandbox's first action draws above the draft
  * (the sandboxes plan): the worktree setup line's look (a hairline rule each
@@ -206,6 +221,7 @@ export interface SandboxSetupLineFacts {
  */
 export function SandboxSetupLine(props: {
   readonly stage: StagedSandbox;
+  readonly requestKind?: PendingSandboxSendRequest["kind"];
   /** The sandbox's name: the sheet's, else the one its create sends. */
   readonly name: string;
   readonly facts: SandboxSetupLineFacts;
@@ -216,6 +232,9 @@ export function SandboxSetupLine(props: {
   readonly notSentMessage?: string | undefined;
 }): ReactNode {
   const { stage } = props;
+  // Task handoffs take the send even when the request carries no message.
+  const kind = props.requestKind ?? (stage.sendTaken ? "message" : "terminal");
+  const action = kind === "chat" ? "message" : kind;
   const actions =
     props.withdrawalAllowed === false
       ? {
@@ -237,6 +256,7 @@ export function SandboxSetupLine(props: {
     return (
       <SandboxRefusalLine
         stage={stage}
+        action={action}
         name={props.name}
         failure={failure}
         notSentMessage={props.notSentMessage}
@@ -267,7 +287,7 @@ export function SandboxSetupLine(props: {
         className="flex w-full min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 text-ui-xs"
         data-testid="sandbox-rested-held-line"
       >
-        <span className="text-foreground/85">{MESSAGE_STILL_PENDING}</span>
+        <span className="text-foreground/85">{waitingTitle(action)}</span>
         <LineButton
           label={RETRY}
           testId="sandbox-rested-held-retry"
@@ -279,6 +299,7 @@ export function SandboxSetupLine(props: {
   return (
     <SandboxProgressLine
       stage={stage}
+      action={action}
       name={props.name}
       startedAt={stage.startedAt}
       facts={props.facts}
@@ -318,6 +339,7 @@ function isRefusal(failure: StagedSandboxFailure): failure is RefusalFailure {
 }
 
 function SandboxRefusalLine(props: {
+  readonly action: SetupAction;
   readonly stage: StagedSandbox;
   readonly name: string;
   readonly failure: RefusalFailure;
@@ -429,6 +451,7 @@ function SandboxRefusalLine(props: {
       {remedies}
       <SandboxFailureExitActions
         stage={props.stage}
+        action={props.action}
         actions={actions}
         prefix="sandbox-refusal"
       />
@@ -486,8 +509,9 @@ function SandboxAgentRefusalRemedies(props: {
   );
 }
 
-/** Shared exits never change a sandbox when the person withdraws the message. */
+/** Withdrawing a request leaves the sandbox unchanged. */
 function SandboxFailureExitActions(props: {
+  readonly action: SetupAction;
   readonly stage: StagedSandbox;
   readonly actions: SandboxSetupLineActions;
   readonly prefix: "sandbox-refusal" | "sandbox-setup";
@@ -510,7 +534,7 @@ function SandboxFailureExitActions(props: {
       />
       {props.stage.sendTaken ? (
         <LineButton
-          label={CANCEL_THE_MESSAGE}
+          label={cancelLabel(props.action)}
           testId={`${props.prefix}-cancel`}
           onClick={actions.onCancel}
         />
@@ -527,6 +551,7 @@ function SandboxFailureExitActions(props: {
 }
 
 function SandboxProgressLine(props: {
+  readonly action: SetupAction;
   readonly stage: StagedSandbox;
   readonly name: string;
   readonly startedAt: number;
@@ -555,6 +580,7 @@ function SandboxProgressLine(props: {
   const expanded = manualExpanded ?? (failure !== null || takingLonger);
   const view: ProgressView = {
     stage,
+    action: props.action,
     failure,
     resuming,
     configuration,
@@ -563,6 +589,27 @@ function SandboxProgressLine(props: {
     sandboxAwake: props.facts.sandboxAwake,
     sandboxStoppable: props.facts.sandboxStoppable,
   };
+  const heldTitle = offlineSettingsTitle(view, props.facts.hostOffline);
+  if (heldTitle !== null) {
+    return (
+      <SandboxSetupLineFrame
+        expanded={false}
+        onToggle={null}
+        head={heldTitle}
+        trailing={
+          <LineButton
+            label={STOP}
+            testId="sandbox-setup-stop"
+            onClick={props.actions.onStop}
+          />
+        }
+      >
+        <div className="flex flex-wrap gap-2">
+          <SettingsSendActions view={view} actions={props.actions} />
+        </div>
+      </SandboxSetupLineFrame>
+    );
+  }
   return (
     <SandboxSetupLineFrame
       expanded={expanded}
@@ -600,8 +647,19 @@ function SandboxProgressLine(props: {
   );
 }
 
+/** Keep a held send visible without replaying the last settings failure. */
+function offlineSettingsTitle(
+  view: ProgressView,
+  offline: boolean | undefined,
+): string | null {
+  if (!offline || view.failure?.kind !== "settings") return null;
+  if (view.stage.sendTaken) return waitingTitle(view.action);
+  return view.sandboxAwake ? SANDBOX_AWAKE : view.stage.target.name;
+}
+
 /** What the line's parts read of the stage. */
 interface ProgressView {
+  readonly action: SetupAction;
   readonly stage: StagedSandbox;
   readonly failure: StagedSandboxFailure | null;
   readonly resuming: boolean;
@@ -718,7 +776,7 @@ function ProgressDetail(props: {
   readonly facts: SandboxSetupLineFacts;
   readonly actions: SandboxSetupLineActions;
 }): ReactNode {
-  const { stage, failure, resuming, configuration } = props.view;
+  const { stage, action, failure, resuming, configuration } = props.view;
   const supportCode = supportFailureCode(failure);
   return (
     // muted-fill-ok: the line renders on the composer's canvas, not a raised surface
@@ -735,14 +793,10 @@ function ProgressDetail(props: {
           stepAt={stage.stepAt}
           resuming={resuming}
           configuration={configuration}
-          terminalOnly={!stage.sendTaken}
+          action={action}
         />
       ) : null}
-      <FailureSentence
-        failure={failure}
-        resuming={resuming}
-        terminalOnly={!stage.sendTaken}
-      />
+      <FailureSentence failure={failure} resuming={resuming} action={action} />
       {failure?.kind === "settings" ? (
         <>
           <p className="m-0">
@@ -750,7 +804,7 @@ function ProgressDetail(props: {
               failure.steps ?? { applied: [], notApplied: [] },
             )}
           </p>
-          {stage.sendTaken ? (
+          {action === "message" ? (
             <p className="m-0">Your message waits until they apply.</p>
           ) : null}
           {props.actions.applyingError ? (
@@ -763,7 +817,7 @@ function ProgressDetail(props: {
         failure={failure}
         resuming={resuming}
         configuration={configuration}
-        terminalOnly={!stage.sendTaken}
+        action={action}
         onOpenTerminal={failure === null ? props.actions.onOpenTerminal : null}
       />
       <div className="flex flex-wrap gap-2">
@@ -814,11 +868,11 @@ function CopySupportReference(props: {
 function FailureSentence(props: {
   readonly failure: StagedSandboxFailure | null;
   readonly resuming: boolean;
-  readonly terminalOnly: boolean;
+  readonly action: SetupAction;
 }): ReactNode {
   if (props.failure?.kind === "failed") {
     if (
-      props.terminalOnly ||
+      props.action !== "message" ||
       props.resuming ||
       stepAfterWake(props.failure.step)
     )
@@ -838,6 +892,7 @@ function ProgressBranchButtons(props: {
     return (
       <FailedButtons
         stage={props.view.stage}
+        action={props.view.action}
         gone={stagedSandboxProvedGone(failure)}
         resuming={resuming}
         actions={actions}
@@ -845,9 +900,7 @@ function ProgressBranchButtons(props: {
     );
   }
   if (failure?.kind === "settings") {
-    return (
-      <SettingsFailureButtons stage={props.view.stage} actions={actions} />
-    );
+    return <SettingsFailureButtons view={props.view} actions={actions} />;
   }
   if (failure !== null && waitEnded(failure)) {
     return (
@@ -859,6 +912,7 @@ function ProgressBranchButtons(props: {
         />
         <SandboxFailureExitActions
           stage={props.view.stage}
+          action={props.view.action}
           actions={actions}
           prefix="sandbox-setup"
         />
@@ -875,7 +929,7 @@ function ProgressBranchButtons(props: {
       />
       <LineButton
         label={
-          props.view.stage.sendTaken
+          props.view.action === "message"
             ? CANCEL_AND_KEEP_THE_DRAFT
             : CANCEL_THE_START
         }
@@ -892,11 +946,11 @@ function ProgressBranchButtons(props: {
 }
 
 function SettingsFailureButtons(props: {
-  readonly stage: StagedSandbox;
+  readonly view: ProgressView;
   readonly actions: SandboxSetupLineActions;
 }): ReactNode {
   const { actions } = props;
-  const sandboxId = props.stage.createdSandboxId;
+  const sandboxId = props.view.stage.createdSandboxId;
   return (
     <>
       {sandboxId === null ? null : (
@@ -925,14 +979,28 @@ function SettingsFailureButtons(props: {
         testId="sandbox-setup-stop"
         onClick={actions.onStop}
       />
+      <SettingsSendActions view={props.view} actions={actions} />
+    </>
+  );
+}
+
+/** Withdrawing a request and reading Details do not need a live host. */
+function SettingsSendActions(props: {
+  readonly view: ProgressView;
+  readonly actions: SandboxSetupLineActions;
+}): ReactNode {
+  const { actions } = props;
+  const sandboxId = props.view.stage.createdSandboxId;
+  return (
+    <>
       <LineButton
         label={actions.chooseAnotherHostLabel}
         testId="sandbox-setup-choose-another-host"
         onClick={actions.onChooseAnotherHost}
       />
-      {props.stage.sendTaken ? (
+      {props.view.stage.sendTaken ? (
         <LineButton
-          label={CANCEL_THE_MESSAGE}
+          label={cancelLabel(props.view.action)}
           testId="sandbox-setup-cancel"
           onClick={actions.onCancel}
         />
@@ -975,6 +1043,7 @@ function FailedRetryButton(props: {
 }
 
 function FailedButtons(props: {
+  readonly action: SetupAction;
   readonly stage: StagedSandbox;
   readonly gone: boolean;
   readonly resuming: boolean;
@@ -990,6 +1059,7 @@ function FailedButtons(props: {
       />
       <SandboxFailureExitActions
         stage={props.stage}
+        action={props.action}
         actions={actions}
         prefix="sandbox-setup"
       />
@@ -1001,7 +1071,7 @@ function stepLabel(
   step: StagedSandboxStep,
   resuming: boolean,
   configuration: string,
-  terminalOnly: boolean,
+  action: SetupAction,
 ): string {
   switch (step) {
     case "creating":
@@ -1011,7 +1081,8 @@ function stepLabel(
     case "applying":
       return stepApplyingSettings(configuration);
     case "delivering":
-      return terminalOnly ? STEP_OPENING_TERMINAL : STEP_DELIVERING;
+      if (action === "fork") return CREATING_AGENT;
+      return action === "terminal" ? STEP_OPENING_TERMINAL : STEP_DELIVERING;
   }
 }
 
@@ -1020,7 +1091,7 @@ function TakingLongerDetail(props: {
   readonly stepAt: number;
   readonly resuming: boolean;
   readonly configuration: string;
-  readonly terminalOnly: boolean;
+  readonly action: SetupAction;
 }): ReactNode {
   const age = useElapsedSeconds(props.stepAt, 0, null);
   return (
@@ -1030,11 +1101,11 @@ function TakingLongerDetail(props: {
           props.step,
           props.resuming,
           props.configuration,
-          props.terminalOnly,
+          props.action,
         ),
         formatStopwatch(age),
         stepAfterWake(props.step),
-        props.terminalOnly,
+        props.action !== "message",
       )}
     </p>
   );
@@ -1057,7 +1128,7 @@ function SetupSteps(props: {
   readonly failure: StagedSandboxFailure | null;
   readonly resuming: boolean;
   readonly configuration: string;
-  readonly terminalOnly: boolean;
+  readonly action: SetupAction;
   readonly onOpenTerminal: (() => void) | null;
 }): ReactNode {
   // A wake has no create step.
@@ -1103,12 +1174,7 @@ function SetupSteps(props: {
             {!done && !failed && !active ? (
               <span aria-hidden className="size-3.5 shrink-0" />
             ) : null}
-            {stepLabel(
-              step,
-              props.resuming,
-              props.configuration,
-              props.terminalOnly,
-            )}
+            {stepLabel(step, props.resuming, props.configuration, props.action)}
             {step === "booting" && props.onOpenTerminal !== null ? (
               <LineButton
                 label={OPEN_TERMINAL}

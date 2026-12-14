@@ -6770,7 +6770,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
   Runs line is gone.
 
   **Installation · Updates · Data · Ports** come first. **Secrets** appears
-  for sandboxes and for connected computers with a confirmed environment.
+  for sandboxes and for connected computers with a confirmed environment,
+  either only while its host can be reached.
   **Costs** appears only for sandboxes. **Mobile simulators** comes last.
   A sandbox host's Installation opens with a titled **Sandbox** group (size, region
   when known, the other rate — awake rate while resting, storage rate

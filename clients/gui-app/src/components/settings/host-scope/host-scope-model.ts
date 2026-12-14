@@ -1,4 +1,5 @@
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { sandboxAsReported } from "@traycer-clients/shared/sandboxes/sandbox-as-reported";
 import type {
   HostListItem,
   HostRegistryKind,
@@ -14,6 +15,7 @@ import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/san
 import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { dialableHostEndpointFor } from "@/lib/host/transport-key";
+import { listedHostOffline } from "@/lib/host/listed-host-offline";
 import {
   hostNameFromLabel,
   UNNAMED_HOST_LABEL,
@@ -180,30 +182,37 @@ export function buildHostScopeOptions(
     const entry = entries.get(hostId) ?? null;
     const item = items.get(hostId) ?? null;
     const lease = leases.get(hostId) ?? null;
+    const hasLiveSession = input.hasLiveSession(hostId);
     const isLocalMachine = hostId === input.localHostId;
+    const health = deriveHostHealth({
+      item,
+      isLocalMachine,
+      hasLiveSession,
+      service: isLocalMachine ? input.localService : undefined,
+      lease,
+      authorityAttached: input.authorityAttached,
+      nowMs: input.nowMs,
+    });
     return {
       hostId,
       name: resolveHostName(hostId, entry, item),
       isLocalMachine,
       isActive: hostId === input.activeHostId,
-      connectable: isAdministrableRoute(entry, input.hasLiveSession(hostId)),
+      connectable: isAdministrableRoute(entry, hasLiveSession),
       ...localLaneFacts(isLocalMachine, input),
       registered: item !== null,
       platform: item?.platform ?? (isLocalMachine ? input.localPlatform : null),
       version: item?.status.appVersion ?? entry?.version ?? null,
-      health: deriveHostHealth({
-        item,
-        isLocalMachine,
-        hasLiveSession: input.hasLiveSession(hostId),
-        service: isLocalMachine ? input.localService : undefined,
-        lease,
-        authorityAttached: input.authorityAttached,
-        nowMs: input.nowMs,
-      }),
+      health,
       updateState: item?.status.updateState ?? null,
       entry,
       item,
-      ...sandboxFactsOf(entry, item, sandboxes?.get(hostId) ?? null),
+      ...sandboxFactsOf(
+        entry,
+        item,
+        sandboxes?.get(hostId) ?? null,
+        sandboxHostOffline(entry, lease, hasLiveSession, health),
+      ),
     };
   });
   const listed = new Set(hostIds);
@@ -287,16 +296,36 @@ export function isUnenrolledSandboxOption(host: HostScopeOption): boolean {
   return host.entry === null && !host.registered && host.sandbox !== null;
 }
 
+// The registry can report an outage before the directory refreshes.
+function sandboxHostOffline(
+  entry: HostDirectoryEntry | null,
+  lease: HostLeaseSnapshot | null,
+  hasLiveSession: boolean,
+  health: HostHealth,
+): boolean {
+  if (hasLiveSession || lease?.status === "restarting-expected") return false;
+  return (
+    health.state === "offline" ||
+    listedHostOffline(entry, lease, hasLiveSession)
+  );
+}
+
 /**
  * The registry kind and sandbox facts of one row. The registry row speaks
  * first (it is what `include=sandboxState` answered); a directory-only row
- * falls back to its entry's own copy of the same answer.
+ * falls back to its entry's own copy of the same answer. The summary is read
+ * as its host vouches for it (`sandboxAsReported`).
  */
 function sandboxFactsOf(
   entry: HostDirectoryEntry | null,
   item: HostListItem | null,
-  summary: SandboxSummary | null,
+  listedSummary: SandboxSummary | null,
+  hostOffline: boolean,
 ): Pick<HostScopeOption, "kind" | "sandbox"> {
+  const summary =
+    listedSummary === null
+      ? null
+      : sandboxAsReported(listedSummary, hostOffline);
   const entryFacts =
     entry !== null && isRemoteHostDirectoryEntry(entry) ? entry.sandbox : null;
   const kind = item === null ? kindOfEntryFacts(entryFacts) : item.kind;

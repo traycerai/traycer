@@ -745,6 +745,8 @@ export function stepApplyingSettings(configuration: string): string {
 }
 export const STEP_DELIVERING = "Delivering your message";
 export const STEP_OPENING_TERMINAL = "Opening your terminal";
+export const CREATING_AGENT = "Creating agent…";
+export const WAITING_FOR_SANDBOX = "Waiting for the sandbox…";
 
 /**
  * The taking-longer detail: `Last step: Booting, reported 3:50 ago · …`.

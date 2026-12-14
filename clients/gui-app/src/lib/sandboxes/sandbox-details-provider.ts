@@ -1,4 +1,6 @@
 import { sandboxCostQueryOptions } from "@/hooks/sandboxes/use-sandbox-cost-query";
+import { readListedHostOffline } from "@/lib/host/listed-host-offline";
+import { sandboxAsReported } from "@traycer-clients/shared/sandboxes/sandbox-as-reported";
 import type {
   SandboxCost,
   SandboxCostSegment,
@@ -606,12 +608,18 @@ export async function sandboxDetailsProvider(
   ) {
     throw new Error(SANDBOX_LIST_FAILED);
   }
-  const summary = lists
+  const listed = lists
     .flatMap((list) => list.sandboxes)
     .find((row) => row.id === subject.key);
-  if (summary === undefined) {
+  if (listed === undefined) {
     throw new Error("This sandbox is no longer listed: it was destroyed.");
   }
+  const currentReport = () =>
+    sandboxAsReported(
+      listed,
+      readListedHostOffline(context.directory?.findById(listed.hostId) ?? null),
+    );
+  const summary = currentReport();
   const entry = sandboxDetailsEntry({
     summary,
     cost,
@@ -622,12 +630,11 @@ export async function sandboxDetailsProvider(
     personal: false,
     now: Date.now(),
   });
-  const status = detailsStatus(summary);
   const history = detailsHistory(entry);
   return {
     subject,
     title: summary.displayName,
-    status: () => status,
+    status: () => detailsStatus(currentReport()),
     history: () => history,
     exportDiagnostics: async () => {
       // Retrieval rechecks the list, even while the drawer stays open.

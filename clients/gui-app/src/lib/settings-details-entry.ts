@@ -1,4 +1,5 @@
 import type { AuthService } from "@/lib/auth/auth-service";
+import type { HostDirectoryService } from "@/lib/host";
 import type { QueryClient } from "@tanstack/react-query";
 import type { EnvironmentCloudSend } from "@/lib/environment/environment-cloud-calls";
 import type { EnvironmentCloudAnswers } from "@/hooks/environment/use-environment-cloud";
@@ -119,6 +120,8 @@ export interface DetailsProviderContext {
   /** The history, on the same sign-in, read only through its `shown`. */
   readonly environmentAnswers: EnvironmentCloudAnswers;
   readonly queryClient: QueryClient;
+  /** The window's host directory, for a host's reachability; null without one. */
+  readonly directory: HostDirectoryService | null;
 }
 
 export type DetailsProvider = (

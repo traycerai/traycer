@@ -91,12 +91,25 @@ import {
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { offlineHostEntry } from "./offline-host-entry";
+const readySession = vi.hoisted(() => ({ current: false }));
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/index",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote/index")
+    >()),
+    hasReadyRemoteSession: (hostId: string) =>
+      readySession.current && hostId === NEW_HOST_ID,
+  }),
+);
 import {
   created,
   DIALABLE,
   harness as baseHarness,
   listOf,
   NEW_HOST_ID,
+  OFFLINE,
   PERSONAL_NEW,
   row,
   type RunHarness,
@@ -182,6 +195,7 @@ function retainStartedAttempt(budgetMs: number): string {
 }
 
 beforeEach(() => {
+  readySession.current = false;
   surfaceCount += 1;
   surfaceKey = composerSurfaceKey(`test-${surfaceCount}`);
   useStagedSandboxStore.setState({ bySurface: {} });
@@ -1516,7 +1530,8 @@ describe("runStagedSandbox settling", () => {
     await run(false, deps);
 
     expect(clock.sleeps).toBe(2);
-    expect(directory.lookups).toBe(3);
+    // Three dial checks, then a live verdict after the settings request.
+    expect(directory.lookups).toBe(4);
     expect(stageOf().phase).toBe("handoff");
   });
 
@@ -1545,6 +1560,73 @@ describe("runStagedSandbox settling", () => {
       steps: { applied: [], notApplied: ["Sandbox setup"] },
     });
     expect(stageOf().phase).toBe("creating");
+    expect(useSurfaceHostSelectionStore.getState().selections).toEqual({});
+  });
+
+  it("waits instead of failing with the settings code while the host of a reported settings failure is offline", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const { deps, clock } = harness(
+      {
+        lists: [
+          listOf(
+            row({
+              state: "awake",
+              guestConfigured: false,
+              failureCode: "SETTINGS_SYNC_FAILED",
+            }),
+          ),
+        ],
+        entries: [OFFLINE],
+      },
+      true,
+    );
+
+    await run(false, deps);
+
+    expect(clock.sleeps).toBeGreaterThan(0);
+    expect(stageOf().failure).toMatchObject({ kind: "timed-out" });
+  });
+
+  it.each([true, false])(
+    "checks fresh guest setup (%s) after reconnect on a legacy host",
+    async (configured) => {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const { deps, auth } = harness(
+        {
+          lists: [
+            listOf(row({ state: "awake", guestConfigured: false })),
+            listOf(row({ state: "awake", guestConfigured: configured })),
+          ],
+          entries: [OFFLINE, DIALABLE],
+        },
+        true,
+      );
+      const readSettings = vi.fn(() => Promise.resolve("unsupported" as const));
+      await run(false, { ...deps, readSettings });
+      expect(readSettings).toHaveBeenCalledOnce();
+      expect(auth.listReads).toBe(2);
+      if (configured) expect(stageOf().phase).toBe("handoff");
+      else {
+        expect(stageOf().failure).toMatchObject({ kind: "settings" });
+        expect(useSurfaceHostSelectionStore.getState().selections).toEqual({});
+      }
+    },
+  );
+
+  it("holds the send if the post-dial list fails", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const { deps } = harness(
+      {
+        lists: [
+          listOf(row({ state: "awake", guestConfigured: false })),
+          { kind: "network-error", detail: "offline" },
+        ],
+        entries: [OFFLINE, DIALABLE],
+      },
+      true,
+    );
+    await run(false, deps);
+    expect(stageOf().failure).toMatchObject({ kind: "timed-out" });
     expect(useSurfaceHostSelectionStore.getState().selections).toEqual({});
   });
 
@@ -1597,6 +1679,57 @@ describe("runStagedSandbox settling", () => {
       const { deps } = harness({}, true);
       await run(false, { ...deps, readSettings: answer });
     };
+
+    it.each([true, false])(
+      "requires a real connection before releasing a recovery dial (connected %s)",
+      async (connected) => {
+        useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+        const recent = {
+          ...offlineHostEntry(NEW_HOST_ID),
+          relayFuseGrace: true,
+        };
+        const { deps } = harness(
+          {
+            lists: [
+              listOf(row({ state: "awake", guestConfigured: false })),
+              listOf(row({ state: "awake", guestConfigured: true })),
+            ],
+            entries: [recent],
+          },
+          true,
+        );
+        const readSettings = vi.fn(() => {
+          readySession.current = connected;
+          return Promise.resolve(
+            statusOf(5, [item("variable", "REGION", "applied")]),
+          );
+        });
+        await run(false, { ...deps, readSettings });
+        expect(readSettings).toHaveBeenCalled();
+        if (connected) expect(stageOf().phase).toBe("handoff");
+        else {
+          expect(stageOf().failure).toMatchObject({ kind: "timed-out" });
+          expect(useSurfaceHostSelectionStore.getState().selections).toEqual(
+            {},
+          );
+        }
+      },
+    );
+
+    it("retains a real failure when a ready session outranks the stale offline entry", async () => {
+      readySession.current = true;
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const { deps } = harness(
+        {
+          entries: [OFFLINE],
+          lists: [listOf(row({ state: "awake", guestConfigured: false }))],
+        },
+        true,
+      );
+      await run(false, deps);
+      expect(stageOf().failure).toMatchObject({ kind: "settings" });
+      expect(useSurfaceHostSelectionStore.getState().selections).toEqual({});
+    });
 
     it("fails with the failed step named, never a raw item key, when an MCP server did not apply", async () => {
       await settleWith(() =>
@@ -3458,6 +3591,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
           listOf(
             row({
               id: RESTING.sandboxId,
+              hostId: RESTING.hostId,
               state: "awake",
               guestConfigured: false,
             }),

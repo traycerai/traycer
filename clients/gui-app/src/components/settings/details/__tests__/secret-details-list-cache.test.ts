@@ -148,6 +148,7 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
         ),
         environmentAnswers: beginEnvironmentCloudAnswers(teamCloud),
         queryClient: harness.queryClient,
+        directory: null,
       },
       STATUS,
     );
@@ -191,6 +192,7 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
         ),
         environmentAnswers: beginEnvironmentCloudAnswers(teamCloud),
         queryClient: harness.queryClient,
+        directory: null,
       },
       STATUS,
     );
@@ -223,6 +225,7 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
         ),
         environmentAnswers: beginEnvironmentCloudAnswers(signInMoves),
         queryClient: harness.queryClient,
+        directory: null,
       },
       STATUS,
     );
@@ -279,6 +282,7 @@ describe("loadSecretDetails for a removal that waits only on a host that is off"
         ),
         environmentAnswers: beginEnvironmentCloudAnswers(teamCloud),
         queryClient: harness.queryClient,
+        directory: null,
       },
       STATUS,
     );

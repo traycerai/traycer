@@ -84,6 +84,27 @@ import {
   SANDBOXES_CANT_BE_CREATED,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+const session = vi.hoisted(() => ({
+  ready: false,
+  listeners: new Set<() => void>(),
+}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/index",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote/index")
+    >()),
+    hasReadyRemoteSession: () => session.ready,
+    subscribeRemoteSessionReadiness: (listener: () => void) => {
+      session.listeners.add(listener);
+      return () => {
+        session.listeners.delete(listener);
+      };
+    },
+  }),
+);
+import { offlineHostEntry } from "@/lib/sandboxes/__tests__/offline-host-entry";
 
 const CATALOGUE: SandboxCatalogue = {
   providers: [
@@ -1108,6 +1129,7 @@ describe("<SandboxesSettingsPanel />", () => {
   });
   afterEach(() => {
     cleanup();
+    session.ready = false;
     resetNegotiatedManifests();
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
     resetTeamPageHarness();
@@ -1215,6 +1237,70 @@ describe("<SandboxesSettingsPanel />", () => {
       failed.getAllByText("Compute is charged while it is awake."),
     ).toHaveLength(1);
     expect(failed.getByTestId("row-primary").textContent).toBe("Stop");
+  });
+
+  it("withdraws a reported guest setup failure for the unreachable line once its host goes offline", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-viewer", username: "viewer" },
+    });
+    mocks.realSessions = true;
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const sandbox = row("setup-reported", {
+      state: "awake",
+      guestConfigured: false,
+      guestConfigFailureReason: "disk full",
+    });
+    const authority = mountTestSelectionAuthority({
+      hosts: ["other", sandbox.hostId].map((hostId) => ({
+        hostId,
+        kind: "sandbox" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      })),
+      readyComputers: ["other", sandbox.hostId],
+    });
+    const online = sandboxHostEntry(sandbox.hostId, null);
+    mocks.entry = online;
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({
+        kind: "ok",
+        response: { sandboxes: [{ ...sandbox }] },
+      }),
+    );
+    hostPage();
+    const panel = renderUi(<SandboxesSettingsPanel />);
+    const clock = (): string =>
+      within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock").textContent;
+    await waitFor(() =>
+      expect(clock()).toBe("Personal's settings didn't apply · SBX-0520"),
+    );
+
+    // The authority can learn of the outage before the directory.
+    act(() => {
+      authority.goCold(sandbox.hostId);
+    });
+    await waitFor(() =>
+      expect(clock()).toBe("Running, but Traycer can't connect"),
+    );
+    mocks.entry = offlineHostEntry(sandbox.hostId);
+    panel.rerender(<SandboxesSettingsPanel />);
+
+    await waitFor(() =>
+      expect(clock()).toBe("Running, but Traycer can't connect"),
+    );
+    expect(
+      within(rowOf(sandbox.id)).queryByText("Sandbox setup did not apply."),
+    ).toBeNull();
+    // A ready session then outranks both the dead lease and the stale directory.
+    act(() => {
+      session.ready = true;
+      for (const notify of session.listeners) notify();
+    });
+    await waitFor(() =>
+      expect(clock()).toBe("Personal's settings didn't apply · SBX-0520"),
+    );
   });
 
   it.each([

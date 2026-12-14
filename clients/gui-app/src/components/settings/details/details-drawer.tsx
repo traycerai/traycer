@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useSandboxHostReport } from "@/hooks/sandboxes/use-sandbox-as-reported";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,6 +41,13 @@ function CurrentStatus(props: {
   readonly itemRetry: DetailsItemRetry;
 }): ReactNode {
   const status = props.entry.status();
+  // The cached sandbox entry reads the current verdict on each render. Keep
+  // this open drawer subscribed to the subject's own host across reconnects.
+  useSandboxHostReport(
+    props.entry.subject.kind === "sandbox"
+      ? (status.hosts[0]?.hostId ?? null)
+      : null,
+  );
   return (
     <div className="flex flex-col gap-2 py-2">
       <h3 className="font-medium">Now</h3>

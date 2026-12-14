@@ -33,6 +33,7 @@ import {
   createChatCalls,
   composerStages,
   expectOnlyTheRecordWritten,
+  dialableHost,
   listAnswers,
   type Deferred,
   deferred,
@@ -51,6 +52,7 @@ import {
   openTask,
 } from "./pending-sandbox-send-fixture";
 
+import { offlineHostEntry } from "@/lib/sandboxes/__tests__/offline-host-entry";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -2078,6 +2080,52 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     expectOnlyTheRecordWritten(before);
   });
 
+  it("returns an exclusively held message on Cancel while disconnected and never sends or stops on reconnect", async () => {
+    await mountHeld();
+    const original = mocks.directoryRows;
+    mocks.directoryRows = [...original, offlineHostEntry(SANDBOX_HOST)];
+    act(() => answerSandboxRows([rowIn("awake")], FRESH + 1));
+    await waitFor(() =>
+      expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull(),
+    );
+    const line = within(screen.getByTestId("sandbox-setup-line"));
+    expect(line.queryByTestId("sandbox-setup-repair-setup")).toBeNull();
+    expect(
+      line.queryByText(/settings didn.t apply|Sandbox setup|SBX-0520/),
+    ).toBeNull();
+    expect(line.getByTestId("sandbox-setup-stop")).toBeDefined();
+    expect(line.getByTestId("sandbox-setup-choose-another-host")).toBeDefined();
+    expect(line.getByTestId("sandbox-setup-details")).toBeDefined();
+    fireEvent.click(line.getByTestId("sandbox-setup-cancel"));
+    await waitFor(() =>
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
+    );
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      content: MESSAGE_CONTENT,
+      settings: PICKED_SETTINGS,
+      returnedSandbox: {
+        target: {
+          kind: "existing",
+          hostId: SANDBOX_HOST,
+          sandboxId: SANDBOX_ID,
+        },
+      },
+    });
+    mocks.directoryRows = [...original, dialableHost(SANDBOX_HOST)];
+    mocks.settingsStatus = undefined;
+    act(() => answerSandboxRows([rowIn("awake")], FRESH + 2));
+    await settleAsyncWork();
+    expect(mocks.stopSandbox).not.toHaveBeenCalled();
+    expect(createChatCalls()).toEqual([]);
+    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content,
+    ).toEqual(MESSAGE_CONTENT);
+  });
+
   it("puts a cancelled message back in this task's composer on the awake sandbox", async () => {
     await mountHeld();
     const before = composerStages();
@@ -2384,6 +2432,128 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
       expect(createChatCalls()).toEqual([]);
     },
   );
+
+  describe("a non-message settings hold through disconnect", () => {
+    let restoreLocks: () => void = () => undefined;
+    beforeEach(() => {
+      restoreLocks = installImmediateExclusiveLocks();
+    });
+    afterEach(() => {
+      restoreLocks();
+    });
+
+    async function expectOwnerCancel(): Promise<void> {
+      const cancel = await screen.findByRole("button", { name: "Cancel" });
+      expect(cancel).toBe(screen.getByTestId("sandbox-setup-cancel"));
+      expect(cancel).not.toHaveProperty("disabled", true);
+      expect(
+        screen.queryByRole("button", { name: "Cancel the message" }),
+      ).toBeNull();
+    }
+
+    it.each(["fork", "terminal"] as const)(
+      "keeps a %s settings hold neutral through disconnect and resumes it once after repair",
+      async (kind) => {
+        seed({
+          ...SEEDED,
+          send: SEND_BY_KIND[kind],
+          phase: "handoff",
+          created: true,
+        });
+        const send = usePendingSandboxSendStore.getState().sends[SEND_ID];
+        expect(send.request.kind).toBe(kind);
+        const request = send.request;
+        expect(readStagedSandbox(SURFACE)).toMatchObject({
+          sendTaken: true,
+        });
+
+        const failed = sandboxSummaryFixture({
+          id: SANDBOX_ID,
+          hostId: SANDBOX_HOST,
+          state: "awake",
+          guestConfigured: false,
+        });
+        mocks.listSandboxes.mockResolvedValue(listAnswers([failed]));
+        answerSandboxRows([failed], FRESH);
+        answerHost(SANDBOX_HOST, CODEX_READY);
+        mount();
+
+        await screen.findByTestId("sandbox-setup-retry-applying");
+        await expectOwnerCancel();
+        const connectedStep = await screen.findByTestId(
+          "sandbox-setup-step-delivering",
+        );
+        expect(connectedStep.textContent).toContain(
+          kind === "terminal" ? "Opening your terminal" : "Creating agent…",
+        );
+        expect(connectedStep.textContent).not.toContain(
+          "Delivering your message",
+        );
+        expect(
+          screen.queryByText("Your message waits until they apply."),
+        ).toBeNull();
+        expect(mocks.openTile).not.toHaveBeenCalled();
+        expect(createChatCalls()).toEqual([]);
+
+        const directoryRows = mocks.directoryRows;
+        act(() => {
+          mocks.directoryRows = [
+            ...directoryRows,
+            offlineHostEntry(SANDBOX_HOST),
+          ];
+          answerSandboxRows([{ ...failed }], FRESH + 1);
+        });
+
+        expect(
+          await screen.findByText("Waiting for the sandbox…"),
+        ).toBeDefined();
+        expect(screen.queryByText("Your message is still pending.")).toBeNull();
+        await expectOwnerCancel();
+        expect(screen.getByTestId("sandbox-setup-stop")).toBeDefined();
+        expect(
+          screen.getByTestId("sandbox-setup-choose-another-host"),
+        ).toBeDefined();
+        expect(screen.getByTestId("sandbox-setup-details")).toBeDefined();
+        expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+        expect(screen.queryByTestId("sandbox-setup-repair-setup")).toBeNull();
+        expect(mocks.repairFinishers).toHaveLength(0);
+        expect(mocks.openTile).not.toHaveBeenCalled();
+        expect(createChatCalls()).toEqual([]);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.request,
+        ).toEqual(request);
+        expect(readStagedSandbox(SURFACE)).toMatchObject({
+          sendTaken: true,
+        });
+
+        const repaired = sandboxSummaryFixture({
+          id: SANDBOX_ID,
+          hostId: SANDBOX_HOST,
+          state: "awake",
+          guestConfigured: true,
+        });
+        act(() => {
+          mocks.directoryRows = [...directoryRows, dialableHost(SANDBOX_HOST)];
+          mocks.listSandboxes.mockResolvedValue(listAnswers([repaired]));
+          answerSandboxRows([repaired], FRESH + 2);
+        });
+
+        if (kind === "terminal") {
+          await waitFor(() => expect(mocks.openTile).toHaveBeenCalledTimes(1));
+          await waitFor(() =>
+            expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
+          );
+          expect(mocks.openTile).toHaveBeenCalledTimes(1);
+          expect(createChatCalls()).toEqual([]);
+        } else {
+          await waitForCreateChats(1);
+          expect(createChatCalls()).toHaveLength(1);
+        }
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(mocks.createSandbox).not.toHaveBeenCalled();
+      },
+    );
+  });
 });
 
 describe("a send whose stored record says its sandbox ended while local memory still waits", () => {
@@ -3646,6 +3816,52 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       fireEvent.click(retry);
       await waitForCreateChats(1);
       expect(createChatCalls()[0]?.input).toEqual(input);
+    },
+  );
+
+  it.each([true, false])(
+    "holds a claimed send without stale settings actions through disconnect (combined %s)",
+    async (combined) => {
+      mocks.retrySupported = combined;
+      mocks.legacySupported = !combined;
+      const input = await seedClaim("chat", "sending", SANDBOX_ID);
+      const failed = { ...rowIn("awake"), guestConfigured: false };
+      answerSandboxRows([failed], FRESH);
+      mocks.nullClientHosts.add(SANDBOX_HOST);
+      const remedy = combined ? "Retry applying" : "Repair setup";
+      const panel = mount();
+      await screen.findByText(remedy);
+      await waitFor(() =>
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID].dispatch
+            ?.blocker,
+        ).toBe("settings"),
+      );
+      const original = mocks.directoryRows;
+      mocks.directoryRows = [...original, offlineHostEntry(SANDBOX_HOST)];
+      act(() => answerSandboxRows([{ ...failed }], FRESH));
+      await waitFor(() => expect(screen.queryByText(remedy)).toBeNull());
+      expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+      expect(
+        screen.queryByTestId("sandbox-setup-choose-another-host"),
+      ).toBeNull();
+      expect(screen.queryByTestId("sandbox-setup-stop")).toBeNull();
+      expect(returnPendingSandboxSend(SEND_ID)).toEqual({
+        kind: "dispatching",
+      });
+      expect(screen.queryByTestId("pending-sandbox-dispatch-retry")).toBeNull();
+      expect(
+        screen.getByTestId("pending-sandbox-send").textContent,
+      ).not.toMatch(/settings didn.t apply|Sandbox setup/);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID].dispatch,
+      ).toMatchObject({ input, status: "sending", blocker: "settings" });
+      expect(createChatCalls()).toEqual([]);
+      mocks.directoryRows = [...original, dialableHost(SANDBOX_HOST)];
+      act(() => answerSandboxRows([{ ...failed }], FRESH));
+      await screen.findByText(remedy);
+      expect(createChatCalls()).toEqual([]);
+      panel.unmount();
     },
   );
 

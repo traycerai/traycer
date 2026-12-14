@@ -1,4 +1,5 @@
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
+import { useSandboxAsReported } from "@/hooks/sandboxes/use-sandbox-as-reported";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
 import { useMemo, useState, type ReactNode } from "react";
@@ -1036,7 +1037,8 @@ function SandboxListRow(props: {
   readonly cost: SandboxCost | null;
   readonly viewerUserId: string | null;
 }): ReactNode {
-  const { summary, configuration, viewerUserId } = props;
+  const { configuration, viewerUserId } = props;
+  const summary = useSandboxAsReported(props.summary);
   const settings = useSandboxSettingsStatus(summary);
   const settingsItems = settings.data?.items ?? [];
   const settingsFailed = sandboxSettingsFailed(settingsItems);

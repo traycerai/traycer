@@ -27,6 +27,7 @@ import type { StagedSandboxRunDeps } from "@/lib/sandboxes/staged-sandbox-run";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { offlineHostEntry } from "./offline-host-entry";
 
 export const NEW_HOST_ID = "host-new";
 /** The window's composer key the run reads at its handoff. */
@@ -67,6 +68,9 @@ export const DIALABLE: HostDirectoryEntry = {
   version: null,
   transportDialability: "dialable",
 };
+
+/** The directory's affirmative `offline` for the new sandbox's host. */
+export const OFFLINE: HostDirectoryEntry = offlineHostEntry(NEW_HOST_ID);
 
 /** The control plane's answers, scripted per test. */
 export interface Script {

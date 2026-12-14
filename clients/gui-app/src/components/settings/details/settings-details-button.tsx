@@ -40,6 +40,9 @@ const NO_ITEM_RETRY: DetailsItemRetry = {
   error: null,
 };
 
+/** What a window without a host binding reads: no sign-in, no directory. */
+const NO_BINDING = { auth: null, directory: null } as const;
+
 /** Mounted only while open: no previous reader's evidence is rendered on open. */
 function DetailsSession(props: {
   readonly subject: DetailsSubject;
@@ -49,7 +52,7 @@ function DetailsSession(props: {
   readonly initialTab: DetailsTab;
 }): ReactNode {
   const client = useHostClient();
-  const auth = useHostBinding()?.auth ?? null;
+  const { auth, directory } = useHostBinding() ?? NO_BINDING;
   const hostId = useReactiveHostReadiness(client).hostId;
   const environmentCloud = useEnvironmentCloud();
   const handOver = useEnvironmentHandOver();
@@ -76,6 +79,7 @@ function DetailsSession(props: {
       ),
       environmentAnswers: beginEnvironmentCloudAnswers(environmentCloud),
       queryClient,
+      directory,
     });
   };
   const entry = useQuery(

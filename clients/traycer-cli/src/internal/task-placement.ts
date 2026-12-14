@@ -116,7 +116,7 @@ function signInUnavailable() {
   });
 }
 
-function signInChanged() {
+export function signInChanged() {
   return cliError({
     code: CLI_ERROR_CODES.AUTH_REJECTED,
     message: "traycer: sign in again with `traycer login`, then retry.",
