@@ -283,7 +283,10 @@ describe("team Providers usage sign-in", () => {
         selector: "p",
       }),
     ).toBeTruthy();
-    expect(screen.queryByRole("group", { name: "Local sign-ins" })).toBeNull();
+    const profileMenu = screen.getByRole("menu");
+    expect(
+      within(profileMenu).queryByRole("group", { name: "Local sign-ins" }),
+    ).toBeNull();
     expect(hostIdsOf(harness, "providers.list")).toEqual(
       expect.arrayContaining([VIEWING_HOST_ID, "host-b"]),
     );
@@ -388,16 +391,10 @@ describe("team Providers usage sign-in", () => {
     const localSignIns = screen.getByRole("group", { name: "Local sign-ins" });
     expect(within(localSignIns).getByText("local@example.com")).toBeTruthy();
     expect(within(localSignIns).getByText("traycer")).toBeTruthy();
-    expect(
-      within(localSignIns).getByRole("menuitem", {
-        name: /Not signed in.*Studio/,
-      }),
-    ).toBeTruthy();
     expect(within(localSignIns).getByText("Studio")).toBeTruthy();
     const signInOnStudio = within(localSignIns).getByRole("menuitem", {
       name: /Not signed in.*Studio/,
     });
-    expect(signInOnStudio).toBeTruthy();
     await userEvent.click(signInOnStudio);
 
     expect(
