@@ -129,10 +129,7 @@ async function readSandboxFacts(
   return {
     kind: "listed",
     wakeBudgetMs: Math.max(WAKE_TIMEOUT_MS, row?.wakeBudgetMs ?? 0),
-    facts:
-      row === undefined
-        ? null
-        : { sandboxId: row.id, state: row.state, frozen: row.frozen },
+    facts: row ?? null,
   };
 }
 
@@ -178,23 +175,21 @@ async function wakeSandboxHost(
   if (first.facts === null) {
     return { kind: "not-wakeable", state: null };
   }
-  let last: SandboxDialFacts = first.facts;
   return ensureSandboxAwake({
     initial: first.facts,
     wake,
     readFacts: async () => {
       const read = await readSandboxFacts(auth, hostId, current);
-      // A failed poll says nothing about the sandbox: keep waiting on what
-      // was last known rather than calling it gone.
-      if (read.kind === "unread") return last;
-      if (read.facts !== null) last = read.facts;
-      return read.facts;
+      return read.kind === "unread" ? undefined : read.facts;
     },
     sleep,
-    now: () => Date.now(),
     pollIntervalMs: WAKE_POLL_INTERVAL_MS,
-    timeoutMs: first.wakeBudgetMs,
-    startBudget,
+    limit: {
+      kind: "budget",
+      timeoutMs: first.wakeBudgetMs,
+      now: () => Date.now(),
+      startBudget,
+    },
   });
 }
 
@@ -245,6 +240,7 @@ function toastWakeOutcome(
 ): void {
   switch (outcome.kind) {
     case "awake":
+    case "stopped":
       return;
     case "refused":
       // A team sandbox's wake is on the team's bundle, not the viewer's

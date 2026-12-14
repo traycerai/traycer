@@ -82,8 +82,8 @@ const SANDBOX_DESTROY_FETCH_TIMEOUT_MS = 190_000;
  * The lifecycle verbs run on the server's 360 s `transfer` tier and answer
  * `202` at their own 300 s deadline; same margin as a create, so the server's
  * answer is what the client reads. The ceiling of every verb request: the
- * card's verbs wait this long, and a wake passes what is left of its own
- * budget instead (see {@link runSandboxVerbViaHttp}).
+ * card's verbs and the CLI wait this long. A wake with a budget passes
+ * only what is left of it (see {@link runSandboxVerbViaHttp}).
  */
 export const SANDBOX_VERB_FETCH_TIMEOUT_MS = 370_000;
 
@@ -1073,12 +1073,11 @@ export function isSandboxFrozenInEffect(
   return frozen && !isSandboxTerminalState(state);
 }
 
-/** What the host list says about one sandbox right now. */
-export interface SandboxDialFacts {
-  readonly sandboxId: string;
-  readonly state: HostSandboxState | null;
-  readonly frozen: boolean;
-}
+/** What the sandbox list says about one sandbox right now. */
+export type SandboxDialFacts = Pick<
+  SandboxSummary,
+  "id" | "state" | "frozen" | "failureCode" | "lastTransitionAt" | "operation"
+>;
 
 /**
  * The outcome of {@link ensureSandboxAwake}:
@@ -1092,7 +1091,8 @@ export interface SandboxDialFacts {
  *                           verbs yet (`501 verb_not_available`).
  *  - `not-wakeable`       — the sandbox is destroyed or failed.
  *  - `failed`             — anything else, with a stable `detail` and the
- *                           provider's failure code when supplied.
+ *                           failure code when one was given.
+ *  - `stopped`            — the person stopped a wait with no time limit.
  */
 export type SandboxWakeOutcome =
   | { readonly kind: "awake" }
@@ -1113,34 +1113,43 @@ export type SandboxWakeOutcome =
       readonly kind: "failed";
       readonly detail: string;
       readonly failureCode?: string;
-    };
+    }
+  | { readonly kind: "stopped" };
+
+/**
+ * What ends a wake that has not settled: its budget running out, or, with no
+ * time limit, only the person stopping it.
+ */
+export type SandboxWakeLimit =
+  | {
+      readonly kind: "budget";
+      /** The WHOLE wake, the lifecycle verb included. */
+      readonly timeoutMs: number;
+      readonly now: () => number;
+      /** Starts the wake's budget clock; see {@link SandboxWakeBudget}. */
+      readonly startBudget: (ms: number) => SandboxWakeBudget;
+    }
+  | { readonly kind: "until-stopped"; readonly signal: AbortSignal };
 
 export interface EnsureSandboxAwakeDeps {
   /** The facts the caller dialed from (its host list row joined to the sandbox id). */
   readonly initial: SandboxDialFacts;
   /**
    * Calls the wake verb; the runner host's `runSandboxVerb`. `timeoutMs` is
-   * what is left of the wake's budget, and the request is aborted once it is
-   * spent.
+   * what is left of the wake's budget (the verb's own limit with none), and
+   * the request is aborted once it is spent.
    */
   readonly wake: (
     sandboxId: string,
     verb: SandboxWakeVerb,
     timeoutMs: number,
   ) => Promise<SandboxVerbFetchResult>;
-  /** Re-reads the facts (a fresh host list read); `null` when the row is gone. */
-  readonly readFacts: () => Promise<SandboxDialFacts | null>;
+  /** A fresh list read. `null` when the row is gone, `undefined` if the read failed. */
+  readonly readFacts: () => Promise<SandboxDialFacts | null | undefined>;
   readonly sleep: (ms: number) => Promise<void>;
-  readonly now: () => number;
   /** How often the facts are re-read while waiting for `awake`. */
   readonly pollIntervalMs: number;
-  /**
-   * How long a wake may take before the caller is told it failed: the WHOLE
-   * wake, the lifecycle verb included.
-   */
-  readonly timeoutMs: number;
-  /** Starts the wake's budget clock; see {@link SandboxWakeBudget}. */
-  readonly startBudget: (ms: number) => SandboxWakeBudget;
+  readonly limit: SandboxWakeLimit;
 }
 
 /**
@@ -1153,17 +1162,37 @@ export interface SandboxWakeBudget {
   cancel(): void;
 }
 
-const BUDGET_SPENT: unique symbol = Symbol("sandbox-wake-budget-spent");
+interface WakeWait {
+  readonly signal: AbortSignal;
+  readonly endedOutcome: SandboxWakeOutcome;
+  requestMs(): number;
+  close(): void;
+}
 
-/** `work`'s answer, or {@link BUDGET_SPENT} if the budget runs out first. */
-function withinBudget<T>(
-  work: Promise<T>,
-  budget: SandboxWakeBudget,
-): Promise<T | typeof BUDGET_SPENT> {
-  return new Promise<T | typeof BUDGET_SPENT>((resolve, reject) => {
-    void work.then(resolve, reject);
-    void budget.elapsed.then(() => resolve(BUDGET_SPENT));
-  });
+function startWakeWait(limit: SandboxWakeLimit): WakeWait {
+  if (limit.kind === "budget") {
+    // One budget for the whole wake, taken BEFORE the verb: the lifecycle verb
+    // alone can hold its request for minutes, and a budget that started after
+    // it let one wake pend for over six minutes with every retry joining it.
+    const deadline = limit.now() + limit.timeoutMs;
+    const budget = limit.startBudget(limit.timeoutMs);
+    // untilAborted removes each poll's listener as it settles. Racing every
+    // poll against one promise would retain all of them for the whole wait.
+    const controller = new AbortController();
+    void budget.elapsed.then(() => controller.abort());
+    return {
+      signal: controller.signal,
+      endedOutcome: WAKE_TIMED_OUT,
+      requestMs: () => deadline - limit.now(),
+      close: () => budget.cancel(),
+    };
+  }
+  return {
+    signal: limit.signal,
+    endedOutcome: WAKE_STOPPED,
+    requestMs: () => SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    close: () => undefined,
+  };
 }
 
 export const SANDBOX_WAKE_TIMEOUT_DETAIL =
@@ -1173,6 +1202,8 @@ const WAKE_TIMED_OUT: SandboxWakeOutcome = {
   kind: "failed",
   detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
 };
+
+const WAKE_STOPPED: SandboxWakeOutcome = { kind: "stopped" };
 
 export const SANDBOX_FROZEN_MESSAGE =
   "This sandbox is paused because your credits ran out. Add credits to wake it.";
@@ -1190,12 +1221,11 @@ export function sandboxWakeCapacityRefusalMessage(
 }
 
 /**
- * Wakes a sandbox before a tab dials it: resume a suspended (or suspending)
- * one, start a stopped (or stopping) or released one, then wait until the
- * host list says `awake`. Called at tab open only, never from a session's
- * reconnect loop -
- * a reconnect that woke sandboxes would keep a forgotten tab's metered
- * machine awake for as long as the tab exists.
+ * Wakes a sandbox, or waits for one being created: resume a suspended (or
+ * suspending) one, start a stopped (or stopping) or released one, then wait
+ * until the host list says `awake`. The app calls this at tab open, never
+ * from a session's reconnect loop. A reconnect that woke sandboxes would
+ * keep a forgotten tab's metered machine awake for as long as the tab exists.
  */
 export async function ensureSandboxAwake(
   deps: EnsureSandboxAwakeDeps,
@@ -1203,36 +1233,82 @@ export async function ensureSandboxAwake(
   const settled = settledOutcome(deps.initial);
   if (settled !== null) return settled;
 
-  // One budget for the whole wake, taken BEFORE the verb: the lifecycle verb
-  // alone can hold its request for minutes, and a budget that started after
-  // it let one wake pend for over six minutes with every retry joining it.
-  const deadline = deps.now() + deps.timeoutMs;
-  const budget = deps.startBudget(deps.timeoutMs);
+  const wait = startWakeWait(deps.limit);
   try {
-    const verb = wakeVerbFor(deps.initial.state);
-    if (verb !== null) {
-      const result = await withinBudget(
-        deps.wake(deps.initial.sandboxId, verb, deadline - deps.now()),
-        budget,
-      );
-      if (result === BUDGET_SPENT) return WAKE_TIMED_OUT;
-      if (result.kind !== "ok") return outcomeOfWakeFailure(result);
-    }
-
-    while (deps.now() < deadline) {
-      await deps.sleep(deps.pollIntervalMs);
-      const facts = await withinBudget(deps.readFacts(), budget);
-      if (facts === BUDGET_SPENT) return WAKE_TIMED_OUT;
+    let verb = wakeVerbFor(deps.initial.state);
+    let latestTransition = deps.initial.lastTransitionAt;
+    while (!wait.signal.aborted) {
+      if (verb !== null) {
+        const result = await untilAborted(
+          deps.wake(deps.initial.id, verb, wait.requestMs()),
+          wait.signal,
+        );
+        if (result.kind !== "ok") {
+          // A lost reply or an already moving sandbox leaves the outcome
+          // unknown. The CLI can still learn it from the list.
+          const pending =
+            result.kind === "network-error" ||
+            (result.kind === "refused" &&
+              result.status === 409 &&
+              result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT);
+          if (deps.limit.kind === "budget" || !pending) {
+            return outcomeOfWakeFailure(result);
+          }
+        }
+        verb = null;
+      }
+      if (wait.requestMs() <= 0) return wait.endedOutcome;
+      await untilAborted(deps.sleep(deps.pollIntervalMs), wait.signal);
+      const facts = await untilAborted(deps.readFacts(), wait.signal);
+      // A failed read cannot prove a rollback or justify another wake.
+      if (facts === undefined) continue;
       if (facts === null) {
         return { kind: "not-wakeable", state: null };
       }
+      if (
+        deps.limit.kind === "until-stopped" &&
+        facts.lastTransitionAt < latestTransition
+      )
+        continue;
       const outcome = settledOutcome(facts);
       if (outcome !== null) return outcome;
+      // The list can repeat the row we woke, including a previous failure.
+      // Only a newer transition can prove a rollback or require another wake.
+      if (
+        deps.limit.kind === "budget" ||
+        facts.lastTransitionAt === latestTransition
+      )
+        continue;
+      latestTransition = facts.lastTransitionAt;
+      if (!isSandboxAtRest(facts.state)) continue;
+      const { operation } = facts;
+      const rolledBack =
+        operation?.state === facts.state &&
+        operation.outcomeCause === "failure";
+      if (rolledBack || (operation === null && facts.failureCode !== null)) {
+        const failureCode = operation?.outcomeDetail ?? facts.failureCode;
+        return {
+          kind: "failed",
+          detail: "the sandbox stopped before it was awake",
+          ...(failureCode === null ? {} : { failureCode }),
+        };
+      }
+      verb = wakeVerbFor(facts.state);
     }
-    return WAKE_TIMED_OUT;
+    return wait.endedOutcome;
+  } catch (error) {
+    if (wait.signal.aborted && error === wait.signal.reason) {
+      return wait.endedOutcome;
+    }
+    throw error;
   } finally {
-    budget.cancel();
+    wait.close();
   }
+}
+
+/** Asleep and not moving: nothing wakes it unless it is asked again. */
+function isSandboxAtRest(state: HostSandboxState): boolean {
+  return state === "suspended" || state === "stopped" || state === "released";
 }
 
 /** A final answer from facts alone, or `null` while the sandbox is on its way. */
@@ -1259,7 +1335,6 @@ function settledOutcome(facts: SandboxDialFacts): SandboxWakeOutcome | null {
     case "stopping":
     case "stopped":
     case "starting":
-    case null:
       return null;
   }
 }
