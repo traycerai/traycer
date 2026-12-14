@@ -1,0 +1,501 @@
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  PaneFocusProbeContext,
+  PaneSurfaceActivityContext,
+} from "@/components/epic-tabs/pane-visibility-context";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { closeBotSettings } from "../../bot-settings-dialog-store";
+import { drawnByTestId } from "./bot-marks-queries";
+import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
+import * as relativeTime from "@/lib/relative-time";
+import * as taskThreadState from "../task-thread-state";
+import type { VirtualRowPinStore } from "../task-panel-virtual-row-pins";
+import {
+  archived,
+  bot,
+  botRow,
+  botRowIds,
+  cleanupBotsListAfterEach,
+  mountBotsList,
+  resetBotsListBeforeEach,
+  setShowArchived,
+  setWorking,
+  thread,
+} from "./task-panel-bots-list-test-fixture";
+
+const capturedPins = vi.hoisted(() => ({ stores: [] as VirtualRowPinStore[] }));
+vi.mock("../task-panel-virtual-row-pins", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../task-panel-virtual-row-pins")>();
+  return {
+    ...actual,
+    createVirtualRowPinStore: () => {
+      const store = actual.createVirtualRowPinStore();
+      capturedPins.stores.push(store);
+      return store;
+    },
+  };
+});
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) =>
+  (
+    await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+  ).hostClientForHostIdMock(importOriginal),
+);
+vi.mock(
+  "@/hooks/epic/use-task-hosts-view",
+  async () =>
+    (
+      await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+    ).taskHostsViewMock,
+);
+vi.mock(
+  "@/hooks/pr/use-owner-pr-references",
+  async () =>
+    (
+      await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+    ).ownerPrReferencesMock,
+);
+vi.mock(
+  "@/hooks/notifications/use-fleet-notification-indicators",
+  async (importOriginal) =>
+    (
+      await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+    ).notificationIndicatorsMock(importOriginal),
+);
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) =>
+  (
+    await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+  ).hostReachabilityMock(importOriginal),
+);
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
+  (
+    await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+  ).cloudChatQueriesMock(importOriginal),
+);
+const tileNavigation = vi.hoisted(() => ({
+  openTile: vi.fn<(intent: unknown) => void>(),
+}));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => tileNavigation,
+}));
+const viewport = vi.hoisted(() => ({ phone: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => viewport.phone,
+}));
+const archiveSupport = vi.hoisted(() => ({ enabled: true }));
+vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-supports-method")
+  >()),
+  useHostSupportsMethod: () => archiveSupport.enabled,
+}));
+vi.mock(
+  "@/hooks/epic/use-epic-record-mutation-client",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-record-mutation-client")
+    >()),
+    useRecordWriteServingHostId: (ownerHostId: string | null) => ownerHostId,
+  }),
+);
+const archiveChats = vi.hoisted(() => ({
+  mutateAsync: vi.fn<(input: unknown) => Promise<unknown>>(),
+}));
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-epic-chat-mutations")
+  >()),
+  useEpicArchiveChats: () => ({ mutateAsync: archiveChats.mutateAsync }),
+}));
+vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
+  useCollaboratorDisplayName: () => "Dana",
+}));
+
+function PaneActivity(props: { readonly children: ReactNode }): ReactNode {
+  const [focused, setFocused] = useState(true);
+  const focusedRef = useRef(focused);
+  const otherPane = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    focusedRef.current = focused;
+    if (!focused) otherPane.current?.focus();
+  }, [focused]);
+  return (
+    <PaneFocusProbeContext.Provider value={() => focusedRef.current}>
+      <PaneSurfaceActivityContext.Provider value={{ visible: true, focused }}>
+        {props.children}
+        <button
+          ref={otherPane}
+          data-testid="pane-focus-toggle"
+          type="button"
+          onClick={() => setFocused((current) => !current)}
+        >
+          Other pane
+        </button>
+      </PaneSurfaceActivityContext.Provider>
+    </PaneFocusProbeContext.Provider>
+  );
+}
+
+function settingsBots(): ChatProjection[] {
+  return Array.from({ length: 120 }, (_, index) =>
+    bot(`settings-${String(index).padStart(3, "0")}`, 120 - index),
+  );
+}
+
+beforeEach(() => {
+  viewport.phone = false;
+  capturedPins.stores.length = 0;
+  archiveSupport.enabled = true;
+  resetBotsListBeforeEach();
+  tileNavigation.openTile.mockReset();
+  archiveChats.mutateAsync.mockReset();
+  archiveChats.mutateAsync.mockResolvedValue([{ status: "fulfilled" }]);
+});
+
+afterEach(() => {
+  cleanupBotsListAfterEach();
+});
+
+describe("virtual Bots rows", () => {
+  it("publishes the focused row pin and releases it on list unmount", () => {
+    taskPanelLayout.setViewport(240);
+    mountBotsList(
+      Array.from({ length: 100 }, (_, index) =>
+        bot(`focus-${String(index).padStart(3, "0")}`, 100 - index),
+      ),
+    );
+    taskPanelLayout.scrollTo(960);
+    const row = screen.getAllByTestId("task-panel-bot-row").at(1);
+    if (row === undefined) throw new Error("no interior focus row");
+    const key = row.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+    if (key === undefined) throw new Error("focus row has no virtual key");
+    const store = capturedPins.stores.at(-1);
+    if (store === undefined)
+      throw new Error("the list did not create its pin store");
+    expect(store.getSnapshot().has(key)).toBe(false);
+    const changes: boolean[] = [];
+    const unsubscribe = store.subscribe(() =>
+      changes.push(store.getSnapshot().has(key)),
+    );
+    try {
+      const title = within(row).getByRole("button", { name: /Bot focus-/ });
+      act(() => title.focus());
+      expect(document.activeElement).toBe(title);
+      expect(changes).toContain(true);
+      expect(store.getSnapshot().has(key)).toBe(true);
+      cleanup();
+      expect(changes).toContain(false);
+      expect(store.getSnapshot().has(key)).toBe(false);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("retains Settings and pending Restore through Suspense, then releases pins when the list is removed", async () => {
+    taskPanelLayout.setViewport(240);
+    setShowArchived(true);
+    let releaseRestore: () => void = () => undefined;
+    const held = new Promise<unknown>((resolve) => {
+      releaseRestore = () =>
+        resolve([
+          { status: "fulfilled", value: { updated: true, outcome: "applied" } },
+        ]);
+    });
+    archiveChats.mutateAsync.mockReturnValue(held);
+    const { view, panelTree } = mountBotsList([
+      ...settingsBots(),
+      archived(bot("settings-archived", 1)),
+    ]);
+    const store = capturedPins.stores.at(-1);
+    if (store === undefined)
+      throw new Error("the list did not create its pin store");
+    const restoreKey = "archived:settings-archived";
+    taskPanelLayout.scrollTo(6_000);
+    const archivedRow = screen.getByTestId("task-panel-archived-bot-row");
+    const user = userEvent.setup();
+    await user.click(
+      within(archivedRow).getByRole("button", { name: "Restore" }),
+    );
+    await waitFor(() => expect(store.getSnapshot().has(restoreKey)).toBe(true));
+    taskPanelLayout.scrollTo(960);
+    const rows = screen.getAllByTestId("task-panel-bot-row");
+    const row = rows.at(1);
+    if (row === undefined) throw new Error("no interior settings row");
+    const key = row.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+    if (key === undefined) throw new Error("settings row has no virtual key");
+    const trigger = within(row).getByRole("button", { name: "Bot settings" });
+    await user.click(trigger);
+    await screen.findByRole("dialog");
+    taskPanelLayout.scrollTo(4_800);
+    expect(row.isConnected).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    await user.click(trigger);
+    const dialog = await screen.findByRole("dialog");
+    expect(store.getSnapshot().has(key)).toBe(true);
+    const notifications: number[] = [];
+    const unsubscribe = store.subscribe(() =>
+      notifications.push(store.getSnapshot().size),
+    );
+    try {
+      view.rerender(panelTree("suspended"));
+      await screen.findByTestId("bots-suspense-fallback");
+      expect(screen.getByRole("dialog")).toBe(dialog);
+      expect(store.getSnapshot().has(key)).toBe(true);
+      expect(store.getSnapshot().has(restoreKey)).toBe(true);
+      view.rerender(panelTree("visible"));
+      await waitFor(() =>
+        expect(screen.queryByTestId("bots-suspense-fallback")).toBeNull(),
+      );
+      expect(screen.getByRole("dialog")).toBe(dialog);
+      expect(store.getSnapshot().has(key)).toBe(true);
+      expect(store.getSnapshot().has(restoreKey)).toBe(true);
+      view.rerender(panelTree("unmounted"));
+      expect(notifications).toContain(0);
+      expect(store.getSnapshot().size).toBe(0);
+      expect(screen.getByRole("dialog")).toBe(dialog);
+    } finally {
+      unsubscribe();
+      releaseRestore();
+      closeBotSettings();
+    }
+  });
+
+  it("releases the Settings row after its pane loses focus and Settings closes", async () => {
+    taskPanelLayout.setViewport(240);
+    const { view, panelTree } = mountBotsList(settingsBots());
+    view.rerender(<PaneActivity>{panelTree("visible")}</PaneActivity>);
+    taskPanelLayout.scrollTo(960);
+    const row = screen.getAllByTestId("task-panel-bot-row").at(1);
+    if (row === undefined) throw new Error("no interior settings row");
+    const key = row.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+    if (key === undefined) throw new Error("settings row has no virtual key");
+    const user = userEvent.setup();
+    await user.click(within(row).getByRole("button", { name: "Bot settings" }));
+    await screen.findByRole("dialog");
+    const store = capturedPins.stores.at(-1);
+    if (store === undefined)
+      throw new Error("the list did not create its pin store");
+    expect(store.getSnapshot().has(key)).toBe(true);
+    taskPanelLayout.scrollTo(4_800);
+    fireEvent.click(screen.getByTestId("pane-focus-toggle"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(
+      screen.getByTestId("pane-focus-toggle"),
+    );
+    expect(row.isConnected).toBe(true);
+    expect(store.getSnapshot().has(key)).toBe(true);
+    fireEvent.click(screen.getByTestId("pane-focus-toggle"));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByTestId("pane-focus-toggle"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    act(() => closeBotSettings());
+    await waitFor(() => expect(row.isConnected).toBe(false));
+    expect(store.getSnapshot().has(key)).toBe(false);
+  });
+
+  it("tabs past archived bot rows that cannot be restored", async () => {
+    archiveSupport.enabled = false;
+    taskPanelLayout.setViewport(240);
+    setShowArchived(true);
+    mountBotsList(
+      Array.from({ length: 240 }, (_, index) =>
+        archived(
+          bot(`archived-focus-${String(index).padStart(3, "0")}`, 240 - index),
+        ),
+      ),
+    );
+    const region = screen.getByTestId("task-panel-bots");
+    const parent = region.parentElement;
+    if (parent === null) throw new Error("Bots region has no scroll parent");
+    const outside = document.createElement("button");
+    parent.insertBefore(outside, region.nextSibling);
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(
+      screen.getAllByTestId("task-panel-archived-bot-row").length,
+    ).toBeLessThan(240);
+    const add = screen.getByRole("button", { name: "Add a bot" });
+    add.focus();
+    await userEvent.setup().tab();
+    expect(document.activeElement).toBe(outside);
+    expect(
+      taskPanelLayout.scrollRequests().every((offset) => offset === 0),
+    ).toBe(true);
+  });
+
+  it("subscribes the bot activity, but not its mounted thread rows, to the clock", () => {
+    const clock = vi.spyOn(relativeTime, "useSampledNow");
+    const activity = vi.spyOn(taskThreadState, "botActivityParts");
+    try {
+      mountBotsList([
+        bot("clock", 100),
+        ...Array.from({ length: 30 }, (_, index) => ({
+          ...thread(`clock-${index}`, "clock", 100 + index),
+          createdAt: [29, 30][index] ?? 30 - index,
+        })),
+      ]);
+      const rows = screen.getAllByTestId("task-panel-thread-row");
+      expect(rows).toHaveLength(30);
+      const own = botRow("clock");
+      expect(drawnByTestId(own, "bot-activity-word")[0]?.textContent).toBe(
+        "Idle",
+      );
+      expect(clock.mock.calls.length).toBeGreaterThan(0);
+      expect(clock.mock.calls.length).toBe(activity.mock.calls.length);
+      clock.mockClear();
+      activity.mockClear();
+      act(() => {
+        useThreadReadStore.setState((state) => ({
+          byChatId: {
+            ...state.byChatId,
+            clock: { lastSeenAt: 1 },
+            "clock-0": { lastSeenAt: 1_000 },
+          },
+        }));
+      });
+      const readCalls = clock.mock.calls.length;
+      expect(readCalls).toBeGreaterThan(0);
+      expect(readCalls).toBe(activity.mock.calls.length);
+      expect(
+        screen.getAllByTestId("task-panel-thread-row")[1]?.className,
+      ).not.toContain("font-semibold");
+      clock.mockClear();
+      activity.mockClear();
+      act(() => {
+        useThreadReadStore.setState((state) => ({
+          byChatId: {
+            ...state.byChatId,
+            clock: { lastSeenAt: 2 },
+            "clock-0": { lastSeenAt: 1 },
+          },
+        }));
+      });
+      expect(clock.mock.calls.length).toBe(readCalls);
+      expect(clock.mock.calls.length).toBe(activity.mock.calls.length);
+      expect(drawnByTestId(own, "bot-activity-word")[0]?.textContent).toBe(
+        "Replied",
+      );
+      const updated = screen.getAllByTestId("task-panel-thread-row");
+      expect(updated[0]?.textContent).toContain("Thread clock-1");
+      expect(updated[1]?.textContent).toContain("Thread clock-0");
+      expect(updated[1]?.className).toContain("font-semibold");
+    } finally {
+      clock.mockRestore();
+      activity.mockRestore();
+    }
+  });
+
+  it("windows a large list and remounts a bot with its current activity", () => {
+    const count = 3_594;
+    taskPanelLayout.setViewport(240);
+    mountBotsList(
+      Array.from({ length: count }, (_, index) =>
+        bot(`bulk-${String(index).padStart(4, "0")}`, count - index),
+      ),
+    );
+    const initial = botRowIds();
+    expect(initial.length).toBeGreaterThan(0);
+    expect(initial.length).toBeLessThan(80);
+    taskPanelLayout.scrollTo(11_000);
+    const moved = botRowIds();
+    expect(moved.length).toBeLessThan(80);
+    expect(moved).not.toEqual(initial);
+    const id = moved.find((candidate) => !initial.includes(candidate));
+    if (id === undefined) throw new Error("no bot entered the viewport");
+    const previous = botRow(id);
+    taskPanelLayout.scrollTo(0);
+    expect(previous.isConnected).toBe(false);
+    setWorking([id]);
+    expect(botRowIds()).not.toContain(id);
+    taskPanelLayout.scrollTo(11_000);
+    const remounted = botRow(id);
+    expect(remounted).not.toBe(previous);
+    expect(drawnByTestId(remounted, "bot-activity-word")[0]?.textContent).toBe(
+      "Working",
+    );
+  });
+});
+
+describe("closing Bot settings opened from a row's gear", () => {
+  /**
+   * WebKit does not focus a button a person taps, so focus sits on another
+   * control when the gear is pressed. Its click is dispatched without the
+   * focus a mouse press gives it.
+   */
+  function pressGearUnfocused(row: HTMLElement): HTMLElement {
+    const gear = within(row).getByRole("button", { name: "Bot settings" });
+    const elsewhere = screen.getByTestId("task-panel-bots-filter");
+    act(() => elsewhere.focus());
+    expect(document.activeElement).toBe(elsewhere);
+    expect(document.activeElement).not.toBe(gear);
+    fireEvent.click(gear);
+    return gear;
+  }
+
+  const CLOSES = [
+    {
+      how: "Cancel",
+      close: async (user: UserEvent) =>
+        user.click(screen.getByRole("button", { name: "Cancel" })),
+    },
+    {
+      how: "Escape",
+      close: async (user: UserEvent) => user.keyboard("{Escape}"),
+    },
+  ] as const;
+
+  describe.each([
+    { surface: "dialog", phone: false },
+    { surface: "bottom sheet on a phone", phone: true },
+  ])("as a $surface", ({ phone }) => {
+    it.each(CLOSES)(
+      "returns focus to the gear that was pressed without focus on $how",
+      async ({ close }) => {
+        viewport.phone = phone;
+        mountBotsList([bot("settings-000", 120), bot("settings-001", 119)]);
+        const gear = pressGearUnfocused(
+          screen.getAllByTestId("task-panel-bot-row")[0],
+        );
+        await screen.findByRole("dialog");
+        await close(userEvent.setup());
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(gear));
+      },
+    );
+  });
+
+  it("returns focus to the gear of a row scrolled out of the window while Settings was open", async () => {
+    taskPanelLayout.setViewport(240);
+    mountBotsList(settingsBots());
+    taskPanelLayout.scrollTo(960);
+    const row = screen.getAllByTestId("task-panel-bot-row").at(1);
+    if (row === undefined) throw new Error("no interior settings row");
+    const gear = pressGearUnfocused(row);
+    await screen.findByRole("dialog");
+    taskPanelLayout.scrollTo(4_800);
+    expect(row.isConnected).toBe(true);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.activeElement).toBe(gear));
+  });
+});
