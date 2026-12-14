@@ -465,9 +465,7 @@ export function useEnvironmentProviderComputers(
               { queryKey, exact: true },
               { revert: false, silent: true },
             );
-            queryClient.setQueryData<ProviderReport>(queryKey, {
-              refusal: failure,
-            });
+            queryClient.setQueryData(queryKey, () => ({ refusal: failure }));
           }
           throw failure;
         }
