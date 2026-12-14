@@ -20,7 +20,11 @@ import {
 } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { OpeningProgress } from "../opening-slot";
-import { historySearchParamsSchema } from "@/lib/history-search";
+import {
+  DEFAULT_HISTORY_SEARCH,
+  historySearchParamsSchema,
+} from "@/lib/history-search";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import {
   clearModalApi,
@@ -69,6 +73,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
   clearModalApi();
   restoreWindowWidth();
 });
@@ -89,8 +94,15 @@ describe("Back on a task that failed to open, with nothing to go back to", () =>
     expect(router.history.canGoBack()).toBe(false);
   });
 
-  it("navigates to the History page on a phone", async () => {
+  it("navigates to the plain History page on a phone, without the remembered search", async () => {
     setWindowWidth(PHONE_WIDTH);
+    useHistorySearchStore.setState({
+      search: {
+        ...DEFAULT_HISTORY_SEARCH,
+        query: "previous",
+        labelNames: ["old"],
+      },
+    });
     const router = buildRouter();
     render(<RouterProvider router={router} />);
 
@@ -99,6 +111,6 @@ describe("Back on a task that failed to open, with nothing to go back to", () =>
     await act(async () => {
       await router.latestLoadPromise;
     });
-    expect(router.state.location.pathname).toBe("/epics");
+    expect(router.state.location.href).toBe("/epics");
   });
 });

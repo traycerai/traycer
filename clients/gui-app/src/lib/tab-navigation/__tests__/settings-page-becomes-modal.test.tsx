@@ -48,6 +48,13 @@ import { tabItemId } from "@/stores/tabs/layout";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
+  readRulesEditForTests,
+  resetRulesEditForTests,
+  useRulesEdit,
+  type RulesEditHandle,
+} from "@/components/settings/panels/permissions/rules-edit-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import {
   useSystemPageBecomesModal,
   useSystemTabModalController,
   type SystemTabModalApi,
@@ -60,6 +67,7 @@ import {
 } from "@/__tests__/window-width";
 
 const hostControl: {
+  rules: RulesEditHandle | null;
   setHydrated: (hydrated: boolean) => void;
   setHookMounted: (mounted: boolean) => void;
   modal: SystemTabModalApi | null;
@@ -67,14 +75,17 @@ const hostControl: {
   setHydrated: () => undefined,
   setHookMounted: () => undefined,
   modal: null,
+  rules: null,
 };
 
 function HookHost() {
   useSystemPageBecomesModal();
   const modal = useSystemTabModalController();
+  const rules = useRulesEdit();
   useEffect(() => {
     hostControl.modal = modal;
-  }, [modal]);
+    hostControl.rules = rules;
+  }, [modal, rules]);
   return null;
 }
 
@@ -174,6 +185,12 @@ beforeEach(() => {
   useSettingsSectionStore.setState({ section: null });
   __resetTabNavigationControllerForTesting();
   hostControl.modal = null;
+  hostControl.rules = null;
+  resetRulesEditForTests();
+  useSettingsSearchStore.setState({
+    pendingReveal: null,
+    handoffPending: false,
+  });
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
   armHistoryModalScope("all");
 });
@@ -398,6 +415,12 @@ describe("useSystemPageBecomesModal", () => {
       await waitFor(() => {
         expect(router.state.location.pathname).toBe("/settings/permissions");
       });
+      await waitFor(() => expect(hostControl.rules).not.toBeNull());
+      act(() => {
+        hostControl.rules?.enqueueDraft({ section: "allow", text: "a rule" });
+        useSettingsSearchStore.getState().requestReveal("permissions", "rule");
+      });
+      expect(readRulesEditForTests().edit.drafts).toHaveLength(1);
       act(() => {
         setWindowWidth(DESKTOP_WIDTH);
         window.dispatchEvent(new Event("resize"));
@@ -422,6 +445,7 @@ describe("useSystemPageBecomesModal", () => {
       expect(router.state.location.search).not.toHaveProperty(
         "settingsOverlay",
       );
+      expectHandOverEnded();
     });
 
     it("opens no modal once the app stops offering modals before the step lands", async () => {
@@ -440,6 +464,7 @@ describe("useSystemPageBecomesModal", () => {
       expect(router.state.location.search).not.toHaveProperty(
         "settingsOverlay",
       );
+      expectHandOverEnded();
     });
 
     it("opens nothing later when the host unmounts while it is pending", async () => {
@@ -458,6 +483,15 @@ describe("useSystemPageBecomesModal", () => {
       expect(router.state.location.search).not.toHaveProperty(
         "settingsOverlay",
       );
+      expectHandOverEnded();
     });
   });
 });
+
+/** The page's search highlight and Rules edit went with it: nothing is pending. */
+function expectHandOverEnded(): void {
+  expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+  expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
+  expect(readRulesEditForTests().handoffPending).toBe(false);
+  expect(readRulesEditForTests().edit.drafts).toEqual([]);
+}

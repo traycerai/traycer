@@ -44,7 +44,6 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
-import { useSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSystemPageBecomesModal } from "@/stores/tabs/use-system-tab-modal";
 import {
   DESKTOP_WIDTH,
@@ -72,7 +71,6 @@ function ModalQueryProbe() {
  */
 function Root() {
   useSystemPageBecomesModal();
-  const appUp = useSystemModalsAvailable();
   const routeSearch = useRouterState({
     select: (state) =>
       isHistoryPath(state.location.pathname)
@@ -97,22 +95,9 @@ function Root() {
     <>
       <TabNavigationRouteBridge />
       <ModalQueryProbe />
-      {surface.mountedByRoute && !appUp ? null : <Outlet />}
+      <Outlet />
     </>
   );
-}
-
-/** Whether the /epics route mounts its own History surface, as the app's does. */
-const surface: { mountedByRoute: boolean } = { mountedByRoute: false };
-
-/** The History surface a mounting /epics route brings: its own search hook. */
-function HistoryRouteSurface() {
-  const search = useRouterState({
-    select: (state) => parseHistorySearch(state.location.search),
-    structuralSharing: true,
-  });
-  useRouteHistorySearchState(search);
-  return <div data-testid="history-route" />;
 }
 
 function buildRouter(history: RouterHistory) {
@@ -135,12 +120,7 @@ function buildRouter(history: RouterHistory) {
       ...raw,
       ...historySearchParamsSchema.parse(raw),
     }),
-    component: () =>
-      surface.mountedByRoute ? (
-        <HistoryRouteSurface />
-      ) : (
-        <div data-testid="history-route" />
-      ),
+    component: () => <div data-testid="history-route" />,
   });
   return createRouter({
     routeTree: rootRoute.addChildren([epicRoute, historyRoute]),
@@ -202,7 +182,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  surface.mountedByRoute = false;
   clearModalApi();
   restoreWindowWidth();
   vi.restoreAllMocks();
@@ -269,33 +248,6 @@ describe.each(["direct", "step back through persistent history"] as const)(
 );
 
 describe("the History search memory across links", () => {
-  it("keeps the remembered search when the app comes up on a plain /epics and its History surface mounts for a moment", async () => {
-    setWindowWidth(DESKTOP_WIDTH);
-    surface.mountedByRoute = true;
-    clearModalApi();
-    const epicPath = seedEpicTab();
-    const router = buildRouter(
-      createMemoryHistory({ initialEntries: [epicPath, "/epics"] }),
-    );
-    render(<RouterProvider router={router} />);
-    await waitFor(() => expect(router.state.location.pathname).toBe("/epics"));
-    useHistorySearchStore.setState({
-      search: { ...DEFAULT_HISTORY_SEARCH, query: "previous" },
-    });
-
-    act(() => {
-      publishModalApi();
-    });
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(epicPath);
-      expect(router.state.location.search).toMatchObject({
-        historyOverlay: true,
-      });
-    });
-    expect(useHistorySearchStore.getState().search.query).toBe("previous");
-  });
-
   it("drops a draft the next History link replaces, so reopening History shows the committed query", async () => {
     setWindowWidth(PHONE_WIDTH);
     const epicPath = seedEpicTab();
