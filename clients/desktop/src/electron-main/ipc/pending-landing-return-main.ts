@@ -20,6 +20,7 @@ import { pendingLandingIssueRecord, pendingLandingConfirmedUnclaimedRecord } fro
 import { pendingLandingContentMatch, pendingLandingSetupFileLinked } from "./pending-landing-content-match";
 import { pendingLandingSetup } from "./pending-landing-setup";
 import { pendingLandingSourceMatch } from "./pending-landing-source-match";
+import type { PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
 import { pendingLandingIntroAdmitted } from "@/lib/sandboxes/pending-landing-marker";
 import { pendingLandingReturnRecord, type PendingLandingReturnRecord } from "@/lib/sandboxes/pending-landing-return-record";
 import { pendingLandingRowMatch, type PendingLandingRowMatch } from "./pending-landing-row-match";
@@ -76,7 +77,7 @@ interface SourceEvidence {
   readonly stageKey: string;
   readonly stageRaw: string;
   readonly storeIdentity: symbol;
-  readonly source: import("@/lib/sandboxes/pending-landing-source-ref").PendingLandingSourceRef;
+  readonly source: PendingLandingSourceRef;
   readonly mirrorHostId: string | null;
   retired: boolean;
   retiring: boolean;
@@ -92,7 +93,7 @@ interface DriverEvidence {
   readonly stageKey: string;
   readonly stageRaw: string;
   readonly storeIdentity: symbol;
-  readonly source: import("@/lib/sandboxes/pending-landing-source-ref").PendingLandingSourceRef;
+  readonly source: PendingLandingSourceRef;
   /** Proved for writes that never claim: it may have a failed stage. */
   readonly unissued: boolean;
 }
@@ -154,6 +155,13 @@ export class PendingLandingReturnMain {
     try { return this.snapshotUnchecked(admission, pendingId); } catch { return null; }
   }
 
+  /** A reload can separate retirement from confirmation. Only this send's retirement proves absence then. */
+  private sourceAbsentAfterHandoff(admission: Admission, pendingId: string, source: PendingLandingSourceRef): boolean {
+    const { windowId, accountId, writeId } = admission;
+    return this.windows.stagedLandingSourceAbsent(windowId, accountId, writeId, source) ||
+      this.windows.stagedLandingSourceRetired(windowId, accountId, writeId, pendingId, source);
+  }
+
   private source(admission: Admission, pendingId: string): {
     readonly key: string; readonly raw: string; readonly record: PendingLandingReturnRecord;
   } | null {
@@ -164,15 +172,12 @@ export class PendingLandingReturnMain {
     if (read.kind !== "value" || read.revision !== admission.clearRevision || read.value === null) return null;
     const record = pendingLandingReturnRecord(read.value, pendingId, admission.accountId);
     if (record === null || !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId)) return null;
-    // A confirmed marked record's source was retired when its task was
-    // confirmed; an unconfirmed one's is absent and still live.
     if (record.landingSource !== undefined &&
         (record.landingSource.clearRevision !== admission.clearRevision ||
          !(record.raw.epicConfirmed === true
            ? this.windows.stagedLandingSourceRetired(admission.windowId, admission.accountId,
              admission.writeId, pendingId, record.landingSource)
-           : this.windows.stagedLandingSourceAbsent(admission.windowId, admission.accountId,
-             admission.writeId, record.landingSource)))) return null;
+           : this.sourceAbsentAfterHandoff(admission, pendingId, record.landingSource)))) return null;
     if (!this.admitted(admission)) return null;
     return { key, raw: read.value, record };
   }
@@ -235,9 +240,13 @@ export class PendingLandingReturnMain {
       if (setup === null || pendingLandingContentMatch(record.raw.content, record.raw.content) === null ||
           !pendingLandingSetupFileLinked(record.raw.content, setup.sandboxSetupFixFile)) return false;
       const source = record.landingSource;
+      // The originating landing also asks before issue, while its removal proof still holds the key.
+      const recovering = record.raw.epicConfirmed === false && this.slots.holders(key) === 0;
       return source.clearRevision === admission.clearRevision &&
         this.admitted(admission) &&
-        this.windows.stagedLandingSourceAbsent(windowId, admission.accountId, admission.writeId, source) &&
+        (recovering
+          ? this.sourceAbsentAfterHandoff(admission, request.pendingId, source)
+          : this.windows.stagedLandingSourceAbsent(windowId, admission.accountId, admission.writeId, source)) &&
         this.sends.matchesServedRecord(key, request.expectedRaw, admission.clearRevision) &&
         this.admitted(admission) && !document.isDestroyed() && document.mainFrame === frame &&
         this.windowFor(document) === windowId;

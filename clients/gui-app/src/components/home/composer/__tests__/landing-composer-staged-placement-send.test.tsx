@@ -183,9 +183,12 @@ vi.setConfig({ testTimeout: 60_000 });
 
 describe("desktop staged placement", () => {
   const stagedSend = async (
-    outcome: keyof typeof CREATE_ANSWERS,
+    scenario:
+      | keyof typeof CREATE_ANSWERS
+      | { readonly reloadAfterRetirement: "exists" | "absent" },
     signal: AbortSignal,
   ): Promise<void> => {
+    const outcome = typeof scenario === "string" ? scenario : "accepted";
     // Each case loads its own bridges, stores and harness.
     vi.resetModules();
     const originalFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch");
@@ -519,7 +522,8 @@ describe("desktop staged placement", () => {
         (value) => value.close(),
       );
       sends.attachPendingLandingReturn(main.admissions, ledger.windows, images);
-      const pendingBridge = sends.bridgeForDocument(
+      const pendingMain = sends;
+      const pendingBridge = pendingMain.bridgeForDocument(
         "window-1",
         window.document,
       );
@@ -538,7 +542,27 @@ describe("desktop staged placement", () => {
         sendsPort.resetUndeliveredSendsForTests(),
       );
       signal.throwIfAborted();
-      sendsPort.installDesktopUndeliveredSends(pendingBridge);
+      let absenceWhileHeld: unknown;
+      let staleConfirmation: unknown;
+      sendsPort.installDesktopUndeliveredSends({
+        ...pendingBridge,
+        finishLandingReturn(request) {
+          if (typeof scenario === "string" || request.kind !== "confirm-source")
+            return finishPendingReturn(request);
+          // Retirement has committed, but the original frame still holds the proof.
+          absenceWhileHeld = finishPendingReturn({
+            kind: "unclaimed-source-absence",
+            pendingId: request.pendingId,
+            accountId: request.accountId,
+            clearRevision: request.clearRevision,
+            expectedRaw: request.expectedRaw,
+            writeAdmissionId: request.writeAdmissionId,
+          });
+          window.document.navigate();
+          staleConfirmation = finishPendingReturn(request);
+          return staleConfirmation;
+        },
+      });
 
       // The test alone loads the hook-free harness after the actual bridge.
       // Its mocks register before it imports the real composer and stores.
@@ -1560,8 +1584,76 @@ describe("desktop staged placement", () => {
           ),
         );
       };
+      const recoverRetiredSend = async (): Promise<void> => {
+        if (typeof scenario === "string") return;
+        expect(absenceWhileHeld).toBe("held");
+        expect(staleConfirmation).toBe("held");
+        const ownership = await load(
+          import("@/lib/sandboxes/pending-sandbox-send-ownership"),
+        );
+        ownership.forgetPendingSandboxSendHanded(pendingId);
+        sendsPort.installDesktopUndeliveredSends(
+          pendingMain.bridgeFor("window-1"),
+        );
+        await wait(
+          Promise.all([
+            pendingStore.usePendingSandboxSendStore.persist.rehydrate(),
+            stageStore.useStagedSandboxStore.persist.rehydrate(),
+          ]),
+        );
+        const reloaded = pendingStore.readPendingSandboxSend(pendingId);
+        const source = reloaded?.landingSource;
+        if (source === undefined)
+          throw new Error("the reloaded send lost its landing source");
+        expect(reloaded?.epicConfirmed).toBe(false);
+        const retiredFor = (id: string) =>
+          activeLedger.windows.stagedLandingSourceRetired(
+            "window-1",
+            "user-a",
+            admission.writeAdmissionId ?? admission.admissionId,
+            id,
+            source,
+          );
+        expect(retiredFor(pendingId)).toBe(true);
+        expect(retiredFor(`${pendingId}-different`)).toBe(false);
+
+        const existence = await load(
+          import("@/lib/epics/epic-existence-poll"),
+        );
+        const hostClients = await load(
+          import("@/lib/host/binding-host-client"),
+        );
+        const hostClientSpy = vi
+          .spyOn(hostClients, "resolveNamedHostClient")
+          .mockImplementation((_binding, requestedHostId) =>
+            requestedHostId === hostId ? requester.requester : null,
+          );
+        testSpies.push(() => hostClientSpy.mockRestore());
+        const existenceSpy = vi
+          .spyOn(existence, "probeEpicExistence")
+          .mockResolvedValue(scenario.reloadAfterRetirement);
+        testSpies.push(() => existenceSpy.mockRestore());
+        let recordAtCreate: unknown;
+        const driven = await mountDriver(() => {
+          const raw =
+            sendsPort.listUndeliveredSends(pendingName).entries[pendingKey];
+          recordAtCreate = JSON.parse(raw);
+          return Promise.resolve({ kind: "unauthorized" });
+        });
+        if (scenario.reloadAfterRetirement === "exists") {
+          mark("observe-reloaded-sandbox-create");
+          await wait(driven.created);
+          expect(driven.calls()).toBe(1);
+          expect(recordAtCreate).toMatchObject({ epicConfirmed: true });
+        } else {
+          mark("observe-reloaded-return");
+          await expectReturned();
+          expect(driven.calls()).toBe(0);
+        }
+        expect(existenceSpy).toHaveBeenCalledWith(requester.requester, epicId);
+      };
       await {
-        accepted: () => Promise.resolve(),
+        accepted: recoverRetiredSend,
         acceptedThenDriven: expectDrivenCreate,
         acceptedThenCancelled: expectCancelReturns,
         afterRefusedHand: () => Promise.resolve(),
@@ -1616,6 +1708,14 @@ describe("desktop staged placement", () => {
   it("returns a Start-page sandbox Send to Drafts when its dropped create made no task", ({
     signal,
   }) => stagedSend("unknownAbsent", signal));
+
+  it("drives a retired unconfirmed send after reload when its task exists", ({
+    signal,
+  }) => stagedSend({ reloadAfterRetirement: "exists" }, signal));
+
+  it("returns a retired unconfirmed send after reload when its task is absent", ({
+    signal,
+  }) => stagedSend({ reloadAfterRetirement: "absent" }, signal));
 
   it("drops a refused Start-page handoff main kept, once reloaded, for its draft and sandbox, and sends the next press once", ({
     signal,
