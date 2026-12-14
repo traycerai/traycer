@@ -338,11 +338,7 @@ export function pendingSendLosesDisplayText(content: JsonContent, text: string, 
   } catch { return true; }
 }
 
-function sandboxDraftSource(
-  input: PendingSandboxSendInput,
-  id: string,
-  landingSource: PendingLandingSourceRef | undefined,
-): Pick<
+type SandboxDraftSource = Pick<
   PendingSandboxSend,
   | "draftDeliveries"
   | "landingSource"
@@ -350,7 +346,13 @@ function sandboxDraftSource(
   | "intro"
   | "sandboxSetupOrigin"
   | "sandboxSetupStage"
-> {
+>;
+
+function sandboxDraftSource(
+  input: PendingSandboxSendInput,
+  id: string,
+  landingSource: PendingLandingSourceRef | undefined,
+): SandboxDraftSource {
   const {
     draftDeliveries,
     sandboxSetupFixFile,
@@ -376,32 +378,82 @@ function sandboxDraftSource(
   };
 }
 
-/**
- * Hands a surface's staged send to its task: the stage moves, its create key
- * with it, under a pending send's key, and the message and its settings are
- * recorded beside it. The surface stages nothing after; the pending send's
- * driver runs the create, joining one already on its way under that key.
- * Returns the send's id, or `null` when the surface has no stage or its stage
- * is already in its handoff.
- */
-export function handPendingSandboxSend(
+/** The checks a landing handoff passed, and how it rechecks its source. */
+interface HandLanding {
+  readonly guarded: boolean;
+  readonly landingSource: PendingLandingSourceRef | undefined;
+  readonly sourceCapability: (() => boolean) | null;
+  readonly sourceAccount: string | null;
+  readonly sourceStillCurrent: () => boolean;
+}
+
+/** The stage a handoff moves, as {@link handOverStagedSandbox} claims it. */
+interface StageTransferClaim {
+  readonly restore: () => boolean;
+  readonly isCurrent: () => boolean;
+  readonly canRestore: () => boolean;
+  readonly uncertain: boolean;
+}
+
+/** One handoff in progress: what it checked, and what it has claimed so far. */
+interface HandContext extends HandLanding {
+  readonly input: PendingSandboxSendInput;
+  readonly stage: StagedSandbox;
+  readonly id: string;
+  readonly surfaceKey: string;
+  readonly ownership: { readonly isCurrent: () => boolean; readonly release: () => void };
+  readonly clientRequestId: string;
+  readonly userId: string | null;
+  readonly draftSource: SandboxDraftSource;
+  readonly claim: {
+    restoreStage: (() => boolean) | null;
+    transfer: StageTransferClaim | null;
+    record: PendingSandboxSend | null;
+  };
+}
+
+/** A handoff whose record is published beside its moved stage. */
+interface HandPublication {
+  readonly transfer: StageTransferClaim;
+  readonly record: PendingSandboxSend;
+}
+
+/** A desktop landing send that main cannot hold or the source cannot vouch for. */
+function guardedLandingRefused(
   input: PendingSandboxSendInput,
-): string | null {
-  const guardedDesktopLanding = input.landingMode === "desktop";
+  landingSource: PendingLandingSourceRef | undefined,
+  sourceCapability: (() => boolean) | null,
+): boolean {
+  return !desktopUndeliveredSends() || landingSource === undefined ||
+    input.unwindCurrent === undefined || input.capturePreConsumeUnwind === undefined ||
+    input.landingSourceCurrent?.() !== true || sourceCapability === null || !sourceCapability();
+}
+
+/** A pre-consume unwind needs a landing mode, and only a desktop landing carries a source. */
+function handLandingModeRefused(
+  input: PendingSandboxSendInput,
+  landingSource: PendingLandingSourceRef | undefined,
+): boolean {
+  if (input.capturePreConsumeUnwind !== undefined && input.landingMode === undefined) return true;
+  return input.landingMode !== "desktop" && (landingSource !== undefined ||
+    (input.landingMode === "browser" && desktopUndeliveredSends()));
+}
+
+function admitHandLanding(input: PendingSandboxSendInput): HandLanding | null {
+  const guarded = input.landingMode === "desktop";
   const landingSource = input.landingSource === undefined ? undefined : parsePendingLandingSourceRef(input.landingSource);
-  if (landingSource === null) return null;
-  if (input.capturePreConsumeUnwind !== undefined && input.landingMode === undefined) return null;
-  if (!guardedDesktopLanding && (landingSource !== undefined ||
-      (input.landingMode === "browser" && desktopUndeliveredSends()))) return null;
-  const sourceCapability = guardedDesktopLanding ? captureDesktopStagedLandingRemovalCapability() : null;
-  if (guardedDesktopLanding && (!desktopUndeliveredSends() || landingSource === undefined ||
-      input.unwindCurrent === undefined || input.capturePreConsumeUnwind === undefined ||
-      input.landingSourceCurrent?.() !== true || sourceCapability === null || !sourceCapability())) return null;
-  const sourceAccount = guardedDesktopLanding ? (useAuthStore.getState().profile?.userId ?? null) : null;
-  if (guardedDesktopLanding && sourceAccount === null) return null;
-  const sourceStillCurrent = (): boolean => !guardedDesktopLanding ||
+  if (landingSource === null || handLandingModeRefused(input, landingSource)) return null;
+  const sourceCapability = guarded ? captureDesktopStagedLandingRemovalCapability() : null;
+  if (guarded && guardedLandingRefused(input, landingSource, sourceCapability)) return null;
+  const sourceAccount = guarded ? (useAuthStore.getState().profile?.userId ?? null) : null;
+  if (guarded && sourceAccount === null) return null;
+  const sourceStillCurrent = (): boolean => !guarded ||
     (sourceCapability?.() === true && input.landingSourceCurrent?.() === true &&
      (useAuthStore.getState().profile?.userId ?? null) === sourceAccount);
+  return { guarded, landingSource, sourceCapability, sourceAccount, sourceStillCurrent };
+}
+
+function admitHandStage(input: PendingSandboxSendInput): StagedSandbox | null {
   // This landing transfer can consume its source only when the durable
   // pending record can carry the entire message it is replacing.
   if (desktopUndeliveredSends() && input.capturePreConsumeUnwind !== undefined &&
@@ -416,6 +468,10 @@ export function handPendingSandboxSend(
     stagedSandboxMoveInFlight(input.fromSurfaceKey)
   )
     return null;
+  return stage;
+}
+
+function openHand(input: PendingSandboxSendInput, landing: HandLanding, stage: StagedSandbox): HandContext {
   const id = uuidv4();
   const surfaceKey = pendingSendSurfaceKey(id);
   const ownership = reservePendingSandboxSendOwnership(id);
@@ -423,203 +479,280 @@ export function handPendingSandboxSend(
   markPendingSandboxSendHanded(id);
   const clientRequestId = stage.clientRequestId ?? id;
   const userId = useAuthStore.getState().profile?.userId ?? null;
-  const draftSource = sandboxDraftSource(input, id, landingSource);
-  let restoreStage: (() => boolean) | null = null;
-  const publication: { record: PendingSandboxSend | null } = { record: null };
-  let transferClaim: {
-    readonly restore: () => boolean;
-    readonly isCurrent: () => boolean;
-    readonly canRestore: () => boolean;
-    readonly uncertain: boolean;
-  } | null = null;
-  // On the desktop a send main did not save stays the surface's: its stage
-  // goes back, nothing is created, and the caller keeps the draft.
-  const abandon = (notify: boolean): null => {
-    if (guardedDesktopLanding) {
-      // A publication may have progressed or persisted even when its write
-      // threw. Do not restore the source over a send whose custody is uncertain.
-      if (publication.record !== null) return null;
-      try {
-        if (transferClaim !== null) {
-          if (landingSource === undefined || input.unwindCurrent?.() !== true ||
-              !sourceStillCurrent() || !ownership.isCurrent() ||
-              currentDesktopClearRevision() !== landingSource.clearRevision ||
-              !input.unwindCurrent() || !sourceStillCurrent() ||
-              !ownership.isCurrent() || !transferClaim.canRestore() || !transferClaim.restore()) return null;
-          if (currentDesktopClearRevision() !== landingSource.clearRevision ||
-              !input.unwindCurrent() || !sourceStillCurrent() || !ownership.isCurrent()) return null;
-        }
-      } catch {
-        return null;
-      }
-    } else {
-      // The caller keeps the draft, so the published record must go with the
-      // stage's return: a record left behind would still be driven and sent.
-      try {
-        usePendingSandboxSendStore.setState((state) => {
-          if (!Object.hasOwn(state.sends, id)) return state;
-          const sends = { ...state.sends };
-          delete sends[id];
-          return { sends };
-        });
-        restoreStage?.();
-      } catch {
-        // Memory reloads from main after a failed write.
-      }
-    }
+  const draftSource = sandboxDraftSource(input, id, landing.landingSource);
+  return { ...landing, input, stage, id, surfaceKey, ownership, clientRequestId, userId, draftSource,
+    claim: { restoreStage: null, transfer: null, record: null } };
+}
+
+/** Put a desktop landing's stage back while its source still holds; `false` leaves custody as it is. */
+function restoreGuardedStage(context: HandContext, transfer: StageTransferClaim): boolean {
+  const { input, landingSource, ownership } = context;
+  if (landingSource === undefined || input.unwindCurrent?.() !== true ||
+      !context.sourceStillCurrent() || !ownership.isCurrent() ||
+      currentDesktopClearRevision() !== landingSource.clearRevision ||
+      !input.unwindCurrent() || !context.sourceStillCurrent() ||
+      !ownership.isCurrent() || !transfer.canRestore() || !transfer.restore()) return false;
+  return currentDesktopClearRevision() === landingSource.clearRevision &&
+    input.unwindCurrent() && context.sourceStillCurrent() && ownership.isCurrent();
+}
+
+function releaseGuardedHand(context: HandContext): boolean {
+  // A publication may have progressed or persisted even when its write
+  // threw. Do not restore the source over a send whose custody is uncertain.
+  if (context.claim.record !== null) return false;
+  try {
+    const transfer = context.claim.transfer;
+    return transfer === null || restoreGuardedStage(context, transfer);
+  } catch {
+    return false;
+  }
+}
+
+function withdrawUnguardedHand(context: HandContext): void {
+  // The caller keeps the draft, so the published record must go with the
+  // stage's return: a record left behind would still be driven and sent.
+  try {
+    usePendingSandboxSendStore.setState((state) => {
+      if (!Object.hasOwn(state.sends, context.id)) return state;
+      const sends = { ...state.sends };
+      delete sends[context.id];
+      return { sends };
+    });
+    context.claim.restoreStage?.();
+  } catch {
+    // Memory reloads from main after a failed write.
+  }
+}
+
+function notifyHandFailure(kind: PendingSandboxSendRequest["kind"]): void {
+  switch (kind) {
+    case "terminal":
+      toast.error("Couldn't create the terminal.");
+      break;
+    case "fork":
+      toast.error("Couldn't fork the agent.");
+      break;
+    default:
+      toast.error("Your message couldn't be saved. Try again.");
+  }
+}
+
+// On the desktop a send main did not save stays the surface's: its stage
+// goes back, nothing is created, and the caller keeps the draft.
+function abandonHand(context: HandContext, notify: boolean): null {
+  if (context.guarded) {
+    if (!releaseGuardedHand(context)) return null;
+  } else {
+    withdrawUnguardedHand(context);
+  }
+  forgetPendingSandboxSendHanded(context.id);
+  context.ownership.release();
+  if (notify) notifyHandFailure(context.input.request.kind);
+  return null;
+}
+
+function guardedTransferRefused(context: HandContext, transfer: StageTransferClaim): boolean {
+  const { input, landingSource, ownership, sourceAccount } = context;
+  return landingSource === undefined || context.userId !== sourceAccount ||
+    input.landingSourceCurrent?.() !== true || !ownership.isCurrent() || !transfer.isCurrent() ||
+    context.sourceCapability?.() !== true || currentDesktopClearRevision() !== landingSource.clearRevision ||
+    !input.landingSourceCurrent() ||
+    (useAuthStore.getState().profile?.userId ?? null) !== sourceAccount ||
+    !ownership.isCurrent() || !transfer.isCurrent();
+}
+
+function handedSendRecord(context: HandContext): PendingSandboxSend {
+  const { input } = context;
+  return {
+    id: context.id,
+    userId: context.userId,
+    epicId: input.epicId,
+    request: input.request,
+    content: input.content,
+    ...context.draftSource,
+    text: input.text,
+    settings: input.settings,
+    createdAt: input.now,
+    epicConfirmed: input.epicConfirmed,
+    delivery: null,
+    dispatch: null,
+  };
+}
+
+function publishHandedSendUnchecked(context: HandContext): HandPublication | null {
+  const { input, id, ownership } = context;
+  const transfer = handOverStagedSandbox({
+    fromSurfaceKey: input.fromSurfaceKey,
+    toSurfaceKey: context.surfaceKey,
+    userId: context.userId,
+    stage: context.stage,
+    current: () => context.sourceStillCurrent() && ownership.isCurrent() && input.stageCurrent?.() !== false &&
+      context.sourceStillCurrent() && ownership.isCurrent() &&
+      !Object.hasOwn(usePendingSandboxSendStore.getState().sends, id),
+    patch: {
+      clientRequestId: context.clientRequestId,
+      ownerId: null,
+      sendTaken: true,
+      openTerminal: input.request.kind === "terminal",
+    },
+    restoreCurrent: context.guarded
+      ? () => input.unwindCurrent?.() === true && context.sourceStillCurrent() && ownership.isCurrent()
+      : null,
+  });
+  if (transfer === null) {
     forgetPendingSandboxSendHanded(id);
     ownership.release();
-    if (!notify) return null;
-    switch (input.request.kind) {
-      case "terminal":
-        toast.error("Couldn't create the terminal.");
-        break;
-      case "fork":
-        toast.error("Couldn't fork the agent.");
-        break;
-      default:
-        toast.error("Your message couldn't be saved. Try again.");
-    }
     return null;
-  };
-  try {
-    const transfer = handOverStagedSandbox({
-      fromSurfaceKey: input.fromSurfaceKey,
-      toSurfaceKey: surfaceKey,
-      userId,
-      stage,
-      current: () => sourceStillCurrent() && ownership.isCurrent() && input.stageCurrent?.() !== false &&
-        sourceStillCurrent() && ownership.isCurrent() &&
-        !Object.hasOwn(usePendingSandboxSendStore.getState().sends, id),
-      patch: {
-        clientRequestId,
-        ownerId: null,
-        sendTaken: true,
-        openTerminal: input.request.kind === "terminal",
-      },
-      restoreCurrent: guardedDesktopLanding
-        ? () => input.unwindCurrent?.() === true && sourceStillCurrent() && ownership.isCurrent()
-        : null,
-    });
-    if (transfer === null) {
-      forgetPendingSandboxSendHanded(id);
-      ownership.release();
-      return null;
-    }
-    restoreStage = transfer.restore;
-    transferClaim = transfer;
-    if (transfer.uncertain) return null;
-    if (guardedDesktopLanding) {
-      if (landingSource === undefined || userId !== sourceAccount ||
-          input.landingSourceCurrent?.() !== true || !ownership.isCurrent() || !transfer.isCurrent() ||
-          sourceCapability?.() !== true || currentDesktopClearRevision() !== landingSource.clearRevision ||
-          !input.landingSourceCurrent() ||
-          (useAuthStore.getState().profile?.userId ?? null) !== sourceAccount ||
-          !ownership.isCurrent() || !transfer.isCurrent()) return abandon(false);
-    }
-    // Publish the stage first: a different window must never see a send with
-    // its stage missing, nor mint a different sandbox create key for it.
-    const send: PendingSandboxSend = {
-      id,
-      userId,
-      epicId: input.epicId,
-      request: input.request,
-      content: input.content,
-      ...draftSource,
-      text: input.text,
-      settings: input.settings,
-      createdAt: input.now,
-      epicConfirmed: input.epicConfirmed,
-      delivery: null,
-      dispatch: null,
-    };
-    usePendingSandboxSendStore.setState((state) => {
-      if (!ownership.isCurrent() || !transfer.isCurrent() || Object.hasOwn(state.sends, id) ||
-          (guardedDesktopLanding && (sourceCapability?.() !== true || input.landingSourceCurrent?.() !== true ||
-            (useAuthStore.getState().profile?.userId ?? null) !== sourceAccount))) return state;
-      publication.record = send;
-      return { sends: { ...state.sends, [id]: send } };
-    });
-    if (publication.record !== send || usePendingSandboxSendStore.getState().sends[id] !== send ||
-        !ownership.isCurrent() || !transfer.isCurrent()) return abandon(false);
-  } catch (error) {
-    if (!guardedDesktopLanding && !desktopUndeliveredSends()) throw error;
-    return abandon(true);
   }
+  context.claim.restoreStage = transfer.restore;
+  context.claim.transfer = transfer;
+  if (transfer.uncertain) return null;
+  if (context.guarded && guardedTransferRefused(context, transfer)) return abandonHand(context, false);
+  // Publish the stage first: a different window must never see a send with
+  // its stage missing, nor mint a different sandbox create key for it.
+  const send = handedSendRecord(context);
+  usePendingSandboxSendStore.setState((state) => {
+    if (!ownership.isCurrent() || !transfer.isCurrent() || Object.hasOwn(state.sends, id) ||
+        (context.guarded && (context.sourceCapability?.() !== true || input.landingSourceCurrent?.() !== true ||
+          (useAuthStore.getState().profile?.userId ?? null) !== context.sourceAccount))) return state;
+    context.claim.record = send;
+    return { sends: { ...state.sends, [id]: send } };
+  });
+  if (context.claim.record !== send || usePendingSandboxSendStore.getState().sends[id] !== send ||
+      !ownership.isCurrent() || !transfer.isCurrent()) return abandonHand(context, false);
+  return { transfer, record: send };
+}
+
+function publishHandedSend(context: HandContext): HandPublication | null {
+  try {
+    return publishHandedSendUnchecked(context);
+  } catch (error) {
+    if (!context.guarded && !desktopUndeliveredSends()) throw error;
+    return abandonHand(context, true);
+  }
+}
+
+/** The durable copy a pre-consume unwind withdraws, as read at publication. */
+interface CapturedPublication {
+  readonly context: HandContext;
+  readonly published: HandPublication;
+  readonly key: string;
+  readonly expected: string;
+  readonly captured: { readonly value: string | null; readonly revision: number };
+}
+
+function tombstoneCapturedPublication(unwind: CapturedPublication, exact: () => boolean): boolean {
+  const { key, expected, captured } = unwind;
+  const before = readUndeliveredSendAt(key);
+  if (before.revision !== captured.revision || before.value !== expected || !exact() ||
+      currentDesktopClearRevision() !== captured.revision || !exact()) return false;
+  const result = writeUndeliveredSends(
+    [{ kind: "put", key, expected, value: UNDELIVERED_SEND_TOMBSTONE }],
+    captured.revision,
+  );
+  if (result.kind !== "written" || result.revision !== captured.revision ||
+      result.outcomes[0] !== "written") return false;
+  const after = readUndeliveredSendAt(key);
+  return !(after.revision !== captured.revision || after.value !== UNDELIVERED_SEND_TOMBSTONE ||
+    !exact() || !unwind.published.transfer.restore());
+}
+
+function withdrawRestoredPublication(unwind: CapturedPublication): boolean {
+  const { context, published, captured } = unwind;
+  const { input, id, ownership, stage, surfaceKey } = context;
+  const restored = (): boolean => context.sourceStillCurrent() && input.unwindCurrent?.() === true &&
+    ownership.isCurrent() && usePendingSandboxSendStore.getState().sends[id] === published.record &&
+    readStagedSandbox(input.fromSurfaceKey) === stage && readStagedSandbox(surfaceKey) === null;
+  if (!restored() || currentDesktopClearRevision() !== captured.revision || !restored()) return false;
+  usePendingSandboxSendStore.setState((state) => {
+    if (state.sends[id] !== published.record || !restored()) return state;
+    const sends = { ...state.sends };
+    delete sends[id];
+    return { sends };
+  });
+  if (Object.hasOwn(usePendingSandboxSendStore.getState().sends, id) ||
+      !context.sourceStillCurrent() || input.unwindCurrent?.() !== true ||
+      readStagedSandbox(input.fromSurfaceKey) !== stage || readStagedSandbox(surfaceKey) !== null)
+    return false;
+  forgetPendingSandboxSendHanded(id);
+  ownership.release();
+  return true;
+}
+
+function unwindCapturedPublication(unwind: CapturedPublication): boolean {
+  const { context, published } = unwind;
+  const exact = (): boolean => context.sourceStillCurrent() && context.input.unwindCurrent?.() === true &&
+    context.ownership.isCurrent() && published.transfer.canRestore() &&
+    usePendingSandboxSendStore.getState().sends[context.id] === published.record;
+  if (!exact()) return false;
+  try {
+    return tombstoneCapturedPublication(unwind, exact) && withdrawRestoredPublication(unwind);
+  } catch {
+    return false;
+  }
+}
+
+/** Hand the caller an unwind of the durable copy; `true` once it is captured and still current. */
+function captureHandUnwind(context: HandContext, published: HandPublication): boolean {
+  const { input, landingSource, id } = context;
+  if (input.capturePreConsumeUnwind === undefined || !desktopUndeliveredSends()) return false;
+  const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
+  try {
+    const captured = readUndeliveredSendAt(key);
+    const expected = JSON.stringify(pendingSandboxSendStorageRecord(published.record));
+    if (captured.value !== expected || (context.guarded &&
+        (landingSource === undefined || captured.revision !== landingSource.clearRevision))) return false;
+    const unwind: CapturedPublication = { context, published, key, expected, captured };
+    input.capturePreConsumeUnwind(() => unwindCapturedPublication(unwind), expected, captured.revision);
+    return !context.guarded ||
+      (context.sourceStillCurrent() && currentDesktopClearRevision() === captured.revision &&
+       context.sourceStillCurrent() && context.ownership.isCurrent() && published.transfer.isCurrent() &&
+       usePendingSandboxSendStore.getState().sends[id] === published.record);
+  } catch {
+    // A failed read cannot prove that the pending copy is safe to withdraw.
+    return false;
+  }
+}
+
+function handPublicationLost(context: HandContext, published: HandPublication, captured: boolean): boolean {
+  const { input, ownership } = context;
+  return input.capturePreConsumeUnwind !== undefined && (context.guarded || desktopUndeliveredSends()) &&
+    (!captured || !context.sourceStillCurrent() || !ownership.isCurrent() || !published.transfer.isCurrent() ||
+      usePendingSandboxSendStore.getState().sends[context.id] !== published.record);
+}
+
+/**
+ * Hands a surface's staged send to its task: the stage moves, its create key
+ * with it, under a pending send's key, and the message and its settings are
+ * recorded beside it. The surface stages nothing after; the pending send's
+ * driver runs the create, joining one already on its way under that key.
+ * Returns the send's id, or `null` when the surface has no stage or its stage
+ * is already in its handoff.
+ */
+export function handPendingSandboxSend(
+  input: PendingSandboxSendInput,
+): string | null {
+  const landing = admitHandLanding(input);
+  if (landing === null) return null;
+  const stage = admitHandStage(input);
+  if (stage === null) return null;
+  const context = openHand(input, landing, stage);
+  const published = publishHandedSend(context);
+  if (published === null) return null;
   if (
-    !stagedCreateKeySaved(surfaceKey, clientRequestId) ||
-    pendingSandboxSendWithdrawalState(id) === "gone" ||
+    !stagedCreateKeySaved(context.surfaceKey, context.clientRequestId) ||
+    pendingSandboxSendWithdrawalState(context.id) === "gone" ||
     !reserveDesktopSandboxDraft(
-      id,
+      context.id,
       input.epicId,
-      userId,
-      draftSource.draftDeliveries,
+      context.userId,
+      context.draftSource.draftDeliveries,
     )
   )
-    return abandon(true);
-  let capturedPublication = false;
-  if (input.capturePreConsumeUnwind !== undefined && desktopUndeliveredSends()) {
-    const record = publication.record;
-    const transfer = transferClaim;
-    const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
-    try {
-      const captured = readUndeliveredSendAt(key);
-      const expected = JSON.stringify(pendingSandboxSendStorageRecord(record));
-      if (captured.value === expected && (!guardedDesktopLanding ||
-          (landingSource !== undefined && captured.revision === landingSource.clearRevision))) {
-        input.capturePreConsumeUnwind(() => {
-          const exact = (): boolean => sourceStillCurrent() && input.unwindCurrent?.() === true &&
-            ownership.isCurrent() && transfer.canRestore() &&
-            usePendingSandboxSendStore.getState().sends[id] === record;
-          if (!exact()) return false;
-          try {
-            const before = readUndeliveredSendAt(key);
-            if (before.revision !== captured.revision || before.value !== expected || !exact() ||
-                currentDesktopClearRevision() !== captured.revision || !exact()) return false;
-            const result = writeUndeliveredSends(
-              [{ kind: "put", key, expected, value: UNDELIVERED_SEND_TOMBSTONE }],
-              captured.revision,
-            );
-            if (result.kind !== "written" || result.revision !== captured.revision ||
-                result.outcomes[0] !== "written") return false;
-            const after = readUndeliveredSendAt(key);
-            if (after.revision !== captured.revision || after.value !== UNDELIVERED_SEND_TOMBSTONE ||
-                !exact() || !transfer.restore()) return false;
-            const restored = (): boolean => sourceStillCurrent() && input.unwindCurrent?.() === true &&
-              ownership.isCurrent() && usePendingSandboxSendStore.getState().sends[id] === record &&
-              readStagedSandbox(input.fromSurfaceKey) === stage && readStagedSandbox(surfaceKey) === null;
-            if (!restored() || currentDesktopClearRevision() !== captured.revision || !restored()) return false;
-            usePendingSandboxSendStore.setState((state) => {
-              if (state.sends[id] !== record || !restored()) return state;
-              const sends = { ...state.sends };
-              delete sends[id];
-              return { sends };
-            });
-            if (Object.hasOwn(usePendingSandboxSendStore.getState().sends, id) ||
-                !sourceStillCurrent() || input.unwindCurrent?.() !== true ||
-                readStagedSandbox(input.fromSurfaceKey) !== stage || readStagedSandbox(surfaceKey) !== null)
-              return false;
-            forgetPendingSandboxSendHanded(id);
-            ownership.release();
-            return true;
-          } catch {
-            return false;
-          }
-        }, expected, captured.revision);
-        capturedPublication = !guardedDesktopLanding ||
-          (sourceStillCurrent() && currentDesktopClearRevision() === captured.revision &&
-           sourceStillCurrent() && ownership.isCurrent() && transfer.isCurrent() &&
-           usePendingSandboxSendStore.getState().sends[id] === record);
-      }
-    } catch {
-      // A failed read cannot prove that the pending copy is safe to withdraw.
-    }
-  }
-  if (input.capturePreConsumeUnwind !== undefined && (guardedDesktopLanding || desktopUndeliveredSends()) &&
-      (!capturedPublication || !sourceStillCurrent() || !ownership.isCurrent() || !transferClaim.isCurrent() ||
-        usePendingSandboxSendStore.getState().sends[id] !== publication.record))
-    return abandon(false);
-  return id;
+    return abandonHand(context, true);
+  const captured = captureHandUnwind(context, published);
+  if (handPublicationLost(context, published, captured)) return abandonHand(context, false);
+  return context.id;
 }
 
 /** The durable pending record retains a rejected bound send until its line returns it. */
