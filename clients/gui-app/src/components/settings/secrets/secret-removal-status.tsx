@@ -79,7 +79,7 @@ function removalRowLine(
   } else if (waiting.length > 1) {
     parts.push(`waiting for ${waiting.length} hosts to delete their copies`);
   }
-  const offText = offHostsText(off);
+  const offText = offHostsText(off, waiting.length > 0);
   if (offText !== null) parts.push(offText);
   return parts.join(" · ");
 }

@@ -1291,4 +1291,34 @@ describe("Retry on a removal still waiting for a host", () => {
       "Still waiting for 2 hosts. They delete their copies the next time they're reachable.",
     );
   });
+
+  it("counts only the running hosts as still waited on, leaving a host that is off out", async () => {
+    const harness = mountRow(
+      freshHost({ removal: waitingOn("e2e-sbx-t1", "laptop", "build-box") }),
+    );
+    await screen.findByTestId("secret-removal-status");
+    const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
+    act(() => {
+      harness.queryClient.setQueryData(
+        authQueryKeys.registeredHosts(
+          requireTeamEnvironmentAuthnBinding().auth,
+          userId,
+        ),
+        {
+          hosts: [
+            sandboxHostListItemFixture("host-build-box", "suspended", false),
+          ],
+        },
+      );
+    });
+
+    await retry();
+
+    await waitFor(() => {
+      expect(toastCall).toHaveBeenCalledTimes(1);
+    });
+    expect(toastCall).toHaveBeenCalledWith(
+      "Still waiting for 2 hosts. They delete their copies the next time they're reachable.",
+    );
+  });
 });
