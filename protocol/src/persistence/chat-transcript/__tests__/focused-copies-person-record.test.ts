@@ -1,6 +1,12 @@
 /**
  * Field spec — what each consumer reads per state, and what `personRecordCopy`
- * / `requestAnswerRecordCopy` keep:
+ * keeps. It copies by sender, whatever the message id:
+ *
+ * - a person's message (kind `user`, `slack` or `external`): content in full;
+ * - Traycer's own request answer (sender `TRAYCER_SYSTEM_SENDER_AGENT_ID`, id
+ *   `request-answer:`): identity only;
+ * - any other agent's message, or a person-sent `agent` kind: `null`, the row
+ *   is sent whole.
  *
  * - Person bubble:
  *   sender `userId`; `content`, filtered by `richTextCopy`; annotations.
@@ -11,6 +17,8 @@
  * - Canvas card (`canvasAnnotationCardText`):
  *   title is the trimmed `comment`, else board leaf · first element's `tagName`.
  *   Label is the quote, else `accessibleName`, else `textPreview`, else `comment`.
+ *   It draws no counts, dropped count or image file name (copied as zeros and
+ *   `null`); `imageHash` is kept.
  * - Request answer:
  *   sender `type` and `agentId` only (the system discriminator); `harnessId`
  *   `"traycer"`, `displayName` `null`, `reply` `{ expectsReply: false }`,
@@ -33,10 +41,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
-import {
-  personRecordCopy,
-  requestAnswerRecordCopy,
-} from "@traycer/protocol/persistence/chat-transcript/focused-copies";
+import { personRecordCopy as personRecordCopyOrNull } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import {
   messageSchema,
@@ -62,6 +67,14 @@ const BOX = {
   bottom: 60,
   left: 10,
 };
+
+function personRecordCopy(record: UserRecord): UserRecord {
+  const copy = personRecordCopyOrNull(record);
+  if (copy === null) {
+    throw new Error("expected a person record copy");
+  }
+  return copy;
+}
 
 function assertParsesAsUserMessage(copy: UserRecord): UserRecord {
   const parsed = messageSchema.parse(copy);
@@ -514,7 +527,7 @@ describe("focused-copies person records", () => {
       },
     );
 
-    const copy = assertParsesAsUserMessage(requestAnswerRecordCopy(record));
+    const copy = assertParsesAsUserMessage(personRecordCopy(record));
     expect(copy.sender).toEqual({
       type: "agent",
       harnessId: "traycer",
@@ -810,18 +823,279 @@ describe("focused-copies external person records", () => {
     }
     expect(copy.message.occurredAt).toBeUndefined();
   });
+});
 
-  it("neutralizes the sender, content and time in a request answer copy", () => {
-    const copy = assertParsesAsUserMessage(
-      requestAnswerRecordCopy(externalRecord(true)),
+describe("focused-copies person record by sender", () => {
+  const helloContent = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "hello" }] },
+    ],
+  };
+
+  it("sends a request-answer id from another agent whole", () => {
+    const record = userMessageWith(
+      "request-answer:x",
+      {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: "Bot",
+        reply: { expectsReply: true, responseId: "r1" },
+        inReplyTo: null,
+      },
+      helloContent,
+      {
+        message: {
+          kind: "agent",
+          content: helloContent,
+          fromAgentId: "agent-1",
+          senderTitle: null,
+          senderHarnessId: null,
+          reply: { expectsReply: true, responseId: "r1" },
+        },
+      },
     );
+    expect(personRecordCopyOrNull(record)).toBeNull();
+  });
+
+  it("sends a system agent message that is not a request answer whole", () => {
+    const record = userMessageWith(
+      "notice:1",
+      {
+        type: "agent",
+        harnessId: "claude",
+        agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+        displayName: null,
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      helloContent,
+      {},
+    );
+    expect(personRecordCopyOrNull(record)).toBeNull();
+  });
+
+  it("copies a person's message in full even when its id looks like a request answer", () => {
+    const content = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "mine" }] },
+      ],
+    };
+    const record = userMessageWith(
+      "request-answer:y",
+      PERSON_SENDER,
+      content,
+      {},
+    );
+    const copy = assertParsesAsUserMessage(personRecordCopy(record));
+    expect(copy.sender).toEqual({ type: "user", userId: "u-1" });
+    expect(copy.message.content).toEqual(richTextCopy(content));
+    expect(JSON.stringify(copy)).toContain("mine");
+  });
+
+  it("copies the system request answer as its identity and drops the instruction", () => {
+    const record = userMessageWith(
+      "request-answer:q2",
+      {
+        type: "agent",
+        harnessId: "codex",
+        agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+        displayName: null,
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      { type: "doc" },
+      {
+        message: {
+          kind: "agent",
+          fromAgentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+          senderTitle: null,
+          senderHarnessId: null,
+          reply: { expectsReply: false },
+          content: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "PRIVATE-INSTR" }],
+              },
+            ],
+          },
+        },
+      },
+    );
+    const copy = assertParsesAsUserMessage(personRecordCopy(record));
+    expect(copy.messageId).toBe("request-answer:q2");
     expect(copy.message).toEqual({
-      kind: "external",
+      kind: "agent",
       content: { type: "doc" },
-      sender: { displayName: null, provider: "-" },
-      replyable: false,
-      late: false,
+      fromAgentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+      senderTitle: null,
+      senderHarnessId: null,
+      reply: { expectsReply: false },
     });
-    expect(JSON.stringify(copy)).not.toContain("PRIVATE-D");
+    expect(JSON.stringify(copy)).not.toContain("PRIVATE-INSTR");
+  });
+});
+
+describe("focused-copies annotation cards", () => {
+  function userWithAnnotations(
+    messageId: string,
+    annotations: readonly Record<string, unknown>[],
+  ): UserRecord {
+    return userMessageWith(
+      messageId,
+      PERSON_SENDER,
+      { type: "doc" },
+      {
+        message: {
+          kind: "user",
+          content: { type: "doc" },
+          browserAnnotations: annotations,
+        },
+      },
+    );
+  }
+
+  function canvasRaw(id: string): Record<string, unknown> {
+    return canvasAnnotationRaw(id, {
+      boardPath: "boards/Home",
+      comment: "note",
+      elements: [],
+    });
+  }
+
+  it("copies two canvas annotations that differ only in counts, dropped count and image file name to the same bytes", () => {
+    const base = canvasRaw("c-same");
+    const plain = userWithAnnotations("m-c1", [
+      { ...base, imageFileName: null },
+    ]);
+    const busy = userWithAnnotations("m-c1", [
+      {
+        ...base,
+        counts: { elements: 4, regions: 2, strokes: 1 },
+        droppedElementCount: 3,
+        imageFileName: "shot.png",
+      },
+    ]);
+    const plainCopy = assertParsesAsUserMessage(personRecordCopy(plain));
+    const busyCopy = assertParsesAsUserMessage(personRecordCopy(busy));
+    expect(JSON.stringify(busyCopy)).toBe(JSON.stringify(plainCopy));
+
+    if (busyCopy.message.kind !== "user") {
+      throw new Error("expected user message");
+    }
+    const ann = busyCopy.message.browserAnnotations[0];
+    if (ann === undefined || "tabId" in ann) {
+      throw new Error("expected canvas annotation");
+    }
+    expect(ann.counts).toEqual({ elements: 0, regions: 0, strokes: 0 });
+    expect(ann.droppedElementCount).toBe(0);
+    expect(ann.imageFileName).toBeNull();
+    expect(ann.imageHash).toBe("b".repeat(64));
+  });
+
+  it("keeps a browser annotation's counts and dropped count", () => {
+    const raw = {
+      ...browserAnnotationRaw("b-1", "tab-1", "https://x.example/"),
+      counts: { elements: 2, regions: 1, strokes: 0 },
+      droppedElementCount: 3,
+    };
+    const copy = assertParsesAsUserMessage(
+      personRecordCopy(userWithAnnotations("m-b1", [raw])),
+    );
+    if (copy.message.kind !== "user") {
+      throw new Error("expected user message");
+    }
+    const ann = copy.message.browserAnnotations[0];
+    if (ann === undefined || !("tabId" in ann)) {
+      throw new Error("expected browser annotation");
+    }
+    expect(ann.counts).toEqual({ elements: 2, regions: 1, strokes: 0 });
+    expect(ann.droppedElementCount).toBe(3);
+  });
+
+  it("keeps annotation ids in order across browser and canvas cards", () => {
+    const record = userWithAnnotations("m-order", [
+      browserAnnotationRaw("a1", "tab-1", "https://x.example/"),
+      canvasRaw("a2"),
+      browserAnnotationRaw("a3", "tab-2", "https://x.example/"),
+    ]);
+    const copy = assertParsesAsUserMessage(personRecordCopy(record));
+    if (copy.message.kind !== "user") {
+      throw new Error("expected user message");
+    }
+    expect(copy.message.browserAnnotations.map((a) => a.annotationId)).toEqual([
+      "a1",
+      "a2",
+      "a3",
+    ]);
+  });
+
+  it("keeps the canvas image hash of the original", () => {
+    const record = userWithAnnotations("m-hash", [canvasRaw("c-hash")]);
+    const original = record.message.kind === "user" ? record.message : null;
+    const origAnn = original?.browserAnnotations[0];
+    if (origAnn === undefined || "tabId" in origAnn) {
+      throw new Error("expected canvas annotation");
+    }
+    expect(origAnn.imageHash).toBe("b".repeat(64));
+    const copy = assertParsesAsUserMessage(personRecordCopy(record));
+    if (copy.message.kind !== "user") {
+      throw new Error("expected user message");
+    }
+    const ann = copy.message.browserAnnotations[0];
+    if (ann === undefined || "tabId" in ann) {
+      throw new Error("expected canvas annotation");
+    }
+    expect(ann.imageHash).toBe(origAnn.imageHash);
+  });
+});
+
+describe("focused-copies slack document", () => {
+  it("keeps the copied document's text and image attachment", () => {
+    const content = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "slack text" }] },
+        {
+          type: "imageAttachment",
+          attrs: {
+            id: "img-1",
+            fileName: "pic.png",
+            mimeType: "image/png",
+            hash: "c".repeat(64),
+            size: 12,
+            byHashEligible: true,
+          },
+        },
+      ],
+    };
+    const record = userMessageWith("m-slack-doc", PERSON_SENDER, content, {
+      message: {
+        kind: "slack",
+        content,
+        author: {
+          displayName: "Ada",
+          slackUserId: "U1",
+          traycerUserId: "u1",
+        },
+        ts: "1700000000.1",
+        trigger: "dm",
+        followUp: false,
+        omitted: [],
+      },
+    });
+    const copy = assertParsesAsUserMessage(personRecordCopy(record));
+    if (copy.message.kind !== "slack") {
+      throw new Error("expected slack message");
+    }
+    const expected = richTextCopy(content);
+    expect(copy.message.content).toEqual(expected);
+    const nodes = copy.message.content.content ?? [];
+    expect(JSON.stringify(nodes[0])).toContain("slack text");
+    expect(nodes.some((node) => node.type === "imageAttachment")).toBe(true);
   });
 });
