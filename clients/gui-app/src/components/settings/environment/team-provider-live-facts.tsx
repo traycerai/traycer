@@ -61,8 +61,8 @@ export function TeamProviderLiveFacts(props: {
           (provider) => provider.providerId === props.providerId,
         )
       : undefined;
-  const { hostLabel: hostName, hostId: viewingHostId } = scope.viewingHost ?? {
-    hostLabel: "This host",
+  const { hostLabel, hostId: viewingHostId } = scope.viewingHost ?? {
+    hostLabel: null,
     hostId: null,
   };
   const offlineNotice =
@@ -96,7 +96,10 @@ export function TeamProviderLiveFacts(props: {
           {teamProviderListFailure(computer, viewingHostId) ?? offlineNotice}
           {state === undefined ? null : (
             <>
-              <NextRunBinaryLine state={state} hostName={hostName} />
+              <NextRunBinaryLine
+                state={state}
+                hostName={hostLabel ?? "This host"}
+              />
               <TeamPlanLimits
                 providerId={props.providerId}
                 state={state}
