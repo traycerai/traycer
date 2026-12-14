@@ -25,6 +25,8 @@ import {
   type UndeliveredSendsResponse,
 } from "@traycer-clients/shared/undelivered-sends-operations";
 import type {
+  PendingLandingConfirmExistingRequest,
+  PendingLandingConfirmExistingResult,
   PendingLandingPrepareCommand,
   PendingLandingReturnSync,
   PendingLandingDriverObservationResult,
@@ -532,7 +534,10 @@ class FakeMain {
       key: id,
       writeKind: null,
     });
-    if ("kind" in request) return { kind: "held" };
+    if ("kind" in request)
+      return request.kind === "confirm-existing"
+        ? this.confirmExisting(request)
+        : { kind: "held" };
     const gate = this.prepareGate;
     if (gate !== null) await gate;
     if (this.prepareHolds > 0) {
@@ -560,6 +565,37 @@ class FakeMain {
     const token = uuidv4();
     this.returns.set(request.pendingId, { token, raw });
     return { kind: "prepared", token };
+  }
+
+  /**
+   * Main's confirm by existence, on the served record and stage the caller
+   * read: an unconfirmed, unclaimed marked record naming its task host and
+   * its source's mirror host, with no proof over it. Its landing has ended,
+   * so its source is gone; main writes only the confirmation.
+   */
+  private confirmExisting(
+    request: PendingLandingConfirmExistingRequest,
+  ): PendingLandingConfirmExistingResult {
+    const key = pendingKeyOf(request.pendingId);
+    if (
+      this.slots.has(request.pendingId) ||
+      this.entries.get(key) !== request.expectedRaw ||
+      this.entries.get(stageKeyOf(request.pendingId)) !==
+        request.expectedStageRaw
+    )
+      return { kind: "held" };
+    const record = recordOf(request.expectedRaw);
+    if (
+      record.epicConfirmed !== false ||
+      (record.dispatch ?? null) !== null ||
+      !isRecord(record.landingSource) ||
+      typeof record.taskHostId !== "string" ||
+      !Object.hasOwn(record, "sourceMirrorHostId")
+    )
+      return { kind: "held" };
+    const raw = JSON.stringify({ ...record, epicConfirmed: true });
+    this.entries.set(key, raw);
+    return { kind: "confirmed", raw };
   }
 
   /** The commit: the pending record is tombstoned over exactly what was prepared. */
