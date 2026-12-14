@@ -23,7 +23,7 @@ const IDLE = {
   runStatus: "idle",
   turnInProgress: false,
   sendWouldQueue: false,
-};
+} as const;
 
 const RUNNING_TURN: ChatActiveTurn = {
   agentMode: "regular",
