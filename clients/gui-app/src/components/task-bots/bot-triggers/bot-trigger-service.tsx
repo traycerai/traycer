@@ -51,17 +51,17 @@ function useTriggerDraftScopeEffects(args: {
   readonly setProviderClosed: BotTriggersController["setProviderClosed"];
   readonly setScopeUnavailable: BotTriggersController["setScopeUnavailable"];
 }): void {
+  const {
+    installKey,
+    provider,
+    optionsClosed,
+    scopeStatus,
+    hasNewDraft,
+    draftScopeKey,
+    setProviderClosed,
+    setScopeUnavailable,
+  } = args;
   useLayoutEffect(() => {
-    const {
-      installKey,
-      provider,
-      optionsClosed,
-      scopeStatus,
-      hasNewDraft,
-      draftScopeKey,
-      setProviderClosed,
-      setScopeUnavailable,
-    } = args;
     if (installKey === null) return;
     const key = serviceDraftKey(provider, installKey);
     setProviderClosed(key, optionsClosed);
@@ -72,7 +72,16 @@ function useTriggerDraftScopeEffects(args: {
       setProviderClosed(key, false);
       setScopeUnavailable(key, false);
     };
-  }, [args]);
+  }, [
+    draftScopeKey,
+    hasNewDraft,
+    installKey,
+    optionsClosed,
+    provider,
+    scopeStatus,
+    setProviderClosed,
+    setScopeUnavailable,
+  ]);
 }
 
 function triggerServiceChrome(
