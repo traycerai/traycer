@@ -535,7 +535,9 @@ describe("PickerProfileDropdown pin", () => {
       computerLabel: "North desk",
     });
 
-    expect(triggerName()).toBe("Codex profile: Desk login, Local sign-in on North desk");
+    expect(triggerName()).toBe(
+      "Codex profile: Desk login, Local sign-in on North desk",
+    );
     expect(checkedName()).toContain("Desk login");
     expect(checkedName()).not.toContain("Terminal account");
     expect(screen.getAllByText("Local sign-in on North desk")).toHaveLength(2);
