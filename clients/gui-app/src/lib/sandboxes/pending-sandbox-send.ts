@@ -5,6 +5,7 @@ import {
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import { pendingLandingDisplayMatches } from "@/lib/composer/composer-display-plain-text";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
+import { ownValue } from "@/lib/own-value";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
@@ -330,7 +331,7 @@ export function pendingSendLosesInlineImage(content: JsonContent): boolean {
 /** Refuse a handoff if its stored document would change the message's displayed text. */
 export function pendingSendLosesDisplayText(content: JsonContent, text: string, marked: boolean): boolean {
   try {
-    const encoded = JSON.stringify(stripBase64ImageNodes(content));
+    const encoded = JSON.stringify(stripBase64ImageNodes(content)) as string | undefined;
     if (encoded === undefined) return true;
     const persisted: unknown = JSON.parse(encoded);
     return !pendingLandingDisplayMatches(persisted, text, marked);
@@ -443,10 +444,10 @@ export function handPendingSandboxSend(
           if (landingSource === undefined || input.unwindCurrent?.() !== true ||
               !sourceStillCurrent() || !ownership.isCurrent() ||
               currentDesktopClearRevision() !== landingSource.clearRevision ||
-              input.unwindCurrent?.() !== true || !sourceStillCurrent() ||
+              !input.unwindCurrent() || !sourceStillCurrent() ||
               !ownership.isCurrent() || !transferClaim.canRestore() || !transferClaim.restore()) return null;
           if (currentDesktopClearRevision() !== landingSource.clearRevision ||
-              input.unwindCurrent?.() !== true || !sourceStillCurrent() || !ownership.isCurrent()) return null;
+              !input.unwindCurrent() || !sourceStillCurrent() || !ownership.isCurrent()) return null;
         }
       } catch {
         return null;
@@ -512,7 +513,7 @@ export function handPendingSandboxSend(
       if (landingSource === undefined || userId !== sourceAccount ||
           input.landingSourceCurrent?.() !== true || !ownership.isCurrent() || !transfer.isCurrent() ||
           sourceCapability?.() !== true || currentDesktopClearRevision() !== landingSource.clearRevision ||
-          input.landingSourceCurrent?.() !== true ||
+          !input.landingSourceCurrent() ||
           (useAuthStore.getState().profile?.userId ?? null) !== sourceAccount ||
           !ownership.isCurrent() || !transfer.isCurrent()) return abandon(false);
     }
@@ -557,8 +558,7 @@ export function handPendingSandboxSend(
   )
     return abandon(true);
   let capturedPublication = false;
-  if (input.capturePreConsumeUnwind !== undefined && desktopUndeliveredSends() &&
-      publication.record !== null && transferClaim !== null) {
+  if (input.capturePreConsumeUnwind !== undefined && desktopUndeliveredSends()) {
     const record = publication.record;
     const transfer = transferClaim;
     const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
@@ -616,7 +616,7 @@ export function handPendingSandboxSend(
     }
   }
   if (input.capturePreConsumeUnwind !== undefined && (guardedDesktopLanding || desktopUndeliveredSends()) &&
-      (!capturedPublication || !sourceStillCurrent() || !ownership.isCurrent() || transferClaim?.isCurrent() !== true ||
+      (!capturedPublication || !sourceStillCurrent() || !ownership.isCurrent() || !transferClaim.isCurrent() ||
         usePendingSandboxSendStore.getState().sends[id] !== publication.record))
     return abandon(false);
   return id;
@@ -788,7 +788,7 @@ function markedUnconfirmedSourceAbsent(send: PendingSandboxSend): boolean {
 
 /** Ends an undispatched send; a host request already sent remains accountable. */
 export function endPendingSandboxSend(id: string): void {
-  const send = usePendingSandboxSendStore.getState().sends[id];
+  const send = ownValue(usePendingSandboxSendStore.getState().sends, id);
   if (send !== undefined && Object.hasOwn(send, "landingSource")) return;
   if (!canWithdrawPendingSandboxSend(id)) return;
   removePendingSandboxSend(id);
@@ -1533,7 +1533,7 @@ export interface PendingLandingReturnWake {
 export function capturePendingLandingReturnWake(id: string, accountId: string): PendingLandingReturnWake | null {
   try {
     const reservation = capturePendingSandboxSendReservation(id);
-    const send = usePendingSandboxSendStore.getState().sends[id];
+    const send = ownValue(usePendingSandboxSendStore.getState().sends, id);
     if (reservation === null || send === undefined || send.userId !== accountId) return null;
     const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
     const initial = readUndeliveredSendAt(key);
@@ -1545,7 +1545,7 @@ export function capturePendingLandingReturnWake(id: string, accountId: string): 
     const authorityCurrent = (): boolean => authority() && reservation();
     const sourceCurrent = (): boolean => {
       try {
-        const live = usePendingSandboxSendStore.getState().sends[id];
+        const live = ownValue(usePendingSandboxSendStore.getState().sends, id);
         if (live === undefined || live.userId !== accountId || !authorityCurrent()) return false;
         const serialized = JSON.stringify(pendingSandboxSendStorageRecord(live));
         const stored = readUndeliveredSendAt(key);
@@ -1580,8 +1580,8 @@ export function resumePendingSandboxMessageReturnOnMount(
   const previous = messageReturnsInFlight.get(id);
   if (previous === undefined) return resumePendingSandboxMessageReturn(id);
   return previous.catch(() => null).then((outcome): Promise<ReturnedPendingSandboxSend> | ReturnedPendingSandboxSend => {
-    const handoff = outcome?.handoff;
-    if (handoff == null || handoff.claimed || !stillOwned()) return { kind: "none" };
+    const handoff = outcome?.handoff ?? null;
+    if (handoff === null || handoff.claimed || !stillOwned()) return { kind: "none" };
     const witness = capturePendingLandingReturnWake(id, handoff.accountId);
     if (witness === null || witness.raw !== handoff.raw || witness.revision !== handoff.revision ||
         !witness.sourceCurrent() || !stillOwned() || messageReturnsInFlight.has(id)) return { kind: "none" };
@@ -1603,7 +1603,7 @@ function resumeWitnessedPendingLandingReturn(
   const operation = waiting.then(async (reservation): Promise<ReturnedPendingSandboxSend> => {
     if (reservation === null || !reservation() || !witness.sourceCurrent() || !stillOwned()) return { kind: "none" };
     try {
-      const send = usePendingSandboxSendStore.getState().sends[id];
+      const send = ownValue(usePendingSandboxSendStore.getState().sends, id);
       if (send === undefined || send.userId !== witness.accountId ||
           JSON.stringify(pendingSandboxSendStorageRecord(send)) !== witness.raw ||
           !reservation() || !witness.sourceCurrent() || !stillOwned()) return { kind: "none" };
@@ -1652,7 +1652,7 @@ function returnBoundMessageOnce(
       if (current === null) return { kind: "none" } as const;
       let storedMarked = false;
       try {
-        const selected = usePendingSandboxSendStore.getState().sends[id];
+        const selected = ownValue(usePendingSandboxSendStore.getState().sends, id);
         if (selected === undefined || selected.userId === null) return { kind: "none" } as const;
         const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
         const stored = readUndeliveredSendAt(key);
