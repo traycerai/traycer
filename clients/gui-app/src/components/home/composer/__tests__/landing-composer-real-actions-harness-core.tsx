@@ -1144,12 +1144,28 @@ export async function clickComposerSend(): Promise<void> {
 }
 
 export async function submitShownProfile(profileId: string): Promise<unknown> {
-  await waitFor(() =>
-    expect(toolbar().getState().selection.profileId).toBe(profileId),
-  );
+  const store = toolbar();
+  const shown = Promise.withResolvers<void>();
+  const stopShown = store.subscribe((state) => {
+    if (state.selection.profileId === profileId) shown.resolve();
+  });
+  if (store.getState().selection.profileId === profileId) shown.resolve();
+  try {
+    await shown.promise;
+  } finally {
+    stopShown();
+  }
+  const answer = createEpic.getMockImplementation();
+  if (answer === undefined) throw new Error("epic.create has no answer");
+  const dispatched = Promise.withResolvers<void>();
+  createEpic.mockImplementation((input) => {
+    dispatched.resolve();
+    return answer(input);
+  });
   await prepareComposerContent();
   await clickComposerSend();
-  await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+  await dispatched.promise;
+  expect(createEpic).toHaveBeenCalledTimes(1);
   const request = createEpic.mock.calls[0]?.[0];
   if (request === undefined) throw new Error("epic.create was not called");
   return request;
