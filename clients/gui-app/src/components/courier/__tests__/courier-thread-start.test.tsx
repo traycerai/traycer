@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -7,6 +7,7 @@ import {
   EPIC_ID,
   HOST_ID,
 } from "@/components/courier/__tests__/courier-bot-session-fixture";
+import { threadStartHost } from "@/components/courier/__tests__/thread-start-host-fixture";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
@@ -25,9 +26,23 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
 const THREAD_ID = "thread-1";
+const OWNER_ID = "owner-1";
 const ANCHOR_BLOCK_ID = "anchor-block";
 const ANCHOR_AT = 1_700_000_000_000;
 const SCOPE_KEY = "courier-thread-start-test-scope";
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useHostBinding: () => null,
+}));
+vi.mock("@/lib/host/binding-host-client", async (importOriginal) => {
+  const { threadStartHostClient } =
+    await import("@/components/courier/__tests__/thread-start-host-fixture");
+  return {
+    ...(await importOriginal<object>()),
+    resolveNamedHostClient: () => threadStartHostClient,
+  };
+});
 
 type WindowedSnapshotFrame = Parameters<
   ChatStreamCallbacks["onWindowedSnapshot"]
@@ -228,42 +243,78 @@ afterEach(() => {
   coolAllEpics();
 });
 
+function answerWith(start: "present" | "removed" | "unknown" | "refuse"): void {
+  threadStartHost.answer = {
+    chatId: THREAD_ID,
+    ownerUserId: OWNER_ID,
+    start,
+  };
+}
+
+beforeEach(() => {
+  threadStartHost.reset();
+});
+
 describe("how a thread's first row says it started", () => {
-  it("says the message was since removed when the bot's chat is open, whole, and no longer holds it", () => {
-    openBotChatSession({
-      rowCount: 1,
-      messages: [botReply("other", "other-block")],
-    });
+  it("says the message was deleted when the thread's computer says it was removed", async () => {
+    answerWith("removed");
     renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
-    expect(screen.getByText(/Started by/).textContent).toBe(
-      "Started by you from a message that was since removed",
-    );
+    expect(
+      await screen.findByText("Started from a deleted message"),
+    ).not.toBeNull();
+    expect(threadStartHost.requests).toEqual([
+      {
+        method: "epic.readThreadStarts",
+        params: {
+          epicId: EPIC_ID,
+          threads: [{ chatId: THREAD_ID, ownerUserId: OWNER_ID }],
+        },
+      },
+    ]);
   });
 
-  it("keeps saying from a message, with its time, while the bot's chat still holds it", () => {
+  it("keeps saying from a message, with its time, when the computer says it is still there", async () => {
+    answerWith("present");
+    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
+    await vi.waitFor(() => {
+      expect(screen.getByText(/Started by/).textContent).toBe(
+        `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`,
+      );
+    });
+  });
+
+  it("claims nothing when the computer cannot tell", async () => {
+    answerWith("unknown");
+    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
+    expect(await screen.findByText("Started from a message")).not.toBeNull();
+    expect(screen.queryByText(/Started by/)).toBeNull();
+  });
+
+  it("claims nothing when the computer refuses the question", async () => {
+    answerWith("refuse");
+    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
+    expect(await screen.findByText("Started from a message")).not.toBeNull();
+  });
+
+  it("shows the message as still there when the bot's chat open here holds it, whatever the computer answers", async () => {
+    answerWith("removed");
     openBotChatSession({
       rowCount: 1,
       messages: [botReply("reply", ANCHOR_BLOCK_ID)],
     });
     renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
-    expect(screen.getByText(/Started by/).textContent).toBe(
-      `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`,
-    );
-  });
-
-  it("keeps saying from a message while the bot's chat has rows not loaded here", () => {
-    openBotChatSession({
-      rowCount: 9,
-      messages: [botReply("other", "other-block")],
+    await vi.waitFor(() => {
+      expect(screen.getByText(/Started by/).textContent).toBe(
+        `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`,
+      );
     });
-    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
-    expect(screen.getByText(/Started by/).textContent).toBe(
-      `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`,
-    );
-  });
-
-  it("keeps saying from a message when the bot's chat is not open in this window", () => {
-    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
+    await vi.waitFor(() => {
+      expect(threadStartHost.requests).toHaveLength(1);
+    });
+    await act(async () => {
+      await threadStartHost.replies[0];
+    });
+    expect(screen.queryByText("Started from a deleted message")).toBeNull();
     expect(screen.getByText(/Started by/).textContent).toBe(
       `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`,
     );
@@ -278,6 +329,7 @@ describe("how a thread's first row says it started", () => {
     expect(screen.getByText(/Started by/).textContent).toBe(
       `Started by you at ${courierClockLabel(ANCHOR_AT)}`,
     );
+    expect(threadStartHost.requests).toEqual([]);
   });
 });
 
