@@ -1,14 +1,10 @@
-import { useSyncExternalStore, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
+import { QueryClient } from "@tanstack/react-query";
 import type { ReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type {
   ReadThreadStartsResponse,
   ThreadStart,
 } from "@traycer/protocol/host/epic/thread-starts";
-import {
-  ThreadStartTileContext,
-  type ThreadStartTile,
-} from "@/components/courier/thread-start-tile-context";
 
 /** The one thread `answerWith` makes the computer answer for. */
 export interface AnsweredThread {
@@ -64,6 +60,13 @@ export const threadStartHost = {
   },
 };
 
+function settledReply(
+  reply: ReadThreadStartsResponse | "refuse",
+): Promise<ReadThreadStartsResponse> {
+  if (reply === "refuse") return Promise.reject(new Error("refused"));
+  return Promise.resolve(reply);
+}
+
 export const threadStartHostClient = {
   getActiveHostId: () => "fixture-host",
   getRequestContextUserId: () => "viewer-1",
@@ -79,9 +82,7 @@ export const threadStartHostClient = {
             },
           });
         })
-      : reply === "refuse"
-        ? Promise.reject(new Error("refused"))
-        : Promise.resolve(reply);
+      : settledReply(reply);
     threadStartHost.replies.push(answer.catch(() => null));
     return answer;
   },
@@ -116,19 +117,4 @@ export function newThreadStartQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-}
-
-/** A tile's providers: the app's query client and the tile the thread is drawn in. */
-export function ThreadStartProviders(props: {
-  readonly queryClient: QueryClient;
-  readonly tile: ThreadStartTile;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <QueryClientProvider client={props.queryClient}>
-      <ThreadStartTileContext value={props.tile}>
-        {props.children}
-      </ThreadStartTileContext>
-    </QueryClientProvider>
-  );
 }

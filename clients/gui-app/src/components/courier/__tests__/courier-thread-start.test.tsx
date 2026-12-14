@@ -9,11 +9,11 @@ import {
 } from "@/components/courier/__tests__/courier-bot-session-fixture";
 import {
   newThreadStartQueryClient,
-  ThreadStartProviders,
   threadStartHost,
   type AnsweredThread,
 } from "@/components/courier/__tests__/thread-start-host-fixture";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
+import { ThreadStartProviders } from "@/components/courier/__tests__/thread-start-providers";
 import type { ThreadStartTile } from "@/components/courier/thread-start-tile-context";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
@@ -350,22 +350,22 @@ function renderEmptyThreadStart(): void {
   );
 }
 
-function opening(id: string = THREAD_ID): HTMLElement {
+function opening(id: string): HTMLElement {
   return screen.getByTestId(`opening-${id}`);
 }
 
-function header(id: string = THREAD_ID): HTMLElement {
+function header(id: string): HTMLElement {
   return within(screen.getByTestId(`tile-${id}`)).getByTestId(
     "courier-thread-header",
   );
 }
 
 /** The opening line's words, as drawn. */
-function openingLine(id: string = THREAD_ID): string | null {
+function openingLine(id: string): string | null {
   return within(opening(id)).getByText(/^Started /).textContent;
 }
 
-function headerHasNote(id: string = THREAD_ID): boolean {
+function headerHasNote(id: string): boolean {
   return within(header(id)).queryByText(DELETED) !== null;
 }
 
@@ -397,9 +397,9 @@ describe("how a thread's opening line and header say it started", () => {
     mountThread(DEFAULT_SETUP, LIVE_TILE);
 
     await vi.waitFor(() => {
-      expect(openingLine()).toBe(DELETED);
+      expect(openingLine(THREAD_ID)).toBe(DELETED);
     });
-    expect(headerHasNote()).toBe(true);
+    expect(headerHasNote(THREAD_ID)).toBe(true);
     expect(threadStartHost.requests).toEqual([
       {
         method: "epic.readThreadStarts",
@@ -416,9 +416,9 @@ describe("how a thread's opening line and header say it started", () => {
     mountThread(DEFAULT_SETUP, LIVE_TILE);
 
     await vi.waitFor(() => {
-      expect(openingLine()).toBe(PRESENT_LINE);
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
     });
-    expect(headerHasNote()).toBe(false);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
   });
 
   it.each(["unknown", "refuse"] as const)(
@@ -428,8 +428,8 @@ describe("how a thread's opening line and header say it started", () => {
       mountThread(DEFAULT_SETUP, LIVE_TILE);
 
       await repliesDrawn(1);
-      expect(openingLine()).toBe(NEUTRAL);
-      expect(headerHasNote()).toBe(false);
+      expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+      expect(headerHasNote(THREAD_ID)).toBe(false);
     },
   );
 
@@ -441,8 +441,8 @@ describe("how a thread's opening line and header say it started", () => {
     });
     mountThread(DEFAULT_SETUP, LIVE_TILE);
 
-    expect(openingLine()).toBe(PRESENT_LINE);
-    expect(headerHasNote()).toBe(false);
+    expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
     expect(threadStartHost.requests).toEqual([]);
   });
 
@@ -453,7 +453,7 @@ describe("how a thread's opening line and header say it started", () => {
     });
     mountThread({ ...DEFAULT_SETUP, anchorMessageId: null }, LIVE_TILE);
 
-    expect(openingLine()).toBe(
+    expect(openingLine(THREAD_ID)).toBe(
       `Started by you at ${courierClockLabel(ANCHOR_AT)}`,
     );
     expect(threadStartHost.requests).toEqual([]);
@@ -469,7 +469,7 @@ describe("the answer a thread's computer gives for the pair it was asked", () =>
     mountThread(DEFAULT_SETUP, LIVE_TILE);
 
     await vi.waitFor(() => {
-      expect(openingLine()).toBe(DELETED);
+      expect(openingLine(THREAD_ID)).toBe(DELETED);
     });
   });
 
@@ -480,8 +480,8 @@ describe("the answer a thread's computer gives for the pair it was asked", () =>
     mountThread(DEFAULT_SETUP, LIVE_TILE);
 
     await repliesDrawn(1);
-    expect(openingLine()).toBe(NEUTRAL);
-    expect(headerHasNote()).toBe(false);
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
   });
 
   it("claims nothing when the answer holds the pair twice", async () => {
@@ -492,8 +492,8 @@ describe("the answer a thread's computer gives for the pair it was asked", () =>
     mountThread(DEFAULT_SETUP, LIVE_TILE);
 
     await repliesDrawn(1);
-    expect(openingLine()).toBe(NEUTRAL);
-    expect(headerHasNote()).toBe(false);
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
   });
 });
 
@@ -504,7 +504,7 @@ describe("a thread's start as the bot's chat moves", () => {
     publishBotHead(session, OLD_HEAD, 1000);
     mountTiles(session, [THREAD_ID], LIVE_TILE);
     await vi.waitFor(() => {
-      expect(openingLine()).toBe(DELETED);
+      expect(openingLine(THREAD_ID)).toBe(DELETED);
     });
     expect(threadStartHost.requests).toHaveLength(1);
 
@@ -512,17 +512,17 @@ describe("a thread's start as the bot's chat moves", () => {
     publishBotHead(session, NEW_HEAD, 2000);
 
     await vi.waitFor(() => {
-      expect(openingLine()).toBe(PRESENT_LINE);
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
     });
     expect(threadStartHost.requests).toHaveLength(2);
-    expect(headerHasNote()).toBe(false);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
   });
 
   it("asks again when the bot's chat leaves this window, rather than reviving a deleted answer", async () => {
     threadStartHost.answerWith(THREAD, "removed");
     mountThread(DEFAULT_SETUP, LIVE_TILE);
     await vi.waitFor(() => {
-      expect(openingLine()).toBe(DELETED);
+      expect(openingLine(THREAD_ID)).toBe(DELETED);
     });
 
     openBotChatSession({
@@ -530,20 +530,20 @@ describe("a thread's start as the bot's chat moves", () => {
       messages: [botReply("reply", ANCHOR_BLOCK_ID)],
     });
     await vi.waitFor(() => {
-      expect(openingLine()).toBe(PRESENT_LINE);
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
     });
 
     threadStartHost.answerWith(THREAD, "present");
     act(() => {
       __getChatSessionRegistryForTests().disposeAll();
     });
-    expect(openingLine()).not.toBe(DELETED);
-    expect(headerHasNote()).toBe(false);
+    expect(openingLine(THREAD_ID)).not.toBe(DELETED);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
     await vi.waitFor(() => {
-      expect(openingLine()).toBe(PRESENT_LINE);
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
     });
     expect(threadStartHost.requests).toHaveLength(2);
-    expect(headerHasNote()).toBe(false);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
   });
 });
 
@@ -563,8 +563,8 @@ describe("a thread's start when the computer cannot be asked", () => {
       threadStartHost.releaseHeld();
       await Promise.all(threadStartHost.replies);
     });
-    expect(openingLine()).toBe(NEUTRAL);
-    expect(headerHasNote()).toBe(false);
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
 
     threadStartHost.holding = false;
     threadStartHost.answerWith(THREAD, "present");
@@ -572,7 +572,7 @@ describe("a thread's start when the computer cannot be asked", () => {
       threadStartHost.setEndpoint(true);
     });
     await vi.waitFor(() => {
-      expect(openingLine()).toBe(PRESENT_LINE);
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
     });
     expect(threadStartHost.requests).toHaveLength(2);
   });
@@ -592,8 +592,8 @@ describe("a thread's start when the computer cannot be asked", () => {
       threadStartHost.releaseHeld();
       await Promise.all(threadStartHost.replies);
     });
-    expect(openingLine()).toBe(NEUTRAL);
-    expect(headerHasNote()).toBe(false);
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
 
     threadStartHost.holding = false;
     threadStartHost.answerWith(THREAD, "present");
@@ -601,7 +601,7 @@ describe("a thread's start when the computer cannot be asked", () => {
       session.store.setState({ accessLost: false, permissionRole: "editor" });
     });
     await vi.waitFor(() => {
-      expect(openingLine()).toBe(PRESENT_LINE);
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
     });
     expect(threadStartHost.requests).toHaveLength(2);
   });
@@ -610,8 +610,8 @@ describe("a thread's start when the computer cannot be asked", () => {
     threadStartHost.answerWith(THREAD, "removed");
     mountThread(DEFAULT_SETUP, { ...LIVE_TILE, live: false });
 
-    expect(openingLine()).toBe(NEUTRAL);
-    expect(headerHasNote()).toBe(false);
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
     expect(threadStartHost.requests).toEqual([]);
   });
 });
@@ -624,8 +624,8 @@ describe("whose bot a thread's start is asked of", () => {
     threadStartHost.answerWith(THREAD, "removed");
     mountThread({ ...DEFAULT_SETUP, bot }, LIVE_TILE);
 
-    expect(openingLine()).toBe(NEUTRAL);
-    expect(headerHasNote()).toBe(false);
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
     expect(threadStartHost.requests).toEqual([]);
   });
 
@@ -634,9 +634,9 @@ describe("whose bot a thread's start is asked of", () => {
     mountThread({ ...DEFAULT_SETUP, bot: null }, LIVE_TILE);
 
     await vi.waitFor(() => {
-      expect(openingLine()).toBe(DELETED);
+      expect(openingLine(THREAD_ID)).toBe(DELETED);
     });
-    expect(headerHasNote()).toBe(true);
+    expect(headerHasNote(THREAD_ID)).toBe(true);
   });
 });
 

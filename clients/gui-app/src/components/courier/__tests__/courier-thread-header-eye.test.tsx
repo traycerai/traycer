@@ -8,9 +8,9 @@ import {
 } from "@/components/courier/courier-detailed-view-toggle";
 import {
   newThreadStartQueryClient,
-  ThreadStartProviders,
   threadStartHost,
 } from "@/components/courier/__tests__/thread-start-host-fixture";
+import { ThreadStartProviders } from "@/components/courier/__tests__/thread-start-providers";
 import type { ThreadStartTile } from "@/components/courier/thread-start-tile-context";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
