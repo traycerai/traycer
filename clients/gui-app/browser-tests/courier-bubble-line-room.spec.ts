@@ -333,73 +333,73 @@ const RUNNING_CASE = caseNamed("block:running-two");
 const LAST_CASE = caseNamed("Person waiting:");
 
 /**
- * Every row's height at rest, as `main` draws them without the pill (445434d45e
- * with only this fixture and spec on it, at the sandbox's and CI's fonts): the
- * pill takes no room, so no row may differ. Rows by their key.
+ * Every row's height at rest without the pill, where a row takes 8px under it
+ * inside a run and 18px where its run ends: the pill takes no room, so no row
+ * may differ. Rows by their key.
  */
 const ROW_HEIGHTS: Record<
   "desktop" | "phone" | "group",
   Record<string, number>
 > = {
   desktop: {
-    "message-0": 118,
+    "message-0": 110,
     "message-1": 108,
     "message-2": 118,
-    "message-3": 100,
-    "message-3#pair-second": 100,
-    "message-4": 100,
-    "message-5": 206,
-    "message-6": 280.6,
-    "message-7": 188,
-    "message-8": 133,
-    "message-9": 148,
-    "message-10": 100,
-    "message-11": 76,
-    "message-12": 216,
-    "message-13": 100,
-    "message-14": 100,
-    "message-15": 76,
-    "message-16": 118,
-    "message-17": 100,
+    "message-3": 82,
+    "message-3#pair-second": 82,
+    "message-4": 82,
+    "message-5": 188,
+    "message-6": 262.6,
+    "message-7": 170,
+    "message-8": 115,
+    "message-9": 130,
+    "message-10": 92,
+    "message-11": 58,
+    "message-12": 198,
+    "message-13": 92,
+    "message-14": 92,
+    "message-15": 68,
+    "message-16": 110,
+    "message-17": 82,
     "message-18": 128,
-    "message-19": 96,
+    "message-19": 88,
     "message-20": 58,
     "message-20#running-three": 68,
     "message-20#running-two": 58,
-    "message-21": 76,
-    "message-24": 76,
-    "message-25": 76,
+    "message-21": 68,
+    "message-24": 68,
+    "message-25": 68,
   },
   group: {
-    "message-0": 118,
+    "message-0": 110,
     "message-1": 108,
     "message-2": 118,
-    "message-3": 100,
-    "message-3#pair-second": 100,
-    "message-4": 100,
-    "message-5": 206,
-    "message-6": 280.6,
-    "message-7": 188,
-    "message-8": 133,
-    "message-9": 148,
-    "message-10": 100,
-    "message-11": 76,
-    "message-12": 216,
-    "message-13": 100,
-    "message-14": 100,
-    "message-15": 76,
-    "message-16": 118,
-    "message-17": 100,
+    "message-3": 82,
+    "message-3#pair-second": 82,
+    "message-4": 82,
+    "message-5": 188,
+    "message-6": 262.6,
+    "message-7": 170,
+    "message-8": 115,
+    "message-9": 130,
+    "message-10": 92,
+    "message-11": 58,
+    "message-12": 198,
+    "message-13": 92,
+    "message-14": 92,
+    "message-15": 68,
+    "message-16": 110,
+    "message-17": 82,
     "message-18": 128,
-    "message-19": 96,
+    "message-19": 88,
     "message-20": 58,
     "message-20#running-three": 68,
     "message-20#running-two": 58,
-    "message-21": 76,
-    "message-22": 120,
+    "message-21": 68,
+    "message-22": 112,
     "message-23": 152,
-    "message-24": 76,
-    "message-25": 76,
+    "message-24": 68,
+    "message-25": 68,
   },
   phone: {
     "message-0": 131,
@@ -819,6 +819,32 @@ test.describe("desktop 1000x900", () => {
   }) => {
     await openFixture(page);
     expect(await restingRowHeights(page)).toEqual(ROW_HEIGHTS.desktop);
+  });
+
+  test("a bubble's row leaves 8px under it inside a run and 18px where its sender changes", async ({
+    page,
+  }) => {
+    await openFixture(page);
+    for (const [text, expected] of [
+      ["Pair first:", 8],
+      ["Last bot:", 18],
+      ["Person short:", 8],
+      ["Person wrapped:", 18],
+    ] as const) {
+      const subject = await subjectOf(page, caseNamed(text));
+      const gap = await subject.bubble.evaluate((bubble) => {
+        const row = bubble.closest("[data-row-key]");
+        if (row === null) throw new Error("the bubble is in no row");
+        return (
+          row.getBoundingClientRect().bottom -
+          bubble.getBoundingClientRect().bottom
+        );
+      });
+      expect(
+        Math.abs(gap - expected),
+        `${text} leaves ${gap}px under its bubble, not ${expected}px`,
+      ).toBeLessThanOrEqual(0.5);
+    }
   });
 
   for (const bubbleCase of ALL_CASES) {
