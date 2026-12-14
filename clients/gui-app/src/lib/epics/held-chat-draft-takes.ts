@@ -260,10 +260,9 @@ function acceptedSandboxOpening(take: ChatDraftTakeProjection): boolean {
   );
 }
 
-/** Settles the owed receipt from the host's replica; it never returns the draft. */
 /**
- * An accepted sandbox create is never returned as a draft: a read that fails
- * or misses the opening message is asked again, paced, while the take holds.
+ * A replica match proves delivery even if the receipt never reached main.
+ * Retry while main still holds the take, without returning the accepted draft.
  */
 async function confirmAcceptedSandboxOpening(
   take: ChatDraftTakeProjection,
@@ -273,7 +272,11 @@ async function confirmAcceptedSandboxOpening(
 ): Promise<void> {
   for (let attempt = 0; current(); attempt += 1) {
     const client = deps.clientFor(take.scope.hostId);
-    if (client !== null && (await confirmOpeningMessage(take, client, current)))
+    if (
+      client !== null &&
+      (await confirmOpeningMessage(take, client, current)) &&
+      !current()
+    )
       return;
     await waitForLandingSendRetry(attempt, signal);
   }
