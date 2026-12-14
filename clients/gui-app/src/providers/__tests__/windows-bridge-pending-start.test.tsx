@@ -678,8 +678,11 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
         fake.emitPerWindowSnapshot(snapshot);
       }
     };
+    // Main's IPC update handler never echoes a window's own update back to it.
+    let rendererUpdatesInFlight = 0;
     const onWindowChange = (change: PerWindowStateChange): void => {
       if (change.windowId !== "window-1") return;
+      if (change.origin === "update" && rendererUpdatesInFlight > 0) return;
       if (holdProjectionNotices) delayedProjections.push(change.snapshot);
       else {
         deliveredProjectionNotices.push(change.snapshot);
@@ -770,7 +773,12 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
             bootstrapVerificationStarted.resolve();
             await bootstrapVerificationGate;
           }
-          const answer = await perWindow.update("window-1", patch);
+          rendererUpdatesInFlight += 1;
+          const answer = await perWindow
+            .update("window-1", patch)
+            .finally(() => {
+              rendererUpdatesInFlight -= 1;
+            });
           updateAcknowledgements.push({
             patch,
             acknowledgement: { ...answer, capabilities },
