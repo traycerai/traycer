@@ -768,6 +768,63 @@ describe("a deleted answer never returns on its own", () => {
   });
 });
 
+describe("another person's answer is never shown to the next viewer", () => {
+  it.each(["removed", "present"] as const)(
+    "does not show a %s read for the first viewer to the second, whose own read is still out",
+    async (first) => {
+      const queryClient = newThreadStartQueryClient();
+      threadStartHost.answerWith(THREAD, first);
+      const session = warmThreads(DEFAULT_SETUP);
+      const view = render(
+        tilesTree(queryClient, session, [THREAD_ID], LIVE_TILE),
+      );
+      await vi.waitFor(() => {
+        expect(openingLine(THREAD_ID)).toBe(
+          first === "removed" ? DELETED : PRESENT_LINE,
+        );
+      });
+
+      view.unmount();
+      act(() => {
+        __getChatSessionRegistryForTests().disposeAll();
+      });
+      coolAllEpics();
+      createHostQueryInvalidator(queryClient).invalidateHostScope(
+        "fixture-host",
+        { refetchActive: false },
+      );
+      await vi.waitFor(() => {
+        expect(
+          queryClient
+            .getQueryCache()
+            .findAll()
+            .every((query) => query.state.isInvalidated),
+        ).toBe(true);
+      });
+
+      threadStartHost.setViewer("viewer-2");
+      threadStartHost.answerWith(THREAD, "unknown");
+      threadStartHost.holding = true;
+      const second = warmThreads(DEFAULT_SETUP);
+      const watch = watchForDeleted();
+      render(tilesTree(queryClient, second, [THREAD_ID], LIVE_TILE));
+      await vi.waitFor(() => {
+        expect(threadStartHost.requests).toHaveLength(2);
+      });
+
+      expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+      expect(headerHasNote(THREAD_ID)).toBe(false);
+      await act(async () => {
+        threadStartHost.releaseHeld();
+        await Promise.all(threadStartHost.replies);
+      });
+      expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+      expect(watch.shown()).toBe(false);
+      watch.stop();
+    },
+  );
+});
+
 describe("what a thread's start costs", () => {
   it("makes one request for a tile's header and opening line together, and one more on focus", async () => {
     threadStartHost.answerWith(THREAD, "present");
