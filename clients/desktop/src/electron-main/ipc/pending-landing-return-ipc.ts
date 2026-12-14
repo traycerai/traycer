@@ -1,4 +1,5 @@
 import {
+  pendingLandingConfirmExistingSchema,
   pendingLandingReturnPrepareSchema,
   pendingLandingSourceRemoveSchema,
   pendingLandingSourceRetireSchema,
@@ -9,6 +10,7 @@ import {
   type PendingLandingConfirmSourceResult,
   type PendingLandingDriverProofResult,
   type PendingLandingDriverObservationResult,
+  type PendingLandingConfirmExistingResult,
 } from "@traycer-clients/shared/pending-landing-return-operations";
 import { RunnerHostInvoke, RunnerHostSync } from "../../ipc-contracts/ipc-channels";
 import type { PendingLandingReturnMain } from "./pending-landing-return-main";
@@ -33,7 +35,7 @@ export function registerPendingLandingReturnIpc(
   bridge: PendingLandingReturnBridge,
   returns: PendingLandingReturnMain,
 ): void {
-  bridge.handleInvoke(RunnerHostInvoke.pendingLandingReturnPrepare, async (event, raw): Promise<PendingLandingReturnPrepared | PendingLandingSourceRemoveResult | { readonly kind: "source-retired" }> => {
+  bridge.handleInvoke(RunnerHostInvoke.pendingLandingReturnPrepare, async (event, raw): Promise<PendingLandingReturnPrepared | PendingLandingSourceRemoveResult | PendingLandingConfirmExistingResult | { readonly kind: "source-retired" }> => {
     const frame = event.senderFrame;
     const windowId = bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId;
     if ((frame === null || frame === undefined) || frame !== event.sender.mainFrame || windowId === undefined)
@@ -43,6 +45,8 @@ export function registerPendingLandingReturnIpc(
       const token = await returns.removeSource(event.sender, frame, windowId, removal.data);
       return token === null ? { kind: "held" } : { kind: "source-removed", token };
     }
+    const existing = pendingLandingConfirmExistingSchema.safeParse(raw);
+    if (existing.success) return await returns.confirmExisting(event.sender, frame, windowId, existing.data);
     const retirement = pendingLandingSourceRetireSchema.safeParse(raw);
     if (retirement.success)
       return await returns.retireSource(event.sender, frame, windowId, retirement.data)

@@ -282,6 +282,11 @@ export class PendingReturnProofSlot<T extends object> {
     }
   }
 
+  /** How many live proofs, in any document, cover this storage key. */
+  holders(key: string): number {
+    return this.keys.get(key)?.size ?? 0;
+  }
+
   dispose(): void {
     for (const id of this.documents.keys()) this.forgetDocument(id);
   }
