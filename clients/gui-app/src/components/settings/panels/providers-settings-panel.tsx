@@ -1022,8 +1022,11 @@ function listKeptForSignIn(
   localSignIn: Pick<ScopedLocalSignInContextValue, "attempt"> | null,
 ): ProvidersListResponse | undefined {
   if (!query.isError) return undefined;
-  if (signInHeld || Boolean(localSignIn?.attempt)) return query.data;
-  return signInWaiting && lostWithHost(query.error) ? query.data : undefined;
+  if (signInHeld) return query.data;
+  return (signInWaiting || Boolean(localSignIn?.attempt)) &&
+    lostWithHost(query.error)
+    ? query.data
+    : undefined;
 }
 
 const NO_UNREADABLE_PROVIDER_IDS: readonly string[] = [];
@@ -1671,7 +1674,8 @@ function ScopedLocalSignInDialog(props: {
     };
   }, [ready]);
   const queryClient = useQueryClient();
-  const { data } = useProvidersListForClient(client, {
+  const listKey = providersListQueryKey(hostId);
+  const { data, isSuccess } = useProvidersListForClient(client, {
     enabled: false,
     subscribed: true,
   });
@@ -1685,6 +1689,7 @@ function ScopedLocalSignInDialog(props: {
   );
   const canRetry =
     ready &&
+    isSuccess &&
     availableMode === mode &&
     state !== undefined &&
     scopedLocalSignInNeeded(state);
@@ -1701,10 +1706,10 @@ function ScopedLocalSignInDialog(props: {
             signal: guardHostDispatch(AbortSignal.any([]), () => {
               // A list can settle while this start is still in the host FIFO,
               // before React renders the updated eligibility.
-              const report = queryClient.getQueryData<ProvidersListResponse>(
-                providersListQueryKey(hostId),
-              );
-              const current = report?.providers.find(
+              const report =
+                queryClient.getQueryState<ProvidersListResponse>(listKey);
+              if (report?.status !== "success") return false;
+              const current = report.data?.providers.find(
                 (provider) => provider.providerId === attempt.state.providerId,
               );
               const currentReadiness = readHostReadiness(client);
