@@ -326,7 +326,6 @@ function BotSettingsFormWithConnectors(
   });
   const triggers = useBotTriggers({
     bot,
-    environmentKind: null,
     services: [],
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),

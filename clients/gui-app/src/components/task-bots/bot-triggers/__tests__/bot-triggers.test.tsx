@@ -502,7 +502,6 @@ function now(): string {
 interface MountOptions {
   readonly injected: boolean;
   readonly bot: ConnectorBotKey;
-  readonly environmentKind: "personal" | "team" | null;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly onConnectors: () => void;
   readonly canEdit?: boolean;
@@ -515,7 +514,6 @@ let capturedWrite: (() => Promise<boolean>) | null = null;
 const BASE: MountOptions = {
   injected: true,
   bot: BOT,
-  environmentKind: "team",
   services: [LINEAR],
   onConnectors: () => undefined,
 };
@@ -523,7 +521,6 @@ const BASE: MountOptions = {
 function Harness(props: MountOptions) {
   const controller = useBotTriggers({
     bot: props.bot,
-    environmentKind: props.environmentKind,
     services: props.services,
     now,
     newId,
@@ -778,42 +775,59 @@ describe("Triggers reads", () => {
     expect(screen.getAllByRole("checkbox", { name: "Push" })).toHaveLength(2);
   });
 
-  it.each<"personal" | null>(["personal", null])(
-    "hides GitHub when the environment kind is %s",
-    async (environmentKind) => {
-      const server = createServer({});
-      mount(server, {
-        ...BASE,
-        environmentKind,
-        services: [GITHUB, LINEAR],
-      });
-
-      await screen.findByText("Linear");
-
-      expect(screen.queryByText("GitHub")).toBeNull();
-      expect(
-        only(server, "options.list").filter(
-          (request) => request.query.provider === "github",
-        ),
-      ).toEqual([]);
-    },
-  );
-
-  it("keeps GitHub and Sentry settings closed until the current install can be read", async () => {
+  it("offers GitHub and Sentry beside Linear and reads each one's scope options", async () => {
     const server = createServer({});
     mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR] });
 
+    await screen.findByText("GitHub");
+    await screen.findByText("Sentry");
     await screen.findByText("Linear");
 
-    expect(screen.queryByText("GitHub")).toBeNull();
-    expect(screen.queryByText("Sentry")).toBeNull();
+    await waitFor(() => {
+      const providers = only(server, "options.list").map(
+        (request) => request.query.provider,
+      );
+      expect(providers).toContain("github");
+      expect(providers).toContain("sentry");
+      expect(providers).toContain("linear");
+    });
+    const github = only(server, "options.list").filter(
+      (request) => request.query.provider === "github",
+    );
+    expect(github[0].query).toMatchObject({ installKey: "G1" });
+  });
+
+  it("draws a stored GitHub binding and a stored Sentry binding under their cards with their triggers checked", async () => {
+    const githubRow = stored({
+      id: "g1",
+      provider: "github",
+      installKey: "G1",
+      scopeKey: "repo:1",
+      triggers: [{ kind: "push", parameters: { branch: "main" } }],
+    });
+    const sentryRow = stored({
+      id: "sn1",
+      provider: "sentry",
+      installKey: "S1",
+      scopeKey: "repo:2",
+      triggers: [{ kind: "push", parameters: { branch: "prod" } }],
+    });
+    const server = createServer({ bindings: [githubRow, sentryRow] });
+    mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR] });
+
+    const githubKind = await screen.findByTestId("bot-trigger-kind-g1-push");
+    const sentryKind = await screen.findByTestId("bot-trigger-kind-sn1-push");
+
+    expect(isChecked(githubKind)).toBe(true);
+    expect(isChecked(sentryKind)).toBe(true);
+    expect(branchValue("bot-trigger-param-g1-push-branch")).toBe("main");
+    expect(branchValue("bot-trigger-param-sn1-push-branch")).toBe("prod");
     expect(
-      only(server, "options.list").filter(
-        (request) =>
-          request.query.provider === "github" ||
-          request.query.provider === "sentry",
-      ),
-    ).toEqual([]);
+      screen.getByTestId("bot-trigger-service-github").contains(githubKind),
+    ).toBe(true);
+    expect(
+      screen.getByTestId("bot-trigger-service-sentry").contains(sentryKind),
+    ).toBe(true);
   });
 
   it("asks for a scope kind only when the descriptor lists more than one", async () => {

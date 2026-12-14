@@ -19,19 +19,6 @@ const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
   "discord",
 ]);
 
-/**
- * GitHub and Sentry settings stay closed until the provider-generic
- * current-install carrier can filter them. An advertised row does not prove
- * that stored settings belong to the current account. An empty set does not
- * guess or compare an install key. Slack follows the server-filtered read.
- */
-const CURRENT_INSTALL_CARRIER: Readonly<
-  Record<"personal" | "team", ReadonlySet<string>>
-> = {
-  personal: new Set(),
-  team: new Set(),
-};
-
 export type BotTriggerServiceAdvertisement = {
   readonly provider: ConnectorProviderId;
   readonly installKey: string | null;
@@ -92,29 +79,19 @@ export function isBotKey(bot: ConnectorBotKey): boolean {
   );
 }
 
-function installKeyCarrierCovers(
-  provider: string,
-  environmentKind: "personal" | "team" | null,
-): boolean {
-  if (environmentKind === null) return false;
-  return CURRENT_INSTALL_CARRIER[environmentKind].has(provider);
-}
-
-/** Channel providers belong on Channels. GitHub and Sentry settings stay closed. */
+/**
+ * Channel providers belong on Channels; every other known provider is a
+ * trigger service. The server lists a provider's current installs and returns
+ * only the bindings made under them, so no card here needs an install check.
+ */
 export function visibleTriggerServices(
   services: readonly BotTriggerServiceAdvertisement[],
-  environmentKind: "personal" | "team" | null,
 ): readonly BotTriggerServiceAdvertisement[] {
-  return services.filter((service) => {
-    if (!connectorProviderIdSchema.safeParse(service.provider).success) {
-      return false;
-    }
-    if (CHANNEL_PROVIDERS.has(service.provider)) return false;
-    if (service.provider === "github" || service.provider === "sentry") {
-      return installKeyCarrierCovers(service.provider, environmentKind);
-    }
-    return true;
-  });
+  return services.filter(
+    (service) =>
+      connectorProviderIdSchema.safeParse(service.provider).success &&
+      !CHANNEL_PROVIDERS.has(service.provider),
+  );
 }
 
 /** Webhook has no Connectors row. Every other unconnected trigger service does. */

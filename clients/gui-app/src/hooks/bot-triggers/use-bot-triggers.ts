@@ -173,7 +173,6 @@ const UNKEYED_BOT: ConnectorBotKey = {
  */
 export function useBotTriggers(input: {
   readonly bot: ConnectorBotKey | null;
-  readonly environmentKind: "personal" | "team" | null;
   /**
    * What is offered while the server's descriptors have not answered, or
    * when it refuses them. Production passes none: the descriptors drive.
@@ -184,7 +183,7 @@ export function useBotTriggers(input: {
   /** Defaults to true so a caller that is not the settings dialog can edit. */
   readonly canEdit?: boolean;
 }): BotTriggersController {
-  const { bot, environmentKind, services, now, newId } = input;
+  const { bot, services, now, newId } = input;
   const viewer = useBotConnectorViewer();
   const allowed = mayEdit(input.canEdit ?? true, viewer);
   const queryClient = useQueryClient();
@@ -197,7 +196,6 @@ export function useBotTriggers(input: {
     bot,
     viewerReady: viewer.ready,
     services: offered.services,
-    environmentKind,
     descriptorOutage: offered.outage,
     descriptorFetching: offered.fetching,
     isPending: bindingsQuery.isPending,
@@ -564,7 +562,6 @@ function triggerRead(input: {
   readonly bot: ConnectorBotKey | null;
   readonly viewerReady: boolean;
   readonly services: readonly BotTriggerServiceAdvertisement[];
-  readonly environmentKind: "personal" | "team" | null;
   readonly descriptorOutage: boolean;
   readonly descriptorFetching: boolean;
   readonly isPending: boolean;
@@ -585,7 +582,7 @@ function triggerRead(input: {
     };
   }
   // Triggers reports a bindings outage only when a card is advertised.
-  const visible = visibleTriggerServices(input.services, input.environmentKind);
+  const visible = visibleTriggerServices(input.services);
   if (visible.length === 0) return idleRead();
   if (input.isPending) return { ...idleRead(), phase: "loading" };
   if (!input.isSuccess || input.data === undefined) {

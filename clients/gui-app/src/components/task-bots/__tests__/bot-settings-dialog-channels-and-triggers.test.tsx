@@ -582,7 +582,7 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
   });
 
-  it("draws a stored row when the provider is listed with no installs, and does not draw GitHub", async () => {
+  it("draws a stored row when the provider is listed with no installs, and draws GitHub beside it", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
       bindings: [LINEAR_ROW],
@@ -606,7 +606,7 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(
       within(dialog).getByTestId("bot-trigger-connectors-linear"),
     ).toBeTruthy();
-    expect(within(dialog).queryByText("GitHub")).toBeNull();
+    expect(within(dialog).getByText("GitHub")).toBeTruthy();
     await waitFor(() => {
       expect(saveButton().disabled).toBe(false);
     });
