@@ -218,7 +218,12 @@ export function projectLandingLayout(value: JsonValue | null): {
     layout: {
       ...layout,
       ...(items === null
-        ? { stripOrder: neutral }
+        ? {
+            stripOrder: neutral,
+            ...(layout.activeItemId === undefined
+              ? {}
+              : { activeItemId: active }),
+          }
         : {
             items: neutral,
             activeItemId: active,
