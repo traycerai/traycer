@@ -527,7 +527,7 @@ export function createDesktopLandingHandoff(
     }
     if (
       live === undefined ||
-      JSON.stringify(pendingSandboxSendStorageRecord(live)) !== nextRaw ||
+      !pendingSandboxSendRecordMatches(nextRaw, live) ||
       !scopeStable() ||
       !holdsGrant() ||
       readStagedSandbox(surface) !== selectedStage ||

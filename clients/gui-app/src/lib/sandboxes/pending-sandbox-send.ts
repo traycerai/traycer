@@ -734,8 +734,9 @@ function readCapturedPublication(context: HandContext, published: HandPublicatio
   const { landingSource } = context;
   const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), context.id);
   const captured = readUndeliveredSendAt(key);
-  const expected = JSON.stringify(pendingSandboxSendStorageRecord(published.record));
-  if (captured.value !== expected || (context.guarded &&
+  // Main's put compares text: an unwind expects the text main serves.
+  const expected = captured.value;
+  if (expected === null || !pendingSandboxSendRecordMatches(expected, published.record) || (context.guarded &&
       (landingSource === undefined || captured.revision !== landingSource.clearRevision))) return null;
   return { context, published, key, expected, captured };
 }
