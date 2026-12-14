@@ -2268,14 +2268,14 @@ export function HostOverviewPanel(props: {
             role="status"
             className="flex flex-wrap items-center gap-2 text-ui-sm"
           >
-            Couldn’t confirm this computer’s environment.
+            Couldn’t confirm the settings for this computer.
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={retryInventory}
             >
-              Retry environment read
+              Retry loading settings
             </Button>
           </div>
         )}
