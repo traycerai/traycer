@@ -49,6 +49,11 @@ const DRAFT_SETTINGS_PAYLOAD = {
   agentMode: "regular",
 } as const;
 
+// Every case drives real, fsynced state-file writes; under a loaded machine
+// that disk work alone can pass the default 5 s. Cases await each write's own
+// completion, so this budget bounds disk time and is never a wait.
+vi.setConfig({ testTimeout: 30_000 });
+
 let tempDir: string;
 
 let retirementRun: Promise<void> | null = null;
