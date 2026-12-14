@@ -141,6 +141,7 @@ interface MockedOpenEpicState {
 }
 
 vi.mock("@/hooks/use-epic-store", () => ({
+  useMaybeEpicStore: (_selector: unknown, fallback: string) => fallback,
   useEpicStore: <T,>(selector: (state: MockedOpenEpicState) => T): T =>
     selector({
       retryWriteCommand: writeCommandMocks.retryWriteCommand,
@@ -165,6 +166,7 @@ vi.mock("@/hooks/host/use-surface-host-pin", () => ({
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
     hosts: browserHostOptionsState.hosts,
+    readHosts: () => browserHostOptionsState.hosts,
     activeHostId: browserHostOptionsState.hosts[0]?.hostId ?? null,
     isLoading: browserHostOptionsState.isLoading,
     directoryResolved: true,
@@ -465,14 +467,21 @@ describe("overlay cap and scroll classes", () => {
       document.querySelector("[data-slot='dropdown-menu-sub-content']"),
       "dropdown submenu",
     );
+    expect(
+      within(submenu).getByRole("combobox", { name: "Search hosts" }),
+    ).toBeTruthy();
+    expect(
+      within(submenu).getByRole("button", { name: /Follow task host/ }),
+    ).toBeTruthy();
     assertCapClass(submenu, DROPDOWN_CAP);
     assertColumn(submenu);
     expect(hasToken(submenu.className, "overflow-hidden")).toBe(true);
     const list = requireElement(
-      submenu.querySelector("div.overflow-y-auto"),
+      submenu.querySelector("[role='listbox']"),
       "host filter list",
     );
-    assertScrollClasses(list);
+    expect(hasToken(list.className, "overflow-y-auto")).toBe(true);
+    expect(hasToken(list.className, "max-h-72")).toBe(true);
     assertOutsideScroll(within(submenu).getByText("Open links on"), list);
   });
 

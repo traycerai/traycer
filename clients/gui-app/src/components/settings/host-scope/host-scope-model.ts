@@ -106,12 +106,11 @@ export interface HostScopeSandbox {
   readonly frozen: boolean;
   readonly summary: SandboxSummary | null;
   /**
-   * A team owns it: the registry row's `owner`, or the
-   * directory entry's copy of it for a row the registry has not answered
-   * for yet. Decides the card's team lines and whether a wake asks first.
+   * The registry, directory or control plane identifies this as a team
+   * sandbox. Decides the card's team lines and whether a wake asks first.
    */
   readonly teamOwned: boolean;
-  /** Unknown until the registry or directory identifies the owner. */
+  /** Absent ownership metadata cannot establish a personal sandbox. */
   readonly ownerKind: "user" | "team" | "unknown";
 }
 
@@ -268,11 +267,7 @@ function unenrolledSandboxOption(
       state: summary.state,
       frozen: isSandboxFrozenInEffect(summary.state, summary.frozen),
       summary,
-      // The server names a creator only on a team agent sandbox. The summary
-      // carries no team, so a team's sandbox lists in the top-level group
-      // until its registry row names the team.
-      teamOwned: summary.createdBy !== null,
-      ownerKind: summary.createdBy === null ? "unknown" : "team",
+      ...sandboxOwnership(undefined, null, summary),
     },
   };
 }
@@ -292,6 +287,24 @@ export function isUnenrolledSandboxOption(host: HostScopeOption): boolean {
  * first (it is what `include=sandboxState` answered); a directory-only row
  * falls back to its entry's own copy of the same answer.
  */
+function scopeSandboxRow(
+  known: Pick<RemoteHostSandboxFacts, "state" | "frozen"> | null,
+  summary: SandboxSummary | null,
+  principalKind: "user" | "team" | undefined,
+  entryFacts: RemoteHostSandboxFacts | null,
+): HostScopeSandbox {
+  const state = sandboxStateOf(known?.state ?? null, summary);
+  return {
+    state,
+    frozen: isSandboxFrozenInEffect(
+      state,
+      known?.frozen ?? summary?.frozen ?? false,
+    ),
+    summary,
+    ...sandboxOwnership(principalKind, entryFacts, summary),
+  };
+}
+
 function sandboxFactsOf(
   entry: HostDirectoryEntry | null,
   item: HostListItem | null,
@@ -305,19 +318,14 @@ function sandboxFactsOf(
   }
   const listed = item === null ? null : listedSandboxFacts(item);
   const known = listed ?? entryFacts;
-  const state = sandboxStateOf(known?.state ?? null, summary);
   return {
     kind,
-    sandbox: {
-      state,
-      frozen: isSandboxFrozenInEffect(
-        state,
-        known?.frozen ?? summary?.frozen ?? false,
-      ),
+    sandbox: scopeSandboxRow(
+      known,
       summary,
-      teamOwned: isTeamOwned(item, entryFacts),
-      ownerKind: sandboxOwnerKind(item, entry, summary),
-    },
+      item?.owner?.kind ?? entry?.owner?.kind,
+      entryFacts,
+    ),
   };
 }
 
@@ -367,31 +375,22 @@ function transitDestinationOf(
   }
 }
 
-function sandboxOwnerKind(
-  item: HostListItem | null,
-  entry: HostDirectoryEntry | null,
-  summary: SandboxSummary | null,
-): HostScopeSandbox["ownerKind"] {
-  if (item?.owner !== undefined) return item.owner.kind;
-  if (
-    entry !== null &&
-    isRemoteHostDirectoryEntry(entry) &&
-    entry.owner !== null
-  )
-    return entry.owner.kind;
-  return summary !== null && summary.createdBy !== null ? "team" : "unknown";
-}
-
 /**
- * Whether a team owns the row: the registry row's `owner`, or the directory
- * entry's copy for a row the registry has not answered for yet.
+ * Only team sandboxes can name a creator or wake payer. A keeper can appear
+ * on personal sandboxes too, and older servers can omit all three.
  */
-function isTeamOwned(
-  item: HostListItem | null,
+function sandboxOwnership(
+  principalKind: "user" | "team" | undefined,
   entryFacts: RemoteHostSandboxFacts | null,
-): boolean {
-  if (item?.owner?.kind === "team") return true;
-  return entryFacts !== null && entryFacts.ownerTeamName !== null;
+  summary: SandboxSummary | null,
+): Pick<HostScopeSandbox, "ownerKind" | "teamOwned"> {
+  const teamEvidence =
+    entryFacts?.ownerTeamId ||
+    entryFacts?.ownerTeamName ||
+    summary?.createdBy ||
+    summary?.wakePayer;
+  const ownerKind = principalKind ?? (teamEvidence ? "team" : "unknown");
+  return { ownerKind, teamOwned: ownerKind === "team" };
 }
 
 function kindOfEntryFacts(

@@ -8,6 +8,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   mockLocalHostEntry,
@@ -104,6 +105,7 @@ function mountMutableTeamHarness(
     servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
   });
   let failure = initialFailure;
+  let readCount = 0;
   const source = poolSource("editor");
   if (source.kind !== "pool") {
     throw new Error("Expected a pool configuration source.");
@@ -112,6 +114,7 @@ function mountMutableTeamHarness(
     { ...source, environmentId },
     {
       "environment.host.list": () => {
+        readCount += 1;
         if (failure !== null) throw failure;
         return { hosts: [...hosts] };
       },
@@ -127,6 +130,7 @@ function mountMutableTeamHarness(
   );
   return {
     ...harness,
+    readCount: () => readCount,
     setFailure: (next: Error | null): void => {
       failure = next;
     },
@@ -160,9 +164,15 @@ async function viewLaptopThenReadHosts(
   await waitFor(() =>
     expect(result.current.viewingHost?.hostId).toBe(mockLocalHostEntry.hostId),
   );
-  act(() => result.current.selectHost(mockRemoteHostEntry.hostId));
+  act(() => {
+    result.current.selectHost(mockRemoteHostEntry.hostId);
+  });
   const picker = render(
-    <TeamViewingHostPicker open={false} onOpenChange={() => {}} />,
+    <TeamViewingHostPicker
+      open={false}
+      onOpenChange={() => {}}
+      configurationName="Acme"
+    />,
     { wrapper: harness.Wrapper },
   );
   expect(await screen.findByText("as reported by Laptop")).toBeTruthy();
@@ -211,17 +221,74 @@ describe("useTeamViewingHost, the window's own host", () => {
       lapsed(mockRemoteHostEntry.hostId, "Laptop"),
       { ...reachableHost, hostId: "host-third", hostLabel: "Desk" },
     ]);
-    render(<TeamViewingHostPicker open onOpenChange={() => {}} />, {
-      wrapper: harness.Wrapper,
-    });
+    render(
+      <TeamViewingHostPicker
+        open
+        onOpenChange={() => {}}
+        configurationName="Acme"
+      />,
+      {
+        wrapper: harness.Wrapper,
+      },
+    );
 
     expect(await screen.findByText("as reported by Studio")).toBeTruthy();
-    const own = await screen.findByRole("option", { name: "Studio" });
+    const own = await screen.findByRole("option", { name: /^Studio\b/ });
     expect(own.getAttribute("aria-disabled")).not.toBe("true");
-    const lapsedRow = screen.getByRole("option", { name: "Laptop · offline" });
+    expect(screen.queryByRole("option", { name: /Laptop/ })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    await user.click(screen.getByRole("button", { name: "Offline" }));
+    const lapsedRow = screen.getByRole("option", { name: /Laptop.*Offline/ });
     expect(lapsedRow.getAttribute("aria-disabled")).toBe("true");
-    const reachable = screen.getByRole("option", { name: "Desk" });
+    await user.click(screen.getByRole("button", { name: "All" }));
+    const reachable = screen.getByRole("option", { name: /Desk/ });
     expect(reachable.getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("qualifies duplicate host names and selects the intended host by its qualifier", async () => {
+    const linuxHostId = "host-laptop-linux";
+    const harness = mountTeamHarness([
+      lapsed(mockLocalHostEntry.hostId, "Studio"),
+      {
+        ...reachableHost,
+        hostId: mockRemoteHostEntry.hostId,
+        hostLabel: "Laptop",
+        hostPlatform: "win32-x64",
+      },
+      {
+        ...reachableHost,
+        hostId: linuxHostId,
+        hostLabel: "Laptop",
+        hostPlatform: "linux-x64",
+      },
+    ]);
+    const { result } = renderHook(() => useTeamViewingHost(), {
+      wrapper: harness.Wrapper,
+    });
+    await waitFor(() =>
+      expect(result.current.viewingHost?.hostId).toBe(
+        mockLocalHostEntry.hostId,
+      ),
+    );
+    render(
+      <TeamViewingHostPicker
+        open
+        onOpenChange={() => {}}
+        configurationName="Acme"
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    const user = userEvent.setup();
+    const linuxLaptop = screen.getByRole("option", {
+      name: /Laptop.*Linux/,
+    });
+    await user.click(linuxLaptop);
+
+    await waitFor(() =>
+      expect(result.current.viewingHost?.hostId).toBe(linuxHostId),
+    );
   });
 
   it("keeps the selected host and switch choices through a host-list outage", async () => {
@@ -247,10 +314,19 @@ describe("useTeamViewingHost, the window's own host", () => {
         mockLocalHostEntry.hostId,
       ),
     );
-    act(() => result.current.selectHost(mockRemoteHostEntry.hostId));
-    render(<TeamViewingHostPicker open onOpenChange={() => {}} />, {
-      wrapper: harness.Wrapper,
+    act(() => {
+      result.current.selectHost(mockRemoteHostEntry.hostId);
     });
+    render(
+      <TeamViewingHostPicker
+        open
+        onOpenChange={() => {}}
+        configurationName="Acme"
+      />,
+      {
+        wrapper: harness.Wrapper,
+      },
+    );
     expect(await screen.findByText("as reported by Laptop")).toBeTruthy();
 
     harness.setFailure(new Error("network unavailable"));
@@ -265,7 +341,16 @@ describe("useTeamViewingHost, the window's own host", () => {
     expect(canSwitchViewingHost(result.current)).toBe(true);
     expect(screen.getByText("as reported by Laptop")).toBeTruthy();
     expect(screen.getByRole("listbox")).toBeTruthy();
-    expect(screen.getByRole("option", { name: "Studio" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^Studio\b/ })).toBeTruthy();
+    const retry = screen.getByRole("button", { name: "Retry" });
+    const readsBeforeRetry = harness.readCount();
+    harness.setFailure(null);
+    await userEvent.setup().click(retry);
+    await waitFor(() => {
+      expect(harness.readCount()).toBeGreaterThan(readsBeforeRetry);
+      expect(result.current.hosts.isError).toBe(false);
+    });
+    expect(result.current.viewingHost?.hostId).toBe(mockRemoteHostEntry.hostId);
   });
 
   it("drops cached hosts after an authority refusal", async () => {
@@ -366,7 +451,9 @@ describe("useTeamViewingHost, the window's own host", () => {
         mockLocalHostEntry.hostId,
       ),
     );
-    act(() => result.current.selectHost(mockRemoteHostEntry.hostId));
+    act(() => {
+      result.current.selectHost(mockRemoteHostEntry.hostId);
+    });
     await waitFor(() =>
       expect(result.current.viewingHost?.hostId).toBe(
         mockRemoteHostEntry.hostId,

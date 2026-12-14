@@ -334,7 +334,7 @@ function sandboxHost(
     sandbox: {
       frozen: false,
       summary: sandboxSummaryFixture({ id: `sbx-${hostId}`, hostId }),
-      ownerKind: "unknown",
+      ownerKind: item === null ? "user" : "unknown",
       teamOwned: item !== null,
       ...sandbox,
     },
@@ -344,7 +344,11 @@ function sandboxHost(
 const LAPTOP = hostScopeOptionFixture({ hostId: MEMORY_HOST, name: "Laptop" });
 const SUSPENDED = sandboxHost("box-suspended", { state: "suspended" }, null);
 const STOPPED = sandboxHost("box-stopped", { state: "stopped" }, null);
-const AWAKE = sandboxHost("box-awake", { state: "awake" }, null);
+const AWAKE = sandboxHost(
+  "box-awake",
+  { state: "awake", ownerKind: "user" },
+  null,
+);
 const FROZEN = sandboxHost(
   "box-frozen",
   { state: "suspended", frozen: true },
@@ -661,7 +665,9 @@ describe("useSandboxStaging New rows", () => {
     mocks.catalogue = null;
     mocks.catalogueError = true;
     const { composer } = mount([LAPTOP, SUSPENDED]);
-    act(() => composer.onPickHost(SUSPENDED));
+    act(() => {
+      void composer.onPickHost(SUSPENDED);
+    });
 
     expect(composer.newRows[0]).toMatchObject({
       subLine: "Sizes and regions couldn't be loaded.",
@@ -685,17 +691,28 @@ describe("useSandboxStaging New rows", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
   });
 
-  it("keeps the real chooser open and focused after the nested error sheet closes", async () => {
+  it("keeps the chooser open and returns focus to New after the nested error sheet closes", async () => {
     mocks.catalogue = null;
     mocks.catalogueError = true;
     const hosts = [LAPTOP, SUSPENDED];
     mountStagingPicker(hosts);
     act(() => {
-      staging().composer.onPickHost(SUSPENDED);
+      void staging().composer.onPickHost(SUSPENDED);
     });
     const priorStage = readStagedSandbox(SURFACE);
+    expect(staging().composer.stagedHostId).toBe(SUSPENDED.hostId);
+    expect(staging().composer.pickMode).toBe("stage");
 
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    const stagedOption = screen.getByTestId(
+      `settings-host-switcher-option-${SUSPENDED.hostId}`,
+    );
+    expect(stagedOption.getAttribute("aria-current")).toBe("true");
+    expect(
+      screen
+        .getByTestId(`settings-host-switcher-option-${LAPTOP.hostId}`)
+        .getAttribute("aria-current"),
+    ).toBeNull();
     const pickerTrigger = screen.getByTestId("settings-host-switcher");
     pickerTrigger.focus();
     expect(document.activeElement).toBe(pickerTrigger);
@@ -722,32 +739,12 @@ describe("useSandboxStaging New rows", () => {
       const newRow = screen.getByTestId("host-switcher-new-sandbox-personal");
       expect(menu).not.toBeNull();
       expect(newRow).toBeDefined();
-      expect(menu?.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).toBe(newRow);
     });
     expect(readStagedSandbox(SURFACE)).toEqual(priorStage);
-
-    const command = document.querySelector('[data-slot="command"]');
-    expect(command?.contains(document.activeElement)).toBe(true);
-    try {
-      const arrowTarget = document.activeElement;
-      if (arrowTarget === null) throw new Error("expected focused picker");
-      fireEvent.keyDown(arrowTarget, { key: "ArrowDown" });
-      const listbox = screen.getByRole("listbox");
-      expect(document.activeElement).toBe(listbox);
-      expect(
-        screen
-          .getByTestId("host-switcher-new-sandbox-team-1")
-          .getAttribute("data-selected"),
-      ).toBe("true");
-      const enterTarget = document.activeElement;
-      if (enterTarget === null) throw new Error("expected focused picker");
-      fireEvent.keyDown(enterTarget, { key: "Enter" });
-      await screen.findByRole("heading", { name: "New acme sandbox" });
-    } finally {
-      const close = screen.queryByRole("button", { name: "Close" });
-      if (close !== null) fireEvent.click(close);
-    }
-    expect(readStagedSandbox(SURFACE)).toEqual(priorStage);
+    const listbox = screen.getByRole("listbox", { name: "Hosts" });
+    expect(listbox.contains(stagedOption)).toBe(true);
+    expect(stagedOption.getAttribute("aria-current")).toBe("true");
   });
 
   it("adds the own-settings line only for a known Local computer", () => {
@@ -1533,7 +1530,9 @@ describe("useSandboxStaging New rows", () => {
     ({ state }) => {
       const host = sandboxHost("box-prewake", { state: "suspended" }, null);
       const view = render(<ConsequencesHarness hosts={[LAPTOP, host]} />);
-      act(() => staging().composer.onPickHost(host));
+      act(() => {
+        void staging().composer.onPickHost(host);
+      });
       const store = useStagedSandboxStore.getState();
       store.begin(SURFACE, false, Date.now(), false);
       act(() =>
@@ -1797,7 +1796,9 @@ describe("a returned sandbox on the open landing draft", () => {
       sandboxId: "sbx-box-stopped",
     });
 
-    act(() => staging().composer.onPickHost(AWAKE));
+    act(() => {
+      void staging().composer.onPickHost(AWAKE);
+    });
 
     expect(readStagedSandbox(SURFACE)).toBeNull();
     expect(
@@ -1845,7 +1846,9 @@ describe("a returned sandbox on the open landing draft", () => {
     );
     expect(readStagedSandbox(SURFACE)?.target).toEqual(RETURNED.target);
 
-    act(() => staging().composer.onPickHost(STOPPED));
+    act(() => {
+      void staging().composer.onPickHost(STOPPED);
+    });
     view.rerender(
       <>
         <Harness surfaceKey={SURFACE} hosts={[AWAKE, SUSPENDED, STOPPED]} />
@@ -1898,7 +1901,9 @@ describe("a returned sandbox on the open landing draft", () => {
     expect(readStagedSandbox(SURFACE)).toBeNull();
 
     // On the plain draft, the person picks the sandbox the first draft had.
-    act(() => staging().composer.onPickHost(SUSPENDED));
+    act(() => {
+      void staging().composer.onPickHost(SUSPENDED);
+    });
     show(DRAFT_ID);
     show("draft-plain");
 
@@ -1912,7 +1917,9 @@ describe("useSandboxStaging host picks", () => {
   it("stages a suspended sandbox of the person's to resume, with no create", () => {
     const { composer } = mount([LAPTOP, SUSPENDED]);
 
-    act(() => composer.onPickHost(SUSPENDED));
+    act(() => {
+      void composer.onPickHost(SUSPENDED);
+    });
 
     expect(readStagedSandbox(SURFACE)).toMatchObject({
       phase: "staged",
@@ -1931,7 +1938,9 @@ describe("useSandboxStaging host picks", () => {
 
   it("reads the suspended label until the wake is ticked, then 'awake' as the stage moves past booting", () => {
     const { composer } = mount([LAPTOP, SUSPENDED]);
-    act(() => composer.onPickHost(SUSPENDED));
+    act(() => {
+      void composer.onPickHost(SUSPENDED);
+    });
     const store = useStagedSandboxStore.getState();
     store.begin(SURFACE, false, Date.now(), false);
     store.report(SURFACE, { step: "booting", stepAt: Date.now() });
@@ -1950,7 +1959,9 @@ describe("useSandboxStaging host picks", () => {
 
   it("reads 'awake' for a started sandbox once its stage is at its handoff", () => {
     const { composer } = mount([LAPTOP, STOPPED]);
-    act(() => composer.onPickHost(STOPPED));
+    act(() => {
+      void composer.onPickHost(STOPPED);
+    });
     const store = useStagedSandboxStore.getState();
     store.begin(SURFACE, false, Date.now(), false);
 
@@ -2007,7 +2018,9 @@ describe("useSandboxStaging host picks", () => {
   it("stages a stopped sandbox to start", () => {
     const { composer } = mount([LAPTOP, STOPPED]);
 
-    act(() => composer.onPickHost(STOPPED));
+    act(() => {
+      void composer.onPickHost(STOPPED);
+    });
 
     expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
       kind: "existing",
@@ -2025,7 +2038,9 @@ describe("useSandboxStaging host picks", () => {
       const moving = sandboxHost("box-moving", { state }, null);
       const { composer } = mount([LAPTOP, moving]);
 
-      act(() => composer.onPickHost(moving));
+      act(() => {
+        void composer.onPickHost(moving);
+      });
 
       expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
         kind: "existing",
@@ -2038,7 +2053,9 @@ describe("useSandboxStaging host picks", () => {
   it("stages a team's sandbox under its team", () => {
     const { composer } = mount([LAPTOP, TEAM_SUSPENDED]);
 
-    act(() => composer.onPickHost(TEAM_SUSPENDED));
+    act(() => {
+      void composer.onPickHost(TEAM_SUSPENDED);
+    });
 
     expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
       kind: "existing",
@@ -2057,7 +2074,9 @@ describe("useSandboxStaging host picks", () => {
     });
     expect(readStagedSandbox(SURFACE)).not.toBeNull();
 
-    act(() => staging().composer.onPickHost(host));
+    act(() => {
+      void staging().composer.onPickHost(host);
+    });
 
     expect(readStagedSandbox(SURFACE)).toBeNull();
     expect(staging().composer.stagedLabel).toBeNull();
@@ -2069,7 +2088,9 @@ describe("useSandboxStaging host picks", () => {
       composer.onPickNew("personal");
     });
 
-    act(() => staging().composer.onPickHost(SUSPENDED));
+    act(() => {
+      void staging().composer.onPickHost(SUSPENDED);
+    });
 
     expect(readStagedSandbox(SURFACE)?.target.kind).toBe("existing");
   });
@@ -2237,7 +2258,9 @@ describe("useSandboxStaging a staged resting sandbox's block", () => {
       },
     });
     const { composer } = mount([LAPTOP, distractor, host]);
-    act(() => composer.onPickHost(host));
+    act(() => {
+      void composer.onPickHost(host);
+    });
     const { consequences } = staging();
     if (consequences === null) throw new Error("nothing was staged");
     render(
@@ -2269,10 +2292,10 @@ describe("useSandboxStaging a staged resting sandbox's block", () => {
     );
   });
 
-  it("names the team on a team sandbox's price", () => {
+  it("shows the team paying for a wake and the sandbox's hourly rate", () => {
     expect(
       stagedPrice(pricedHost("team-box", "suspended", teamOwnedItem())),
-    ).toBe("Waking team-box uses acme's credits.");
+    ).toBe("Waking team-box uses acme's credits. $0.21 an hour while awake.");
   });
 
   it.each([
@@ -2300,7 +2323,9 @@ describe("useSandboxStaging a staged resting sandbox's block", () => {
       );
       const { composer } = mount([LAPTOP, host]);
 
-      act(() => composer.onPickHost(host));
+      act(() => {
+        void composer.onPickHost(host);
+      });
 
       expect(readStagedSandbox(SURFACE)).toMatchObject({
         phase: "staged",
@@ -2389,7 +2414,9 @@ describe("useSandboxStaging surfaces", () => {
 
   it("opens Settings › Sandboxes on the staged configuration", () => {
     mount([LAPTOP, TEAM_SUSPENDED]);
-    act(() => staging().composer.onPickHost(TEAM_SUSPENDED));
+    act(() => {
+      void staging().composer.onPickHost(TEAM_SUSPENDED);
+    });
     const staged = readStagedSandbox(SURFACE)?.target.configuration;
     if (staged?.kind !== "team") throw new Error("expected a team stage");
 

@@ -110,7 +110,8 @@ export function isHostOptionSelectable(
   intent: HostPickIntent,
   surfaceState: HostRowSurfaceState,
 ): boolean {
-  if (surfaceState.kind !== "available") return false;
+  if (surfaceState.kind !== "available" || host.health.state === "removed")
+    return false;
   if (intent === "view") return true;
   if (host.sandbox !== null && host.sandbox.frozen) return false;
   return host.connectable || isSleepingSandboxPick(host);
@@ -128,6 +129,7 @@ export function isHostOptionSelectable(
  */
 export function isSleepingSandboxPick(host: HostScopeOption): boolean {
   return (
+    host.health.state !== "removed" &&
     host.sandbox !== null &&
     !host.sandbox.frozen &&
     isSandboxAsleep(host.sandbox.state)
@@ -519,7 +521,8 @@ export function hostOptionPickerGroup(
    */
   composerViewer: ComposerPickerViewer | null,
 ): HostPickerGroup {
-  if (host.entry?.kind === "pool") return "hidden";
+  if (host.health.state === "removed" || host.entry?.kind === "pool")
+    return "hidden";
   if (host.sandbox === null) {
     return hostOptionTeamOwner(host) === null ? "personal" : "team-computer";
   }
@@ -548,15 +551,15 @@ export interface ComposerPickerViewer {
 /**
  * Whether the viewer started this sandbox or kept it. A personal sandbox is
  * its owner's (the control plane lists only the viewer's own), so it is
- * theirs; a team sandbox is theirs when they created it or kept it, so a
- * teammate's sandbox, kept or not, stays on the team's Sandboxes page.
+ * theirs. On a team sandbox, or while ownership is unknown, the creator or
+ * keeper must identify the viewer.
  */
 function viewerStartedOrKept(
   sandbox: HostScopeSandbox,
   summary: SandboxSummary,
   viewer: ComposerPickerViewer,
 ): boolean {
-  if (!sandbox.teamOwned) return true;
+  if (sandbox.ownerKind === "user") return true;
   if (viewer.userId === null) return false;
   return (
     summary.createdBy?.userId === viewer.userId ||
@@ -629,9 +632,8 @@ interface MutableTeamGroup {
 
 /**
  * Splits a list into its groups, in the list's own order. `keepHostId` is the
- * row the surface is pointed at: it is never dropped, because hiding the
- * current answer is not the same thing as not offering it (a composer fixed to
- * a burst sandbox's tab still shows that tab's host).
+ * current row, retained while the account can still see it (a composer fixed
+ * to a burst sandbox's tab still shows that tab's host).
  */
 export function groupHostOptions(
   hosts: readonly HostScopeOption[],
@@ -666,7 +668,8 @@ export function groupHostOptions(
       target.computers.push(host);
     else if (group === "sandbox") target.sandboxes.push(host);
     else if (group === "agent-sandbox") target.agentSandboxes.push(host);
-    else if (host.hostId === keepHostId) target.sandboxes.push(host);
+    else if (host.hostId === keepHostId && host.health.state !== "removed")
+      target.sandboxes.push(host);
   }
   return {
     personal,
@@ -692,7 +695,7 @@ export function groupHostOptions(
  * computers under their team names, and `Sandboxes you started` (the viewer's own
  * and the team sandboxes they started or kept, never an agent's), in the
  * list's order. `keepHostId` is the row the composer is pointed at, which is
- * never dropped (see {@link groupHostOptions}).
+ * retained while visible (see {@link groupHostOptions}).
  */
 export interface ComposerHostGroups {
   readonly yours: readonly HostScopeOption[];

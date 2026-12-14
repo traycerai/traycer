@@ -11,10 +11,11 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
 /** One device selection shared by the provider and import screens. */
 export interface OnboardingHostPicker {
   readonly scope: HostScope;
+  readonly recentIds: readonly string[];
   /**
    * Selects the device whose providers and sessions the tour reads.
    */
-  readonly onSelectHost: (hostId: string) => void;
+  readonly onSelectHost: (hostId: string) => boolean;
   /**
    * The user named a host, rather than following whichever host the tour
    * opened on.

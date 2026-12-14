@@ -54,6 +54,7 @@ import {
   useSandboxStaging,
   useSandboxStagingTask,
   type SandboxStaging,
+  type SandboxStagingSurface,
 } from "@/components/composer/use-sandbox-staging";
 import {
   useStagedSandboxSend,
@@ -392,8 +393,13 @@ function useTerminalStagedLaunch(input: {
   const hostOptions = useHostOptions();
   const task = useSandboxStagingTask(input.epicId);
   // The picker's own action is the terminal: no `Open terminal instead`.
-  const surface = useMemo(
-    () => ({ surfaceKey, task, openTerminalInstead: null }),
+  const surface = useMemo<SandboxStagingSurface>(
+    () => ({
+      surfaceKey,
+      task,
+      openTerminalInstead: null,
+      stageAction: "terminal",
+    }),
     [surfaceKey, task],
   );
   const staging = useSandboxStaging({

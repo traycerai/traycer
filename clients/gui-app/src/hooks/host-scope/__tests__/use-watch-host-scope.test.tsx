@@ -41,8 +41,12 @@ describe("useWatchHostScope", () => {
   it("records a picked host name and exposes it when that host vanishes", () => {
     const { result, rerender } = renderHook(() => useWatchHostScope());
 
-    act(() => result.current.scope.setHostId("host-b"));
+    let accepted: boolean | void = undefined;
+    act(() => {
+      accepted = result.current.scope.setHostId("host-b");
+    });
 
+    expect(accepted).toBe(true);
     expect(useWatchHostStore.getState()).toMatchObject({
       scopedHostId: "host-b",
       scopedHostName: "Bravo",
@@ -71,5 +75,21 @@ describe("useWatchHostScope", () => {
       scopedHostName: null,
     });
     expect(result.current.scope.vanishedSelection).toBeNull();
+  });
+
+  it("returns false and leaves the watch store unchanged when the host is gone at dispatch", () => {
+    scope = { ...scope, readHostAtDispatch: () => null };
+    const { result } = renderHook(() => useWatchHostScope());
+
+    let accepted: boolean | void = undefined;
+    act(() => {
+      accepted = result.current.scope.setHostId("host-b");
+    });
+
+    expect(accepted).toBe(false);
+    expect(useWatchHostStore.getState()).toMatchObject({
+      scopedHostId: null,
+      scopedHostName: null,
+    });
   });
 });
