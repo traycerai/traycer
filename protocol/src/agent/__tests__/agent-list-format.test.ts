@@ -1463,7 +1463,7 @@ describe("formatAgentListPage", () => {
       "-: no available action",
       "dir: <path>: the working directory the agent runs in",
       "worktree: <path>: the agent runs in a dedicated git worktree",
-      "profile: <id> / mode: <word>: the provider profile (ambient is the provider's own login) and permission mode the agent's future turns use, in the form traycer_configure_agent takes back. unobservable means the answering host cannot report that value",
+      "profile: <id> / mode: <word>: the provider profile (ambient is the provider's local sign-in on that agent's computer) and permission mode the agent's future turns use, in the form traycer_configure_agent takes back. unobservable means the answering host cannot report that value",
     ].join("\n");
 
     const unpaged = formatAgentListResponse(listing);
