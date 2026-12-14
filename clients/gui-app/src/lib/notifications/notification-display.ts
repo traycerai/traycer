@@ -98,7 +98,7 @@ function feedOccurrenceKey(
   entry: HostNotificationCloudEntryV210,
 ): string {
   const payload =
-    entry.kind === "agent.stopped"
+    entry.kind === "agent.stopped" && entry.outcome !== "errored"
       ? parseKnownHostNotificationPayloadForKind(entry.kind, entry.payload)
       : null;
   const burstAt =

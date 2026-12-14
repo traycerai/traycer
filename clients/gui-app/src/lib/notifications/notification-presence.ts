@@ -158,8 +158,12 @@ function readActiveHostNotificationPresence(): FocusedHostNotificationPresence |
   if (activeTab === null || activeTab === undefined) return null;
   const canvas = state.canvasByTabId[activeTab.tabId] ?? EMPTY_CANVAS;
   const active = activeCanvasTile(canvas);
-  if (active?.type === "chat" && readingHistory.has(active.instanceId))
-    return null;
+  if (active?.type === "chat" && readingHistory.has(active.instanceId)) {
+    return {
+      originHostId: active.hostId,
+      entity: { epicId: activeTab.epicId },
+    };
+  }
   if (active?.type === "chat" || active?.type === "terminal") {
     return {
       originHostId: active.hostId,

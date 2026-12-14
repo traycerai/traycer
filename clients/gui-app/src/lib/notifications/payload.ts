@@ -250,7 +250,10 @@ function parseChatPayload(
   const hostId = readString(value.hostId);
   const messageId = readString(value.messageId);
   const eventId = readString(value.eventId);
-  const reply = isRecord(value.personReply) ? value.personReply : null;
+  const reply =
+    value.outcome !== "errored" && isRecord(value.personReply)
+      ? value.personReply
+      : null;
   const blockId = readString(reply?.blockId);
   const scrollToEnd =
     reply === null &&
@@ -976,7 +979,7 @@ function chatNotificationTranscriptTarget(
   if (payload.messageId !== undefined) {
     return { kind: "message", messageId: payload.messageId };
   }
-  return null;
+  return payload.personReply === undefined ? null : { kind: "end" };
 }
 
 function parkChatTranscriptJump(

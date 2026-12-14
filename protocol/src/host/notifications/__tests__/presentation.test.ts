@@ -770,7 +770,7 @@ describe("FALLBACK_RUNG_LABELS", () => {
 function erroredChatEntry(
   reason: string,
   providerId: string | undefined,
-): HostNotificationEntry {
+): Extract<HostNotificationEntry, { kind: "agent.stopped" }> {
   return {
     ...BASE,
     kind: "agent.stopped",
@@ -790,6 +790,19 @@ function erroredChatEntry(
 }
 
 describe("agentStoppedFailureStatus byte-identity pins", () => {
+  it("keeps reconnect instructions on an errored entry carrying reply metadata", () => {
+    const failure = erroredChatEntry("auth", "codex");
+    expect(
+      formatHostNotificationPresentation({
+        ...failure,
+        payload: {
+          ...failure.payload,
+          personReply: { count: 1, preview: "Starting." },
+        },
+      }).body,
+    ).toBe("Long refactor • Codex is signed out. Reconnect to continue.");
+  });
+
   it("auth", () => {
     expect(
       formatHostNotificationPresentation(erroredChatEntry("auth", undefined))

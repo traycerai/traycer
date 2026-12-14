@@ -55,13 +55,16 @@ describe("notification presence", () => {
     });
     const release = holdChatNotificationPresence("chat-instance-1");
     try {
-      expect(readFocusedHostNotificationPresence()).toBeNull();
+      expect(readFocusedHostNotificationPresence()).toEqual({
+        originHostId: "host-1",
+        entity: { epicId: "epic-1" },
+      });
       expect(
         readHostNotificationPresenceFrame({
           windowId: "window-1",
           now: () => 124,
         }).entity,
-      ).toBeNull();
+      ).toEqual({ epicId: "epic-1" });
     } finally {
       release();
     }

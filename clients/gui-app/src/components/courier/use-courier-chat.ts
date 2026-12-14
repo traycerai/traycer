@@ -266,6 +266,8 @@ export function useMarkCourierChatSeen(input: {
   const isLiveSession = input.isLiveSession;
   useEffect(() => {
     if (!reading || !visible || !loaded || updatedAt === null) return;
+    // The transcript can install its history hold during this commit.
+    if (readFocusedHostNotificationPresence()?.entity.chatId !== chatId) return;
     // A copy with no messages shows nothing the person could have read.
     if (!isLiveSession && copyShowsUpTo === null) return;
     markThreadSeen(

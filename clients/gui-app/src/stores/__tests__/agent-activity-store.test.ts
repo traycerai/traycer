@@ -51,6 +51,19 @@ it("updates a reply in place as work and expected replies settle", () => {
       useAgentActivityStore.getState().byHost,
     );
   expect(body()).toBe("Sam • Deployed");
+  __setHostAgentActivityHealthForTests(HOST_B, {
+    connectionStatus: "open",
+    servedBy: "cloud",
+    stateFrameSeenThisEpoch: true,
+    cloudSyncStatus: "connected",
+  });
+  __setHostAgentActivityStateForTests(
+    HOST_B,
+    { epic: { working: [], turn: [], awaitingReplies: ["sam"] } },
+    "cloud",
+    "connected",
+  );
+  expect(body()).toBe("Waiting on another agent • Sam • Deployed");
   __setHostAgentActivityHealthForTests(HOST_A, {
     connectionStatus: "open",
     servedBy: "local",
