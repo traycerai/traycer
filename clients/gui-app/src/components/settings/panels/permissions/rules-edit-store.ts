@@ -49,7 +49,7 @@ export interface RulesEditStoreState {
   readonly edit: RulesEdit;
   /**
    * The phone's Settings page is becoming the modal on a widened window
-   * (`useSettingsPageBecomesModal`). While set, Settings reading as closed is
+   * (`useSystemPageBecomesModal`). While set, Settings reading as closed is
    * the gap between the page going and the modal arriving, not a close.
    */
   readonly handoffPending: boolean;
