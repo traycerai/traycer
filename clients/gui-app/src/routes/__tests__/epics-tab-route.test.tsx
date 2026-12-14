@@ -6,7 +6,7 @@ import {
   createMemoryHistory,
   createRouter,
 } from "@tanstack/react-router";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { routeTree } from "@/routeTree.gen";
 import type { AuthStatus } from "@/stores/auth/auth-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -67,10 +67,7 @@ vi.mock("@/hooks/organization/organization-provider", () => ({
     props.children,
 }));
 
-// The standalone sign-in / onboarding surfaces render the Windows menu strip
-// in a title-bar band, and the strip routes its popup through a TanStack
-// mutation. This routing test wraps RootComponent in only a router queryClient
-// (no QueryClientProvider), so stub the module like AppShell above.
+// The routing fixture leaves the platform title-bar controls out of its shell.
 vi.mock("@/components/layout/header/desktop-menu-bar", () => ({
   DesktopMenuBar: () => null,
 }));
@@ -266,16 +263,21 @@ function createNamedComputerRequester(): {
 }
 
 function renderAt(pathname: string) {
+  const queryClient = new QueryClient();
   const router = createRouter({
     routeTree,
     history: createMemoryHistory({ initialEntries: [pathname] }),
     context: {
-      queryClient: new QueryClient(),
+      queryClient,
       getAuthSnapshot: () => useAuthStore.getState(),
       getHostClient: () => null,
     },
   });
-  render(<RouterProvider router={router} />);
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
   return router;
 }
 
