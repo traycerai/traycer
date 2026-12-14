@@ -3455,15 +3455,24 @@ function navigationPayloadForChatStopped(
   // A final, unqualified Done describes the current end-state, so it always
   // opens at the end of the transcript. Failures and qualified Done rows
   // retain their occurrence anchor.
+  const personReply =
+    known.outcome === "errored" ? undefined : known.personReply;
   const includeTranscriptAnchor =
-    known.outcome === "errored" || known.backgroundWorkRunning === true;
+    personReply !== undefined ||
+    known.outcome === "errored" ||
+    known.backgroundWorkRunning === true;
   const scrollToEnd =
-    known.outcome === "completed" && known.backgroundWorkRunning !== true;
+    personReply === undefined &&
+    known.outcome === "completed" &&
+    known.backgroundWorkRunning !== true;
   return {
     kind: "chat",
     epicId: known.epicId,
     chatId: known.chatId ?? undefined,
     ...(known.hostId === undefined ? {} : { hostId: known.hostId }),
+    ...(personReply === undefined
+      ? {}
+      : { personReply: { blockId: personReply.blockId } }),
     messageId: includeTranscriptAnchor ? known.messageId : undefined,
     eventId: includeTranscriptAnchor ? known.eventId : undefined,
     ...(scrollToEnd ? { scrollToEnd: true as const } : {}),

@@ -1,4 +1,8 @@
-import { use, useEffect, useMemo, useState } from "react";
+import {
+  readFocusedHostNotificationPresence,
+  subscribeHostNotificationPresence,
+} from "@/lib/notifications/notification-presence";
+import { use, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
@@ -241,6 +245,10 @@ export function useMarkCourierChatSeen(input: {
   readonly transcriptWindow: TranscriptWindow | null;
 }): void {
   const { chatId, visible, transcriptWindow } = input;
+  const reading = useSyncExternalStore(
+    subscribeHostNotificationPresence,
+    () => readFocusedHostNotificationPresence()?.entity.chatId === chatId,
+  );
   const loaded =
     input.snapshotLoaded &&
     !input.failed &&
@@ -257,7 +265,9 @@ export function useMarkCourierChatSeen(input: {
   const markThreadSeen = useThreadReadStore((state) => state.markThreadSeen);
   const isLiveSession = input.isLiveSession;
   useEffect(() => {
-    if (!visible || !loaded || updatedAt === null) return;
+    if (!reading || !visible || !loaded || updatedAt === null) return;
+    // The transcript can install its history hold during this commit.
+    if (readFocusedHostNotificationPresence()?.entity.chatId !== chatId) return;
     // A copy with no messages shows nothing the person could have read.
     if (!isLiveSession && copyShowsUpTo === null) return;
     markThreadSeen(
@@ -270,6 +280,7 @@ export function useMarkCourierChatSeen(input: {
     isLiveSession,
     loaded,
     markThreadSeen,
+    reading,
     updatedAt,
     visible,
   ]);

@@ -1,3 +1,4 @@
+import { holdChatNotificationPresence } from "@/lib/notifications/notification-presence";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
@@ -3908,6 +3909,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // synchronously; this is purely a render-time mirror of it.
   const [scrollMode, setScrollMode] =
     useState<ChatTimelineScrollMode>(initialScrollMode);
+  useLayoutEffect(() => {
+    if (visible && scrollMode === "free-scrolling")
+      return holdChatNotificationPresence(instanceId);
+  }, [instanceId, scrollMode, visible]);
   const [showScrollToBottom, setShowScrollToBottom] = useState(!initialIsAtEnd);
   // A turn completed while the reader was away from the tail and they have
   // not returned since - drives the pill's "New reply" state. Reset on

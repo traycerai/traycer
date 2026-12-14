@@ -927,6 +927,35 @@ describe("host channel emission focus gate", () => {
     };
   }
 
+  it("interrupts once per burst even when a newer reply supersedes the held delivery", async () => {
+    const target = displayTarget();
+    const send = (updatedAt: number, burstAt: number) =>
+      displayHostChannelEmission(
+        [
+          {
+            ...hostEntry("n-1", "chat-1", null),
+            updatedAt,
+            payload: {
+              kind: "chat",
+              epicId: "epic-1",
+              chatId: "chat-1",
+              agentName: "Sam",
+              taskTitle: "Checkout",
+              outcome: "completed",
+              personReply: { count: 2, preview: "Deployed", burstAt },
+            },
+          },
+        ],
+        target,
+        "stream-host-1",
+      );
+    await send(12, 10);
+    await send(15, 10);
+    expect(target.showNotification).toHaveBeenCalledOnce();
+    await send(5000, 5000);
+    expect(target.showNotification).toHaveBeenCalledTimes(2);
+  });
+
   it("suppresses rows addressed to the focused chat, including epic rollups", async () => {
     focusChatTile("chat-1");
     const target = displayTarget();
