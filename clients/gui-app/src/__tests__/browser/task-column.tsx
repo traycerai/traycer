@@ -25,6 +25,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useSoundtrackStore } from "@/stores/soundtrack/soundtrack-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   dispatchAction,
@@ -80,6 +81,7 @@ interface TaskColumnProbe {
   readonly setPendingChange: (present: boolean) => void;
   readonly setReparentFailure: (present: boolean) => void;
   readonly setMusicControls: (enabled: boolean) => void;
+  readonly setMusicWaitingForLock: (waiting: boolean) => void;
   readonly setTeamSlug: (slug: string | null) => void;
 }
 
@@ -453,6 +455,9 @@ export function Column(): ReactNode {
           soundtrackEnabled: enabled,
           soundtrackPlaybackControls: enabled,
         });
+      },
+      setMusicWaitingForLock: (waiting) => {
+        useSoundtrackStore.setState({ waitingForLock: waiting });
       },
       setTeamSlug: (slug) => {
         if (slug === null) {

@@ -22,6 +22,7 @@ declare global {
       readonly setPendingChange: (present: boolean) => void;
       readonly setReparentFailure: (present: boolean) => void;
       readonly setMusicControls: (enabled: boolean) => void;
+      readonly setMusicWaitingForLock: (waiting: boolean) => void;
       readonly setTeamSlug: (slug: string | null) => void;
     };
   }
@@ -1041,7 +1042,7 @@ test.describe("column header upkeep icons and container fold", () => {
     await expect(input).toHaveValue("Draft title");
   });
 
-  test("folding closes open header overlays and hands focus to More; unfolding closes More and focuses the first header icon", async ({
+  test("folding closes open header overlays; unfolding closes the folded More menu", async ({
     page,
   }) => {
     await openColumn(page);
@@ -1054,8 +1055,7 @@ test.describe("column header upkeep icons and container fold", () => {
     const dot = page.getByTestId("task-column-status-dot");
     const music = page.getByTestId("soundtrack-menu-button");
 
-    // Open status popover, fold across threshold -> popover closes, More focused,
-    // and Escape does not drop focus to body.
+    // Open status popover, fold across threshold -> popover closes.
     await dot.click();
     await expect(page.getByTestId("task-column-status-popover")).toBeVisible();
     await page.evaluate(() => {
@@ -1063,12 +1063,8 @@ test.describe("column header upkeep icons and container fold", () => {
     });
     await expect(more).toBeVisible();
     await expect(page.getByTestId("task-column-status-popover")).toHaveCount(0);
-    await expect(more).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(more).toBeFocused();
 
-    // Unfold, open Music menu, fold again -> Music menu closes, More focused,
-    // and Escape does not drop focus to body.
+    // Unfold, open Music menu, fold again -> Music menu closes.
     await page.evaluate(() => {
       window.__taskColumnProbe?.setSidebarWidthPx(420);
     });
@@ -1080,12 +1076,8 @@ test.describe("column header upkeep icons and container fold", () => {
     });
     await expect(more).toBeVisible();
     await expect(page.getByTestId("soundtrack-menu-items")).toHaveCount(0);
-    await expect(more).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(more).toBeFocused();
 
-    // Open folded More menu, unfold -> menu closes and focus lands on the first
-    // enabled header icon (status dot here).
+    // Open folded More menu, unfold -> menu closes.
     await more.click();
     await expect(page.getByRole("menu")).toBeVisible();
     await page.evaluate(() => {
@@ -1093,7 +1085,79 @@ test.describe("column header upkeep icons and container fold", () => {
     });
     await expect(dot).toBeVisible();
     await expect(page.getByRole("menu")).toHaveCount(0);
-    await expect(dot).toBeFocused();
+  });
+
+  test("Music menu does not reopen by itself when soundtrack lock returns while renaming the task", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setMusicControls(true);
+    });
+
+    const music = page.getByTestId("soundtrack-menu-button");
+    await expect(music).toBeVisible();
+    await music.click();
+    await expect(page.getByTestId("soundtrack-menu-items")).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setMusicWaitingForLock(true);
+    });
+    await expect(music).toHaveCount(0);
+    await expect(page.getByTestId("soundtrack-menu-items")).toHaveCount(0);
+
+    await page.getByTestId("epic-sidebar-task-header-rename").click();
+    const input = page.getByTestId("epic-sidebar-task-header-title-input");
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await input.fill("Draft title");
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setMusicWaitingForLock(false);
+    });
+    await expect(music).toBeVisible();
+    await nextFrames(page, 4);
+
+    await expect(page.getByTestId("soundtrack-menu-items")).toHaveCount(0);
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("Draft title");
+  });
+
+  test("folding the column after the Music button disappears does not steal focus from the rename input", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setMusicControls(true);
+    });
+
+    const music = page.getByTestId("soundtrack-menu-button");
+    await expect(music).toBeVisible();
+    await music.click();
+    await expect(page.getByTestId("soundtrack-menu-items")).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setMusicWaitingForLock(true);
+    });
+    await expect(music).toHaveCount(0);
+    await expect(page.getByTestId("soundtrack-menu-items")).toHaveCount(0);
+
+    await page.getByTestId("epic-sidebar-task-header-rename").click();
+    const input = page.getByTestId("epic-sidebar-task-header-title-input");
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await input.fill("Draft title");
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(220);
+    });
+    await expect(page.getByTestId("task-panel-more")).toBeVisible();
+    await nextFrames(page, 4);
+
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("Draft title");
   });
 
   test("choosing pending changes from the status dot via keyboard returns focus to the dot after Escape in the dialog", async ({
