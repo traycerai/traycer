@@ -1005,18 +1005,9 @@ function CanvasEditorSurface({
     },
     [pushWheel],
   );
-  // A comment's board or point is revealed while the comments list may still
-  // be opening beside the canvas. For a while after, a new pane size from
-  // React Flow re-runs it, so it fits the canvas the list leaves. The window
-  // is a fixed time, not the reveal's own glide: a slow render can open the
-  // list after the glide has ended.
-  const startReveal = useCallback(
-    (target: RevealTarget): void => {
+  const moveToReveal = useCallback(
+    (reveal: RevealTarget): void => {
       if (flow === null) return;
-      // Its own copy, so the window of a reveal a refit replaces cannot end
-      // the refit's.
-      const reveal = { ...target };
-      activeRevealRef.current = reveal;
       if (reveal.kind === "board")
         void flow.fitBounds(reveal.bounds, { padding: 0.15, duration: 200 });
       else
@@ -1024,11 +1015,23 @@ function CanvasEditorSurface({
           zoom: reveal.zoom,
           duration: 200,
         });
+    },
+    [flow],
+  );
+  // A comment's board or point is revealed while the comments list may still
+  // be opening beside the canvas. For a fixed second after, a new pane size
+  // from React Flow re-runs the move, so it fits the canvas the list leaves.
+  // A fixed time, not the reveal's own glide: a slow render can open the
+  // list after the glide has ended.
+  const startReveal = useCallback(
+    (reveal: RevealTarget): void => {
+      activeRevealRef.current = reveal;
+      moveToReveal(reveal);
       window.setTimeout(() => {
         if (activeRevealRef.current === reveal) activeRevealRef.current = null;
       }, REVEAL_REFIT_WINDOW_MS);
     },
-    [flow],
+    [moveToReveal],
   );
   // A canvas often opens before its boards do. A layout effect, so a page
   // that lands on its first board is never drawn anywhere else first. React
@@ -1203,6 +1206,9 @@ function CanvasEditorSurface({
       frameEvents?.onBoardSelect?.(null);
       setSpaceHeld(false);
       rememberBoard(path);
+      // Otherwise the canvas's size changing as full view closes would refit
+      // a reveal from before it opened.
+      activeRevealRef.current = null;
       setFullscreen(path);
     },
     [clearNodeSelection, frameEvents, rememberBoard, setFullscreen],
@@ -1848,7 +1854,7 @@ function CanvasEditorSurface({
                       onSize={() => {
                         const active = activeRevealRef.current;
                         if (active !== null && activeFullscreen === null)
-                          startReveal(active);
+                          moveToReveal(active);
                       }}
                     />
                   </ReactFlow>
