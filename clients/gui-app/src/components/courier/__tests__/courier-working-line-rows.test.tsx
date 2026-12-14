@@ -13,6 +13,7 @@ import type {
   CourierWorkerLists,
 } from "@/components/courier/courier-worker-lists";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { workerListOpen } from "@/stores/task-bots/__tests__/worker-list-open-probe";
@@ -21,6 +22,11 @@ import { courierWorker } from "./courier-workers-fixture";
 const openTaskChat = vi.hoisted(() => vi.fn());
 vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
   openTaskChat,
+}));
+
+const stopAgentMutate = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/home-focus/use-focus-stop-agent-mutation", () => ({
+  useFocusStopAgent: () => ({ mutate: stopAgentMutate, isPending: false }),
 }));
 
 // Stopping is the host's call; the rows only say where it would go.
@@ -62,15 +68,17 @@ function showWithTargets(
   stopTargets: ReadonlyArray<AgentRow>,
 ): void {
   render(
-    <TooltipProvider>
-      <CourierWorkingLine
-        epicId={EPIC_ID}
-        chatId={CHAT_ID}
-        workers={workers}
-        stopTargets={stopTargets}
-        working
-      />
-    </TooltipProvider>,
+    <TabHostProvider hostId="host-1">
+      <TooltipProvider>
+        <CourierWorkingLine
+          epicId={EPIC_ID}
+          chatId={CHAT_ID}
+          workers={workers}
+          stopTargets={stopTargets}
+          working
+        />
+      </TooltipProvider>
+    </TabHostProvider>,
   );
 }
 
@@ -80,6 +88,7 @@ function rows(): ReadonlyArray<HTMLElement> {
 
 beforeEach(() => {
   openTaskChat.mockClear();
+  stopAgentMutate.mockClear();
 });
 
 afterEach(() => {
@@ -121,6 +130,14 @@ describe("the working list's rows", () => {
     expect(
       stops.map((stop) => [stop.dataset.agent, stop.dataset.host]),
     ).toEqual([["turn-1", "host-of-record"]]);
+    expect(screen.getByTestId("courier-workers-stop-all")).not.toBeNull();
+  });
+
+  it("omits Stop all when no listed working worker is a stop target", () => {
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
+    showWithTargets(lists, []);
+
+    expect(screen.queryByTestId("courier-workers-stop-all")).toBeNull();
   });
 });
 
@@ -132,14 +149,15 @@ describe("the failed list's rows", () => {
     ],
   };
 
-  it("says Failed and has no Stop", () => {
+  it("says Failed and has no Stop or Stop all", () => {
     setWorkerListOpen(EPIC_ID, CHAT_ID, "failed");
-    show(failed);
+    showWithTargets(failed, [stopTargetOf(failed.failed[0], "host-1")]);
 
     const [row] = rows();
     expect(row.getAttribute("data-worker-state")).toBe("failed");
     expect(within(row).getByText("Failed")).not.toBeNull();
     expect(screen.queryByTestId("stop")).toBeNull();
+    expect(screen.queryByTestId("courier-workers-stop-all")).toBeNull();
     expect(
       screen.getByRole("group", { name: "Workers failed" }),
     ).not.toBeNull();
@@ -260,6 +278,13 @@ describe("Escape from a focused worker title", () => {
       const chip = screen.getByRole("button", { name: `1 ${list}` });
       await user.click(chip);
       await user.tab();
+      // In the working list, Stop all precedes the first worker row in tab order.
+      if (list === "working") {
+        expect(document.activeElement).toBe(
+          screen.getByTestId("courier-workers-stop-all"),
+        );
+        await user.tab();
+      }
       const title = screen.getByRole("button", { name: "Build" });
       expect(document.activeElement).toBe(title);
       // The tooltip is open: it takes the first Escape of its own accord.

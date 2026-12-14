@@ -5,6 +5,7 @@
 export type WorkingState = "none" | "plain" | "agents" | "waiting";
 export type ChipsState = "none" | "one" | "many";
 export type ViewState = "bots" | "detailed";
+export type ChatMode = "bot" | "agent";
 
 export interface DockState {
   readonly working: WorkingState;
@@ -15,6 +16,7 @@ export interface DockState {
   readonly doing: string;
   readonly chips: ChipsState;
   readonly view: ViewState;
+  readonly chat: ChatMode;
   readonly question: boolean;
   readonly queue: boolean;
   readonly reconnecting: boolean;

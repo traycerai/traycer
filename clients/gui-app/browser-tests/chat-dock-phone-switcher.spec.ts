@@ -126,6 +126,7 @@ for (const width of [390, 360] as const) {
         failed: "0",
         chips: "many",
         view: "detailed",
+        chat: "agent",
       });
 
       await expect(pillButtons).toHaveCount(1);

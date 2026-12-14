@@ -130,6 +130,9 @@ import "@/index.css";
  *   tasks, Todo);
  * - `view`: `bots` (conversation skin) or `detailed` (skin off; the line
  *   stands where it does in the conversation);
+ * - `chat`: `bot` (a bot's chat, with the working line in both views) or
+ *   `agent` (not a bot's chat: no working line, skin off, Active agents chip);
+ * - `preset`: `compact` (default) or `default` (only as a query parameter);
  * - `question`: a pending question, which the working line gives way to;
  * - `queue`: a message queued behind the running turn;
  * - `tintTranscript`: the transcript turns into one flat magenta ground, its
@@ -182,6 +185,7 @@ const DOINGS = [
 
 type ChipsState = "none" | "one" | "many";
 type ViewState = "bots" | "detailed";
+type ChatMode = "bot" | "agent";
 type ListState = "none" | "working" | "failed";
 
 interface DockState {
@@ -193,6 +197,7 @@ interface DockState {
   readonly doing: CourierBotDoing;
   readonly chips: ChipsState;
   readonly view: ViewState;
+  readonly chat: ChatMode;
   readonly question: boolean;
   readonly queue: boolean;
   readonly reconnecting: boolean;
@@ -308,15 +313,15 @@ function agentSettings(index: number, mixed: boolean): ChatRunSettings | null {
   return harnessId === null ? null : { ...SETTINGS, harnessId };
 }
 
-/** The bot's chat and the agents it started, as the task's session holds them. */
-function seedTask(count: number, failed: number): void {
+/** The bot's chat (or an agent's chat when `chat === "agent"`) and the agents it started. */
+function seedTask(count: number, failed: number, chat: ChatMode): void {
   const ids = [...agentIds(count), ...failedIds(failed)];
   const mixed =
     new URLSearchParams(window.location.search).get("titles") === "mixed";
   const chats = [
     chatProjection(CHAT_ID, {
       title: "Filler bot",
-      chatKind: "bot",
+      chatKind: chat,
       hostId: HOST_ID,
       userId: "owner-lower-dock",
       createdAt: NOW - 600_000,
@@ -526,6 +531,7 @@ function startState(): DockState {
   const working = query.get("working");
   const chips = query.get("chips");
   const view = query.get("view");
+  const chat = query.get("chat");
   const list = query.get("list");
   return {
     working:
@@ -543,6 +549,7 @@ function startState(): DockState {
     chips:
       chips === "none" || chips === "one" || chips === "many" ? chips : "many",
     view: view === "detailed" ? "detailed" : "bots",
+    chat: chat === "agent" ? "agent" : "bot",
     question: query.get("question") === "1",
     queue: query.get("queue") === "1",
     reconnecting: query.get("reconnecting") === "1",
@@ -563,9 +570,11 @@ export function LowerDockRowFixture(): ReactElement {
   const queueStages = state.reconnecting
     ? { ...NO_QUEUED_MESSAGE_STAGES, streamReconnecting: true }
     : NO_QUEUED_MESSAGE_STAGES;
-  // A bot's chat in either view, as the tile says of one.
+  const isBotChat = state.chat === "bot";
+  // A bot's chat in either view, as the tile says of one; an agent's chat has
+  // neither the courier line nor the skin.
   const surfaces = (
-    <CourierLineContext value>
+    <CourierLineContext value={isBotChat}>
       <QueuedMessageStagesContext value={queueStages}>
         <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
       </QueuedMessageStagesContext>
@@ -590,14 +599,14 @@ export function LowerDockRowFixture(): ReactElement {
     );
   }, [binding]);
   useEffect(() => {
-    seedTask(state.agents, state.failed);
+    seedTask(state.agents, state.failed, state.chat);
     reportWorking(
       state.working === "agents" || state.working === "waiting"
         ? state.agents
         : 0,
       state.background,
     );
-  }, [state.agents, state.background, state.failed, state.working]);
+  }, [state.agents, state.background, state.chat, state.failed, state.working]);
   useEffect(() => {
     // An unread failure this app had on each failed worker's chat.
     const local = useAppLocalNotificationsStore.getState();
@@ -730,7 +739,7 @@ export function LowerDockRowFixture(): ReactElement {
           ))}
         </div>
         {!restored && (
-          <CourierSkinContext value={state.view === "bots"}>
+          <CourierSkinContext value={isBotChat && state.view === "bots"}>
             <CourierWorkingContext value={botWorks(state)}>
               <CourierBotDoingContext value={state.doing}>
                 <div
@@ -774,7 +783,7 @@ export function LowerDockRowFixture(): ReactElement {
         ) : null}
       </div>
       {restored ? (
-        <CourierSkinContext value={state.view === "bots"}>
+        <CourierSkinContext value={isBotChat && state.view === "bots"}>
           <CourierWorkingContext value={botWorks(state)}>
             <CourierBotDoingContext value={state.doing}>
               <RestoredChatComposerOwner
@@ -847,7 +856,10 @@ const EPIC_SESSION = openStoreForTest({
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
-useLayoutStore.getState().applyPreset("compact");
+const preset = new URLSearchParams(window.location.search).get("preset");
+useLayoutStore
+  .getState()
+  .applyPreset(preset === "default" ? "default" : "compact");
 const theme = new URLSearchParams(window.location.search).get("theme");
 if (theme === "light" || theme === "dark") {
   useSettingsStore.getState().setTheme(theme);

@@ -27,6 +27,7 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 const SHOTS_DIR = process.env.LOWER_DOCK_SHOTS_DIR;
 
 import type {
+  ChatMode,
   ChipsState,
   ViewState,
   WorkingState,
@@ -48,6 +49,8 @@ interface Start {
   readonly working: WorkingState;
   readonly chips: ChipsState;
   readonly view?: ViewState;
+  readonly chat?: ChatMode;
+  readonly preset?: "compact" | "default";
   readonly agents?: number;
   readonly background?: number;
   readonly failed?: number;
@@ -62,6 +65,8 @@ interface Start {
 
 const START_DEFAULTS = {
   view: "bots",
+  chat: "bot",
+  preset: "compact",
   agents: 3,
   background: 0,
   failed: 0,
@@ -76,6 +81,8 @@ async function open(page: Page, given: Start): Promise<void> {
     working: start.working,
     chips: start.chips,
     view: start.view,
+    chat: start.chat,
+    preset: start.preset,
     agents: String(start.agents),
     background: String(start.background),
     failed: String(start.failed),
@@ -112,12 +119,13 @@ async function open(page: Page, given: Start): Promise<void> {
     await expect(page.locator(CHIPS).first()).toBeVisible();
   }
   const lineShown =
-    start.working !== "none" &&
-    start.view === "bots" &&
-    start.question !== true;
+    start.working !== "none" && start.chat === "bot" && start.question !== true;
   if (lineShown) {
     await expect(workingLine(page)).toBeVisible();
-    if (start.working === "agents" || start.working === "waiting") {
+    if (
+      (start.working === "agents" || start.working === "waiting") &&
+      start.failed === 0
+    ) {
       await expect(page.locator(WORKERS_CHIP)).toHaveAttribute(
         "aria-label",
         new RegExp(`^${String(start.agents)} working(?:; also .+)?$`),
@@ -934,15 +942,20 @@ test.describe("at a phone's width, with a dock list open", () => {
   }
 });
 
-test.describe("outside the bots view, in Detailed view", () => {
+test.describe("outside a bot's chat, in Detailed view", () => {
   test("the pill sits at the right end of the dock's own band, which the pointer does not pass through", async ({
     page,
   }) => {
-    await open(page, { working: "agents", chips: "many", view: "detailed" });
+    await open(page, {
+      working: "agents",
+      chips: "many",
+      view: "detailed",
+      chat: "agent",
+    });
     await scrollTranscript(page, "top");
     await picture(page, "detailed-desktop");
 
-    // The conversation's working line is the bots view's.
+    // A non-bot chat has no working line.
     await expect(workingLine(page)).toHaveCount(0);
     const frame = await boxOf(composer(page));
     const pill = await boxOf(page.locator(PILL));
@@ -1203,4 +1216,133 @@ test.describe("a notice inside the composer above the box", () => {
     });
     expect(withoutNotice).toEqual({ left: "0px", right: "0px" });
   });
+});
+
+function expectSameBox(
+  actual: Box | null,
+  expected: Box | null,
+  label: string,
+): void {
+  if (expected === null) {
+    expect(actual, `${label} should be absent`).toBeNull();
+    return;
+  }
+  expect(actual, `${label} should be present`).not.toBeNull();
+  if (actual === null) return;
+  expect(
+    Math.abs(actual.x - expected.x),
+    `${label} x: ${String(actual.x)} vs ${String(expected.x)}`,
+  ).toBeLessThanOrEqual(0.5);
+  expect(
+    Math.abs(actual.y - expected.y),
+    `${label} y: ${String(actual.y)} vs ${String(expected.y)}`,
+  ).toBeLessThanOrEqual(0.5);
+  expect(
+    Math.abs(actual.width - expected.width),
+    `${label} width: ${String(actual.width)} vs ${String(expected.width)}`,
+  ).toBeLessThanOrEqual(0.5);
+  expect(
+    Math.abs(actual.height - expected.height),
+    `${label} height: ${String(actual.height)} vs ${String(expected.height)}`,
+  ).toBeLessThanOrEqual(0.5);
+}
+
+for (const width of [1280, 390] as const) {
+  for (const preset of ["compact", "default"] as const) {
+    test.describe(`bot worker line parity between Focus and Detailed at ${String(width)}px (${preset} preset)`, () => {
+      test.use({ viewport: { width, height: 800 }, deviceScaleFactor: 1 });
+
+      test("keeps Workers and Failed first, status left of the pill, and identical geometry across views", async ({
+        page,
+      }) => {
+        const readBoxes = async () => ({
+          status: await boxOf(workingLine(page)),
+          pill: await boxOf(page.locator(PILL)),
+          frame: await page.getByTestId("chat-dock-frame").boundingBox(),
+          composer: await boxOf(composer(page)),
+        });
+
+        await open(page, {
+          working: "agents",
+          agents: 3,
+          failed: 1,
+          chips: "many",
+          view: "bots",
+          preset,
+        });
+        const botsBoxes = await readBoxes();
+
+        await open(page, {
+          working: "agents",
+          agents: 3,
+          failed: 1,
+          chips: "many",
+          view: "detailed",
+          preset,
+        });
+        const detailedBoxes = await readBoxes();
+
+        const testIds = await page
+          .locator(CHIPS)
+          .evaluateAll((nodes) =>
+            nodes.map((node) => node.getAttribute("data-testid")),
+          );
+        if (width >= 600) {
+          expect(testIds.slice(0, 2)).toEqual([
+            "courier-workers-chip",
+            "courier-failed-workers-chip",
+          ]);
+        } else {
+          expect(testIds).toEqual(["courier-failed-workers-chip"]);
+        }
+        await expect(
+          page.getByTestId("chat-dock-chip-activeAgents"),
+        ).toHaveCount(0);
+        expect(right(detailedBoxes.status)).toBeLessThanOrEqual(
+          detailedBoxes.pill.x + 0.5,
+        );
+
+        expectSameBox(detailedBoxes.status, botsBoxes.status, "status");
+        expectSameBox(detailedBoxes.pill, botsBoxes.pill, "pill");
+        expectSameBox(detailedBoxes.frame, botsBoxes.frame, "frame");
+        expectSameBox(detailedBoxes.composer, botsBoxes.composer, "composer");
+      });
+    });
+  }
+}
+
+test.describe("Stop all in the open working workers list", () => {
+  for (const view of ["bots", "detailed"] as const) {
+    test(`is visible at the working list's top right in ${view} view`, async ({
+      page,
+    }) => {
+      await open(page, {
+        working: "agents",
+        agents: 3,
+        failed: 1,
+        chips: "many",
+        list: "working",
+        view,
+      });
+
+      const list = page.locator('[data-worker-list="working"]');
+      const stopAll = page.getByTestId("courier-workers-stop-all");
+      const firstRow = list
+        .locator('[data-testid="courier-worker-row"]')
+        .first();
+      await expect(list).toBeVisible();
+      await expect(stopAll).toBeVisible();
+      await expect(firstRow).toBeVisible();
+
+      const listBox = await boxOf(list);
+      const stopAllBox = await boxOf(stopAll);
+      const firstRowBox = await boxOf(firstRow);
+
+      expect(stopAllBox.x).toBeGreaterThanOrEqual(listBox.x - 0.5);
+      expect(stopAllBox.y).toBeGreaterThanOrEqual(listBox.y - 0.5);
+      expect(right(stopAllBox)).toBeLessThanOrEqual(right(listBox) + 0.5);
+      expect(right(stopAllBox)).toBeGreaterThan(listBox.x + listBox.width / 2);
+      expect(bottom(stopAllBox)).toBeLessThanOrEqual(firstRowBox.y + 0.5);
+    });
+  }
 });

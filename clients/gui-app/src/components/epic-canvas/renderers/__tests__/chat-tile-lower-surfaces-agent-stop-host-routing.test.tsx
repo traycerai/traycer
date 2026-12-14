@@ -187,6 +187,10 @@ const physicalHostId = vi.hoisted((): { current: string | null } => ({
   current: null,
 }));
 
+const directoryRef = vi.hoisted(() => ({
+  findById: null as ((hostId: string) => HostDirectoryEntry | null) | null,
+}));
+
 function requireGlobalClient(): HostClient<HostRpcRegistry> {
   if (globalClientRef.value === null) {
     throw new Error("test global client not configured");
@@ -201,15 +205,25 @@ function requireBinding(): TestHostBinding {
   return bindingRef.value;
 }
 
+function requireDirectory(): {
+  readonly findById: (hostId: string) => HostDirectoryEntry | null;
+} {
+  return {
+    findById: (hostId: string) => directoryRef.findById?.(hostId) ?? null,
+  };
+}
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostClient: requireGlobalClient,
   useHostBinding: requireBinding,
+  useHostDirectory: requireDirectory,
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: requireGlobalClient,
   useHostBinding: requireBinding,
+  useHostDirectory: requireDirectory,
 }));
 vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () => approvalPlacement.current,
@@ -242,6 +256,7 @@ import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { ChatDockCompactStrip } from "@/components/chat/chat-dock-compact-strip";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
@@ -269,6 +284,11 @@ const TAB_HOST: HostDirectoryEntry = {
   ...mockLocalHostEntry,
   hostId: "tab-host",
   websocketUrl: "ws://127.0.0.1:59998/stream",
+};
+const REMOTE_HOST: HostDirectoryEntry = {
+  ...mockLocalHostEntry,
+  hostId: "remote-host",
+  websocketUrl: "ws://127.0.0.1:59999/stream",
 };
 
 const EMPTY_RESTORE: ChatRestoreContextValue = {
@@ -332,14 +352,16 @@ function buildGlobalClient(): HostClient<HostRpcRegistry> {
     },
   });
   messengerRef.value = messenger;
+  const findHostById = (requestedHostId: string): HostDirectoryEntry | null =>
+    [DEFAULT_HOST, TAB_HOST, REMOTE_HOST].find(
+      (entry) => entry.hostId === requestedHostId,
+    ) ?? null;
+  directoryRef.findById = findHostById;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => {} },
     messenger,
-    findHostById: (requestedHostId) =>
-      [DEFAULT_HOST, TAB_HOST].find(
-        (entry) => entry.hostId === requestedHostId,
-      ) ?? null,
+    findHostById,
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
@@ -535,6 +557,7 @@ afterEach(() => {
   globalClientRef.value = null;
   messengerRef.value = null;
   bindingRef.value = null;
+  directoryRef.findById = null;
   approvalPlacement.current = { kind: "pending" };
   physicalHostId.current = null;
 });
@@ -1253,12 +1276,14 @@ describe("a bot's working line counts its workers, not its threads", () => {
     expect(screen.queryByTestId("courier-working-status")).toBeNull();
   });
 
-  it("draws no line in the Detailed view, whatever works", () => {
+  it("keeps drawing the working line and workers chip for a bot's chat in Detailed view (skin off)", () => {
     working("worker-1");
     renderLine({ ...line, skin: false });
 
-    expect(screen.queryByTestId("courier-working-status")).toBeNull();
-    expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
+    expect(screen.getByTestId("courier-working-status").textContent).toBe(
+      "Waiting on workers",
+    );
+    expect(screen.getByTestId("courier-workers-chip").textContent).toBe("1");
   });
 
   it("lists no workers in a worker's own chat, so a worker's chat with nothing running draws no line", () => {
@@ -1351,5 +1376,104 @@ describe("a bot's working line counts its workers, not its threads", () => {
     };
     expect(stopsOf(byName("Through the thread"))).toEqual([]);
     expect(stopsOf(byName("Direct worker"))).toEqual(["direct@other-host"]);
+  });
+
+  it("Stop all in the working list sends agent.stop with cascade once per stoppable listed worker on its own host, never for the bot itself", async () => {
+    const chats = [
+      chatProjection(CHAT_ID, { chatKind: "bot", hostId: TAB_HOST.hostId }),
+      chatProjection("thread-only", {
+        chatKind: "thread",
+        threadOf: CHAT_ID,
+        parentId: null,
+        hostId: TAB_HOST.hostId,
+      }),
+      chatProjection("via-thread", {
+        chatKind: "agent",
+        parentId: "thread-only",
+        hostId: REMOTE_HOST.hostId,
+        title: "Through the thread",
+      }),
+      chatProjection("worker-tab", {
+        chatKind: "agent",
+        parentId: CHAT_ID,
+        hostId: TAB_HOST.hostId,
+        title: "Tab worker",
+      }),
+      chatProjection("worker-remote", {
+        chatKind: "agent",
+        parentId: CHAT_ID,
+        hostId: REMOTE_HOST.hostId,
+        title: "Remote worker",
+      }),
+      chatProjection("worker-unknown", {
+        chatKind: "agent",
+        parentId: CHAT_ID,
+        hostId: UNKNOWN_HOST_PLACEHOLDER,
+        title: "Unknown host worker",
+      }),
+    ];
+    epicHandle.store.setState({
+      chats: {
+        allIds: chats.map((chat) => chat.id),
+        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+    });
+    agentStopControlsMock = {
+      self: agentRow(CHAT_ID, "This bot"),
+      descendants: [
+        { ...agentRow("worker-tab", "Tab worker"), hostId: TAB_HOST.hostId },
+        {
+          ...agentRow("worker-remote", "Remote worker"),
+          hostId: REMOTE_HOST.hostId,
+        },
+        {
+          ...agentRow("worker-unknown", "Unknown host worker"),
+          hostId: UNKNOWN_HOST_PLACEHOLDER,
+        },
+      ],
+    };
+    working("via-thread", "worker-tab", "worker-remote", "worker-unknown");
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps(() => null),
+            queryClient,
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+
+    fireEvent.click(screen.getByTestId("courier-workers-chip"));
+    const stopAll = screen.getByTestId("courier-workers-stop-all");
+    fireEvent.click(stopAll);
+
+    await waitFor(() => {
+      expect(messengerRef.value?.calls).toHaveLength(3);
+    });
+    const dispatched = (messengerRef.value?.calls ?? []).map((call) => {
+      expect(call.method).toBe("agent.stop");
+      const request = stopAgentRequestSchema.parse(call.params);
+      expect(request.epicId).toBe(EPIC_ID);
+      expect(request.cascade).toBe(true);
+      return {
+        agentId: request.agentId,
+        hostId: call.authority.endpoint.hostId,
+      };
+    });
+    expect(
+      [...dispatched].sort((a, b) => a.agentId.localeCompare(b.agentId)),
+    ).toEqual([
+      { agentId: "worker-remote", hostId: REMOTE_HOST.hostId },
+      { agentId: "worker-tab", hostId: TAB_HOST.hostId },
+      { agentId: "worker-unknown", hostId: TAB_HOST.hostId },
+    ]);
+    expect(dispatched.some((call) => call.agentId === CHAT_ID)).toBe(false);
+    expect(dispatched.some((call) => call.agentId === "via-thread")).toBe(
+      false,
+    );
   });
 });
