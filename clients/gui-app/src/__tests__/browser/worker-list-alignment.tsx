@@ -226,7 +226,7 @@ useAgentActivityStore.setState({
 const ROOT = Number(QUERY.get("root") ?? "15");
 document.documentElement.style.fontSize = `${String(ROOT)}px`;
 const LIST = QUERY.get("list") === "failed" ? "failed" : "working";
-setWorkerListOpen(BOT_ID, LIST);
+setWorkerListOpen(EPIC_ID, BOT_ID, LIST);
 const THEME = QUERY.get("theme");
 if (THEME === "light" || THEME === "dark") {
   useSettingsStore.getState().setTheme(THEME);

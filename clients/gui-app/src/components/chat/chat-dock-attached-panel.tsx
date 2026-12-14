@@ -1,6 +1,7 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -13,6 +14,7 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, useIsPresent, type Transition } from "motion/react";
 import * as m from "motion/react-m";
 import { ChatDockCompactStripContext } from "@/components/chat/chat-dock-compact-context";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   CHAT_DOCK_SECTION_NAME,
   type ChatDockSection,
@@ -55,6 +57,26 @@ export const ChatDockPillActionsHostProvider =
  * says. Two things follow from that, and this flag is what both read.
  */
 const ChatDockPanelLeavingContext = createContext(false);
+
+/**
+ * Cancel callback for the single attached-panel resize drag currently in
+ * flight, if any. Read by the chip, pill-actions and slot Escape handlers
+ * instead of a global keydown listener so no global listener ever swallows
+ * Escape from a modal dialog or leaves a stale capture after pointer loss.
+ */
+let activeDockPanelResizeCancel: (() => void) | null = null;
+
+/**
+ * Cancels an active attached-panel resize drag, restoring the saved size
+ * without writing to storage. Returns true when a drag was active so the
+ * caller's Escape handler leaves the panel open.
+ */
+export function cancelActiveDockPanelResize(): boolean {
+  const cancel = activeDockPanelResizeCancel;
+  if (cancel === null) return false;
+  cancel();
+  return true;
+}
 
 /**
  * Holds the dock's answer still for a copy of a panel that is on its way out,
@@ -505,10 +527,14 @@ export function ChatDockAttachedPanelSlot(props: {
    * L-148 removed from the pill strip.
    */
   readonly settled: boolean;
+  /** Called when Escape is pressed inside the panel (and not cancelling a resize drag). */
+  readonly onEscape?: () => void;
   readonly children: ReactNode;
 }): ReactNode {
+  const { onEscape } = props;
   const motionEnabled = useMotionEnabled();
   const present = useIsPresent();
+  const slotRef = useRef<HTMLDivElement | null>(null);
   const storedRatio = useSettingsStore((state) => state.chatDockPanelHeight);
   const setStoredRatio = useSettingsStore(
     (state) => state.setChatDockPanelHeight,
@@ -522,6 +548,7 @@ export function ChatDockAttachedPanelSlot(props: {
     ratio: number;
     paneHeight: number;
   } | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   // Kept so the handle cannot vanish under a pointer or a caret that is still
   // on it: raising the cap past the content is exactly the gesture that makes
   // the body stop scrolling, and L-164 takes the handle away when it does.
@@ -557,17 +584,60 @@ export function ChatDockAttachedPanelSlot(props: {
     );
   };
   const endDrag = (): void => {
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = null;
     dragStart.current = null;
     setDragRatio(null);
   };
+  useEffect(
+    () => () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    },
+    [],
+  );
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>): void => {
+    dragCleanupRef.current?.();
+    const target = event.currentTarget;
+    const pointerId = event.pointerId;
     // The one layout read of the whole gesture.
     dragStart.current = {
       clientY: event.clientY,
       ratio,
-      paneHeight: chatDockPanelPaneHeight(event.currentTarget),
+      paneHeight: chatDockPanelPaneHeight(target),
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    target.setPointerCapture(pointerId);
+    const cancelDrag = (): void => {
+      if (
+        typeof target.hasPointerCapture === "function" &&
+        target.hasPointerCapture(pointerId)
+      ) {
+        target.releasePointerCapture(pointerId);
+      }
+      endDrag();
+    };
+    const onWindowBlur = (): void => {
+      cancelDrag();
+    };
+    const onFocusIn = (focusEvent: FocusEvent): void => {
+      const focused = focusEvent.target;
+      if (
+        focused instanceof Element &&
+        focused.closest('[role="dialog"], [role="alertdialog"]') !== null
+      ) {
+        cancelDrag();
+      }
+    };
+    activeDockPanelResizeCancel = cancelDrag;
+    window.addEventListener("blur", onWindowBlur);
+    document.addEventListener("focusin", onFocusIn, true);
+    dragCleanupRef.current = () => {
+      if (activeDockPanelResizeCancel === cancelDrag) {
+        activeDockPanelResizeCancel = null;
+      }
+      window.removeEventListener("blur", onWindowBlur);
+      document.removeEventListener("focusin", onFocusIn, true);
+    };
     setDragRatio(ratio);
   };
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
@@ -582,8 +652,9 @@ export function ChatDockAttachedPanelSlot(props: {
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === "Escape") {
-      event.preventDefault();
-      endDrag();
+      if (cancelActiveDockPanelResize()) {
+        event.preventDefault();
+      }
       return;
     }
     if (event.key === "ArrowUp") {
@@ -607,6 +678,31 @@ export function ChatDockAttachedPanelSlot(props: {
     }
   };
 
+  useEffect(() => {
+    const slotNode = slotRef.current;
+    if (slotNode === null || !present || onEscape === undefined) {
+      return undefined;
+    }
+    // Listened to on the slot DOM node alone, matching `WorkerListPanel`: a
+    // portalled dialog or menu in `document.body` keeps its own Escape, an
+    // active resize drag cancels without closing the panel, and an active
+    // canvas/rail drag cancels via its own document sensor.
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (cancelActiveDockPanelResize()) {
+        event.preventDefault();
+        return;
+      }
+      if (useEpicDndStore.getState().activeSource !== null) return;
+      event.preventDefault();
+      onEscape();
+    };
+    slotNode.addEventListener("keydown", onKeyDown);
+    return () => {
+      slotNode.removeEventListener("keydown", onKeyDown);
+    };
+  }, [present, onEscape]);
+
   const sectionName = CHAT_DOCK_SECTION_NAME[props.section];
   // Spelled out rather than keyed by `CHAT_DOCK_PANEL_HEIGHT_PROPERTY`, the
   // same way the class below spells it: a computed key is a style object the
@@ -619,6 +715,7 @@ export function ChatDockAttachedPanelSlot(props: {
   } as CSSProperties;
   return (
     <m.div
+      ref={slotRef}
       id={props.panelId}
       role="region"
       aria-label={sectionName}
@@ -671,6 +768,7 @@ export function ChatDockAttachedPanelSlot(props: {
                 setStoredRatio(CHAT_DOCK_PANEL_DEFAULT_HEIGHT_RATIO);
               }}
               onKeyDown={handleKeyDown}
+              onLostPointerCapture={endDrag}
               onPointerCancel={endDrag}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}

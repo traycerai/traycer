@@ -180,8 +180,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   coolAllEpics();
-  setWorkerListOpen(BOT, null);
-  setWorkerListOpen(THREAD, null);
+  setWorkerListOpen(EPIC_ID, BOT, null);
+  setWorkerListOpen(EPIC_ID, THREAD, null);
   act(() => {
     useAppLocalNotificationsStore.getState().markAsRead("local-failure", 99);
   });
@@ -268,45 +268,45 @@ describe("a bot's list left open while the bot was away", () => {
     activity({ turn: ["w-a"], background: [] });
     const first = renderLists(BOT, true);
     act(() => {
-      setWorkerListOpen(BOT, "working");
+      setWorkerListOpen(EPIC_ID, BOT, "working");
     });
     first.unmount();
 
     activity({ turn: [], background: [] });
     renderLists(BOT, true);
-    expect(workerListOpen(BOT)).toBeNull();
+    expect(workerListOpen(EPIC_ID, BOT)).toBeNull();
 
     activity({ turn: ["w-a"], background: [] });
-    expect(workerListOpen(BOT)).toBeNull();
+    expect(workerListOpen(EPIC_ID, BOT)).toBeNull();
   });
 
   it("stays closed when a failure comes again, after it was cleared meanwhile", () => {
     answer([failedTurn("w-a", HOST_A)]);
     const first = renderLists(BOT, true);
     act(() => {
-      setWorkerListOpen(BOT, "failed");
+      setWorkerListOpen(EPIC_ID, BOT, "failed");
     });
     first.unmount();
 
     answer([]);
     renderLists(BOT, true);
-    expect(workerListOpen(BOT)).toBeNull();
+    expect(workerListOpen(EPIC_ID, BOT)).toBeNull();
 
     answer([failedTurn("w-a", HOST_A)]);
-    expect(workerListOpen(BOT)).toBeNull();
+    expect(workerListOpen(EPIC_ID, BOT)).toBeNull();
   });
 
   it("is kept when the bot comes back with its workers still working", () => {
     activity({ turn: ["w-a"], background: [] });
     const first = renderLists(BOT, true);
     act(() => {
-      setWorkerListOpen(BOT, "working");
+      setWorkerListOpen(EPIC_ID, BOT, "working");
     });
     first.unmount();
 
     renderLists(BOT, true);
 
-    expect(workerListOpen(BOT)).toBe("working");
+    expect(workerListOpen(EPIC_ID, BOT)).toBe("working");
   });
 });
 
@@ -315,24 +315,24 @@ describe("a bot's open worker list", () => {
     activity({ turn: ["w-a"], background: [] });
     renderLists(BOT, true);
     act(() => {
-      setWorkerListOpen(BOT, "working");
+      setWorkerListOpen(EPIC_ID, BOT, "working");
     });
 
     activity({ turn: [], background: [] });
-    expect(workerListOpen(BOT)).toBeNull();
+    expect(workerListOpen(EPIC_ID, BOT)).toBeNull();
 
     activity({ turn: ["w-a"], background: [] });
-    expect(workerListOpen(BOT)).toBeNull();
+    expect(workerListOpen(EPIC_ID, BOT)).toBeNull();
   });
 
   it("stays open while it has no workers yet, and when they arrive", () => {
-    setWorkingAgentsOpen(BOT, true);
+    setWorkingAgentsOpen(EPIC_ID, BOT, true);
     renderLists(BOT, true);
-    expect(workerListOpen(BOT)).toBe("working");
+    expect(workerListOpen(EPIC_ID, BOT)).toBe("working");
 
     activity({ turn: ["w-a"], background: [] });
 
-    expect(workerListOpen(BOT)).toBe("working");
+    expect(workerListOpen(EPIC_ID, BOT)).toBe("working");
   });
 
   it("is left alone when the other list empties", () => {
@@ -340,12 +340,12 @@ describe("a bot's open worker list", () => {
     activity({ turn: ["w-b"], background: [] });
     renderLists(BOT, true);
     act(() => {
-      setWorkerListOpen(BOT, "failed");
+      setWorkerListOpen(EPIC_ID, BOT, "failed");
     });
 
     activity({ turn: [], background: [] });
 
-    expect(workerListOpen(BOT)).toBe("failed");
+    expect(workerListOpen(EPIC_ID, BOT)).toBe("failed");
   });
 });
 

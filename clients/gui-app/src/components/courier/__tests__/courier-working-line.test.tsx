@@ -66,7 +66,7 @@ function advance(ms: number): void {
 describe("CourierWorkingLine", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    setWorkerListOpen(CHAT_ID, null);
+    setWorkerListOpen(EPIC_ID, CHAT_ID, null);
     openTaskChat.mockClear();
   });
   afterEach(() => {
@@ -400,7 +400,7 @@ describe("CourierWorkingLine", () => {
     });
 
     it("draw no list for an open list whose count is zero", () => {
-      setWorkerListOpen(CHAT_ID, "failed");
+      setWorkerListOpen(EPIC_ID, CHAT_ID, "failed");
 
       render(line({ doing: "thinking", working: true, count: 2, failed: 0 }));
 
