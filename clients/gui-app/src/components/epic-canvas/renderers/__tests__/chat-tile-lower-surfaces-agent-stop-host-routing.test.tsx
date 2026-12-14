@@ -71,7 +71,17 @@ vi.mock("@/components/chat/chat-lower-dock", async () => {
   const { ChatDockRowLeadContext } =
     await import("@/components/chat/chat-dock-compact-context");
   return {
-    ChatLowerDock: () => <>{useContext(ChatDockRowLeadContext)}</>,
+    ChatLowerDock: () => {
+      const lead = useContext(ChatDockRowLeadContext);
+      if (lead === null) return null;
+      return (
+        <>
+          {lead.status}
+          {lead.segments}
+          {lead.list}
+        </>
+      );
+    },
   };
 });
 
@@ -415,7 +425,12 @@ function surfacesProps(
       onSideChat: () => false,
       onSettingsChange: null,
       workspaceControls: (
-        <ChatDockCompactStrip snapshotLoaded onSettled={() => undefined} />
+        <ChatDockCompactStrip
+          leadSegments={null}
+          join="composer"
+          snapshotLoaded
+          onSettled={() => undefined}
+        />
       ),
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
@@ -1186,13 +1201,14 @@ describe("a bot's working line counts its workers, not its threads", () => {
     working("thread-1");
     renderLine({ ...line, turn: true });
 
-    expect(screen.getByTestId("courier-working-line")).not.toBeNull();
+    expect(screen.getByTestId("courier-working-status")).not.toBeNull();
     expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
     cleanup();
 
     renderLine(line);
 
-    expect(screen.queryByTestId("courier-working-line")).toBeNull();
+    expect(screen.queryByTestId("courier-working-status")).toBeNull();
+    expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
   });
 
   it("counts and lists only the worker under an active thread, and waits on it once the bot's turn has ended", () => {
@@ -1237,7 +1253,8 @@ describe("a bot's working line counts its workers, not its threads", () => {
     working("worker-1");
     renderLine({ ...line, skin: false });
 
-    expect(screen.queryByTestId("courier-working-line")).toBeNull();
+    expect(screen.queryByTestId("courier-working-status")).toBeNull();
+    expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
   });
 
   it("lists no workers in a worker's own chat, so a worker's chat with nothing running draws no line", () => {
@@ -1248,14 +1265,15 @@ describe("a bot's working line counts its workers, not its threads", () => {
     };
     renderLine({ ...line, chatId: "worker-1" });
 
-    expect(screen.queryByTestId("courier-working-line")).toBeNull();
+    expect(screen.queryByTestId("courier-working-status")).toBeNull();
+    expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
   });
 
   it("draws no line, and no chips, while an approval waits on the person", () => {
     working("worker-1");
     renderLine({ ...line, turn: true, approvals: true });
 
-    expect(screen.queryByTestId("courier-working-line")).toBeNull();
+    expect(screen.queryByTestId("courier-working-status")).toBeNull();
     expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
   });
 

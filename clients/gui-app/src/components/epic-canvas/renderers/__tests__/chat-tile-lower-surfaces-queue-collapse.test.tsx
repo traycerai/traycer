@@ -277,7 +277,12 @@ function surfacesProps(
       onSideChat: () => false,
       onSettingsChange: null,
       workspaceControls: (
-        <ChatDockCompactStrip snapshotLoaded onSettled={() => undefined} />
+        <ChatDockCompactStrip
+          leadSegments={null}
+          join="composer"
+          snapshotLoaded
+          onSettled={() => undefined}
+        />
       ),
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,

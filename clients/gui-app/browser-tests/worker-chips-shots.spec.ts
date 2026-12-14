@@ -9,7 +9,7 @@ import type { DockState } from "./support/lower-dock-probe.d.ts";
 // that nothing overflows sideways, that no chip overlaps another chip or the
 // line, and what each list row says.
 
-const WORKING_LINE = '[data-testid="courier-working-line"]';
+const PILL = '[data-testid="chat-dock-compact-strip"]';
 const WORKING_STATUS = '[data-testid="courier-working-status"]';
 const WORKERS_CHIP = '[data-testid="courier-workers-chip"]';
 const FAILED_CHIP = '[data-testid="courier-failed-workers-chip"]';
@@ -56,7 +56,7 @@ async function open(page: Page, start: Start): Promise<void> {
   await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
   await page.waitForFunction(() => window.__lowerDock?.ready === true);
   await expect(page.locator("[data-composer-shell]")).toBeVisible();
-  await expect(page.locator(WORKING_LINE)).toBeVisible();
+  await expect(page.locator(PILL)).toBeVisible();
   expect(
     await page.evaluate(() =>
       document.documentElement.classList.contains("dark"),

@@ -9,6 +9,7 @@ import {
   ChatDockCompactStripProvider,
   type ChatDockCompactChipModel,
 } from "@/components/chat/chat-dock-compact-strip";
+import { ChatDockRowLeadContext } from "@/components/chat/chat-dock-compact-context";
 import {
   chatDockSection,
   type ChatDockSection,
@@ -223,66 +224,69 @@ const RESTORE: ChatRestoreContextValue = {
   revertFileChanges: () => null,
 };
 
-function renderDock(): void {
+function renderDock(withChip: boolean): void {
+  const lead = withChip ? null : { status: null, segments: null, list: null };
   render(
     <TooltipProvider delayDuration={0}>
-      <ChatDockCompactStripProvider
-        value={{
-          chips: [CHIP],
-          openSection: null,
-          panelId: "dock-panel-1",
-          onToggle: () => undefined,
-        }}
-      >
-        <ChatLowerDock
-          snapshotLoaded={false}
-          epicId="epic-1"
-          chatId="chat-1"
-          viewTabId="tab-1"
-          selfAgent={null}
-          activeAgents={[]}
-          todo={null}
-          restore={RESTORE}
-          queue={EMPTY_QUEUE}
-          folded={new Set(DOCK_SECTIONS)}
-          dockOrder={[]}
-          hotspots={{
-            filesChanged: NO_HOTSPOT,
-            activeAgents: NO_HOTSPOT,
-            background: NO_HOTSPOT,
-            sandboxes: NO_HOTSPOT,
-            todo: NO_HOTSPOT,
+      <ChatDockRowLeadContext value={lead}>
+        <ChatDockCompactStripProvider
+          value={{
+            chips: withChip ? [CHIP] : [],
+            openSection: null,
+            panelId: "dock-panel-1",
+            onToggle: () => undefined,
           }}
-          backgroundItems={[]}
-          sandboxes={[]}
-          sandboxRow={() => null}
-          runningManagedCommandCount={0}
-          portForwardCount={0}
-          heldManagedCommandCount={0}
-          backgroundStopPendingTaskIds={new Set()}
-          backgroundStopAllPending={false}
-          backgroundSessionStopPending={false}
-          activeTurnStatus={null}
-          canAct={false}
-          queueResumeRequested={false}
-          queueKeepPausedRequested={false}
-          readOnly
-          editingQueueItemId={null}
-          topSpacing="normal"
-          scrollRegionMaxHeightClass="max-h-96"
-          onQueuePause={() => null}
-          onQueueResume={() => null}
-          onQueueEdit={() => undefined}
-          onQueueCancel={() => undefined}
-          onQueueAbortSteer={() => undefined}
-          onQueueReorder={() => undefined}
-          onQueueSteerNow={() => undefined}
-          onBackgroundItemClick={() => undefined}
-          onBackgroundItemStop={() => null}
-          onBackgroundItemsStopAll={() => null}
-          onBackgroundSessionStop={() => null}
-        />
-      </ChatDockCompactStripProvider>
+        >
+          <ChatLowerDock
+            snapshotLoaded={false}
+            epicId="epic-1"
+            chatId="chat-1"
+            viewTabId="tab-1"
+            selfAgent={null}
+            activeAgents={[]}
+            todo={null}
+            restore={RESTORE}
+            queue={EMPTY_QUEUE}
+            folded={new Set(DOCK_SECTIONS)}
+            dockOrder={[]}
+            hotspots={{
+              filesChanged: NO_HOTSPOT,
+              activeAgents: NO_HOTSPOT,
+              background: NO_HOTSPOT,
+              sandboxes: NO_HOTSPOT,
+              todo: NO_HOTSPOT,
+            }}
+            backgroundItems={[]}
+            sandboxes={[]}
+            sandboxRow={() => null}
+            runningManagedCommandCount={0}
+            portForwardCount={0}
+            heldManagedCommandCount={0}
+            backgroundStopPendingTaskIds={new Set()}
+            backgroundStopAllPending={false}
+            backgroundSessionStopPending={false}
+            activeTurnStatus={null}
+            canAct={false}
+            queueResumeRequested={false}
+            queueKeepPausedRequested={false}
+            readOnly
+            editingQueueItemId={null}
+            topSpacing="normal"
+            scrollRegionMaxHeightClass="max-h-96"
+            onQueuePause={() => null}
+            onQueueResume={() => null}
+            onQueueEdit={() => undefined}
+            onQueueCancel={() => undefined}
+            onQueueAbortSteer={() => undefined}
+            onQueueReorder={() => undefined}
+            onQueueSteerNow={() => undefined}
+            onBackgroundItemClick={() => undefined}
+            onBackgroundItemStop={() => null}
+            onBackgroundItemsStopAll={() => null}
+            onBackgroundSessionStop={() => null}
+          />
+        </ChatDockCompactStripProvider>
+      </ChatDockRowLeadContext>
     </TooltipProvider>,
   );
 }
@@ -382,8 +386,12 @@ function resolveSurface(host: HostContextId): HTMLElement | null {
 
 const RENDERED: Readonly<Partial<Record<HostContextId, () => void>>> = {
   toolbar: renderToolbar,
-  "chip-strip": renderDock,
-  dock: renderDock,
+  "chip-strip": () => {
+    renderDock(true);
+  },
+  dock: () => {
+    renderDock(false);
+  },
   "composer-foot": renderComposerFoot,
 };
 

@@ -738,6 +738,12 @@ describe("ComposerShell top join", () => {
     expect(classTokens(el)).not.toContain("rounded-t-none");
   });
 
+  it("squares only the top-right corner when joined as a tab", () => {
+    const el = renderWithTopJoin("tab", null);
+    expect(classTokens(el)).toContain("rounded-tr-none");
+    expect(classTokens(el)).not.toContain("rounded-t-none");
+  });
+
   it("keeps rounded top corners when joined to the dock frame while the phone sheet is expanded", () => {
     viewportMock.phone = true;
     const el = renderWithTopJoin("frame", makeExpansion(true));

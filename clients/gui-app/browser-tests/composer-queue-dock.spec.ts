@@ -46,6 +46,7 @@ interface Box {
   readonly top: number;
   readonly bottom: number;
   readonly left: number;
+  readonly right: number;
 }
 
 /**
@@ -73,7 +74,12 @@ async function readDock(page: Page): Promise<DockReading> {
     const box = (element: Element | null): Box | null => {
       if (element === null) return null;
       const rect = element.getBoundingClientRect();
-      return { top: rect.top, bottom: rect.bottom, left: rect.left };
+      return {
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+      };
     };
     const composerInput = document.querySelector("[data-probe-composer]");
     if (composerInput === null) throw new Error("the fixture has no composer");
@@ -365,7 +371,7 @@ for (const preset of PRESETS) {
   });
 }
 
-test("compact preset: a lone pill arrives fully drawn, starting at the composer's left edge", async ({
+test("compact preset: a lone pill arrives fully drawn, joined at the composer's right edge", async ({
   page,
 }) => {
   await openDock(page, "compact");
@@ -384,15 +390,15 @@ test("compact preset: a lone pill arrives fully drawn, starting at the composer'
   const reading = await settledReading(page);
   const step = "compact with Files changed alone";
   expect(reading.pillCount, `${step}: pills drawn`).toBe(1);
-  expect(reading.firstPillLeft, `${step}: no pill row`).not.toBeNull();
-  if (reading.firstPillLeft === null) return;
+  expect(reading.strip, `${step}: no pill`).not.toBeNull();
+  if (reading.strip === null) return;
   expect(
     reading.faintestPill,
     `${step}: a pill is drawn at opacity ${String(reading.faintestPill)}, holding its width unseen`,
   ).toBe(1);
   expect(
-    Math.abs(reading.firstPillLeft - reading.composer.left),
-    `${step}: the pill row starts at ${String(reading.firstPillLeft)}px, the composer at ${String(reading.composer.left)}px`,
+    Math.abs(reading.strip.right - reading.composer.right),
+    `${step}: the pill ends at ${String(reading.strip.right)}px, the composer at ${String(reading.composer.right)}px`,
   ).toBeLessThanOrEqual(ROW_EPSILON);
 });
 

@@ -34,10 +34,12 @@ import type {
 
 test.use({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 1 });
 
-const WORKING_LINE = '[data-testid="courier-working-line"]';
+const PILL = '[data-testid="chat-dock-compact-strip"]';
+const CHIP_ROW = '[data-testid="chat-dock-chip-row"]';
 const WORKERS_CHIP = '[data-testid="courier-workers-chip"]';
-const FAILED_CHIP = '[data-testid="courier-failed-workers-chip"]';
-const CHIPS = '[data-testid="chat-dock-compact-strip"] button';
+const SECTION_CHIPS = 'button[data-testid^="chat-dock-chip-"]';
+const CHIPS =
+  '[data-testid="chat-dock-compact-strip"] button[data-chat-dock-chip]';
 const TRANSCRIPT = '[data-testid="lower-dock-transcript"]';
 const OVERLAY = "[data-chat-lower-surfaces-overlay]";
 
@@ -94,7 +96,6 @@ async function open(page: Page, given: Start): Promise<void> {
     start.view === "bots" &&
     start.question !== true;
   if (lineShown) {
-    await expect(page.locator(WORKING_LINE)).toBeVisible();
     await expect(workingLine(page)).toBeVisible();
     if (start.working === "agents" || start.working === "waiting") {
       await expect(page.locator(WORKERS_CHIP)).toHaveAttribute(
@@ -135,7 +136,7 @@ function workingLine(page: Page): Locator {
 }
 
 async function chipBoxes(page: Page): Promise<Box[]> {
-  const chips = page.locator(`${WORKERS_CHIP}, ${FAILED_CHIP}, ${CHIPS}`);
+  const chips = page.locator(CHIPS);
   const count = await chips.count();
   const boxes: Box[] = [];
   for (let index = 0; index < count; index += 1) {
@@ -145,11 +146,10 @@ async function chipBoxes(page: Page): Promise<Box[]> {
 }
 
 /**
- * How far short of the message box's edge the last chip may end and still be at
- * the row's right end: the strip keeps its empty actions box, and the gap
- * before it, after the last chip.
+ * How far short of the message box's edge the pill may end and still be flush
+ * with the box's right edge.
  */
-const RIGHT_END_SLACK = 8;
+const RIGHT_END_SLACK = 2;
 
 const near = (actual: number, expected: number, within: number): boolean =>
   Math.abs(actual - expected) <= within;
@@ -226,7 +226,7 @@ async function emptyPointInRow(
 ): Promise<{ readonly x: number; readonly y: number; readonly span: number }> {
   const frame = await boxOf(composer(page));
   const occupied: Box[] = [];
-  if ((await page.locator(WORKING_LINE).count()) > 0) {
+  if ((await workingLine(page).count()) > 0) {
     occupied.push(await boxOf(workingLine(page)));
   }
   occupied.push(...(await chipBoxes(page)));
@@ -379,20 +379,20 @@ test.describe("the bots view, at desktop width", () => {
           await picture(page, "chips-only-desktop");
         }
 
-        await expect(page.locator(WORKING_LINE)).toHaveCount(0);
+        await expect(workingLine(page)).toHaveCount(0);
         const frame = await boxOf(composer(page));
+        const pill = await boxOf(page.locator(PILL));
         const boxes = await chipBoxes(page);
-        const lastChip = boxes[boxes.length - 1];
         expect(
-          near(right(lastChip), right(frame), RIGHT_END_SLACK),
-          `the last chip ends at ${String(right(lastChip))}, the message box at ${String(right(frame))}`,
+          near(right(pill), right(frame), RIGHT_END_SLACK),
+          `the pill ends at ${String(right(pill))}, the message box at ${String(right(frame))}`,
         ).toBe(true);
         expect(boxes[0].x).toBeGreaterThan(frame.x + 100);
       });
     }
   });
 
-  test("the working line alone is at the left, with no chip and no band", async ({
+  test("the working line alone is at the left, with no chip and an opaque band", async ({
     page,
   }) => {
     await open(page, { working: "plain", chips: "none" });
@@ -401,13 +401,11 @@ test.describe("the bots view, at desktop width", () => {
 
     const frame = await boxOf(composer(page));
     const line = await boxOf(workingLine(page));
-    await expect(
-      page.locator(`${WORKERS_CHIP}, ${FAILED_CHIP}, ${CHIPS}`),
-    ).toHaveCount(0);
+    await expect(page.locator(CHIPS)).toHaveCount(0);
+    await expect(page.locator(PILL)).toHaveCount(0);
     expect(line.x).toBeLessThan(frame.x + 40);
-    for (const painted of await paintedFrom(page, WORKING_LINE)) {
-      expect(painted.alpha, painted.element).toBe(0);
-    }
+    const row = await paintedFrom(page, CHIP_ROW);
+    expect(row[0].alpha, "the line's band").toBe(1);
   });
 
   test("a pending question takes the working line away and leaves the chips at the right", async ({
@@ -415,87 +413,79 @@ test.describe("the bots view, at desktop width", () => {
   }) => {
     await open(page, { working: "agents", chips: "many", question: true });
 
-    await expect(page.locator(WORKING_LINE)).toHaveCount(0);
+    await expect(workingLine(page)).toHaveCount(0);
     const frame = await boxOf(composer(page));
+    const pill = await boxOf(page.locator(PILL));
     const chips = await chipBoxes(page);
     expect(chips.length).toBeGreaterThan(1);
-    const lastChip = chips[chips.length - 1];
     expect(
-      near(right(lastChip), right(frame), RIGHT_END_SLACK),
-      `the last chip ends at ${String(right(lastChip))}, the message box at ${String(right(frame))}`,
+      near(right(pill), right(frame), RIGHT_END_SLACK),
+      `the pill ends at ${String(right(pill))}, the message box at ${String(right(frame))}`,
     ).toBe(true);
   });
 
-  test("the row paints no band: its container is transparent, each chip is opaque", async ({
+  test("the line and the pill are opaque across the reading column", async ({
     page,
   }) => {
     await open(page, { working: "agents", chips: "many" });
 
-    // Every element from the chips, and from the working line, up to the
-    // layer they stand in, among them the dock's stack.
-    for (const selector of [
-      '[data-testid="chat-dock-compact-strip"]',
-      WORKING_LINE,
-    ]) {
-      for (const painted of await paintedFrom(page, selector)) {
-        expect(
-          painted.alpha,
-          `${painted.element} above ${selector} paints behind the row`,
-        ).toBe(0);
-      }
-    }
-    const stack = await paintedFrom(
-      page,
-      '[data-testid="chat-lower-dock"] > div',
-    );
-    expect(stack[0].alpha, "the dock's stack").toBe(0);
-    const chips = page.locator(`${WORKERS_CHIP}, ${FAILED_CHIP}, ${CHIPS}`);
-    const count = await chips.count();
-    expect(count).toBeGreaterThan(1);
-    for (let index = 0; index < count; index += 1) {
-      const color = await chips
-        .nth(index)
-        .evaluate((element) => getComputedStyle(element).backgroundColor);
-      expect(alphaOf(color), `chip ${String(index)} paints ${color}`).toBe(1);
-    }
+    const row = await paintedFrom(page, CHIP_ROW);
+    expect(row[0].alpha, "the line's band").toBe(1);
+    const pill = await paintedFrom(page, PILL);
+    expect(pill[0].alpha, "the pill").toBe(1);
   });
 
-  test("the transcript shows on screen through the row's empty part", async ({
+  test("the opaque line covers the transcript across the reading column", async ({
     page,
   }) => {
     await open(page, { working: "agents", chips: "many" });
     await tintTranscript(page);
 
     const line = await boxOf(workingLine(page));
+    const overlay = await boxOf(page.locator(OVERLAY));
     const point = await emptyPointInRow(page, line.y + line.height / 2);
     expect(point.span).toBeGreaterThan(40);
+    expect(await pixelAt(page, { x: point.x, y: overlay.y - 4 })).toEqual(TINT);
     expect(
       await pixelAt(page, point),
-      `the pixel at ${String(point.x)},${String(point.y)} is not the transcript's tint`,
-    ).toEqual(TINT);
+      `the pixel at ${String(point.x)},${String(point.y)} shows the transcript through the line`,
+    ).not.toEqual(TINT);
   });
 
-  test("a press on the line stays on it, and never reaches the transcript behind", async ({
+  test("only the pill takes the pointer, while a wheel over the status text still scrolls the conversation", async ({
     page,
   }) => {
     await open(page, { working: "plain", chips: "many" });
     await scrollTranscript(page, "top");
 
     const label = await boxOf(workingLine(page));
-    const point = {
+    const statusPoint = {
       x: Math.round(label.x + label.width / 2),
       y: Math.round(label.y + label.height / 2),
     };
-    const hit = await hitsTranscript(page, point);
+    const statusHit = await hitsTranscript(page, statusPoint);
+    expect(
+      statusHit.inTranscript,
+      `the pointer over the status text reaches ${statusHit.described}`,
+    ).toBe(true);
+    await page.mouse.move(statusPoint.x, statusPoint.y);
+    await page.mouse.wheel(0, 240);
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+
+    const pillBox = await boxOf(page.locator(PILL));
+    const pillPoint = {
+      x: Math.round(pillBox.x + pillBox.width / 2),
+      y: Math.round(pillBox.y + pillBox.height / 2),
+    };
+    const pillHit = await hitsTranscript(page, pillPoint);
+    expect(pillHit.inTranscript).toBe(false);
     expect(
       await page.evaluate(
-        ([x, y, line]) =>
-          (document.elementFromPoint(x, y)?.closest(line) ?? null) !== null,
-        [point.x, point.y, WORKING_LINE] as const,
+        ([x, y, selector]) =>
+          (document.elementFromPoint(x, y)?.closest(selector) ?? null) !== null,
+        [pillPoint.x, pillPoint.y, PILL] as const,
       ),
-      `the pointer at ${String(point.x)},${String(point.y)} reaches ${hit.described}, not the working line`,
     ).toBe(true);
-    expect(hit.inTranscript).toBe(false);
   });
 
   test("a wheel in the row's empty part scrolls the transcript behind it, and the pointer reaches the transcript there", async ({
@@ -675,7 +665,7 @@ test.describe("the workers chip", () => {
     await open(page, { working: "agents", chips: "many", agents: 13 });
 
     const workers = await boxOf(page.locator(WORKERS_CHIP));
-    const strip = await boxOf(page.locator(CHIPS).first());
+    const strip = await boxOf(page.locator(SECTION_CHIPS).first());
     expect(right(workers)).toBeLessThanOrEqual(strip.x);
   });
 });
@@ -683,7 +673,7 @@ test.describe("the workers chip", () => {
 test.describe("at a phone's width, 390 by 844", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("the line's words are whole, the chips may take a line of their own, and nothing overflows sideways", async ({
+  test("the line stays one line, the status truncates before the pill, and nothing overflows sideways", async ({
     page,
   }) => {
     await open(page, {
@@ -694,27 +684,15 @@ test.describe("at a phone's width, 390 by 844", () => {
     await scrollTranscript(page, "top");
     await picture(page, "working-chips-390");
 
-    // The words are not cut: the line reserves room for its longest wording,
-    // and the chips go under it where they do not fit beside it.
-    const words = workingLine(page).locator(".truncate");
-    const reading = await words.evaluate((node) => ({
-      scrollWidth: node.scrollWidth,
-      clientWidth: node.clientWidth,
-    }));
-    expect(
-      reading.scrollWidth,
-      "the words element is not cut",
-    ).toBeLessThanOrEqual(reading.clientWidth);
-
+    const row = await boxOf(page.locator(CHIP_ROW));
+    const pill = await boxOf(page.locator(PILL));
     const line = await boxOf(workingLine(page));
+    expect(row.height).toBeLessThanOrEqual(pill.height + 1);
+    expect(right(line)).toBeLessThanOrEqual(pill.x + 0.5);
+
     const chips = await chipBoxes(page);
     expect(chips.length).toBeGreaterThan(1);
     for (const chip of chips) {
-      // Beside the line, or under it, but never on it.
-      expect(
-        chip.x >= right(line) - 0.5 || chip.y >= bottom(line) - 0.5,
-        `a chip at ${String(chip.x)},${String(chip.y)} lies on the line, ${String(line.x)}-${String(right(line))} by ${String(line.y)}-${String(bottom(line))}`,
-      ).toBe(true);
       expect(right(chip)).toBeLessThanOrEqual(390);
       expect(chip.x).toBeGreaterThanOrEqual(0);
     }
@@ -770,7 +748,7 @@ test.describe("at a phone's width, with a dock list open", () => {
 });
 
 test.describe("outside the bots view, in Detailed view", () => {
-  test("the chips keep their own row at the left, on the dock's own band, which the pointer does not pass through", async ({
+  test("the pill sits at the right end of the dock's own band, which the pointer does not pass through", async ({
     page,
   }) => {
     await open(page, { working: "agents", chips: "many", view: "detailed" });
@@ -778,15 +756,16 @@ test.describe("outside the bots view, in Detailed view", () => {
     await picture(page, "detailed-desktop");
 
     // The conversation's working line is the bots view's.
-    await expect(page.locator(WORKING_LINE)).toHaveCount(0);
+    await expect(workingLine(page)).toHaveCount(0);
     const frame = await boxOf(composer(page));
+    const pill = await boxOf(page.locator(PILL));
     const chips = await chipBoxes(page);
     expect(chips.length).toBeGreaterThan(1);
     expect(
-      near(chips[0].x, frame.x, 2),
-      `the first chip starts at ${String(chips[0].x)}, the message box at ${String(frame.x)}`,
+      near(right(pill), right(frame), RIGHT_END_SLACK),
+      `the pill ends at ${String(right(pill))}, the message box at ${String(right(frame))}`,
     ).toBe(true);
-    expect(right(chips[chips.length - 1])).toBeLessThan(right(frame) - 100);
+    expect(pill.x).toBeGreaterThan(frame.x + 100);
     const stack = await paintedFrom(
       page,
       '[data-testid="chat-lower-dock"] > div',
