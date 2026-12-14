@@ -8,6 +8,7 @@ import {
   expectOnScreen,
   openDrawer,
   rowOf,
+  tabsState,
   type Mode,
   type Phone,
 } from "./support/mobile-drawer.ts";
@@ -88,13 +89,14 @@ function defineTests(mode: Mode, phone: Phone): void {
     await expect(row).toBeFocused();
   });
 
-  test("each environment's section has a 34px header with a 30px + whose menu opens entirely on screen and offers a task and a factory", async ({
+  test("each environment's section has a 34px header with a 30px + that starts a task and closes the drawer with no menu", async ({
     page,
   }) => {
     await openDrawer(page, mode, null);
+    const before = await tabsState(page);
     const drawer = page.getByTestId("mobile-task-list");
     const section = drawer.locator("[data-task-list-section]").first();
-    const plus = section.getByRole("button", { name: /^New in / });
+    const plus = section.getByRole("button", { name: /^New task in / });
     await expect(plus).toBeVisible();
     const plusBox = await plus.boundingBox();
     expect(plusBox).not.toBeNull();
@@ -106,16 +108,17 @@ function defineTests(mode: Mode, phone: Phone): void {
 
     const { x, y } = await centreOf(plus);
     await page.mouse.click(x, y);
-    const menu = page.getByRole("menu");
-    await expect(menu).toBeVisible();
-    await nextFrames(page, 4);
-    expectOnScreen(await menu.boundingBox(), phone);
-    await expect(
-      menu.getByRole("menuitem", { name: "New task" }),
-    ).toBeVisible();
-    await expect(
-      menu.getByRole("menuitem", { name: "New factory" }),
-    ).toBeVisible();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const box = await drawer.boundingBox();
+        return box === null || box.x + box.width <= 1;
+      })
+      .toBe(true);
+    await expect
+      .poll(async () => (await tabsState(page)).active)
+      .toMatch(/^tab:draft:/);
+    expect((await tabsState(page)).count).toBe(before.count + 1);
   });
 
   test("a long task title is cut at the row's edge with a fade, not a hard clip", async ({
