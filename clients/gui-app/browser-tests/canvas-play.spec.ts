@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -21,6 +21,7 @@ interface PlayProbe {
   readonly holdBoardReloadRead: () => void;
   readonly isBoardReloadReadHeld: () => boolean;
   readonly releaseBoardReloadRead: () => void;
+  readonly isBoardReloadReadComplete: () => boolean;
   readonly publishStampedBoardA: () => boolean;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
@@ -1370,6 +1371,38 @@ test.describe("the comment draft composer", () => {
   });
 });
 
+async function openUnmarkedBoardADraft(
+  page: Page,
+  text: string,
+): Promise<Locator> {
+  await commentsToggle(page).click();
+  await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+
+  const frame = page.locator('iframe[title="A"]');
+  const frameBox = await frame.boundingBox();
+  if (frameBox === null) throw new Error("board A has no box");
+  const unmarked = await board(page, "A")
+    .locator("#unmarked")
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        x: rect.x + rect.width / 2,
+        y: rect.y + rect.height / 2,
+        viewportWidth: innerWidth,
+      };
+    });
+  const scale = frameBox.width / unmarked.viewportWidth;
+  await page.mouse.click(
+    frameBox.x + unmarked.x * scale,
+    frameBox.y + unmarked.y * scale,
+  );
+
+  const dialog = page.getByRole("dialog", { name: "New comment" });
+  await expect(dialog).toBeVisible();
+  await dialog.locator('[contenteditable="true"]').fill(text);
+  return dialog;
+}
+
 test.describe("existing pins while a board's text reloads", () => {
   test("existing pins on a board stay visible throughout a first comment's in-place adoption and text reload", async ({
     page,
@@ -1379,33 +1412,10 @@ test.describe("existing pins while a board's text reloads", () => {
     const existingPin = page.locator('[data-comment-pin="thread-a"]');
     await expect(existingPin).toBeVisible();
 
-    await commentsToggle(page).click();
-    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
-
-    const frame = page.locator('iframe[title="A"]');
-    const frameBox = await frame.boundingBox();
-    if (frameBox === null) throw new Error("board A has no box");
-    const unmarked = await board(page, "A")
-      .locator("#unmarked")
-      .evaluate((element) => {
-        const rect = element.getBoundingClientRect();
-        return {
-          x: rect.x + rect.width / 2,
-          y: rect.y + rect.height / 2,
-          viewportWidth: innerWidth,
-        };
-      });
-    const scale = frameBox.width / unmarked.viewportWidth;
-    await page.mouse.click(
-      frameBox.x + unmarked.x * scale,
-      frameBox.y + unmarked.y * scale,
+    const dialog = await openUnmarkedBoardADraft(
+      page,
+      "First comment on an unmarked element",
     );
-
-    const dialog = page.getByRole("dialog", { name: "New comment" });
-    await expect(dialog).toBeVisible();
-    await dialog
-      .locator('[contenteditable="true"]')
-      .fill("First comment on an unmarked element");
 
     // Watch every painted frame from before submit until the reloaded text is
     // in: both the gap after `adoptInsertedTid` advances the served hash and
@@ -1462,8 +1472,11 @@ test.describe("existing pins while a board's text reloads", () => {
       await page.evaluate(() =>
         (window as ProbeWindow).__playProbe?.releaseBoardReloadRead(),
       );
-      // Positive completion: the newly posted comment's pin only renders once
-      // the reloaded text carrying its inserted `data-tid` has landed.
+      await page.waitForFunction(
+        () =>
+          (window as ProbeWindow).__playProbe?.isBoardReloadReadComplete() ===
+          true,
+      );
       await expect(
         page.locator('[data-comment-pin="thread-posted"]'),
       ).toBeVisible();
@@ -1485,6 +1498,34 @@ test.describe("existing pins while a board's text reloads", () => {
       watched.missingFrames,
       "existing board A pin disappeared while board text reloaded",
     ).toBe(0);
+    await expect(existingPin).toBeVisible();
+    expect(await tokenOf(page, "A")).toBe(tokenBefore);
+  });
+
+  test("a first comment's new pin shows as soon as the comment box closes, before the host reports the new file", async ({
+    page,
+  }) => {
+    await open(page);
+    const tokenBefore = await tokenOf(page, "A");
+    const existingPin = page.locator('[data-comment-pin="thread-a"]');
+    await expect(existingPin).toBeVisible();
+
+    const dialog = await openUnmarkedBoardADraft(
+      page,
+      "Show this pin before the host reports the file",
+    );
+    await dialog.getByRole("button", { name: "Comment", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+
+    await expect(board(page, "A").locator("#unmarked")).toHaveAttribute(
+      "data-tid",
+      /.+/,
+    );
+    // `publishStampedBoardA` has not been called: the host has not reported the
+    // rewritten file yet, so only the locally adopted text carries the new id.
+    await expect(
+      page.locator('[data-comment-pin="thread-posted"]'),
+    ).toBeVisible();
     await expect(existingPin).toBeVisible();
     expect(await tokenOf(page, "A")).toBe(tokenBefore);
   });
