@@ -21,6 +21,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import type { EpicExistenceVerdict } from "@/lib/epics/epic-existence-poll";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -59,7 +60,7 @@ import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-stor
 
 const lostAnswer = vi.hoisted(() => ({
   enabled: false,
-  probeExists: false,
+  probeVerdict: null as EpicExistenceVerdict | null,
   probes: 0,
 }));
 vi.mock("@/lib/epics/epic-existence-poll", async (importOriginal) => {
@@ -70,9 +71,10 @@ vi.mock("@/lib/epics/epic-existence-poll", async (importOriginal) => {
     probeEpicExistence: (
       ...args: Parameters<typeof actual.probeEpicExistence>
     ) => {
-      if (!lostAnswer.probeExists) return actual.probeEpicExistence(...args);
+      if (lostAnswer.probeVerdict === null)
+        return actual.probeEpicExistence(...args);
       lostAnswer.probes += 1;
-      return Promise.resolve("exists" as const);
+      return Promise.resolve(lostAnswer.probeVerdict);
     },
     pollEpicExistence: (
       input: Parameters<typeof actual.pollEpicExistence>[0],
@@ -197,7 +199,7 @@ function sentText(): string {
 beforeEach(() => {
   __resetNewTaskActionsForTesting();
   lostAnswer.enabled = false;
-  lostAnswer.probeExists = false;
+  lostAnswer.probeVerdict = null;
   lostAnswer.probes = 0;
   useInitialChatHandoffStore.getState().resetForTests();
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
@@ -213,7 +215,7 @@ afterEach(() => {
   for (const unregister of unregisters.splice(0)) unregister();
   __resetNewTaskActionsForTesting();
   lostAnswer.enabled = false;
-  lostAnswer.probeExists = false;
+  lostAnswer.probeVerdict = null;
   lostAnswer.probes = 0;
   useInitialChatHandoffStore.getState().resetForTests();
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
@@ -356,56 +358,78 @@ describe("an unanswered create", () => {
   );
 });
 
-it("keeps edited text available when a lost create is later found", async () => {
-  lostAnswer.enabled = true;
-  useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-  publish(PERSONAL, true);
-  markNewDraftAsNewTask(DRAFT_ID);
-  mountComposerWithPendingFrame(DRAFT_ID);
-  await prepareComposerContent();
-  vi.useFakeTimers();
-  createEpic.mockRejectedValueOnce(
-    new HostTransportFailureError({
-      code: "RPC_ERROR",
-      message: "connection closed before reply",
-      requestId: "lost-create",
-      method: "epic.create",
-      fatalDetails: null,
-    }),
-  );
-  createEpic.mockImplementation(() => new Promise(() => undefined));
-  press();
-  await advance(0);
-  expect(createEpic).toHaveBeenCalledTimes(1);
-  await advance(HELD_LANDING_SEND_DEADLINE_MS + 1);
-  fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
-  const edited: JsonContent = {
-    type: "doc",
-    content: [
-      {
-        type: "paragraph",
-        content: [{ type: "text", text: "hello with edits" }],
-      },
-    ],
-  };
-  editComposerContent(edited);
-  act(() => {
-    draftRuntimeRegistry.flush(DRAFT_ID);
-  });
-  lostAnswer.probeExists = true;
-  press();
-  await advance(0);
-  expect(lostAnswer.probes).toBe(1);
-  expect(createEpic).toHaveBeenCalledTimes(1);
-  const draft = useLandingDraftStore
-    .getState()
-    .drafts.find((entry) => entry.id === DRAFT_ID);
-  if (draft === undefined)
-    throw new Error("expected the edited draft to remain");
-  expect(extractPlainTextFromComposerJSONContent(draft.content)).toBe(
-    "hello with edits",
-  );
-});
+it.each(["exists", "absent", "unknown"] as const)(
+  "reconciles a changed prompt when the previous create probe returns %s",
+  async (verdict) => {
+    lostAnswer.enabled = true;
+    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+    publish(PERSONAL, true);
+    markNewDraftAsNewTask(DRAFT_ID);
+    mountComposerWithPendingFrame(DRAFT_ID);
+    await prepareComposerContent();
+    vi.useFakeTimers();
+    createEpic.mockRejectedValueOnce(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "connection closed before reply",
+        requestId: "lost-create",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+    );
+    createEpic.mockImplementation(() => new Promise(() => undefined));
+    press();
+    await advance(0);
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    const first = createEpic.mock.calls[0]?.[0];
+    const originalEpic = structuredClone(payloadAt(first, ["epic"]));
+    await advance(HELD_LANDING_SEND_DEADLINE_MS + 1);
+    fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
+    const edited: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "hello with edits" }],
+        },
+      ],
+    };
+    editComposerContent(edited);
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+    });
+    lostAnswer.probeVerdict = verdict;
+    press();
+    await advance(0);
+    expect(lostAnswer.probes).toBe(1);
+    if (verdict === "absent") {
+      expect(createEpic).toHaveBeenCalledTimes(2);
+      const second = createEpic.mock.calls[1]?.[0];
+      const newId = payloadAt(second, ["epic", "id"]);
+      expect(newId).toBeTypeOf("string");
+      expect(newId).not.toBe(payloadAt(first, ["epic", "id"]));
+      expect(payloadAt(second, ["epic", "initialUserPrompt"])).toBe(
+        "hello with edits",
+      );
+      expect(payloadAt(first, ["epic"])).toEqual(originalEpic);
+      return;
+    }
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    if (verdict === "unknown") {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Couldn’t check the previous task. Reconnect to its computer and retry.",
+      );
+    }
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((entry) => entry.id === DRAFT_ID);
+    if (draft === undefined)
+      throw new Error("expected the edited draft to remain");
+    expect(extractPlainTextFromComposerJSONContent(draft.content)).toBe(
+      "hello with edits",
+    );
+  },
+);
 
 it("returns queued and unfinished text to the chat when follow-up persistence fails", async () => {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
