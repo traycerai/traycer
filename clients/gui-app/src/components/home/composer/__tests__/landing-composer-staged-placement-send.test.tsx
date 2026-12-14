@@ -2,8 +2,14 @@ import "fake-indexeddb/auto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import type { QueryClient } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { expect, describe, it, onTestFinished, vi } from "vitest";
 import {
   DesktopStateTestAuthSession,
@@ -51,6 +57,11 @@ const CREATE_ANSWERS = {
     result: { roomInfo: null, task: null, initialTurnStarted: true },
     error: null,
   },
+  // Accepted, then the app's pending-sends driver takes the send up.
+  acceptedThenDriven: {
+    result: { roomInfo: null, task: null, initialTurnStarted: true },
+    error: null,
+  },
   // The first press's handoff is refused after its record is published; the
   // second press is accepted.
   afterRefusedHand: {
@@ -91,6 +102,7 @@ function answerCreate<Answer extends object>(
 /** How the create's own promise settles, per case. */
 const CREATE_COMPLETIONS = {
   accepted: "resolved",
+  acceptedThenDriven: "resolved",
   afterRefusedHand: "resolved",
   afterSupersededPress: "resolved",
   afterKeptRecord: "resolved",
@@ -101,6 +113,7 @@ const CREATE_COMPLETIONS = {
 /** The Send presses each case makes, and how many of them reach a staged launch. */
 const PRESSES = {
   accepted: { presses: 1, launches: 1 },
+  acceptedThenDriven: { presses: 1, launches: 1 },
   afterRefusedHand: { presses: 2, launches: 2 },
   afterSupersededPress: { presses: 2, launches: 1 },
   afterKeptRecord: { presses: 2, launches: 2 },
@@ -737,6 +750,7 @@ describe("desktop staged placement", () => {
         "epic.create": { major: 1, minor: 2 },
       });
       const binding = signIn.binding;
+      const signedInAuth = signIn.auth;
       preMainCloseDisposers.push(publishHostBinding(binding));
       const mutationLoad = vi.importActual<
         typeof import("@/hooks/epic/use-epic-create-mutation")
@@ -1277,6 +1291,7 @@ describe("desktop staged placement", () => {
       };
       await {
         accepted: () => Promise.resolve(),
+        acceptedThenDriven: () => Promise.resolve(),
         afterRefusedHand: () => Promise.resolve(),
         afterSupersededPress: () => Promise.resolve(),
         afterKeptRecord: () => Promise.resolve(),
@@ -1318,6 +1333,7 @@ describe("desktop staged placement", () => {
         );
       await {
         accepted: expectAccepted,
+        acceptedThenDriven: expectAccepted,
         afterRefusedHand: expectAccepted,
         afterSupersededPress: expectAccepted,
         afterKeptRecord: expectAccepted,
@@ -1339,6 +1355,45 @@ describe("desktop staged placement", () => {
             ),
           ),
       ).toHaveLength(1);
+      // The app's driver, over the record the real landing wrote to the real
+      // main, runs the send's stage: its create reaches the cloud once.
+      const expectDrivenCreate = async (): Promise<void> => {
+        const drivers = await load(
+          import("@/components/sandboxes/pending-sandbox-sends"),
+        );
+        const runtime = await load(import("@/lib/host/runtime"));
+        const created = Promise.withResolvers<void>();
+        const createSpy = vi
+          .spyOn(signedInAuth, "createSandbox")
+          .mockImplementation(() => {
+            created.resolve();
+            return Promise.resolve({ kind: "unauthorized" });
+          });
+        testSpies.push(() => createSpy.mockRestore());
+        const driverQuery = requestQuery;
+        if (driverQuery === null) throw new Error("no composer query client");
+        const driver = render(<drivers.PendingSandboxSendsDriver />, {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={driverQuery}>
+              <runtime.HostRuntimeContext.Provider value={binding}>
+                {children}
+              </runtime.HostRuntimeContext.Provider>
+            </QueryClientProvider>
+          ),
+        });
+        preMainCloseDisposers.unshift(() => driver.unmount());
+        mark("observe-sandbox-create");
+        await wait(created.promise);
+        expect(createSpy).toHaveBeenCalledTimes(1);
+      };
+      await {
+        accepted: () => Promise.resolve(),
+        acceptedThenDriven: expectDrivenCreate,
+        afterRefusedHand: () => Promise.resolve(),
+        afterSupersededPress: () => Promise.resolve(),
+        refused: () => Promise.resolve(),
+        unknownAbsent: () => Promise.resolve(),
+      }[outcome]();
     } catch (error: unknown) {
       bodyFailed = true;
       bodyError = error;
@@ -1359,6 +1414,10 @@ describe("desktop staged placement", () => {
   it("hands a Start-page Send to a new sandbox to one pending row and one create", ({
     signal,
   }) => stagedSend("accepted", signal));
+
+  it("creates the sandbox of an accepted Start-page Send once the app's driver takes it up", ({
+    signal,
+  }) => stagedSend("acceptedThenDriven", signal));
 
   it("returns a Start-page sandbox Send the host refused to Drafts", ({
     signal,
