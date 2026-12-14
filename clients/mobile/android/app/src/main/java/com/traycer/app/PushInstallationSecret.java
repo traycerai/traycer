@@ -21,11 +21,11 @@ final class PushInstallationSecret {
     private static final ReentrantLock LOCK = new ReentrantLock(true);
     private static final int SWEEP_LIMIT = 1;
     static final class Item {
-        final byte[] secret;
+        private final byte[] secret;
         final boolean confirmed;
 
         Item(byte[] secret, boolean confirmed) {
-            this.secret = secret;
+            this.secret = secret.clone();
             this.confirmed = confirmed;
         }
 
