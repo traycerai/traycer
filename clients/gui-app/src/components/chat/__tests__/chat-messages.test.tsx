@@ -14441,4 +14441,45 @@ describe("ChatMessages scroll policy", () => {
       expect(onScrollRequestSettled).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("a scrolled chat does not keep the transcript windows it has replaced", async () => {
+    const v8 = await import("node:v8");
+    const vm = await import("node:vm");
+    // Expose V8's gc() at runtime so the test runs without a Node CLI flag.
+    v8.setFlagsFromString("--expose_gc");
+
+    const messages = makeCompletedTranscript(60);
+    const { rerenderWith } = renderChatMessages({
+      messages,
+      instanceId: "scrolled-chat-releases-replaced-windows",
+      transcriptWindow: completeWindow(messages),
+    });
+    await settleLegendList();
+
+    const windowUpdates = 10;
+    const replacedWindows: Array<WeakRef<TranscriptWindow>> = [];
+    for (let i = 1; i <= windowUpdates; i++) {
+      const nextWindow = completeWindow(messages);
+      if (i < windowUpdates) {
+        replacedWindows.push(new WeakRef(nextWindow));
+      }
+      rerenderWith({ transcriptWindow: nextWindow });
+      // Scrolling between updates advances the reader anchor generation so
+      // window-dependent and anchor-dependent callbacks alternate renders.
+      await fireScrollTopAndFlush(i % 2 === 0 ? 0 : 200 + i * 10);
+      await advanceLegendListFrames(2);
+    }
+
+    // Yield between GC passes because WeakRef targets stay alive until the
+    // microtask turn that created them finishes.
+    for (let pass = 0; pass < 6; pass++) {
+      vm.runInNewContext("gc()");
+      await Promise.resolve();
+    }
+
+    const retainedCount = replacedWindows.filter(
+      (ref) => ref.deref() !== undefined,
+    ).length;
+    expect(retainedCount).toBe(0);
+  });
 });
