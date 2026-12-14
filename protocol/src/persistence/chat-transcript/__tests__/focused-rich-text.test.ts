@@ -10,55 +10,238 @@
  *
  * | Kind | Kept |
  * | --- | --- |
- * | root | its kind (`doc`, or none); block children |
- * | paragraph | inline children |
+ * | root | its kind (`doc`, or none); its children |
+ * | doc, within the root | children |
+ * | paragraph, heading | inline children; a heading's `level` |
  * | text, or a node with no kind | its text; bold, italic, strike, underline and code marks; a link mark's `href` |
  * | hardBreak | nothing |
- * | bulletList, listItem | block children |
- * | orderedList | `start`; block children |
+ * | bulletList, listItem | children |
+ * | orderedList | `start`, `type`; children |
  * | codeBlock | `language`; each child's text, as plain text |
- * | blockquote | block children; on the reply quote a message leads with, its `courierReplyTo` |
- * | sourcedQuote | `sourceType`, `sourceId`, `sourceEpicId`; block children |
- * | attachmentGroup | the images the gallery draws: one held directly stays direct, one held deeper stays one level down, in a paragraph |
+ * | blockquote | children; `courierReplyTo` on the reply quote a message leads with (`leadingReplyQuote`) |
+ * | sourcedQuote | `sourceType`, `sourceId`, `sourceEpicId`; children |
+ * | attachmentGroup | the images the gallery draws: a direct one stays direct, a nested one stays nested in a paragraph |
  * | imageAttachment | `id`, `fileName`, `mimeType`, `size`, `byHashEligible`, `hash`; `b64content` only without a hash |
  * | fileAttachment | `id`, `hash`, `fileName`, `mediaType`, `size` |
- * | mention | `contextType` and the attributes its context is read by (`MENTION_ATTRIBUTES`); one of a context no reader knows keeps nothing |
- * | slashCommand | `commandName`, `name`, `id` (its name), `trigger`, `kind` (a skill) |
- * | personReaction | when the whole message is one reaction: `onMessageId`, `onBlockId`, `emoji` and its text; otherwise as an unknown kind |
- * | any other kind | its visible text: a paragraph of it among blocks, a text among inline nodes; nothing when it has none |
+ * | mention | `contextType` and its context's attributes (`FOCUSED_MENTION_ATTRIBUTES`); an unknown context keeps nothing |
+ * | slashCommand | its name, under the one spelling the readers take; `trigger`; `kind` |
+ * | personReaction | when the whole message is one reaction: what it marks and its emoji text |
+ * | any other kind | an `unknown` node of its copied children, which every reader draws, copies and finds as it did the original |
  */
 
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
-import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import {
+  FOCUSED_MENTION_ATTRIBUTES,
+  FOCUSED_NODE_ATTRIBUTES,
+  richTextCopy,
+} from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
 
+const R =
+  "clients/gui-app/src/components/chat/composer/content-renderer/render-node.tsx";
+const D =
+  "clients/gui-app/src/components/chat/composer/nodes/composer-mention-decorator.tsx";
+const S = "protocol/src/common/json-content-serializer.ts";
+const M = "protocol/src/common/composer-mention-attrs.ts";
+
+/**
+ * Literal map of every kept node attribute and its reader. Adding a key to
+ * `FOCUSED_NODE_ATTRIBUTES` without updating this table fails the test.
+ */
+const DECLARED_NODE_ATTRIBUTES: Readonly<
+  Record<string, Readonly<Record<string, string>>>
+> = {
+  heading: {
+    level: `${S}:1289`,
+  },
+  orderedList: {
+    start: `${R}:231`,
+    type: "tiptap OrderedList.type",
+  },
+  codeBlock: {
+    language: `${R}:176`,
+  },
+  sourcedQuote: {
+    sourceType: `${S}:1563`,
+    sourceId: `${S}:1564`,
+    sourceEpicId: `${S}:1565`,
+  },
+  imageAttachment: {
+    id: `${R}:116`,
+    fileName: `${R}:117`,
+    mimeType: "clients/gui-app/src/lib/composer/tiptap-json-content.ts:595",
+    hash: "clients/gui-app/src/components/chat/composer/nodes/composer-chip-clipboard-twin.tsx:40",
+    b64content: "clients/gui-app/src/lib/composer/image-atoms.ts:264",
+    size: "clients/gui-app/src/lib/composer/tiptap-json-content.ts:607",
+    byHashEligible: "clients/gui-app/src/lib/composer/image-atoms.ts:275",
+  },
+  fileAttachment: {
+    id: "clients/gui-app/src/lib/composer/file-attachments.ts:54",
+    hash: "clients/gui-app/src/components/chat/composer/content-renderer/file-attachment-transcript-chip.tsx:127",
+    fileName:
+      "clients/gui-app/src/components/chat/composer/content-renderer/file-attachment-transcript-chip.tsx:128",
+    mediaType: "clients/gui-app/src/lib/composer/file-attachments.ts:57",
+    size: "clients/gui-app/src/lib/composer/file-attachments.ts:58",
+  },
+  slashCommand: {
+    commandName: "protocol/src/common/composer-plain-text.ts:151",
+    name: "protocol/src/common/composer-plain-text.ts:151",
+    id: "protocol/src/common/composer-plain-text.ts:151",
+    trigger: "protocol/src/common/composer-plain-text.ts:144",
+    kind: "clients/gui-app/src/lib/composer/content-recovery.ts:235",
+  },
+};
+
+const DECLARED_GITHUB_MENTION_ATTRIBUTES: Readonly<Record<string, string>> = {
+  organizationLogin: `${M}:445`,
+  repositoryName: `${S}:996`,
+  issueNumber: `${S}:996`,
+  githubHost: `${S}:1014`,
+  url: `${S}:1007`,
+  path: `${M}:461`,
+  label: `${D}:235`,
+  description: `${D}:238`,
+};
+
+const DECLARED_ARTIFACT_MENTION_ATTRIBUTES: Readonly<Record<string, string>> = {
+  id: `${D}:117`,
+  epicId: `${D}:116`,
+  path: `${D}:234`,
+  label: `${D}:235`,
+  description: `${D}:238`,
+  artifactId: `${D}:117`,
+  artifactType: `${D}:118`,
+};
+
+/**
+ * Literal map of every kept mention context, its kept attributes, and their
+ * readers. Adding a context or key to `FOCUSED_MENTION_ATTRIBUTES` without
+ * updating this table fails the test.
+ */
+const DECLARED_MENTION_ATTRIBUTES: Readonly<
+  Record<string, Readonly<Record<string, string>>>
+> = {
+  file: {
+    id: `${S}:975`,
+    path: `${D}:234`,
+    relPath: `${S}:975`,
+    absolutePath: `${D}:237`,
+  },
+  folder: {
+    id: `${S}:975`,
+    path: `${D}:234`,
+    relPath: `${S}:975`,
+    absolutePath: `${D}:237`,
+  },
+  worktree: {
+    id: `${S}:980`,
+    worktreePath: `${S}:980`,
+    path: `${M}:389`,
+    label: `${D}:235`,
+    description: `${D}:238`,
+  },
+  git: {
+    id: `${M}:412`,
+    path: `${M}:412`,
+    gitType: `${M}:414`,
+    branchName: `${S}:1020`,
+    commitHash: `${S}:1022`,
+    label: `${D}:235`,
+    description: `${D}:238`,
+  },
+  host: {
+    id: `${S}:1077`,
+    hostId: `${S}:1077`,
+    label: `${D}:235`,
+    description: `${D}:238`,
+  },
+  "browser-tab": {
+    id: `${S}:1070`,
+    tabId: `${D}:198; ${S}:1070`,
+    sessionId: `${D}:196`,
+    label: `${D}:200`,
+    url: `${D}:201`,
+  },
+  github_pull_request: DECLARED_GITHUB_MENTION_ATTRIBUTES,
+  github_issue: DECLARED_GITHUB_MENTION_ATTRIBUTES,
+  epic: {
+    id: `${S}:991`,
+    epicId: `${S}:991`,
+    path: `${D}:234`,
+    label: `${D}:235`,
+    description: `${D}:238`,
+    relPath: `${S}:991`,
+  },
+  chat: {
+    id: `${S}:1049`,
+    epicId: `${D}:82`,
+    path: `${D}:234`,
+    label: `${D}:235`,
+    description: `${D}:238`,
+    chatId: `${D}:82`,
+  },
+  "terminal-agent": {
+    id: `${M}:523`,
+    epicId: `${M}:523`,
+    path: `${D}:234`,
+    label: `${D}:235`,
+    description: `${D}:238`,
+    terminalAgentId: `${M}:523`,
+  },
+  terminal: {
+    id: `${S}:1060`,
+    epicId: `${S}:1060`,
+    path: `${D}:234`,
+    label: `${D}:235`,
+    description: `${D}:238`,
+    terminalId: `${S}:1060`,
+  },
+  bot: {
+    epicId: `${M}:527`,
+    botId: `${M}:527`,
+    botTrunkChatId: `${S}:1088`,
+    path: `${D}:234`,
+    label: `${D}:235`,
+    description: `${D}:238`,
+  },
+  spec: DECLARED_ARTIFACT_MENTION_ATTRIBUTES,
+  ticket: DECLARED_ARTIFACT_MENTION_ATTRIBUTES,
+  story: DECLARED_ARTIFACT_MENTION_ATTRIBUTES,
+  review: DECLARED_ARTIFACT_MENTION_ATTRIBUTES,
+  html: DECLARED_ARTIFACT_MENTION_ATTRIBUTES,
+  canvas: DECLARED_ARTIFACT_MENTION_ATTRIBUTES,
+  "file-artifact": DECLARED_ARTIFACT_MENTION_ATTRIBUTES,
+};
+
 const ALL_EXTRA_ATTRS: Record<string, unknown> = {
-  start: "EXTRA-NOT-NUM",
-  language: 999,
-  sourceType: 999,
-  sourceId: 999,
-  sourceEpicId: 999,
+  level: 2,
+  start: 5,
+  type: "A",
+  language: "ts",
+  sourceType: "artifact",
+  sourceId: "extra-source-id",
+  sourceEpicId: "extra-epic-id",
   courierReplyTo: { kind: "message", messageId: "EXTRA-REPLY" },
-  id: 999,
-  fileName: 999,
-  mimeType: 999,
-  hash: 999,
-  b64content: 999,
-  size: "EXTRA-NOT-NUM",
-  byHashEligible: "EXTRA-NOT-BOOL",
-  mediaType: 999,
-  commandName: 999,
-  name: 999,
-  trigger: 999,
-  kind: 999,
-  onMessageId: 999,
-  onBlockId: 999,
-  emoji: 999,
-  contextType: 999,
+  id: "extra-id",
+  fileName: "extra.png",
+  mimeType: "image/png",
+  hash: HASH_A,
+  b64content: "AQID",
+  size: 128,
+  byHashEligible: true,
+  mediaType: "application/pdf",
+  commandName: "extra-cmd",
+  name: "extra-name",
+  trigger: "/",
+  kind: "skill",
+  onMessageId: "extra-msg",
+  onBlockId: "extra-blk",
+  emoji: "🔥",
+  contextType: "file",
   junk: "EXTRA-JUNK",
 };
 
@@ -66,19 +249,19 @@ const ALL_MENTION_ATTR_EXTRAS: Record<string, unknown> = {
   id: "EXTRA-ID",
   path: "EXTRA-PATH",
   relPath: "EXTRA-RELPATH",
-  absolutePath: "EXTRA-ABSPATH",
-  worktreePath: "EXTRA-WTPATH",
-  gitType: "EXTRA-GITTYPE",
-  branchName: "EXTRA-BRANCH",
-  commitHash: "EXTRA-COMMIT",
+  absolutePath: "/extra/abs/path",
+  worktreePath: "/extra/wt",
+  gitType: "against_branch",
+  branchName: "extra-branch",
+  commitHash: "deadbeef",
   hostId: "EXTRA-HOSTID",
   tabId: "EXTRA-TABID",
   sessionId: "EXTRA-SESSID",
-  organizationLogin: "EXTRA-ORG",
-  repositoryName: "EXTRA-REPO",
+  organizationLogin: "extra-org",
+  repositoryName: "extra-repo",
   issueNumber: 99999,
-  githubHost: "EXTRA-GHHOST",
-  url: "EXTRA-URL",
+  githubHost: "extra.example.com",
+  url: "https://extra.example.com/item",
   epicId: "EXTRA-EPICID",
   chatId: "EXTRA-CHATID",
   terminalAgentId: "EXTRA-TERMAGENTID",
@@ -86,7 +269,7 @@ const ALL_MENTION_ATTR_EXTRAS: Record<string, unknown> = {
   botId: "EXTRA-BOTID",
   botTrunkChatId: "EXTRA-BOTTRUNKID",
   artifactId: "EXTRA-ARTID",
-  artifactType: "EXTRA-ARTTYPE",
+  artifactType: "ticket",
   label: "EXTRA-LABEL",
   description: "EXTRA-DESC",
   branch: "EXTRA-BRANCH-DECODED",
@@ -116,6 +299,271 @@ const EXPECTED_MARKS = [
   { type: "link", attrs: { href: "https://example.com" } },
 ];
 
+const OVERSIZED_STR = "a".repeat(5000);
+
+interface ValueFuzzSpec {
+  readonly invalid: readonly unknown[];
+  readonly valid: unknown;
+}
+
+const NODE_FUZZ_SPECS: Readonly<
+  Record<string, Readonly<Record<string, ValueFuzzSpec>>>
+> = {
+  heading: {
+    level: { invalid: [{ bad: 1 }, "2", 0, 7, 2.5], valid: 2 },
+  },
+  orderedList: {
+    start: {
+      invalid: [{ bad: 1 }, "3", -1, Number.MAX_SAFE_INTEGER + 1],
+      valid: 3,
+    },
+    type: { invalid: [{ bad: 1 }, 1, "Z", OVERSIZED_STR], valid: "A" },
+  },
+  codeBlock: {
+    language: {
+      invalid: [{ bad: 1 }, 42, "ts\njs", OVERSIZED_STR],
+      valid: "ts",
+    },
+  },
+  sourcedQuote: {
+    sourceType: {
+      invalid: [{ bad: 1 }, 42, "a\nb", OVERSIZED_STR],
+      valid: "artifact",
+    },
+    sourceId: {
+      invalid: [{ bad: 1 }, 42, "a\nb", OVERSIZED_STR],
+      valid: "art-1",
+    },
+    sourceEpicId: {
+      invalid: [{ bad: 1 }, 42, "a\nb", OVERSIZED_STR],
+      valid: "epic-1",
+    },
+  },
+  imageAttachment: {
+    id: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "img-1" },
+    fileName: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "shot.png" },
+    mimeType: {
+      invalid: [{ bad: 1 }, 42, "text/plain", `image/${OVERSIZED_STR}`],
+      valid: "image/png",
+    },
+    hash: {
+      invalid: [{ bad: 1 }, 42, "not-a-hash", OVERSIZED_STR],
+      valid: HASH_A,
+    },
+    b64content: {
+      invalid: [{ bad: 1 }, 42, "not base64!!", ""],
+      valid: "AQID",
+    },
+    size: {
+      invalid: [{ bad: 1 }, "512", -1, Number.MAX_SAFE_INTEGER + 1],
+      valid: 512,
+    },
+    byHashEligible: {
+      invalid: [{ bad: 1 }, 1, false, "false", OVERSIZED_STR],
+      valid: true,
+    },
+  },
+  fileAttachment: {
+    id: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "fa-1" },
+    hash: {
+      invalid: [{ bad: 1 }, 42, "not-a-hash", OVERSIZED_STR],
+      valid: HASH_B,
+    },
+    fileName: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "spec.pdf" },
+    mediaType: {
+      invalid: [{ bad: 1 }, 42, "plain", `${OVERSIZED_STR}/pdf`],
+      valid: "application/pdf",
+    },
+    size: {
+      invalid: [
+        { bad: 1 },
+        "not-digits",
+        -1,
+        Number.MAX_SAFE_INTEGER + 1,
+        "9".repeat(5000),
+      ],
+      valid: "256",
+    },
+  },
+  slashCommand: {
+    commandName: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "review" },
+    name: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "review" },
+    id: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "review" },
+    trigger: { invalid: [{ bad: 1 }, 42, "!", OVERSIZED_STR], valid: "/" },
+    kind: { invalid: [{ bad: 1 }, 42, "tool", OVERSIZED_STR], valid: "skill" },
+  },
+};
+
+function mentionFuzzSpec(contextType: string, attr: string): ValueFuzzSpec {
+  switch (attr) {
+    case "gitType":
+      return {
+        invalid: [{ bad: 1 }, 42, "against_tag", OVERSIZED_STR],
+        valid: "against_branch",
+      };
+    case "commitHash":
+      return {
+        invalid: [{ bad: 1 }, 42, "xyz123", OVERSIZED_STR],
+        valid: "deadbeef",
+      };
+    case "issueNumber":
+      return {
+        invalid: [
+          { bad: 1 },
+          "abc",
+          0,
+          Number.MAX_SAFE_INTEGER + 1,
+          "9".repeat(5000),
+        ],
+        valid: 42,
+      };
+    case "githubHost":
+      return {
+        invalid: [{ bad: 1 }, 42, "https://bad host", OVERSIZED_STR],
+        valid: "git.corp.example",
+      };
+    case "url":
+      return contextType === "browser-tab"
+        ? {
+            invalid: [{ bad: 1 }, 42, "a\nb", OVERSIZED_STR],
+            valid: "https://app.example.com/tabs/1",
+          }
+        : {
+            invalid: [
+              { bad: 1 },
+              42,
+              "javascript:alert(1)",
+              `https://example.com/${OVERSIZED_STR}`,
+            ],
+            valid: "https://github.com/acme/app/pull/42",
+          };
+    case "artifactType":
+      return {
+        invalid: [{ bad: 1 }, 42, "unknown_kind", OVERSIZED_STR],
+        valid: "spec",
+      };
+    default:
+      return {
+        invalid: [{ bad: 1 }, 42, OVERSIZED_STR],
+        valid: `valid-${attr}`,
+      };
+  }
+}
+
+describe("focused-rich-text declared attribute tables", () => {
+  it("matches FOCUSED_NODE_ATTRIBUTES keys exactly against the literal reader table", () => {
+    expect(FOCUSED_NODE_ATTRIBUTES).toBeDefined();
+    expect(Object.keys(FOCUSED_NODE_ATTRIBUTES).sort()).toEqual(
+      Object.keys(DECLARED_NODE_ATTRIBUTES).sort(),
+    );
+    for (const [kind, declared] of Object.entries(DECLARED_NODE_ATTRIBUTES)) {
+      const exported = FOCUSED_NODE_ATTRIBUTES[kind];
+      expect(exported, `missing kind ${kind}`).toBeDefined();
+      expect(Object.keys(exported ?? {}).sort(), `keys for ${kind}`).toEqual(
+        Object.keys(declared).sort(),
+      );
+    }
+  });
+
+  it("matches FOCUSED_MENTION_ATTRIBUTES contexts and keys exactly against the literal reader table", () => {
+    expect(FOCUSED_MENTION_ATTRIBUTES).toBeDefined();
+    expect(Object.keys(FOCUSED_MENTION_ATTRIBUTES).sort()).toEqual(
+      Object.keys(DECLARED_MENTION_ATTRIBUTES).sort(),
+    );
+    for (const [contextType, declared] of Object.entries(
+      DECLARED_MENTION_ATTRIBUTES,
+    )) {
+      const exported = FOCUSED_MENTION_ATTRIBUTES[contextType];
+      expect(exported, `missing mention context ${contextType}`).toBeDefined();
+      expect(
+        Object.keys(exported ?? {}).sort(),
+        `keys for mention context ${contextType}`,
+      ).toEqual(Object.keys(declared).sort());
+    }
+  });
+});
+
+describe("focused-rich-text value fuzz", () => {
+  const nodeFuzzRows: Array<{
+    readonly label: string;
+    readonly kind: string;
+    readonly attr: string;
+    readonly spec: ValueFuzzSpec;
+  }> = [];
+  for (const [kind, attrs] of Object.entries(DECLARED_NODE_ATTRIBUTES)) {
+    for (const attr of Object.keys(attrs)) {
+      const spec = NODE_FUZZ_SPECS[kind]?.[attr];
+      if (spec === undefined) {
+        throw new Error(`missing fuzz spec for ${kind}.${attr}`);
+      }
+      nodeFuzzRows.push({ label: `${kind}.${attr}`, kind, attr, spec });
+    }
+  }
+
+  it.each(nodeFuzzRows)(
+    "validates node attribute $label",
+    ({ kind, attr, spec }) => {
+      for (const bad of spec.invalid) {
+        const copied = richTextCopy({
+          type: "doc",
+          content: [{ type: kind, attrs: { [attr]: bad } }],
+        });
+        expect(
+          copied.content?.[0]?.attrs?.[attr],
+          `${kind}.${attr} should reject ${JSON.stringify(bad)}`,
+        ).toBeUndefined();
+      }
+      const validCopy = richTextCopy({
+        type: "doc",
+        content: [{ type: kind, attrs: { [attr]: spec.valid } }],
+      });
+      expect(validCopy.content?.[0]?.attrs?.[attr]).toEqual(spec.valid);
+    },
+  );
+
+  const mentionFuzzRows: Array<{
+    readonly label: string;
+    readonly contextType: string;
+    readonly attr: string;
+    readonly spec: ValueFuzzSpec;
+  }> = [];
+  for (const [contextType, attrs] of Object.entries(
+    DECLARED_MENTION_ATTRIBUTES,
+  )) {
+    for (const attr of Object.keys(attrs)) {
+      mentionFuzzRows.push({
+        label: `${contextType}.${attr}`,
+        contextType,
+        attr,
+        spec: mentionFuzzSpec(contextType, attr),
+      });
+    }
+  }
+
+  it.each(mentionFuzzRows)(
+    "validates mention attribute $label",
+    ({ contextType, attr, spec }) => {
+      for (const bad of spec.invalid) {
+        const copied = richTextCopy({
+          type: "doc",
+          content: [{ type: "mention", attrs: { contextType, [attr]: bad } }],
+        });
+        expect(
+          copied.content?.[0]?.attrs?.[attr],
+          `${contextType}.${attr} should reject ${JSON.stringify(bad)}`,
+        ).toBeUndefined();
+      }
+      const validCopy = richTextCopy({
+        type: "doc",
+        content: [
+          { type: "mention", attrs: { contextType, [attr]: spec.valid } },
+        ],
+      });
+      expect(validCopy.content?.[0]?.attrs?.[attr]).toEqual(spec.valid);
+    },
+  );
+});
+
 describe("focused-rich-text allowlist", () => {
   it.each<{
     readonly name: string;
@@ -130,13 +578,19 @@ describe("focused-rich-text allowlist", () => {
         text: "EXTRA-ROOT-TEXT",
         marks: STUFFED_MARKS,
         content: [
-          { type: "paragraph", content: [{ type: "text", text: "ok" }] },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Visible" }],
+          },
         ],
       },
       expected: {
         type: "doc",
         content: [
-          { type: "paragraph", content: [{ type: "text", text: "ok" }] },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Visible" }],
+          },
         ],
       },
     },
@@ -147,12 +601,18 @@ describe("focused-rich-text allowlist", () => {
         text: "EXTRA-ROOT-TEXT",
         marks: STUFFED_MARKS,
         content: [
-          { type: "paragraph", content: [{ type: "text", text: "ok" }] },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Still visible" }],
+          },
         ],
       },
       expected: {
         content: [
-          { type: "paragraph", content: [{ type: "text", text: "ok" }] },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Still visible" }],
+          },
         ],
       },
     },
@@ -167,10 +627,12 @@ describe("focused-rich-text allowlist", () => {
             text: "EXTRA-PARA-TEXT",
             marks: STUFFED_MARKS,
             content: [
-              { type: "text", text: "hi" },
+              { type: "text", text: "Hello" },
+              { type: "hardBreak" },
               {
-                type: "customInline",
-                content: [{ type: "text", text: "!" }],
+                type: "mysteryInline",
+                attrs: ALL_EXTRA_ATTRS,
+                content: [{ type: "text", text: "inline-from-unknown" }],
               },
             ],
           },
@@ -182,8 +644,41 @@ describe("focused-rich-text allowlist", () => {
           {
             type: "paragraph",
             content: [
-              { type: "text", text: "hi" },
-              { type: "text", text: "!" },
+              { type: "text", text: "Hello" },
+              { type: "hardBreak" },
+              {
+                type: "unknown",
+                content: [{ type: "text", text: "inline-from-unknown" }],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      name: "heading",
+      input: {
+        type: "doc",
+        content: [
+          {
+            type: "heading",
+            attrs: { ...ALL_EXTRA_ATTRS, level: 2 },
+            text: "EXTRA-HEADING-TEXT",
+            marks: STUFFED_MARKS,
+            content: [
+              { type: "text", text: "Section", marks: [{ type: "italic" }] },
+            ],
+          },
+        ],
+      },
+      expected: {
+        type: "doc",
+        content: [
+          {
+            type: "heading",
+            attrs: { level: 2 },
+            content: [
+              { type: "text", text: "Section", marks: [{ type: "italic" }] },
             ],
           },
         ],
@@ -200,9 +695,9 @@ describe("focused-rich-text allowlist", () => {
               {
                 type: "text",
                 attrs: ALL_EXTRA_ATTRS,
-                text: "styled",
+                text: "Marked",
                 marks: STUFFED_MARKS,
-                content: [{ type: "text", text: "EXTRA-CHILD" }],
+                content: [{ type: "text", text: "EXTRA-TEXT-CHILD" }],
               },
             ],
           },
@@ -216,7 +711,7 @@ describe("focused-rich-text allowlist", () => {
             content: [
               {
                 type: "text",
-                text: "styled",
+                text: "Marked",
                 marks: EXPECTED_MARKS,
               },
             ],
@@ -234,9 +729,9 @@ describe("focused-rich-text allowlist", () => {
             content: [
               {
                 attrs: ALL_EXTRA_ATTRS,
-                text: "raw",
+                text: "Bare",
                 marks: STUFFED_MARKS,
-                content: [{ type: "text", text: "EXTRA-CHILD" }],
+                content: [{ type: "text", text: "EXTRA-BARE-CHILD" }],
               },
             ],
           },
@@ -249,7 +744,7 @@ describe("focused-rich-text allowlist", () => {
             type: "paragraph",
             content: [
               {
-                text: "raw",
+                text: "Bare",
                 marks: EXPECTED_MARKS,
               },
             ],
@@ -294,18 +789,18 @@ describe("focused-rich-text allowlist", () => {
           {
             type: "bulletList",
             attrs: ALL_EXTRA_ATTRS,
-            text: "EXTRA-BL",
+            text: "EXTRA-BL-TEXT",
             marks: STUFFED_MARKS,
             content: [
               {
                 type: "listItem",
                 attrs: ALL_EXTRA_ATTRS,
-                text: "EXTRA-LI",
+                text: "EXTRA-LI-TEXT",
                 marks: STUFFED_MARKS,
                 content: [
                   {
                     type: "paragraph",
-                    content: [{ type: "text", text: "item" }],
+                    content: [{ type: "text", text: "Item" }],
                   },
                 ],
               },
@@ -324,7 +819,7 @@ describe("focused-rich-text allowlist", () => {
                 content: [
                   {
                     type: "paragraph",
-                    content: [{ type: "text", text: "item" }],
+                    content: [{ type: "text", text: "Item" }],
                   },
                 ],
               },
@@ -340,8 +835,8 @@ describe("focused-rich-text allowlist", () => {
         content: [
           {
             type: "orderedList",
-            attrs: { ...ALL_EXTRA_ATTRS, start: 4 },
-            text: "EXTRA-OL",
+            attrs: { ...ALL_EXTRA_ATTRS, start: 4, type: "A" },
+            text: "EXTRA-OL-TEXT",
             marks: STUFFED_MARKS,
             content: [
               {
@@ -349,7 +844,7 @@ describe("focused-rich-text allowlist", () => {
                 content: [
                   {
                     type: "paragraph",
-                    content: [{ type: "text", text: "fourth" }],
+                    content: [{ type: "text", text: "Fourth" }],
                   },
                 ],
               },
@@ -362,14 +857,14 @@ describe("focused-rich-text allowlist", () => {
         content: [
           {
             type: "orderedList",
-            attrs: { start: 4 },
+            attrs: { start: 4, type: "A" },
             content: [
               {
                 type: "listItem",
                 content: [
                   {
                     type: "paragraph",
-                    content: [{ type: "text", text: "fourth" }],
+                    content: [{ type: "text", text: "Fourth" }],
                   },
                 ],
               },
@@ -386,12 +881,19 @@ describe("focused-rich-text allowlist", () => {
           {
             type: "codeBlock",
             attrs: { ...ALL_EXTRA_ATTRS, language: "ts" },
-            text: "EXTRA-CB",
+            text: "EXTRA-CB-TEXT",
             marks: STUFFED_MARKS,
             content: [
-              { type: "text", text: "const x = 1;", marks: STUFFED_MARKS },
-              { text: "\nconst y = 2;" },
-              { type: "hardBreak" },
+              {
+                type: "text",
+                text: "const x = 1;",
+                marks: STUFFED_MARKS,
+                attrs: ALL_EXTRA_ATTRS,
+              },
+              {
+                type: "mysteryCodeChild",
+                content: [{ type: "text", text: "EXTRA-NESTED" }],
+              },
             ],
           },
         ],
@@ -402,10 +904,7 @@ describe("focused-rich-text allowlist", () => {
           {
             type: "codeBlock",
             attrs: { language: "ts" },
-            content: [
-              { type: "text", text: "const x = 1;" },
-              { type: "text", text: "\nconst y = 2;" },
-            ],
+            content: [{ type: "text", text: "const x = 1;" }],
           },
         ],
       },
@@ -421,22 +920,26 @@ describe("focused-rich-text allowlist", () => {
               ...ALL_EXTRA_ATTRS,
               courierReplyTo: {
                 kind: "block",
-                blockId: "b-1",
-                extra: "EXTRA-Q",
+                blockId: "blk-1",
+                extra: "EXTRA-REPLY-KEY",
               },
             },
-            text: "EXTRA-BQ",
+            text: "EXTRA-BQ-TEXT",
             marks: STUFFED_MARKS,
             content: [
               {
                 type: "paragraph",
                 content: [
-                  { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+                  {
+                    type: "text",
+                    text: "Dana Okafor",
+                    marks: [{ type: "bold" }],
+                  },
                 ],
               },
               {
                 type: "paragraph",
-                content: [{ type: "text", text: "Reply line" }],
+                content: [{ type: "text", text: "Quoted body" }],
               },
             ],
           },
@@ -447,17 +950,23 @@ describe("focused-rich-text allowlist", () => {
         content: [
           {
             type: "blockquote",
-            attrs: { courierReplyTo: { kind: "block", blockId: "b-1" } },
+            attrs: {
+              courierReplyTo: { kind: "block", blockId: "blk-1" },
+            },
             content: [
               {
                 type: "paragraph",
                 content: [
-                  { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+                  {
+                    type: "text",
+                    text: "Dana Okafor",
+                    marks: [{ type: "bold" }],
+                  },
                 ],
               },
               {
                 type: "paragraph",
-                content: [{ type: "text", text: "Reply line" }],
+                content: [{ type: "text", text: "Quoted body" }],
               },
             ],
           },
@@ -477,13 +986,19 @@ describe("focused-rich-text allowlist", () => {
             type: "blockquote",
             attrs: {
               ...ALL_EXTRA_ATTRS,
-              courierReplyTo: { kind: "message", messageId: "m-1" },
+              courierReplyTo: { kind: "message", messageId: "m-2" },
             },
+            text: "EXTRA-BQ-TEXT",
+            marks: STUFFED_MARKS,
             content: [
               {
                 type: "paragraph",
                 content: [
-                  { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+                  {
+                    type: "text",
+                    text: "Dana Okafor",
+                    marks: [{ type: "bold" }],
+                  },
                 ],
               },
               {
@@ -507,7 +1022,11 @@ describe("focused-rich-text allowlist", () => {
               {
                 type: "paragraph",
                 content: [
-                  { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+                  {
+                    type: "text",
+                    text: "Dana Okafor",
+                    marks: [{ type: "bold" }],
+                  },
                 ],
               },
               {
@@ -529,15 +1048,15 @@ describe("focused-rich-text allowlist", () => {
             attrs: {
               ...ALL_EXTRA_ATTRS,
               sourceType: "artifact",
-              sourceId: "art-1",
-              sourceEpicId: "epic-1",
+              sourceId: "art-9",
+              sourceEpicId: "epic-3",
             },
-            text: "EXTRA-SQ",
+            text: "EXTRA-SQ-TEXT",
             marks: STUFFED_MARKS,
             content: [
               {
                 type: "paragraph",
-                content: [{ type: "text", text: "quoted" }],
+                content: [{ type: "text", text: "Excerpt" }],
               },
             ],
           },
@@ -550,13 +1069,13 @@ describe("focused-rich-text allowlist", () => {
             type: "sourcedQuote",
             attrs: {
               sourceType: "artifact",
-              sourceId: "art-1",
-              sourceEpicId: "epic-1",
+              sourceId: "art-9",
+              sourceEpicId: "epic-3",
             },
             content: [
               {
                 type: "paragraph",
-                content: [{ type: "text", text: "quoted" }],
+                content: [{ type: "text", text: "Excerpt" }],
               },
             ],
           },
@@ -564,50 +1083,41 @@ describe("focused-rich-text allowlist", () => {
       },
     },
     {
-      name: "attachmentGroup (direct stays direct, nested stays one level down in paragraph)",
+      name: "attachmentGroup (direct stays direct, nested stays nested, empties dropped)",
       input: {
         type: "doc",
         content: [
           {
             type: "attachmentGroup",
             attrs: ALL_EXTRA_ATTRS,
-            text: "EXTRA-AG",
+            text: "EXTRA-AG-TEXT",
             marks: STUFFED_MARKS,
             content: [
               {
                 type: "imageAttachment",
-                attrs: {
-                  id: "direct-1",
-                  fileName: "direct.png",
-                  hash: HASH_A,
-                  junk: "EXTRA-IMG",
-                },
+                attrs: { id: "direct-1", hash: HASH_A, fileName: "direct.png" },
               },
               {
                 type: "imageAttachment",
-                attrs: {
-                  id: "empty-1",
-                  fileName: "empty.png",
-                },
+                attrs: { id: "empty-no-payload", fileName: "empty.png" },
               },
               {
                 type: "paragraph",
                 content: [
-                  { type: "text", text: "EXTRA-CAPTION" },
+                  { type: "text", text: "EXTRA-HIDDEN-CAPTION" },
                   {
                     type: "imageAttachment",
                     attrs: {
                       id: "nested-1",
-                      fileName: "nested.png",
                       hash: HASH_B,
-                      b64content: "EXTRA-BYTES",
+                      fileName: "nested.png",
                     },
                   },
                 ],
               },
               {
                 type: "paragraph",
-                content: [{ type: "text", text: "EXTRA-PROSE" }],
+                content: [{ type: "text", text: "EXTRA-NO-IMAGE" }],
               },
             ],
           },
@@ -621,11 +1131,7 @@ describe("focused-rich-text allowlist", () => {
             content: [
               {
                 type: "imageAttachment",
-                attrs: {
-                  id: "direct-1",
-                  fileName: "direct.png",
-                  hash: HASH_A,
-                },
+                attrs: { id: "direct-1", hash: HASH_A, fileName: "direct.png" },
               },
               {
                 type: "paragraph",
@@ -634,8 +1140,8 @@ describe("focused-rich-text allowlist", () => {
                     type: "imageAttachment",
                     attrs: {
                       id: "nested-1",
-                      fileName: "nested.png",
                       hash: HASH_B,
+                      fileName: "nested.png",
                     },
                   },
                 ],
@@ -654,11 +1160,12 @@ describe("focused-rich-text allowlist", () => {
             type: "imageAttachment",
             attrs: {
               ...ALL_EXTRA_ATTRS,
-              id: "img-1",
-              fileName: "a.png",
+              b64content: undefined,
+              id: "img-h",
+              fileName: "shot.png",
               mimeType: "image/png",
               hash: HASH_A,
-              size: 100,
+              size: 512,
               byHashEligible: true,
             },
             text: "EXTRA-IMG-TEXT",
@@ -673,11 +1180,11 @@ describe("focused-rich-text allowlist", () => {
           {
             type: "imageAttachment",
             attrs: {
-              id: "img-1",
-              fileName: "a.png",
+              id: "img-h",
+              fileName: "shot.png",
               mimeType: "image/png",
               hash: HASH_A,
-              size: 100,
+              size: 512,
               byHashEligible: true,
             },
           },
@@ -692,13 +1199,18 @@ describe("focused-rich-text allowlist", () => {
           {
             type: "imageAttachment",
             attrs: {
-              id: "img-2",
-              fileName: "b.png",
+              ...ALL_EXTRA_ATTRS,
+              hash: undefined,
+              id: "img-b",
+              fileName: "raw.png",
               mimeType: "image/png",
-              b64content: "AAAA",
-              size: 4,
-              junk: "EXTRA-J",
+              b64content: "AQID",
+              size: 3,
+              byHashEligible: false,
             },
+            text: "EXTRA-IMG-TEXT",
+            marks: STUFFED_MARKS,
+            content: [{ type: "text", text: "EXTRA-IMG-CHILD" }],
           },
         ],
       },
@@ -708,11 +1220,11 @@ describe("focused-rich-text allowlist", () => {
           {
             type: "imageAttachment",
             attrs: {
-              id: "img-2",
-              fileName: "b.png",
+              id: "img-b",
+              fileName: "raw.png",
               mimeType: "image/png",
-              b64content: "AAAA",
-              size: 4,
+              b64content: "AQID",
+              size: 3,
             },
           },
         ],
@@ -726,12 +1238,14 @@ describe("focused-rich-text allowlist", () => {
           {
             type: "imageAttachment",
             attrs: {
-              id: "img-3",
-              fileName: "c.png",
+              ...ALL_EXTRA_ATTRS,
+              id: "img-both",
+              fileName: "both.png",
               mimeType: "image/png",
               hash: HASH_A,
-              b64content: "EXTRA-B64",
-              size: 8,
+              b64content: "PRIVATE-BYTES",
+              size: 100,
+              byHashEligible: true,
             },
           },
         ],
@@ -742,11 +1256,12 @@ describe("focused-rich-text allowlist", () => {
           {
             type: "imageAttachment",
             attrs: {
-              id: "img-3",
-              fileName: "c.png",
+              id: "img-both",
+              fileName: "both.png",
               mimeType: "image/png",
               hash: HASH_A,
-              size: 8,
+              size: 100,
+              byHashEligible: true,
             },
           },
         ],
@@ -762,7 +1277,7 @@ describe("focused-rich-text allowlist", () => {
             attrs: {
               ...ALL_EXTRA_ATTRS,
               id: "fa-1",
-              hash: HASH_A,
+              hash: HASH_B,
               fileName: "spec.pdf",
               mediaType: "application/pdf",
               size: 256,
@@ -781,7 +1296,7 @@ describe("focused-rich-text allowlist", () => {
             type: "fileAttachment",
             attrs: {
               id: "fa-1",
-              hash: HASH_A,
+              hash: HASH_B,
               fileName: "spec.pdf",
               mediaType: "application/pdf",
               size: 256,
@@ -800,14 +1315,14 @@ describe("focused-rich-text allowlist", () => {
             attrs: {
               ...ALL_EXTRA_ATTRS,
               commandName: "review",
-              name: "review",
-              id: "cmd-1",
-              trigger: "$",
+              name: "EXTRA-REDUNDANT-NAME",
+              id: "EXTRA-REDUNDANT-ID",
+              trigger: "/",
               kind: "skill",
-              harnessId: "EXTRA-HARNESS",
-              path: "EXTRA-PATH",
-              description: "EXTRA-DESC",
+              path: "EXTRA-SKILL-PATH",
+              description: "EXTRA-SKILL-DESC",
               argumentHint: "EXTRA-HINT",
+              harnessId: "EXTRA-HARNESS",
             },
             text: "EXTRA-SC-TEXT",
             marks: STUFFED_MARKS,
@@ -822,9 +1337,7 @@ describe("focused-rich-text allowlist", () => {
             type: "slashCommand",
             attrs: {
               commandName: "review",
-              name: "review",
-              id: "cmd-1",
-              trigger: "$",
+              trigger: "/",
               kind: "skill",
             },
           },
@@ -845,11 +1358,11 @@ describe("focused-rich-text allowlist", () => {
                   ...ALL_EXTRA_ATTRS,
                   onMessageId: "m-1",
                   onBlockId: "b-1",
-                  emoji: "\u{1F44D}",
+                  emoji: "👍",
                 },
-                text: "EXTRA-RX-TEXT",
+                text: "EXTRA-PR-TEXT",
                 marks: STUFFED_MARKS,
-                content: [{ type: "text", text: "\u{1F44D}" }],
+                content: [{ type: "text", text: "👍" }],
               },
             ],
           },
@@ -866,9 +1379,9 @@ describe("focused-rich-text allowlist", () => {
                 attrs: {
                   onMessageId: "m-1",
                   onBlockId: "b-1",
-                  emoji: "\u{1F44D}",
+                  emoji: "👍",
                 },
-                content: [{ type: "text", text: "\u{1F44D}" }],
+                content: [{ type: "text", text: "👍" }],
               },
             ],
           },
@@ -876,23 +1389,23 @@ describe("focused-rich-text allowlist", () => {
       },
     },
     {
-      name: "personReaction (mixed degrades as unknown kind)",
+      name: "personReaction (mixed becomes unknown of copied children)",
       input: {
         type: "doc",
         content: [
           {
             type: "paragraph",
             content: [
+              { type: "text", text: "Nice " },
               {
                 type: "personReaction",
                 attrs: {
-                  onMessageId: "EXTRA-MSG",
-                  onBlockId: "EXTRA-BLK",
-                  emoji: "\u{1F44D}",
+                  onMessageId: "m-1",
+                  onBlockId: "b-1",
+                  emoji: "👍",
                 },
-                content: [{ type: "text", text: "\u{1F44D}" }],
+                content: [{ type: "text", text: "👍" }],
               },
-              { type: "text", text: " hello" },
             ],
           },
         ],
@@ -903,24 +1416,31 @@ describe("focused-rich-text allowlist", () => {
           {
             type: "paragraph",
             content: [
-              { type: "text", text: "\u{1F44D}" },
-              { type: "text", text: " hello" },
+              { type: "text", text: "Nice " },
+              {
+                type: "unknown",
+                content: [{ type: "text", text: "👍" }],
+              },
             ],
           },
         ],
       },
     },
     {
-      name: "unknown kind (block place becomes paragraph of visible text)",
+      name: "unknown kind (block place becomes unknown of copied children)",
       input: {
         type: "doc",
         content: [
           {
-            type: "heading",
-            attrs: { ...ALL_EXTRA_ATTRS, level: 2 },
+            type: "callout",
+            attrs: ALL_EXTRA_ATTRS,
+            text: "EXTRA-DIRECT-TEXT",
+            marks: STUFFED_MARKS,
             content: [
-              { type: "text", text: "Title ", marks: STUFFED_MARKS },
-              { type: "text", text: "text" },
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "Callout body" }],
+              },
             ],
           },
         ],
@@ -929,26 +1449,31 @@ describe("focused-rich-text allowlist", () => {
         type: "doc",
         content: [
           {
-            type: "paragraph",
-            content: [{ type: "text", text: "Title text" }],
+            type: "unknown",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "Callout body" }],
+              },
+            ],
           },
         ],
       },
     },
     {
-      name: "unknown kind (inline place becomes plain text)",
+      name: "unknown kind (inline place becomes unknown of copied children)",
       input: {
         type: "doc",
         content: [
           {
             type: "paragraph",
             content: [
+              { type: "text", text: "Before " },
               {
                 type: "customInline",
                 attrs: ALL_EXTRA_ATTRS,
-                content: [
-                  { type: "text", text: "inline", marks: STUFFED_MARKS },
-                ],
+                marks: STUFFED_MARKS,
+                content: [{ type: "text", text: "Inner" }],
               },
             ],
           },
@@ -959,220 +1484,371 @@ describe("focused-rich-text allowlist", () => {
         content: [
           {
             type: "paragraph",
-            content: [{ type: "text", text: "inline" }],
+            content: [
+              { type: "text", text: "Before " },
+              {
+                type: "unknown",
+                content: [{ type: "text", text: "Inner" }],
+              },
+            ],
           },
         ],
       },
     },
     {
-      name: "unknown kind (no text drops completely)",
+      name: "unknown kind (no children becomes empty unknown)",
       input: {
         type: "doc",
         content: [
           {
-            type: "customEmpty",
+            type: "emptyWidget",
             attrs: ALL_EXTRA_ATTRS,
+            marks: STUFFED_MARKS,
           },
         ],
       },
       expected: {
         type: "doc",
-        content: [],
+        content: [{ type: "unknown" }],
       },
     },
   ])("copies $name strictly by allowlist", ({ input, expected }) => {
-    expect(richTextCopy(input)).toEqual(expected);
+    const copy = richTextCopy(input);
+    expect(copy).toEqual(expected);
+    if (input.content?.[0]?.content?.[0]?.type === "personReaction") {
+      expect(personReactionOfContent(copy)).toEqual(
+        personReactionOfContent(input),
+      );
+    }
+  });
+
+  const artifactExpected = (
+    contextType: string,
+    artifactType: string,
+  ): Record<string, unknown> => ({
+    contextType,
+    id: `art-${contextType}-1`,
+    epicId: "epic-1",
+    path: `${contextType}:art-1`,
+    label: `Art ${contextType}`,
+    description: `Desc ${contextType}`,
+    artifactId: `art-${contextType}-1`,
+    artifactType,
   });
 
   it.each<{
     readonly contextType: string;
-    readonly expected: Record<string, unknown>;
+    readonly own: Record<string, unknown>;
+    readonly expected: Record<string, unknown> | null;
   }>([
     {
       contextType: "file",
+      own: {
+        id: "f-1",
+        path: "src/index.ts",
+        relPath: "src/index.ts",
+        absolutePath: "/repo/src/index.ts",
+      },
       expected: {
         contextType: "file",
-        id: "EXTRA-ID",
-        path: "EXTRA-PATH",
-        relPath: "EXTRA-RELPATH",
-        absolutePath: "EXTRA-ABSPATH",
+        id: "f-1",
+        path: "src/index.ts",
+        relPath: "src/index.ts",
+        absolutePath: "/repo/src/index.ts",
       },
     },
     {
       contextType: "folder",
+      own: {
+        id: "d-1",
+        path: "src/lib",
+        relPath: "src/lib",
+        absolutePath: "/repo/src/lib",
+      },
       expected: {
         contextType: "folder",
-        id: "EXTRA-ID",
-        path: "EXTRA-PATH",
-        relPath: "EXTRA-RELPATH",
-        absolutePath: "EXTRA-ABSPATH",
+        id: "d-1",
+        path: "src/lib",
+        relPath: "src/lib",
+        absolutePath: "/repo/src/lib",
       },
     },
     {
       contextType: "worktree",
+      own: {
+        id: "wt-1",
+        worktreePath: "/wt/feat",
+        path: "wt/feat",
+        label: "feat",
+        description: "feature wt",
+      },
       expected: {
         contextType: "worktree",
-        id: "EXTRA-ID",
-        worktreePath: "EXTRA-WTPATH",
-        path: "EXTRA-PATH",
-        label: "EXTRA-LABEL",
-        description: "EXTRA-DESC",
+        id: "wt-1",
+        worktreePath: "/wt/feat",
+        path: "wt/feat",
+        label: "feat",
+        description: "feature wt",
       },
     },
     {
       contextType: "git",
+      own: {
+        id: "git-1",
+        path: "git:against_commit:deadbeef",
+        gitType: "against_commit",
+        branchName: "main",
+        commitHash: "deadbeef",
+        label: "deadbeef",
+        description: "commit diff",
+      },
       expected: {
         contextType: "git",
-        id: "EXTRA-ID",
-        path: "EXTRA-PATH",
-        gitType: "EXTRA-GITTYPE",
-        branchName: "EXTRA-BRANCH",
-        commitHash: "EXTRA-COMMIT",
-        label: "EXTRA-LABEL",
-        description: "EXTRA-DESC",
+        id: "git-1",
+        path: "git:against_commit:deadbeef",
+        gitType: "against_commit",
+        branchName: "main",
+        commitHash: "deadbeef",
+        label: "deadbeef",
+        description: "commit diff",
       },
     },
     {
       contextType: "host",
+      own: {
+        id: "h-1",
+        hostId: "host-mac",
+        label: "MacBook",
+        description: "local host",
+      },
       expected: {
         contextType: "host",
-        id: "EXTRA-ID",
-        hostId: "EXTRA-HOSTID",
-        label: "EXTRA-LABEL",
-        description: "EXTRA-DESC",
+        id: "h-1",
+        hostId: "host-mac",
+        label: "MacBook",
+        description: "local host",
       },
     },
     {
       contextType: "browser-tab",
+      own: {
+        id: "bt-1",
+        tabId: "tab-9",
+        sessionId: "sess-3",
+        label: "Docs",
+        url: "https://docs.example.com",
+      },
       expected: {
         contextType: "browser-tab",
-        id: "EXTRA-ID",
-        tabId: "EXTRA-TABID",
-        sessionId: "EXTRA-SESSID",
-        label: "EXTRA-LABEL",
-        url: "EXTRA-URL",
+        id: "bt-1",
+        tabId: "tab-9",
+        sessionId: "sess-3",
+        label: "Docs",
+        url: "https://docs.example.com",
       },
     },
     {
       contextType: "github_pull_request",
+      own: {
+        organizationLogin: "acme",
+        repositoryName: "app",
+        issueNumber: 42,
+        githubHost: "git.corp.example",
+        url: "https://git.corp.example/acme/app/pull/42",
+        path: "github-pr:acme/app#42",
+        label: "PR #42",
+        description: "Open PR",
+      },
       expected: {
         contextType: "github_pull_request",
-        organizationLogin: "EXTRA-ORG",
-        repositoryName: "EXTRA-REPO",
-        issueNumber: 99999,
-        githubHost: "EXTRA-GHHOST",
-        url: "EXTRA-URL",
-        path: "EXTRA-PATH",
-        label: "EXTRA-LABEL",
-        description: "EXTRA-DESC",
+        organizationLogin: "acme",
+        repositoryName: "app",
+        issueNumber: 42,
+        githubHost: "git.corp.example",
+        url: "https://git.corp.example/acme/app/pull/42",
+        path: "github-pr:acme/app#42",
+        label: "PR #42",
+        description: "Open PR",
       },
     },
     {
       contextType: "github_issue",
+      own: {
+        organizationLogin: "acme",
+        repositoryName: "app",
+        issueNumber: 7,
+        githubHost: "github.com",
+        url: "https://github.com/acme/app/issues/7",
+        path: "github-issue:acme/app#7",
+        label: "Issue #7",
+        description: "Bug",
+      },
       expected: {
         contextType: "github_issue",
-        organizationLogin: "EXTRA-ORG",
-        repositoryName: "EXTRA-REPO",
-        issueNumber: 99999,
-        githubHost: "EXTRA-GHHOST",
-        url: "EXTRA-URL",
-        path: "EXTRA-PATH",
-        label: "EXTRA-LABEL",
-        description: "EXTRA-DESC",
+        organizationLogin: "acme",
+        repositoryName: "app",
+        issueNumber: 7,
+        githubHost: "github.com",
+        url: "https://github.com/acme/app/issues/7",
+        path: "github-issue:acme/app#7",
+        label: "Issue #7",
+        description: "Bug",
       },
     },
     {
       contextType: "epic",
+      own: {
+        id: "ep-1",
+        epicId: "ep-1",
+        path: "epic:ep-1",
+        label: "Epic One",
+        description: "Top epic",
+        relPath: "epics/ep-1",
+      },
       expected: {
         contextType: "epic",
-        id: "EXTRA-ID",
-        epicId: "EXTRA-EPICID",
-        path: "EXTRA-PATH",
-        relPath: "EXTRA-RELPATH",
-        label: "EXTRA-LABEL",
-        description: "EXTRA-DESC",
+        id: "ep-1",
+        epicId: "ep-1",
+        path: "epic:ep-1",
+        label: "Epic One",
+        description: "Top epic",
+        relPath: "epics/ep-1",
       },
     },
     {
       contextType: "chat",
+      own: {
+        id: "chat-1",
+        epicId: "ep-1",
+        path: "chat:ep-1/chat-1",
+        label: "Builder",
+        description: "chat desc",
+        chatId: "chat-1",
+      },
       expected: {
         contextType: "chat",
-        id: "EXTRA-ID",
-        epicId: "EXTRA-EPICID",
-        chatId: "EXTRA-CHATID",
-        path: "EXTRA-PATH",
-        label: "EXTRA-LABEL",
-        description: "EXTRA-DESC",
+        id: "chat-1",
+        epicId: "ep-1",
+        path: "chat:ep-1/chat-1",
+        label: "Builder",
+        description: "chat desc",
+        chatId: "chat-1",
       },
     },
     {
       contextType: "terminal-agent",
+      own: {
+        id: "ta-1",
+        epicId: "ep-1",
+        path: "terminal-agent:ta-1",
+        label: "Legacy agent",
+        description: "legacy",
+        terminalAgentId: "ta-1",
+      },
       expected: {
         contextType: "terminal-agent",
-        id: "EXTRA-ID",
-        epicId: "EXTRA-EPICID",
-        terminalAgentId: "EXTRA-TERMAGENTID",
-        path: "EXTRA-PATH",
-        label: "EXTRA-LABEL",
-        description: "EXTRA-DESC",
+        id: "ta-1",
+        epicId: "ep-1",
+        path: "terminal-agent:ta-1",
+        label: "Legacy agent",
+        description: "legacy",
+        terminalAgentId: "ta-1",
       },
     },
     {
       contextType: "terminal",
+      own: {
+        id: "term-1",
+        epicId: "ep-1",
+        path: "terminal:ep-1/term-1",
+        label: "zsh",
+        description: "shell",
+        terminalId: "term-1",
+      },
       expected: {
         contextType: "terminal",
-        id: "EXTRA-ID",
-        epicId: "EXTRA-EPICID",
-        terminalId: "EXTRA-TERMID",
-        path: "EXTRA-PATH",
-        label: "EXTRA-LABEL",
-        description: "EXTRA-DESC",
+        id: "term-1",
+        epicId: "ep-1",
+        path: "terminal:ep-1/term-1",
+        label: "zsh",
+        description: "shell",
+        terminalId: "term-1",
       },
     },
     {
       contextType: "bot",
+      own: {
+        epicId: "ep-1",
+        botId: "bot-1",
+        botTrunkChatId: "trunk-1",
+        path: "bot:bot-1",
+        label: "Reviewer",
+        description: "bot desc",
+      },
       expected: {
         contextType: "bot",
-        epicId: "EXTRA-EPICID",
-        botId: "EXTRA-BOTID",
-        botTrunkChatId: "EXTRA-BOTTRUNKID",
-        path: "EXTRA-PATH",
-        label: "EXTRA-LABEL",
-        description: "EXTRA-DESC",
+        epicId: "ep-1",
+        botId: "bot-1",
+        botTrunkChatId: "trunk-1",
+        path: "bot:bot-1",
+        label: "Reviewer",
+        description: "bot desc",
       },
     },
+    ...(["spec", "ticket", "story", "review", "html", "canvas"] as const).map(
+      (kind) => ({
+        contextType: kind,
+        own: {
+          id: `art-${kind}-1`,
+          epicId: "epic-1",
+          path: `${kind}:art-1`,
+          label: `Art ${kind}`,
+          description: `Desc ${kind}`,
+          artifactId: `art-${kind}-1`,
+          artifactType: kind,
+        },
+        expected: artifactExpected(kind, kind),
+      }),
+    ),
     {
-      contextType: "spec",
-      expected: {
-        contextType: "spec",
-        id: "EXTRA-ID",
-        epicId: "EXTRA-EPICID",
-        artifactId: "EXTRA-ARTID",
-        artifactType: "EXTRA-ARTTYPE",
-        relPath: "EXTRA-RELPATH",
-        path: "EXTRA-PATH",
-        label: "EXTRA-LABEL",
-        description: "EXTRA-DESC",
+      contextType: "file-artifact",
+      own: {
+        id: "art-file-artifact-1",
+        epicId: "epic-1",
+        path: "file-artifact:art-1",
+        label: "Art file-artifact",
+        description: "Desc file-artifact",
+        artifactId: "art-file-artifact-1",
+        artifactType: "file",
       },
+      expected: artifactExpected("file-artifact", "file"),
     },
     {
       contextType: "weird",
-      expected: {},
+      own: {},
+      expected: null,
     },
   ])(
     "copies mention context $contextType keeping only its own attributes",
-    ({ contextType, expected }) => {
+    ({ contextType, own, expected }) => {
       const input: JsonContent = {
         type: "doc",
         content: [
           {
             type: "mention",
-            attrs: { ...ALL_MENTION_ATTR_EXTRAS, contextType },
+            attrs: {
+              ...ALL_MENTION_ATTR_EXTRAS,
+              ...own,
+              contextType,
+            },
+            text: "EXTRA-MENTION-TEXT",
+            marks: STUFFED_MARKS,
+            content: [{ type: "text", text: "EXTRA-MENTION-CHILD" }],
           },
         ],
       };
       const expectedNode: JsonContent =
-        Object.keys(expected).length === 0
+        expected === null
           ? { type: "mention" }
           : { type: "mention", attrs: expected };
       expect(richTextCopy(input)).toEqual({
@@ -1181,9 +1857,283 @@ describe("focused-rich-text allowlist", () => {
       });
     },
   );
+});
+
+describe("focused-rich-text review regression probes", () => {
+  it("keeps heading and projects unknown wrapper children without leaking hardBreak or attachmentGroup prose", () => {
+    const sharedChildren: JsonContent[] = [
+      { type: "text", text: "Title" },
+      {
+        type: "hardBreak",
+        content: [{ type: "text", text: "PRIVATE-BREAK" }],
+      },
+      {
+        type: "attachmentGroup",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "PRIVATE-GROUP" },
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "img-nested",
+                  fileName: "nested.png",
+                  mimeType: "image/png",
+                  hash: HASH_A,
+                },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: "mention",
+        attrs: {
+          contextType: "file",
+          id: "f-idx",
+          path: "index.ts",
+          relPath: "index.ts",
+        },
+      },
+    ];
+
+    const expectedChildren: JsonContent[] = [
+      { type: "text", text: "Title" },
+      { type: "hardBreak" },
+      {
+        type: "attachmentGroup",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "img-nested",
+                  fileName: "nested.png",
+                  mimeType: "image/png",
+                  hash: HASH_A,
+                },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: "mention",
+        attrs: {
+          contextType: "file",
+          id: "f-idx",
+          path: "index.ts",
+          relPath: "index.ts",
+        },
+      },
+    ];
+
+    const headingCopy = richTextCopy({
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 2 }, content: sharedChildren },
+      ],
+    });
+    expect(headingCopy).toEqual({
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 2 }, content: expectedChildren },
+      ],
+    });
+    expect(JSON.stringify(headingCopy)).not.toContain("PRIVATE-BREAK");
+    expect(JSON.stringify(headingCopy)).not.toContain("PRIVATE-GROUP");
+
+    const calloutCopy = richTextCopy({
+      type: "doc",
+      content: [{ type: "callout", content: sharedChildren }],
+    });
+    expect(calloutCopy).toEqual({
+      type: "doc",
+      content: [{ type: "unknown", content: expectedChildren }],
+    });
+    expect(JSON.stringify(calloutCopy)).not.toContain("PRIVATE-BREAK");
+    expect(JSON.stringify(calloutCopy)).not.toContain("PRIVATE-GROUP");
+  });
+
+  it("keeps one slash command spelling, drops invalid image size/eligibility, drops spec relPath, and keeps epic/file relPath", () => {
+    const slashWithCommandName = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "slashCommand",
+          attrs: {
+            commandName: "review",
+            name: "PRIVATE-NAME",
+            id: "PRIVATE-ID",
+            trigger: "PRIVATE-TRIG",
+          },
+        },
+      ],
+    });
+    expect(slashWithCommandName).toEqual({
+      type: "doc",
+      content: [
+        {
+          type: "slashCommand",
+          attrs: { commandName: "review" },
+        },
+      ],
+    });
+    const slashJson = JSON.stringify(slashWithCommandName);
+    expect(slashJson).not.toContain("PRIVATE-NAME");
+    expect(slashJson).not.toContain("PRIVATE-ID");
+    expect(slashJson).not.toContain("PRIVATE-TRIG");
+
+    const slashFallbackName = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "slashCommand",
+          attrs: {
+            commandName: "",
+            name: "review",
+            id: "PRIVATE-ID",
+          },
+        },
+      ],
+    });
+    expect(slashFallbackName).toEqual({
+      type: "doc",
+      content: [
+        {
+          type: "slashCommand",
+          attrs: { name: "review" },
+        },
+      ],
+    });
+    expect(JSON.stringify(slashFallbackName)).not.toContain("PRIVATE-ID");
+
+    const imageCopy = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "imageAttachment",
+          attrs: {
+            id: "img-1",
+            hash: HASH_A,
+            size: "PRIVATE-SIZE",
+            byHashEligible: "PRIVATE-ELIG",
+          },
+        },
+      ],
+    });
+    expect(imageCopy).toEqual({
+      type: "doc",
+      content: [
+        {
+          type: "imageAttachment",
+          attrs: { id: "img-1", hash: HASH_A },
+        },
+      ],
+    });
+    expect(JSON.stringify(imageCopy)).not.toContain("PRIVATE-SIZE");
+    expect(JSON.stringify(imageCopy)).not.toContain("PRIVATE-ELIG");
+
+    const specCopy = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "mention",
+          attrs: {
+            contextType: "spec",
+            artifactId: "spec-1",
+            artifactType: "spec",
+            epicId: "epic-1",
+            relPath: "PRIVATE-REL",
+          },
+        },
+      ],
+    });
+    expect(JSON.stringify(specCopy)).not.toContain("PRIVATE-REL");
+
+    const epicAndFileCopy = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "mention",
+          attrs: {
+            contextType: "epic",
+            epicId: "epic-1",
+            relPath: "epics/epic-1",
+          },
+        },
+        {
+          type: "mention",
+          attrs: {
+            contextType: "file",
+            id: "f-1",
+            relPath: "src/app.ts",
+          },
+        },
+      ],
+    });
+    expect(epicAndFileCopy.content?.[0]?.attrs?.["relPath"]).toBe(
+      "epics/epic-1",
+    );
+    expect(epicAndFileCopy.content?.[1]?.attrs?.["relPath"]).toBe("src/app.ts");
+  });
+
+  it("keeps valid orderedList start and type and drops invalid type", () => {
+    const valid = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "orderedList",
+          attrs: { start: 3, type: "A" },
+          content: [
+            {
+              type: "listItem",
+              content: [
+                { type: "paragraph", content: [{ type: "text", text: "One" }] },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(valid.content?.[0]?.attrs).toEqual({ start: 3, type: "A" });
+
+    const invalidType = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "orderedList",
+          attrs: { start: 3, type: "Z" },
+          content: [],
+        },
+      ],
+    });
+    expect(invalidType.content?.[0]?.attrs).toEqual({ start: 3 });
+  });
+
+  it("keeps a digit-string size on fileAttachment", () => {
+    const copy = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "fileAttachment",
+          attrs: {
+            id: "fa-legacy",
+            hash: HASH_B,
+            fileName: "notes.txt",
+            mediaType: "text/plain",
+            size: "256",
+          },
+        },
+      ],
+    });
+    expect(copy.content?.[0]?.attrs?.["size"]).toBe("256");
+  });
 
   it("strips skill chip harness/path/description/argumentHint, cross-context mention attrs, misplaced text/children, and unrecognized reply quotes", () => {
-    // (a) skill chip
     const skillCopy = richTextCopy({
       type: "doc",
       content: [
@@ -1212,23 +2162,16 @@ describe("focused-rich-text allowlist", () => {
       type: "slashCommand",
       attrs: {
         commandName: "review",
-        name: "review",
-        id: "skill-1",
         trigger: "/",
         kind: "skill",
       },
     });
     const skillJson = JSON.stringify(skillCopy);
-    for (const marker of [
-      "PRIVATE-HARNESS",
-      "PRIVATE-SKILL-PATH",
-      "PRIVATE-DESC",
-      "PRIVATE-HINT",
-    ]) {
-      expect(skillJson).not.toContain(marker);
-    }
+    expect(skillJson).not.toContain("PRIVATE-HARNESS");
+    expect(skillJson).not.toContain("PRIVATE-SKILL-PATH");
+    expect(skillJson).not.toContain("PRIVATE-DESC");
+    expect(skillJson).not.toContain("PRIVATE-HINT");
 
-    // (b) file mention with cross-context attrs
     const fileMentionCopy = richTextCopy({
       type: "doc",
       content: [
@@ -1239,7 +2182,9 @@ describe("focused-rich-text allowlist", () => {
               type: "mention",
               attrs: {
                 contextType: "file",
+                id: "file-1",
                 path: "src/app.ts",
+                relPath: "src/app.ts",
                 worktreePath: "PRIVATE-WT",
                 sessionId: "PRIVATE-SESSION",
                 botTrunkChatId: "PRIVATE-TRUNK",
@@ -1249,20 +2194,20 @@ describe("focused-rich-text allowlist", () => {
         },
       ],
     });
-    const fileJson = JSON.stringify(fileMentionCopy);
-    expect(fileJson).not.toContain("PRIVATE-WT");
-    expect(fileJson).not.toContain("PRIVATE-SESSION");
-    expect(fileJson).not.toContain("PRIVATE-TRUNK");
+    const fileMentionJson = JSON.stringify(fileMentionCopy);
+    expect(fileMentionJson).not.toContain("PRIVATE-WT");
+    expect(fileMentionJson).not.toContain("PRIVATE-SESSION");
+    expect(fileMentionJson).not.toContain("PRIVATE-TRUNK");
 
-    // (c) paragraph with own text/marks, and hardBreak with child text
     const misplacedCopy = richTextCopy({
       type: "doc",
       content: [
         {
           type: "paragraph",
           text: "PRIVATE-PARA",
-          marks: [{ type: "link", attrs: { href: "https://PRIVATE-LINK" } }],
+          marks: [{ type: "link", attrs: { href: "https://private.example" } }],
           content: [
+            { type: "text", text: "Visible" },
             {
               type: "hardBreak",
               content: [{ type: "text", text: "PRIVATE-BR" }],
@@ -1273,44 +2218,50 @@ describe("focused-rich-text allowlist", () => {
     });
     const misplacedJson = JSON.stringify(misplacedCopy);
     expect(misplacedJson).not.toContain("PRIVATE-PARA");
-    expect(misplacedJson).not.toContain("PRIVATE-LINK");
+    expect(misplacedJson).not.toContain("private.example");
     expect(misplacedJson).not.toContain("PRIVATE-BR");
 
-    // (d) courierReplyTo only on recognized leading reply
-    const plainLeadQuote = richTextCopy({
+    const plainFirstPara = richTextCopy({
       type: "doc",
       content: [
         {
           type: "blockquote",
           attrs: {
-            courierReplyTo: { kind: "message", messageId: "PRIVATE-PLAIN-Q" },
+            courierReplyTo: { kind: "message", messageId: "PRIVATE-M1" },
           },
           content: [
             {
               type: "paragraph",
-              content: [{ type: "text", text: "Not bold" }],
+              content: [{ type: "text", text: "Not bold author" }],
             },
-            { type: "paragraph", content: [{ type: "text", text: "Body" }] },
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Body" }],
+            },
           ],
         },
       ],
     });
-    expect(plainLeadQuote.content?.[0]?.attrs).toBeUndefined();
-    expect(JSON.stringify(plainLeadQuote)).not.toContain("PRIVATE-PLAIN-Q");
+    expect(JSON.stringify(plainFirstPara)).not.toContain("PRIVATE-M1");
+    expect(plainFirstPara.content?.[0]?.attrs).toBeUndefined();
 
-    const codeInLeadQuote = richTextCopy({
+    const boldThenCodeBlock = richTextCopy({
       type: "doc",
       content: [
         {
           type: "blockquote",
           attrs: {
-            courierReplyTo: { kind: "message", messageId: "PRIVATE-CODE-Q" },
+            courierReplyTo: { kind: "block", blockId: "PRIVATE-B2" },
           },
           content: [
             {
               type: "paragraph",
               content: [
-                { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+                {
+                  type: "text",
+                  text: "Dana Okafor",
+                  marks: [{ type: "bold" }],
+                },
               ],
             },
             {
@@ -1321,10 +2272,10 @@ describe("focused-rich-text allowlist", () => {
         },
       ],
     });
-    expect(codeInLeadQuote.content?.[0]?.attrs).toBeUndefined();
-    expect(JSON.stringify(codeInLeadQuote)).not.toContain("PRIVATE-CODE-Q");
+    expect(JSON.stringify(boldThenCodeBlock)).not.toContain("PRIVATE-B2");
+    expect(boldThenCodeBlock.content?.[0]?.attrs).toBeUndefined();
 
-    const recognizedLeadQuote = richTextCopy({
+    const recognizedReply = richTextCopy({
       type: "doc",
       content: [
         {
@@ -1336,40 +2287,23 @@ describe("focused-rich-text allowlist", () => {
             {
               type: "paragraph",
               content: [
-                { type: "text", text: "Dana", marks: [{ type: "bold" }] },
+                {
+                  type: "text",
+                  text: "Dana Okafor",
+                  marks: [{ type: "bold" }],
+                },
               ],
             },
-            { type: "paragraph", content: [{ type: "text", text: "Body" }] },
-          ],
-        },
-      ],
-    });
-    expect(recognizedLeadQuote.content?.[0]?.attrs).toEqual({
-      courierReplyTo: { kind: "message", messageId: "m-valid" },
-    });
-
-    // Reaction helper parity on whole reaction copy
-    const reactionDoc: JsonContent = {
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [
             {
-              type: "personReaction",
-              attrs: {
-                onMessageId: "m-1",
-                onBlockId: "b-1",
-                emoji: "\u{1F44D}",
-              },
-              content: [{ type: "text", text: "\u{1F44D}" }],
+              type: "paragraph",
+              content: [{ type: "text", text: "Quoted message" }],
             },
           ],
         },
       ],
-    };
-    expect(personReactionOfContent(richTextCopy(reactionDoc))).toEqual(
-      personReactionOfContent(reactionDoc),
-    );
+    });
+    expect(recognizedReply.content?.[0]?.attrs).toEqual({
+      courierReplyTo: { kind: "message", messageId: "m-valid" },
+    });
   });
 });

@@ -10,11 +10,15 @@
  */
 
 import { fireEvent } from "@testing-library/react";
-import { Editor } from "@tiptap/core";
+import { Editor, getSchema } from "@tiptap/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { jsonContentToMarkdown } from "@traycer/protocol/common/json-content-serializer";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import {
+  FOCUSED_MENTION_ATTRIBUTES,
+  FOCUSED_NODE_ATTRIBUTES,
+  richTextCopy,
+} from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import { buildComposerExtensions } from "@/components/chat/composer/editor/editor-config";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { courierReplyQuoteOf } from "@/components/courier/courier-reply-quote";
@@ -27,6 +31,7 @@ import {
   readComposerContentFromClipboardData,
 } from "@/lib/composer/composer-clipboard";
 import { normalizeComposerContent } from "@/lib/composer/composer-content-normalizer";
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 
 const VALID_HASH = "a".repeat(64);
@@ -498,5 +503,236 @@ describe("focused-rich-text app actions parity", () => {
         editAndSubmit(doc),
       );
     }
+  });
+
+  it("drops every schema and generated attribute not declared for a kind when stuffed with a marker", () => {
+    expect(FOCUSED_NODE_ATTRIBUTES).toBeDefined();
+    expect(FOCUSED_MENTION_ATTRIBUTES).toBeDefined();
+
+    const schema = getSchema(
+      buildComposerExtensions({
+        pickerStore: createComposerPickerStore(),
+        getPlaceholder: () => "test",
+        onSubmit: { current: () => undefined },
+        slashProviderId: "claude",
+        getHasPastedImageBytes: () => null,
+        getIngestPastedComposerImages: () => null,
+      }),
+    );
+
+    const allAttrNames = new Set<string>();
+    for (const nodeType of Object.values(schema.nodes)) {
+      for (const name of Object.keys(nodeType.spec.attrs ?? {})) {
+        allAttrNames.add(name);
+      }
+    }
+    for (const markType of Object.values(schema.marks)) {
+      for (const name of Object.keys(markType.spec.attrs ?? {})) {
+        allAttrNames.add(name);
+      }
+    }
+    for (const attrs of Object.values(FOCUSED_NODE_ATTRIBUTES)) {
+      for (const name of Object.keys(attrs)) allAttrNames.add(name);
+    }
+    for (const attrs of Object.values(FOCUSED_MENTION_ATTRIBUTES)) {
+      for (const name of Object.keys(attrs)) allAttrNames.add(name);
+    }
+    const generatedKey = `x${crypto.randomUUID()}`;
+    allAttrNames.add(generatedKey);
+
+    const MARKER = "PRIVATE-STUFF";
+    const stuffedBase: Record<string, unknown> = {};
+    for (const name of allAttrNames) {
+      stuffedBase[name] = MARKER;
+    }
+
+    const structuralKinds = [
+      "paragraph",
+      "hardBreak",
+      "bulletList",
+      "listItem",
+      "blockquote",
+      "attachmentGroup",
+    ] as const;
+
+    for (const kind of structuralKinds) {
+      const copied = richTextCopy({
+        type: "doc",
+        content: [{ type: kind, attrs: { ...stuffedBase } }],
+      });
+      const copiedAttrs = copied.content?.[0]?.attrs ?? {};
+      expect(Object.keys(copiedAttrs), kind).toEqual([]);
+      expect(JSON.stringify(copied), kind).not.toContain(MARKER);
+    }
+
+    for (const [kind, checks] of Object.entries(FOCUSED_NODE_ATTRIBUTES)) {
+      const copied = richTextCopy({
+        type: "doc",
+        content: [{ type: kind, attrs: { ...stuffedBase } }],
+      });
+      const copiedAttrs = copied.content?.[0]?.attrs ?? {};
+      for (const [key, value] of Object.entries(copiedAttrs)) {
+        expect(Object.hasOwn(checks, key), `${kind}.${key}`).toBe(true);
+        if (value === MARKER) {
+          expect(checks[key]?.(MARKER), `${kind}.${key} check`).toBe(true);
+        }
+      }
+      expect(
+        copiedAttrs[generatedKey],
+        `${kind} generated key`,
+      ).toBeUndefined();
+    }
+
+    for (const [contextType, checks] of Object.entries(
+      FOCUSED_MENTION_ATTRIBUTES,
+    )) {
+      const copied = richTextCopy({
+        type: "doc",
+        content: [
+          {
+            type: "mention",
+            attrs: { ...stuffedBase, contextType },
+          },
+        ],
+      });
+      const copiedAttrs = copied.content?.[0]?.attrs ?? {};
+      for (const [key, value] of Object.entries(copiedAttrs)) {
+        if (key === "contextType") continue;
+        expect(
+          Object.hasOwn(checks, key),
+          `mention:${contextType}.${key}`,
+        ).toBe(true);
+        if (value === MARKER) {
+          expect(
+            checks[key]?.(MARKER),
+            `mention:${contextType}.${key} check`,
+          ).toBe(true);
+        }
+      }
+      expect(
+        copiedAttrs[generatedKey],
+        `mention:${contextType} generated key`,
+      ).toBeUndefined();
+    }
+  });
+
+  it("preserves Copy, Find, and gallery images for heading and unknown wrapper without leaking hidden prose", () => {
+    const sharedChildren: JsonContent[] = [
+      { type: "text", text: "Title" },
+      {
+        type: "hardBreak",
+        content: [{ type: "text", text: "PRIVATE-BREAK" }],
+      },
+      {
+        type: "attachmentGroup",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "PRIVATE-GROUP" },
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "img-nested",
+                  fileName: "nested.png",
+                  mimeType: "image/png",
+                  hash: VALID_HASH,
+                  size: 256,
+                },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: "mention",
+        attrs: {
+          contextType: "file",
+          id: "f-idx",
+          path: "index.ts",
+          relPath: "index.ts",
+        },
+      },
+    ];
+
+    const headingDoc: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 2 }, content: sharedChildren },
+      ],
+    };
+    const calloutDoc: JsonContent = {
+      type: "doc",
+      content: [{ type: "callout", content: sharedChildren }],
+    };
+
+    for (const [label, doc] of [
+      ["heading", headingDoc],
+      ["unknown callout", calloutDoc],
+    ] as const) {
+      const copied = richTextCopy(doc);
+      expect(composerClipboardPlainText(copied), `${label} clipboard`).toBe(
+        composerClipboardPlainText(doc),
+      );
+      expect(composerDisplayPlainText(copied), `${label} display`).toBe(
+        composerDisplayPlainText(doc),
+      );
+      const origImages = collectImageAtoms(doc);
+      const copyImages = collectImageAtoms(copied);
+      expect(copyImages, `${label} gallery images`).toEqual(origImages);
+      expect(copyImages.map((atom) => atom.fileName)).toEqual(["nested.png"]);
+      expect(JSON.stringify(copied), `${label} no break leak`).not.toContain(
+        "PRIVATE-BREAK",
+      );
+      expect(JSON.stringify(copied), `${label} no group leak`).not.toContain(
+        "PRIVATE-GROUP",
+      );
+    }
+  });
+
+  it("preserves orderedList type and start through real paste handler and edit normalization", () => {
+    const seedEditor = createTestEditor();
+    seedEditor.commands.setContent(
+      '<ol type="A" start="3"><li><p>Alpha third</p></li></ol>',
+    );
+    const listDoc = seedEditor.getJSON();
+    expect(listDoc.content?.[0]?.attrs).toMatchObject({
+      start: 3,
+      type: "A",
+    });
+
+    const copied = richTextCopy(listDoc);
+
+    function pasteAndSubmit(doc: JsonContent): JsonContent {
+      const editor = createTestEditor();
+      const plain = composerClipboardPlainText(doc);
+      const html = buildComposerClipboardHtml(doc, plain);
+      const clipboardData = {
+        files: [],
+        types: ["text/html", "text/plain"],
+        items: [],
+        getData: (type: string) =>
+          type === "text/html" ? html : type === "text/plain" ? plain : "",
+      };
+      const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
+      expect(notCancelled).toBe(false);
+      return buildSubmittedChatJSONContent(editor.getJSON(), null);
+    }
+
+    function editAndSubmit(doc: JsonContent): JsonContent {
+      const editor = createTestEditor();
+      editor.commands.setContent(normalizeComposerContent(doc));
+      return buildSubmittedChatJSONContent(editor.getJSON(), null);
+    }
+
+    const origPasted = pasteAndSubmit(listDoc);
+    const copyPasted = pasteAndSubmit(copied);
+    expect(copyPasted).toEqual(origPasted);
+    expect(copyPasted.content?.[0]?.attrs).toEqual({ start: 3, type: "A" });
+
+    const origEdited = editAndSubmit(listDoc);
+    const copyEdited = editAndSubmit(copied);
+    expect(copyEdited).toEqual(origEdited);
+    expect(copyEdited.content?.[0]?.attrs).toEqual({ start: 3, type: "A" });
   });
 });
