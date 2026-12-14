@@ -491,7 +491,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         )}
         {/* While every row is a placeholder no row carries the cards. */}
         <CourierStandalonePullRequestCards />
-        {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+        {courierSkin ? <CourierListFoot /> : CHAT_TIMELINE_LIST_FOOTER}
       </>
     ),
     [courierSkin, setupRows],
@@ -1199,20 +1199,27 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 });
 
 /**
- * The gap below a row of a bot's conversation: a run's end stands apart, and
- * anything else, a split turn's inner boundary included, is the `gap-2` the
- * turn has between items when it is drawn whole. A run never ends mid-turn.
- * A row ending on a bubble takes the same gap: a bubble's actions take no
- * room off a touch screen, and the float on its bottom edge hangs into the
- * 8px under it, inside its own row, which paints nothing outside its box.
- * A phone's rows stand closer.
+ * The gaps around a row of a bot's conversation. Under every row is the
+ * `gap-2` a turn has between items when it is drawn whole, a split turn's
+ * inner boundary included; a bubble's actions take no room off a touch
+ * screen, and the float on its bottom edge hangs into those 8px, inside its
+ * own row, which paints nothing outside its box. A new run stands apart by
+ * more, above the row that follows a run's end, so a run that grows leaves
+ * every row already drawn as it was. The list's foot keeps the same room
+ * under the last run ({@link CourierListFoot}). A phone's runs stand closer.
  */
-function courierRowBottomPaddingClassName(
-  endsRun: boolean,
+function courierRowPaddingClassName(
+  afterRunEnd: boolean,
   phone: boolean,
 ): string {
-  if (phone) return endsRun ? "pb-3.75" : "pb-2";
-  return endsRun ? "pb-4.5" : "pb-2";
+  if (!afterRunEnd) return "pb-2";
+  return phone ? "pt-1.75 pb-2" : "pt-2.5 pb-2";
+}
+
+/** The room under a bot conversation's last run, as a new run has above it. */
+function CourierListFoot() {
+  const phone = useIsMobileViewport();
+  return <div aria-hidden="true" className={phone ? "h-1.75" : "h-2.5"} />;
 }
 
 /**
@@ -1293,8 +1300,8 @@ const COURIER_CARD_RUN_TIME_CLASSNAME =
 /**
  * One row of a bot's conversation: the reading column, the day separator that
  * opens a day, the pull requests its turn opened that no bubble followed, and
- * the time under a run of cards it ends, at the gap below it that
- * {@link courierRowBottomPaddingClassName} gives. The first drawn row also
+ * the time under a run of cards it ends, at the gaps around it that
+ * {@link courierRowPaddingClassName} gives. The first drawn row also
  * carries, above it, the pull requests of turns before it the view draws
  * nothing of.
  *
@@ -1336,7 +1343,7 @@ function CourierTimelineRow({
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         "mx-auto box-content flex w-[calc(100%-2rem)] flex-col rounded-lg px-4 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
-        courierRowBottomPaddingClassName(marks.runEnd.has(rowKey), phone),
+        courierRowPaddingClassName(marks.afterRunEnd.has(rowKey), phone),
         readingWidth.className,
         highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
         chatTimelineRowSizeHintClassName(message.role),

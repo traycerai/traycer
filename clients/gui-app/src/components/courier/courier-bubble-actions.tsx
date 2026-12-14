@@ -107,6 +107,9 @@ const BUBBLE_BOX = "[data-courier-bubble-box]";
  */
 const ROW_BOX = "[data-courier-row-box]";
 
+/** The row itself, which paints nothing outside its own box. */
+const ROW = "[data-row-key]";
+
 /**
  * Set on the pane while a menu opened from a bubble's actions is open there:
  * that bubble's actions stay shown, and no other bubble's show from the
@@ -346,7 +349,10 @@ function stripWidthBeside(line: HTMLElement): number {
 
 /**
  * Stands the strip 8px beside the bubble and centred on it, or, for a bubble
- * taller than the part of it in view, centred on that part.
+ * taller than the part of it in view, centred on that part. It stays wholly
+ * inside its own row, which paints nothing outside its box, so a click on a
+ * button shown here never lands on the next row; where the part of the row
+ * in view is shorter than the strip, the strip is not shown.
  */
 function placeBeside(
   line: HTMLElement,
@@ -369,9 +375,14 @@ function placeBeside(
     line.style.right = "";
   }
   let centre = (b.top + b.bottom) / 2;
+  const half = (rem * 1.75 * scale) / 2;
+  const row = line.closest(ROW)?.getBoundingClientRect() ?? null;
+  let room = {
+    top: row?.top ?? Number.NEGATIVE_INFINITY,
+    bottom: row?.bottom ?? Number.POSITIVE_INFINITY,
+  };
   if (scroller !== null) {
     const view = visibleTranscript(scroller);
-    const half = (rem * 1.75 * scale) / 2;
     const top = Math.max(b.top, view.top);
     const bottom = Math.min(b.bottom, view.bottom);
     if (bottom > top) {
@@ -383,7 +394,16 @@ function placeBeside(
           : (top + bottom) / 2;
       centre = Math.min(Math.max(centre, view.top + half), view.bottom - half);
     }
+    room = {
+      top: Math.max(room.top, view.top),
+      bottom: Math.min(room.bottom, view.bottom),
+    };
   }
+  const fits = room.bottom - room.top >= 2 * half;
+  if (fits) {
+    centre = Math.min(Math.max(centre, room.top + half), room.bottom - half);
+  }
+  line.style.visibility = fits ? "" : "hidden";
   line.style.top = `${(centre - h.top) / scale}px`;
 }
 
@@ -391,6 +411,7 @@ function clearPlace(line: HTMLElement): void {
   line.style.left = "";
   line.style.right = "";
   line.style.top = "";
+  line.style.visibility = "";
 }
 
 /** The part of the list in view: above the message box over its foot. */

@@ -33,8 +33,12 @@ export interface CourierThreadMarks {
   readonly botBubbleTime: ReadonlyMap<string, CourierBubbleTime>;
   /** Each of the person's bubbles' time, by message id. */
   readonly personBubbleTime: ReadonlyMap<string, CourierBubbleTime>;
-  /** List key of the item each run ends on. */
-  readonly runEnd: ReadonlySet<string>;
+  /**
+   * List key of the item drawn right after each run's end: the room that
+   * sets a new run apart stands above it, so a run that grows changes
+   * nothing already drawn.
+   */
+  readonly afterRunEnd: ReadonlySet<string>;
   /**
    * Whether another person wrote in the chat: a member other than the viewer,
    * or someone in Slack. Only then does a run show who wrote it.
@@ -113,6 +117,7 @@ interface MutableMarks {
   readonly dayBefore: Map<string, string>;
   readonly botBubbleTime: Map<string, CourierBubbleTime>;
   readonly personBubbleTime: Map<string, CourierBubbleTime>;
+  /** List key of the item each run ends on. */
   readonly runEnd: Set<string>;
   readonly cardRunTime: Map<string, string>;
   readonly group: boolean;
@@ -502,5 +507,19 @@ export function courierThreadMarks(
     }
   }
   closeRun(walk.run, marks);
-  return marks;
+  const afterRunEnd = new Set<string>();
+  for (let at = 1; at < rows.length; at += 1) {
+    if (marks.runEnd.has(rows[at - 1].key)) afterRunEnd.add(rows[at].key);
+  }
+  return {
+    dayBefore: marks.dayBefore,
+    botBubbleTime: marks.botBubbleTime,
+    personBubbleTime: marks.personBubbleTime,
+    afterRunEnd,
+    group: marks.group,
+    authorStart: marks.authorStart,
+    otherPersonRows: marks.otherPersonRows,
+    cardRunTime: marks.cardRunTime,
+    unreadFrom: marks.unreadFrom,
+  };
 }
