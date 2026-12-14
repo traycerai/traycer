@@ -6,6 +6,7 @@ import {
   bootShell as shell,
   useBootHarness,
   WORDS,
+  UNTIL_SETTLED,
 } from "./boot-harness";
 
 // An approval to discard covers only the work it was given for. Window A holds
@@ -32,7 +33,7 @@ describe("new words on the same Epic after the person approved discarding", () =
       () => {
         expect(shell.pendingDialogs).toHaveLength(1);
       },
-      { timeout: 3_000 },
+      UNTIL_SETTLED,
     );
     expect(a.quitQuestions).toHaveLength(1);
     // The approved edits sync, then the person types new words on Epic X.
@@ -44,7 +45,7 @@ describe("new words on the same Epic after the person approved discarding", () =
       () => {
         expect(shell.pendingDialogs).toHaveLength(2);
       },
-      { timeout: 3_000 },
+      UNTIL_SETTLED,
     );
     expect(shell.dialogCalls.at(-1)).toMatchObject({
       message: "Traycer could not check for unsaved changes.",
@@ -67,7 +68,7 @@ describe("new words on the same Epic after the person approved discarding", () =
       () => {
         expect(a.heldCount).toBe(1);
       },
-      { timeout: 3_000 },
+      UNTIL_SETTLED,
     );
     // The person approves and, the instant after, types new words on Epic X:
     // every read from then on finds them.
@@ -78,7 +79,7 @@ describe("new words on the same Epic after the person approved discarding", () =
       () => {
         expect(a.quitQuestions.length > 1 || a.window.isDestroyed()).toBe(true);
       },
-      { timeout: 3_000 },
+      UNTIL_SETTLED,
     );
     // Teardown may only follow the last answer.
     expect(shell.captureStarted).toBe(0);
@@ -88,7 +89,7 @@ describe("new words on the same Epic after the person approved discarding", () =
       () => {
         expect(a.heldCount).toBe(1);
       },
-      { timeout: 3_000 },
+      UNTIL_SETTLED,
     );
     await a.answerHeld("userCancelled");
     // A close made while the refused one is still finishing only joins it, so
@@ -98,7 +99,7 @@ describe("new words on the same Epic after the person approved discarding", () =
         a.window.close();
         expect(a.heldCount).toBe(1);
       },
-      { timeout: 3_000 },
+      UNTIL_SETTLED,
     );
 
     expect(shell.captureStarted).toBe(0);
@@ -121,7 +122,7 @@ describe("new words on the same Epic after the person approved discarding", () =
       () => {
         expect(shell.pendingDialogs).toHaveLength(1);
       },
-      { timeout: 3_000 },
+      UNTIL_SETTLED,
     );
     await a.push([]);
     shell.pendingDialogs[0].resolve({ response: 0 });
@@ -144,7 +145,7 @@ describe("new words on the same Epic after the person approved discarding", () =
       () => {
         expect(shell.profileCaptures).toEqual([a.window.windowId]);
       },
-      { timeout: 3_000 },
+      UNTIL_SETTLED,
     );
     await a.push([]);
     capture.resolve();

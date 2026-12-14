@@ -10,6 +10,7 @@ import {
   useBootHarness,
   WORDS,
   writeDraft,
+  UNTIL_SETTLED,
 } from "./boot-harness";
 
 useBootHarness();
@@ -31,7 +32,7 @@ async function boot(rows: Parameters<typeof bootOneWindow>[0]) {
 
 /** The window file, which holds each account's landing drafts. */
 function savedFile(): Promise<string> {
-  return readFile(`${bootSandboxRoot}/state.json`, "utf8");
+  return readFile(`${bootSandboxRoot()}/state.json`, "utf8");
 }
 
 /** The person cancels the question a Quit asks first. */
@@ -72,16 +73,14 @@ it.each(["cancelled at its question", "taken over before it commits"])(
     await vi.waitFor(
       async () =>
         expect(await savedFile()).toContain("after-the-abandoned-quit"),
-      { timeout: 10_000 },
+      UNTIL_SETTLED,
     );
     expect(endPicksCopy).not.toHaveBeenCalled();
     expect(shell.quitCompleted).toBe(0);
 
     await writeDraft(renderer, "just-before-the-quit");
     shell.quit();
-    await vi.waitFor(() => expect(shell.quitCompleted).toBe(1), {
-      timeout: 10_000,
-    });
+    await vi.waitFor(() => expect(shell.quitCompleted).toBe(1), UNTIL_SETTLED);
     expect(endPicksCopy).toHaveBeenCalledTimes(1);
     expect(await savedFile()).toContain("just-before-the-quit");
   },
