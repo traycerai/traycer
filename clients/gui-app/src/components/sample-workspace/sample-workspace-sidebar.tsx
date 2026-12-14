@@ -439,6 +439,7 @@ function SampleArtifactsBody(): ReactNode {
               nodeId={artifact.id}
               nodeName={artifact.name}
               hasChildren={false}
+              reserveChevronSlot={false}
               expanded={false}
               onToggle={sampleNoop}
               fingerChevron={false}

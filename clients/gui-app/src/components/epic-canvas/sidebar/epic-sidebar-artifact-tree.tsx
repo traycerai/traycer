@@ -266,6 +266,29 @@ function useArtifactVisibleIds(epicId: string): ReadonlySet<string> | null {
 }
 
 /**
+ * Whether any visible artifact in the tree has at least one visible child.
+ * Decided once for the whole list so childless rows reserve the chevron slot
+ * only when a sibling actually shows a chevron, and all rows flip together
+ * in the same commit when the last child disappears or the first appears.
+ */
+function hasAnyVisibleChild(
+  rootIds: ReadonlyArray<string>,
+  tree: TreeSlice,
+  visibleIds: ReadonlySet<string> | null,
+): boolean {
+  for (const rootId of rootIds) {
+    if (!Object.hasOwn(tree.childrenByParent, rootId)) continue;
+    for (const childId of tree.childrenByParent[rootId]) {
+      if (!Object.hasOwn(tree.nodeById, childId)) continue;
+      if (!ARTIFACTS_TREE_FILTER(tree.nodeById[childId].type)) continue;
+      if (visibleIds !== null && !visibleIds.has(childId)) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Collect the artifact-kind descendants of `nodeId` (id + version) so a
  * collapsed parent can roll up "contains unread artifacts" without mounting its
  * children. When a filter is active (`visibleIds !== null`), descendants hidden
@@ -542,6 +565,7 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
     () => applyVisibleFilter(allRootIds, visibleIds),
     [allRootIds, visibleIds],
   );
+  const reserveChevronSlot = hasAnyVisibleChild(rootIds, tree, visibleIds);
   // No whole-slice read left in this component: with the three derivations
   // below subscribed to their own answers, the panel itself no longer
   // re-renders on a record change either.
@@ -709,16 +733,34 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
     panelContent = (
       <ul role="tree" aria-label="Task artifacts tree" className="space-y-0.5">
         {localRootPending !== null && (
-          <PendingCreateRow depth={0} name={localRootPending.name} />
+          <PendingCreateRow
+            depth={0}
+            name={localRootPending.name}
+            reserveChevronSlot={reserveChevronSlot}
+          />
         )}
         {acknowledgedRootPending !== null && (
-          <PendingCreateRow depth={0} name={acknowledgedRootPending.name} />
+          <PendingCreateRow
+            depth={0}
+            name={acknowledgedRootPending.name}
+            reserveChevronSlot={reserveChevronSlot}
+          />
         )}
         {preAckRootCreates.map((e) => (
-          <PendingCreateRow key={e.tempId} depth={0} name={e.name} />
+          <PendingCreateRow
+            key={e.tempId}
+            depth={0}
+            name={e.name}
+            reserveChevronSlot={reserveChevronSlot}
+          />
         ))}
         {visiblePendingRootCreates.map((e) => (
-          <PendingCreateRow key={e.id} depth={0} name={e.name} />
+          <PendingCreateRow
+            key={e.id}
+            depth={0}
+            name={e.name}
+            reserveChevronSlot={reserveChevronSlot}
+          />
         ))}
         {rootIds.map((nodeId) => (
           <ArtifactNode
@@ -727,6 +769,7 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
             tabId={tabId}
             nodeId={nodeId}
             depth={0}
+            reserveChevronSlot={reserveChevronSlot}
             expansion={expansion}
             canEdit={canEdit}
             canMutate={canMutate}
@@ -759,7 +802,15 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   );
 }
 
-function PendingCreateRow({ depth, name }: { depth: number; name: string }) {
+function PendingCreateRow({
+  depth,
+  name,
+  reserveChevronSlot,
+}: {
+  depth: number;
+  name: string;
+  reserveChevronSlot: boolean;
+}) {
   return (
     <li
       role="treeitem"
@@ -770,7 +821,7 @@ function PendingCreateRow({ depth, name }: { depth: number; name: string }) {
         className="flex h-7 items-center gap-1.5 rounded-md px-2 text-ui-sm text-muted-foreground"
         style={{ paddingLeft: `${depth * INDENT_PX + BASE_PAD_LEFT}px` }}
       >
-        <TreeChevronSpacer />
+        {reserveChevronSlot ? <TreeChevronSpacer /> : null}
         <AgentSpinningDots
           className="shrink-0"
           testId={undefined}
@@ -788,6 +839,7 @@ interface ArtifactNodeProps {
   tabId: string;
   nodeId: string;
   depth: number;
+  reserveChevronSlot: boolean;
   expansion: ExpansionController;
   canEdit: boolean;
   canMutate: boolean;
@@ -807,6 +859,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
     tabId,
     nodeId,
     depth,
+    reserveChevronSlot,
     expansion,
     canEdit,
     canMutate,
@@ -1097,6 +1150,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       nodeName={nodeName}
       artifactType={artifactType}
       depth={depth}
+      reserveChevronSlot={reserveChevronSlot}
       expansion={expansion}
       childIds={childIds}
       hasChildren={hasChildren}
@@ -1151,6 +1205,7 @@ interface ArtifactNodeShellProps {
   readonly nodeName: string;
   readonly artifactType: EpicNodeKind;
   readonly depth: number;
+  readonly reserveChevronSlot: boolean;
   readonly expansion: ExpansionController;
   readonly childIds: readonly string[];
   readonly hasChildren: boolean;
@@ -1205,6 +1260,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
     nodeName,
     artifactType,
     depth,
+    reserveChevronSlot,
     expansion,
     childIds,
     hasChildren,
@@ -1280,6 +1336,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
         {isRenaming ? (
           <ArtifactRenameRow
             depth={depth}
+            reserveChevronSlot={reserveChevronSlot}
             Icon={Icon}
             artifactIconColorMode={artifactIconColorMode}
             iconStyle={iconStyle}
@@ -1300,6 +1357,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
             nodeName={nodeName}
             artifactType={artifactType}
             depth={depth}
+            reserveChevronSlot={reserveChevronSlot}
             isActive={isActive}
             canEdit={canEdit}
             showAdd={showAdd}
@@ -1346,6 +1404,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
         epicId={epicId}
         tabId={tabId}
         depth={depth}
+        reserveChevronSlot={reserveChevronSlot}
         expansion={expansion}
         canEdit={canEdit}
         canMutate={canMutate}
@@ -1380,6 +1439,7 @@ interface ArtifactNodeChildrenProps {
   epicId: string;
   tabId: string;
   depth: number;
+  reserveChevronSlot: boolean;
   expansion: ExpansionController;
   canEdit: boolean;
   canMutate: boolean;
@@ -1399,6 +1459,7 @@ function ArtifactNodeChildren(props: ArtifactNodeChildrenProps) {
         <PendingCreateRow
           depth={props.depth + 1}
           name={props.pendingChildName}
+          reserveChevronSlot={props.reserveChevronSlot}
         />
       )}
       {props.childIds.map((childId) => (
@@ -1408,6 +1469,7 @@ function ArtifactNodeChildren(props: ArtifactNodeChildrenProps) {
           tabId={props.tabId}
           nodeId={childId}
           depth={props.depth + 1}
+          reserveChevronSlot={props.reserveChevronSlot}
           expansion={props.expansion}
           canEdit={props.canEdit}
           canMutate={props.canMutate}
@@ -1460,6 +1522,7 @@ function SidebarRowCheckbox(props: {
 
 interface ArtifactRenameRowProps {
   readonly depth: number;
+  readonly reserveChevronSlot: boolean;
   readonly Icon: LucideIcon;
   readonly artifactIconColorMode: "byType" | "none";
   readonly iconStyle: { color: string | undefined } | undefined;
@@ -1476,6 +1539,7 @@ interface ArtifactRenameRowProps {
 function ArtifactRenameRow(props: ArtifactRenameRowProps) {
   const {
     depth,
+    reserveChevronSlot,
     Icon,
     artifactIconColorMode,
     iconStyle,
@@ -1499,7 +1563,7 @@ function ArtifactRenameRow(props: ArtifactRenameRowProps) {
         paddingLeft: `${depth * INDENT_PX + BASE_PAD_LEFT}px`,
       }}
     >
-      <TreeChevronSpacer />
+      {reserveChevronSlot ? <TreeChevronSpacer /> : null}
       <ArtifactUnreadMarker nodeId={nodeId} variant={unreadMarkerVariant} />
       <ArtifactNodeIcon
         Icon={Icon}
@@ -1529,6 +1593,7 @@ interface ArtifactRowButtonProps {
   readonly nodeName: string;
   readonly artifactType: EpicNodeKind;
   readonly depth: number;
+  readonly reserveChevronSlot: boolean;
   readonly isActive: boolean;
   readonly canEdit: boolean;
   readonly showAdd: boolean;
@@ -1557,6 +1622,7 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
     nodeName,
     artifactType,
     depth,
+    reserveChevronSlot,
     isActive,
     canEdit,
     showAdd,
@@ -1648,6 +1714,7 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
           nodeId={nodeId}
           nodeName={nodeName}
           hasChildren={hasChildren}
+          reserveChevronSlot={reserveChevronSlot}
           expanded={expanded}
           onToggle={selectionChevronToggle}
           fingerChevron={revealed}
@@ -1695,6 +1762,7 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
         nodeId={nodeId}
         nodeName={nodeName}
         hasChildren={hasChildren}
+        reserveChevronSlot={reserveChevronSlot}
         expanded={expanded}
         onToggle={onToggle}
         fingerChevron={revealed}

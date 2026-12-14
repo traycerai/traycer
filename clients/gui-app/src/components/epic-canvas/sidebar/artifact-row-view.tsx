@@ -12,6 +12,7 @@ export interface ArtifactRowViewProps {
   readonly nodeId: string;
   readonly nodeName: string;
   readonly hasChildren: boolean;
+  readonly reserveChevronSlot: boolean;
   readonly expanded: boolean;
   readonly onToggle: (event: MouseEvent<HTMLSpanElement>) => void;
   /** The chevron a finger uses: a row-tall target around the 12px glyph. */
@@ -40,6 +41,7 @@ export function ArtifactRowView(props: ArtifactRowViewProps): ReactNode {
     <>
       <ArtifactRowChevron
         hasChildren={props.hasChildren}
+        reserveChevronSlot={props.reserveChevronSlot}
         expanded={props.expanded}
         onToggle={props.onToggle}
         finger={props.fingerChevron}
@@ -68,11 +70,14 @@ export function ArtifactRowView(props: ArtifactRowViewProps): ReactNode {
 
 function ArtifactRowChevron(props: {
   readonly hasChildren: boolean;
+  readonly reserveChevronSlot: boolean;
   readonly expanded: boolean;
   readonly onToggle: (event: MouseEvent<HTMLSpanElement>) => void;
   readonly finger: boolean;
 }): ReactNode {
-  if (!props.hasChildren) return <TreeChevronSpacer />;
+  if (!props.hasChildren) {
+    return props.reserveChevronSlot ? <TreeChevronSpacer /> : null;
+  }
   if (props.finger) {
     return (
       <FingerChevron expanded={props.expanded} onToggle={props.onToggle} />
