@@ -72,7 +72,9 @@ for (const theme of ["light", "dark"] as const) {
           `${fixture("courier-thread-header")}?name=short&start=${start}&theme=${theme}`,
         );
         await expect(page.locator(HEADER)).toBeVisible();
-        const opening = page.getByText(/^Started /).last();
+        const opening = page
+          .getByTestId("thread-opening")
+          .getByText(/^Started /);
         await expect(opening).toHaveText(line);
         await expect(page.locator("html")).toHaveClass(
           theme === "dark" ? /dark/ : /^(?!.*dark)/,
@@ -90,6 +92,48 @@ for (const theme of ["light", "dark"] as const) {
       });
     }
   });
+}
+
+// On a phone, with a long bot name, the notice takes a row of its own and is
+// whole: not squeezed beside the name, not clipped.
+for (const theme of ["light", "dark"] as const) {
+  for (const width of [360, 390] as const) {
+    test.describe(`a deleted-message thread, phone ${String(width)} wide, ${theme}`, () => {
+      test.use({
+        viewport: { width, height: 640 },
+        isMobile: true,
+        hasTouch: true,
+        deviceScaleFactor: 1,
+        colorScheme: theme,
+      });
+
+      test("the whole notice is visible on its own row", async ({
+        page,
+      }, testInfo) => {
+        await page.goto(
+          `${fixture("courier-thread-header")}?name=long&start=removed&theme=${theme}`,
+        );
+        const note = page.locator(HEADER).getByText(NOTE);
+        await expect(note).toBeVisible();
+        await nextFrames(page, 3);
+
+        const header = await box(page.locator(HEADER));
+        const noteBox = await box(note);
+        const bot = await box(botButton(page));
+        expect(noteBox.y).toBeGreaterThanOrEqual(bot.y + bot.height - 1);
+        expect(noteBox.x).toBeGreaterThanOrEqual(header.x);
+        expect(noteBox.x + noteBox.width).toBeLessThanOrEqual(
+          header.x + header.width + 1,
+        );
+        expect(await isTruncated(note)).toBe(false);
+        await expect(note).toHaveText(NOTE);
+        await testInfo.attach(`deleted-notice-${String(width)}-${theme}`, {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+      });
+    });
+  }
 }
 
 for (const width of [360, 390] as const) {

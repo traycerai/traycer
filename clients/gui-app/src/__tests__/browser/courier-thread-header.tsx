@@ -9,6 +9,10 @@ import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/wa
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { setCourierReply } from "@/stores/courier/courier-reply-store";
+import {
+  ThreadStartTileContext,
+  type ThreadStartTile,
+} from "@/components/courier/thread-start-tile-context";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
@@ -42,6 +46,12 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 const EPIC_ID = "thread-header-epic";
 const HOST_ID = "thread-header-host";
 const OWNER_ID = "thread-header-owner";
+/** The tile the thread is drawn in, as a chat tile gives it to its header and opening line. */
+const TILE: ThreadStartTile = {
+  live: true,
+  owner: { hostId: HOST_ID, userId: OWNER_ID },
+  sessionHostId: HOST_ID,
+};
 const NOW = Date.now();
 
 const queryClient = new QueryClient({
@@ -211,35 +221,39 @@ export function HeaderFixture(): ReactNode {
       messengerFactory={messengerFactory}
     >
       <RequestContext>
-        <EpicSessionContext value={SESSION}>
-          <div className="flex h-safe-dvh w-full flex-col bg-background text-foreground">
-            <div style={WIDTH === null ? undefined : { width: `${WIDTH}px` }}>
-              <CourierThreadHeader
-                taskId={EPIC_ID}
-                chatId="thread-header-thread"
-                sessionHostId={HOST_ID}
-                owner={{ hostId: HOST_ID, userId: OWNER_ID }}
-                instanceId="thread-header-tile"
-              />
-              {START === null ? null : (
-                <CourierThreadStart
+        <ThreadStartTileContext value={TILE}>
+          <EpicSessionContext value={SESSION}>
+            <div className="flex h-safe-dvh w-full flex-col bg-background text-foreground">
+              <div style={WIDTH === null ? undefined : { width: `${WIDTH}px` }}>
+                <CourierThreadHeader
                   taskId={EPIC_ID}
                   chatId="thread-header-thread"
                   sessionHostId={HOST_ID}
-                  hasMessages
+                  owner={{ hostId: HOST_ID, userId: OWNER_ID }}
+                  instanceId="thread-header-tile"
                 />
-              )}
-            </div>
-            {REPLY ? (
-              <div className="p-4">
-                <CourierReplyBar
-                  hostId={HOST_ID}
-                  chatId="thread-header-thread"
-                />
+                {START === null ? null : (
+                  <div data-testid="thread-opening">
+                    <CourierThreadStart
+                      taskId={EPIC_ID}
+                      chatId="thread-header-thread"
+                      sessionHostId={HOST_ID}
+                      hasMessages
+                    />
+                  </div>
+                )}
               </div>
-            ) : null}
-          </div>
-        </EpicSessionContext>
+              {REPLY ? (
+                <div className="p-4">
+                  <CourierReplyBar
+                    hostId={HOST_ID}
+                    chatId="thread-header-thread"
+                  />
+                </div>
+              ) : null}
+            </div>
+          </EpicSessionContext>
+        </ThreadStartTileContext>
       </RequestContext>
     </FixtureProviders>
   );
