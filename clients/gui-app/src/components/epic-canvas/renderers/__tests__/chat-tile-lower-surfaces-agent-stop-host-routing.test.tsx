@@ -70,6 +70,8 @@ vi.mock("@/components/chat/chat-lower-dock", async () => {
   const { useContext } = await import("react");
   const { ChatDockRowLeadContext } =
     await import("@/components/chat/chat-dock-compact-context");
+  const { ChatDockLineSegment } =
+    await import("@/components/chat/chat-dock-compact-strip");
   return {
     ChatLowerDock: () => {
       const lead = useContext(ChatDockRowLeadContext);
@@ -77,7 +79,9 @@ vi.mock("@/components/chat/chat-lower-dock", async () => {
       return (
         <>
           {lead.status}
-          {lead.segments}
+          {lead.workerSections.map((section) => (
+            <ChatDockLineSegment key={section.key} section={section} />
+          ))}
           {lead.list}
         </>
       );
@@ -426,8 +430,9 @@ function surfacesProps(
       onSettingsChange: null,
       workspaceControls: (
         <ChatDockCompactStrip
-          leadSegments={null}
+          workerSections={[]}
           join="composer"
+          phone={false}
           snapshotLoaded
           onSettled={() => undefined}
         />

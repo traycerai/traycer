@@ -276,8 +276,9 @@ function surfacesProps(
       onSettingsChange: null,
       workspaceControls: (
         <ChatDockCompactStrip
-          leadSegments={null}
+          workerSections={[]}
           join="composer"
+          phone={false}
           snapshotLoaded
           onSettled={() => undefined}
         />

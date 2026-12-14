@@ -120,7 +120,7 @@ async function open(page: Page, given: Start): Promise<void> {
     if (start.working === "agents" || start.working === "waiting") {
       await expect(page.locator(WORKERS_CHIP)).toHaveAttribute(
         "aria-label",
-        `${String(start.agents)} working`,
+        new RegExp(`^${String(start.agents)} working(, and \\d+ more)?$`),
       );
     }
   }
@@ -819,10 +819,17 @@ for (const width of [1000, 390] as const) {
     }) => {
       await open(page, { working: "agents", chips: "many", agents: 13 });
       const held = await rowGeometry(page);
-      expect(
-        (await chipBoxes(page)).length,
-        "the workers chip and the dock's chips",
-      ).toBeGreaterThan(2);
+      if (width >= 768) {
+        expect(
+          (await chipBoxes(page)).length,
+          "the workers chip and the dock's chips",
+        ).toBeGreaterThan(2);
+      } else {
+        expect(
+          (await chipBoxes(page)).length,
+          "one phone chip in the pill",
+        ).toBe(1);
+      }
 
       for (const wording of WORDINGS) {
         await page.evaluate((patch) => {
@@ -868,7 +875,7 @@ test.describe("at a phone's width, 390 by 844", () => {
     expect(right(line)).toBeLessThanOrEqual(pill.x + 0.5);
 
     const chips = await chipBoxes(page);
-    expect(chips.length).toBeGreaterThan(1);
+    expect(chips.length).toBe(1);
     for (const chip of chips) {
       expect(right(chip)).toBeLessThanOrEqual(390);
       expect(chip.x).toBeGreaterThanOrEqual(0);
@@ -891,7 +898,7 @@ test.describe("at a phone's width, with a dock list open", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
   for (const section of ["filesChanged", "background"] as const) {
-    test(`the status keeps room for its first word and every chip stays in view with ${section} open`, async ({
+    test(`the status keeps room for its first word and the phone chip stays in view with ${section} open`, async ({
       page,
     }) => {
       await open(page, {
@@ -899,7 +906,10 @@ test.describe("at a phone's width, with a dock list open", () => {
         chips: "many",
         agents: 13,
       });
-      await page.locator(`[data-testid="chat-dock-chip-${section}"]`).click();
+      await page.locator("[data-dock-phone-chip] button").click();
+      await page
+        .locator(`[data-testid="chat-dock-switcher-${section}"]`)
+        .click();
       await nextFrames(page, 6);
 
       const room = await workingLine(page)
@@ -910,7 +920,7 @@ test.describe("at a phone's width, with a dock list open", () => {
         "the status text is wide enough to read its first word",
       ).toBeGreaterThanOrEqual(40);
       const chips = await chipBoxes(page);
-      expect(chips.length).toBeGreaterThan(2);
+      expect(chips.length).toBe(1);
       for (const chip of chips) {
         expect(chip.width).toBeGreaterThan(0);
         expect(chip.x).toBeGreaterThanOrEqual(0);
