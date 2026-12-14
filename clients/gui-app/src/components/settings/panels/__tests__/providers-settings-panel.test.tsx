@@ -7298,6 +7298,7 @@ describe("<ProvidersSettingsPanel />", () => {
     "disabled report",
     "providers.list error",
     "selection changed before commit",
+    "provider focus changed before commit",
   ] as const)(
     "does not dispatch a Local sign-in retry after its queued host report %s",
     async (failureMode) => {
@@ -7465,11 +7466,18 @@ describe("<ProvidersSettingsPanel />", () => {
           ),
         ).toHaveLength(2);
 
-        if (failureMode === "selection changed before commit") {
+        if (
+          failureMode === "selection changed before commit" ||
+          failureMode === "provider focus changed before commit"
+        ) {
           await act(async () => {
-            useSettingsEnvironmentPickStore.getState().setPick({
-              kind: "personal",
-            });
+            if (failureMode === "selection changed before commit") {
+              useSettingsEnvironmentPickStore.getState().setPick({
+                kind: "personal",
+              });
+            } else {
+              useProvidersFocusStore.getState().setFocusHarnessId("claude");
+            }
             releaseHeldStart(notStarted);
             await heldRequest;
           });
@@ -7493,6 +7501,21 @@ describe("<ProvidersSettingsPanel />", () => {
               (call) => call.method === "providers.startLogin",
             ),
           ).toHaveLength(2);
+          if (failureMode === "selection changed before commit") {
+            expect(useSettingsEnvironmentPickStore.getState().pick?.kind).toBe(
+              "personal",
+            );
+          } else {
+            expect(
+              useSettingsEnvironmentPickStore.getState().pick,
+            ).toMatchObject({
+              kind: "local",
+              hostId,
+            });
+            expect(useProvidersFocusStore.getState().focusHarnessId).toBe(
+              "claude",
+            );
+          }
           return;
         }
 
