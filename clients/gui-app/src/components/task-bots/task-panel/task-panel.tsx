@@ -747,7 +747,7 @@ function useColumnHeaderOverlays(
       const target = event.target;
       if (iconsRef.current?.contains(target) === true) {
         zone.current = "icons";
-      } else if (moreTriggerRef.current === target) {
+      } else if (moreTriggerRef.current?.contains(target) === true) {
         zone.current = "more";
       } else if (openNow.current.moreOpen) {
         zone.current = "more";
