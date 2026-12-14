@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskListEnvironmentOption } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { newTaskSpec } from "../intro-draft-list";
+import { newTaskSpec, newTaskSpecOnHost } from "../intro-draft-list";
 
 const PERSONAL_OPTION: TaskListEnvironmentOption = {
   id: "personal",
@@ -91,5 +91,54 @@ describe("newTaskSpec: where a new task starts", () => {
       ownerId: null,
       hostId: "host-a",
     });
+  });
+});
+
+const TEAM_SECOND_OPTION: TaskListEnvironmentOption = {
+  id: "env-acme-2",
+  directoryId: "env-acme-2",
+  ownerId: "org-acme",
+  bucket: "team",
+  label: "acme staging",
+  hostId: null,
+};
+
+describe("newTaskSpecOnHost: where a new task starts on the composer's computer", () => {
+  it("picks the ticked environment when the owning team has more than one", () => {
+    const spec = newTaskSpecOnHost(
+      [PERSONAL_OPTION, TEAM_OPTION, TEAM_SECOND_OPTION],
+      new Set(["personal", "env-acme-2"]),
+      { kind: "team", id: "org-acme" },
+      "user-1",
+    );
+
+    expect(spec.environment).toEqual({
+      id: "env-acme-2",
+      bucket: "team",
+      ownerId: "org-acme",
+      hostId: null,
+    });
+  });
+
+  it("falls back to the first ticked environment when the owning team has no listed environment", () => {
+    const spec = newTaskSpecOnHost(
+      LISTED,
+      new Set(["env-acme"]),
+      { kind: "team", id: "org-other" },
+      "user-1",
+    );
+
+    expect(spec.environment.id).toBe("env-acme");
+  });
+
+  it("falls back to the first ticked environment on someone else's computer", () => {
+    const spec = newTaskSpecOnHost(
+      LISTED,
+      new Set(["env-acme"]),
+      { kind: "user", id: "user-other" },
+      "user-1",
+    );
+
+    expect(spec.environment.id).toBe("env-acme");
   });
 });
