@@ -64,7 +64,8 @@ export function useLandingProviderStartTerminalLogin(args: {
    * dead tab - every press would add another.
    */
   readonly launchedFromSessionId: string | null;
-  readonly onOpened?: (landingPageId: string) => void;
+  /** Return false when a dismissed dialog owes a close for an answered start. */
+  readonly onOpened?: (landingPageId: string) => void | false;
   readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
 }): LandingProviderTerminalLoginStarter {
   const { providerId, hostId, launchedFromSessionId, onOpened } = args;
@@ -92,7 +93,7 @@ export function useLandingProviderStartTerminalLogin(args: {
       landingPageId: string | null,
     ): void => {
       if (requestHostId === null || landingPageId === null) return;
-      onOpened?.(landingPageId);
+      const dismissed = onOpened?.(landingPageId) === false;
       openLandingSignInTerminal({
         landingPageId,
         hostId: requestHostId,
@@ -100,6 +101,7 @@ export function useLandingProviderStartTerminalLogin(args: {
         sessionId: result.sessionId,
         replacedSessionId: result.replacedSessionId,
         launchedFromSessionId,
+        dismissed,
       });
     },
     [launchedFromSessionId, onOpened, providerId],

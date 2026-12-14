@@ -205,7 +205,8 @@ function PersonalProfileLoginOnComputer(
   });
   const reader = computer.profilesReader(state.providerId);
   const offersSignIns = computer.list?.offersSignIns === true;
-  const admitDispatch = () => computer.authorizeWrite(state.providerId, false);
+  const admitDispatch = () =>
+    computer.authorizeWrite(state.providerId, false, undefined);
   if (profile === null)
     return (
       <AddProviderProfileDialog

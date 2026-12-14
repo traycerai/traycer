@@ -70,8 +70,8 @@ export function EnvironmentLocalSignInDialog(props: {
       hostName={computer.name}
       state={state}
       mode={mode}
-      beforeWrite={(requireSignIn) =>
-        computer.authorizeWrite(providerId, requireSignIn)
+      beforeWrite={(requireSignIn, checkingLifetime) =>
+        computer.authorizeWrite(providerId, requireSignIn, checkingLifetime)
       }
       onClose={props.onClose}
     />
@@ -137,7 +137,7 @@ function EnvironmentLocalSignInRow(props: {
     state.providerId,
     authorizeWrite === null
       ? undefined
-      : () => authorizeWrite(state.providerId, false),
+      : () => authorizeWrite(state.providerId, false, undefined),
   );
   const enabled = state.localSignIn?.status !== "disabled";
   const toggle =

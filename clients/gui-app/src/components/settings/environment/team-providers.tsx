@@ -106,6 +106,7 @@ import {
   environmentProviderAccounts,
 } from "./environment-provider-accounts";
 import {
+  OFFLINE_REPORT_CACHE_MS,
   useEnvironmentProviderComputers,
   type EnvironmentProviderComputer,
 } from "./use-environment-provider-computers";
@@ -176,7 +177,9 @@ export function TeamProviders(): ReactNode {
   const keyQuery = useCloudProviderApiKeyQuery(keyScope);
   const query = useConfigurationProviderItemsQuery();
   const read = useBoundedRead(query);
-  const scope = useTeamViewingHost();
+  const scope = useTeamViewingHost({
+    inventoryGcTime: OFFLINE_REPORT_CACHE_MS,
+  });
   const records = useTeamProviderRecordsRead();
   const computers = useEnvironmentProviderComputers(
     scope.hosts,

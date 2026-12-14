@@ -6,7 +6,11 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
+import {
+  HostRpcError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
@@ -47,7 +51,7 @@ const REQUIRED_VERSION = {
   method: METHOD,
   version: { major: 10, minor: 20 },
 } as const;
-const OFFLINE_REPORT_CACHE_MS = 30 * 60_000;
+export const OFFLINE_REPORT_CACHE_MS = 30 * 60_000;
 type ProviderReport =
   | ProvidersListResponse
   | { readonly refusal: HostRpcError };
@@ -107,6 +111,33 @@ function canKeepOfflineReport(error: HostRpcError): boolean {
   );
 }
 
+function offlineProviderReportError(
+  requestId: string,
+): RetryableTransportError {
+  return new RetryableTransportError({
+    code: "RPC_ERROR",
+    message: "This computer is offline. Try again when it reconnects.",
+    method: METHOD,
+    requestId,
+    fatalDetails: null,
+    replaySafetyFromKey: false,
+  });
+}
+
+function reportReadError(
+  error: HostRpcError,
+  hasRpcEndpoint: boolean,
+): HostRpcError {
+  // The directory can drop the endpoint after preflight while the computer
+  // remains enrolled. The requester can report this as a bare RPC error.
+  return !hasRpcEndpoint &&
+    error.code === "RPC_ERROR" &&
+    error.fatalDetails === null &&
+    error.doorRefusal === null
+    ? offlineProviderReportError(error.requestId)
+    : error;
+}
+
 function isMember(
   inventory: EnvironmentHostListResponseV12 | undefined,
   hostId: string,
@@ -132,6 +163,7 @@ export interface EnvironmentProviderComputer {
   readonly authorizeWrite: (
     providerId: ProviderId,
     requireSignIn: boolean,
+    checkingLifetime: AbortSignal | undefined,
   ) => Promise<HostDispatchAdmission>;
   readonly profilesReader: (
     providerId: ProviderId,
@@ -240,6 +272,8 @@ export function useEnvironmentProviderComputers(
             throw new Error(
               "This computer no longer serves the selected environment.",
             );
+          if (!readHostReadiness(client).hasRpcEndpoint)
+            throw offlineProviderReportError("");
         },
         requiredHostMethodVersion: () => REQUIRED_VERSION,
         mapResponse: ({ response }) => response,
@@ -259,11 +293,15 @@ export function useEnvironmentProviderComputers(
         try {
           return await read(context);
         } catch (error) {
+          if (!(error instanceof HostRpcError)) throw error;
+          const failure = reportReadError(
+            error,
+            readHostReadiness(client).hasRpcEndpoint,
+          );
           // Store the refusal as the answer. Subsequent transport errors then
           // have no previous account report to bring back.
-          if (error instanceof HostRpcError && !canKeepOfflineReport(error))
-            return { refusal: error };
-          throw error;
+          if (!canKeepOfflineReport(failure)) return { refusal: failure };
+          throw failure;
         }
       },
     };
@@ -294,6 +332,7 @@ export function useEnvironmentProviderComputers(
     const query = queries[index];
     const queryKey = options[index].queryKey;
     const queryHash = queryClient.defaultQueryOptions({ queryKey }).queryHash;
+    const readiness = readHostReadiness(client);
     const interrupted =
       query.error !== null && canKeepOfflineReport(query.error);
     const report = query.data;
@@ -301,7 +340,7 @@ export function useEnvironmentProviderComputers(
     return {
       hostId,
       name,
-      offline: !routable || interrupted,
+      offline: !routable || !readiness.canExecute || interrupted,
       list: refused ? undefined : report,
       query: { isError: query.isError || refused, refetch: query.refetch },
       profilesReader: (providerId) => ({
@@ -328,7 +367,8 @@ export function useEnvironmentProviderComputers(
           await query.refetch();
         },
       }),
-      authorizeWrite: async (providerId, requireSignIn) => {
+      authorizeWrite: async (providerId, requireSignIn, checkingLifetime) => {
+        checkingLifetime?.throwIfAborted();
         verifyViewer();
         if (
           client === null ||
@@ -338,6 +378,8 @@ export function useEnvironmentProviderComputers(
           throw new Error(
             "This computer no longer serves the selected environment.",
           );
+        if (!readHostReadiness(client).hasRpcEndpoint)
+          throw offlineProviderReportError("");
         const admission = new AbortController();
         const stillAdmitted = (): boolean => {
           try {
@@ -377,12 +419,17 @@ export function useEnvironmentProviderComputers(
           stopViewer();
         };
         try {
+          const checkingSignal =
+            checkingLifetime === undefined
+              ? admission.signal
+              : anyAbortSignal([admission.signal, checkingLifetime]);
           const list = await client.requestWithSignalRequiringHostMethodVersion(
             METHOD,
             request.params,
-            admission.signal,
+            checkingSignal,
             REQUIRED_VERSION,
           );
+          checkingLifetime?.throwIfAborted();
           verifyViewer();
           if (
             admission.signal.aborted ||
@@ -407,20 +454,21 @@ export function useEnvironmentProviderComputers(
           };
         } catch (error) {
           release();
-          if (
-            !admission.signal.aborted &&
-            error instanceof HostRpcError &&
-            !canKeepOfflineReport(error)
-          ) {
+          if (!(error instanceof HostRpcError)) throw error;
+          const failure = reportReadError(
+            error,
+            readHostReadiness(client).hasRpcEndpoint,
+          );
+          if (!admission.signal.aborted && !canKeepOfflineReport(failure)) {
             await queryClient.cancelQueries(
               { queryKey, exact: true },
               { revert: false, silent: true },
             );
             queryClient.setQueryData<ProviderReport>(queryKey, {
-              refusal: error,
+              refusal: failure,
             });
           }
-          throw error;
+          throw failure;
         }
       },
     };

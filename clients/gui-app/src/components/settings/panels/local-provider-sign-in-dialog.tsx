@@ -1,11 +1,19 @@
 import {
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import {
   ProviderLoginRefusalMessage,
@@ -55,19 +63,34 @@ interface LocalProviderSignInDialogProps {
   readonly hostName: string;
   readonly mode: LocalProviderSignInMode;
   readonly beforeWrite:
-    | ((requireSignIn: boolean) => Promise<HostDispatchAdmission>)
+    | ((
+        requireSignIn: boolean,
+        checkingLifetime: AbortSignal | undefined,
+      ) => Promise<HostDispatchAdmission>)
     | null;
   readonly onClose: () => void;
+}
+
+function terminalDialogClosed(): HostRequestAbortedError {
+  return new HostRequestAbortedError({
+    message: "Sign-in dialog closed",
+    method: "providers.startTerminalLogin",
+    requestId: "",
+    mayHaveDispatched: false,
+  });
 }
 
 export function LocalProviderSignInDialog(
   props: LocalProviderSignInDialogProps,
 ): ReactNode {
+  const terminalLifetime = useRef<AbortController | null>(null);
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) props.onClose();
+        if (open) return;
+        terminalLifetime.current?.abort(terminalDialogClosed());
+        props.onClose();
       }}
     >
       <DialogContent>
@@ -78,7 +101,7 @@ export function LocalProviderSignInDialog(
           </DialogDescription>
         </DialogHeader>
         {props.mode === "terminal" ? (
-          <LocalProviderTerminalLogin {...props} />
+          <LocalProviderTerminalLogin {...props} lifetime={terminalLifetime} />
         ) : (
           <LocalProviderBrowserLogin {...props} />
         )}
@@ -96,13 +119,16 @@ function LocalProviderBrowserLogin(
   const openLink = useOpenLink();
   const startAdmitted = useRef(false);
   const admitDispatch =
-    beforeWrite === null ? undefined : () => beforeWrite(false);
+    beforeWrite === null ? undefined : () => beforeWrite(false, undefined);
   const startLogin = useProvidersStartLoginForClient(
     client,
     beforeWrite === null
       ? undefined
       : async () => {
-          const admission = await beforeWrite(!startAdmitted.current);
+          const admission = await beforeWrite(
+            !startAdmitted.current,
+            undefined,
+          );
           startAdmitted.current = true;
           return admission;
         },
@@ -203,17 +229,40 @@ function LocalProviderBrowserLogin(
 }
 
 function LocalProviderTerminalLogin(
-  props: LocalProviderSignInDialogProps,
+  props: LocalProviderSignInDialogProps & {
+    readonly lifetime: RefObject<AbortController | null>;
+  },
 ): ReactNode {
-  const { hostId, state, beforeWrite, onClose } = props;
+  const { hostId, state, beforeWrite, onClose, lifetime } = props;
   const navigate = useNavigate();
   const [attempt, setAttempt] = useState(0);
   const login = useLandingProviderStartTerminalLogin({
     providerId: state.providerId,
     hostId,
     launchedFromSessionId: null,
-    admitDispatch: beforeWrite === null ? undefined : () => beforeWrite(true),
+    admitDispatch: async () => {
+      const checkingLifetime = lifetime.current?.signal;
+      if (checkingLifetime === undefined || checkingLifetime.aborted)
+        throw terminalDialogClosed();
+      const admission = await beforeWrite?.(true, checkingLifetime);
+      const signal =
+        admission === undefined
+          ? new AbortController().signal
+          : anyAbortSignal([admission.signal]);
+      // A dismissed dialog prevents the send. If the frame already went out,
+      // keep its response so the returned session can be closed.
+      return {
+        signal: guardHostDispatch(
+          signal,
+          () =>
+            !checkingLifetime.aborted &&
+            hostDispatchIsCurrent(admission?.signal ?? null),
+        ),
+        release: () => admission?.release(),
+      };
+    },
     onOpened: (draftId) => {
+      if (lifetime.current?.signal.aborted !== false) return false;
       const drafts = useLandingDraftStore.getState();
       try {
         drafts.installLandingDraft({
@@ -240,12 +289,15 @@ function LocalProviderTerminalLogin(
   const start = useEffectEvent(() => {
     login.start(allocateLandingDraftId());
   });
-  const startedAttempt = useRef(-1);
-  useEffect(() => {
-    if (startedAttempt.current === attempt) return;
-    startedAttempt.current = attempt;
-    start();
-  }, [attempt]);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    // Let a replayed mount dispose of its controller before starting an RPC.
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) start();
+    });
+    return () => controller.abort(terminalDialogClosed());
+  }, [attempt, lifetime]);
   const failure = login.error?.message;
   return failure === undefined ? (
     <p className="flex items-center gap-2 text-ui-sm text-muted-foreground">

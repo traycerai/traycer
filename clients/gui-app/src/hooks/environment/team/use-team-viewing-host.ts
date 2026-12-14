@@ -72,7 +72,9 @@ export interface TeamViewingHost {
  * session. Host-local facts and file previews use the explicit team host
  * picked from that list, or no host; neither falls through to Personal.
  */
-export function useTeamViewingHost(): TeamViewingHost {
+export function useTeamViewingHost(
+  ...[options]: [] | [{ readonly inventoryGcTime: number }]
+): TeamViewingHost {
   const source = useConfigurationSource();
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
@@ -83,6 +85,7 @@ export function useTeamViewingHost(): TeamViewingHost {
     environmentId,
     enabled: source.kind === "pool",
     poll: true,
+    gcTime: options?.inventoryGcTime,
   });
   const key = JSON.stringify([viewerId, environmentId]);
   const pickedId = useViewingHosts((state) => state.picks[key]);
