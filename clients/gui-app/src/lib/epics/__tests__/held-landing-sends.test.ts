@@ -1074,29 +1074,7 @@ describe("desktop landing receipts and imported handoffs", () => {
         ["unrelated", "separate work"],
       ] as const;
       if (hasSavedDrafts) {
-        const sender = await openWindow(original, {
-          id: "w1",
-          userId: ALICE,
-          host,
-        });
-        if (drafts === "device only") {
-          const store = sender.drafts.useLandingDraftStore.getState();
-          store.createDraftWithId(DRAFT, null);
-          store.setDraftIntro(DRAFT, factoryIntro);
-        }
-        const rows = separateCopy ? savedDrafts.slice(0, 1) : savedDrafts;
-        for (const [id, prompt] of rows)
-          await writeDraft(sender, id, prompt);
-        if (drafts === "rich mismatch") {
-          sender.drafts.useLandingDraftStore
-            .getState()
-            .setDraftContent(DRAFT, richContent, null);
-          await landed(sender.drafts.flushLandingDraftProjection());
-        }
-        await elapse(30_000);
-        for (const stop of stops.splice(0)) stop();
-        await landed(original.close());
-        mains.splice(mains.indexOf(original), 1);
+        await seedSavedDrafts();
       }
       const main = hasSavedDrafts
         ? await startMain(original.directory)
@@ -1122,14 +1100,7 @@ describe("desktop landing receipts and imported handoffs", () => {
         legacySends: sends,
       });
       if (drafts === "device only") {
-        const marked = renderer.drafts.useLandingDraftStore
-          .getState()
-          .drafts.find(({ id }) => id === DRAFT);
-        expect(marked?.intro).toEqual(factoryIntro);
-        expect(marked?.content).toEqual(doc("still my words"));
-        expect(renderer.port.desktopLandingDraftAdmission(DRAFT)).toBe(
-          "allowed",
-        );
+        checkDeviceOnlyMark();
       }
       if (chat !== undefined) {
         host.epics.add(epicId);
@@ -1150,6 +1121,60 @@ describe("desktop landing receipts and imported handoffs", () => {
       expect(host.asked).toEqual([]);
       await elapse(1);
       if (chat === "matching") {
+        await checkMatchingChat();
+        return;
+      }
+      await vi.waitFor(() => expect(sends.read(recordKey)).toBe("null"));
+      expect(host.asked).toEqual([epicId]);
+      const restored = ["w1", "w2"].flatMap(
+        (id) => main.windows.landingProjection(id).landingDrafts,
+      );
+      if (separateCopy) {
+        await checkSeparateCopy();
+      } else {
+        expect(restored.map(({ content }) => content)).toEqual([
+          doc("still my words"),
+        ]);
+        if (drafts !== "none") expect(restored[0]?.id).toBe(DRAFT);
+      }
+
+      async function seedSavedDrafts(): Promise<void> {
+        const sender = await openWindow(original, {
+          id: "w1",
+          userId: ALICE,
+          host,
+        });
+        if (drafts === "device only") {
+          const store = sender.drafts.useLandingDraftStore.getState();
+          store.createDraftWithId(DRAFT, null);
+          store.setDraftIntro(DRAFT, factoryIntro);
+        }
+        const rows = separateCopy ? savedDrafts.slice(0, 1) : savedDrafts;
+        for (const [id, prompt] of rows) await writeDraft(sender, id, prompt);
+        if (drafts === "rich mismatch") {
+          sender.drafts.useLandingDraftStore
+            .getState()
+            .setDraftContent(DRAFT, richContent, null);
+          await landed(sender.drafts.flushLandingDraftProjection());
+        }
+        await elapse(30_000);
+        for (const stop of stops.splice(0)) stop();
+        await landed(original.close());
+        mains.splice(mains.indexOf(original), 1);
+      }
+
+      function checkDeviceOnlyMark(): void {
+        const marked = renderer.drafts.useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === DRAFT);
+        expect(marked?.intro).toEqual(factoryIntro);
+        expect(marked?.content).toEqual(doc("still my words"));
+        expect(renderer.port.desktopLandingDraftAdmission(DRAFT)).toBe(
+          "allowed",
+        );
+      }
+
+      async function checkMatchingChat(): Promise<void> {
         await vi.waitFor(() => {
           const saved = sends.read(recordKey);
           expect(saved).toContain("legacy-message");
@@ -1185,14 +1210,9 @@ describe("desktop landing receipts and imported handoffs", () => {
             "live",
           );
         }
-        return;
       }
-      await vi.waitFor(() => expect(sends.read(recordKey)).toBe("null"));
-      expect(host.asked).toEqual([epicId]);
-      const restored = ["w1", "w2"].flatMap(
-        (id) => main.windows.landingProjection(id).landingDrafts,
-      );
-      if (separateCopy) {
+
+      async function checkSeparateCopy(): Promise<void> {
         const originalDraft =
           drafts === "device only"
             ? {
@@ -1206,30 +1226,25 @@ describe("desktop landing receipts and imported handoffs", () => {
             : { id: DRAFT, content: richContent };
         expect(restored).toContainEqual(expect.objectContaining(originalDraft));
         const saved: unknown = JSON.parse(
-          await readFile(
-            join(main.directory, "desktop-windows.json"),
-            "utf8",
-          ),
+          await readFile(join(main.directory, "desktop-windows.json"), "utf8"),
         );
+        const savedRows: unknown = expect.arrayContaining([
+          expect.objectContaining(originalDraft),
+          expect.objectContaining({ content: doc("still my words") }),
+        ]);
         expect(saved).toMatchObject({
           windows: {
             w1: {
-              landingDrafts: expect.arrayContaining([
-                expect.objectContaining(originalDraft),
-                expect.objectContaining({ content: doc("still my words") }),
-              ]),
+              landingDrafts: savedRows,
             },
           },
         });
         expect(restored).toHaveLength(2);
         expect(
-          restored.filter(({ id }) => id !== DRAFT).map(({ content }) => content),
+          restored
+            .filter(({ id }) => id !== DRAFT)
+            .map(({ content }) => content),
         ).toEqual([doc("still my words")]);
-      } else {
-        expect(restored.map(({ content }) => content)).toEqual([
-          doc("still my words"),
-        ]);
-        if (drafts !== "none") expect(restored[0]?.id).toBe(DRAFT);
       }
     },
   );
