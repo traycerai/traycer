@@ -37,7 +37,10 @@ import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-sto
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
-import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import {
+  personReactionContent,
+  type PersonReactionEmoji,
+} from "@traycer/protocol/host/courier/person-reaction";
 
 /**
  * # The wait-for-tail rule
@@ -6214,9 +6217,10 @@ describe("a row-targeted delta on the windowed line", () => {
 
 /**
  * A person's reaction sent before a reconnect, which the new connection's
- * windowed snapshot does not show: it settles either way, but is said lost
- * only when the tail holds the bot's message it names. An older one may be
- * stored out of sight, and its mark comes back from its row once that loads.
+ * windowed snapshot does not show: it settles either way and releases its
+ * turn. It is said lost when the tail holds the bot's message it names; when
+ * that message is older than the tail the snapshot cannot say, so the person
+ * reads that it may not have been sent.
  */
 describe("a person's reaction a windowed snapshot does not show", () => {
   const SETTINGS = {
@@ -6237,25 +6241,30 @@ describe("a person's reaction a windowed snapshot does not show", () => {
     );
   }
 
-  /** Sends a reaction to the bot's message `onMessageId`, then reconnects onto the tail. */
-  function reconnectedAfterReacting(onMessageId: string): WindowedHarness {
+  function windowedAtTail(): ReturnType<typeof windowedSnapshot> {
+    return windowedSnapshot({
+      epoch: 1,
+      rowCount: 40,
+      tailFromOrdinal: 20,
+      tailMessages: tailOfTwenty(),
+      accumulatedFileChangeCount: 0,
+    });
+  }
+
+  /** Sends a reaction (`emoji`, `null` for a clear) to the bot's message `onMessageId`, then reconnects onto the tail. */
+  function reconnectedAfterReacting(
+    onMessageId: string,
+    emoji: PersonReactionEmoji | null,
+  ): WindowedHarness {
     const harness = createWindowedHarness();
     const callbacks = harness.callbacks();
     callbacks.onConnectionStatus("open", null, null, null);
-    callbacks.onWindowedSnapshot(
-      windowedSnapshot({
-        epoch: 1,
-        rowCount: 40,
-        tailFromOrdinal: 20,
-        tailMessages: tailOfTwenty(),
-        accumulatedFileChangeCount: 0,
-      }),
-    );
+    callbacks.onWindowedSnapshot(windowedAtTail());
     harness.handle.store.getState().sendMessage({
       content: personReactionContent({
         onMessageId,
         onBlockId: "block-1",
-        emoji: "👍",
+        emoji,
       }),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
@@ -6266,47 +6275,88 @@ describe("a person's reaction a windowed snapshot does not show", () => {
     expect(
       Object.keys(harness.handle.store.getState().pendingActions),
     ).toHaveLength(1);
+    expect(harness.handle.store.getState().pendingTurn).not.toBeNull();
 
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     callbacks.onConnectionStatus("open", null, null, null);
-    callbacks.onWindowedSnapshot(
-      windowedSnapshot({
-        epoch: 1,
-        rowCount: 40,
-        tailFromOrdinal: 20,
-        tailMessages: tailOfTwenty(),
-        accumulatedFileChangeCount: 0,
-      }),
-    );
+    callbacks.onWindowedSnapshot(windowedAtTail());
     return harness;
   }
 
-  it("settles one naming a message older than the tail without saying it is lost", () => {
-    const harness = reconnectedAfterReacting("m-3");
-    try {
-      const state = harness.handle.store.getState();
-      expect(state.pendingActions).toEqual({});
-      expect(state.pendingUserMessages).toEqual([]);
-      expect(
-        state.errorNotices.filter(
-          (notice) => notice.code === "PERSON_REACTION_NOT_CONFIRMED",
+  function reactionNotices(harness: WindowedHarness): string[] {
+    return harness.handle.store
+      .getState()
+      .errorNotices.filter((notice) =>
+        notice.code.startsWith("PERSON_REACTION_"),
+      )
+      .map((notice) => `${notice.code}: ${notice.message}`);
+  }
+
+  /** The older rows arrive: the stretch the tail left out, rows 0 to 19. */
+  function loadOlderRows(harness: WindowedHarness): void {
+    harness.handle.store.getState().requestTranscriptOrdinal(3);
+    const request = harness.rangeRequests.at(-1);
+    if (request === undefined) throw new Error("expected a range request");
+    const ordinals = Array.from(
+      { length: request.toOrdinal - request.fromOrdinal + 1 },
+      (_, index) => request.fromOrdinal + index,
+    );
+    harness.callbacks().onRange({
+      kind: "range",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      range: {
+        requestId: request.requestId,
+        epoch: request.epoch,
+        fromOrdinal: request.fromOrdinal,
+        rowIds: ordinals.map((ordinal) => `row-${String(ordinal)}`),
+        messages: ordinals.map((ordinal) =>
+          userMessage(`m-${String(ordinal)}`, ordinal),
         ),
-      ).toEqual([]);
-    } finally {
-      harness.handle.dispose();
-    }
-  });
+        events: [],
+        rowContext: {},
+        reachedStart: request.fromOrdinal === 0,
+        reachedEnd: false,
+      },
+    });
+  }
+
+  it.each([
+    ["a lost Heart", "❤️"],
+    ["a lost clear of a stored 👍", null],
+    ["a lost replacement of a stored 👍 by ❤️", "❤️"],
+  ] as const)(
+    "says %s on a message older than the tail may not have been sent, once, and releases its turn",
+    (_name, emoji) => {
+      const harness = reconnectedAfterReacting("m-3", emoji);
+      try {
+        const state = harness.handle.store.getState();
+        expect(state.pendingActions).toEqual({});
+        expect(state.pendingUserMessages).toEqual([]);
+        expect(state.pendingTurn).toBeNull();
+        expect(reactionNotices(harness)).toEqual([
+          "PERSON_REACTION_UNCONFIRMED: The reaction may not have been sent.",
+        ]);
+
+        loadOlderRows(harness);
+
+        expect(reactionNotices(harness)).toHaveLength(1);
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
 
   it("says one lost once when the tail holds the message it names", () => {
-    const harness = reconnectedAfterReacting("m-30");
+    const harness = reconnectedAfterReacting("m-30", "👍");
     try {
       const state = harness.handle.store.getState();
       expect(state.pendingActions).toEqual({});
-      expect(
-        state.errorNotices
-          .filter((notice) => notice.code === "PERSON_REACTION_NOT_CONFIRMED")
-          .map((notice) => notice.message),
-      ).toEqual(["Couldn't send the reaction."]);
+      expect(state.pendingTurn).toBeNull();
+      expect(reactionNotices(harness)).toEqual([
+        "PERSON_REACTION_NOT_CONFIRMED: Couldn't send the reaction.",
+      ]);
     } finally {
       harness.handle.dispose();
     }

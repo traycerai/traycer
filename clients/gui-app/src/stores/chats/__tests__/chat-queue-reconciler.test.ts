@@ -1034,14 +1034,21 @@ describe("chat-queue-reconciler", () => {
         expect(result.appendedLastCopyPrompts).toEqual([]);
       });
 
-      it("settles one older than a windowed snapshot's tail without saying so: its row may be stored out of sight", () => {
+      it("settles one older than a windowed snapshot's tail, saying it may not have been sent: its row may be stored out of sight", () => {
         const result = reconcileSnapshotChange(
           reactionInput(0, 1, new Set(["record-20", "record-21"])),
         );
 
         expect(result.pendingActions).toEqual({});
         expect(result.pendingUserMessages).toEqual([]);
-        expect(result.appendedErrorNotices).toEqual([]);
+        expect(result.appendedErrorNotices).toEqual([
+          {
+            code: "PERSON_REACTION_UNCONFIRMED",
+            message: "The reaction may not have been sent.",
+            severity: "warning",
+            clientActionId: "action-reaction",
+          },
+        ]);
         expect(result.failedSendRestoration).toBeNull();
       });
 

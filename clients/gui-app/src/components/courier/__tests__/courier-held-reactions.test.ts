@@ -184,4 +184,41 @@ describe("dropHeldPersonReactions", () => {
 
     expect(cancel).toHaveBeenCalledTimes(2);
   });
+
+  it("does not cancel again once a cancel that was pending has been refused", () => {
+    harness = openHarness({});
+    heldQueue();
+    const store = harness.handle.store;
+    const cancel = vi.fn((queueItemId: string) =>
+      store.getState().queueCancel(queueItemId),
+    );
+    const sent = new Map<string, number>();
+
+    drop(sent, cancel, 0);
+    const pending = harness.sent.findLast(
+      (frame) => frame.kind === "queueCancel",
+    );
+    if (pending?.kind !== "queueCancel") throw new Error("expected a cancel");
+    // A call while that cancel is on its way: the item is no longer held.
+    drop(sent, cancel, 0);
+    harness.callbacks().onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      clientActionId: pending.clientActionId,
+      action: "queueCancel",
+      status: "rejected",
+      reason: "Not allowed.",
+      code: "ACTION_REJECTED",
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+    expect(heldPersonReactionIds(store.getState(), OWNER_ID)).toEqual([
+      "queue-r-1",
+    ]);
+    drop(sent, cancel, 0);
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
 });

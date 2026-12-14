@@ -300,7 +300,7 @@ describe("React on a bot's bubble, through the chat tile", () => {
       expect(frame.queueItemId).toBe("held-reaction");
     });
 
-    it("is cancelled once on a connection, though the host refuses the cancel and the same paused queue comes again", async () => {
+    it("is cancelled once on a connection, though the same paused queue comes again while the cancel is pending and after each refusal", async () => {
       await botConversation(REACTIONS_MINOR);
 
       for (let refusal = 0; refusal < 2; refusal += 1) {
@@ -312,6 +312,8 @@ describe("React on a bot's bubble, through the chat tile", () => {
           (sent) => sent.kind === "queueCancel",
         );
         if (frame?.kind !== "queueCancel") throw new Error("expected a cancel");
+        // Drawn again while the cancel is still on its way to the host.
+        emitQueued("paused");
         act(() => {
           chatHarness.callbacks().onActionAck({
             kind: "actionAck",
