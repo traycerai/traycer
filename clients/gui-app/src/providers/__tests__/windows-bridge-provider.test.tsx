@@ -2309,12 +2309,14 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
       expect(useLandingDraftStore.getState().drafts).toEqual([]);
 
       act(() => {
-        const localDraftId = useLandingDraftStore
-          .getState()
-          .createDraft(null);
+        const localDraftId = useLandingDraftStore.getState().createDraft(null);
         useLandingDraftStore
           .getState()
-          .setDraftContent(localDraftId, landingTextContent("A-side edit"), null);
+          .setDraftContent(
+            localDraftId,
+            landingTextContent("A-side edit"),
+            null,
+          );
       });
       await act(async () => {
         await expect(flushActiveDesktopPerWindowProjection()).rejects.toThrow(
@@ -2387,9 +2389,7 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
           .setDraftContent(draftId, landingTextContent(editedMarker), null);
         fake.emitPerWindowSnapshot(staleAccountAProjection);
       });
-      expect(screen.getByTestId("account-draft-tab").textContent).toBe(
-        draftId,
-      );
+      expect(screen.getByTestId("account-draft-tab").textContent).toBe(draftId);
       expect(
         useLandingDraftStore
           .getState()
@@ -2440,134 +2440,32 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
   ] as const)(
     "handles early neutral navigation through %s before preferences install",
     async (transition) => {
-    const main = await DesktopStateTestMain.create();
-    const fake = createDesktopWindowsBridge();
-    const authBefore = useAuthStore.getState();
-    const accountBindingBefore = preferenceStorage.boundAccountPreferences();
-    const accountId = "synthetic-pending-account";
-    const settings = { kind: "settings" as const, id: "settings" };
-    const capabilities: DesktopPerWindowStateCapabilities = {
-      schemaVersion: 2,
-      features: ["tab-strip-layout-v2", "active-route-v1"],
-    };
-    const heldCapabilities = createDeferred<DesktopPerWindowStateCapabilities>();
-    const delayedProjection = createDeferred<DesktopPerWindowSnapshot>();
-    const delayedProjectionStarted = createDeferred<void>();
-    const delayedProjectionReturned = createDeferred<void>();
-    let holdNextProjection = false;
-    let projectionReads = 0;
-    let snapshot: DesktopPerWindowSnapshot = {
-      ...emptyPerWindowSnapshot(),
-      revision: 1,
-      landingRoutePending: true,
-      activeRoute: "/settings/general",
-      tabStripLayout: {
-        version: 2,
-        items: [{ kind: "tab", id: "settings-item", ref: settings }],
-        activeItemId: "settings-item",
-        systemTabs: {
-          history: null,
-          settings: {
-            id: "settings",
-            kind: "settings",
-            name: "Settings",
-            lastPath: "/settings/general",
-          },
-        },
-      },
-    };
-    const bridge: DesktopWindowsBridge = {
-      ...fake.bridge,
-      perWindowState: {
-        ...fake.bridge.perWindowState,
-        get: () => {
-          projectionReads += 1;
-          if (!holdNextProjection) return Promise.resolve(snapshot);
-          holdNextProjection = false;
-          delayedProjectionStarted.resolve();
-          return delayedProjection.promise.then((value) => {
-            delayedProjectionReturned.resolve();
-            return value;
-          });
-        },
-        capabilities: () =>
-          transition === "newer navigation" || transition === "repeated bind"
-            ? heldCapabilities.promise
-            : Promise.resolve(capabilities),
-        update: () =>
-          Promise.resolve({ revision: snapshot.revision ?? 0, capabilities }),
-      },
-    };
-
-    try {
-      main.setSignedIn(accountId, "Synthetic account");
-      await preferenceStorage.openDesktopPreferences(main.bridge);
-      useAuthStore.setState({
-        status: "signed-in",
-        profile: {
-          userId: accountId,
-          userName: "Synthetic account",
-          email: "Synthetic identity",
-        },
-        contextMetadata: { userId: accountId, username: "Synthetic account" },
-      });
-      main.bridge.holdNextLoad = true;
-      preferenceStorage.bindAccountPreferences({ accountId, legacyEmail: null });
-      await main.bridge.waitForHeldLoadCount(1);
-      expect(preferenceStorage.installedAccountPreferences()).toBeNull();
-
-      if (transition === "repeated bind") {
-        const warmBridge: DesktopWindowsBridge = {
-          ...bridge,
-          perWindowState: {
-            ...bridge.perWindowState,
-            capabilities: () => Promise.resolve(capabilities),
-          },
-        };
-        const warmup = render(
-          <RunnerHostProvider runnerHost={createRunnerHostWithWindows(warmBridge)}>
-            <WindowsBridgeProvider>
-              <HydrationProbe />
-            </WindowsBridgeProvider>
-          </RunnerHostProvider>,
-        );
-        await waitFor(() => {
-          expect(screen.getByTestId("hydration-state").textContent).toBe("hydrated");
-        });
-        warmup.unmount();
-      }
-
-      render(
-        <RunnerHostProvider runnerHost={createRunnerHostWithWindows(bridge)}>
-          <WindowsBridgeProvider>
-            <HydrationProbe />
-          </WindowsBridgeProvider>
-        </RunnerHostProvider>,
-      );
-      await waitFor(() => {
-        if (transition === "newer navigation" || transition === "repeated bind")
-          expect(desktopLandingRoutePending()).toBe(true);
-        else
-          expect(screen.getByTestId("hydration-state").textContent).toBe("hydrated");
-      });
-
-      let privateDraftId = "";
-      act(() => {
-        privateDraftId = useLandingDraftStore.getState().createDraft(null);
-        useTabsStore.setState({
-          items: [
-            {
-              kind: "split",
-              id: "live-settings-split",
-              left: { kind: "tab", ref: settings },
-              right: { kind: "tab", ref: { kind: "draft", id: privateDraftId } },
-              focusedSide: "left",
-              routeBackingSide: "left",
-              leftRatio: 0.4,
-            },
-          ],
-          activeItemId: "live-settings-split",
-          activationHistory: [settings, { kind: "draft", id: privateDraftId }],
+      const main = await DesktopStateTestMain.create();
+      const fake = createDesktopWindowsBridge();
+      const authBefore = useAuthStore.getState();
+      const accountBindingBefore = preferenceStorage.boundAccountPreferences();
+      const accountId = "synthetic-pending-account";
+      const settings = { kind: "settings" as const, id: "settings" };
+      const capabilities: DesktopPerWindowStateCapabilities = {
+        schemaVersion: 2,
+        features: ["tab-strip-layout-v2", "active-route-v1"],
+      };
+      const heldCapabilities =
+        createDeferred<DesktopPerWindowStateCapabilities>();
+      const delayedProjection = createDeferred<DesktopPerWindowSnapshot>();
+      const delayedProjectionStarted = createDeferred<void>();
+      const delayedProjectionReturned = createDeferred<void>();
+      let holdNextProjection = false;
+      let projectionReads = 0;
+      let snapshot: DesktopPerWindowSnapshot = {
+        ...emptyPerWindowSnapshot(),
+        revision: 1,
+        landingRoutePending: true,
+        activeRoute: "/settings/general",
+        tabStripLayout: {
+          version: 2,
+          items: [{ kind: "tab", id: "settings-item", ref: settings }],
+          activeItemId: "settings-item",
           systemTabs: {
             history: null,
             settings: {
@@ -2577,130 +2475,118 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
               lastPath: "/settings/general",
             },
           },
-        });
-        noteDesktopStartupNavigation();
-      });
-
-      const initialAdmission = main.admissions.current();
-      snapshot = {
-        ...snapshot,
-        revision: 2,
-        landingAdmissionId:
-          initialAdmission.writeAdmissionId ?? initialAdmission.admissionId,
-        landingAccountChanged: true,
+        },
       };
-      act(() => fake.emitPerWindowSnapshot(snapshot));
-      if (transition === "repeated bind") {
-        expect(useTabsStore.getState().items).not.toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({ id: "live-settings-split" }),
-          ]),
+      const bridge: DesktopWindowsBridge = {
+        ...fake.bridge,
+        perWindowState: {
+          ...fake.bridge.perWindowState,
+          get: () => {
+            projectionReads += 1;
+            if (!holdNextProjection) return Promise.resolve(snapshot);
+            holdNextProjection = false;
+            delayedProjectionStarted.resolve();
+            return delayedProjection.promise.then((value) => {
+              delayedProjectionReturned.resolve();
+              return value;
+            });
+          },
+          capabilities: () =>
+            transition === "newer navigation" || transition === "repeated bind"
+              ? heldCapabilities.promise
+              : Promise.resolve(capabilities),
+          update: () =>
+            Promise.resolve({ revision: snapshot.revision ?? 0, capabilities }),
+        },
+      };
+
+      try {
+        main.setSignedIn(accountId, "Synthetic account");
+        await preferenceStorage.openDesktopPreferences(main.bridge);
+        useAuthStore.setState({
+          status: "signed-in",
+          profile: {
+            userId: accountId,
+            userName: "Synthetic account",
+            email: "Synthetic identity",
+          },
+          contextMetadata: { userId: accountId, username: "Synthetic account" },
+        });
+        main.bridge.holdNextLoad = true;
+        preferenceStorage.bindAccountPreferences({
+          accountId,
+          legacyEmail: null,
+        });
+        await main.bridge.waitForHeldLoadCount(1);
+        expect(preferenceStorage.installedAccountPreferences()).toBeNull();
+
+        if (transition === "repeated bind") {
+          const warmBridge: DesktopWindowsBridge = {
+            ...bridge,
+            perWindowState: {
+              ...bridge.perWindowState,
+              capabilities: () => Promise.resolve(capabilities),
+            },
+          };
+          const warmup = render(
+            <RunnerHostProvider
+              runnerHost={createRunnerHostWithWindows(warmBridge)}
+            >
+              <WindowsBridgeProvider>
+                <HydrationProbe />
+              </WindowsBridgeProvider>
+            </RunnerHostProvider>,
+          );
+          await waitFor(() => {
+            expect(screen.getByTestId("hydration-state").textContent).toBe(
+              "hydrated",
+            );
+          });
+          warmup.unmount();
+        }
+
+        render(
+          <RunnerHostProvider runnerHost={createRunnerHostWithWindows(bridge)}>
+            <WindowsBridgeProvider>
+              <HydrationProbe />
+            </WindowsBridgeProvider>
+          </RunnerHostProvider>,
         );
-        snapshot = { ...snapshot, revision: 3 };
-        act(() => fake.emitPerWindowSnapshot(snapshot));
-        snapshot = { ...snapshot, revision: 4, landingRoutePending: false };
-        const heldLoad = main.bridge.heldLoads[0];
-        if (heldLoad === undefined) throw new Error("preference load was not held");
-        main.bridge.releaseLoad(heldLoad.requestId);
         await waitFor(() => {
-          expect(preferenceStorage.installedAccountPreferences()).toBe(accountId);
-          expect(projectionReads).toBeGreaterThan(1);
-          expect(desktopLandingRoutePending()).toBe(false);
+          if (
+            transition === "newer navigation" ||
+            transition === "repeated bind"
+          )
+            expect(desktopLandingRoutePending()).toBe(true);
+          else
+            expect(screen.getByTestId("hydration-state").textContent).toBe(
+              "hydrated",
+            );
         });
-        heldCapabilities.resolve(capabilities);
-        await waitFor(() => {
-          expect(screen.getByTestId("hydration-state").textContent).toBe("hydrated");
-          expect(getTabSplitCompatibility().supported).toBe(true);
-          expect(useTabsStore.getState().activeItemId).toBe("live-settings-split");
-          expect(desktopLandingRoutePending()).toBe(false);
-        });
-        expect(useTabsStore.getState().items).toEqual([
-          expect.objectContaining({
-            id: "live-settings-split",
-            left: { kind: "tab", ref: settings },
-            right: { kind: "empty" },
-            leftRatio: 0.4,
-          }),
-        ]);
-        expect(consumeDesktopRestoredRoute()).toBeNull();
-        return;
-      }
-      if (transition === "newer navigation") {
+
+        let privateDraftId = "";
         act(() => {
+          privateDraftId = useLandingDraftStore.getState().createDraft(null);
           useTabsStore.setState({
             items: [
               {
                 kind: "split",
-                id: "newer-settings-split",
+                id: "live-settings-split",
                 left: { kind: "tab", ref: settings },
-                right: { kind: "empty" },
-                focusedSide: "right",
+                right: {
+                  kind: "tab",
+                  ref: { kind: "draft", id: privateDraftId },
+                },
+                focusedSide: "left",
                 routeBackingSide: "left",
-                leftRatio: 0.7,
+                leftRatio: 0.4,
               },
             ],
-            activeItemId: "newer-settings-split",
-            activationHistory: [settings],
-          });
-          noteDesktopStartupNavigation();
-          heldCapabilities.resolve(capabilities);
-        });
-        await waitFor(() => {
-          expect(screen.getByTestId("hydration-state").textContent).toBe("hydrated");
-          expect(getTabSplitCompatibility().supported).toBe(true);
-          expect(useTabsStore.getState().activeItemId).toBe("newer-settings-split");
-          expect(useTabsStore.getState().items).toEqual([
-            expect.objectContaining({
-              id: "newer-settings-split",
-              focusedSide: "right",
-              routeBackingSide: "left",
-              leftRatio: 0.7,
-            }),
-          ]);
-        });
-        return;
-      }
-      expect(useTabsStore.getState().activeItemId).toBe("live-settings-split");
-
-      if (transition !== "matching bind") {
-        if (transition === "Clear") {
-          main.bridge.holdNextLoad = true;
-          const cleared = await preferenceStorage.requestDesktopClear();
-          expect(cleared).not.toBeNull();
-          preferenceStorage.applyDesktopClear(cleared);
-          await main.bridge.waitForHeldLoadCount(2);
-          expect(preferenceStorage.installedAccountPreferences()).toBeNull();
-        } else {
-          holdNextProjection = true;
-          const heldLoad = main.bridge.heldLoads[0];
-          if (heldLoad === undefined)
-            throw new Error("preference load was not held");
-          main.bridge.releaseLoad(heldLoad.requestId);
-          await delayedProjectionStarted.promise;
-          main.setSignedOut();
-          useAuthStore.setState({
-            status: "signed-out",
-            profile: null,
-            contextMetadata: null,
-          });
-        }
-        const delayedSnapshot: DesktopPerWindowSnapshot = {
-          ...snapshot,
-          revision: 3,
-          tabStripLayout: {
-            version: 2,
-            items: [
-              {
-                kind: "split",
-                id: "stale-response-split",
-                left: { kind: "tab", ref: settings },
-                right: { kind: "empty" },
-                focusedSide: "right",
-                routeBackingSide: "left",
-                leftRatio: 0.7,
-              },
+            activeItemId: "live-settings-split",
+            activationHistory: [
+              settings,
+              { kind: "draft", id: privateDraftId },
             ],
-            activeItemId: "stale-response-split",
             systemTabs: {
               history: null,
               settings: {
@@ -2710,84 +2596,235 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
                 lastPath: "/settings/general",
               },
             },
-          },
-        };
+          });
+          noteDesktopStartupNavigation();
+        });
+
+        const initialAdmission = main.admissions.current();
         snapshot = {
           ...snapshot,
-          revision: 3,
+          revision: 2,
+          landingAdmissionId:
+            initialAdmission.writeAdmissionId ?? initialAdmission.admissionId,
           landingAccountChanged: true,
-          landingAdmissionId: undefined,
-          landingClearRevision: main.service.publishedClearRevision(),
         };
         act(() => fake.emitPerWindowSnapshot(snapshot));
-        if (transition === "account loss") {
-          await act(async () => {
-            delayedProjection.resolve(delayedSnapshot);
-            await delayedProjectionReturned.promise;
-          });
-          expect(useTabsStore.getState().items).not.toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({ id: "stale-response-split" }),
-            ]),
-          );
-        }
-        expect(useTabsStore.getState().items).not.toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({ id: "live-settings-split" }),
-          ]),
-        );
-        expect(useLandingDraftStore.getState().drafts).toEqual([]);
-        if (transition === "Clear") {
-          const admission = main.admissions.current();
-          snapshot = {
-            ...snapshot,
-            revision: 4,
-            landingAdmissionId:
-              admission.writeAdmissionId ?? admission.admissionId,
-          };
-          act(() => fake.emitPerWindowSnapshot(snapshot));
+        if (transition === "repeated bind") {
           expect(useTabsStore.getState().items).not.toEqual(
             expect.arrayContaining([
               expect.objectContaining({ id: "live-settings-split" }),
             ]),
           );
+          snapshot = { ...snapshot, revision: 3 };
+          act(() => fake.emitPerWindowSnapshot(snapshot));
+          snapshot = { ...snapshot, revision: 4, landingRoutePending: false };
+          const heldLoad = main.bridge.heldLoads.at(0);
+          if (heldLoad === undefined)
+            throw new Error("preference load was not held");
+          main.bridge.releaseLoad(heldLoad.requestId);
+          await waitFor(() => {
+            expect(preferenceStorage.installedAccountPreferences()).toBe(
+              accountId,
+            );
+            expect(projectionReads).toBeGreaterThan(1);
+            expect(desktopLandingRoutePending()).toBe(false);
+          });
+          heldCapabilities.resolve(capabilities);
+          await waitFor(() => {
+            expect(screen.getByTestId("hydration-state").textContent).toBe(
+              "hydrated",
+            );
+            expect(getTabSplitCompatibility().supported).toBe(true);
+            expect(useTabsStore.getState().activeItemId).toBe(
+              "live-settings-split",
+            );
+            expect(desktopLandingRoutePending()).toBe(false);
+          });
+          expect(useTabsStore.getState().items).toEqual([
+            expect.objectContaining({
+              id: "live-settings-split",
+              left: { kind: "tab", ref: settings },
+              right: { kind: "empty" },
+              leftRatio: 0.4,
+            }),
+          ]);
+          expect(consumeDesktopRestoredRoute()).toBeNull();
+          return;
         }
-        return;
+        if (transition === "newer navigation") {
+          act(() => {
+            useTabsStore.setState({
+              items: [
+                {
+                  kind: "split",
+                  id: "newer-settings-split",
+                  left: { kind: "tab", ref: settings },
+                  right: { kind: "empty" },
+                  focusedSide: "right",
+                  routeBackingSide: "left",
+                  leftRatio: 0.7,
+                },
+              ],
+              activeItemId: "newer-settings-split",
+              activationHistory: [settings],
+            });
+            noteDesktopStartupNavigation();
+            heldCapabilities.resolve(capabilities);
+          });
+          await waitFor(() => {
+            expect(screen.getByTestId("hydration-state").textContent).toBe(
+              "hydrated",
+            );
+            expect(getTabSplitCompatibility().supported).toBe(true);
+            expect(useTabsStore.getState().activeItemId).toBe(
+              "newer-settings-split",
+            );
+            expect(useTabsStore.getState().items).toEqual([
+              expect.objectContaining({
+                id: "newer-settings-split",
+                focusedSide: "right",
+                routeBackingSide: "left",
+                leftRatio: 0.7,
+              }),
+            ]);
+          });
+          return;
+        }
+        expect(useTabsStore.getState().activeItemId).toBe(
+          "live-settings-split",
+        );
+
+        if (transition !== "matching bind") {
+          if (transition === "Clear") {
+            main.bridge.holdNextLoad = true;
+            const cleared = await preferenceStorage.requestDesktopClear();
+            expect(cleared).not.toBeNull();
+            preferenceStorage.applyDesktopClear(cleared);
+            await main.bridge.waitForHeldLoadCount(2);
+            expect(preferenceStorage.installedAccountPreferences()).toBeNull();
+          } else {
+            holdNextProjection = true;
+            const heldLoad = main.bridge.heldLoads.at(0);
+            if (heldLoad === undefined)
+              throw new Error("preference load was not held");
+            main.bridge.releaseLoad(heldLoad.requestId);
+            await delayedProjectionStarted.promise;
+            main.setSignedOut();
+            useAuthStore.setState({
+              status: "signed-out",
+              profile: null,
+              contextMetadata: null,
+            });
+          }
+          const delayedSnapshot: DesktopPerWindowSnapshot = {
+            ...snapshot,
+            revision: 3,
+            tabStripLayout: {
+              version: 2,
+              items: [
+                {
+                  kind: "split",
+                  id: "stale-response-split",
+                  left: { kind: "tab", ref: settings },
+                  right: { kind: "empty" },
+                  focusedSide: "right",
+                  routeBackingSide: "left",
+                  leftRatio: 0.7,
+                },
+              ],
+              activeItemId: "stale-response-split",
+              systemTabs: {
+                history: null,
+                settings: {
+                  id: "settings",
+                  kind: "settings",
+                  name: "Settings",
+                  lastPath: "/settings/general",
+                },
+              },
+            },
+          };
+          snapshot = {
+            ...snapshot,
+            revision: 3,
+            landingAccountChanged: true,
+            landingAdmissionId: undefined,
+            landingClearRevision: main.service.publishedClearRevision(),
+          };
+          act(() => fake.emitPerWindowSnapshot(snapshot));
+          if (transition === "account loss") {
+            await act(async () => {
+              delayedProjection.resolve(delayedSnapshot);
+              await delayedProjectionReturned.promise;
+            });
+            expect(useTabsStore.getState().items).not.toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ id: "stale-response-split" }),
+              ]),
+            );
+          }
+          expect(useTabsStore.getState().items).not.toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ id: "live-settings-split" }),
+            ]),
+          );
+          expect(useLandingDraftStore.getState().drafts).toEqual([]);
+          if (transition === "Clear") {
+            const admission = main.admissions.current();
+            snapshot = {
+              ...snapshot,
+              revision: 4,
+              landingAdmissionId:
+                admission.writeAdmissionId ?? admission.admissionId,
+            };
+            act(() => fake.emitPerWindowSnapshot(snapshot));
+            expect(useTabsStore.getState().items).not.toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ id: "live-settings-split" }),
+              ]),
+            );
+          }
+          return;
+        }
+
+        expect(useTabsStore.getState().items).toEqual([
+          expect.objectContaining({
+            id: "live-settings-split",
+            left: { kind: "tab", ref: settings },
+            right: { kind: "empty" },
+            focusedSide: "left",
+            routeBackingSide: "left",
+            leftRatio: 0.4,
+          }),
+        ]);
+        expect(useTabsStore.getState().activationHistory).toEqual([settings]);
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+        snapshot = { ...snapshot, revision: 3, landingRoutePending: false };
+        const heldLoad = main.bridge.heldLoads.at(0);
+        if (heldLoad === undefined)
+          throw new Error("preference load was not held");
+        main.bridge.releaseLoad(heldLoad.requestId);
+        await waitFor(() => {
+          expect(preferenceStorage.installedAccountPreferences()).toBe(
+            accountId,
+          );
+          expect(useTabsStore.getState().activeItemId).toBe(
+            "live-settings-split",
+          );
+          expect(desktopLandingRoutePending()).toBe(false);
+        });
+        expect(consumeDesktopRestoredRoute()).toBeNull();
+      } finally {
+        heldCapabilities.resolve(capabilities);
+        delayedProjection.resolve(snapshot);
+        for (const held of [...main.bridge.heldLoads])
+          main.bridge.releaseLoad(held.requestId);
+        cleanup();
+        preferenceStorage.bindAccountPreferences(accountBindingBefore);
+        useAuthStore.setState(authBefore, true);
+        await main.close();
       }
-
-      expect(useTabsStore.getState().items).toEqual([
-        expect.objectContaining({
-          id: "live-settings-split",
-          left: { kind: "tab", ref: settings },
-          right: { kind: "empty" },
-          focusedSide: "left",
-          routeBackingSide: "left",
-          leftRatio: 0.4,
-        }),
-      ]);
-      expect(useTabsStore.getState().activationHistory).toEqual([settings]);
-      expect(useLandingDraftStore.getState().drafts).toEqual([]);
-
-      snapshot = { ...snapshot, revision: 3, landingRoutePending: false };
-      const heldLoad = main.bridge.heldLoads[0];
-      if (heldLoad === undefined) throw new Error("preference load was not held");
-      main.bridge.releaseLoad(heldLoad.requestId);
-      await waitFor(() => {
-        expect(preferenceStorage.installedAccountPreferences()).toBe(accountId);
-        expect(useTabsStore.getState().activeItemId).toBe("live-settings-split");
-        expect(desktopLandingRoutePending()).toBe(false);
-      });
-      expect(consumeDesktopRestoredRoute()).toBeNull();
-    } finally {
-      heldCapabilities.resolve(capabilities);
-      delayedProjection.resolve(snapshot);
-      for (const held of [...main.bridge.heldLoads])
-        main.bridge.releaseLoad(held.requestId);
-      cleanup();
-      preferenceStorage.bindAccountPreferences(accountBindingBefore);
-      useAuthStore.setState(authBefore, true);
-      await main.close();
-    }
     },
   );
 
@@ -2838,6 +2875,8 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
       });
 
       const initialAdmission = main.admissions.current();
+      const initialWriteAdmission =
+        initialAdmission.writeAdmissionId ?? initialAdmission.admissionId;
       expect(
         main.admissions.bind(
           windowId,
@@ -2854,8 +2893,7 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
         ),
       ).toBe(true);
       await perWindow.update(windowId, {
-        landingAdmissionId:
-          initialAdmission.writeAdmissionId ?? initialAdmission.admissionId,
+        landingAdmissionId: initialWriteAdmission,
         landingDrafts: [
           {
             id: draftId,
@@ -2888,8 +2926,7 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
         accountId,
       );
       expect(initialProjection).toMatchObject({
-        landingAdmissionId:
-          initialAdmission.writeAdmissionId ?? initialAdmission.admissionId,
+        landingAdmissionId: initialWriteAdmission,
         landingDrafts: [
           { id: draftId, content: landingDesktopContent(originalText) },
         ],
@@ -2929,8 +2966,7 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
           },
           onChange: (handler) => {
             const listener: Parameters<typeof perWindow.on>[1] = (change) => {
-              if (change.windowId === windowId)
-                handler(change.snapshot);
+              if (change.windowId === windowId) handler(change.snapshot);
             };
             perWindow.on("change", listener);
             return {
@@ -2968,9 +3004,7 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
       owedEdit.catch(() => undefined);
       await updateStarted.promise;
       const capturedPatch = await heldProjectionPatch.promise;
-      expect(capturedPatch.landingAdmissionId).toBe(
-        initialAdmission.writeAdmissionId ?? initialAdmission.admissionId,
-      );
+      expect(capturedPatch.landingAdmissionId).toBe(initialWriteAdmission);
       expect(
         useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId)
           ?.content,
@@ -2985,9 +3019,7 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
       );
 
       const renewedAdmission = main.admissions.current();
-      expect(renewedAdmission.writeAdmissionId).toBe(
-        initialAdmission.writeAdmissionId ?? initialAdmission.admissionId,
-      );
+      expect(renewedAdmission.writeAdmissionId).toBe(initialWriteAdmission);
       expect(
         main.admissions.bind(
           windowId,
@@ -3001,8 +3033,7 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
         if (
           change.windowId === windowId &&
           change.origin === "landing-restore" &&
-          change.snapshot.landingAdmissionId ===
-            (initialAdmission.writeAdmissionId ?? initialAdmission.admissionId)
+          change.snapshot.landingAdmissionId === initialWriteAdmission
         )
           mainEvent.resolve(change.snapshot);
       };
@@ -3017,7 +3048,7 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
       ).toBe(true);
       const renewedMainSnapshot = await mainEvent.promise;
       expect(renewedMainSnapshot.landingAdmissionId).toBe(
-        initialAdmission.writeAdmissionId ?? initialAdmission.admissionId,
+        initialWriteAdmission,
       );
       expect(renewedMainSnapshot.landingDrafts).toMatchObject([
         { id: draftId, content: landingDesktopContent(originalText) },
@@ -3027,8 +3058,9 @@ describe("<WindowsBridgeProvider /> - a covered macOS window's epics", () => {
           ?.content,
       ).toEqual(landingTextContent(editedText));
 
-      const heldLoad = main.bridge.heldLoads[0];
-      if (heldLoad === undefined) throw new Error("preference reload was not held");
+      const heldLoad = main.bridge.heldLoads.at(0);
+      if (heldLoad === undefined)
+        throw new Error("preference reload was not held");
       main.bridge.releaseLoad(heldLoad.requestId);
       await waitFor(() => {
         expect(preferenceStorage.installedAccountPreferences()).toBe(accountId);
