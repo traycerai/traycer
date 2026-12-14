@@ -465,14 +465,15 @@ function dockPillJoin(
   return lead !== null && lead.list !== null ? "frame" : "composer";
 }
 
-/** The frame, square at its top-right corner under the pill. */
+/** The frame, square at the corner under the pill. */
 function dockFrameClass(pillShown: boolean): string {
   return cn(
     DOCK_FRAME_CLASS,
     "pointer-events-auto",
     // The pill's sides continue the frame's border, at the line's end in
-    // either direction.
-    pillShown && "rounded-se-none",
+    // either direction. A logical corner would lose to `rounded-t-lg` in the
+    // stylesheet's order; the direction variants come after it.
+    pillShown && "ltr:rounded-tr-none rtl:rounded-tl-none",
   );
 }
 
