@@ -950,6 +950,7 @@ export const {
   deferred,
   mocks,
   mount,
+  mountWithoutTask,
   seed,
   waitForCreateChats,
 } = fixture;
@@ -1114,8 +1115,16 @@ export async function reloadFromMain(): Promise<void> {
 
 const landingReleases = new Map<string, () => void>();
 
-/** The seeded landing ends without confirming its task, as a reload ends it. */
+/** The seeded landing issued its create, then ended without confirming its task. */
 export function endLanding(row: MarkedRow): void {
+  ownershipModule.recordPendingSandboxLandingIssue(row.id, "issued");
+  landingReleases.get(row.id)?.();
+  landingReleases.delete(row.id);
+}
+
+/** The seeded landing proved its create never went out, then ended. */
+export function endLandingNeverIssued(row: MarkedRow): void {
+  ownershipModule.recordPendingSandboxLandingIssue(row.id, "never");
   landingReleases.get(row.id)?.();
   landingReleases.delete(row.id);
 }
@@ -1124,7 +1133,14 @@ export function endLanding(row: MarkedRow): void {
  * A marked row whose task is not confirmed yet and whose create is not
  * claimed: the landing handoff still holds it unissued.
  */
-export async function seedUnconfirmedMarked(): Promise<MarkedRow> {
+export function seedUnconfirmedMarked(): Promise<MarkedRow> {
+  return seedUnconfirmedMarkedAt(Date.now());
+}
+
+/** {@link seedUnconfirmedMarked}, handed at `createdAt`. */
+export async function seedUnconfirmedMarkedAt(
+  createdAt: number,
+): Promise<MarkedRow> {
   sequence += 1;
   const id = `marked-send-${sequence}`;
   const row: MarkedRow = {
@@ -1150,6 +1166,7 @@ export async function seedUnconfirmedMarked(): Promise<MarkedRow> {
     landingSource: LANDING_SOURCE,
     taskHostId: "task-host",
     sourceMirrorHostId: null,
+    createdAt,
     epicConfirmed: false,
     dispatch: null,
   });

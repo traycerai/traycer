@@ -33,9 +33,28 @@ export function pendingSandboxSendHandedHere(id: string): boolean {
 const landingsInFlight = new Set<string>();
 const landingListeners = new Set<() => void>();
 
+// Whether this window's landing issued its create. A consumed landing has
+// not until it says so; a create proven never sent says so again.
+const landingIssues = new Map<string, "issued" | "never">();
+
+export function recordPendingSandboxLandingIssue(
+  id: string,
+  issue: "issued" | "never",
+): void {
+  landingIssues.set(id, issue);
+}
+
+/** `null` when no landing in this window consumed this send's source. */
+export function pendingSandboxLandingIssue(
+  id: string,
+): "issued" | "never" | null {
+  return landingIssues.get(id) ?? null;
+}
+
 /** Hold a consumed landing until the returned release runs, once. */
 export function holdPendingSandboxLanding(id: string): () => void {
   landingsInFlight.add(id);
+  if (!landingIssues.has(id)) landingIssues.set(id, "never");
   let released = false;
   return () => {
     if (released) return;

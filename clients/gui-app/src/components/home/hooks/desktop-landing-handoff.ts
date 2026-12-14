@@ -21,6 +21,7 @@ import {
 import type { PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
 import {
   holdPendingSandboxLanding,
+  recordPendingSandboxLandingIssue,
   holdPendingSendConfirmation,
   waitPendingSandboxSendReservation,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
@@ -75,6 +76,8 @@ export interface DesktopLandingHandoff {
   readonly issueCurrent: () => boolean;
   readonly unwindBeforeConsume: () => boolean;
   readonly recoverUnissued: () => Promise<boolean>;
+  /** Records that the create is about to go out. */
+  readonly markCreateIssued: () => void;
   readonly confirmAccepted: () => Promise<boolean>;
   /** Ends the originating confirmation cutover; it never releases another reservation. */
   readonly finishConfirmation: () => void;
@@ -601,17 +604,20 @@ export function createDesktopLandingHandoff(
     removeSource,
     issueCurrent,
     unwindBeforeConsume: () => state === "pre" && input.unwind(),
-    recoverUnissued: () =>
-      state !== "consumed" || !stable()
-        ? Promise.resolve(false)
-        : returnUnissuedLandingSandboxSend({
+    markCreateIssued: () => recordPendingSandboxLandingIssue(id, "issued"),
+    recoverUnissued: () => {
+      if (state !== "consumed" || !stable()) return Promise.resolve(false);
+      // Proven never sent: held or not, this send goes back without a lookup.
+      recordPendingSandboxLandingIssue(id, "never");
+      return returnUnissuedLandingSandboxSend({
             id,
             epicId,
             accountId: source.accountId,
             originalText: input.raw,
             originalRevision: revision,
             current: () => stable() && reservationCurrent(),
-          }),
+          });
+    },
     confirmAccepted,
     finishConfirmation: () => {
       finished = true;

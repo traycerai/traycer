@@ -1322,6 +1322,20 @@ export function mount() {
   );
 }
 
+/** The app's driver alone: no task tab shows a strip. */
+export function mountWithoutTask() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  return render(
+    <RunnerHostContext.Provider value={RUNNER_HOST}>
+      <QueryClientProvider client={client}>
+        <PendingSandboxSendsDriver />
+      </QueryClientProvider>
+    </RunnerHostContext.Provider>,
+  );
+}
+
 function billingEnvironmentAnswer(): SandboxBillingEnvironmentAnswer {
   if (environmentListAnswer.loading) return { kind: "loading" };
   if (environmentListAnswer.failed) return { kind: "failed" };
