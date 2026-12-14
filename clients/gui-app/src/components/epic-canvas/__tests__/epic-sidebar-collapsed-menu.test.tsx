@@ -130,8 +130,7 @@ vi.mock("@/components/epic-canvas/panels/epic-write-commands-dialog", () => ({
 
 vi.mock("@/components/soundtrack/soundtrack-playback-controls", () => ({
   SoundtrackMenuItems: () => null,
-  SoundtrackMenuRows: () => null,
-  useSoundtrackMenuOffered: () => false,
+  SoundtrackMenuButton: () => null,
 }));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {

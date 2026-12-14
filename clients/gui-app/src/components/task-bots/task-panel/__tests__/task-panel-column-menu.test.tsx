@@ -34,7 +34,6 @@ const state = vi.hoisted(() => ({
   severity: "steady" as "steady" | "warning" | "danger",
   commands: [] as ReadonlyArray<{ readonly id: string }>,
   paused: false,
-  musicOffered: true,
   exportMutate: vi.fn(),
 }));
 
@@ -144,19 +143,21 @@ vi.mock("@/components/epic-canvas/panels/epic-write-commands-dialog", () => ({
 }));
 
 vi.mock("@/components/soundtrack/soundtrack-playback-controls", async () => {
-  const {
-    DropdownMenuGroup,
-    DropdownMenuItem: Item,
-    DropdownMenuSeparator,
-  } = await import("@/components/ui/dropdown-menu");
+  const { DropdownMenuGroup, DropdownMenuSeparator } =
+    await import("@/components/ui/dropdown-menu");
   return {
     SoundtrackMenuItems: () => (
       <DropdownMenuGroup data-testid="soundtrack-menu-items">
         <DropdownMenuSeparator />
       </DropdownMenuGroup>
     ),
-    SoundtrackMenuRows: () => <Item data-testid="soundtrack-row">Pause</Item>,
-    useSoundtrackMenuOffered: () => state.musicOffered,
+    SoundtrackMenuButton: () => (
+      <button
+        type="button"
+        data-testid="soundtrack-menu-button"
+        aria-label="Music"
+      />
+    ),
   };
 });
 
@@ -247,7 +248,6 @@ beforeEach(() => {
   state.severity = "steady";
   state.commands = [];
   state.paused = false;
-  state.musicOffered = true;
   state.exportMutate.mockReset();
 });
 
@@ -534,23 +534,5 @@ describe("the task column header icons", () => {
     );
     expect(screen.queryByTestId("task-column-status-popover")).toBeNull();
     expect(screen.getByTestId("write-commands-dialog")).not.toBeNull();
-  });
-
-  it("draws the Music menu button only when soundtrack controls are offered", async () => {
-    state.musicOffered = false;
-    const view = renderMenu(false);
-    expect(screen.queryByTestId("task-column-music-more")).toBeNull();
-
-    state.musicOffered = true;
-    view.rerender(
-      <TooltipProvider>
-        <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" inColumnHeader />
-        </EpicSessionContext>
-      </TooltipProvider>,
-    );
-    const musicTrigger = screen.getByTestId("task-column-music-more");
-    await userEvent.setup().click(musicTrigger);
-    expect(await screen.findByTestId("soundtrack-row")).not.toBeNull();
   });
 });

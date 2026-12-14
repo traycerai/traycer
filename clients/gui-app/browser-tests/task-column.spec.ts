@@ -770,7 +770,7 @@ test.describe("column header upkeep icons and container fold", () => {
     await expect(dot).toBeVisible();
     await expect(dot).toHaveAttribute("data-severity", "activity");
 
-    const musicMore = page.getByTestId("task-column-music-more");
+    const musicMore = page.getByTestId("soundtrack-menu-button");
     await expect(musicMore).toBeVisible();
     await musicMore.click();
     await expect(page.getByTestId("soundtrack-menu-items")).toBeVisible();
