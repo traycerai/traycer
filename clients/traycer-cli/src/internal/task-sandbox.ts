@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { sandboxAsReported } from "@traycer-clients/shared/sandboxes/sandbox-as-reported";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   modelMatchIsCovered,
@@ -44,6 +45,8 @@ import { cliIapProxyToken } from "./iap-proxy-token";
 import {
   checkedTaskBearer,
   unreachableTaskHost,
+  readTaskHosts,
+  signInChanged,
   waitForTaskHost,
   type TaskCloud,
 } from "./task-placement";
@@ -286,7 +289,7 @@ export async function readyTaskSandbox(
 ): Promise<HostListItem> {
   const proxy = await cliIapProxyToken();
   const wakeLifetime = new AbortController();
-  const read = async (signal: AbortSignal | null) => {
+  const read = async (signal: AbortSignal | null, sandboxId: string | null) => {
     if (isAborted(signal)) return undefined;
     const result = await cloud.sendTask({
       signal,
@@ -300,13 +303,16 @@ export async function readyTaskSandbox(
         ),
       isUnauthorized: isUnauthorized401,
     });
+    if (result.kind === "unauthorized") throw signInChanged();
     return result.kind === "ok"
       ? (result.response.sandboxes.find(
-          (sandbox) => sandbox.hostId === hostId,
+          (sandbox) =>
+            sandbox.hostId === hostId &&
+            (sandboxId === null || sandbox.id === sandboxId),
         ) ?? null)
       : undefined;
   };
-  const initial = accepted ?? (await read(null));
+  const initial = accepted ?? (await read(null, null));
   if (initial === null || initial === undefined) throw unreachableTaskHost();
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
     await checkTraycerSandboxModel(cloud, proxy, selection);
@@ -349,7 +355,7 @@ export async function readyTaskSandbox(
       });
     },
     readFacts: async () => {
-      const row = await read(wakeLifetime.signal);
+      const row = await read(wakeLifetime.signal, initial.id);
       if (row === null) return null;
       if (row !== undefined) last = row;
       return { sandboxId: last.id, state: last.state, frozen: last.frozen };
@@ -365,12 +371,9 @@ export async function readyTaskSandbox(
   });
   switch (answer.kind) {
     case "awake":
-      if (last.guestConfigured === false) {
-        throw sandboxError(
-          "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
-        );
-      }
-      return waitForTaskHost(cloud, hostId);
+      return waitForConfiguredHost(cloud, hostId, last, () =>
+        read(null, initial.id),
+      );
     case "refused":
       throw sandboxError(answer.message);
     case "credit-gate":
@@ -394,6 +397,43 @@ export async function readyTaskSandbox(
       );
     case "wake-not-available":
       throw sandboxError("couldn't wake the sandbox.");
+  }
+}
+
+async function waitForConfiguredHost(
+  cloud: TaskCloud,
+  hostId: string,
+  last: SandboxSummary,
+  refresh: () => Promise<SandboxSummary | null | undefined>,
+): Promise<HostListItem> {
+  if (last.guestConfigured !== false) return waitForTaskHost(cloud, hostId);
+  const hosts = await readTaskHosts(cloud).catch((error: unknown) => {
+    if (
+      error instanceof CliError &&
+      error.code === CLI_ERROR_CODES.AUTH_NETWORK
+    )
+      return [];
+    throw error;
+  });
+  const offline =
+    hosts.find((item) => item.hostId === hostId)?.status.connectivity ===
+    "offline";
+  requireSetup(sandboxAsReported(last, offline));
+
+  // Connectivity only permits another read. The original sandbox must still
+  // be awake and usable before a withheld failure can release placement.
+  const host = await waitForTaskHost(cloud, hostId);
+  const current = await refresh();
+  if (current?.state !== "awake" || current.frozen) throw unreachableTaskHost();
+  requireSetup(current);
+  return host;
+}
+
+function requireSetup(row: SandboxSummary): void {
+  if (row.guestConfigured === false) {
+    throw sandboxError(
+      "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
+    );
   }
 }
 

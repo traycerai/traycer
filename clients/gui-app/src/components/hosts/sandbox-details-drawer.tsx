@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useSandboxAsReported } from "@/hooks/sandboxes/use-sandbox-as-reported";
 import { toast } from "sonner";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
@@ -84,8 +85,9 @@ export function SandboxDetailsDrawerHost(): ReactNode {
 
 function SandboxDetailsBody(props: { readonly sandboxId: string }): ReactNode {
   const list = useSandboxList();
-  const summary =
-    list.data?.sandboxes.find((row) => row.id === props.sandboxId) ?? null;
+  const summary = useSandboxAsReported(
+    list.data?.sandboxes.find((row) => row.id === props.sandboxId) ?? null,
+  );
   if (summary === null) {
     // A failed read leaves no data either; it says so and offers Retry
     // rather than loading for ever.

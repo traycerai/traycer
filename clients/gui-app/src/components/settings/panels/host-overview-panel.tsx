@@ -2157,7 +2157,9 @@ export function HostOverviewPanel(props: {
     />
   );
   let secretsTab: ReactNode = null;
-  if (host.sandbox !== null) {
+  // A sandbox's Secrets reads as a computer's: only while its host can be
+  // reached, the same `usable` gate the computer's inventory binding takes.
+  if (host.sandbox !== null && usable) {
     secretsTab = (
       <HostOverviewSecretsTab
         hostState={host.health.state}

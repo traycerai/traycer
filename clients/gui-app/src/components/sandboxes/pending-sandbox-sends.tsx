@@ -1,4 +1,6 @@
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { useSandboxHostReport } from "@/hooks/sandboxes/use-sandbox-as-reported";
+import { sandboxAsReported } from "@traycer-clients/shared/sandboxes/sandbox-as-reported";
 import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
@@ -191,6 +193,8 @@ import {
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
   CHOOSE_ANOTHER_HOST,
+  CREATING_AGENT,
+  WAITING_FOR_SANDBOX,
   stoppingSandboxLine,
   couldntStopLine,
   RETRY,
@@ -1031,6 +1035,7 @@ function useRequestedAgentOnHost(
  * on the line; `failed` is whether it did.
  */
 interface PendingSandboxRowFacts {
+  readonly offline: boolean;
   readonly row: SandboxSummary | null;
   readonly observation: PendingSandboxObservation;
   readonly known: boolean;
@@ -1110,8 +1115,12 @@ function usePendingSandboxRowFacts(
     failed: sandboxList.isError,
     rows: sandboxList.data?.sandboxes ?? null,
   });
-  const row =
-    rows === null ? null : (rows.find((item) => item.id === sandboxId) ?? null);
+  const { offline } = useSandboxHostReport(hostId);
+  const listed = rows?.find((item) => item.id === sandboxId) ?? null;
+  const row = useMemo(
+    () => (listed === null ? null : sandboxAsReported(listed, offline)),
+    [listed, offline],
+  );
   const observation: PendingSandboxObservation = {
     kind: "list",
     sentAt: sandboxListReadSentAt(sandboxList.data),
@@ -1137,6 +1146,7 @@ function usePendingSandboxRowFacts(
   }, [sendId, sandboxId, row, identityMatches, sandboxList.data, mountedAt]);
   return {
     ...pendingSandboxRowProjection(send, row, observation, identityMatches),
+    offline,
     refetch,
   };
 }
@@ -1147,7 +1157,7 @@ function pendingSandboxRowProjection(
   row: SandboxSummary | null,
   observation: PendingSandboxObservation,
   identityMatches: boolean,
-): Omit<PendingSandboxRowFacts, "refetch"> {
+): Omit<PendingSandboxRowFacts, "refetch" | "offline"> {
   const host = identityMatches ? pendingRowHost(row) : "unknown";
   const observedHost =
     send === null
@@ -1275,7 +1285,7 @@ function useWatchedSandboxRow(
   }, [decision, environment, row.failure, rowState, send, stage, surfaceKey]);
   return {
     failed: row.failure !== null,
-    ready: row.ready,
+    ready: !row.offline && row.ready,
     refetch: row.refetch,
     environment,
     rowState,
@@ -2204,7 +2214,9 @@ function sandboxEnvironment(
     host,
     frozen: row.row?.frozen ?? false,
     settingsReady:
-      row.row?.guestConfigured !== false && environment.settingsReady,
+      !row.offline &&
+      row.row?.guestConfigured !== false &&
+      environment.settingsReady,
   };
 }
 
@@ -2632,6 +2644,17 @@ function finishDispatchUi(
   });
 }
 
+// Suppress only the displayed failure and its actions. The recorded blocker
+// remains until fresh setup and settings evidence can clear it.
+function reportedDispatchView(
+  view: PendingSendView,
+  offline: boolean,
+): PendingSendView {
+  return offline && view.line === "settings"
+    ? { ...view, line: "waiting", canRetry: false }
+    : view;
+}
+
 /**
  * A claimed send. Until the sandbox takes the request, its setup line stays
  * above the message; only a refusal or a failure replaces it with the
@@ -2669,12 +2692,13 @@ function PendingDispatchItem(props: {
   });
   const stored = pendingSendState(send, "none");
   const facts = pendingSandboxSendFacts(props.id, environment);
-  const { view } = transitionPendingSend(
+  const decision = transitionPendingSend(
     stored,
     sandboxObservation(props.dispatch.blocker ?? "none", environment),
     facts,
   );
   // The view can run ahead of the stored record, which is what a Retry asks.
+  const view = reportedDispatchView(decision.view, row.offline);
   const retryable =
     view.canRetry &&
     transitionPendingSend(
@@ -2682,7 +2706,10 @@ function PendingDispatchItem(props: {
       "request-dispatch-retry",
       facts,
     ).effects.includes("request-dispatch-retry");
-  if (stage !== null && (view.line === "waiting" || view.line === "creating"))
+  if (
+    stage !== null &&
+    (decision.view.line === "waiting" || decision.view.line === "creating")
+  )
     return <PendingStagedSendItem send={send} tabId={props.tabId} />;
   let title: ReactNode;
   if (captureNeedsUpdate) title = CAPTURE_HOST_UPDATE_LINE;
@@ -2718,7 +2745,11 @@ function PendingDispatchItem(props: {
         )}
         <span>{title}</span>
         {view.line === "settings" ? (
-          <PendingDispatchSettingsDetail row={row.row} status={settings.data} />
+          <PendingDispatchSettingsDetail
+            row={row.row}
+            status={settings.data}
+            kind={send.request.kind}
+          />
         ) : null}
         {view.line === "credits" || view.line === "settings" ? (
           <PendingDispatchRemedy
@@ -2796,6 +2827,7 @@ function pendingSettingsTitle(
 }
 
 function PendingDispatchSettingsDetail(props: {
+  readonly kind: PendingSandboxSendRequest["kind"];
   readonly row: SandboxSummary | null;
   readonly status: EnvironmentStatusResponseV11 | undefined;
 }): ReactNode {
@@ -2815,7 +2847,9 @@ function PendingDispatchSettingsDetail(props: {
           ),
         )}
       </p>
-      <p>Your message waits until they apply.</p>
+      {carriesMessage(props.kind) ? (
+        <p>Your message waits until they apply.</p>
+      ) : null}
     </div>
   );
 }
@@ -2829,8 +2863,8 @@ function pendingDispatchLineCopy(
     Record<Exclude<PendingSendView["line"], "settings">, string>
   > = {
     hidden: "",
-    waiting: "Waiting for the sandbox…",
-    creating: message ? "Sending message…" : "Creating agent…",
+    waiting: WAITING_FOR_SANDBOX,
+    creating: message ? "Sending message…" : CREATING_AGENT,
     uncertain: message
       ? "Couldn't confirm the message was sent."
       : "Couldn't confirm the agent was created.",
@@ -3669,7 +3703,7 @@ function PendingStagedSendItem(props: {
           withdrawalAllowed={canWithdraw}
           stage={stage}
           name={name}
-          facts={facts}
+          facts={{ ...facts, hostOffline: newHost.offline }}
           actions={{
             onKeepWaiting: () => retrySend("keep-waiting"),
             onCancel: () => {
@@ -3713,14 +3747,14 @@ function PendingStagedSendItem(props: {
   );
 }
 
+function carriesMessage(kind: PendingSandboxSendRequest["kind"]): boolean {
+  return kind === "chat" || kind === "message";
+}
+
 function PendingSendMessage(props: {
   readonly send: PendingSandboxSend;
 }): ReactNode {
-  if (
-    props.send.request.kind !== "chat" &&
-    props.send.request.kind !== "message"
-  )
-    return null;
+  if (!carriesMessage(props.send.request.kind)) return null;
   return <PendingSandboxMessage text={props.send.text} />;
 }
 
@@ -3742,6 +3776,7 @@ function PendingSendSetupLine(props: {
   return (
     <SandboxSetupLine
       {...line}
+      requestKind={request.kind}
       actions={
         request.kind === "message"
           ? { ...actions, onChangeShape: null }

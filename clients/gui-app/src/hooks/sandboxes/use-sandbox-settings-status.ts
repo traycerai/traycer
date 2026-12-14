@@ -3,7 +3,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useSandboxHostReport } from "@/hooks/sandboxes/use-sandbox-as-reported";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -49,11 +49,14 @@ function useSettingsEpisode(
   sandbox: SandboxSummary | null,
   client: HostClient<HostRpcRegistry> | null,
 ) {
-  const host = useHostDirectoryEntry(sandbox?.hostId ?? null);
+  const { entry: host, offline } = useSandboxHostReport(
+    sandbox?.hostId ?? null,
+  );
   const awake = sandbox?.state === "awake";
   const identity = JSON.stringify([
     sandbox?.hostId,
     awake,
+    offline,
     sandbox?.lastTransitionAt,
     host?.websocketUrl,
     host?.version,

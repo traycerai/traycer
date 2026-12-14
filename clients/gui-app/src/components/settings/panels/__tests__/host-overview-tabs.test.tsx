@@ -589,24 +589,29 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).toBeTruthy();
   });
 
+  /** An awake sandbox's host option. */
+  function sandboxHost(): unknown {
+    return hostScopeOptionFixture({
+      hostId: "host-a",
+      name: "Sandbox host",
+      kind: "sandbox",
+      sandbox: {
+        state: "awake",
+        frozen: false,
+        summary: sandboxSummaryFixture({ hostId: "host-a" }),
+        ownerKind: "unknown",
+        teamOwned: false,
+      },
+    });
+  }
+
   it("opens a sandbox host on Installation, with Secrets and Costs and no Sandbox tab", async () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = {
       ...scopeFrom("host-a", fixture),
-      host: hostScopeOptionFixture({
-        hostId: "host-a",
-        name: "Sandbox host",
-        kind: "sandbox",
-        sandbox: {
-          state: "awake",
-          frozen: false,
-          summary: sandboxSummaryFixture({ hostId: "host-a" }),
-          ownerKind: "unknown",
-          teamOwned: false,
-        },
-      }),
+      host: sandboxHost(),
     };
     renderPanel();
 
@@ -636,6 +641,29 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         .getByTestId("host-overview-tab-costs")
         .getAttribute("data-settings-anchor"),
     ).toBeNull();
+  });
+
+  it("withholds Secrets, never Costs, while a sandbox's host is unreachable, as for a computer", () => {
+    const fixture = buildFixture("host-a");
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = {
+      host: sandboxHost(),
+      hostId: "host-a",
+      status: "unreachable",
+      client: null,
+    };
+    armSettingsOpenIntent({
+      section: "host",
+      resetToGeneral: false,
+      tab: "secrets",
+      draft: null,
+      hostId: null,
+    });
+    renderPanel();
+
+    expect(activeTabTestId()).toBe("host-overview-tab-installation");
+    expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+    expect(screen.getByTestId("host-overview-tab-costs")).toBeTruthy();
   });
 
   it("keeps Secrets and Costs off a computer that reports no environment binding", () => {

@@ -10,6 +10,7 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import { sandboxDetailsEntry } from "@/lib/sandboxes/sandbox-details-provider";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   formatSandboxDate,
   formatSandboxUtcDay,
@@ -21,6 +22,14 @@ import {
   beginEnvironmentCloudAnswers,
   beginEnvironmentCloudOperation,
 } from "@/hooks/environment/use-environment-cloud";
+import type { HostDirectoryService } from "@/lib/host";
+import {
+  DIALABLE,
+  NEW_HOST_ID,
+  OFFLINE,
+  ScriptedDirectory,
+  scriptFor,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 import { AUTO_SIZING_GROWING_SUMMARY_OVERRIDES } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 
 const NOW = 1_791_100_000_000;
@@ -506,7 +515,11 @@ async function listedOnce(
   return queryClient;
 }
 
-function loadSandboxDetails(queryClient: QueryClient, sandboxId: string) {
+function loadSandboxDetails(
+  queryClient: QueryClient,
+  sandboxId: string,
+  directory: HostDirectoryService | null,
+) {
   const provider = getDetailsProvider("sandbox");
   if (provider === null) throw new Error("expected the sandbox provider");
   return provider(
@@ -518,6 +531,7 @@ function loadSandboxDetails(queryClient: QueryClient, sandboxId: string) {
       ),
       environmentAnswers: beginEnvironmentCloudAnswers(null),
       queryClient,
+      directory,
     },
   );
 }
@@ -545,7 +559,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
     });
     const queryClient = await listedOnce([{ sandboxes: [summary] }], "u-me");
 
-    const entry = await loadSandboxDetails(queryClient, "sbx-1");
+    const entry = await loadSandboxDetails(queryClient, "sbx-1", null);
 
     expect(entry.title).toBe("api-refactor");
     const status = entry.status();
@@ -573,6 +587,57 @@ describe("the Settings Details drawer's sandbox provider", () => {
     expect(exported).not.toContain("/home/dev");
   });
 
+  it.each([
+    ["offline", OFFLINE, null],
+    ["not offline", DIALABLE, "Settings didn't apply"],
+    ["unknown to the directory", null, "Settings didn't apply"],
+  ] as const)(
+    "reads a reported settings failure only while its host is not offline (%s)",
+    async (_name, hostEntry, reason) => {
+      const summary = sandboxSummaryFixture({
+        id: "sbx-1",
+        hostId: NEW_HOST_ID,
+        state: "awake",
+        guestConfigured: false,
+      });
+      const queryClient = await listedOnce([{ sandboxes: [summary] }], "u-me");
+      const directory = new ScriptedDirectory(
+        scriptFor({ entries: [hostEntry] }),
+      );
+
+      const entry = await loadSandboxDetails(queryClient, "sbx-1", directory);
+
+      expect(entry.status().reason).toBe(reason);
+    },
+  );
+
+  it("updates an open entry as its host lease overrides a stale connectable directory", async () => {
+    const summary = sandboxSummaryFixture({
+      id: "sbx-1",
+      hostId: NEW_HOST_ID,
+      state: "awake",
+      guestConfigured: false,
+    });
+    const queryClient = await listedOnce([{ sandboxes: [summary] }], "u-me");
+    const directory = new ScriptedDirectory(scriptFor({ entries: [DIALABLE] }));
+    const entry = await loadSandboxDetails(queryClient, "sbx-1", directory);
+    const authority = mountTestSelectionAuthority({
+      hosts: ["other", NEW_HOST_ID].map((hostId) => ({
+        hostId,
+        kind: "sandbox" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      })),
+      readyComputers: ["other", NEW_HOST_ID],
+    });
+    expect(entry.status().reason).toBe("Settings didn't apply");
+    authority.goCold(NEW_HOST_ID);
+    expect(entry.status().reason).toBeNull();
+    authority.goCold("other");
+    authority.connectComputer(NEW_HOST_ID);
+    expect(entry.status().reason).toBe("Settings didn't apply");
+  });
+
   it("shows the state, growing size and server region label in the status summary", async () => {
     const distractor = sandboxSummaryFixture({
       id: "sbx-other",
@@ -594,7 +659,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
       "u-me",
     );
 
-    const entry = await loadSandboxDetails(queryClient, "sbx-1");
+    const entry = await loadSandboxDetails(queryClient, "sbx-1", null);
 
     expect(entry.status().summary).toBe(
       "Awake · Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · United States (West)",
@@ -610,7 +675,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
     });
     const queryClient = await listedOnce([{ sandboxes: [summary] }], "u-me");
 
-    const entry = await loadSandboxDetails(queryClient, "sbx-updating");
+    const entry = await loadSandboxDetails(queryClient, "sbx-updating", null);
 
     expect(entry.status().summary).toMatch(/^Updating ·/u);
   });
@@ -623,7 +688,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
     });
     const queryClient = await listedOnce([{ sandboxes: [summary] }], "u-me");
 
-    const entry = await loadSandboxDetails(queryClient, "sbx-1");
+    const entry = await loadSandboxDetails(queryClient, "sbx-1", null);
 
     expect(entry.status().summary).not.toContain("us-west-3");
     expect(entry.status().summary.endsWith("·")).toBe(false);
@@ -685,9 +750,9 @@ describe("the Settings Details drawer's sandbox provider", () => {
       "u-me",
     );
 
-    await expect(loadSandboxDetails(queryClient, "sbx-1")).rejects.toThrow(
-      "no longer listed",
-    );
+    await expect(
+      loadSandboxDetails(queryClient, "sbx-1", null),
+    ).rejects.toThrow("no longer listed");
   });
 
   it("says the list could not be read rather than showing the row an earlier read held", async () => {
@@ -697,9 +762,9 @@ describe("the Settings Details drawer's sandbox provider", () => {
       "u-me",
     );
 
-    await expect(loadSandboxDetails(queryClient, "sbx-1")).rejects.toThrow(
-      SANDBOX_LIST_FAILED,
-    );
+    await expect(
+      loadSandboxDetails(queryClient, "sbx-1", null),
+    ).rejects.toThrow(SANDBOX_LIST_FAILED);
   });
 
   it("never reads another account's list", async () => {
@@ -709,9 +774,9 @@ describe("the Settings Details drawer's sandbox provider", () => {
       "u-earlier",
     );
 
-    await expect(loadSandboxDetails(queryClient, "sbx-1")).rejects.toThrow(
-      SANDBOX_LIST_FAILED,
-    );
+    await expect(
+      loadSandboxDetails(queryClient, "sbx-1", null),
+    ).rejects.toThrow(SANDBOX_LIST_FAILED);
   });
 });
 

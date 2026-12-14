@@ -927,7 +927,8 @@ vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
 
 // A rested receipt reads its sandbox's state like the chat does; no host row is needed.
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: () => null,
+  useHostDirectoryEntry: (hostId: string | null) =>
+    mocks.directoryRows.find((entry) => entry.hostId === hostId) ?? null,
 }));
 
 vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
@@ -1482,7 +1483,7 @@ function isCreateChatCall(value: unknown): value is CreateChatCall {
   return typeof value === "object" && value !== null && "input" in value;
 }
 
-function dialableHost(hostId: string): HostDirectoryEntry {
+export function dialableHost(hostId: string): HostDirectoryEntry {
   return {
     hostId,
     label: "api-refactor",

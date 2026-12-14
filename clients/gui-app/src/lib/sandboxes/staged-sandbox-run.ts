@@ -52,6 +52,8 @@ import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cos
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryService } from "@/lib/host";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import { readListedHostOffline } from "@/lib/host/listed-host-offline";
+import { sandboxAsReported } from "@traycer-clients/shared/sandboxes/sandbox-as-reported";
 import {
   authQueryKeys,
   sandboxMutationKeys,
@@ -965,7 +967,7 @@ async function settle(
   const deadline = budgetFrom + budgetMs;
   while (deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    const row = await readRow(deps, started, surfaceKey);
+    const row = await readRow(deps, started, surfaceKey, null);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if ((await settleRow(input, row)) === "finished") return;
     await deps.sleep(POLL_INTERVAL_MS);
@@ -1007,7 +1009,8 @@ async function settleRow(
     );
     return awake ? "waiting" : "finished";
   }
-  const verdict = row === undefined ? null : settleVerdict(row);
+  const verdict =
+    row === undefined ? null : reportedVerdict(row, deps.directory);
   if (verdict === null) return "waiting";
   if (verdict.kind === "failure") {
     fail(surfaceKey, verdict.failure);
@@ -1018,17 +1021,26 @@ async function settleRow(
   if (dialableHostEndpoint(deps.directory.findById(started.hostId)) === null) {
     return "waiting";
   }
-  return settleSettings(input);
+  return settleSettings(input, row?.guestConfigured === false);
 }
 
 /** A connected host must prove configuration delivery before its message is handed off. */
 async function settleSettings(
   input: SandboxSettlement,
+  withheldFailure: boolean,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
   const settings = await deps.readSettings(started.hostId);
   if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
-  if (settings === null) return "waiting";
+  if (
+    settings === null ||
+    readListedHostOffline(deps.directory.findById(started.hostId))
+  )
+    return "waiting";
+  if (withheldFailure) {
+    const checked = await recheckSetup(input);
+    if (checked !== "awake") return checked;
+  }
   if (settings !== "unsupported" && sandboxSettingsFailed(settings.items)) {
     fail(surfaceKey, {
       kind: "settings",
@@ -1050,6 +1062,30 @@ async function settleSettings(
   return "finished";
 }
 
+// A recovery dial can succeed against an offline directory entry. Require a
+// list read started after that dial, including for older hosts without status.
+async function recheckSetup(
+  input: SandboxSettlement,
+): Promise<"waiting" | "finished" | "awake"> {
+  const { surfaceKey, clientRequestId, started, deps } = input;
+  const row = await readRow(
+    deps,
+    started,
+    surfaceKey,
+    sandboxListReadBoundary(),
+  );
+  if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
+  const entry = deps.directory.findById(started.hostId);
+  if (row === undefined || entry === null || readListedHostOffline(entry))
+    return "waiting";
+  const verdict = settleVerdict(row);
+  if (verdict?.kind === "failure") {
+    fail(surfaceKey, verdict.failure);
+    return "finished";
+  }
+  return verdict?.kind === "awake" ? "awake" : "waiting";
+}
+
 /**
  * Reads the sandbox's row, `null` when current evidence proves it absent,
  * or `undefined` when the evidence does not establish its state.
@@ -1058,6 +1094,7 @@ async function readRow(
   deps: StagedSandboxRunDeps,
   started: StartedSandbox,
   surfaceKey: string,
+  after: number | null,
 ): Promise<SandboxSummary | null | undefined> {
   const response = await deps.queryClient
     .fetchQuery({
@@ -1066,21 +1103,14 @@ async function readRow(
     })
     .catch(() => undefined);
   if (response === undefined || response === null) return undefined;
+  if (after !== null && (sandboxListReadSequence(response) ?? 0) <= after)
+    return undefined;
   if (!listIsCurrent(response, started)) return undefined;
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
+  if (row !== null && row.hostId !== started.hostId) return undefined;
   const sentAt = sandboxListReadSentAt(response);
-  let host: "awake" | "ended" | "resting" | "waking" = "waking";
-  if (
-    row === null ||
-    row.state === "failed" ||
-    row.state === "destroying" ||
-    row.state === "destroyed"
-  )
-    host = "ended";
-  else if (row.state === "awake") host = "awake";
-  else if (row.state === "stopped" || row.state === "suspended")
-    host = "resting";
+  const host = observedRowState(row);
   const observation = {
     kind: "list",
     sentAt,
@@ -1098,6 +1128,21 @@ async function readRow(
     : row;
 }
 
+function observedRowState(
+  row: SandboxSummary | null,
+): "awake" | "ended" | "resting" | "waking" {
+  if (
+    row === null ||
+    row.state === "failed" ||
+    row.state === "destroying" ||
+    row.state === "destroyed"
+  )
+    return "ended";
+  if (row.state === "awake") return "awake";
+  if (row.state === "stopped" || row.state === "suspended") return "resting";
+  return "waking";
+}
+
 function listIsCurrent(
   response: SandboxListResponse,
   started: StartedSandbox,
@@ -1113,6 +1158,20 @@ function listIsCurrent(
 type SettleVerdict =
   | { readonly kind: "awake" }
   | { readonly kind: "failure"; readonly failure: StagedSandboxFailure };
+
+/**
+ * {@link settleVerdict} on the row as its host vouches for it
+ * (`sandboxAsReported`). Only a reported setup failure changes the verdict
+ * once withheld, so only then is the host's reachability read.
+ */
+function reportedVerdict(
+  row: SandboxSummary | null,
+  directory: HostDirectoryService,
+): SettleVerdict | null {
+  if (row === null || row.guestConfigured !== false) return settleVerdict(row);
+  const entry = directory.findById(row.hostId);
+  return settleVerdict(sandboxAsReported(row, readListedHostOffline(entry)));
+}
 
 /** What a row says about the wait, or `null` while it is on its way. */
 export function settleVerdict(

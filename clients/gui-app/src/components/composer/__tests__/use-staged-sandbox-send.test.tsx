@@ -76,6 +76,7 @@ import type {
   StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { offlineHostEntry } from "@/lib/sandboxes/__tests__/offline-host-entry";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   autoSizingAlternateRegion,
@@ -218,6 +219,10 @@ vi.mock("@/lib/host", () => ({
     } satisfies StagedSandboxRunDeps["auth"],
     directory: { refresh: () => Promise.resolve(), findById: mocks.findById },
   }),
+}));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string | null) =>
+    hostId === null ? null : mocks.findById(hostId),
 }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: mocks.user }),
@@ -440,6 +445,7 @@ beforeEach(() => {
     Promise.resolve({ kind: "ok", catalogue: mocks.catalogue ?? LADDER }),
   );
   mocks.findById.mockReset();
+  mocks.findById.mockReturnValue(null);
   mocks.repairMutate.mockClear();
   mocks.repairHostIds.length = 0;
   mocks.retrySupported = true;
@@ -599,6 +605,54 @@ describe("useStagedSandboxSend's setup line", () => {
       expect(mocks.repairMutate).not.toHaveBeenCalled();
       expect(mocks.runStagedSandbox).not.toHaveBeenCalled();
     });
+
+    it.each([true, false])(
+      "withdraws stale detail and repairs through disconnect (combined %s) while retaining Stop",
+      (combined) => {
+        mocks.retrySupported = combined;
+        mocks.legacySupported = !combined;
+        mocks.sandboxes = [
+          sandboxSummaryFixture({
+            id: "sbx-1",
+            hostId: NEW_HOST,
+            state: "awake",
+            guestConfigured: false,
+          }),
+        ];
+        const failure = {
+          kind: "settings",
+          code: "SBX-0520",
+          steps: { applied: [], notApplied: ["Sandbox setup"] },
+        } as const;
+        stageCreated("applying", failure);
+        const client = new QueryClient();
+        const view = () => (
+          <QueryClientProvider client={client}>
+            <Harness openTerminal={vi.fn()} />
+          </QueryClientProvider>
+        );
+        const panel = render(view());
+        const action = combined
+          ? "sandbox-setup-retry-applying"
+          : "sandbox-setup-repair-setup";
+        expect(screen.getByTestId(action)).toBeTruthy();
+        expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
+          "Sandbox setup",
+        );
+        mocks.findById.mockReturnValue(offlineHostEntry(NEW_HOST));
+        panel.rerender(view());
+        expect(screen.queryByTestId("sandbox-setup-repair-setup")).toBeNull();
+        expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+        expect(
+          screen.getByTestId("sandbox-setup-line").textContent,
+        ).not.toContain("Sandbox setup");
+        expect(screen.getByTestId("sandbox-setup-stop")).toBeTruthy();
+        expect(readStagedSandbox(SURFACE)?.failure).toEqual(failure);
+        mocks.findById.mockReturnValue(null);
+        panel.rerender(view());
+        expect(screen.getByTestId(action)).toBeTruthy();
+      },
+    );
 
     it.each([
       ["a configured guest", true],

@@ -31,7 +31,12 @@ import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
 import { noopLogger } from "../../logger";
 import type { TaskSandboxPlan } from "../../store/task-create-keys";
-import { waitForTaskHost } from "../task-placement";
+import {
+  fetchRegisteredHostsUnpinned,
+  fetchRegisteredHostsUnpinnedWithSignal,
+  type HostListFetchResult,
+} from "../../../../shared/host-client/remote-fetcher";
+import { HOST_CONNECT_WAIT_MS } from "../task-placement";
 import {
   createTaskSandbox,
   planTaskSandbox,
@@ -51,10 +56,20 @@ vi.mock("../iap-proxy-token", () => ({
   cliIapProxyToken: vi.fn(async () => "iap-token-fixture"),
 }));
 
-vi.mock("../task-placement", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../task-placement")>();
-  return { ...actual, waitForTaskHost: vi.fn() };
-});
+vi.mock(
+  "../../../../shared/host-client/remote-fetcher",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../../../shared/host-client/remote-fetcher")
+      >();
+    return {
+      ...actual,
+      fetchRegisteredHostsUnpinned: vi.fn(),
+      fetchRegisteredHostsUnpinnedWithSignal: vi.fn(),
+    };
+  },
+);
 
 vi.mock("node:timers/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:timers/promises")>();
@@ -98,7 +113,8 @@ const listMock = vi.mocked(listSandboxesViaHttpWithSignal);
 const verbMock = vi.mocked(runSandboxVerbViaHttpWithSignal);
 const awakeMock = vi.mocked(ensureSandboxAwake);
 const teamEnvMock = vi.mocked(fetchTeamEnvironmentViaHttp);
-const waitMock = vi.mocked(waitForTaskHost);
+const waitMock = vi.mocked(fetchRegisteredHostsUnpinnedWithSignal);
+const hostsMock = vi.mocked(fetchRegisteredHostsUnpinned);
 
 function catalogue(): SandboxCatalogue {
   return {
@@ -266,7 +282,12 @@ beforeEach(() => {
     kind: "ok",
     environmentId: "env-acme",
   });
-  waitMock.mockResolvedValue(CONNECTABLE);
+  waitMock
+    .mockReset()
+    .mockResolvedValue({ kind: "ok", response: { hosts: [CONNECTABLE] } });
+  hostsMock
+    .mockReset()
+    .mockResolvedValue({ kind: "ok", response: { hosts: [] } });
 });
 
 afterEach(() => {
@@ -680,7 +701,118 @@ describe("readyTaskSandbox", () => {
     expect(verbMock).not.toHaveBeenCalled();
     expect(catalogueMock).not.toHaveBeenCalled();
     expect(modelsMock).not.toHaveBeenCalled();
-    expect(waitMock).toHaveBeenCalledWith(expect.anything(), "host-sbx-1");
+    expect(waitMock).toHaveBeenCalledOnce();
+  });
+
+  describe("reported setup failure", () => {
+    const offline: HostListFetchResult = {
+      kind: "ok",
+      response: {
+        hosts: [
+          {
+            ...CONNECTABLE,
+            status: { ...CONNECTABLE.status, connectivity: "offline" },
+          },
+        ],
+      },
+    };
+    beforeEach(() => {
+      hostsMock.mockResolvedValue(offline);
+    });
+    function place() {
+      return readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        "host-sbx-1",
+        summary({ guestConfigured: false }),
+        SANDBOX_SELECTION,
+      );
+    }
+    it("rechecks the same sandbox after reconnection before allowing placement", async () => {
+      waitMock.mockResolvedValueOnce(offline);
+      listMock.mockResolvedValue({
+        kind: "ok",
+        response: {
+          sandboxes: [
+            summary({ id: "other", guestConfigured: false }),
+            summary({ guestConfigured: true }),
+          ],
+        },
+      });
+      await expect(place()).resolves.toEqual(CONNECTABLE);
+      expect(waitMock).toHaveBeenCalledTimes(2);
+      expect(listMock).toHaveBeenCalledOnce();
+    });
+    it("refuses a setup failure that persists across reconnect", async () => {
+      listMock.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [summary({ guestConfigured: false })] },
+      });
+      await expect(place()).rejects.toThrow("sandbox setup didn't finish");
+    });
+    it.each([
+      summary({ frozen: true }),
+      summary({ state: "suspended" }),
+      summary({ id: "other" }),
+      summary({ hostId: "other" }),
+    ])("holds a changed target after reconnect %#", async (row) => {
+      listMock.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [row] },
+      });
+      await expect(place()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+      });
+    });
+    it("holds placement on a failed post-connect read", async () => {
+      listMock.mockResolvedValue({ kind: "network-error", detail: "timeout" });
+      await expect(place()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+      });
+    });
+    it("waits out a continued outage without reading stale setup again", async () => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+      try {
+        waitMock.mockImplementation(async () => {
+          clock.mockReturnValue(HOST_CONNECT_WAIT_MS + 1);
+          return offline;
+        });
+        await expect(place()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+        });
+        expect(listMock).not.toHaveBeenCalled();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    it.each([401, 403] as const)(
+      "preserves a directory refusal (%i)",
+      async (status) => {
+        hostsMock.mockResolvedValue({ kind: "unauthorized", status });
+        await expect(place()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.AUTH_REJECTED,
+        });
+        expect(waitMock).not.toHaveBeenCalled();
+      },
+    );
+    it("preserves a sign-in change on refresh", async () => {
+      listMock.mockResolvedValue({ kind: "unauthorized", status: 401 });
+      await expect(place()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.AUTH_REJECTED,
+      });
+    });
+    it("retains the failure without explicit offline evidence", async () => {
+      hostsMock.mockResolvedValue({ kind: "network-error" });
+      await expect(place()).rejects.toThrow("sandbox setup didn't finish");
+      expect(waitMock).not.toHaveBeenCalled();
+    });
+    it("refuses immediately when connectable", async () => {
+      hostsMock.mockResolvedValue({
+        kind: "ok",
+        response: { hosts: [CONNECTABLE] },
+      });
+      await expect(place()).rejects.toThrow("sandbox setup didn't finish");
+      expect(waitMock).not.toHaveBeenCalled();
+    });
   });
 
   it("resumes a resting sandbox without reading the provisioning catalogue", async () => {
@@ -717,7 +849,7 @@ describe("readyTaskSandbox", () => {
     expect(verbMock).toHaveBeenCalledTimes(1);
     expect(verbMock.mock.calls[0][3]).toBe("sbx_1");
     expect(verbMock.mock.calls[0][4]).toBe("resume");
-    expect(waitMock).toHaveBeenCalledWith(expect.anything(), "host-sbx-1");
+    expect(waitMock).toHaveBeenCalledOnce();
   });
 
   it.each([

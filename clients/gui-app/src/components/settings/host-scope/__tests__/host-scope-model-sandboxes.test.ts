@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { MINIMUM_HOST_VERSION } from "@traycer/protocol/host/minimum-host-version";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   buildHostScopeOptions,
+  type BuildHostScopeOptionsInput,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import {
@@ -44,12 +46,15 @@ function item(overrides: Partial<HostListItem>): HostListItem {
 
 function build(input: {
   readonly registry: readonly HostListItem[];
+  readonly directory?: readonly HostListItem[];
+  readonly leases?: BuildHostScopeOptionsInput["leases"];
+  readonly hasLiveSession?: BuildHostScopeOptionsInput["hasLiveSession"];
   readonly sandboxes: readonly SandboxSummary[] | null;
 }): ReadonlyMap<string, HostScopeOption> {
   const options = buildHostScopeOptions({
-    leases: [],
-    authorityAttached: false,
-    directory: input.registry.map((row) =>
+    leases: input.leases ?? [],
+    authorityAttached: input.leases !== undefined,
+    directory: (input.directory ?? input.registry).map((row) =>
       hostListItemToDirectoryEntry(row, "wss://relay.example.test"),
     ),
     registry: input.registry,
@@ -57,7 +62,7 @@ function build(input: {
     activeHostId: null,
     localService: undefined,
     localPlatform: null,
-    hasLiveSession: () => false,
+    hasLiveSession: input.hasLiveSession ?? (() => false),
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: input.sandboxes,
@@ -477,6 +482,90 @@ describe("sandbox row words", () => {
       }),
     ).toBe("Status unknown");
   });
+
+  it.each([
+    ["offline", false],
+    ["connectable", true],
+  ] as const)(
+    "reads a sandbox host's last guest report only while its host is not offline (%s)",
+    (connectivity, kept) => {
+      const summary = sandboxSummaryFixture({
+        hostId: "sbx-host",
+        guestConfigured: false,
+        guestConfigFailureReason: "disk full",
+        phase: "degraded",
+        routes: [{ route: "github", state: "ready", code: null }],
+      });
+      const row = item({ hostId: "sbx-host", kind: "sandbox" });
+      const option = build({
+        registry: [{ ...row, status: { ...row.status, connectivity } }],
+        sandboxes: [summary],
+      }).get("sbx-host");
+
+      expect(option?.sandbox?.summary).toEqual(
+        kept
+          ? summary
+          : {
+              ...summary,
+              guestConfigured: null,
+              guestConfigFailureReason: null,
+              phase: null,
+              routes: null,
+            },
+      );
+    },
+  );
+
+  it.each([
+    ["offline", null, false, ["offline", false]],
+    ["offline", "connecting", false, ["offline", false]],
+    ["offline", "connecting", true, ["online", true]],
+    ["offline", "restarting-expected", false, ["restarting", true]],
+    ["unknown", "connecting", false, ["unknown", true]],
+  ] as const)(
+    "projects registry %s over a stale connectable directory with lease %s and session %s",
+    (connectivity, status, ready, [health, kept]) => {
+      const hostId = "sbx-host";
+      const initial = item({ hostId, kind: "sandbox", sandboxState: "awake" });
+      const stale = {
+        ...initial,
+        status: { ...initial.status, appVersion: MINIMUM_HOST_VERSION },
+      };
+      const current = { ...stale, status: { ...stale.status, connectivity } };
+      const summary = sandboxSummaryFixture({
+        hostId,
+        state: "awake",
+        frozen: false,
+        guestConfigured: false,
+        guestConfigFailureReason: "disk full",
+        phase: "degraded",
+        routes: [{ route: "github", state: "ready", code: null }],
+      });
+      const option = build({
+        directory: [stale],
+        registry: [current],
+        leases: [
+          { hostId: "other", status: "ready", dead: null },
+          ...(status === null ? [] : [{ hostId, status, dead: null }]),
+        ],
+        hasLiveSession: (id) => id === hostId && ready,
+        sandboxes: [summary],
+      }).get(hostId);
+      expect(option?.connectable).toBe(true);
+      expect(option?.health.state).toBe(health);
+      expect(option?.sandbox?.summary).toEqual(
+        kept
+          ? summary
+          : {
+              ...summary,
+              guestConfigured: null,
+              guestConfigFailureReason: null,
+              phase: null,
+              routes: null,
+            },
+      );
+    },
+  );
 
   it("labels a sandbox row Sandbox ahead of its transport kind", () => {
     expect(
