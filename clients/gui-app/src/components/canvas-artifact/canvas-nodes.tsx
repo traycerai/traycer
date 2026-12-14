@@ -164,7 +164,10 @@ function CanvasBoardButtons({
           size="icon-xs"
           variant="ghost"
           aria-label={`Play ${title} on canvas`}
-          onClick={() => actions.startPlay(path)}
+          onClick={(event) => {
+            event.stopPropagation();
+            actions.startPlay(path);
+          }}
         >
           <Play />
         </Button>
