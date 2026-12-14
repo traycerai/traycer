@@ -110,6 +110,9 @@ const events: string[] = [];
 
 /** Fails one fsync of the userData directory, as an uncertain publication. */
 const directorySyncGate = { failNext: false, attempts: 0 };
+
+/** Opens of a hybrid sidecar, so a test can prove recovery adds no standing I/O. */
+const hybridSidecarOpens = { count: 0 };
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -147,6 +150,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
     },
     open: async (...args: Parameters<typeof actual.open>) => {
+      if (String(args[0]).includes("browser-desktop-hybrid-identity-"))
+        hybridSidecarOpens.count += 1;
       const handle = await actual.open(...args);
       if (String(args[0]) !== userData.path) return handle;
       return new Proxy(handle, {
@@ -232,6 +237,7 @@ describe("this installation's browser identity", () => {
     events.length = 0;
     directorySyncGate.failNext = false;
     directorySyncGate.attempts = 0;
+    hybridSidecarOpens.count = 0;
     resetDesktopIdentityForTests();
   });
 
@@ -833,6 +839,151 @@ describe("this installation's browser identity", () => {
       });
       expect(recovered?.mlDsaPublicKey).toBe(sidecar.mlDsaPublicKey);
     });
+
+    it.each([
+      [
+        "a foreign ML-DSA public key",
+        (record: Record<string, unknown>) => ({
+          ...record,
+          publicKey: Buffer.from(generateMlDsa65KeyPair().publicKey).toString(
+            "base64",
+          ),
+        }),
+        false,
+      ],
+      [
+        "a wrapped secret that is not an ML-DSA key",
+        (record: Record<string, unknown>) => ({
+          ...record,
+          wrappedPrivateKey: Buffer.from("not-a-secret-key").toString("base64"),
+        }),
+        false,
+      ],
+      [
+        "a wrapped secret the keystore cannot unwrap",
+        (record: Record<string, unknown>) => ({
+          ...record,
+          wrappedPrivateKey: Buffer.from("unwrap-fails").toString("base64"),
+        }),
+        true,
+      ],
+    ] as const)(
+      "fails closed on %s, then proves again in the same process once the original sidecar returns",
+      async (_name, damage, unwrapThrows) => {
+        const sidecar = await mintSidecar();
+        const unwrap = (blob: Buffer): string => {
+          if (unwrapThrows && blob.toString("utf8") === "unwrap-fails")
+            throw new Error("simulated unwrap failure");
+          return blob.toString("utf8");
+        };
+        keystore.decrypt.mockImplementation(unwrap);
+        try {
+          await writeFile(
+            sidecar.path,
+            JSON.stringify(damage(sidecar.record)),
+            "utf8",
+          );
+          const damaged = await readFile(sidecar.path, "utf8");
+          resetDesktopIdentityForTests();
+
+          for (const fill of [9, 10]) {
+            expect(
+              await attestHybridDesktopIdentity({
+                hostId: HOST_ID,
+                nonce: Buffer.alloc(32, fill).toString("base64"),
+              }),
+            ).toBeNull();
+          }
+          expect(await readFile(sidecar.path, "utf8")).toBe(damaged);
+          expect(await hybridSidecarFiles()).toHaveLength(1);
+
+          // No reset: the damaged record must not stay cached.
+          await writeFile(sidecar.path, sidecar.original, "utf8");
+          const nonce = Buffer.alloc(32, 11).toString("base64");
+          const recovered = await attestHybridDesktopIdentity({
+            hostId: HOST_ID,
+            nonce,
+          });
+
+          expect(recovered?.publicKey).toBe(sidecar.classicalPublicKey);
+          expect(recovered?.mlDsaPublicKey).toBe(sidecar.mlDsaPublicKey);
+          if (recovered === null) throw new Error("expected recovery");
+          expect(
+            verifyMlDsa65(
+              mlDsaBytes(recovered.mlDsaSignature),
+              canonicalHybridDesktopIdentityAttestBytes({
+                hostId: HOST_ID,
+                nonce,
+                publicKey: recovered.publicKey,
+                mlDsaPublicKey: recovered.mlDsaPublicKey,
+              }),
+              mlDsaBytes(recovered.mlDsaPublicKey),
+            ),
+          ).toBe(true);
+
+          const opensAfterRecovery = hybridSidecarOpens.count;
+          expect(
+            await attestHybridDesktopIdentity({
+              hostId: HOST_ID,
+              nonce: Buffer.alloc(32, 12).toString("base64"),
+            }),
+          ).not.toBeNull();
+          expect(hybridSidecarOpens.count).toBe(opensAfterRecovery);
+        } finally {
+          keystore.decrypt.mockImplementation((blob: Buffer) =>
+            blob.toString("utf8"),
+          );
+        }
+      },
+    );
+
+    // `syncDirectory` does nothing on Windows, so no sync can fail or be counted.
+    it.skipIf(process.platform === "win32")(
+      "syncs the directory again for a replacement pair after a mismatched pair synced and failed verification",
+      async () => {
+        const sidecar = await mintSidecar();
+        await writeFile(
+          sidecar.path,
+          JSON.stringify({
+            ...sidecar.record,
+            publicKey: Buffer.from(generateMlDsa65KeyPair().publicKey).toString(
+              "base64",
+            ),
+          }),
+          "utf8",
+        );
+        resetDesktopIdentityForTests();
+        const beforeMismatch = directorySyncGate.attempts;
+
+        // The mismatched pair is schema-valid, so it is synced before it fails.
+        expect(
+          await attestHybridDesktopIdentity({
+            hostId: HOST_ID,
+            nonce: Buffer.alloc(32, 9).toString("base64"),
+          }),
+        ).toBeNull();
+        expect(directorySyncGate.attempts).toBe(beforeMismatch + 1);
+
+        // No reset: the valid replacement needs a sync of its own, and a failed
+        // one withholds the proof.
+        await writeFile(sidecar.path, sidecar.original, "utf8");
+        directorySyncGate.failNext = true;
+        expect(
+          await attestHybridDesktopIdentity({
+            hostId: HOST_ID,
+            nonce: Buffer.alloc(32, 10).toString("base64"),
+          }),
+        ).toBeNull();
+        expect(directorySyncGate.attempts).toBe(beforeMismatch + 2);
+
+        const recovered = await attestHybridDesktopIdentity({
+          hostId: HOST_ID,
+          nonce: Buffer.alloc(32, 11).toString("base64"),
+        });
+        expect(recovered?.mlDsaPublicKey).toBe(sidecar.mlDsaPublicKey);
+        expect(directorySyncGate.attempts).toBe(beforeMismatch + 3);
+      },
+    );
   });
 
   it("fails closed on a corrupt hybrid sidecar instead of replacing an unreadable pin", async () => {

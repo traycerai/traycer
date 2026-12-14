@@ -1974,7 +1974,9 @@ function RateLimitProviderBlock(props: {
           Usage reporting unconfirmed.
         </p>
       )}
-      {props.localSignIn !== undefined && props.profiles.length === 0 ? (
+      {props.localSignIn !== undefined &&
+      props.profiles.length === 0 &&
+      !props.fetchEligibility.ambient ? (
         <EmptyUsageProviderBlock {...props} />
       ) : (
         <>

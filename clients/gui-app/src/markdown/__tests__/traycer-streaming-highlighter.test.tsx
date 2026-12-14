@@ -26,6 +26,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Shiki's `tokenizeTimeLimit` of 0 means "no limit" (installed
+// @shikijs/vscode-textmate checks elapsed time only when the limit is non-zero).
+const COMPLETE_TOKENIZATION = 0;
+
 describe("curated core highlighter (smoke)", () => {
   it("registers curated grammars without compiling them, then compiles requested aliases synchronously", async () => {
     const core = await getOrCreateHighlighter();
@@ -136,18 +140,42 @@ describe("curated core highlighter (smoke)", () => {
       function assertCppOracleParity() {
         expect(core.ensureLanguage("cpp")).toBe(true);
         expect(
-          hastToHtml(core.codeToHast("return true;", { lang: "cpp", theme })),
+          hastToHtml(
+            core.codeToHast("return true;", {
+              lang: "cpp",
+              theme,
+              tokenizeTimeLimit: COMPLETE_TOKENIZATION,
+            }),
+          ),
         ).toBe(
-          hastToHtml(eager.codeToHast("return true;", { lang: "cpp", theme })),
+          hastToHtml(
+            eager.codeToHast("return true;", {
+              lang: "cpp",
+              theme,
+              tokenizeTimeLimit: COMPLETE_TOKENIZATION,
+            }),
+          ),
         );
       }
 
       function assertMacroOracleParity() {
         expect(core.ensureLanguage("cpp-macro")).toBe(true);
         expect(
-          hastToHtml(core.codeToHast(macroCode, { lang: "cpp-macro", theme })),
+          hastToHtml(
+            core.codeToHast(macroCode, {
+              lang: "cpp-macro",
+              theme,
+              tokenizeTimeLimit: COMPLETE_TOKENIZATION,
+            }),
+          ),
         ).toBe(
-          hastToHtml(eager.codeToHast(macroCode, { lang: "cpp-macro", theme })),
+          hastToHtml(
+            eager.codeToHast(macroCode, {
+              lang: "cpp-macro",
+              theme,
+              tokenizeTimeLimit: COMPLETE_TOKENIZATION,
+            }),
+          ),
         );
       }
 
