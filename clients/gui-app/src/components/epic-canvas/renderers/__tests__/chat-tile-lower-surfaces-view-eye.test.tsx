@@ -352,7 +352,7 @@ describe("the view eye in a chat tile's lower surface", () => {
 
       render(
         <>
-          <CourierFloatingEye hidden={false} />
+          <CourierFloatingEye hidden={false} dock={null} />
           <ChatLowerInteractionSurfaces {...props({}, {})} />
         </>,
         "bot",
@@ -476,7 +476,7 @@ describe("the view eye in a chat tile's lower surface", () => {
     (messageInput) => {
       render(
         <>
-          <CourierFloatingEye hidden={false} />
+          <CourierFloatingEye hidden={false} dock={null} />
           <ChatLowerInteractionSurfaces {...props({ messageInput }, {})} />
         </>,
         "agent",
@@ -509,7 +509,7 @@ describe("the view eye in a chat tile's lower surface", () => {
     ) {
       render(
         <>
-          <CourierFloatingEye hidden={false} />
+          <CourierFloatingEye hidden={false} dock={null} />
           <ChatLowerInteractionSurfaces
             {...props({}, { interview: SIMPLE, ...overrides })}
           />
@@ -588,7 +588,7 @@ describe("the view eye in a chat tile's lower surface", () => {
 
     render(
       <ComposerStartupTileContext value={tile}>
-        <CourierFloatingEye hidden={false} />
+        <CourierFloatingEye hidden={false} dock={null} />
         <RestoredChatComposerSnapshot tile={tile} verdict="writable" />
         <ChatLowerInteractionSurfaces {...props({}, {})} />
       </ComposerStartupTileContext>,

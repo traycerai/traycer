@@ -151,7 +151,7 @@ describe("a thread's view eye", () => {
       <>
         {header(OWNER)}
         <CourierViewEyeScope chatId={THREAD} loaded hasMessages={hasMessages}>
-          <CourierFloatingEye hidden={false} />
+          <CourierFloatingEye hidden={false} dock={null} />
         </CourierViewEyeScope>
       </>
     );

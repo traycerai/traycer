@@ -55,6 +55,7 @@ import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useTileFindStore } from "@/stores/tile-find";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -89,6 +90,7 @@ interface EyeProbe {
   readonly setTileHidden: (hidden: boolean) => void;
   readonly openFind: () => void;
   readonly closeFind: () => void;
+  readonly setMinimapSide: (side: "left" | "right") => void;
 }
 
 declare global {
@@ -794,5 +796,9 @@ window.__eyeProbe = {
   },
   closeFind: () => {
     useTileFindStore.getState().close(TILE_INSTANCE_ID);
+  },
+  setMinimapSide: (side) => {
+    const layout = useLayoutStore.getState();
+    layout.setArrangement({ ...layout.arrangement, minimapSide: side });
   },
 };

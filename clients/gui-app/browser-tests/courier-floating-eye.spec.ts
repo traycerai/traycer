@@ -25,6 +25,7 @@ declare global {
       readonly setTileHidden: (hidden: boolean) => void;
       readonly openFind: () => void;
       readonly closeFind: () => void;
+      readonly setMinimapSide: (side: "left" | "right") => void;
     };
   }
 }
@@ -336,6 +337,29 @@ test.describe("short pane with find bar and minimap rail", () => {
     await expect(page.locator(FIND_BAR)).toBeVisible();
 
     await page.evaluate(() => window.__eyeProbe?.chooseView(true));
+    await expectEyeClearsRailAndClicks(page);
+  });
+
+  test("moves left of the minimap rail when minimapSide flips from left to right with no resize", async ({
+    page,
+  }) => {
+    await openScrollingChat(page, { width: 360, detailed: true });
+    await page.evaluate(() => window.__eyeProbe?.setMinimapSide("left"));
+    await expect(page.getByTestId("chat-turn-minimap")).toHaveAttribute(
+      "data-side",
+      "left",
+    );
+
+    await page.evaluate(() => window.__eyeProbe?.openFind());
+    await expect(page.locator(FIND_BAR)).toBeVisible();
+    await nextFrames(page, 4);
+
+    await page.evaluate(() => window.__eyeProbe?.setMinimapSide("right"));
+    await expect(page.getByTestId("chat-turn-minimap")).toHaveAttribute(
+      "data-side",
+      "right",
+    );
+
     await expectEyeClearsRailAndClicks(page);
   });
 });

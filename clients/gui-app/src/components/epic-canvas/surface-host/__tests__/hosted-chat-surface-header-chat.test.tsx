@@ -76,12 +76,12 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", () => ({
     <>
       <span data-chat={INSTANCE_ID}>
         <CourierViewEyeScope chatId={INSTANCE_ID} loaded hasMessages>
-          <CourierFloatingEye hidden={false} />
+          <CourierFloatingEye hidden={false} dock={null} />
         </CourierViewEyeScope>
       </span>
       <span data-chat="another-chat">
         <CourierViewEyeScope chatId="another-chat" loaded hasMessages>
-          <CourierFloatingEye hidden={false} />
+          <CourierFloatingEye hidden={false} dock={null} />
         </CourierViewEyeScope>
       </span>
     </>

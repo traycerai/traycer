@@ -65,7 +65,7 @@ function viewOf(
         <Probe chatId={chatId} />
       ) : (
         <CourierViewEyeScope chatId={chatId} loaded hasMessages>
-          <CourierFloatingEye hidden={false} />
+          <CourierFloatingEye hidden={false} dock={null} />
         </CourierViewEyeScope>
       )}
     </EpicSessionContext>,

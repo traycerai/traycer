@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   act,
   cleanup,
@@ -25,6 +26,10 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import {
   setCourierDetailedView,
   setNewBotsDetailedView,
@@ -69,8 +74,10 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   DeliverableResizeObserver.instances.clear();
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   useEngagedMobileTileStore.setState({ byTabId: new Map() });
 });
 
@@ -114,7 +121,7 @@ function mountToggleFor(options: {
           loaded={loaded}
           hasMessages={hasMessages}
         >
-          <CourierFloatingEye hidden={hidden} />
+          <CourierFloatingEye hidden={hidden} dock={null} />
         </CourierViewEyeScope>
       </MobileHeaderChatContext>
     </EpicSessionContext>,
@@ -171,7 +178,7 @@ describe("the Detailed view eye", () => {
             <div aria-label="Message minimap controls" role="group" />
           </div>
           <CourierViewEyeScope chatId={BOT} loaded hasMessages>
-            <CourierFloatingEye hidden={false} />
+            <CourierFloatingEye hidden={false} dock={null} />
           </CourierViewEyeScope>
         </div>
       </EpicSessionContext>,
@@ -206,9 +213,12 @@ describe("the Detailed view eye", () => {
     expect(wrapper.style.right).toBe("36px");
   });
 
-  it("hides with invisible when the dock reaches the eye's vertical space", () => {
+  it("moves left of the minimap rail when minimapSide flips from left to right with no resize", () => {
+    vi.useFakeTimers();
     vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
-    setCourierDetailedView(BOT, false);
+    const layout = useLayoutStore.getState();
+    layout.setArrangement({ ...layout.arrangement, minimapSide: "left" });
+    setCourierDetailedView(BOT, true);
     const chats = [
       chatProjection(BOT, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
     ];
@@ -221,9 +231,11 @@ describe("the Detailed view eye", () => {
       <EpicSessionContext value={handle}>
         <div data-testid="pane">
           <div data-chat-transcript="" />
-          <div data-chat-lower-surfaces-overlay="" data-testid="dock" />
+          <div data-testid="chat-turn-minimap">
+            <div aria-label="Message minimap controls" role="group" />
+          </div>
           <CourierViewEyeScope chatId={BOT} loaded hasMessages>
-            <CourierFloatingEye hidden={false} />
+            <CourierFloatingEye hidden={false} dock={null} />
           </CourierViewEyeScope>
         </div>
       </EpicSessionContext>,
@@ -231,7 +243,79 @@ describe("the Detailed view eye", () => {
 
     const pane = screen.getByTestId("pane");
     const wrapper = screen.getByTestId("courier-floating-eye");
-    const dock = screen.getByTestId("dock");
+    const rail = screen.getByLabelText("Message minimap controls");
+    const transcript = pane.querySelector("[data-chat-transcript]");
+    if (!(transcript instanceof HTMLElement)) {
+      throw new Error("missing transcript");
+    }
+
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 360, 360),
+    );
+    vi.spyOn(transcript, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 360, 360),
+    );
+    vi.spyOn(wrapper, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(332, 6, 24, 24),
+    );
+    const railRect = vi
+      .spyOn(rail, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(12, 10, 18, 120));
+
+    act(() => {
+      DeliverableResizeObserver.deliver();
+      vi.advanceTimersByTime(16);
+    });
+    expect(wrapper.style.right).toBe("4px");
+
+    // Flip minimap to the right edge with no resize event.
+    railRect.mockReturnValue(new DOMRect(330, 10, 18, 120));
+    act(() => {
+      const current = useLayoutStore.getState();
+      current.setArrangement({ ...current.arrangement, minimapSide: "right" });
+    });
+    act(() => {
+      vi.advanceTimersByTime(16);
+    });
+
+    expect(wrapper.style.right).toBe("36px");
+  });
+
+  it("hides with invisible when a sibling restored dock reaches the eye's vertical space", () => {
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    setCourierDetailedView(BOT, false);
+    const chats = [
+      chatProjection(BOT, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
+    ];
+    warmEpic(EPIC_ID, chats);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(handle, HOST);
+
+    function PaneWithSiblingDock() {
+      const [dock, setDock] = useState<HTMLDivElement | null>(null);
+      return (
+        <>
+          <div data-testid="pane">
+            <div data-chat-transcript="" />
+            <CourierViewEyeScope chatId={BOT} loaded hasMessages>
+              <CourierFloatingEye hidden={false} dock={dock} />
+            </CourierViewEyeScope>
+          </div>
+          <div ref={setDock} data-testid="restored-dock" />
+        </>
+      );
+    }
+
+    render(
+      <EpicSessionContext value={handle}>
+        <PaneWithSiblingDock />
+      </EpicSessionContext>,
+    );
+
+    const pane = screen.getByTestId("pane");
+    const wrapper = screen.getByTestId("courier-floating-eye");
+    const dock = screen.getByTestId("restored-dock");
     const transcript = pane.querySelector("[data-chat-transcript]");
     if (!(transcript instanceof HTMLElement)) {
       throw new Error("missing transcript");
