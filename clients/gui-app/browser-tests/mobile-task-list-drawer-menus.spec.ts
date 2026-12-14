@@ -149,26 +149,77 @@ async function expectOneLine(text: Locator): Promise<void> {
   expect(lines).toBe(1);
 }
 
-/** The Labels submenu keeps the width of its rows, however narrow the room beside its menu. */
-async function expectLabelsRowsReadable(
+/** A submenu of a task row's menu that keeps the width of its rows. */
+interface RowsSubmenu {
+  /** Its trigger's name in the row's menu. */
+  readonly trigger: string;
+  /** More fixture params, such as `group=1`. */
+  readonly fixture: string | null;
+  /** Names its picture files, and its cases. */
+  readonly slug: string;
+  /** Asserts the rows that wrapped in a squeezed submenu lie on one line. */
+  readonly expectRowsOnOneLine: (submenu: Locator) => Promise<void>;
+}
+
+const LABELS_SUBMENU: RowsSubmenu = {
+  trigger: "Labels",
+  fixture: null,
+  slug: "labels",
+  expectRowsOnOneLine: async (submenu) => {
+    await expectOneLine(
+      submenu
+        .getByRole("menuitemcheckbox", { name: /Factory/ })
+        .getByText("This task couldn't be read."),
+    );
+    await expectOneLine(submenu.getByText("Manage labels…"));
+  },
+};
+
+/** The fixture's group, which the open row is not in, so its trigger reads Add to group. */
+const GROUP_SUBMENU: RowsSubmenu = {
+  trigger: "Add to group",
+  fixture: "group=1",
+  slug: "group",
+  expectRowsOnOneLine: async (submenu) => {
+    await expectOneLine(submenu.getByText("New group…"));
+    await expectOneLine(submenu.getByText("Work", { exact: true }));
+  },
+};
+
+const ROWS_SUBMENUS = [LABELS_SUBMENU, GROUP_SUBMENU];
+
+/** The submenu keeps the width of its rows, however narrow the room beside its menu. */
+async function expectRowsReadable(
   page: Page,
   phone: Phone,
+  kind: RowsSubmenu,
 ): Promise<void> {
   await expectLabelsSubmenuOnScreen(page, phone);
   const submenu = page.getByRole("menu").last();
-  const box = await submenu.boundingBox();
-  expect(box).not.toBeNull();
-  expect(box?.width ?? 0).toBeGreaterThanOrEqual(200);
-  await expectOneLine(
-    submenu
-      .getByRole("menuitemcheckbox", { name: /Factory/ })
-      .getByText("This task couldn't be read."),
-  );
-  await expectOneLine(submenu.getByText("Manage labels…"));
+  // A clone laid out alone gives the width its rows want, whatever room the
+  // popper left beside the menu, so a squeezed submenu is told from a narrow one.
+  const { width, natural, screen } = await submenu.evaluate((element) => {
+    const clone = element.cloneNode(true);
+    if (!(clone instanceof HTMLElement)) throw new Error("not an element");
+    clone.removeAttribute("id");
+    clone.style.cssText =
+      "position:fixed;left:0;top:0;width:max-content;max-width:none;translate:none;transform:none;visibility:hidden";
+    document.body.append(clone);
+    const naturalWidth = clone.getBoundingClientRect().width;
+    clone.remove();
+    return {
+      width: element.getBoundingClientRect().width,
+      natural: naturalWidth,
+      screen: window.innerWidth,
+    };
+  });
+  expect(natural).toBeGreaterThan(0);
+  expect(width).toBeGreaterThanOrEqual(Math.min(natural, screen) - 1);
+  await kind.expectRowsOnOneLine(submenu);
 }
 
 /** A picture of the 360-wide browser case, for a person to look at. */
-async function saveLabelsShot(shot: {
+async function saveSubmenuShot(shot: {
   readonly page: Page;
   readonly mode: Mode;
   readonly phone: Phone;
@@ -204,30 +255,32 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
     });
   }
 
-  for (const dx of [100, edgePressX(phone)]) {
-    test(`a row's Labels submenu, at a press at x=${String(dx)}, keeps its rows readable and stays open under the pointer`, async ({
-      page,
-    }, testInfo) => {
-      await page.clock.install();
-      await openDrawer(page, mode, null);
-      const point = await titlePoint(page, OTHER_TASK, dx);
-      await page.mouse.click(point.x, point.y, { button: "right" });
-      await expect(page.getByRole("menu").first()).toBeVisible();
-
-      await page.getByRole("menuitem", { name: "Labels" }).hover();
-      await expectLabelsRowsReadable(page, phone);
-      // Radix's submenu timers (100 ms to open, 300 ms of pointer grace) run on the
-      // installed clock: advancing it past them is the claim.
-      await page.clock.runFor(600);
-      await expect(page.getByRole("menu")).toHaveCount(2);
-      await saveLabelsShot({
+  for (const kind of ROWS_SUBMENUS) {
+    for (const dx of [100, edgePressX(phone)]) {
+      test(`a row's ${kind.trigger} submenu, at a press at x=${String(dx)}, keeps its rows readable and stays open under the pointer`, async ({
         page,
-        mode,
-        phone,
-        testInfo,
-        name: "labels-submenu-360-hover.png",
+      }, testInfo) => {
+        await page.clock.install();
+        await openDrawer(page, mode, kind.fixture);
+        const point = await titlePoint(page, OTHER_TASK, dx);
+        await page.mouse.click(point.x, point.y, { button: "right" });
+        await expect(page.getByRole("menu").first()).toBeVisible();
+
+        await page.getByRole("menuitem", { name: kind.trigger }).hover();
+        await expectRowsReadable(page, phone, kind);
+        // Radix's submenu timers (100 ms to open, 300 ms of pointer grace) run on the
+        // installed clock: advancing it past them is the claim.
+        await page.clock.runFor(600);
+        await expect(page.getByRole("menu")).toHaveCount(2);
+        await saveSubmenuShot({
+          page,
+          mode,
+          phone,
+          testInfo,
+          name: `${kind.slug}-submenu-360-hover.png`,
+        });
       });
-    });
+    }
   }
 
   if (phone.width === 360) {
@@ -296,26 +349,28 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
       await expectSubmenuOnScreen(page, phone);
     });
 
-    for (const dx of [100, edgePressX(phone)]) {
-      test(`a Labels submenu opened by a long press at x=${String(dx)} and a tap keeps its rows readable`, async ({
-        page,
-      }, testInfo) => {
-        await openDrawer(page, mode, null);
-        const point = await titlePoint(page, OTHER_TASK, dx);
-        const finger = await holdFinger(page, point, 900);
-        await expect(page.getByRole("menu").first()).toBeVisible();
-        await finger.lift();
-        await nextFrames(page, 10);
-        await page.getByRole("menuitem", { name: "Labels" }).tap();
-        await expectLabelsRowsReadable(page, phone);
-        await saveLabelsShot({
+    for (const kind of ROWS_SUBMENUS) {
+      for (const dx of [100, edgePressX(phone)]) {
+        test(`a ${kind.trigger} submenu opened by a long press at x=${String(dx)} and a tap keeps its rows readable`, async ({
           page,
-          mode,
-          phone,
-          testInfo,
-          name: "labels-submenu-360-tap.png",
+        }, testInfo) => {
+          await openDrawer(page, mode, kind.fixture);
+          const point = await titlePoint(page, OTHER_TASK, dx);
+          const finger = await holdFinger(page, point, 900);
+          await expect(page.getByRole("menu").first()).toBeVisible();
+          await finger.lift();
+          await nextFrames(page, 10);
+          await page.getByRole("menuitem", { name: kind.trigger }).tap();
+          await expectRowsReadable(page, phone, kind);
+          await saveSubmenuShot({
+            page,
+            mode,
+            phone,
+            testInfo,
+            name: `${kind.slug}-submenu-360-tap.png`,
+          });
         });
-      });
+      }
     }
   });
 }
