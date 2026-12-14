@@ -7,6 +7,8 @@ import {
   useRereadSkillStoreOnFocus,
   useSkillListQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import {
   acknowledgeSettingsOpenIntent,
   useSkillReviewAsked,
@@ -27,6 +29,7 @@ export function SkillsSettingsPage(props: {
   readonly environmentId: string;
   readonly builtIn: ReactNode;
 }): ReactNode {
+  const userId = useAuthStore(signedInUserId);
   const list = useSkillListQuery(props.environmentId);
   const deleted = useDeletedSkillsQuery(props.environmentId);
   useRereadSkillStoreOnFocus(props.environmentId);
@@ -84,6 +87,7 @@ export function SkillsSettingsPage(props: {
           <SkillListTab
             environmentId={props.environmentId}
             list={list}
+            listKey={skillStoreQueryKeys.list(userId, props.environmentId)}
             review={review}
             onReviewAnswered={(answered) =>
               setReview((current) =>

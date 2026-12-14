@@ -3,9 +3,14 @@ import {
   useEffectEvent,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type QueryKey,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { Lock, Search } from "lucide-react";
 import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
@@ -26,6 +31,7 @@ import {
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   skillName,
@@ -87,7 +93,7 @@ type OpenOverList =
 interface ConfirmedStandIn {
   readonly skill: ListedSkill;
   readonly over: readonly ListedSkill[];
-  readonly readAt: number;
+  readonly updateCount: number;
 }
 
 type ShownOverList =
@@ -101,7 +107,7 @@ type ShownOverList =
 function shownOverList(
   open: OpenOverList | null,
   skills: readonly ListedSkill[],
-  readAt: number,
+  updateCount: number,
 ): ShownOverList | null {
   if (open === null || open.kind === "gone") return null;
   const listed = skills.find((entry) => entry.skillId === open.skillId);
@@ -113,7 +119,8 @@ function shownOverList(
   if (listed !== undefined && change !== undefined)
     return { kind: "review", skill: listed, change };
   const standIn = open.standIn;
-  if (standIn?.over !== skills || standIn.readAt !== readAt) return null;
+  if (standIn?.over !== skills || standIn.updateCount !== updateCount)
+    return null;
   const confirmedChange = standIn.skill.waiting.find(hasVersion);
   return confirmedChange === undefined
     ? null
@@ -129,6 +136,7 @@ function shownOverList(
 export function SkillListTab(props: {
   readonly environmentId: string;
   readonly list: UseQueryResult<SkillListAnswer>;
+  readonly listKey: QueryKey;
   /** The review the bell asked this visit to open, until it is answered. */
   readonly review: SkillReviewIntent | null;
   readonly onReviewAnswered: (reviewId: number) => void;
@@ -139,12 +147,19 @@ export function SkillListTab(props: {
 }): ReactNode {
   const { list } = props;
   const name = useConfigurationName();
-  if (list.data !== undefined && list.data !== null)
+  const queryClient = useQueryClient();
+  const subscribe = useQueryEntrySubscribe(props.listKey);
+  // Equal answers can share a data reference and timestamp. Read the
+  // update count and the displayed data from the same cache state.
+  const state = useSyncExternalStore(subscribe, () =>
+    queryClient.getQueryState<SkillListAnswer>(props.listKey),
+  );
+  if (state?.data !== undefined && state.data !== null)
     return (
       <SkillList
         environmentId={props.environmentId}
-        skills={list.data.skills}
-        readAt={list.dataUpdatedAt}
+        skills={state.data.skills}
+        updateCount={state.dataUpdateCount}
         review={props.review}
         onReviewAnswered={props.onReviewAnswered}
         filter={props.filter}
@@ -153,7 +168,7 @@ export function SkillListTab(props: {
         onSearch={props.onSearch}
       />
     );
-  if (list.data === null || list.isError)
+  if (state?.data === null || state?.status === "error")
     return (
       <TeamReadFailed
         message={skillsReadFailed(name)}
@@ -170,7 +185,7 @@ export function SkillListTab(props: {
 function SkillList(props: {
   readonly environmentId: string;
   readonly skills: readonly ListedSkill[];
-  readonly readAt: number;
+  readonly updateCount: number;
   readonly review: SkillReviewIntent | null;
   readonly onReviewAnswered: (reviewId: number) => void;
   readonly filter: LevelFilter;
@@ -190,7 +205,7 @@ function SkillList(props: {
         kind: "review",
         skillId: skill.skillId,
         version,
-        standIn: { skill, over: props.skills, readAt: props.readAt },
+        standIn: { skill, over: props.skills, updateCount: props.updateCount },
       }),
     props.onReviewAnswered,
   );
@@ -202,7 +217,7 @@ function SkillList(props: {
     () => rowsShown(rows, props.filter, props.search),
     [rows, props.filter, props.search],
   );
-  const shownOver = shownOverList(open, props.skills, props.readAt);
+  const shownOver = shownOverList(open, props.skills, props.updateCount);
   const openSkillId =
     open === null || open.kind === "gone" ? null : open.skillId;
   const ownWriteOnItsWay = useSkillWriteOnItsWay(openSkillId);

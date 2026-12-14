@@ -169,13 +169,11 @@ function armNotes(): void {
 }
 
 /** Hold the page on its earlier answer while the real confirmation reads. */
-function ReviewOverEarlierList(props: { readonly older: SkillListAnswer }) {
+function ReviewOverEarlierList() {
   const list = useQuery(
-    queryOptions({
+    queryOptions<SkillListAnswer>({
       queryKey: DISPLAYED_LIST,
       queryFn: skipToken,
-      initialData: props.older,
-      initialDataUpdatedAt: 1,
     }),
   );
   const review = useSkillReviewAsked(ENVIRONMENT_ID);
@@ -183,6 +181,7 @@ function ReviewOverEarlierList(props: { readonly older: SkillListAnswer }) {
     <SkillListTab
       environmentId={ENVIRONMENT_ID}
       list={list}
+      listKey={DISPLAYED_LIST}
       review={review}
       onReviewAnswered={acknowledgeSettingsOpenIntent}
       filter="all"
@@ -323,32 +322,44 @@ describe("a review opened from the bell onto the Skills page", () => {
     expect(screen.queryByText(CHANGED)).toBeNull();
   });
 
-  it("closes the confirmed review when the page completes a read equal to its earlier list", async () => {
+  it("closes the confirmed review after two equal list reads in the same millisecond", async () => {
     const older = skillListSchema.parse({ skills: [skillWith([])] });
     const shell = shellWith([CHANGE]);
     const harness = mountTeamPage(poolSource("admin"), {});
     signInAsPerson(harness, shell);
-    render(
-      <harness.Wrapper>
-        <ReviewOverEarlierList older={older} />
-        <Toaster />
-      </harness.Wrapper>,
-    );
-
-    act(() => armNotes());
-    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
-    shell.skills = [skillWith([])];
-    await act(async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1);
+    try {
       await harness.queryClient.fetchQuery({
         queryKey: DISPLAYED_LIST,
-        queryFn: () =>
-          Promise.resolve(skillListSchema.parse({ skills: shell.skills })),
+        queryFn: () => Promise.resolve(older),
+      });
+      render(
+        <harness.Wrapper>
+          <ReviewOverEarlierList />
+          <Toaster />
+        </harness.Wrapper>,
+      );
+
+      act(() => armNotes());
+      expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+      shell.skills = [skillWith([])];
+      await act(async () => {
+        await harness.queryClient.fetchQuery({
+          queryKey: DISPLAYED_LIST,
+          queryFn: () =>
+            Promise.resolve(skillListSchema.parse({ skills: shell.skills })),
+        });
+      });
+      expect(harness.queryClient.getQueryState(DISPLAYED_LIST)).toMatchObject({
+        dataUpdateCount: 2,
+        dataUpdatedAt: 1,
       });
       expect(harness.queryClient.getQueryData(DISPLAYED_LIST)).toBe(older);
-    });
-
-    expect(await screen.findByText(CHANGED)).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
+      expect(await screen.findByText(CHANGED)).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("keeps a list that reached the page after the press over the confirmation", async () => {
