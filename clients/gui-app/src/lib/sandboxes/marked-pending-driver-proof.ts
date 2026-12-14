@@ -291,8 +291,9 @@ function readProvedRecords(
     return null;
   if (stage !== null) {
     const { retryRequest: _retry, ...stageForStorage } = stage;
-    if (!jsonValuesEqual(JSON.parse(storedStage.value), stageForStorage))
-      return null;
+    // As stored: a member the stage holds as `undefined` is not on disk.
+    const asStored: unknown = JSON.parse(JSON.stringify(stageForStorage));
+    if (!jsonValuesEqual(JSON.parse(storedStage.value), asStored)) return null;
   }
   return { surface, stage, raw: pending.value, stageRaw: storedStage.value };
 }

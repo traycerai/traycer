@@ -338,8 +338,10 @@ export function createDesktopLandingHandoff(
       )
         return false;
       const { retryRequest: _retry, ...stageForStorage } = liveStage;
+      // As stored: a member the stage holds as `undefined` is not on disk.
+      const asStored: unknown = JSON.parse(JSON.stringify(stageForStorage));
       if (
-        !jsonValuesEqual(JSON.parse(storedStage.value), stageForStorage) ||
+        !jsonValuesEqual(JSON.parse(storedStage.value), asStored) ||
         !liveSelectionHeld(liveSend, liveStage)
       )
         return false;
