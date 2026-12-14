@@ -1,3 +1,4 @@
+import { SandboxOperationOutcome } from "@/components/hosts/sandbox-operation-outcome";
 import { useContext, useState, type ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
@@ -32,7 +33,10 @@ import { formatCpuPercent } from "@/lib/resources/format-resource-usage";
 import { formatMemoryBytesOrUnavailable } from "@/lib/resources/memory-metric";
 import type { GuestResourceSnapshotWire } from "@traycer/protocol/host/resources/subscribe";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { sandboxRowActionLabel } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  sandboxRowActionLabel,
+  unprovedVerb,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import { openSandboxUsageFromCard } from "@/stores/sandboxes/sandbox-usage-navigation";
 import {
   sandboxConfigurationOf,
@@ -58,6 +62,24 @@ import {
   type SandboxCardOffer,
 } from "@/lib/sandboxes/sandbox-status-row";
 
+function useCardOffer(summary: SandboxSummary): SandboxCardOffer {
+  const configuration = sandboxConfigurationOf(
+    summary,
+    useSandboxConfigurations(),
+  );
+  // Settings' answer for the row; only an out-of-credits row reads it, so
+  // only that row asks whether the person is the team's Admin.
+  const teamBillingAdmin = useTeamBillingAdmin(
+    summary.frozen && configuration?.kind === "team"
+      ? configuration.teamId
+      : null,
+  );
+  const frozenOffersAddCredits =
+    configuration !== null &&
+    sandboxFrozenOffersAddCredits(configuration, teamBillingAdmin);
+  return sandboxCardOffer(summary, frozenOffersAddCredits);
+}
+
 interface LiveSandboxStatusRowProps {
   readonly summary: SandboxSummary;
   readonly density: SandboxStatusRowDensity;
@@ -82,26 +104,24 @@ export function LiveSandboxStatusRow(
 ): ReactNode {
   const { summary, density } = props;
   const epic = useMaybeOpenEpicHandle();
-  const configuration = sandboxConfigurationOf(
-    summary,
-    useSandboxConfigurations(),
-  );
-  // Settings' answer for the row; only an out-of-credits row reads it, so
-  // only that row asks whether the person is the team's Admin.
-  const teamBillingAdmin = useTeamBillingAdmin(
-    summary.frozen && configuration?.kind === "team"
-      ? configuration.teamId
-      : null,
-  );
-  const frozenOffersAddCredits =
-    configuration !== null &&
-    sandboxFrozenOffersAddCredits(configuration, teamBillingAdmin);
-  const listed = sandboxCardOffer(summary, frozenOffersAddCredits);
-  const offer: SandboxCardOffer = props.readOnly
-    ? { open: listed.open, rest: null, wake: null, destroy: false }
-    : listed;
-  const operation = useSandboxOperation(summary.id);
+  const listed = useCardOffer(summary);
+  const operation = useSandboxOperation(summary);
+  const evidence = operation?.kind === "evidence";
+  const offer = availableCardActions(listed, operation, props.readOnly);
   const notice = props.readOnly ? null : cardNotice(operation, offer);
+  let message: ReactNode = null;
+  if (evidence) {
+    message = (
+      <SandboxOperationOutcome
+        sandboxId={summary.id}
+        name={summary.displayName}
+        outcome={operation}
+        readOnly={props.readOnly}
+      />
+    );
+  } else if (notice !== null) {
+    message = <SandboxCardNotice summary={summary} operation={notice} />;
+  }
   const idleTag = sandboxIdleTag(
     summary,
     summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
@@ -111,8 +131,8 @@ export function LiveSandboxStatusRow(
     <SandboxStatusRow
       density={density}
       name={summary.displayName}
-      pills={sandboxStatusPills(summary)}
-      timer={sandboxStatusTimer(summary, props.creatingSince)}
+      pills={evidence ? [] : sandboxStatusPills(summary)}
+      timer={evidence ? null : sandboxStatusTimer(summary, props.creatingSince)}
       details={idleTag === null ? shape : [...shape, idleTag]}
       onSelect={
         epic === null
@@ -124,22 +144,36 @@ export function LiveSandboxStatusRow(
                 summary.displayName,
               )
       }
-      usage={<SandboxCardUsage summary={summary} />}
+      usage={evidence ? null : <SandboxCardUsage summary={summary} />}
       actions={
-        offer.rest !== null || offer.wake !== null || offer.destroy ? (
+        hasCardActions(offer) ? (
           <SandboxStatusRowButtons summary={summary} offer={offer} />
         ) : null
       }
-      notice={
-        notice === null ? null : (
-          <SandboxCardNotice summary={summary} operation={notice} />
-        )
-      }
+      notice={message}
       quiet={sandboxStatusQuiet(summary.state)}
       className={props.className}
       testId={props.testId}
     />
   );
+}
+
+function availableCardActions(
+  listed: SandboxCardOffer,
+  operation: SandboxRowOperation | null,
+  readOnly: boolean,
+): SandboxCardOffer {
+  const withheld = unprovedVerb(operation);
+  return {
+    open: listed.open,
+    rest: readOnly || listed.rest === withheld ? null : listed.rest,
+    wake: readOnly || listed.wake === withheld ? null : listed.wake,
+    destroy: !readOnly && listed.destroy && withheld !== "destroy",
+  };
+}
+
+function hasCardActions(offer: SandboxCardOffer): boolean {
+  return offer.rest !== null || offer.wake !== null || offer.destroy;
 }
 
 function SandboxCardUsage(props: {

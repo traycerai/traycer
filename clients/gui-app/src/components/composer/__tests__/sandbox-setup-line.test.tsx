@@ -80,6 +80,7 @@ function facts(smallerShapeAffordable: boolean): SandboxSetupLineFacts {
     sandboxStoppable: true,
     sandboxResting: false,
     sandboxWakeRefusalMessage: null,
+    sandboxWakeVerb: null,
   };
 }
 
@@ -712,31 +713,85 @@ describe("SandboxSetupLine when the sandbox rested on its own", () => {
     expect(screen.getByTestId("sandbox-setup-line")).toBeDefined();
   });
 
-  it("still says Resuming for a wake under way at the booting step", () => {
-    renderWithQueryClient(
-      <SandboxSetupLine
-        stage={{
-          ...created(),
-          step: "booting",
-          target: {
-            kind: "existing",
-            hostId: "host-1",
-            sandboxId: "sbx_made_1",
-            name: "api-refactor",
-            configuration: { kind: "personal" },
-            verb: "resume",
-          },
-        }}
-        name="api-refactor"
-        facts={{ ...RESTING_FACTS, sandboxStoppable: false }}
-        actions={ACTIONS}
-      />,
-    );
+  it.each([
+    { failure: null, live: "start", text: "Starting sandbox" },
+    {
+      failure: { kind: "failed", code: "wake", step: "booting", verb: "start" },
+      live: null,
+      text: "Couldn't start api-refactor",
+    },
+  ] as const)(
+    "names the verb the wake sent, not the stage's: $text",
+    ({ failure, live, text }) => {
+      renderWithQueryClient(
+        <SandboxSetupLine
+          stage={{
+            ...created(),
+            step: "booting",
+            failure,
+            target: {
+              kind: "existing",
+              hostId: "host-1",
+              sandboxId: "sbx_made_1",
+              name: "api-refactor",
+              configuration: { kind: "personal" },
+              verb: "resume",
+            },
+          }}
+          name="api-refactor"
+          facts={{
+            ...RESTING_FACTS,
+            sandboxStoppable: false,
+            sandboxWakeVerb: live,
+          }}
+          actions={ACTIONS}
+        />,
+      );
 
-    expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
-      "Resuming",
-    );
-  });
+      const line = screen.getByTestId("sandbox-setup-line");
+      expect(line.textContent).toContain(text);
+      expect(line.textContent).not.toContain("Resuming");
+      expect(line.textContent).not.toContain("Couldn't resume");
+    },
+  );
+
+  it.each([
+    { verb: "resume", title: "Resuming sandbox", step: "Resuming" },
+    { verb: "start", title: "Starting sandbox", step: "Starting" },
+  ] as const)(
+    "says $title, step $step, for a $verb under way at the booting step",
+    ({ verb, title, step }) => {
+      renderWithQueryClient(
+        <SandboxSetupLine
+          stage={{
+            ...created(),
+            step: "booting",
+            target: {
+              kind: "existing",
+              hostId: "host-1",
+              sandboxId: "sbx_made_1",
+              name: "api-refactor",
+              configuration: { kind: "personal" },
+              verb,
+            },
+          }}
+          name="api-refactor"
+          facts={{ ...RESTING_FACTS, sandboxStoppable: false }}
+          actions={ACTIONS}
+        />,
+      );
+
+      const line = screen.getByTestId("sandbox-setup-line");
+      expect(line.textContent).toContain(title);
+      fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+      expect(
+        screen.getByTestId("sandbox-setup-step-booting").textContent,
+      ).toContain(step);
+      expect(line.textContent).not.toContain(
+        verb === "start" ? "Resuming" : "Starting",
+      );
+    },
+  );
 });
 
 describe("SandboxProgressLine's queued state", () => {

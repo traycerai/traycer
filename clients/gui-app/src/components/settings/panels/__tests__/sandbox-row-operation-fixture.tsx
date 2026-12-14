@@ -342,6 +342,7 @@ export function setup(
     displayName: "other-box",
     hostId: "host-other",
   });
+  binding.auth.getSandbox.mockResolvedValue({ kind: "ok", sandbox: main });
   binding.auth.listSandboxes.mockResolvedValue({
     kind: "ok",
     response: { sandboxes: [main, other] },
@@ -370,6 +371,9 @@ export function setup(
         );
         vi.spyOn(runtimeBinding.auth, "listSandboxes").mockImplementation(() =>
           fakeBinding.auth.listSandboxes(),
+        );
+        vi.spyOn(runtimeBinding.auth, "getSandbox").mockImplementation(
+          (sandboxId) => fakeBinding.auth.getSandbox(sandboxId),
         );
         vi.spyOn(runtimeBinding.auth, "runSandboxVerb").mockImplementation(
           (sandboxId, verb, gesture, timeoutMs) =>

@@ -1,3 +1,4 @@
+import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   mountTestSelectionAuthority,
   type SelectionAuthorityFixture,
@@ -752,19 +753,14 @@ describe("PoolComposerActions", () => {
     },
   );
 
-  it.each([
-    { order: "before", replyAt: 1_000 },
-    { order: "after", replyAt: 120_001 },
-  ])(
-    "shows one notice when the real resume refusal arrives $order the Start deadline",
-    async ({ replyAt }) => {
+  it.each([1_000, 120_001])(
+    "reports the real resume refusal once when it arrives after %d ms",
+    async (replyAt) => {
       vi.useFakeTimers();
       acceptCreate(undefined);
       harness.realActivation = true;
       authority.publishFleet([PERSONAL_SANDBOX], null);
       harness.entry = stoppedPersonalSandboxEntry();
-      // The listed wake has its own larger budget. The late reply must still
-      // reach the helper after Start times out, rather than timing out itself.
       harness.listSandboxes.mockResolvedValueOnce(
         sandboxList("suspended", 185_000),
       );
@@ -782,13 +778,12 @@ describe("PoolComposerActions", () => {
         SANDBOX_ID,
         "resume",
         null,
-        185_000,
+        SANDBOX_VERB_FETCH_TIMEOUT_MS,
       );
       expect(start.matches(":disabled")).toBe(true);
       await advanceClock(replyAt);
-      const expired = replyAt > 120_000;
-      expect(start.matches(":disabled")).toBe(!expired);
-      expect(harness.toastError).toHaveBeenCalledTimes(expired ? 1 : 0);
+      expect(start.matches(":disabled")).toBe(true);
+      expect(harness.toastError).not.toHaveBeenCalled();
       expect(harness.toastWarning).not.toHaveBeenCalled();
 
       await changeFixture(() =>
@@ -800,39 +795,15 @@ describe("PoolComposerActions", () => {
       await advanceClock(0);
       expect(harness.refreshWakeDirectory).toHaveBeenCalledOnce();
       expect(start.matches(":disabled")).toBe(false);
-      await advanceClock(Math.max(0, 120_001 - replyAt));
-
-      if (expired) {
-        expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
-          "Couldn't wake this sandbox",
-          { description: "Try again in a moment." },
-        );
-        expect(harness.toastWarning).not.toHaveBeenCalled();
-      } else {
-        expect(harness.toastWarning).toHaveBeenCalledExactlyOnceWith(
-          "Not enough credits to wake this sandbox",
-          { description: "Add 1.20 credits, then try again." },
-        );
-        expect(harness.toastError).not.toHaveBeenCalled();
-      }
-      expect(start.matches(":disabled")).toBe(false);
+      expect(harness.toastWarning).toHaveBeenCalledExactlyOnceWith(
+        "Not enough credits to wake this sandbox",
+        { description: "Add 1.20 credits, then try again." },
+      );
+      expect(harness.toastError).not.toHaveBeenCalled();
     },
   );
 
-  it.each([
-    {
-      scenario:
-        "keeps a listed Personal pick pending past the default budget until the sandbox serves",
-      readyAt: 120_001,
-      timedOut: false,
-    },
-    {
-      scenario:
-        "lets a saved Personal pick take over after the Start deadline without another notice",
-      readyAt: 185_001,
-      timedOut: true,
-    },
-  ])("$scenario", async ({ readyAt, timedOut }) => {
+  it("keeps a listed Personal pick pending until the sandbox serves, even hours later", async () => {
     vi.useFakeTimers();
     acceptCreate(185_000);
     harness.realActivation = true;
@@ -857,22 +828,15 @@ describe("PoolComposerActions", () => {
     );
     expect(harness.runSandboxVerb).toHaveBeenCalledOnce();
 
-    await advanceClock(readyAt);
+    await advanceClock(3 * 3_600_000);
     expect(harness.refreshWakeDirectory).toHaveBeenCalledOnce();
     expect(useSelectionAuthorityStore.getState()).toMatchObject({
       preferredHostId: NEW_HOST_ID,
       targetHostId: NEW_HOST_ID,
       servingPeer: { kind: "pool" },
     });
-    expect(start.matches(":disabled")).toBe(!timedOut);
-    if (timedOut) {
-      expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
-        "Couldn't wake this sandbox",
-        { description: "Try again in a moment." },
-      );
-    } else {
-      expect(harness.toastError).not.toHaveBeenCalled();
-    }
+    expect(start.matches(":disabled")).toBe(true);
+    expect(harness.toastError).not.toHaveBeenCalled();
     expect(harness.toastWarning).not.toHaveBeenCalled();
 
     await changeFixture(() => {
@@ -888,7 +852,7 @@ describe("PoolComposerActions", () => {
       servingPeer: { kind: "computer", hostId: NEW_HOST_ID },
     });
     expect(start.matches(":disabled")).toBe(false);
-    expect(harness.toastError).toHaveBeenCalledTimes(timedOut ? 1 : 0);
+    expect(harness.toastError).not.toHaveBeenCalled();
     expect(harness.toastWarning).not.toHaveBeenCalled();
   });
 
@@ -1230,30 +1194,22 @@ describe("PoolComposerActions", () => {
     );
   });
 
-  it.each([
-    { acceptedBudget: undefined, deadline: 120_000 },
-    { acceptedBudget: 185_000, deadline: 185_000 },
-  ])(
-    "never asks Activate for an unlisted sandbox, even at the $deadline ms deadline",
-    async ({ acceptedBudget, deadline }) => {
-      vi.useFakeTimers();
-      acceptCreate(acceptedBudget);
-      renderActions(null);
-      const button = await pressStart();
-
-      await advanceClock(deadline - 1);
-      expect(button.hasAttribute("disabled")).toBe(true);
-      expect(harness.toastError).not.toHaveBeenCalled();
-      await advanceClock(1);
-
-      expect(harness.activate).not.toHaveBeenCalled();
-      expect(button.hasAttribute("disabled")).toBe(false);
-      expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
-        "Couldn't wake this sandbox",
-        { description: "Try again in a moment." },
-      );
-    },
-  );
+  it("waits for the sandbox to be listed before activating it", async () => {
+    vi.useFakeTimers();
+    acceptCreate(185_000);
+    renderActions(null);
+    const button = await pressStart();
+    await advanceClock(3 * 3_600_000);
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(harness.activate).not.toHaveBeenCalled();
+    expect(harness.toastError).not.toHaveBeenCalled();
+    await changeFixture(() =>
+      publishSandbox(sandboxHostEntry(NEW_HOST_ID, null)),
+    );
+    await act(personalSandboxReady);
+    expect(harness.activate).toHaveBeenCalledTimes(1);
+    expect(button.hasAttribute("disabled")).toBe(false);
+  });
 
   it("holds Personal until that sandbox serves the app over its own ready session", async () => {
     vi.useFakeTimers();
@@ -1293,44 +1249,9 @@ describe("PoolComposerActions", () => {
     expect(harness.toastError).not.toHaveBeenCalled();
   });
 
-  it("shows one wake failure when another computer serves but the sandbox misses the deadline", async () => {
-    vi.useFakeTimers();
-    acceptCreate(undefined);
-    renderActions("epic-personal");
-    const button = await pressStart();
-
-    await changeFixture(() =>
-      publishSandbox(sandboxHostEntry(NEW_HOST_ID, null)),
-    );
-    await advanceClock(0);
-    expect(harness.activate).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      authority.publishFleet([PERSONAL_SANDBOX, COMPETING_COMPUTER], null);
-      await authority.activate(NEW_HOST_ID);
-      authority.goCold(NEW_HOST_ID);
-      authority.connectComputer("other-computer");
-    });
-    expect(button.hasAttribute("disabled")).toBe(true);
-
-    await advanceClock(120_000);
-
-    expect(button.hasAttribute("disabled")).toBe(false);
-    expect(harness.activate).toHaveBeenCalledTimes(1);
-    expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "other-computer",
-    });
-    expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
-      "Couldn't wake this sandbox",
-      { description: "Try again in a moment." },
-    );
-  });
-
   it.each([
     { result: "declined", ready: false, wantedWakeErrors: 1 },
     { result: "reported", ready: false, wantedWakeErrors: 0 },
-    { result: "saved", ready: false, wantedWakeErrors: 1 },
     { result: "saved", ready: true, wantedWakeErrors: 0 },
   ] as const)(
     "settles an unanswered activation only after its $result reply, ready=$ready",
@@ -1357,7 +1278,7 @@ describe("PoolComposerActions", () => {
     },
   );
 
-  it("keeps a later computer pick when the superseded Personal sandbox misses its deadline", async () => {
+  it("keeps a later computer pick while the Personal sandbox is waiting", async () => {
     vi.useFakeTimers();
     acceptCreate(undefined);
     renderActions("epic-personal");
@@ -1395,14 +1316,11 @@ describe("PoolComposerActions", () => {
       kind: "computer",
       hostId: "later-computer",
     });
-    expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
-      "Couldn't wake this sandbox",
-      { description: "Try again in a moment." },
-    );
+    expect(harness.toastError).not.toHaveBeenCalled();
   });
 
   it.each([true, false])(
-    "uses one notice when the helper's wake refusal precedes the deadline: %s",
+    "reports a wake refusal once, including a late reply, early=%s",
     async (early) => {
       vi.useFakeTimers();
       acceptCreate(undefined);
@@ -1416,8 +1334,8 @@ describe("PoolComposerActions", () => {
       if (!early) await changeFixture(() => report(showWakeRefusal));
 
       expect(button.hasAttribute("disabled")).toBe(false);
-      expect(showWakeRefusal).toHaveBeenCalledTimes(early ? 1 : 0);
-      expect(harness.toastError).toHaveBeenCalledTimes(early ? 0 : 1);
+      expect(showWakeRefusal).toHaveBeenCalledTimes(1);
+      expect(harness.toastError).not.toHaveBeenCalled();
     },
   );
 
@@ -1548,7 +1466,7 @@ describe("PoolComposerActions", () => {
     reopened.unmount();
   });
 
-  it("accepts a Team sandbox that becomes ready near the end of its readiness budget", async () => {
+  it("keeps the Team session open until the sandbox serves even hours later", async () => {
     vi.useFakeTimers();
     acceptCreate(undefined);
     fakeModalTaskAttachment();
@@ -1565,7 +1483,8 @@ describe("PoolComposerActions", () => {
     await advanceClock(0);
     expect(harness.openTeam).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID);
 
-    await advanceClock(119_000);
+    await advanceClock(3 * 3_600_000);
+    expect(harness.closeTeam).not.toHaveBeenCalled();
     expect(harness.place).not.toHaveBeenCalled();
     expect(harness.toastError).not.toHaveBeenCalled();
 
@@ -1580,33 +1499,51 @@ describe("PoolComposerActions", () => {
     expect(harness.toastError).not.toHaveBeenCalled();
   });
 
-  it("reports one Team readiness failure when the listed sandbox never serves", async () => {
-    vi.useFakeTimers();
-    acceptCreate(undefined);
-    fakeModalTaskAttachment();
-    renderActions("epic-team-never-ready");
+  it.each([
+    { state: "failed", toasts: 1 },
+    { state: "destroying", toasts: 0 },
+  ] as const)(
+    "releases a Team start once a list read shows its sandbox $state before it serves",
+    async ({ state, toasts }) => {
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const auth = harness.authService;
+      if (auth === null) throw new Error("The test host binding is missing");
+      acceptCreate(undefined);
+      fakeModalTaskAttachment();
+      renderActionsWithOrigin("epic-team-never-serves", { queryClient });
 
-    pressTeamWithFakeTimers();
-    await advanceClock(0);
-    expect(harness.createSandbox).toHaveBeenCalledTimes(1);
-    await changeFixture(() =>
-      publishSandbox(
-        sandboxHostEntry(NEW_HOST_ID, { id: "team-1", name: "Acme" }),
-      ),
-    );
-    await advanceClock(0);
-    expect(harness.openTeam).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID);
+      await pressTeam();
+      await waitFor(() =>
+        expect(harness.createSandbox).toHaveBeenCalledTimes(1),
+      );
+      const start = screen.getByRole("button", { name: "Start a sandbox" });
+      expect(start.matches(":disabled")).toBe(true);
 
-    await advanceClock(120_000);
-
-    expect(harness.place).not.toHaveBeenCalled();
-    expect(harness.activate).not.toHaveBeenCalled();
-    expect(harness.closeTeam).toHaveBeenCalledTimes(1);
-    expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
-      "Couldn't wake this sandbox",
-      { description: "Try again in a moment." },
-    );
-  });
+      act(() => {
+        queryClient.setQueryData<SandboxListResponse>(
+          sandboxQueryKeys.list(auth, null),
+          {
+            sandboxes: [
+              sandboxSummaryFixture({
+                id: SANDBOX_ID,
+                hostId: NEW_HOST_ID,
+                state,
+              }),
+            ],
+          },
+        );
+      });
+      await waitFor(() => expect(start.matches(":disabled")).toBe(false));
+      expect(harness.toastError).toHaveBeenCalledTimes(toasts);
+      expect(harness.createSandbox).toHaveBeenCalledTimes(1);
+      expect(harness.place).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["origin record removed", "another modal row opened"] as const)(
     "does not pin the Team host when the $scenario before it becomes ready",

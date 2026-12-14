@@ -1,3 +1,9 @@
+import { unprovedVerb } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  isSandboxAtRest,
+  wakeVerbFor,
+  type SandboxWakeVerb,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { StagedStopFailure } from "@/components/composer/staged-sandbox-stop-failure";
@@ -210,8 +216,17 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
                     : null,
                 );
             },
-            wake: (hostId: string, gesture: SandboxVerbGesture) =>
-              startSandboxWake(queryClient, binding, hostId, gesture),
+            wake: (
+              hostId: string,
+              gesture: SandboxVerbGesture,
+              signal: AbortSignal,
+            ) =>
+              startSandboxWake(
+                { client: queryClient, signal: signal },
+                binding,
+                hostId,
+                gesture,
+              ),
             windowSurfaceKey: () => windowSurfaceKeyRef.current,
             now: Date.now,
             sleep: (ms: number) =>
@@ -583,7 +598,7 @@ export function useStagedSandboxSend(input: {
 
   const line =
     surfaceKey === null || stage === null || facts === null ? null : (
-      <>
+      <StagedStopFailure stage={stage} onRetry={stop}>
         <SandboxSetupLine
           stage={stage}
           name={stage.target.name}
@@ -613,8 +628,7 @@ export function useStagedSandboxSend(input: {
             onOpenTerminal: terminalOpenButtonAction(newHost.onOpenTerminal),
           }}
         />
-        <StagedStopFailure stage={stage} onRetry={stop} />
-      </>
+      </StagedStopFailure>
     );
 
   return { intercept, line };
@@ -637,7 +651,9 @@ function stopOffered(
     (operation?.kind === "pending" &&
       (operation.verb === "start" || operation.verb === "resume") &&
       listedAt < operation.submittedAt);
-  return row?.state === "awake" && !waking;
+  return (
+    row?.state === "awake" && !waking && unprovedVerb(operation) !== "stop"
+  );
 }
 
 /**
@@ -664,10 +680,10 @@ export function useSetupLineFacts(
       : sandboxes?.find((candidate) => candidate.id === stageSandboxId);
   const sandboxAwake =
     stageRow === undefined ? null : stageRow.state === "awake";
-  const sandboxResting =
-    stageRow?.state === "suspended" || stageRow?.state === "stopped";
+  const sandboxResting = isSandboxAtRest(stageRow?.state ?? null);
+  const sandboxWakeVerb = liveWakeVerb(stageRow);
   const sandboxWakeRefusalMessage = stagedWakeRefusalMessage(stage, stageRow);
-  const operation = useSandboxOperation(stageSandboxId ?? "");
+  const operation = useSandboxOperation(stageRow ?? stageSandboxId ?? "");
   const sandboxStoppable = stopOffered(
     stage,
     stageRow,
@@ -709,6 +725,7 @@ export function useSetupLineFacts(
         sandboxStoppable,
         sandboxResting,
         sandboxWakeRefusalMessage,
+        sandboxWakeVerb,
       };
     }
     const { shape, configuration } = stage.target;
@@ -745,6 +762,7 @@ export function useSetupLineFacts(
       sandboxStoppable,
       sandboxResting,
       sandboxWakeRefusalMessage,
+      sandboxWakeVerb,
     };
   }, [
     catalogue,
@@ -754,6 +772,7 @@ export function useSetupLineFacts(
     sandboxResting,
     sandboxStoppable,
     sandboxWakeRefusalMessage,
+    sandboxWakeVerb,
     stage,
     teamBalanceMc,
     user,
@@ -1059,4 +1078,12 @@ export function useNewHostActions(
             terminal.open(terminalTarget, provenance);
           },
   };
+}
+
+/** The verb a wake of this row sends, or the one its move is under. */
+function liveWakeVerb(row: SandboxSummary | undefined): SandboxWakeVerb | null {
+  const state = row?.state ?? null;
+  if (state === "resuming") return "resume";
+  if (state === "starting") return "start";
+  return wakeVerbFor(state);
 }

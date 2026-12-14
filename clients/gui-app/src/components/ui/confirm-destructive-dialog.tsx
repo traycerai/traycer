@@ -32,7 +32,7 @@ export interface ConfirmDestructiveDialogProps {
    */
   cascadeNestedUnder?: "it" | "them";
   /** Label for the destructive action button (e.g. "Delete" or "Remove"). */
-  actionLabel: string;
+  actionLabel: string | null;
   isPending: boolean;
   /**
    * Keep Cancel, Escape and the overlay live while `isPending`, with Cancel
@@ -214,23 +214,25 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
                 runs regardless and this button only closes the dialog. */}
             {isPending && !closeLocked ? "Close" : "Cancel"}
           </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            disabled={isPending || blockedReason !== null}
-            onClick={onConfirm}
-            data-testid="confirm-action"
-          >
-            {isPending ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-              />
-            ) : null}
-            {actionLabel}
-          </Button>
+          {actionLabel === null ? null : (
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={isPending || blockedReason !== null}
+              onClick={onConfirm}
+              data-testid="confirm-action"
+            >
+              {isPending ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId={undefined}
+                  variant={undefined}
+                />
+              ) : null}
+              {actionLabel}
+            </Button>
+          )}
         </div>
       </DialogContent>
     </Dialog>

@@ -5,6 +5,7 @@ import {
   fireEvent,
   render as renderTestingLibrary,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -18,11 +19,15 @@ import type {
   SandboxListResponse,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { SandboxRowOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import type {
   SandboxControlFailure,
   SandboxCostFetchResult,
+  SandboxFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
@@ -49,7 +54,9 @@ const list = vi.hoisted((): ListFixture => ({
 const mocks = vi.hoisted(() => {
   const getSandboxCost =
     vi.fn<(sandboxId: string) => Promise<SandboxCostFetchResult>>();
-  return { getSandboxCost, auth: { getSandboxCost } };
+  const getSandbox =
+    vi.fn<(sandboxId: string) => Promise<SandboxFetchResult>>();
+  return { getSandboxCost, getSandbox, auth: { getSandboxCost, getSandbox } };
 });
 const costs = vi.hoisted((): { current: UserSandboxCost | null } => ({
   current: null,
@@ -63,6 +70,11 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
     isFetching: false,
     refetch: list.refetch,
   }),
+  useSandboxRecheck: () => ({
+    ended: false,
+    checkAgain: () => Promise.resolve(),
+  }),
+  useSandboxSnapshot: () => ({ data: list.data }),
 }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
@@ -106,6 +118,7 @@ afterEach(() => {
   list.operation = null;
   costs.current = null;
   mocks.getSandboxCost.mockReset();
+  mocks.getSandbox.mockReset();
   useAuthStore.setState({ status: "signed-out" });
 });
 
@@ -173,6 +186,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
           cause: "resume",
           outcomeCause: "resume",
           outcomeDetail: null,
+          evidence: null,
           actor: null,
           gesture: null,
           untilAt: null,
@@ -225,6 +239,130 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(await within(history).findByText(/Awake/)).toBeTruthy();
     expect(history.textContent).toContain("$0.01");
     expect(mocks.getSandboxCost).toHaveBeenCalledWith(summary.id);
+  });
+
+  it("leaves a held Destroy's entry to Status while the row names no evidence", async () => {
+    const at = 1_791_000_000_000;
+    const summary = sandboxSummaryFixture({
+      id: "sbx-held-destroy",
+      displayName: "build-box",
+      state: "destroying",
+      operation: sandboxOperationFixture({
+        at,
+        fromState: "awake",
+        state: "destroying",
+      }),
+    });
+    const ledger = sandboxCostFixture(summary.id, {
+      history: [
+        {
+          at,
+          fromState: "awake",
+          state: "destroying",
+          cause: "verb",
+          outcomeCause: "verb",
+          outcomeDetail: null,
+          evidence: null,
+          actor: null,
+          gesture: null,
+          untilAt: null,
+          millicredits: 0,
+        },
+      ],
+    });
+    mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger });
+    useAuthStore.setState({ status: "signed-in" });
+    list.data = { sandboxes: [summary] };
+    list.operation = {
+      kind: "evidence",
+      verb: "destroy",
+      result: "unproved",
+      cause: null,
+      retry: null,
+    };
+    setEmptyListCostRow(summary.id);
+    render(<SandboxDetailsDrawerHost />);
+
+    act(() => {
+      openSandboxDetails(summary.id);
+    });
+
+    const status = screen.getByRole("region", { name: "Status" });
+    expect(within(status).getByRole("alert").textContent).toContain(
+      "We can't confirm whether build-box was deleted yet.",
+    );
+    const history = screen.getByRole("region", { name: "History" });
+    // The ledger replaces the list row's timeline once it is read.
+    expect(history.textContent).toContain("Created");
+    await waitFor(() => expect(history.textContent).not.toContain("Created"));
+    expect(history.textContent).not.toContain("Destroyed");
+  });
+
+  describe("a sandbox the list omits, with nothing held", () => {
+    function openOmitted(answer: SandboxFetchResult): HTMLElement {
+      mocks.getSandbox.mockResolvedValue(answer);
+      mocks.getSandboxCost.mockResolvedValue({ kind: "unauthorized" });
+      useAuthStore.setState({ status: "signed-in" });
+      list.data = { sandboxes: [] };
+      render(<SandboxDetailsDrawerHost />);
+      act(() => {
+        openSandboxDetails("sbx-omitted");
+      });
+      return screen.getByTestId("sandbox-details-drawer");
+    }
+
+    it.each([
+      { read: "a 404", answer: refusal(404, "not_found") },
+      {
+        read: "a destroyed row",
+        answer: {
+          kind: "ok",
+          sandbox: sandboxSummaryFixture({
+            id: "sbx-omitted",
+            state: "destroyed",
+          }),
+        },
+      },
+    ] as const)(
+      "says it was destroyed only once its own read answers $read",
+      async ({ answer }) => {
+        const drawer = openOmitted(answer);
+        expect(within(drawer).queryByText(/it was destroyed/)).toBeNull();
+
+        expect(
+          await within(drawer).findByText(
+            "This sandbox is no longer listed: it was destroyed.",
+          ),
+        ).toBeTruthy();
+        expect(mocks.getSandbox).toHaveBeenCalledWith("sbx-omitted");
+      },
+    );
+
+    it("shows the row as its own read last answered it", async () => {
+      const drawer = openOmitted({
+        kind: "ok",
+        sandbox: sandboxSummaryFixture({
+          id: "sbx-omitted",
+          displayName: "build-box",
+          state: "suspended",
+        }),
+      });
+
+      expect(await within(drawer).findByText("build-box")).toBeTruthy();
+      expect(within(drawer).queryByText(/it was destroyed/)).toBeNull();
+    });
+
+    it("cannot confirm anything when its own read fails, and offers Check again", async () => {
+      const drawer = openOmitted(refusal(503, "provider_failed"));
+
+      expect(
+        await within(drawer).findByText("Cannot confirm yet"),
+      ).toBeTruthy();
+      expect(
+        within(drawer).getByRole("button", { name: "Check again" }),
+      ).toBeTruthy();
+      expect(within(drawer).queryByText(/it was destroyed/)).toBeNull();
+    });
   });
 
   it("does not request a sandbox ledger while the drawer is closed", () => {

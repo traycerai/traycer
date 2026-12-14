@@ -83,7 +83,10 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import {
   authQueryKeys,
@@ -2045,6 +2048,34 @@ describe("runStagedSandbox on a resting sandbox", () => {
     });
   });
 
+  it.each([
+    ["keeps the draft when", { kind: "rested" }, { kind: "rested" }],
+    [
+      "fails with its code when",
+      {
+        kind: "failed",
+        detail: "The sandbox stopped after a failed wake",
+        failureCode: "provider_failed",
+      },
+      {
+        kind: "failed",
+        code: "wake",
+        step: "booting",
+        failureCode: "provider_failed",
+      },
+    ],
+  ] as const)(
+    "%s the wake's operation lands at rest",
+    async (_title, answer, failure) => {
+      useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
+      const { deps } = harness({}, false);
+
+      await run(false, { ...deps, wake: () => Promise.resolve(answer) });
+
+      expect(stageOf()).toMatchObject({ phase: "creating", failure });
+    },
+  );
+
   it("wakes a New sandbox that was already created after a failed wake instead of creating it again", async () => {
     const store = useStagedSandboxStore.getState();
     store.stage(surfaceKey, PERSONAL_NEW);
@@ -2223,6 +2254,46 @@ describe("runStagedSandbox on a resting sandbox", () => {
     });
   });
 
+  it("keeps a Send made after Cancel while the cancelled wake is still settling", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
+    const { deps } = harness(
+      {
+        lists: [
+          listOf(
+            row({
+              id: "sbx_resting",
+              hostId: "host-resting",
+              state: "awake",
+              guestConfigured: true,
+            }),
+          ),
+        ],
+        entries: [{ ...DIALABLE, hostId: "host-resting" }],
+      },
+      true,
+    );
+    const cancelledShare = Promise.withResolvers<null>();
+    const wake = vi
+      .fn<StagedSandboxRunDeps["wake"]>()
+      .mockReturnValueOnce(cancelledShare.promise)
+      .mockResolvedValue(true);
+    const waking: StagedSandboxRunDeps = { ...deps, wake };
+
+    const cancelledSend = run(false, waking);
+    await vi.waitFor(() => {
+      expect(wake).toHaveBeenCalledTimes(1);
+    });
+    useStagedSandboxStore.getState().cancel(surfaceKey);
+    expect(wake.mock.calls[0][2].aborted).toBe(true);
+    await run(false, waking);
+    cancelledShare.resolve(null);
+    await cancelledSend;
+
+    expect(wake).toHaveBeenCalledTimes(2);
+    expect(wake.mock.calls[1][2].aborted).toBe(false);
+    expect(stageOf()).toMatchObject({ phase: "handoff", sendTaken: true });
+  });
+
   it("wakes once for a live Send, and a Suspend made while it waits ends the wait instead of undoing it", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
     const { wake, deps } = harness(
@@ -2285,7 +2356,160 @@ describe("runStagedSandbox on a resting sandbox", () => {
     });
   });
 
-  it("fails on the wake step when the wake did not bring it up", async () => {
+  it.each([
+    ["rests", "idle", { kind: "rested" }],
+    [
+      "fails with its code",
+      "failure",
+      {
+        kind: "failed",
+        code: "wake",
+        step: "booting",
+        failureCode: "boot-failed",
+        verb: "resume",
+      },
+    ],
+  ] as const)(
+    "ends Check again on a lost wake when a newer operation settles at rest without evidence: %s",
+    async (_title, outcomeCause, failure) => {
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, RESTING);
+      store.begin(surfaceKey, false, 1_000_000, false);
+      store.report(surfaceKey, {
+        createdSandboxId: "sbx_resting",
+        createdHostId: "host-resting",
+        step: "booting",
+        failure: {
+          kind: "unconfirmed",
+          evidence: { verb: "resume", result: "unproved", cause: null },
+          previousAt: 1_000,
+          source: "suspended",
+        },
+      });
+      const { wake, deps } = harness(
+        {
+          lists: [
+            listOf(
+              row({
+                id: "sbx_resting",
+                hostId: "host-resting",
+                state: "stopped",
+                failureCode: "boot-failed",
+                operation: sandboxOperationFixture({
+                  at: 2_000,
+                  fromState: "suspended",
+                  state: "stopped",
+                  outcomeCause,
+                }),
+              }),
+            ),
+          ],
+        },
+        true,
+      );
+
+      await run(false, deps);
+
+      expect(stageOf().failure).toEqual(failure);
+      expect(wake).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks a lost wake past an in-flight poll, then follows the observed Resume to rest", async () => {
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, RESTING);
+    store.begin(surfaceKey, false, 1_000_000, false);
+    const evidence = {
+      verb: "resume",
+      result: "unproved",
+      cause: null,
+    } as const;
+    store.report(surfaceKey, {
+      createdSandboxId: "sbx_resting",
+      createdHostId: "host-resting",
+      step: "booting",
+      failure: {
+        kind: "unconfirmed",
+        evidence,
+        previousAt: 100,
+        source: "suspended",
+      },
+    });
+    const resting = row({
+      id: "sbx_resting",
+      hostId: "host-resting",
+      state: "suspended",
+      operation: sandboxOperationFixture({ state: "suspended", at: 100 }),
+    });
+    const { auth, deps } = harness(
+      {
+        lists: [
+          listOf({
+            ...resting,
+            operation: sandboxOperationFixture({
+              state: "suspended",
+              at: 200,
+              evidence,
+            }),
+          }),
+          listOf({
+            ...resting,
+            operation: sandboxOperationFixture({
+              state: "suspended",
+              at: 300,
+              fromState: "awake",
+              outcomeCause: "idle",
+            }),
+          }),
+        ],
+      },
+      true,
+    );
+    const poll = Promise.withResolvers<SandboxListFetchResult>();
+    vi.spyOn(auth, "listSandboxes").mockReturnValueOnce(poll.promise);
+    const polling = deps.queryClient.fetchQuery(
+      sandboxListQueryOptions(auth, deps.userId, true),
+    );
+    const check = run(false, deps);
+    poll.resolve(listOf(resting));
+    await polling;
+    await check;
+    expect(stageOf().failure).toMatchObject({
+      kind: "unconfirmed",
+      previousAt: 200,
+    });
+    await run(false, deps);
+    expect(stageOf().failure).toEqual({ kind: "rested" });
+    expect(auth.verbs).toEqual([]);
+  });
+
+  it("records the start a Retry sent after a resume rolled back to stopped", async () => {
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, RESTING);
+    store.report(surfaceKey, {
+      failure: {
+        kind: "failed",
+        code: "wake",
+        step: "booting",
+        verb: "resume",
+      },
+    });
+    const { deps } = harness({}, false);
+
+    await run(false, {
+      ...deps,
+      wake: () =>
+        Promise.resolve({
+          kind: "failed",
+          detail: "The sandbox stopped after a failed wake",
+          verb: "start",
+        }),
+    });
+
+    expect(stageOf().failure).toMatchObject({ code: "wake", verb: "start" });
+  });
+
+  it("fails on the wake step, naming the verb it sent, when the wake did not bring it up", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
     const { auth, deps } = harness({}, false);
 
@@ -2296,6 +2520,7 @@ describe("runStagedSandbox on a resting sandbox", () => {
       kind: "failed",
       code: "wake",
       step: "booting",
+      verb: "resume",
     });
   });
 });
@@ -3569,7 +3794,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
     cleanup();
   });
 
-  it("never stops an existing sandbox the stage only woke: when the run stops short after the draft's tab closed, the stage is removed and no stop is sent", async () => {
+  it("releases an existing sandbox when its draft closes during the wake without reporting a failure or sending Stop", async () => {
     const unmount = openSetupDraft(RESTING);
     const { auth, wake, deps } = harness(
       {
@@ -3596,7 +3821,8 @@ describe("a setup draft's own stage once its draft is gone", () => {
     await removed;
     await releaseStopsSettled(deps);
 
-    expect(failures).toEqual([{ kind: "settings", ownerLive: false }]);
+    expect(failures).toEqual([]);
+    expect(auth.listReads).toBe(0);
     expect(auth.verbs).toEqual([]);
   });
 

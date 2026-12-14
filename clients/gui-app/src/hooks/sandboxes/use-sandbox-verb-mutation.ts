@@ -21,6 +21,7 @@ import {
 } from "@/lib/query-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
+import { sendSandboxOperation } from "./sandbox-operation-request";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import {
   settledForStartingAccount,
@@ -92,11 +93,17 @@ export function useSandboxVerb(
           if (binding === null) {
             throw new Error("Sign in to change this sandbox.");
           }
-          const result = await binding.auth.runSandboxVerb(
-            sandboxId,
-            verb,
-            null,
-            SANDBOX_VERB_FETCH_TIMEOUT_MS,
+          const result = await sendSandboxOperation(
+            queryClient,
+            binding.auth,
+            { sandboxId, verb, source: null },
+            () =>
+              binding.auth.runSandboxVerb(
+                sandboxId,
+                verb,
+                null,
+                SANDBOX_VERB_FETCH_TIMEOUT_MS,
+              ),
           );
           if (result.kind === "ok") {
             return result.settled

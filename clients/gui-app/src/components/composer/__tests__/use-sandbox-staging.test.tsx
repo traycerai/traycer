@@ -1419,6 +1419,7 @@ describe("useSandboxStaging New rows", () => {
       sandboxStoppable: false,
       sandboxResting: false,
       sandboxWakeRefusalMessage: null,
+      sandboxWakeVerb: null,
     };
     const onChooseAnotherHost = vi.fn();
     const chooseAnotherHostLabel = staging().chooseAnotherHostLabel;

@@ -391,6 +391,40 @@ describe("per state", () => {
     }
   });
 
+  it.each(["creating", "suspending"] as const)(
+    "keeps Destroy available while %s even if Suspend is unproved",
+    (state) => {
+      renderCard(
+        sandboxOf(state, false, {
+          operation: sandboxOperationFixture({
+            state,
+            evidence: { verb: "suspend", result: "unproved", cause: "machine" },
+          }),
+        }),
+      );
+      expect(screen.getByText("Cannot confirm yet")).toBeDefined();
+      expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
+    },
+  );
+
+  it("does not say the disk is being deleted when a Destroy is unconfirmed", () => {
+    renderCard(
+      sandboxOf("destroying", false, {
+        operation: sandboxOperationFixture({
+          evidence: { verb: "destroy", result: "unproved", cause: "disk" },
+        }),
+      }),
+    );
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "build-box's disk is unavailable. We can't confirm whether build-box was deleted.",
+    );
+    expect(screen.getByRole("button", { name: "Check again" })).toBeDefined();
+    expect(screen.queryByTestId("sandbox-card-operational-line")).toBeNull();
+    expect(actionTestIds()).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it.each([
     ["creating", false, "This takes about 10 seconds once capacity is found."],
     ["stopping", false, "Its disk is kept; running processes end."],

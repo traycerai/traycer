@@ -4,6 +4,7 @@ import {
   decodePendingSandboxObservation,
   pendingSandboxOperationResultCurrent,
   type PendingSandboxObservation,
+  type UnconfirmedWake,
   type PendingSandboxPresence,
 } from "@/lib/sandboxes/pending-sandbox-observation";
 import { create } from "zustand";
@@ -124,6 +125,8 @@ export interface PendingSandboxSendDispatch {
    * blocker; it ends with that blocker.
    */
   readonly wakeFailureCode?: string;
+  /** A lost wake and its one explicit recheck survive a reload. */
+  readonly wakeUnconfirmed?: UnconfirmedWake;
 }
 
 /**
@@ -234,6 +237,7 @@ interface PendingSandboxSendStoreState {
     dispatch: PendingSandboxSendDispatch,
   ) => void;
   readonly requestDispatchRetry: (id: string) => string | null;
+  readonly markWakeResent: (id: string, held: UnconfirmedWake) => boolean;
   readonly refuseDispatch: (
     id: string,
     dispatch: PendingSandboxSendDispatch,
@@ -241,7 +245,7 @@ interface PendingSandboxSendStoreState {
   readonly endDispatch: (
     id: string,
     dispatch: PendingSandboxSendDispatch | null,
-    event: "terminal-row" | "task-deleted",
+    event: "terminal-row" | "task-deleted" | "observe",
     environment: PendingSendFacts,
   ) => boolean;
   readonly dispatchEvent: (
@@ -528,11 +532,25 @@ function pendingDecision(
   event: PendingSendEvent,
   environment: PendingSendFacts,
 ): PendingSendTransition {
-  return transitionPendingSend(
-    pendingSendState(send, "none"),
-    event,
-    pendingSandboxSendFacts(send.id, environment),
-  );
+  const facts = pendingSandboxSendFacts(send.id, environment);
+  if (
+    event === "consume-retry" &&
+    send.retryRequest?.checkWakeAt !== undefined
+  ) {
+    // A Check again in the mailbox must never become a delivery retry.
+    const observation = transitionPendingSend(
+      pendingSendState(send, "none"),
+      "observe",
+      facts,
+    );
+    if (!facts.current || !facts.accountActive || !facts.owns)
+      return observation;
+    return {
+      ...observation,
+      effects: ["acknowledge-retry", ...observation.effects],
+    };
+  }
+  return transitionPendingSend(pendingSendState(send, "none"), event, facts);
 }
 
 function withoutOldDeliveries(
@@ -693,6 +711,42 @@ function withWakeFailureCode(
   return code === undefined ? rest : { ...rest, wakeFailureCode: code };
 }
 
+function withoutWakeHold(
+  dispatch: PendingSandboxSendDispatch,
+): PendingSandboxSendDispatch {
+  const { wakeUnconfirmed: _unconfirmed, ...confirmed } = dispatch;
+  return confirmed;
+}
+
+/** Persist an unanswered wake across observer replacement and restart. */
+function dispatchAfterEvent(
+  send: PendingSandboxSend,
+  event: PendingSendEvent,
+  plan: PendingSendTransition,
+  environment: PendingSendFacts,
+): PendingSandboxSendDispatch | null {
+  const dispatch = withWakeFailureCode(
+    projectDispatchTransition(send.dispatch ?? null, plan),
+    event,
+    plan,
+    environment,
+  );
+  if (
+    !dispatch ||
+    !pendingSandboxOperationResultCurrent(send, environment.observation)
+  )
+    return dispatch;
+  const observation = environment.observation;
+  if (observation.kind === "wake-result" && observation.unconfirmed)
+    return { ...dispatch, wakeUnconfirmed: observation.unconfirmed };
+  if (
+    dispatch.wakeUnconfirmed &&
+    (dispatch.blocker === "wake" || plan.effects.includes("retry"))
+  )
+    return withoutWakeHold(dispatch);
+  return dispatch;
+}
+
 export const usePendingSandboxSendStore =
   create<PendingSandboxSendStoreState>()(
     persist(
@@ -792,11 +846,18 @@ export const usePendingSandboxSendStore =
           )
             return null;
           const boundary = Date.now();
+          const send = sends[id];
+          // The row that confirms the wake must still authorize the delivery
+          // when the driver claims it, even after the observer has run.
+          const dispatch =
+            send.dispatch?.wakeUnconfirmed && plan.effects.includes("dispatch")
+              ? withoutWakeHold(send.dispatch)
+              : send.dispatch;
           try {
             set({
               sends: {
                 ...sends,
-                [id]: { ...sends[id], observationRequestedAt: boundary },
+                [id]: { ...send, dispatch, observationRequestedAt: boundary },
               },
             });
           } catch {
@@ -974,11 +1035,10 @@ export const usePendingSandboxSendStore =
           const dispatch = send.dispatch ?? null;
           if (
             dispatch === null ||
-            !pendingDecision(
-              send,
-              "request-dispatch-retry",
-              UNKNOWN_PENDING_SEND_FACTS,
-            ).effects.includes("request-dispatch-retry")
+            !pendingDecision(send, "request-dispatch-retry", {
+              ...UNKNOWN_PENDING_SEND_FACTS,
+              wakeInFlight: !!dispatch.wakeUnconfirmed,
+            }).effects.includes("request-dispatch-retry")
           )
             return null;
           const request = requestPendingDispatchRetry({
@@ -986,10 +1046,49 @@ export const usePendingSandboxSendStore =
             userId: send.userId,
             chatId: dispatch.input.chatId,
             hostId: dispatch.input.hostId,
+            checkWakeAt: dispatch.wakeUnconfirmed?.requestedAt,
           });
           if (request !== null)
             void usePendingSandboxSendStore.persist.rehydrate();
           return request;
+        },
+        markWakeResent: (id, held) => {
+          const { sends } = get();
+          if (!Object.hasOwn(sends, id)) return false;
+          const send = sends[id];
+          const dispatch = send.dispatch;
+          const current = dispatch?.wakeUnconfirmed;
+          if (
+            !dispatch ||
+            current?.requestedAt !== held.requestedAt ||
+            current.evidence.verb !== held.evidence.verb ||
+            current.resent
+          )
+            return false;
+          const facts = pendingSandboxSendFacts(id, {
+            ...UNKNOWN_PENDING_SEND_FACTS,
+            observation: { kind: "wake-result", requestedAt: held.requestedAt },
+          });
+          if (!facts.current || !facts.accountActive || !facts.owns)
+            return false;
+          const wakeUnconfirmed = { ...current, resent: true as const };
+          try {
+            set({
+              sends: {
+                ...sends,
+                [id]: { ...send, dispatch: { ...dispatch, wakeUnconfirmed } },
+              },
+            });
+          } catch {
+            // Only a durable claim permits the repeat.
+          }
+          const stored = storedSend(id)?.dispatch;
+          return (
+            isRecord(stored) &&
+            isRecord(stored.wakeUnconfirmed) &&
+            stored.wakeUnconfirmed.requestedAt === held.requestedAt &&
+            stored.wakeUnconfirmed.resent === true
+          );
         },
         refuseDispatch: (id, captured) =>
           set((state) => ({
@@ -1015,7 +1114,7 @@ export const usePendingSandboxSendStore =
           if (
             !pendingDecision(send, event, {
               ...environment,
-              host: event === "terminal-row" ? "ended" : "unknown",
+              host: event === "terminal-row" ? "ended" : environment.host,
             }).effects.includes("end-host")
           )
             return false;
@@ -1156,12 +1255,7 @@ export const usePendingSandboxSendStore =
           if (!Object.hasOwn(sends, id)) return null;
           const send = sends[id];
           const plan = pendingDecision(send, event, environment);
-          const dispatch = withWakeFailureCode(
-            projectDispatchTransition(send.dispatch ?? null, plan),
-            event,
-            plan,
-            environment,
-          );
+          const dispatch = dispatchAfterEvent(send, event, plan, environment);
           const ack = plan.effects.includes("acknowledge-retry")
             ? send.retryRequest?.id
             : undefined;

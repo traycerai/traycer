@@ -228,7 +228,7 @@ describe("a sandbox wake", () => {
       state: null,
     });
     const wake: Promise<unknown> = startSandboxWake(
-      newQueryClient(),
+      { client: newQueryClient(), signal: new AbortController().signal },
       { auth: binding.auth, directory: binding.directory },
       "host-sbx_1",
       null,

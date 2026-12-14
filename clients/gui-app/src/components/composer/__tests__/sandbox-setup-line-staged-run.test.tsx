@@ -1,3 +1,6 @@
+import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
+import { sandboxOperationFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { fireEvent } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -51,17 +54,6 @@ import {
   type ScriptedDirectory,
 } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
-/**
- * The one scenario the server's shared fixture and the GUI's rendering must
- * agree on end to end: a real `runStagedSandbox`, driving the real staged
- * sandbox store, with a real `SandboxSetupLine` subscribed to it and
- * rendering live — no handcrafted `rateLimit` prop, and the same
- * `SANDBOX_RATE_LIMIT_FIXTURE` the server's real-chain test asserts the
- * adapter persisted. A drift between what the server actually serializes and
- * what this component is built to read fails here, not only in a unit test
- * that already assumes they agree.
- */
-
 vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
   useConfigurationBillingUrl: () => "https://example.test/billing",
 }));
@@ -96,9 +88,13 @@ const FACTS: SandboxSetupLineFacts = {
   sandboxStoppable: false,
   sandboxResting: false,
   sandboxWakeRefusalMessage: null,
+  sandboxWakeVerb: null,
 };
 
-function RenderedSetupLine(props: { readonly surfaceKey: string }) {
+function RenderedSetupLine(props: {
+  readonly surfaceKey: string;
+  readonly onRetry: () => void;
+}) {
   const stage = useStagedSandbox(props.surfaceKey);
   if (stage === null) return null;
   return (
@@ -106,7 +102,7 @@ function RenderedSetupLine(props: { readonly surfaceKey: string }) {
       stage={stage}
       name="api-refactor"
       facts={FACTS}
-      actions={ACTIONS}
+      actions={{ ...ACTIONS, onRetry: props.onRetry }}
     />
   );
 }
@@ -129,9 +125,313 @@ afterEach(() => {
 });
 
 describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () => {
+  it.each([
+    {
+      state: "suspended",
+      verb: "resume",
+      cause: "network",
+      message:
+        "The connection to api-refactor is down. We can't confirm whether api-refactor resumed.",
+    },
+    {
+      state: "stopped",
+      verb: "start",
+      cause: "disk",
+      message:
+        "api-refactor's disk is unavailable. We can't confirm whether api-refactor started.",
+    },
+    {
+      state: "suspended",
+      verb: "resume",
+      cause: "machine",
+      message:
+        "The machine running api-refactor is unavailable. We can't confirm whether api-refactor resumed.",
+    },
+    {
+      state: "stopped",
+      verb: "start",
+      cause: null,
+      message: "Cannot confirm yet",
+    },
+  ] as const)(
+    "checks an unproved $verb ($cause) on Open terminal without sending the verb",
+    async ({ state, verb, cause, message }) => {
+      const held = row({
+        state,
+        operation: sandboxOperationFixture({
+          state,
+          evidence: { result: "unproved", verb, cause },
+        }),
+      });
+      const built = baseHarness({ lists: [listOf(held)] }, true, Date.now());
+      directory = built.directory;
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, {
+        kind: "existing",
+        configuration: { kind: "personal" },
+        name: "api-refactor",
+        hostId: NEW_HOST_ID,
+        sandboxId: SANDBOX_ID,
+        verb,
+      });
+      store.report(surfaceKey, { openTerminal: true });
+      const run = () =>
+        runStagedSandbox(
+          surfaceKey,
+          false,
+          { taskId: null, resume: false },
+          {
+            ...built.deps,
+            wake: (host, gesture, signal) =>
+              startSandboxWake(
+                { client: built.deps.queryClient, signal },
+                built,
+                host,
+                gesture,
+              ),
+          },
+        );
+      // The line's Check again and Retry run the stage; the test awaits that run.
+      let pending: Promise<void> = Promise.resolve();
+      render(
+        <RenderedSetupLine
+          surfaceKey={surfaceKey}
+          onRetry={() => {
+            pending = run();
+          }}
+        />,
+      );
+      await act(run);
+      expect(screen.getByText(message)).toBeDefined();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      const reads = built.auth.listReads;
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      await act(() => pending);
+      expect(built.auth.listReads).toBeGreaterThan(reads);
+      expect(screen.getByText(message)).toBeDefined();
+      expect(built.auth.verbs).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    { problem: "unreadable list", sent: false, detail: "offline" },
+    {
+      problem: "answered HTTP 500",
+      sent: true,
+      detail: "the control plane answered HTTP 500 without a typed refusal",
+    },
+    {
+      problem: "invalid sandbox id",
+      sent: true,
+      detail: "the sandbox id is not one the control plane mints",
+    },
+  ])(
+    "offers Retry after $problem instead of checking a lost answer",
+    async ({ sent, detail }) => {
+      const resting = listOf(row({ state: "suspended", operation: null }));
+      const built = baseHarness(
+        {
+          lists: [sent ? resting : { kind: "network-error", detail }, resting],
+          verbs: [{ kind: "network-error", detail }],
+        },
+        true,
+        Date.now(),
+      );
+      directory = built.directory;
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, {
+        kind: "existing",
+        configuration: { kind: "personal" },
+        name: "api-refactor",
+        hostId: NEW_HOST_ID,
+        sandboxId: SANDBOX_ID,
+        verb: "resume",
+      });
+      store.report(surfaceKey, { openTerminal: true });
+      const run = () =>
+        runStagedSandbox(
+          surfaceKey,
+          false,
+          { taskId: null, resume: false },
+          {
+            ...built.deps,
+            wake: (host, gesture, signal) =>
+              startSandboxWake(
+                { client: built.deps.queryClient, signal },
+                built,
+                host,
+                gesture,
+              ),
+          },
+        );
+      let pending: Promise<void> = Promise.resolve();
+      render(
+        <RenderedSetupLine
+          surfaceKey={surfaceKey}
+          onRetry={() => {
+            pending = run();
+          }}
+        />,
+      );
+      await act(run);
+      expect(screen.queryByText("Cannot confirm yet")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+      expect(built.auth.verbs).toHaveLength(sent ? 1 : 0);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await act(() => pending);
+      expect(built.auth.verbs).toHaveLength(sent ? 2 : 1);
+    },
+  );
+
+  it("cancels the shared wake poll with the stage", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const built = baseHarness(
+      {
+        lists: [listOf(row({ state: "suspended", operation: null }))],
+        verbs: [{ kind: "ok", settled: false, state: "resuming" }],
+      },
+      true,
+      Date.now(),
+    );
+    directory = built.directory;
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, {
+      kind: "existing",
+      configuration: { kind: "personal" },
+      name: "api-refactor",
+      hostId: NEW_HOST_ID,
+      sandboxId: SANDBOX_ID,
+      verb: "resume",
+    });
+    store.report(surfaceKey, { openTerminal: true });
+    const run = runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      {
+        ...built.deps,
+        wake: (host, gesture, signal) =>
+          startSandboxWake(
+            { client: built.deps.queryClient, signal },
+            built,
+            host,
+            gesture,
+          ),
+      },
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(built.auth.listReads).toBe(2);
+    store.cancel(surfaceKey);
+    await run;
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(built.auth.listReads).toBe(2);
+    expect(readStagedSandbox(surfaceKey)).toMatchObject({
+      phase: "staged",
+      failure: null,
+    });
+  });
+
+  it("retains a timed-out Resume across another open and repeats it only on the first unchanged check", async () => {
+    const resting = row({
+      state: "suspended",
+      operation: sandboxOperationFixture({ state: "suspended", at: 100 }),
+    });
+    const built = baseHarness(
+      {
+        lists: [
+          listOf(resting),
+          listOf(resting),
+          listOf(resting),
+          listOf(resting),
+          listOf(row({ state: "awake", guestConfigured: true })),
+        ],
+        verbs: [
+          {
+            kind: "network-error",
+            detail: "the request never completed (AbortError)",
+          },
+        ],
+      },
+      true,
+      Date.now(),
+    );
+    directory = built.directory;
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, {
+      kind: "existing",
+      configuration: { kind: "personal" },
+      name: "api-refactor",
+      hostId: NEW_HOST_ID,
+      sandboxId: SANDBOX_ID,
+      verb: "resume",
+    });
+    store.report(surfaceKey, { sendTaken: true });
+    onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+    const run = () =>
+      runStagedSandbox(
+        surfaceKey,
+        false,
+        { taskId: null, resume: false },
+        {
+          ...built.deps,
+          wake: (host, gesture, signal) =>
+            startSandboxWake(
+              { client: built.deps.queryClient, signal },
+              built,
+              host,
+              gesture,
+            ),
+        },
+      );
+    let pending: Promise<void> = Promise.resolve();
+    render(
+      <RenderedSetupLine
+        surfaceKey={surfaceKey}
+        onRetry={() => {
+          pending = run();
+        }}
+      />,
+    );
+    await act(run);
+    expect(screen.getByText("Cannot confirm yet")).toBeDefined();
+    expect(
+      screen.getByText("We can't confirm whether api-refactor resumed yet."),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Details" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await startSandboxWake(
+      { client: built.deps.queryClient, signal: new AbortController().signal },
+      built,
+      NEW_HOST_ID,
+      "open-terminal",
+    );
+    expect(built.auth.verbs).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await act(() => pending);
+    expect(built.auth.listReads).toBe(3);
+    expect(screen.getByText("Cannot confirm yet")).toBeDefined();
+    expect(built.auth.verbs).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await act(() => pending);
+    expect(screen.getByText("Cannot confirm yet")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await act(() => pending);
+    expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
+    expect(built.auth.verbs).toEqual([
+      { sandboxId: SANDBOX_ID, verb: "resume" },
+      { sandboxId: SANDBOX_ID, verb: "resume" },
+    ]);
+  });
+
   it("shows Queued with the shared fixture's retry time while the real run is still waiting on the vendor's quota, well before the elapsed taking-longer threshold, then clears it once a fresh poll reports none", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    render(<RenderedSetupLine surfaceKey={surfaceKey} />);
+    render(
+      <RenderedSetupLine surfaceKey={surfaceKey} onRetry={ACTIONS.onRetry} />,
+    );
 
     // Parsed through the real wire schema, not only TS-typed: a drift
     // between the fixture's shape and what the client actually accepts
@@ -379,6 +679,33 @@ describe("SandboxSetupLine after a real runStagedSandbox settles on a failure", 
       expect(line.buttons.includes("Retry")).toBe(retry);
       expect(line.heading).toContain("Couldn't resume api-refactor");
       expect(line.buttons).toContain("Cancel the message");
+    },
+  );
+
+  it.each([
+    {
+      state: "suspended",
+      verb: "resume",
+      heading: "Couldn't resume api-refactor",
+    },
+    { state: "stopped", verb: "start", heading: "Couldn't start api-refactor" },
+  ] as const)(
+    "names the $verb a $state sandbox's failed wake sent",
+    async ({ verb, heading }) => {
+      const stage = await runToFailure(
+        { ...EXISTING, verb },
+        [listOf(row({ state: "stopped" }))],
+        {
+          kind: "failed",
+          detail: "The sandbox stopped after a failed wake",
+          failureCode: "provider_failed",
+        },
+      );
+      const line = readLine(stage);
+
+      expect(stage.failure).toMatchObject({ code: "wake", verb });
+      expect(line.heading).toContain(heading);
+      expect(line.buttons).toContain("Retry");
     },
   );
 

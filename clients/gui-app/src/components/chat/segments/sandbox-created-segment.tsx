@@ -1,3 +1,5 @@
+import { useSandboxEvidence } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
+import { SandboxOperationOutcome } from "@/components/hosts/sandbox-operation-outcome";
 import { useContext, type ReactNode } from "react";
 import type { ToolCallSandboxCreated } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
@@ -6,7 +8,10 @@ import {
 } from "@/components/chat/chat-status-capabilities";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import { SandboxStatusRow } from "@/components/sandboxes/sandbox-status-row";
-import { useSandboxPresence } from "@/hooks/sandboxes/use-sandbox-presence";
+import {
+  useSandboxPresence,
+  type SandboxPresence,
+} from "@/hooks/sandboxes/use-sandbox-presence";
 import {
   SANDBOX_STATUS_UNAVAILABLE_PILL,
   sandboxDestroyedPills,
@@ -45,11 +50,9 @@ export function SandboxCreatedSegment(
   props: SandboxCreatedSegmentProps,
 ): ReactNode {
   const { sandbox } = props;
-  const epic = useMaybeOpenEpicHandle();
   const presence = useSandboxPresence(sandbox);
   const surfaceReadOnly = useContext(ChatStatusReadOnlyContext);
   const viewer = useContext(ChatViewerContext);
-  const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const quiet =
     presence.kind === "ended" ||
     (presence.kind === "present" && sandboxStatusQuiet(presence.summary.state));
@@ -74,42 +77,65 @@ export function SandboxCreatedSegment(
           testId={undefined}
         />
       ) : (
-        <SandboxStatusRow
-          density="card"
-          onSelect={
-            epic === null
-              ? null
-              : () =>
-                  openSandboxUsageFromCard(
-                    epic.epicId,
-                    sandbox.sandboxId,
-                    presence.kind === "stale"
-                      ? presence.summary.displayName
-                      : sandbox.name,
-                  )
-          }
-          // The row's own name while the list still has one, since a sandbox
-          // can be renamed; the stamp's once it does not.
-          name={
-            presence.kind === "stale"
-              ? presence.summary.displayName
-              : sandbox.name
-          }
-          pills={
-            presence.kind === "ended"
-              ? sandboxDestroyedPills(presence.end, viewerUserId)
-              : UNLISTED_PILLS[presence.kind]
-          }
-          timer={null}
-          details={sandboxShapeTags(sandbox)}
-          actions={null}
-          notice={null}
+        <UnlistedSandboxRow
+          presence={presence}
+          sandbox={sandbox}
           quiet={quiet}
-          className={ROW_PADDING}
-          testId={undefined}
         />
       )}
     </div>
+  );
+}
+
+function UnlistedSandboxRow({
+  presence,
+  sandbox,
+  quiet,
+}: {
+  readonly presence: Exclude<SandboxPresence, { kind: "present" }>;
+  readonly sandbox: ToolCallSandboxCreated;
+  readonly quiet: boolean;
+}): ReactNode {
+  const epic = useMaybeOpenEpicHandle();
+  const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const row = presence.kind === "stale" ? presence.summary : null;
+  const evidence = useSandboxEvidence(row ?? sandbox.sandboxId);
+  // A renamed sandbox keeps its latest listed name through a failed read.
+  const name = row?.displayName ?? sandbox.name;
+  return (
+    <SandboxStatusRow
+      density="card"
+      onSelect={
+        epic === null
+          ? null
+          : () => openSandboxUsageFromCard(epic.epicId, sandbox.sandboxId, name)
+      }
+      name={name}
+      pills={
+        presence.kind === "ended"
+          ? sandboxDestroyedPills(presence.end, viewerUserId)
+          : UNLISTED_PILLS[presence.kind]
+      }
+      timer={null}
+      details={sandboxShapeTags(sandbox)}
+      actions={null}
+      notice={
+        evidence && presence.kind !== "ended" ? (
+          <SandboxOperationOutcome
+            sandboxId={sandbox.sandboxId}
+            name={name}
+            outcome={{
+              ...evidence,
+              kind: "evidence",
+              retry: null,
+            }}
+          />
+        ) : null
+      }
+      quiet={quiet}
+      className={ROW_PADDING}
+      testId={undefined}
+    />
   );
 }
 

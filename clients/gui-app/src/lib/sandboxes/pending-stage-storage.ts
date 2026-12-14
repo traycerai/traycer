@@ -103,6 +103,8 @@ export interface PendingStageRetryRequest {
 }
 
 export interface PendingDispatchRetryRequest {
+  /** A check belongs to a specific lost wake and can never retry delivery. */
+  readonly checkWakeAt?: number;
   readonly id: string;
   readonly userId: string | null;
   readonly chatId: string;
@@ -237,12 +239,9 @@ function deliveredToOwner(value: unknown, userId: string | null): boolean {
 }
 
 /** No writer of a Retry request can replace an immutable claim or resurrect a receipt. */
-export function requestPendingDispatchRetry(input: {
-  readonly id: string;
-  readonly userId: string | null;
-  readonly chatId: string;
-  readonly hostId: string;
-}): string | null {
+export function requestPendingDispatchRetry(
+  input: PendingDispatchRetryRequest,
+): string | null {
   const name = persistKey(STORE_KEYS.pendingSandboxSend);
   const recordKey = recordMapStorageKey(name, input.id);
   const request: PendingDispatchRetryRequest = { ...input, id: uuidv4() };

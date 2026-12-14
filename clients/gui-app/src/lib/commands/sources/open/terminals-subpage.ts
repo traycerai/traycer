@@ -361,9 +361,7 @@ function useHostWorkspaceSubpageItems(
   ctx: CommandContext,
   host: HostScopeOption,
 ): ReadonlyArray<CommandItem> {
-  useEffect(() => {
-    wakeSandboxOnPick(host, "open-terminal");
-  }, [host]);
+  useEffect(() => wakeSandboxOnPick(host, "open-terminal"), [host]);
   return useHostTerminalWorkspaceItems(ctx, host.hostId);
 }
 

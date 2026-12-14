@@ -814,6 +814,28 @@ describe("the sandbox card of a create call", () => {
         offered: ["Open", "Destroy"],
       },
       {
+        id: "sbx-unproved-suspend",
+        overrides: {
+          state: "awake",
+          operation: sandboxOperationFixture({
+            state: "awake",
+            evidence: { verb: "suspend", result: "unproved", cause: "machine" },
+          }),
+        },
+        offered: ["Open", "Destroy"],
+      },
+      {
+        id: "sbx-unproved-destroy",
+        overrides: {
+          state: "suspended",
+          operation: sandboxOperationFixture({
+            state: "suspended",
+            evidence: { verb: "destroy", result: "unproved", cause: null },
+          }),
+        },
+        offered: ["Open", "Resume"],
+      },
+      {
         id: "sbx-suspending",
         overrides: { state: "suspending" },
         offered: ["Open", "Destroy"],
@@ -1400,9 +1422,9 @@ describe("the sandbox card of a create call", () => {
     async ({ verb, overrides }) => {
       const sandboxId = "sbx-verb-failed";
       serveList([row(sandboxId, overrides)]);
-      const offline = { kind: "network-error", detail: "offline" } as const;
-      auth.runSandboxVerb.mockResolvedValue(offline);
-      auth.destroySandbox.mockResolvedValue(offline);
+      const refused = refusal(409, "sandbox_busy");
+      auth.runSandboxVerb.mockResolvedValue(refused);
+      auth.destroySandbox.mockResolvedValue(refused);
       mount(
         <>
           <CreateCallRegion sandboxId={sandboxId} />
@@ -1445,9 +1467,9 @@ describe("the sandbox card of a create call", () => {
   ] as const)("retries a failed $verb as a $verb", async ({ verb, state }) => {
     const sandboxId = "sbx-retry";
     serveList([row(sandboxId, { state })]);
-    const offline = { kind: "network-error", detail: "offline" } as const;
-    auth.runSandboxVerb.mockResolvedValueOnce(offline);
-    auth.destroySandbox.mockResolvedValueOnce(offline);
+    const refused = refusal(409, "sandbox_busy");
+    auth.runSandboxVerb.mockResolvedValueOnce(refused);
+    auth.destroySandbox.mockResolvedValueOnce(refused);
     mount(<CreateCallRegion sandboxId={sandboxId} />);
     await confirmOnCard(verb, sandboxId);
 
@@ -1466,6 +1488,33 @@ describe("the sandbox card of a create call", () => {
         ? { verbs: [], destroys: [sandboxId, sandboxId] }
         : { verbs: [verb, verb], destroys: [] },
     );
+  });
+
+  it("checks a lost Destroy once more on the card after an unchanged list", async () => {
+    const sandboxId = "sbx-no-answer";
+    serveList([row(sandboxId, { state: "awake" })]);
+    auth.destroySandbox.mockResolvedValue({
+      kind: "network-error",
+      detail: "the request never completed (TypeError)",
+    });
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
+    await confirmOnCard("destroy", sandboxId);
+    const card = region(sandboxId);
+    const alert = await card.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "We can't confirm whether sbx-no-answer was deleted yet.",
+    );
+    expect(card.queryByTestId("sandbox-status-row-timer")).toBeNull();
+    const reads = auth.listSandboxes.mock.calls.length;
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Check again" }),
+    );
+    await waitFor(() =>
+      expect(auth.listSandboxes.mock.calls.length).toBeGreaterThan(reads),
+    );
+    expect(card.getByText("Cannot confirm yet")).toBeDefined();
+    expect(card.queryByRole("button", { name: /Retry|Destroy/ })).toBeNull();
+    await waitFor(() => expect(auth.destroySandbox).toHaveBeenCalledTimes(2));
   });
 
   it("says a guarded Destroy skipped a sandbox that woke, on no card that only shows", async () => {

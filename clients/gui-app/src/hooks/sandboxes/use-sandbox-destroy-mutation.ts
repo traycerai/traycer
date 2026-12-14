@@ -1,3 +1,8 @@
+import {
+  canSendIdleDestroy,
+  beginSandboxRead,
+  observeSandboxOperations,
+} from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   failedOnPress,
@@ -27,6 +32,10 @@ import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
 import { authQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
+import {
+  sendSandboxOperation,
+  SandboxUnansweredError,
+} from "./sandbox-operation-request";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import {
   settledForStartingAccount,
@@ -152,14 +161,16 @@ export function sandboxDestroyMutationOptions(
           if (binding === null) {
             throw new Error("Sign in to destroy this sandbox.");
           }
-          const target =
+          const source =
             request === undefined
-              ? sandbox
+              ? null
               : await readIdleDestroyTarget(
+                  queryClient,
                   binding.auth,
                   sandboxId,
                   request.startedBy,
                 );
+          const target = source ?? sandbox;
           const result = await sendOnPress(
             write,
             DESTROY_METHOD,
@@ -173,10 +184,21 @@ export function sandboxDestroyMutationOptions(
                   actor: { userId: viewer, displayName: null },
                 });
               }
-              return binding.auth.destroySandbox(
-                sandboxId,
-                request !== undefined,
-              );
+              return sendSandboxOperation(
+                queryClient,
+                binding.auth,
+                {
+                  sandboxId,
+                  verb: "destroy",
+                  source,
+                  idleOnly: request?.idleOnly,
+                },
+                () =>
+                  binding.auth.destroySandbox(sandboxId, request !== undefined),
+              ).catch((error: unknown) => {
+                forgetEndedSandboxHost(target.hostId);
+                throw error;
+              });
             },
           );
           // Ordinary Destroy is idempotent on a 404. A guarded batch cannot tell
@@ -213,6 +235,7 @@ export function sandboxDestroyMutationOptions(
     },
     onError: (error, _variables, context) => {
       if (feedback === "batch" || !settledForStartingAccount(context)) return;
+      if (error instanceof SandboxUnansweredError) return;
       if (error instanceof SandboxDestroySkippedError) {
         void queryClient.invalidateQueries({
           queryKey: authQueryKeys.registeredHostsAll(),
@@ -226,12 +249,14 @@ export function sandboxDestroyMutationOptions(
 
 /** Recheck each batch target through the current account's authorized list. */
 async function readIdleDestroyTarget(
+  queryClient: QueryClient,
   auth: Pick<AuthService, "listSandboxes">,
   sandboxId: string,
   startedBy: string | null,
 ): Promise<SandboxSummary> {
   if (signedInUserId() !== startedBy)
     throw new SandboxDestroySkippedError("authority");
+  const sequence = beginSandboxRead();
   const listed = await auth.listSandboxes();
   // A sign-in can change while the authenticated read is in flight.
   if (signedInUserId() !== startedBy)
@@ -241,10 +266,16 @@ async function readIdleDestroyTarget(
       throw new SandboxDestroySkippedError("authority");
     throw new SandboxOperationError(listed);
   }
+  observeSandboxOperations(
+    queryClient,
+    startedBy,
+    listed.response.sandboxes,
+    sequence,
+  );
   const row = listed.response.sandboxes.find(
     (candidate) => candidate.id === sandboxId,
   );
-  if (row === undefined || row.kind === "automation")
+  if (row === undefined || !canSendIdleDestroy(queryClient, startedBy, row))
     throw new SandboxDestroySkippedError("authority");
   if (row.frozen || (row.state !== "suspended" && row.state !== "stopped")) {
     throw new SandboxDestroySkippedError("idle");

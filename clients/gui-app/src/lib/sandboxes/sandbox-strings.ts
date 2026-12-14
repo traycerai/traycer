@@ -9,6 +9,7 @@
 import type {
   SandboxGrowth,
   SandboxLifecycleVerb,
+  SandboxOperationEvidence,
   SandboxCreditSource,
   SandboxOs,
   SandboxPriceOffer,
@@ -740,6 +741,7 @@ export const RESUMING_TAKING_LONGER =
 export const STEP_CREATING = "Creating sandbox";
 export const STEP_BOOTING = "Booting";
 export const STEP_RESUMING = "Resuming";
+export const STEP_STARTING = "Starting";
 export function stepApplyingSettings(configuration: string): string {
   return `Applying ${configuration}'s settings`;
 }
@@ -799,6 +801,48 @@ export function sandboxVerbFailureLine(
   name: string,
 ): string {
   return verb === "stop" ? couldntStopLine(name) : `Couldn't ${verb} ${name}`;
+}
+
+export const CANNOT_CONFIRM_YET = "Cannot confirm yet";
+export const CHECK_AGAIN = "Check again";
+
+const OPERATION_PAST: Record<SandboxOperationEvidence["verb"], string> = {
+  start: "started",
+  resume: "resumed",
+  stop: "stopped",
+  suspend: "was suspended",
+  destroy: "was deleted",
+};
+
+/** A fault alone never establishes the outcome of an attempt. */
+export function sandboxOperationMessage(
+  name: string,
+  { verb, result, cause }: SandboxOperationEvidence,
+): string {
+  const failed = result === "failed" && verb !== "destroy";
+  let fault = "";
+  switch (cause) {
+    case "machine":
+      fault = `The machine running ${failed ? "it" : name} is unavailable.`;
+      break;
+    case "network":
+      fault = `The connection to ${failed ? "it" : name} is down.`;
+      break;
+    case "disk":
+      fault = `${failed ? "Its" : name + "'s"} disk is unavailable.`;
+      break;
+  }
+  if (failed) {
+    const line = sandboxVerbFailureLine(verb, name);
+    return cause === null ? line : `${line}. ${fault}`;
+  }
+  if (result === "failed") {
+    return cause === null
+      ? "Deletion isn't confirmed."
+      : `${fault} Deletion isn't confirmed.`;
+  }
+  const question = `We can't confirm whether ${name} ${OPERATION_PAST[verb]}`;
+  return cause === null ? `${question} yet.` : `${fault} ${question}.`;
 }
 
 export const RETRY_APPLYING = "Retry applying";

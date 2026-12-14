@@ -1,3 +1,8 @@
+import { useSandboxEnd } from "@/hooks/sandboxes/use-sandbox-end-query";
+import type { UseQueryResult } from "@tanstack/react-query";
+import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import { useTrackedSandboxOperation } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
+import { SandboxOperationOutcome } from "@/components/hosts/sandbox-operation-outcome";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import {
@@ -25,7 +30,10 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useSandboxCost } from "@/hooks/sandboxes/use-sandbox-cost-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  useSandboxList,
+  useSandboxRecheck,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   SandboxOperationError,
   sandboxFailureMessageFor,
@@ -42,6 +50,8 @@ import {
 } from "@/lib/sandboxes/sandbox-details-provider";
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  CANNOT_CONFIRM_YET,
+  CHECK_AGAIN,
   SANDBOX_LIST_FAILED,
   sandboxCreditShortLine,
   sandboxVerbFailureLine,
@@ -86,41 +96,99 @@ function SandboxDetailsBody(props: { readonly sandboxId: string }): ReactNode {
   const list = useSandboxList();
   const summary =
     list.data?.sandboxes.find((row) => row.id === props.sandboxId) ?? null;
-  if (summary === null) {
-    // A failed read leaves no data either; it says so and offers Retry
-    // rather than loading for ever.
-    const failed = list.data === undefined && list.isError;
-    let description = "This sandbox is no longer listed: it was destroyed.";
-    if (failed) description = SANDBOX_LIST_FAILED;
-    else if (list.data === undefined) {
-      description = "Loading this sandbox's details…";
-    }
+  if (summary === null)
+    return <UnlistedSandboxDetails sandboxId={props.sandboxId} list={list} />;
+  return <SandboxDetailsSections summary={summary} />;
+}
+
+type UnlistedAnswer = "loading" | "list-failed" | "destroyed" | "unconfirmed";
+
+const UNLISTED_DESCRIPTION: Record<UnlistedAnswer, string> = {
+  loading: "Loading this sandbox's details…",
+  "list-failed": SANDBOX_LIST_FAILED,
+  destroyed: "This sandbox is no longer listed: it was destroyed.",
+  unconfirmed: CANNOT_CONFIRM_YET,
+};
+
+/** Only the server's own read of the row, a 404 or `destroyed`, says it was destroyed. */
+function unlistedAnswer(
+  list: UseQueryResult<SandboxListResponse | null>,
+  direct: UseQueryResult<SandboxSummary | null>,
+): UnlistedAnswer {
+  if (list.data === undefined) return list.isError ? "list-failed" : "loading";
+  if (direct.data === null || direct.data?.state === "destroyed")
+    return "destroyed";
+  return direct.isError ? "unconfirmed" : "loading";
+}
+
+/**
+ * A row the list omits: a held outcome keeps its controls, and otherwise the
+ * sandbox's own read decides. A live row shows as it was last read.
+ */
+function UnlistedSandboxDetails(props: {
+  readonly sandboxId: string;
+  readonly list: UseQueryResult<SandboxListResponse | null>;
+}): ReactNode {
+  const { list } = props;
+  const held = useTrackedSandboxOperation(props.sandboxId);
+  const outcomeHeld = Boolean(held?.evidence);
+  const direct = useSandboxEnd(
+    props.sandboxId,
+    list.data !== undefined && !outcomeHeld,
+  );
+  const { checkAgain } = useSandboxRecheck(props.sandboxId);
+  const live =
+    direct.data && direct.data.state !== "destroyed" ? direct.data : null;
+  if (live && (!outcomeHeld || direct.dataUpdatedAt >= list.dataUpdatedAt)) {
+    return <SandboxDetailsSections summary={live} />;
+  }
+  if (held?.evidence) {
     return (
       <>
         <SheetHeader>
-          <SheetTitle>Details</SheetTitle>
-          <SheetDescription>{description}</SheetDescription>
+          <SheetTitle>{held.name}</SheetTitle>
+          <SheetDescription>Details</SheetDescription>
         </SheetHeader>
-        {failed ? (
-          <div className="px-4 pb-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={list.isFetching}
-              onClick={() => void list.refetch()}
-            >
-              Retry
-            </Button>
-          </div>
-        ) : null}
-        <p className="px-4 text-ui-xs text-muted-foreground">
-          {`Support reference ${props.sandboxId}`}
-        </p>
+        <SandboxOperationOutcome
+          sandboxId={props.sandboxId}
+          name={held.name}
+          outcome={{
+            kind: "evidence",
+            ...held.evidence,
+            retry: null,
+          }}
+          placement="details"
+        />
       </>
     );
   }
-  return <SandboxDetailsSections summary={summary} />;
+  const answer = unlistedAnswer(list, direct);
+  return (
+    <>
+      <SheetHeader>
+        <SheetTitle>Details</SheetTitle>
+        <SheetDescription>{UNLISTED_DESCRIPTION[answer]}</SheetDescription>
+      </SheetHeader>
+      {answer === "list-failed" || answer === "unconfirmed" ? (
+        <div className="px-4 pb-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={list.isFetching || direct.isFetching}
+            onClick={() =>
+              void (answer === "list-failed" ? list.refetch() : checkAgain())
+            }
+          >
+            {answer === "list-failed" ? "Retry" : CHECK_AGAIN}
+          </Button>
+        </div>
+      ) : null}
+      <p className="px-4 text-ui-xs text-muted-foreground">
+        {`Support reference ${props.sandboxId}`}
+      </p>
+    </>
+  );
 }
 
 /**
@@ -171,7 +239,8 @@ function SandboxDetailsSections(props: {
   readonly summary: SandboxSummary;
 }): ReactNode {
   const { summary } = props;
-  const operation = useSandboxOperation(summary.id);
+  const operation = useSandboxOperation(summary);
+  const outcome = operation?.kind === "evidence" ? operation : null;
   const listCost =
     useSandboxCosts().data?.sandboxes.find(
       (cost) => cost.sandboxId === summary.id,
@@ -195,6 +264,7 @@ function SandboxDetailsSections(props: {
     // that names no creator is never the viewer's.
     personal: configurations.complete && configuration?.kind === "personal",
     now,
+    outcome,
   });
   const clipboard = useClipboardCopy({
     resetMs: 2000,
@@ -213,13 +283,26 @@ function SandboxDetailsSections(props: {
         data-testid="sandbox-details-status"
       >
         <h3 className="text-ui-sm font-medium">Status</h3>
+        {outcome === null ? null : (
+          <SandboxOperationOutcome
+            sandboxId={summary.id}
+            name={summary.displayName}
+            outcome={outcome}
+            placement="details"
+          />
+        )}
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-ui-xs">
-          {entry.status.map((row) => (
-            <div key={row.label} className="contents">
-              <dt className="text-muted-foreground">{row.label}</dt>
-              <dd className="wrap-anywhere">{row.value}</dd>
-            </div>
-          ))}
+          {entry.status
+            .filter((row) => {
+              if (outcome === null) return true;
+              return row.label !== "Failed" && row.label !== "Last report";
+            })
+            .map((row) => (
+              <div key={row.label} className="contents">
+                <dt className="text-muted-foreground">{row.label}</dt>
+                <dd className="wrap-anywhere">{row.value}</dd>
+              </div>
+            ))}
         </dl>
       </section>
       <SandboxSettingsDeliverySection summary={summary} />

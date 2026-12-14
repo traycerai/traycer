@@ -1,3 +1,4 @@
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import {
   afterEach,
   beforeEach,
@@ -7,35 +8,50 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
-import type { QueryClient } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxOperation,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import {
   createFakeSandboxBinding,
   refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxSummaryFixture,
+  sandboxOperationFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   sandboxHostEntry,
   sandboxHostEntryWithoutOwner,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import type { SandboxCreditSource } from "@traycer/protocol/host/sandbox-control";
-import type {
-  SandboxListFetchResult,
-  SandboxLifecycleVerbFetchResult,
+import {
+  SANDBOX_VERB_FETCH_TIMEOUT_MS,
+  type SandboxListFetchResult,
+  type SandboxLifecycleVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 
 const HOST_ID = "host-sbx-1";
-/** The wake's whole budget: the timeout its first lifecycle request is given. */
-const WAKE_BUDGET_MS = 120_000;
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
-  toastWarning: vi.fn(),
+  toastWarning: vi.fn<
+    (
+      message: string,
+      options:
+        | {
+            action?: { label: string; onClick: () => void };
+            description?: string;
+          }
+        | undefined,
+    ) => void
+  >(),
   toastError: vi.fn(),
 }));
 
@@ -58,7 +74,10 @@ vi.mock("@/lib/query-client", async () => {
 
 import { queryClient } from "@/lib/query-client";
 import { sandboxMutationKeys } from "@/lib/query-keys";
-import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import {
+  startSandboxWake,
+  wakeSandboxOnPick,
+} from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 function sandboxOption(
@@ -175,7 +194,7 @@ describe("wakeSandboxOnPick", () => {
         "sbx_1",
         verb,
         null,
-        WAKE_BUDGET_MS,
+        SANDBOX_VERB_FETCH_TIMEOUT_MS,
       );
       // A woken host dials the moment the directory says so.
       expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
@@ -197,7 +216,7 @@ describe("wakeSandboxOnPick", () => {
         "sbx_1",
         "resume",
         gesture,
-        WAKE_BUDGET_MS,
+        SANDBOX_VERB_FETCH_TIMEOUT_MS,
       );
     }
   });
@@ -221,7 +240,7 @@ describe("wakeSandboxOnPick", () => {
       "sbx_1",
       "resume",
       "open-terminal",
-      WAKE_BUDGET_MS,
+      SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
   });
 
@@ -444,25 +463,292 @@ describe("wakeSandboxOnPick", () => {
     expect(wakeMutations()).toBe(0);
   });
 
-  it("reports a failed first list read as a failure to retry, never as a sandbox that no longer exists", async () => {
+  it("offers another wake when the list could not be read before any verb was sent", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
     binding.auth.listSandboxes.mockResolvedValue({
       kind: "network-error",
-      detail: "the request never completed (TypeError)",
+      detail: "lost",
     });
-
     wakeSandboxOnPick(sandboxOption("suspended", false), null);
     await settleWake();
-
-    expect(mocks.toastError).toHaveBeenCalledTimes(1);
-    expect(mocks.toastError).toHaveBeenCalledWith(
-      "Couldn't wake this sandbox",
-      { description: "Try again in a moment." },
-    );
-    // Not-wakeable's "It no longer exists." is a warning.
-    expect(mocks.toastWarning).not.toHaveBeenCalled();
     expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+    expect(mocks.toastError.mock.calls[0]?.[0]).toBe(
+      "Couldn't wake this sandbox",
+    );
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+  });
+
+  it.each(["unproved", "failed"] as const)(
+    "reports %s evidence on the same Resume the open joined",
+    async (result) => {
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      const operation = sandboxOperationFixture({
+        state: "resuming",
+        fromState: "suspended",
+        evidence: null,
+      });
+      const evidence = { verb: "resume", result, cause: "network" } as const;
+      binding.auth.listSandboxes
+        .mockImplementationOnce(listOf({ state: "resuming", operation }))
+        .mockImplementation(
+          listOf({
+            state: result === "failed" ? "stopped" : "resuming",
+            operation: { ...operation, evidence },
+            displayName: "build-box",
+          }),
+        );
+      const client = new QueryClient();
+      const wake = startSandboxWake(
+        { client, signal: new AbortController().signal },
+        getHostBindingSnapshot(),
+        HOST_ID,
+        "open-terminal",
+      );
+      await settleWake();
+      await expect(wake).resolves.toMatchObject({
+        kind: result === "failed" ? "operation-failed" : "unconfirmed",
+        evidence,
+      });
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+      expect(client.isMutating()).toBe(0);
+      if (result === "failed")
+        expect(mocks.toastError).toHaveBeenCalledWith(
+          "Couldn't resume build-box. The connection to it is down.",
+        );
+      else
+        expect(mocks.toastWarning.mock.calls[0][1]?.description).toBe(
+          "The connection to build-box is down. We can't confirm whether build-box resumed.",
+        );
+    },
+  );
+
+  /** The sender's first read is the earlier rest; a joiner's is the Resume
+   * already under way. The Resume then lands at rest with no evidence. */
+  function scriptLanding(
+    binding: FakeSandboxBinding,
+    caller: "sender" | "joiner",
+    landing: Partial<SandboxOperation> & { readonly state: HostSandboxState },
+    failureCode: string | null,
+  ): void {
+    const rest = sandboxOperationFixture({
+      at: 1_000,
+      fromState: "awake",
+      state: "suspended",
+      cause: "idle",
+      outcomeCause: "idle",
+    });
+    const resume = sandboxOperationFixture({
+      at: 2_000,
+      fromState: "suspended",
+      state: "resuming",
+    });
+    const first =
+      caller === "sender"
+        ? { state: "suspended" as const, operation: rest }
+        : { state: "resuming" as const, operation: resume };
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "resuming",
+    });
+    binding.auth.listSandboxes
+      .mockImplementationOnce(listOf(first))
+      .mockImplementation(
+        listOf({
+          state: landing.state,
+          displayName: "build-box",
+          failureCode,
+          operation: { ...resume, ...landing },
+        }),
+      );
+  }
+
+  it.each([
+    ["sender", "a row with no evidence", "resume:provider_failed", null],
+    ["sender", "an older server's row", null, "provider_failed"],
+    ["joiner", "a row with no evidence", "resume:provider_failed", null],
+    ["joiner", "an older server's row", null, "provider_failed"],
+  ] as const)(
+    "reports a %s's Resume rolled back to stopped in %s as a proved failure",
+    async (caller, _row, failureCode, outcomeDetail) => {
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      scriptLanding(
+        binding,
+        caller,
+        { state: "stopped", outcomeCause: "failure", outcomeDetail },
+        failureCode,
+      );
+      const wake = startSandboxWake(
+        { client: new QueryClient(), signal: new AbortController().signal },
+        getHostBindingSnapshot(),
+        HOST_ID,
+        "send",
+      );
+      await settleWake();
+      await expect(wake).resolves.toMatchObject({
+        kind: "failed",
+        failureCode: failureCode ?? outcomeDetail,
+      });
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(
+        caller === "sender" ? 1 : 0,
+      );
+      expect(mocks.toastError.mock.calls[0]?.[0]).toBe(
+        "Couldn't wake this sandbox",
+      );
+    },
+  );
+
+  it.each(["sender", "joiner"] as const)(
+    "ends a %s's wake without sending again when its Resume lands at rest",
+    async (caller) => {
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      scriptLanding(
+        binding,
+        caller,
+        { state: "suspended", outcomeCause: "verb" },
+        null,
+      );
+      const wake = startSandboxWake(
+        { client: new QueryClient(), signal: new AbortController().signal },
+        getHostBindingSnapshot(),
+        HOST_ID,
+        "send",
+      );
+      await settleWake();
+      await expect(wake).resolves.toEqual({ kind: "rested" });
+      const reads = binding.auth.listSandboxes.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(reads);
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(
+        caller === "sender" ? 1 : 0,
+      );
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      expect(mocks.toastWarning).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejoins a Resume whose caller left before the server replied", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const reply = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockReturnValue(reply.promise);
+    binding.auth.listSandboxes.mockImplementation(
+      listOf({ state: "suspended" }),
+    );
+    const owner = new AbortController();
+    const first = startSandboxWake(
+      { client: queryClient, signal: owner.signal },
+      getHostBindingSnapshot(),
+      HOST_ID,
+      "send",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    owner.abort();
+    await expect(first).resolves.toBeNull();
+    const second = startSandboxWake(
+      { client: queryClient, signal: new AbortController().signal },
+      getHostBindingSnapshot(),
+      HOST_ID,
+      "send",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    binding.auth.listSandboxes.mockImplementation(listOf({ state: "awake" }));
+    reply.resolve({ kind: "ok", settled: false, state: "resuming" });
+    await settleWake();
+    await expect(second).resolves.toEqual({ kind: "awake" });
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps polling for a second caller and stops when both have left", async () => {
+    const binding = createFakeSandboxBinding();
+    // An accepted Resume moves the row: it reads resuming until it lands.
+    binding.auth.listSandboxes.mockImplementation(() =>
+      listOf({
+        state:
+          binding.auth.runSandboxVerb.mock.calls.length > 0
+            ? "resuming"
+            : "suspended",
+      })(),
+    );
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "resuming",
+    });
+    mocks.binding = binding;
+    const opening = new AbortController();
+    const sending = new AbortController();
+    const first = startSandboxWake(
+      { client: queryClient, signal: opening.signal },
+      getHostBindingSnapshot(),
+      HOST_ID,
+      "open-terminal",
+    );
+    const second = startSandboxWake(
+      { client: queryClient, signal: sending.signal },
+      getHostBindingSnapshot(),
+      HOST_ID,
+      "send",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    opening.abort();
+    await expect(first).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    sending.abort();
+    await expect(second).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(wakeMutations()).toBe(0);
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it("ends an accepted Resume as rested once a later read finds the row at rest with no operation to read", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const rows = [
+      listOf({ state: "suspended", operation: null }),
+      listOf({ state: "resuming", operation: null }),
+      listOf({ state: "suspended", operation: null }),
+    ];
+    binding.auth.listSandboxes.mockImplementation(() => {
+      const next = rows.shift();
+      if (next === undefined) throw new Error("Read after the wake ended");
+      return next();
+    });
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "resuming",
+    });
+    let outcome: unknown = null;
+    void startSandboxWake(
+      { client: queryClient, signal: new AbortController().signal },
+      getHostBindingSnapshot(),
+      HOST_ID,
+      "send",
+    ).then((answer) => {
+      outcome = answer;
+    });
+
+    await settleWake();
+    expect(outcome).toBeNull();
+    await settleWake();
+
+    expect(outcome).toEqual({ kind: "rested" });
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
   });
 
   it("does nothing, and says nothing, for a wake with no host binding", async () => {
@@ -521,182 +807,84 @@ describe("wakeSandboxOnPick", () => {
     expect(findWakes()).toEqual([]);
   });
 
-  it("keeps a wake pending beyond 120 seconds until the row provider's 300 second budget", async () => {
+  it("joins a wake for hours and accepts its late answer", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const reply = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+    scriptListUntilVerb(binding, "suspended");
+    binding.auth.runSandboxVerb.mockReturnValue(reply.promise);
+    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    await vi.advanceTimersByTimeAsync(4 * 60 * 60_000);
+    expect(wakeMutations()).toBeGreaterThan(0);
+    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    await vi.advanceTimersByTimeAsync(0);
+    reply.resolve({ kind: "ok", settled: true, state: "awake" });
+    await settleWake();
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(wakeMutations()).toBe(0);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+  });
+
+  it("offers Check again without retrying when the transport loses a wake reply", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
     binding.auth.listSandboxes.mockImplementation(
-      listOf({ state: "suspended", wakeBudgetMs: 300_000 }),
+      listOf({
+        state: "suspended",
+        displayName: "build-box",
+        wakeBudgetMs: 300_000,
+      }),
     );
     hangVerbUntilItsTimeout(binding, 0);
     wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(mocks.toastError).not.toHaveBeenCalled();
-    expect(wakeMutations()).toBeGreaterThan(0);
-    await vi.advanceTimersByTimeAsync(179_999);
-    expect(mocks.toastError).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(mocks.toastError).toHaveBeenCalledTimes(1);
-    expect(wakeMutations()).toBe(0);
-  });
-
-  it("fails a wake whose lifecycle verb never answers once the 120 s budget is spent, then lets the next pick start afresh", async () => {
-    const binding = createFakeSandboxBinding();
-    mocks.binding = binding;
-    binding.auth.listSandboxes.mockImplementation(
-      listOf({ state: "suspended" }),
-    );
-    // The verb's own request outlives the whole budget, and is aborted at it.
-    hangVerbUntilItsTimeout(binding, 0);
-
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    // A second pick while it is pending joins it: one verb, one outcome.
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    await vi.advanceTimersByTimeAsync(119_000);
-    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
-    expect(mocks.toastError).not.toHaveBeenCalled();
-    expect(wakeMutations()).toBeGreaterThan(0);
-
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(mocks.toastError).toHaveBeenCalledTimes(1);
-    expect(mocks.toastError).toHaveBeenCalledWith(
-      "Couldn't wake this sandbox",
-      { description: "Try again in a moment." },
-    );
-    expect(wakeMutations()).toBe(0);
-
-    // The timed-out wake, its request aborted, no longer holds the host: a new
-    // pick sends a verb.
-    scriptListUntilVerb(binding, "suspended");
-    binding.auth.runSandboxVerb.mockReset();
-    binding.auth.runSandboxVerb.mockResolvedValue({
-      kind: "ok",
-      settled: true,
-      state: "awake",
-    });
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    await settleWake();
-    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
-  });
-
-  it("leaves no budget timer running once a wake has its answer", async () => {
-    const binding = createFakeSandboxBinding();
-    mocks.binding = binding;
-    scriptListUntilVerb(binding, "suspended");
-
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    await settleWake();
-    // The one timer left is the mutation cache's own gc timer for the settled
-    // wake; an uncancelled 120 s budget would make it two.
-    expect(vi.getTimerCount()).toBe(1);
-    // Past the cache's gc window that one is gone too.
-    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
-
-    expect(vi.getTimerCount()).toBe(0);
-    expect(mocks.toastError).not.toHaveBeenCalled();
-  });
-});
-
-describe("wakeSandboxOnPick when the lifecycle request hangs", () => {
-  // A wake still pending when a test ends would hold its host in the module's
-  // in-flight map and be joined by the next test's pick: run every clock out.
-  afterEach(async () => {
     await vi.advanceTimersByTimeAsync(300_000);
+    expect(wakeMutations()).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(SANDBOX_VERB_FETCH_TIMEOUT_MS - 300_000);
+    expect(mocks.toastWarning).toHaveBeenCalledTimes(1);
+    const [message, options] = mocks.toastWarning.mock.calls[0];
+    expect(message).toBe("Cannot confirm yet");
+    expect(options?.description).toBe(
+      "We can't confirm whether build-box resumed yet.",
+    );
+    expect(options?.action?.label).toBe("Check again");
+    options?.action?.onClick();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
   });
 
-  function hungHost(lateMs: number): FakeSandboxBinding {
+  it("reads the sandbox from the toast's Check again after the view that started the wake closed", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
     binding.auth.listSandboxes.mockImplementation(
-      listOf({ state: "suspended" }),
+      listOf({ state: "suspended", displayName: "build-box" }),
     );
-    hangVerbUntilItsTimeout(binding, lateMs);
-    return binding;
-  }
-
-  it("answers timed out at 120 s, and the request was handed that same 120 s to live", async () => {
-    const binding = hungHost(0);
-
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
-    expect(binding.auth.runSandboxVerb).toHaveBeenCalledWith(
-      "sbx_1",
-      "resume",
-      null,
-      120_000,
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      kind: "network-error",
+      detail: "lost reply",
+    });
+    const tile = new AbortController();
+    const wake = startSandboxWake(
+      { client: new QueryClient(), signal: tile.signal },
+      getHostBindingSnapshot(),
+      HOST_ID,
+      "open-terminal",
     );
+    await settleWake();
+    await expect(wake).resolves.toMatchObject({ kind: "unconfirmed" });
+    const action = mocks.toastWarning.mock.calls[0]?.[1]?.action;
+    expect(action?.label).toBe("Check again");
+    tile.abort();
+    const reads = binding.auth.listSandboxes.mock.calls.length;
 
-    await vi.advanceTimersByTimeAsync(119_999);
-    expect(mocks.toastError).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(mocks.toastError).toHaveBeenCalledTimes(1);
-    expect(mocks.toastError).toHaveBeenCalledWith(
-      "Couldn't wake this sandbox",
-      { description: "Try again in a moment." },
-    );
-  });
-
-  it("joins a retry made before the timeout: one request, whatever the wake has waited", async () => {
-    const binding = hungHost(0);
-
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(60_000);
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    action?.onClick();
     await vi.advanceTimersByTimeAsync(0);
 
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(reads + 1);
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
-    expect(mocks.toastError).not.toHaveBeenCalled();
-  });
-
-  it("joins a retry made after the wake timed out but before its request settled: still one request", async () => {
-    // The abort lands 5 s after the budget is spent.
-    const binding = hungHost(5_000);
-
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    // Past the first reads, so the budget starts at t = 0.
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(119_999);
-    expect(mocks.toastError).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(mocks.toastError).toHaveBeenCalledTimes(1);
-    expect(wakeMutations()).toBe(0);
-
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    await vi.advanceTimersByTimeAsync(0);
-
-    // Nothing is sent into the first request's transition.
-    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
-  });
-
-  it("starts a fresh wake for a retry made once the request has settled, with a full budget again", async () => {
-    const binding = hungHost(5_000);
-
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    // Past the first reads, so the budget starts at t = 0.
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(125_000);
-    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
-
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2);
-    expect(binding.auth.runSandboxVerb).toHaveBeenNthCalledWith(
-      2,
-      "sbx_1",
-      "resume",
-      null,
-      120_000,
-    );
   });
 });
 
-// A wake can outlive a sign-out and a sign-in as someone else. It then stops
-// reading the list under the new account's bearer, and reports and refreshes
-// nothing: its outcome belongs to the account that started it.
 describe("wakeSandboxOnPick across accounts", () => {
   const REGISTERED_HOSTS_KEY = ["auth", "registered-hosts"];
 
@@ -983,7 +1171,7 @@ describe("wakeSandboxOnPick across accounts", () => {
         "sbx_1",
         state === "stopped" ? "start" : "resume",
         null,
-        WAKE_BUDGET_MS,
+        SANDBOX_VERB_FETCH_TIMEOUT_MS,
       );
     },
   );

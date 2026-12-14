@@ -40,11 +40,27 @@ export function useSandboxWakeForOpenedTile(
   // again for a tab left open would defeat the suspension and keep the meter
   // running for a tab nobody is using.
   const firedRef = useRef(false);
+  const wake = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      wake.current?.abort();
+      wake.current = null;
+      firedRef.current = false;
+    },
+    [hostId],
+  );
   const known = entry !== null;
   useEffect(() => {
     if (!known || firedRef.current) return;
     firedRef.current = true;
     // No row of its own: the directory entry says whether it asks.
-    if (needsWake) void startSandboxWake(queryClient, binding, hostId, gesture);
+    if (!needsWake) return;
+    wake.current = new AbortController();
+    void startSandboxWake(
+      { client: queryClient, signal: wake.current.signal },
+      binding,
+      hostId,
+      gesture,
+    );
   }, [binding, gesture, hostId, known, needsWake, queryClient]);
 }

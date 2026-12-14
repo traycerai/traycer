@@ -1,3 +1,32 @@
+import type { SandboxWakeAnswer } from "./sandbox-wake";
+
+export type UnconfirmedWake = Extract<
+  SandboxWakeAnswer,
+  { kind: "unconfirmed" }
+> & {
+  /** Names the held wake request by equality, never by order. The row's
+   * operation identifies the attempt the server made. */
+  readonly requestedAt: number;
+};
+
+// Read order is a renderer's own sequence, never the device clock, so a
+// boundary is kept per renderer and per held object. A renderer holds its own
+// lost reply's object, or one it read from storage (another window's, or its
+// own before a restart) after that reply was lost. Two sends never share one.
+const wakeReadBoundaries = new WeakMap<UnconfirmedWake, number>();
+
+/** The last read begun before this renderer first held the lost wake: only a
+ * later read can settle it. */
+export function wakeReadBoundary(
+  held: UnconfirmedWake,
+  latestRead: number,
+): number {
+  const known = wakeReadBoundaries.get(held);
+  if (known !== undefined) return known;
+  wakeReadBoundaries.set(held, latestRead);
+  return latestRead;
+}
+
 /** Provenance accompanies an observation; arrival time is never freshness evidence. */
 export type PendingSandboxObservation =
   | { readonly kind: "none" }
@@ -12,6 +41,9 @@ export type PendingSandboxObservation =
   | {
       readonly kind: "wake-result";
       readonly requestedAt: number | null;
+      readonly unconfirmed?: UnconfirmedWake;
+      /** This wake ended at rest without a failure before delivery resumed. */
+      readonly rested?: true;
       /** The server's failure code when it refused the wake. */
       readonly failureCode?: string;
     }

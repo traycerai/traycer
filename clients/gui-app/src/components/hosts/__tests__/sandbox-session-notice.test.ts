@@ -26,6 +26,7 @@ function operationOf(
     cause: "wake",
     outcomeCause: "wake",
     outcomeDetail,
+    evidence: null,
     actor: null,
     gesture: null,
   };

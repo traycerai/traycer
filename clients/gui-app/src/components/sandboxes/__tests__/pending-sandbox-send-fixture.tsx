@@ -7,6 +7,7 @@
  * list, the account's host directory, and each host's `harnesses` and
  * `providers` answers, `epic.createChat` and the terminal create.
  */
+import { beginSandboxRead } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
@@ -50,7 +51,7 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { SandboxWakeAnswer } from "@/lib/sandboxes/sandbox-wake";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
@@ -58,6 +59,7 @@ import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-sc
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   SandboxCreateFetchResult,
+  SandboxFetchResult,
   SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
@@ -397,6 +399,8 @@ const mocks = vi.hoisted(() => ({
     error: Error | null;
   },
   listSandboxes: vi.fn<() => Promise<SandboxListFetchResult>>(),
+  runSandboxVerb: vi.fn<StagedSandboxRunDeps["auth"]["runSandboxVerb"]>(),
+  getSandbox: vi.fn<(sandboxId: string) => Promise<SandboxFetchResult>>(),
   findById: vi.fn<(hostId: string) => HostDirectoryEntry | null>(),
   /** The account's host directory, as the host chips and "Use <host>" read it. */
   directoryRows: [] as HostDirectoryEntry[],
@@ -407,6 +411,7 @@ const mocks = vi.hoisted(() => ({
   authUser: null as AuthenticatedUser | null,
   /** When the list was last read (epoch ms); `0` is a read before any mount. */
   listReadAt: 0,
+  listSequence: 0,
   /** When the answered list request was SENT; `null` is its arrival. */
   listReadSentAt: null as number | null,
   refetchSandboxes: vi.fn<() => Promise<undefined>>(),
@@ -415,7 +420,7 @@ const mocks = vi.hoisted(() => ({
     (
       hostId: string,
       gesture: SandboxVerbGesture,
-    ) => Promise<SandboxWakeOutcome | null>
+    ) => Promise<SandboxWakeAnswer | null>
   >(),
   /** What reached the sandbox's client, in order: puts, then the create. */
   wire: [] as string[],
@@ -819,8 +824,7 @@ const hostBinding = vi.hoisted(() => {
         environmentId: "env-acme",
       }),
     listSandboxes: mocks.listSandboxes,
-    runSandboxVerb: () =>
-      Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+    runSandboxVerb: mocks.runSandboxVerb,
   } satisfies StagedSandboxRunDeps["auth"];
 
   return {
@@ -837,6 +841,7 @@ const hostBinding = vi.hoisted(() => {
         chosen.accountGeneration === sandboxSession.generation,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       readSandboxSetupBuildLog: mocks.readSetupLog,
+      getSandbox: mocks.getSandbox,
     },
     directory: {
       refresh: () => Promise.resolve(),
@@ -973,6 +978,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
   },
   // The answered request's send time; an old fixture's read is sent when it arrives.
   sandboxListReadSentAt: () => mocks.listReadSentAt ?? mocks.listReadAt,
+  sandboxListReadSequence: () => mocks.listSequence,
 }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
@@ -1122,9 +1128,21 @@ export function answerSandboxRows(
   sandboxes: SandboxSummary[],
   readAt: number,
 ): void {
-  mocks.sandboxes = sandboxes;
-  mocks.listReadAt = readAt;
-  notifyAnswerListeners();
+  beginSandboxRowsRead()(sandboxes, readAt);
+}
+
+/** A list read begun now that answers later keeps its place in read order. */
+export function beginSandboxRowsRead(): (
+  sandboxes: SandboxSummary[],
+  readAt: number,
+) => void {
+  const sequence = beginSandboxRead();
+  return (sandboxes, readAt) => {
+    mocks.sandboxes = sandboxes;
+    mocks.listReadAt = readAt;
+    mocks.listSequence = sequence;
+    notifyAnswerListeners();
+  };
 }
 
 export function notifyAnswerListeners(): void {
@@ -1638,6 +1656,11 @@ beforeEach(() => {
   mocks.settingsStatus = undefined;
   mocks.verbState = { isPending: false, error: null };
   mocks.listSandboxes.mockReset();
+  mocks.runSandboxVerb.mockReset();
+  mocks.runSandboxVerb.mockRejectedValue(
+    new Error("Unexpected sandbox lifecycle request"),
+  );
+  mocks.getSandbox.mockReset();
   mocks.findById.mockReset();
   // The task's new-agent composer and the Start Page each pin a host the
   // directory names, so "Use <host>" says whose chip the message goes back to.
@@ -1657,6 +1680,7 @@ beforeEach(() => {
     }),
   ];
   mocks.sandboxCatalogue = null;
+  mocks.listSequence = beginSandboxRead();
   mocks.listReadAt = Date.now() + 60_000;
   mocks.listReadSentAt = null;
   mocks.refetchSandboxes.mockReset();

@@ -86,11 +86,15 @@ function resting(
 
 /** The line the resolver hands the footer, for a viewer who may wake it. */
 function lineOf(state: ChatSandboxState): ChatSandboxLine | null {
-  return resolveChatSandbox(state, {
-    reachable: false,
-    ownedByViewer: true,
-    environmentOwned: false,
-  }).line;
+  return resolveChatSandbox(
+    state,
+    {
+      reachable: false,
+      ownedByViewer: true,
+      environmentOwned: false,
+    },
+    null,
+  ).line;
 }
 
 function unreachable(lastContactMinutes: number | null): ChatSandboxState {

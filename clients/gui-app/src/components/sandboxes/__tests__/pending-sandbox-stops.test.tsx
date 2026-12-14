@@ -59,7 +59,11 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -851,6 +855,60 @@ describe("choosing Stop on an unclaimed send", () => {
     await waitFor(() => {
       expect(document.body.textContent).not.toContain(receipt);
     });
+  });
+
+  it("checks a receipt's unconfirmed Start by reading a sandbox the list omits, and keeps the receipt until that read settles it", async () => {
+    await chooseStopAndConfirmRest();
+    const unproved = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "stopped",
+      operation: sandboxOperationFixture({
+        fromState: "stopped",
+        state: "stopped",
+        evidence: { verb: "start", result: "unproved", cause: null },
+      }),
+    });
+    answerSandboxRows([unproved], Date.now() + 120_000);
+    const line = await screen.findByTestId("sandbox-stopped-line");
+    expect(line.textContent).toContain("Cannot confirm yet");
+
+    // Check again reads the list, which still holds the unconfirmed Start.
+    const read = deferred<SandboxListFetchResult>();
+    mocks.listSandboxes.mockReturnValueOnce(read.promise);
+    fireEvent.click(within(line).getByRole("button", { name: "Check again" }));
+    await waitFor(() => {
+      expect(mocks.listSandboxes).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      read.resolve(listAnswers([unproved]));
+      await read.promise;
+    });
+
+    // A list that no longer names the sandbox settles nothing by itself.
+    answerSandboxRows([], Date.now() + 180_000);
+    const held = screen.getByTestId("sandbox-stopped-line");
+    expect(held.textContent).toContain("Cannot confirm yet");
+    expect(mocks.getSandbox).not.toHaveBeenCalled();
+
+    // The sandbox's own read proves it is gone, which ends the receipt.
+    mocks.listSandboxes.mockResolvedValueOnce(listAnswers([]));
+    mocks.getSandbox.mockResolvedValueOnce({
+      kind: "ok",
+      sandbox: sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        state: "destroyed",
+      }),
+    });
+    fireEvent.click(within(held).getByRole("button", { name: "Check again" }));
+    await waitFor(() => {
+      expect(
+        useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
+      ).toBeUndefined();
+    });
+    expect(mocks.getSandbox).toHaveBeenCalledWith(SANDBOX_ID);
+    expect(mocks.stopSandbox).not.toHaveBeenCalledWith("start");
   });
 
   it("updates Start in place without losing the background receipt or its actions", async () => {

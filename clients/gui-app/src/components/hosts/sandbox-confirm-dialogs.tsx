@@ -1,3 +1,12 @@
+import {
+  useIdleDestroyOffer,
+  useSandboxEvidence,
+} from "@/stores/sandboxes/unconfirmed-sandbox-operations";
+import {
+  useSandboxRecheck,
+  useSandboxSnapshot,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
+import { SandboxOutcomeLine } from "@/components/hosts/sandbox-operation-outcome";
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -871,7 +880,17 @@ function SandboxDestroyNameField(props: {
   );
 }
 
-function batchOutcomeLine(result: SandboxBatchResult): string {
+function SandboxBatchOutcomeLine({
+  result,
+  row,
+}: {
+  readonly result: SandboxBatchResult;
+  readonly row: SandboxSummary;
+}): ReactNode {
+  const evidence = useSandboxEvidence(row);
+  if (evidence?.verb === "destroy" || result.outcome.kind === "unproved") {
+    return <BatchDestroyOutcome row={row} />;
+  }
   switch (result.outcome.kind) {
     case "destroyed":
       return `${result.name} · destroyed`;
@@ -882,6 +901,33 @@ function batchOutcomeLine(result: SandboxBatchResult): string {
     case "failed":
       return `${result.name} · couldn't be destroyed: ${result.outcome.message}`;
   }
+}
+
+function BatchDestroyOutcome({
+  row,
+}: {
+  readonly row: SandboxSummary;
+}): ReactNode {
+  const { ended, checkAgain } = useSandboxRecheck(row.id);
+  const evidence = useSandboxEvidence(row);
+  if (!evidence && (ended || row.state === "destroyed"))
+    return `${row.displayName} · destroyed`;
+  if (evidence?.verb !== "destroy") return null;
+  return (
+    <SandboxOutcomeLine
+      sandboxId={row.id}
+      name={row.displayName}
+      outcome={{
+        kind: "evidence",
+        verb: "destroy",
+        result: evidence.result,
+        cause: evidence.cause,
+        retry: null,
+      }}
+      onCheck={() => void checkAgain()}
+      onRetry={null}
+    />
+  );
 }
 
 /** Each open owns a snapshot. Closing resets only the confirmation's form. */
@@ -896,6 +942,21 @@ export function SandboxDestroyAllIdleDialog(props: {
       onOpenChange={props.onOpenChange}
     />
   ) : null;
+}
+
+function idleBatchLabel(
+  count: number,
+  results: readonly SandboxBatchResult[] | null,
+  remaining: number,
+  excluded: boolean,
+): string | null {
+  if (results === null) return `Destroy ${count}`;
+  if (
+    remaining === 0 &&
+    (excluded || results.some((result) => result.outcome.kind === "unproved"))
+  )
+    return null;
+  return "Retry";
 }
 
 /** The enumerated set and its per-target outcomes stay fixed across retries. */
@@ -914,7 +975,21 @@ function SandboxDestroyAllIdleConfirmation(props: {
   const [startedBy] = useState(signedInUserId);
   const viewerUserId = useViewerUserId();
   const count = targets.length;
-  const pendingTargets: readonly SandboxBatchTarget[] = targets
+  const liveRows = useSandboxSnapshot().data?.sandboxes;
+  const offered = useIdleDestroyOffer();
+  const byId = new Map(targets.map((row) => [row.id, row]));
+  for (const row of liveRows ?? []) {
+    if (byId.has(row.id)) byId.set(row.id, row);
+  }
+  const eligible =
+    results === null
+      ? targets
+      : targets.filter((target) => {
+          const row = byId.get(target.id) ?? target;
+          // A proved destroy fault never authorizes the batch's one-click Retry.
+          return offered(row) && row.operation?.evidence?.verb !== "destroy";
+        });
+  const pendingTargets: readonly SandboxBatchTarget[] = eligible
     .filter(
       (target) =>
         results === null ||
@@ -937,6 +1012,12 @@ function SandboxDestroyAllIdleConfirmation(props: {
       return next;
     });
   }, []);
+  const actionLabel = idleBatchLabel(
+    count,
+    results,
+    pendingTargets.length,
+    eligible.length !== count,
+  );
   const blocked =
     viewerUserId !== startedBy ||
     pendingTargets.length === 0 ||
@@ -962,7 +1043,7 @@ function SandboxDestroyAllIdleConfirmation(props: {
         </>
       }
       cascadeSummary={null}
-      actionLabel={results === null ? `Destroy ${count}` : "Retry"}
+      actionLabel={actionLabel}
       isPending={batch.isPending}
       onConfirm={() => {
         if (blocked) return;
@@ -999,11 +1080,15 @@ function SandboxDestroyAllIdleConfirmation(props: {
           className="mx-5 mb-4 list-none space-y-1 p-0 text-ui-sm"
           aria-label="Destroy outcomes"
         >
-          {results.map((result) => (
-            <li key={result.sandboxId} className="wrap-anywhere">
-              {batchOutcomeLine(result)}
-            </li>
-          ))}
+          {results.map((result) => {
+            const row = byId.get(result.sandboxId);
+            if (!row) return null;
+            return (
+              <li key={result.sandboxId} className="wrap-anywhere">
+                <SandboxBatchOutcomeLine result={result} row={row} />
+              </li>
+            );
+          })}
         </ul>
       )}
     </ConfirmDestructiveDialog>

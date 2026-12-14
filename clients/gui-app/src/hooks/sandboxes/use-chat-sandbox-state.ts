@@ -1,5 +1,8 @@
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxOperationEvidence,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -13,6 +16,7 @@ import {
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
+import { useSandboxEvidence } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 
 /**
  * Sandbox state precedes generic transport reachability on every chat copy:
@@ -56,6 +60,13 @@ export function useChatSandboxState(
         };
   }
   return unsettledSandboxState(sandbox, sandbox.state);
+}
+
+/** What a chat line says of its listed sandbox's last operation, a reply this device lost first. */
+export function useChatSandboxEvidence(
+  state: ChatSandboxState,
+): SandboxOperationEvidence | null {
+  return useSandboxEvidence("sandbox" in state ? state.sandbox : null);
 }
 
 /** A listed sandbox neither resting nor awake. */

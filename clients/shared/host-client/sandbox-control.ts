@@ -217,10 +217,32 @@ export type SandboxWakeVerb = Extract<SandboxLifecycleVerb, "resume" | "start">;
  */
 const SANDBOX_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
-const INVALID_SANDBOX_ID: SandboxControlFailure = {
+const INVALID_SANDBOX_ID = {
   kind: "network-error",
   detail: "the sandbox id is not one the control plane mints",
-};
+} as const;
+
+const UNTYPED_HTTP_ANSWER = "the control plane answered HTTP ";
+
+function untypedHttpDetail(status: number): string {
+  return UNTYPED_HTTP_ANSWER + status + " without a typed refusal";
+}
+
+/** The transport also reports validation and untyped HTTP replies as network errors. */
+export function sandboxVerbUnanswered(failure: SandboxControlFailure): boolean {
+  if (
+    failure.kind !== "network-error" ||
+    failure.detail === INVALID_SANDBOX_ID.detail
+  )
+    return false;
+  // A gateway can lose the upstream reply after the server accepted the verb.
+  return (
+    !failure.detail.startsWith(UNTYPED_HTTP_ANSWER) ||
+    [502, 503, 504].some(
+      (status) => failure.detail === untypedHttpDetail(status),
+    )
+  );
+}
 
 function sandboxesUrl(serverBaseUrl: string, path: string): string {
   const base = serverBaseUrl.endsWith("/")
@@ -338,13 +360,15 @@ async function callWithSignal(
   return { kind: "response", status: response.status, body };
 }
 
+const NEVER_COMPLETED = "the request never completed";
+
 function neverCompleted(error: unknown): RawCall {
   return {
     kind: "network-error",
     detail:
       error instanceof Error
-        ? `the request never completed (${error.name})`
-        : "the request never completed",
+        ? `${NEVER_COMPLETED} (${error.name})`
+        : NEVER_COMPLETED,
   };
 }
 
@@ -380,7 +404,7 @@ function failureOf(status: number, body: unknown): SandboxControlFailure {
   }
   return {
     kind: "network-error",
-    detail: `the control plane answered HTTP ${status} without a typed refusal`,
+    detail: untypedHttpDetail(status),
   };
 }
 
@@ -1200,7 +1224,7 @@ export function sandboxWakeCapacityRefusalMessage(
 export async function ensureSandboxAwake(
   deps: EnsureSandboxAwakeDeps,
 ): Promise<SandboxWakeOutcome> {
-  const settled = settledOutcome(deps.initial);
+  const settled = sandboxWakeFromFacts(deps.initial);
   if (settled !== null) return settled;
 
   // One budget for the whole wake, taken BEFORE the verb: the lifecycle verb
@@ -1226,7 +1250,7 @@ export async function ensureSandboxAwake(
       if (facts === null) {
         return { kind: "not-wakeable", state: null };
       }
-      const outcome = settledOutcome(facts);
+      const outcome = sandboxWakeFromFacts(facts);
       if (outcome !== null) return outcome;
     }
     return WAKE_TIMED_OUT;
@@ -1236,7 +1260,9 @@ export async function ensureSandboxAwake(
 }
 
 /** A final answer from facts alone, or `null` while the sandbox is on its way. */
-function settledOutcome(facts: SandboxDialFacts): SandboxWakeOutcome | null {
+export function sandboxWakeFromFacts(
+  facts: SandboxDialFacts,
+): SandboxWakeOutcome | null {
   if (isSandboxFrozenInEffect(facts.state, facts.frozen)) {
     return {
       kind: "refused",
@@ -1274,11 +1300,21 @@ export function isSandboxAsleep(state: HostSandboxState | null): boolean {
 }
 
 /**
+ * Whether a sandbox in this state is at rest, with nothing on its way:
+ * suspended, stopped, or released (the Automations row scaled to zero).
+ */
+export function isSandboxAtRest(state: HostSandboxState | null): boolean {
+  return state === "suspended" || state === "stopped" || state === "released";
+}
+
+/**
  * The verb that wakes a sandbox from this state, or `null` when the control
  * plane is already bringing it up (a wake arriving mid-suspend is resumed by
  * the server once the suspend lands, so `suspending` takes `resume` too).
  */
-function wakeVerbFor(state: HostSandboxState | null): SandboxWakeVerb | null {
+export function wakeVerbFor(
+  state: HostSandboxState | null,
+): SandboxWakeVerb | null {
   switch (state) {
     case "suspending":
     case "suspended":
@@ -1301,7 +1337,7 @@ function wakeVerbFor(state: HostSandboxState | null): SandboxWakeVerb | null {
   }
 }
 
-function outcomeOfWakeFailure(
+export function outcomeOfWakeFailure(
   failure: SandboxControlFailure,
 ): SandboxWakeOutcome {
   if (failure.kind === "unauthorized") {

@@ -1,12 +1,15 @@
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { SandboxCreateAccepted } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxCreateAccepted,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryService } from "@/lib/host";
 import {
   buildHostScopeOptions,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
-import { toastWakeFailed, WAKE_TIMEOUT_MS } from "@/lib/sandboxes/sandbox-wake";
+import { toastWakeFailed } from "@/lib/sandboxes/sandbox-wake";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -31,6 +34,24 @@ interface PoolSandboxStart {
    * Personal start, or placed on this surface for a team's.
    */
   readonly served: (() => void) | null;
+  /** The created sandbox's row as the list last read it. */
+  readonly row: () => SandboxSummary | undefined;
+  readonly onRowRead: (check: () => void) => () => void;
+}
+
+type StartEnd = "failed" | "ended";
+
+/** Only a read row ends a start that never serves: no wait runs out. */
+function startEnd(row: SandboxSummary | undefined): StartEnd | null {
+  switch (row?.state) {
+    case "failed":
+      return "failed";
+    case "destroying":
+    case "destroyed":
+      return "ended";
+    default:
+      return null;
+  }
 }
 
 function ready(hostId: string, personal: boolean): boolean {
@@ -60,10 +81,11 @@ function watch<T>(
 
 function settleReadiness(
   input: PoolSandboxStart,
-  outcome: "ready" | "expired" | "sign-in-ended" | (() => void),
+  outcome: "ready" | "sign-in-ended" | StartEnd | (() => void),
 ): void {
-  if (outcome === "sign-in-ended" || !input.current()) return;
-  if (outcome === "expired") {
+  if (outcome === "sign-in-ended" || outcome === "ended") return;
+  if (!input.current()) return;
+  if (outcome === "failed") {
     toastWakeFailed();
   } else if (outcome === "ready") {
     if (!input.personal) input.place(input.accepted.hostId);
@@ -78,12 +100,6 @@ export async function finishPoolSandboxStart(
 ): Promise<void> {
   const { accepted, directory, current, personal } = input;
   const { hostId, sandbox } = accepted;
-  let timer: number | undefined;
-  const budgetMs = Math.max(WAKE_TIMEOUT_MS, sandbox.wakeBudgetMs ?? 0);
-  const expiresAt = Date.now() + budgetMs;
-  const elapsed = new Promise<"expired">((resolve) => {
-    timer = window.setTimeout(() => resolve("expired"), budgetMs);
-  });
   const signInEnded = watch<"sign-in-ended">(
     () => (current() ? null : "sign-in-ended"),
     useAuthStore.subscribe,
@@ -91,6 +107,7 @@ export async function finishPoolSandboxStart(
   const fail = (): void => {
     if (current()) toastWakeFailed();
   };
+  const ended = watch(() => startEnd(input.row()), input.onRowRead);
   let transport: AttributableDurableStreamTransport | null = null;
   try {
     const listed = watch<HostDirectoryEntry>(
@@ -106,21 +123,15 @@ export async function finishPoolSandboxStart(
     );
     const entry = await Promise.race([
       listed.answer,
-      elapsed,
       signInEnded.answer,
+      ended.answer,
     ]).finally(listed.stop);
-    if (entry === "sign-in-ended" || !current()) return;
-    if (entry === "expired") {
+    if (entry === "sign-in-ended" || entry === "ended" || !current()) return;
+    if (entry === "failed") {
       fail();
       return;
     }
-
-    let reportWakeFailure: (show: () => void) => void = () => undefined;
-    const wake = new Promise<() => void>((resolve) => {
-      reportWakeFailure = (show) => {
-        if (Date.now() < expiresAt) resolve(show);
-      };
-    });
+    const wake = Promise.withResolvers<() => void>();
     if (personal) {
       const [option] = buildHostScopeOptions({
         directory: [entry],
@@ -137,7 +148,7 @@ export async function finishPoolSandboxStart(
         localHostTerminalRunNote: null,
         nowMs: Date.now(),
       });
-      const outcome = await input.activate(option, reportWakeFailure, current);
+      const outcome = await input.activate(option, wake.resolve, current);
       if (!current() || outcome === "reported") return;
       if (outcome === "declined") {
         fail();
@@ -149,22 +160,21 @@ export async function finishPoolSandboxStart(
       transport = input.openTransport(hostId);
     }
 
-    // Activate can answer after the deadline. Its refusal owns the notice,
-    // and a sandbox already serving at the successful reply counts as ready.
+    // The sandbox may be serving already when activation answers.
     const connected = watch(
       () => (ready(hostId, personal) ? "ready" : null),
       useSelectionAuthorityStore.subscribe,
     );
     const outcome = await Promise.race([
       connected.answer,
-      elapsed,
-      wake,
+      wake.promise,
       signInEnded.answer,
+      ended.answer,
     ]).finally(connected.stop);
     settleReadiness(input, outcome);
   } finally {
     signInEnded.stop();
-    if (timer !== undefined) clearTimeout(timer);
+    ended.stop();
     transport?.close();
   }
 }

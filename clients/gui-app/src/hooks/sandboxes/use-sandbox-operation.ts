@@ -1,22 +1,34 @@
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { hashKey, type Mutation } from "@tanstack/react-query";
 import {
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   sandboxSupportReference,
   type SandboxLifecycleVerb,
+  type SandboxOperationEvidence,
+  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import { SandboxUnansweredError } from "./sandbox-operation-request";
+import { useTrackedSandboxOperation } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import {
   SandboxDestroySkippedError,
   type SandboxDestroyRequest,
 } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { sandboxMutationKeys } from "@/lib/query-keys";
+import { sandboxRowActions } from "@/lib/sandboxes/sandbox-row-lines";
+import { wakeVerbFor } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 export type SandboxRowVerb = SandboxLifecycleVerb | "destroy";
 
+export type SandboxEvidenceOutcome = SandboxOperationEvidence & {
+  readonly kind: "evidence";
+  readonly retry: SandboxLifecycleVerb | null;
+};
+
 export type SandboxRowOperation =
+  | SandboxEvidenceOutcome
   | {
       readonly kind: "pending";
       readonly verb: SandboxRowVerb;
@@ -40,8 +52,68 @@ export type SandboxRowOperation =
  * cache's monotonic order so two presses in one millisecond cannot tie.
  */
 export function useSandboxOperation(
-  sandboxId: string,
+  sandbox: SandboxSummary | string,
 ): SandboxRowOperation | null {
+  const row = typeof sandbox === "string" ? null : sandbox;
+  const sandboxId = typeof sandbox === "string" ? sandbox : sandbox.id;
+  const attempt = row?.operation;
+  const held = useTrackedSandboxOperation(sandboxId);
+  const local = useLocalOperation(sandboxId);
+  if (local?.kind === "pending") return local;
+  if (held?.evidence === null) {
+    return { kind: "pending", verb: held.verb, submittedAt: held.submittedAt };
+  }
+  const evidence = held?.evidence ?? attempt?.evidence;
+  if (!evidence) return local;
+  return evidenceOutcome(evidence, row);
+}
+
+/** Losing Destroy closes its confirmation and discards any typed name. */
+export function useSandboxDestroyConfirmation(offered: boolean) {
+  const [open, setOpen] = useState(false);
+  if (open && !offered) setOpen(false);
+  return [open, setOpen] as const;
+}
+
+/**
+ * What Retry sends for a failed verb: a failed wake wakes the row from where
+ * it landed (a rolled-back Resume rests stopped, so it starts), and any other
+ * verb is sent again. `null` when the row's own actions offer no such verb.
+ */
+function retryVerb(
+  verb: SandboxOperationEvidence["verb"],
+  row: SandboxSummary | null,
+): SandboxLifecycleVerb | null {
+  if (verb === "destroy" || row === null) return null;
+  if (row.state === "destroying" || row.state === "destroyed") return null;
+  const wake = verb === "start" || verb === "resume";
+  const retry = wake ? wakeVerbFor(row.state) : verb;
+  if (retry === null) return null;
+  const { primary, menu } = sandboxRowActions({
+    summary: row,
+    unreachable: false,
+    frozenOffersAddCredits: false,
+    settingsFailed: false,
+  });
+  return primary === retry || menu.includes(retry) ? retry : null;
+}
+
+function evidenceOutcome(
+  evidence: SandboxOperationEvidence,
+  row: SandboxSummary | null,
+): SandboxEvidenceOutcome {
+  const retry =
+    evidence.result === "failed" ? retryVerb(evidence.verb, row) : null;
+  return {
+    ...evidence,
+    kind: "evidence",
+    retry,
+  };
+}
+
+function useLocalOperation(
+  sandboxId: string,
+): Exclude<SandboxRowOperation, SandboxEvidenceOutcome> | null {
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const verbKey = hashKey(sandboxMutationKeys.verb(sandboxId));
   const destroyKey = hashKey(sandboxMutationKeys.destroy(sandboxId));
@@ -88,6 +160,7 @@ export function useSandboxOperation(
     };
   }
   if (latest.status !== "error" || latest.error === null) return null;
+  if (latest.error instanceof SandboxUnansweredError) return null;
   if (latest.error instanceof SandboxDestroySkippedError) {
     return { kind: "skipped", message: latest.error.message };
   }

@@ -79,7 +79,10 @@ import {
 } from "@/components/chat/composer/composer-composition";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import { reportSentChatMessage } from "@/components/share-on-x/sent-messages";
-import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
+import {
+  useChatSandboxEvidence,
+  useChatSandboxState,
+} from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { useLiveChatSandboxState } from "@/hooks/sandboxes/use-live-chat-sandbox-state";
 import { TaskSandboxEndDetails } from "@/components/hosts/task-sandbox-end-details";
 import { Button } from "@/components/ui/button";
@@ -1553,11 +1556,16 @@ export function SubstitutedCatchingUpBanner(props: {
   const reachable = reachability.status === "reachable";
   const chatKind = useChatTitleKind(props.chatId);
   const state = useChatSandboxState(props.epicId, props.ownerHostId, reachable);
-  const view = resolveChatSandbox(state, {
-    reachable,
-    ownedByViewer: false,
-    environmentOwned: false,
-  });
+  const evidence = useChatSandboxEvidence(state);
+  const view = resolveChatSandbox(
+    state,
+    {
+      reachable,
+      ownedByViewer: false,
+      environmentOwned: false,
+    },
+    evidence,
+  );
   if (view.line !== null) return null;
   return (
     <ChatCatchingUpBanner
@@ -1600,10 +1608,15 @@ function useChatTileSandboxPresentation(input: {
     tabHostId,
     node.id,
   );
-  const sandbox = resolveChatSandbox(sandboxState, {
-    ...copyFacts,
-    reachable: ownerReachable,
-  });
+  const sandboxEvidence = useChatSandboxEvidence(sandboxState);
+  const sandbox = resolveChatSandbox(
+    sandboxState,
+    {
+      ...copyFacts,
+      reachable: ownerReachable,
+    },
+    sandboxEvidence,
+  );
   const poolReadOnlyNotice = usePoolChatReadOnlyNotice({
     epicId,
     chatId: node.id,
@@ -1799,11 +1812,16 @@ export function ChatDeadTileBannerContainer(
     props.sourceHostId,
     hostAnswered,
   );
-  const sandbox = resolveChatSandbox(sandboxState, {
-    reachable: hostAnswered,
-    ownedByViewer,
-    environmentOwned,
-  });
+  const sandboxEvidence = useChatSandboxEvidence(sandboxState);
+  const sandbox = resolveChatSandbox(
+    sandboxState,
+    {
+      reachable: hostAnswered,
+      ownedByViewer,
+      environmentOwned,
+    },
+    sandboxEvidence,
+  );
   const continues = continueOffer.eligible && props.reason === "host-offline";
   const ownerName = useCollaboratorDisplayName(props.epicId, sourceOwnerUserId);
   const cloneTargetLabel = useChatCloneTargetLabel();
@@ -2170,9 +2188,11 @@ function useChatTileAttachmentScope(input: {
   );
 }
 
+/**
+ * The tile's own owner: the live tile's tab names it, a published copy's
+ * tile does, and its cloud row when it has one.
+ */
 function tileOwnerUserId(props: ChatTileSessionViewProps): string | null {
-  // The tile's own owner: the live tile's tab names it, a published copy's
-  // tile does, and its cloud row when it has one.
   return (
     props.ownerUserId ??
     props.titleOwner?.ownerUserId ??

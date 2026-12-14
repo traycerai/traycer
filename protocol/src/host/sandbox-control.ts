@@ -439,6 +439,16 @@ export function sandboxSupportReference(
   return SANDBOX_SUPPORT_REFERENCES.get(failureClass) ?? null;
 }
 
+/** What the control plane can establish about a lifecycle attempt. */
+export interface SandboxOperationEvidence {
+  /** The attempted action, even if it rolled back to its starting state. */
+  readonly verb: SandboxLifecycleVerb | "destroy";
+  /** An unproved attempt may still finish. A failed attempt has closed. */
+  readonly result: "unproved" | "failed";
+  /** The unavailable resource, or `null` when the cause is unknown. */
+  readonly cause: "machine" | "network" | "disk" | null;
+}
+
 /**
  * One operation in a sandbox's life: a create, a wake, a suspend, a stop, a
  * destroy, or the system's own move, from the transition that left the state
@@ -464,6 +474,11 @@ export interface SandboxOperation {
    */
   readonly outcomeDetail: string | null;
   /**
+   * Evidence for this attempt. `null` for ordinary operations, older servers
+   * and evidence this build does not understand.
+   */
+  readonly evidence: SandboxOperationEvidence | null;
+  /**
    * The member who started it, with their name for "you" or the name; `null`
    * for a system cause (idle, resting, credits, a failure, a repair) and for
    * a member whose account was erased.
@@ -473,19 +488,29 @@ export interface SandboxOperation {
   readonly gesture: SandboxVerbGesture | null;
 }
 
-export const sandboxOperationSchema: z.ZodType<SandboxOperation> = lazySchema(
-  () =>
-    z.object({
-      at: z.number(),
-      fromState: z.enum(HOST_SANDBOX_STATES),
-      state: z.enum(HOST_SANDBOX_STATES),
-      cause: z.string().min(1),
-      outcomeCause: z.string().min(1),
-      outcomeDetail: z.string().nullable(),
-      actor: sandboxMemberSchema.nullable(),
-      gesture: sandboxVerbGestureSchema.nullable().catch(null),
-    }),
+const sandboxOperationObject = lazySchema(() =>
+  z.object({
+    at: z.number(),
+    fromState: z.enum(HOST_SANDBOX_STATES),
+    state: z.enum(HOST_SANDBOX_STATES),
+    cause: z.string().min(1),
+    outcomeCause: z.string().min(1),
+    outcomeDetail: z.string().nullable(),
+    evidence: z
+      .object({
+        verb: z.enum(["start", "resume", "stop", "suspend", "destroy"]),
+        result: z.enum(["unproved", "failed"]),
+        cause: z.enum(["machine", "network", "disk"]).nullable(),
+      })
+      .nullable()
+      .catch(null),
+    actor: sandboxMemberSchema.nullable(),
+    gesture: sandboxVerbGestureSchema.nullable().catch(null),
+  }),
 );
+
+export const sandboxOperationSchema: z.ZodType<SandboxOperation> =
+  sandboxOperationObject;
 
 /**
  * A team member as a team sandbox's card names them. `userId` lets the card
@@ -1321,15 +1346,7 @@ export interface SandboxHistoryEntry extends SandboxOperation {
 
 export const sandboxHistoryEntrySchema: z.ZodType<SandboxHistoryEntry> =
   lazySchema(() =>
-    z.object({
-      at: z.number(),
-      fromState: z.enum(HOST_SANDBOX_STATES),
-      state: z.enum(HOST_SANDBOX_STATES),
-      cause: z.string().min(1),
-      outcomeCause: z.string().min(1),
-      outcomeDetail: z.string().nullable(),
-      actor: sandboxMemberSchema.nullable(),
-      gesture: sandboxVerbGestureSchema.nullable().catch(null),
+    sandboxOperationObject.extend({
       untilAt: z.number().nullable(),
       millicredits: z.number().nonnegative(),
     }),

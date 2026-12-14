@@ -1,3 +1,7 @@
+import type {
+  SandboxRowOperation,
+  SandboxRowVerb,
+} from "@/hooks/sandboxes/use-sandbox-operation";
 import {
   HOST_SANDBOX_STATE_WORDS,
   hostSandboxStateWord,
@@ -1089,6 +1093,15 @@ export type SandboxRowAction =
   | "idle-settings"
   | "destroy";
 
+/** Resending the unproved verb is a retry even through its ordinary control. */
+export function unprovedVerb(
+  operation: SandboxRowOperation | null,
+): SandboxRowVerb | null {
+  return operation?.kind === "evidence" && operation.result === "unproved"
+    ? operation.verb
+    : null;
+}
+
 export interface SandboxRowActions {
   readonly primary: SandboxRowAction | null;
   readonly menu: readonly SandboxRowAction[];
@@ -1108,6 +1121,20 @@ export function sandboxRowActions(
   const actions = matrixRowActions(input);
   if (!input.summary.burst || actions.primary !== "retry") return actions;
   return { primary: null, menu: actions.menu };
+}
+
+export function sandboxRowActionsForOperation(
+  input: SandboxRowActionInput,
+  operation: SandboxRowOperation | null,
+): SandboxRowActions {
+  const { primary, menu } = sandboxRowActions(input);
+  if (operation?.kind !== "evidence") return { primary, menu };
+  const withheld = unprovedVerb(operation);
+  // An operation with evidence owns the row's Retry, never a fresh create.
+  return {
+    primary: primary === withheld || primary === "retry" ? null : primary,
+    menu: menu.filter((action) => action !== withheld),
+  };
 }
 
 interface SandboxRowActionInput {

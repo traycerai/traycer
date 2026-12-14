@@ -1,3 +1,4 @@
+import { SandboxRowDetails } from "@/components/hosts/sandbox-operation-outcome";
 import { useState, type ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -52,18 +53,16 @@ import {
   sandboxAddCreditsUrl,
   sandboxGiveAnotherLabel,
   sandboxRowActionLabel,
-  sandboxRowActions,
+  sandboxRowActionsForOperation,
   type SandboxPageConfiguration,
   type SandboxRowAction,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
-  DETAILS,
   alreadyDestroyedLine,
   sandboxVerbPendingLine,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 type RowDialog = "suspend" | "stop" | "destroy" | "keep" | "rename" | "idle";
@@ -126,6 +125,7 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
         summary={props.summary}
         configuration={props.configuration}
         credits={props.credits}
+        placement={undefined}
       />
     );
   }
@@ -146,7 +146,7 @@ function SandboxLifecycleRowActions(
   const chooseAnother = useChooseAnotherHost();
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
-  const operation = useSandboxOperation(summary.id);
+  const operation = useSandboxOperation(summary);
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
   const patch = useSandboxPatch(summary.id);
   const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);
@@ -167,12 +167,15 @@ function SandboxLifecycleRowActions(
         : null,
   });
   const now = useSampledNow();
-  const actions = sandboxRowActions({
-    summary,
-    unreachable: props.unreachable,
-    frozenOffersAddCredits: props.frozenOffersAddCredits,
-    settingsFailed: props.settingsFailed,
-  });
+  const actions = sandboxRowActionsForOperation(
+    {
+      summary,
+      unreachable: props.unreachable,
+      frozenOffersAddCredits: props.frozenOffersAddCredits,
+      settingsFailed: props.settingsFailed,
+    },
+    operation,
+  );
   const primary = useSandboxSettingsPrimaryAction(summary, actions.primary);
   const giveAnother = sandboxGiveAnotherLabel(summary, now);
   const inlineActions = settingsFailureInlineActions(
@@ -308,14 +311,11 @@ function SandboxLifecycleRowActions(
           Choose another host
         </Button>
       ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => openSandboxDetails(summary.id)}
-      >
-        {DETAILS}
-      </Button>
+      <SandboxRowDetails
+        summary={summary}
+        operation={operation}
+        placement={undefined}
+      />
       <SandboxRowMenu
         actions={menuActions}
         name={summary.displayName}

@@ -12,7 +12,10 @@ import {
   PublishedFeedbackDraftContext,
   type PublishedFeedbackDraft,
 } from "@/components/chat/segments/published-feedback-draft-context";
-import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
+import {
+  useChatSandboxEvidence,
+  useChatSandboxState,
+} from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { use, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { createStore, useStore } from "zustand";
@@ -303,10 +306,15 @@ function usePublishedChatOwner(
     epicId,
     cloudChat?.creatorUserId ?? node.ownerUserId,
   );
-  const sandbox = resolveChatSandbox(sandboxState, {
-    ...ownership,
-    reachable: reachability.status === "reachable",
-  });
+  const sandboxEvidence = useChatSandboxEvidence(sandboxState);
+  const sandbox = resolveChatSandbox(
+    sandboxState,
+    {
+      ...ownership,
+      reachable: reachability.status === "reachable",
+    },
+    sandboxEvidence,
+  );
   const ownerRefusesStore = useHostRefusesEpicStore(
     node.ownerHostId.length > 0 ? node.ownerHostId : null,
     node.taskId,

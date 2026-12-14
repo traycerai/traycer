@@ -1992,6 +1992,94 @@ describe("<SandboxesSettingsPanel />", () => {
       },
     );
 
+    it("allows idle Destroy during an unproved Resume and excludes an unproved Destroy", async () => {
+      const { binding } = mount([
+        {
+          ...first,
+          operation: sandboxOperationFixture({
+            state: "suspended",
+            evidence: { verb: "resume", result: "unproved", cause: "machine" },
+          }),
+        },
+        {
+          ...second,
+          operation: sandboxOperationFixture({
+            state: "suspended",
+            evidence: { verb: "destroy", result: "unproved", cause: null },
+          }),
+        },
+      ]);
+      await screen.findByText("idle-a");
+      await choose("state", "suspended");
+      const dialog = await confirmIdle();
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Destroy 1" }),
+      );
+      await waitFor(() =>
+        expect(binding.auth.destroySandbox.mock.calls).toEqual([
+          [first.id, true],
+        ]),
+      );
+    });
+
+    it("keeps a lost idle-only Destroy read-only in the batch and the row", async () => {
+      const { binding, client } = mount([first]);
+      binding.auth.destroySandbox.mockResolvedValueOnce({
+        kind: "network-error",
+        detail: "offline",
+      });
+      await screen.findByText("idle-a");
+      await choose("state", "suspended");
+      const dialog = await confirmIdle();
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Destroy 1" }),
+      );
+      const check = await within(dialog).findByRole("button", {
+        name: "Check again",
+      });
+      expect(dialog.textContent).toContain(
+        "We can't confirm whether idle-a was deleted yet.",
+      );
+      expect(
+        within(dialog).queryByRole("button", { name: "Retry" }),
+      ).toBeNull();
+      expect(
+        within(dialog).queryByRole("button", { name: "Destroy 1" }),
+      ).toBeNull();
+
+      const reads = binding.auth.listSandboxes.mock.calls.length;
+      fireEvent.click(check);
+      await waitFor(() =>
+        expect(binding.auth.listSandboxes.mock.calls.length).toBeGreaterThan(
+          reads,
+        ),
+      );
+      expect(rowOf(first.id).textContent).toContain("Suspended");
+      expect(
+        await within(dialog).findByRole("button", { name: "Check again" }),
+      ).toBeTruthy();
+      expect(
+        within(dialog).queryByRole("button", { name: "Retry" }),
+      ).toBeNull();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      const checkRow = await within(rowOf(first.id)).findByRole("button", {
+        name: "Check again",
+      });
+      const beforeRowCheck = binding.auth.listSandboxes.mock.calls.length;
+      await userEvent.click(checkRow);
+      await waitFor(() => {
+        expect(binding.auth.listSandboxes.mock.calls.length).toBeGreaterThan(
+          beforeRowCheck,
+        );
+        expect(
+          client.isFetching({ queryKey: sandboxQueryKeys.listAll() }),
+        ).toBe(0);
+      });
+      expect(binding.auth.destroySandbox.mock.calls).toEqual([
+        [first.id, true],
+      ]);
+    });
+
     it("rechecks a row Retry from a failed batch instead of destroying a target that woke", async () => {
       const { binding } = mount([first]);
       binding.auth.destroySandbox.mockResolvedValueOnce(

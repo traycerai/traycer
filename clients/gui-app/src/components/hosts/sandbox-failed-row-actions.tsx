@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { SandboxRowDetails } from "@/components/hosts/sandbox-operation-outcome";
+import type { ReactNode } from "react";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
@@ -21,15 +22,17 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import {
-  sandboxRowActions,
+  useSandboxOperation,
+  useSandboxDestroyConfirmation,
+} from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  sandboxRowActionsForOperation,
   type SandboxPageConfiguration,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { sandboxVerbPendingLine } from "@/lib/sandboxes/sandbox-strings";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { useSandboxFailedRowRetryStore } from "@/stores/sandboxes/sandbox-failed-row-retry-store";
 
 function failedRowRetryScope(
@@ -93,8 +96,21 @@ export function SandboxFailedChatActions(props: {
       summary={props.summary}
       configuration={resolved}
       credits={resolved}
+      placement="slot"
     />
   );
+}
+
+function useFailedCreateRetry(sandboxId: string) {
+  const accountAndRow = useAuthStore((state) =>
+    failedRowRetryScope(state.contextMetadata?.userId ?? null, sandboxId),
+  );
+  const retryInFlight = useSandboxFailedRowRetryStore(
+    (state) =>
+      accountAndRow !== null &&
+      state.byAccountAndRow[accountAndRow]?.inFlight === true,
+  );
+  return { accountAndRow, retryInFlight };
 }
 
 /** The failed-create row's safe actions, shared by Settings and the chat slot. */
@@ -103,29 +119,28 @@ export function SandboxFailedRowActions(props: {
   /** `null` holds Retry back. */
   readonly configuration: SandboxPageConfiguration | null;
   readonly credits: SandboxPageConfiguration | null;
+  readonly placement: "slot" | undefined;
 }): ReactNode {
   const { summary, configuration, credits } = props;
   // Not known whose sandbox it is: worded as for someone who cannot buy.
   const buysTeamCredits = useOffersAddCredits(credits);
   const create = useSandboxCreate("toast", buysTeamCredits);
   const destroy = useSandboxDestroy(summary);
-  const operation = useSandboxOperation(summary.id);
-  const [destroyOpen, setDestroyOpen] = useState(false);
-  const actions = sandboxRowActions({
-    summary,
-    unreachable: false,
-    frozenOffersAddCredits: false,
-    settingsFailed: false,
-  });
+  const operation = useSandboxOperation(summary);
+  const actions = sandboxRowActionsForOperation(
+    {
+      summary,
+      unreachable: false,
+      frozenOffersAddCredits: false,
+      settingsFailed: false,
+    },
+    operation,
+  );
+  const destroyOffered = actions.menu.includes("destroy");
+  const [destroyOpen, setDestroyOpen] =
+    useSandboxDestroyConfirmation(destroyOffered);
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
-  const accountAndRow = useAuthStore((state) =>
-    failedRowRetryScope(state.contextMetadata?.userId ?? null, summary.id),
-  );
-  const retryInFlight = useSandboxFailedRowRetryStore(
-    (state) =>
-      accountAndRow !== null &&
-      state.byAccountAndRow[accountAndRow]?.inFlight === true,
-  );
+  const { accountAndRow, retryInFlight } = useFailedCreateRetry(summary.id);
   const busy = pendingVerb !== null || create.isPending || retryInFlight;
 
   const retry = async (): Promise<void> => {
@@ -189,15 +204,12 @@ export function SandboxFailedRowActions(props: {
           )}
         </Button>
       ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => openSandboxDetails(summary.id)}
-      >
-        Details
-      </Button>
-      {pendingVerb === null && actions.menu.includes("destroy") ? (
+      <SandboxRowDetails
+        summary={summary}
+        operation={operation}
+        placement={props.placement}
+      />
+      {pendingVerb === null && destroyOffered ? (
         <Button
           type="button"
           variant="destructive-ghost"
