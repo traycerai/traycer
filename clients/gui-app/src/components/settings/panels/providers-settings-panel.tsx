@@ -1570,13 +1570,19 @@ function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
   const { state, hostId, isSelectedHostLocal, onInitialSignInOpened } = input;
   const needsSignIn = state.localSignIn?.needsSignIn === true;
   const disabledProfile = state.localSignIn?.disabledProfile;
-  const mode = useLocalProviderSignInMode(state, hostId, isSelectedHostLocal);
-  const openFromFocus = opensScopedLocalSignInFromFocus(input, mode);
-  const [open, setOpen] = useState(false);
-  if (openFromFocus && !open) setOpen(true);
+  const availableMode = useLocalProviderSignInMode(
+    state,
+    hostId,
+    isSelectedHostLocal,
+  );
+  const focusMode = opensScopedLocalSignInFromFocus(input, availableMode)
+    ? availableMode
+    : null;
+  const [mode, setMode] = useState<LocalProviderSignInMode | null>(focusMode);
+  if (mode === null && focusMode !== null) setMode(focusMode);
   useEffect(() => {
-    if (openFromFocus) onInitialSignInOpened();
-  }, [openFromFocus, onInitialSignInOpened]);
+    if (focusMode !== null) onInitialSignInOpened();
+  }, [focusMode, onInitialSignInOpened]);
   const hostName = computerNameFromLabel(usePersonalHostName(), hostId ?? "");
   const profile =
     disabledProfile ??
@@ -1600,19 +1606,22 @@ function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
             profile: profile ?? null,
           },
         ]}
-        onSignIn={() => setOpen(true)}
+        onSignIn={() => {
+          if (mode === null && availableMode !== null) setMode(availableMode);
+        }}
       />
     ) : null;
   const dialog =
-    open && mode !== null && hostId !== null ? (
+    mode !== null && hostId !== null ? (
       <LocalProviderSignInDialog
         key={`${hostId}:${state.providerId}`}
         state={state}
         hostId={hostId}
         hostName={hostName}
         mode={mode}
+        canRetry={availableMode === mode}
         beforeWrite={null}
-        onClose={() => setOpen(false)}
+        onClose={() => setMode(null)}
       />
     ) : null;
   return { profile, disabledProfile, rows, dialog };

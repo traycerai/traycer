@@ -62,6 +62,7 @@ interface LocalProviderSignInDialogProps {
   readonly hostId: string;
   readonly hostName: string;
   readonly mode: LocalProviderSignInMode;
+  readonly canRetry: boolean;
   readonly beforeWrite:
     | ((
         requireSignIn: boolean,
@@ -224,7 +225,13 @@ function LocalProviderBrowserLogin(
       {flow.state.kind === "failed" ? (
         <ProviderLoginRefusalAction refusal={flow.state.refusal} />
       ) : null}
-      <Button type="button" variant="outline" size="sm" onClick={start}>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={!props.canRetry}
+        onClick={start}
+      >
         Try again
       </Button>
     </div>
@@ -315,6 +322,7 @@ function LocalProviderTerminalLogin(
         type="button"
         variant="outline"
         size="sm"
+        disabled={!props.canRetry}
         onClick={() => {
           login.reset();
           setAttempt(attempt + 1);
