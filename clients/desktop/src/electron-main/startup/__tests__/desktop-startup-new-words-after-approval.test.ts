@@ -29,24 +29,18 @@ describe("new words on the same Epic after the person approved discarding", () =
 
     shell.quit();
     // A approved the discard; the host question is now open.
-    await vi.waitFor(
-      () => {
-        expect(shell.pendingDialogs).toHaveLength(1);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(1);
+    }, UNTIL_SETTLED);
     expect(a.quitQuestions).toHaveLength(1);
     // The approved edits sync, then the person types new words on Epic X.
     await a.push([]);
     await a.push([NEW_WORDS]);
     shell.pendingDialogs[0].resolve({ response: 0 });
 
-    await vi.waitFor(
-      () => {
-        expect(shell.pendingDialogs).toHaveLength(2);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(2);
+    }, UNTIL_SETTLED);
     expect(shell.dialogCalls.at(-1)).toMatchObject({
       message: "Traycer could not check for unsaved changes.",
       buttons: ["Quit anyway", "Cancel"],
@@ -64,43 +58,31 @@ describe("new words on the same Epic after the person approved discarding", () =
     shell.nativeTabWindows.add(a.window.windowId);
 
     a.window.close();
-    await vi.waitFor(
-      () => {
-        expect(a.heldCount).toBe(1);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(a.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
     // The person approves and, the instant after, types new words on Epic X:
     // every read from then on finds them.
     a.typeAfterAnswer = [NEW_WORDS];
     await a.answerHeld("userConfirmedDiscard");
 
-    await vi.waitFor(
-      () => {
-        expect(a.quitQuestions.length > 1 || a.window.isDestroyed()).toBe(true);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(a.quitQuestions.length > 1 || a.window.isDestroyed()).toBe(true);
+    }, UNTIL_SETTLED);
     // Teardown may only follow the last answer.
     expect(shell.captureStarted).toBe(0);
     expect(shell.profileCaptures).toEqual([]);
     expect(a.window.isDestroyed()).toBe(false);
-    await vi.waitFor(
-      () => {
-        expect(a.heldCount).toBe(1);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(a.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
     await a.answerHeld("userCancelled");
     // A close made while the refused one is still finishing only joins it, so
     // the person's question reaching them again is the settle point.
-    await vi.waitFor(
-      () => {
-        a.window.close();
-        expect(a.heldCount).toBe(1);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      a.window.close();
+      expect(a.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
 
     expect(shell.captureStarted).toBe(0);
     expect(shell.profileCaptures).toEqual([]);
@@ -118,12 +100,9 @@ describe("new words on the same Epic after the person approved discarding", () =
     shell.dialogDeferred = true;
 
     shell.quit();
-    await vi.waitFor(
-      () => {
-        expect(shell.pendingDialogs).toHaveLength(1);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(1);
+    }, UNTIL_SETTLED);
     await a.push([]);
     shell.pendingDialogs[0].resolve({ response: 0 });
 
@@ -141,12 +120,9 @@ describe("new words on the same Epic after the person approved discarding", () =
     const gone = closed(a.window);
 
     a.window.close();
-    await vi.waitFor(
-      () => {
-        expect(shell.profileCaptures).toEqual([a.window.windowId]);
-      },
-      UNTIL_SETTLED,
-    );
+    await vi.waitFor(() => {
+      expect(shell.profileCaptures).toEqual([a.window.windowId]);
+    }, UNTIL_SETTLED);
     await a.push([]);
     capture.resolve();
     await gone;

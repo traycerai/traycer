@@ -617,7 +617,8 @@ export function createDesktopLandingHandoff(
         if (!swapConfirmedToken(token, storedStageRaw))
           return refuseConfirmation(5);
         confirmed = settleConfirmedSend(previous, next, nextRaw);
-        if (!confirmed) logLandingSendStop("confirm-refused", { pendingId: id, check: 6 });
+        if (!confirmed)
+          logLandingSendStop("confirm-refused", { pendingId: id, check: 6 });
         return confirmed;
       } catch {
         return refuseConfirmation(7);
@@ -649,13 +650,13 @@ export function createDesktopLandingHandoff(
       // Proven never sent: held or not, this send goes back without a lookup.
       recordPendingSandboxLandingIssue(id, "never");
       return returnUnissuedLandingSandboxSend({
-            id,
-            epicId,
-            accountId: source.accountId,
-            originalText: input.raw,
-            originalRevision: revision,
-            current: () => stable() && reservationCurrent(),
-          });
+        id,
+        epicId,
+        accountId: source.accountId,
+        originalText: input.raw,
+        originalRevision: revision,
+        current: () => stable() && reservationCurrent(),
+      });
     },
     confirmAccepted,
     finishConfirmation: () => {

@@ -1199,7 +1199,10 @@ export function readStagedSandbox(surfaceKey: string): StagedSandbox | null {
 }
 
 /** Whether main's stored text `raw` holds this stage, compared as stored; a Retry request is not stored. */
-export function stagedSandboxRecordMatches(raw: string | null, stage: StagedSandbox): boolean {
+export function stagedSandboxRecordMatches(
+  raw: string | null,
+  stage: StagedSandbox,
+): boolean {
   const { retryRequest: _retryRequest, ...stored } = stage;
   return storedJsonEquals(raw, stored);
 }

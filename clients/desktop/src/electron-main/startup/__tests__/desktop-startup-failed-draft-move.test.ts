@@ -41,7 +41,10 @@ it("keeps the window of a failed draft move open, and usable, when a draft is sa
     await writeAdmission(source.window),
   );
   const destination = await opened.promise;
-  await vi.waitFor(() => expect(shell.profileCaptures).toHaveLength(1), UNTIL_SETTLED);
+  await vi.waitFor(
+    () => expect(shell.profileCaptures).toHaveLength(1),
+    UNTIL_SETTLED,
+  );
   await writeDraft(destination, "saved-during-the-close");
   capture.resolve();
   expect(await move).toMatchObject({ runnerHostFault: { name: "Error" } });

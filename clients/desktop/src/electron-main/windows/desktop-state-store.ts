@@ -1732,13 +1732,14 @@ export class DesktopStateStore {
     const sections = { ...this.payload.landingByAccount };
     const owner = this.landingOwner;
     // Only rows are kept; a window with none goes as any closed window does.
-    const kept = keepLanding && this.landingIsolated
-      ? keptLandingRows(
-          splitLandingSnapshot(windows[windowId] ?? emptyPerWindowSnapshot())
-            .landing,
-          owner === null ? undefined : sections[owner]?.windows[windowId],
-        )
-      : null;
+    const kept =
+      keepLanding && this.landingIsolated
+        ? keptLandingRows(
+            splitLandingSnapshot(windows[windowId] ?? emptyPerWindowSnapshot())
+              .landing,
+            owner === null ? undefined : sections[owner]?.windows[windowId],
+          )
+        : null;
     if (
       kept === null &&
       this.landingIsolated &&

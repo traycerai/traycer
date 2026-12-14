@@ -1506,7 +1506,10 @@ describe("desktop staged placement", () => {
       /** Mount the app's driver over the record the real landing wrote to the real main. */
       const mountDriver = async (
         create: () => Promise<SandboxCreateFetchResult>,
-      ): Promise<{ readonly created: Promise<void>; readonly calls: () => number }> => {
+      ): Promise<{
+        readonly created: Promise<void>;
+        readonly calls: () => number;
+      }> => {
         const drivers = await load(
           import("@/components/sandboxes/pending-sandbox-sends"),
         );
@@ -1579,7 +1582,9 @@ describe("desktop staged placement", () => {
             expect(
               useLandingDraftStore
                 .getState()
-                .drafts.some((draft) => isDeepStrictEqual(draft.content, TYPED)),
+                .drafts.some((draft) =>
+                  isDeepStrictEqual(draft.content, TYPED),
+                ),
             ).toBe(true),
           ),
         );
@@ -1617,9 +1622,7 @@ describe("desktop staged placement", () => {
         expect(retiredFor(pendingId)).toBe(true);
         expect(retiredFor(`${pendingId}-different`)).toBe(false);
 
-        const existence = await load(
-          import("@/lib/epics/epic-existence-poll"),
-        );
+        const existence = await load(import("@/lib/epics/epic-existence-poll"));
         const hostClients = await load(
           import("@/lib/host/binding-host-client"),
         );

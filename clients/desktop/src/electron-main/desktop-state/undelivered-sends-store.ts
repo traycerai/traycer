@@ -649,21 +649,41 @@ export class UndeliveredSendsStore {
   }
 
   /** Compare currently served bytes without retrying or claiming disk durability. */
-  matchesServedRecord(key: string, value: string, clearRevision: number): boolean {
+  matchesServedRecord(
+    key: string,
+    value: string,
+    clearRevision: number,
+  ): boolean {
     if (this.options.ledger.clearAwaitingProof()) return false;
     const fence = this.options.ledger.clearFence();
     const state = this.state;
-    return fence !== null && fence.revision === clearRevision &&
-      state.kind === "ready" && state.entries.get(key) === value;
+    return (
+      fence !== null &&
+      fence.revision === clearRevision &&
+      state.kind === "ready" &&
+      state.entries.get(key) === value
+    );
   }
 
   /** Prove this exact pending dispatch and stage on the current file, on demand. */
   provePendingDispatchDurable(
-    pendingKey: string, pendingRaw: string, stageKey: string, stageRaw: string, clearRevision: number,
+    pendingKey: string,
+    pendingRaw: string,
+    stageKey: string,
+    stageRaw: string,
+    clearRevision: number,
   ): boolean {
-    if (!pendingKey.startsWith(undeliveredSendRecordPrefix(UNDELIVERED_SEND_STORE_NAMES[2])) ||
-        !stageKey.startsWith(undeliveredSendRecordPrefix(UNDELIVERED_SEND_STORE_NAMES[1])) ||
-        pendingKey.length > 1024 || stageKey.length > 1024) return false;
+    if (
+      !pendingKey.startsWith(
+        undeliveredSendRecordPrefix(UNDELIVERED_SEND_STORE_NAMES[2]),
+      ) ||
+      !stageKey.startsWith(
+        undeliveredSendRecordPrefix(UNDELIVERED_SEND_STORE_NAMES[1]),
+      ) ||
+      pendingKey.length > 1024 ||
+      stageKey.length > 1024
+    )
+      return false;
     const state = this.state;
     const text = this.text;
     const fence = this.options.ledger.clearFence();
@@ -671,32 +691,68 @@ export class UndeliveredSendsStore {
     const current = (): boolean => {
       if (this.dispatchIdentity !== identity) return false;
       const liveFence = this.options.ledger.clearFence();
-      return state.kind === "ready" && this.state === state && text !== null && this.text === text &&
-        fence !== null && liveFence !== null && fence.revision === clearRevision &&
-        liveFence.revision === clearRevision && liveFence.generation === fence.generation &&
-        liveFence.cutoff === fence.cutoff && !this.options.ledger.clearAwaitingProof() &&
-        this.rewrite === null && this.owedProof.size === 0 && this.owedRemovals.size === 0 &&
+      return (
+        state.kind === "ready" &&
+        this.state === state &&
+        text !== null &&
+        this.text === text &&
+        fence !== null &&
+        liveFence !== null &&
+        fence.revision === clearRevision &&
+        liveFence.revision === clearRevision &&
+        liveFence.generation === fence.generation &&
+        liveFence.cutoff === fence.cutoff &&
+        !this.options.ledger.clearAwaitingProof() &&
+        this.rewrite === null &&
+        this.owedProof.size === 0 &&
+        this.owedRemovals.size === 0 &&
         this.unprovenUnlinks.size === 0 &&
-        !(this.options.ledger.legacyFamilyPending("sends") && !state.imported) &&
+        !(
+          this.options.ledger.legacyFamilyPending("sends") && !state.imported
+        ) &&
         state.entries.get(pendingKey) === pendingRaw &&
-        state.entries.get(stageKey) === stageRaw;
+        state.entries.get(stageKey) === stageRaw
+      );
     };
     // Only readable .json journals can replay; replay keeps an unparsable one
     // for recovery by hand. Temporary writes and archived copies cannot.
-    const noHeldJournal = (): boolean => !this.sendDirectoryFiles().some((name) =>
-      name.startsWith(HELD_JOURNAL_PREFIX) && name.endsWith(".json") &&
-      this.readJournal(name).kind !== "unreadable");
+    const noHeldJournal = (): boolean =>
+      !this.sendDirectoryFiles().some(
+        (name) =>
+          name.startsWith(HELD_JOURNAL_PREFIX) &&
+          name.endsWith(".json") &&
+          this.readJournal(name).kind !== "unreadable",
+      );
     try {
       if (!current() || !noHeldJournal()) return false;
       const before = this.readLive();
-      if (before.kind !== "text" || before.text !== text || fence === null || !current()) return false;
+      if (
+        before.kind !== "text" ||
+        before.text !== text ||
+        fence === null ||
+        !current()
+      )
+        return false;
       const parsed = parseFile(before.text, fence.cutoff);
-      if (parsed.kind !== "ok" || parsed.cleared || parsed.entries.get(pendingKey) !== pendingRaw ||
-          parsed.entries.get(stageKey) !== stageRaw || !current()) return false;
+      if (
+        parsed.kind !== "ok" ||
+        parsed.cleared ||
+        parsed.entries.get(pendingKey) !== pendingRaw ||
+        parsed.entries.get(stageKey) !== stageRaw ||
+        !current()
+      )
+        return false;
       this.options.fs.syncDirectory(this.options.directory);
       const after = this.readLive();
-      return after.kind === "text" && after.text === text && noHeldJournal() && current();
-    } catch { return false; }
+      return (
+        after.kind === "text" &&
+        after.text === text &&
+        noHeldJournal() &&
+        current()
+      );
+    } catch {
+      return false;
+    }
   }
 
   call(

@@ -124,7 +124,9 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     try {
       const answer = await answerUnwritten(
         bridge.perWindowState.update(windowId, {
-          ...(bridge.perWindowState.requiresLandingAdmission() ? neutral : empty),
+          ...(bridge.perWindowState.requiresLandingAdmission()
+            ? neutral
+            : empty),
           canvasByTabId,
           organizationLayoutRevision: current.organizationLayoutRevision,
         }),

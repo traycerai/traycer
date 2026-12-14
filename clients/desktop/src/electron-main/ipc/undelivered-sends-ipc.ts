@@ -3,7 +3,10 @@ import {
   undeliveredSendsRequestSchema,
   type UndeliveredSendsResponse,
 } from "@traycer-clients/shared/undelivered-sends-operations";
-import type { UndeliveredSendsAnswer, UndeliveredSendsStore } from "../desktop-state/undelivered-sends-store";
+import type {
+  UndeliveredSendsAnswer,
+  UndeliveredSendsStore,
+} from "../desktop-state/undelivered-sends-store";
 import {
   RunnerHostEvent,
   RunnerHostSync,
@@ -36,12 +39,18 @@ export function captureUndeliveredSendsNotifier(
 ): (answer: UndeliveredSendsAnswer) => void {
   const windows = bridge.windowRegistry.records();
   return (answer) => {
-    if (answer.changedKeys.length === 0 && answer.evictedKeys.length === 0) return;
+    if (answer.changedKeys.length === 0 && answer.evictedKeys.length === 0)
+      return;
     invalidate?.([...answer.changedKeys, ...answer.evictedKeys], false);
     for (const { windowId } of windows) {
-      const keys = windowId === writer ? answer.evictedKeys : answer.changedKeys;
+      const keys =
+        windowId === writer ? answer.evictedKeys : answer.changedKeys;
       if (keys.length === 0) continue;
-      bridge.safeSendToWindow(windowId, RunnerHostEvent.undeliveredSendsChange, keys);
+      bridge.safeSendToWindow(
+        windowId,
+        RunnerHostEvent.undeliveredSendsChange,
+        keys,
+      );
     }
   };
 }
@@ -67,7 +76,11 @@ export function registerUndeliveredSendsIpc(
       const writer =
         bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)
           ?.windowId ?? null;
-      const notify = captureUndeliveredSendsNotifier(bridge, writer, invalidate);
+      const notify = captureUndeliveredSendsNotifier(
+        bridge,
+        writer,
+        invalidate,
+      );
       const answer = store.call(request.data, { windowId: writer });
       notify(answer);
       return answer.response;
@@ -75,8 +88,11 @@ export function registerUndeliveredSendsIpc(
   );
   bridge.disposeFns.push(
     store.onChange((keys) => {
-      invalidate?.(keys, keys.includes(UNDELIVERED_SEND_STORE_NAMES[1]) ||
-        keys.includes(UNDELIVERED_SEND_STORE_NAMES[2]));
+      invalidate?.(
+        keys,
+        keys.includes(UNDELIVERED_SEND_STORE_NAMES[1]) ||
+          keys.includes(UNDELIVERED_SEND_STORE_NAMES[2]),
+      );
       bridge.fanOut(RunnerHostEvent.undeliveredSendsChange, keys);
     }),
   );

@@ -18,7 +18,15 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopStateStore } from "../../windows/desktop-state-store";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -147,9 +155,10 @@ const remotePartitionStoreMocks = vi.hoisted(() => ({
 vi.mock(
   "../../browser-view/remote-network/remote-partition-store",
   async (importOriginal) => {
-    const actual = await importOriginal<
-      typeof import("../../browser-view/remote-network/remote-partition-store")
-    >();
+    const actual =
+      await importOriginal<
+        typeof import("../../browser-view/remote-network/remote-partition-store")
+      >();
     return {
       ...actual,
       removeRemotePartitions: remotePartitionStoreMocks.removeRemotePartitions,
@@ -1021,9 +1030,7 @@ async function checkMoveDisposition(
     },
   };
   await admittedWindowUpdate(windows, 101, {
-    landingDraftEdits: [
-      { kind: "create", draft: fresh, clearRevision: 0 },
-    ],
+    landingDraftEdits: [{ kind: "create", draft: fresh, clearRevision: 0 }],
   });
   await snapshots.flush();
   expect(
@@ -1261,9 +1268,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       const stop = snapshots.onWindowFileSaved(() => {
         if (
           movedOnDisk ||
-          !snapshots.getWindowSnapshots()["created-1"]?.landingDrafts.some(
-            ({ id }) => id === draftId,
-          )
+          !snapshots
+            .getWindowSnapshots()
+            ["created-1"]?.landingDrafts.some(({ id }) => id === draftId)
         )
           return;
         movedOnDisk = true;
@@ -1339,21 +1346,30 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         ) {
           registry.duringForceClose = () => {
             if (outcome === "rollback then reload") {
-              contents.emit("did-start-navigation", {}, "app://index", false, true);
+              contents.emit(
+                "did-start-navigation",
+                {},
+                "app://index",
+                false,
+                true,
+              );
               return;
             }
             const restored = perWindowState.get("window-a").landingDrafts[0];
             if (restored?.ownershipEpoch === undefined)
               throw new Error("Missing rollback owner");
             const edit = perWindowState.update("window-a", {
-              landingAdmissionId: admission.writeAdmissionId ?? admission.admissionId,
-              landingDraftEdits: [{
-                kind: "set",
-                draftId,
-                ownershipEpoch: restored.ownershipEpoch,
-                fields: { selection: { from: 1, to: 1 } },
-                clearRevision: 0,
-              }],
+              landingAdmissionId:
+                admission.writeAdmissionId ?? admission.admissionId,
+              landingDraftEdits: [
+                {
+                  kind: "set",
+                  draftId,
+                  ownershipEpoch: restored.ownershipEpoch,
+                  fields: { selection: { from: 1, to: 1 } },
+                  clearRevision: 0,
+                },
+              ],
             });
             void edit.catch(() => undefined);
             changed.push(edit);
@@ -1385,8 +1401,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             );
             release.resolve();
             const result = await reply;
-            const restored = perWindowState.get("window-a").landingDrafts
-              .find((row) => row.id === draftId);
+            const restored = perWindowState
+              .get("window-a")
+              .landingDrafts.find((row) => row.id === draftId);
             expect(restored?.ownershipEpoch).toEqual(expect.any(String));
             expect(result).toEqual({
               result: "rolled-back",
@@ -1442,7 +1459,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             expect(
               snapshots.durableWindowSnapshots()?.["created-1"]?.landingDrafts,
             ).toMatchObject([{ id: draftId, ...accepted }]);
-            expect(answer).toMatchObject({ runnerHostFault: { name: "Error" } });
+            expect(answer).toMatchObject({
+              runnerHostFault: { name: "Error" },
+            });
             expect(answer).not.toHaveProperty("notTransferredAttemptId");
             expect(contents.eventNames()).toEqual([]);
           } finally {
@@ -1526,7 +1545,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             const restored = perWindowState.get("window-a").landingDrafts[0];
             const epoch = restored?.ownershipEpoch;
             expect(epoch).toEqual(expect.any(String));
-            expect(epoch).not.toBe(destination[0]?.landingDrafts[0]?.ownershipEpoch);
+            expect(epoch).not.toBe(
+              destination[0]?.landingDrafts[0]?.ownershipEpoch,
+            );
             if (outcome === "rollback after failed write") {
               expect(result).toEqual({
                 result: "rolled-back",
@@ -1538,12 +1559,16 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             }
             const rollback = ownershipMessages()[1];
             expect(rollback).toMatchObject({
-              landingDrafts: [{ id: draftId, ...accepted, ownershipEpoch: epoch }],
+              landingDrafts: [
+                { id: draftId, ...accepted, ownershipEpoch: epoch },
+              ],
             });
             expect(rollback).not.toHaveProperty("landingDraftMove");
             if (outcome === "rollback then reload") {
               expect(registry.forceCloseRequests).toContain("created-1");
-              expect(result).toMatchObject({ runnerHostFault: { name: "Error" } });
+              expect(result).toMatchObject({
+                runnerHostFault: { name: "Error" },
+              });
               expect(result).not.toHaveProperty("landingDraftMove");
               expect(result).not.toHaveProperty("ownershipEpoch");
               expect(contents.eventNames()).toEqual([]);
@@ -1615,11 +1640,13 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       });
       const draftId = allocateDraftId(101);
       await admittedWindowUpdate(windows, 101, {
-        landingDrafts: [{
-          ...buildDraft(draftId),
-          content: null,
-          deviceOnly: { intro: moveIntro, content: { type: "doc" } },
-        }],
+        landingDrafts: [
+          {
+            ...buildDraft(draftId),
+            content: null,
+            deviceOnly: { intro: moveIntro, content: { type: "doc" } },
+          },
+        ],
       });
       const admission = windows.accounts.current();
       const admissionId = admission.writeAdmissionId ?? admission.admissionId;
@@ -1629,15 +1656,31 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         ownershipEpoch: null,
         clearRevision: 0,
       });
-      expect(await draftOpenHandler()(event, draftId, admissionId + 1, marked("stale"))).toEqual({
+      expect(
+        await draftOpenHandler()(
+          event,
+          draftId,
+          admissionId + 1,
+          marked("stale"),
+        ),
+      ).toEqual({
         result: "not-found",
         windowId: "",
         notTransferredAttemptId: "stale",
       });
       expect(windows.registry.createCount).toBe(0);
-      expect(windows.perWindowState.get("window-a").landingDrafts).toMatchObject([{ id: draftId }]);
+      expect(
+        windows.perWindowState.get("window-a").landingDrafts,
+      ).toMatchObject([{ id: draftId }]);
       // The refused attempt holds nothing: the admitted request moves.
-      expect(await draftOpenHandler()(event, draftId, admissionId, marked("admitted"))).toMatchObject({
+      expect(
+        await draftOpenHandler()(
+          event,
+          draftId,
+          admissionId,
+          marked("admitted"),
+        ),
+      ).toMatchObject({
         result: "moved",
         landingDraftMove: { attemptId: "admitted" },
       });
@@ -1728,9 +1771,16 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
   ] as const)(
     "retires only the submitted desktop incarnation (%s)",
     async (phase) => {
-      const directory = await mkdtemp(join(tmpdir(), "traycer-confirmed-move-"));
+      const directory = await mkdtemp(
+        join(tmpdir(), "traycer-confirmed-move-"),
+      );
       const windows = await registerDraftWindows(directory, true, true);
-      const { perWindowState: state, accounts, snapshots, preferences } = windows;
+      const {
+        perWindowState: state,
+        accounts,
+        snapshots,
+        preferences,
+      } = windows;
       const landing = installLandingStore(directory, windows);
       landing.bindDraftAccountSession(windows.session);
       state.followAcceptedClear(() => preferences.publishedClearRevision());
@@ -1746,7 +1796,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       try {
         windows.registry.add("window-b", 202, buildWindow());
         for (const senderId of [101, 202])
-          await expect(loadDraftPicks(windows, senderId)).resolves.toMatchObject({
+          await expect(
+            loadDraftPicks(windows, senderId),
+          ).resolves.toMatchObject({
             kind: "loaded",
           });
         const draftId = allocateDraftId(101);
@@ -1776,20 +1828,26 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         } as const;
         const submitted = { ...receipt, confirmedSource: original };
         if (phase === "after Clear") {
-          expect(landingSync(101, {
-            ...receipt,
-            confirmedSource: { ...original, kind: "after-clear" },
-          })).toMatchObject({ kind: "unavailable" });
+          expect(
+            landingSync(101, {
+              ...receipt,
+              confirmedSource: { ...original, kind: "after-clear" },
+            }),
+          ).toMatchObject({ kind: "unavailable" });
           await preferences.clear({ requestId: "clear-while-submitting" });
           expect(preferences.publishedClearRevision()).toBeGreaterThan(
             original.clearRevision,
           );
           expect(state.get("window-a").landingDrafts).toEqual([]);
-          expect(landingSync(101, submitted)).toMatchObject({ kind: "unavailable" });
-          expect(landingSync(101, {
-            ...receipt,
-            confirmedSource: { ...original, kind: "after-clear" },
-          })).toMatchObject({ kind: "draft-retired" });
+          expect(landingSync(101, submitted)).toMatchObject({
+            kind: "unavailable",
+          });
+          expect(
+            landingSync(101, {
+              ...receipt,
+              confirmedSource: { ...original, kind: "after-clear" },
+            }),
+          ).toMatchObject({ kind: "draft-retired" });
           return;
         }
         if (phase === "new admission") {
@@ -1798,14 +1856,19 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             kind: "loaded",
           });
           expect(state.get("window-a").landingDrafts).toMatchObject([row]);
-          expect(landingSync(101, submitted)).toMatchObject({ kind: "unavailable" });
+          expect(landingSync(101, submitted)).toMatchObject({
+            kind: "unavailable",
+          });
           expect(landing.retiredState(draftId)).toBe("live");
           return;
         }
 
         const transfer = state.moveLandingDraft("window-a", "window-b", {
           draftId,
-          current: state.landingMoveLifetime("window-a", original.writeAdmissionId),
+          current: state.landingMoveLifetime(
+            "window-a",
+            original.writeAdmissionId,
+          ),
           marked: {
             attemptId: "move-during-create",
             recoveryDraftId: allocateDraftId(101),
@@ -1823,22 +1886,39 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         };
         if (phase === "before notice") {
           expect(notices).toBe(0);
-          expect(state.get("window-b").landingDrafts).toContainEqual(transfer.draft);
-          expect(landingSync(101, submitted)).toMatchObject({ kind: "unavailable" });
-          expect(landingSync(101, moved)).toMatchObject({ kind: "unavailable" });
-          expect(landingSync(202, receipt)).toMatchObject({ kind: "unavailable" });
+          expect(state.get("window-b").landingDrafts).toContainEqual(
+            transfer.draft,
+          );
+          expect(landingSync(101, submitted)).toMatchObject({
+            kind: "unavailable",
+          });
+          expect(landingSync(101, moved)).toMatchObject({
+            kind: "unavailable",
+          });
+          expect(landingSync(202, receipt)).toMatchObject({
+            kind: "unavailable",
+          });
           expect(landing.retiredState(draftId)).toBe("live");
         }
         await transfer.accepted;
         expect(notices).toBeGreaterThan(0);
         if (phase === "before notice") {
-          expect(state.get("window-b").landingDrafts).toContainEqual(transfer.draft);
-          expect(landingSync(202, moved)).toMatchObject({ kind: "draft-retired" });
+          expect(state.get("window-b").landingDrafts).toContainEqual(
+            transfer.draft,
+          );
+          expect(landingSync(202, moved)).toMatchObject({
+            kind: "draft-retired",
+          });
         } else if (phase === "pending retirement") {
-          const fail = vi.spyOn(nodeUndeliveredSendsFs, "writeFile")
-            .mockImplementationOnce(() => { throw new Error("held retirement"); });
+          const fail = vi
+            .spyOn(nodeUndeliveredSendsFs, "writeFile")
+            .mockImplementationOnce(() => {
+              throw new Error("held retirement");
+            });
           try {
-            expect(landingSync(202, moved)).toMatchObject({ kind: "unavailable" });
+            expect(landingSync(202, moved)).toMatchObject({
+              kind: "unavailable",
+            });
           } finally {
             fail.mockRestore();
           }
@@ -1846,9 +1926,10 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           expect(state.rollbackLandingDraftMove(transfer)).toBeNull();
           await landing.flushLandingRetirementsAtQuit();
         } else {
-          const unread = phase === "unrelated hold"
-            ? vi.spyOn(landing, "retiredState").mockReturnValueOnce("unknown")
-            : null;
+          const unread =
+            phase === "unrelated hold"
+              ? vi.spyOn(landing, "retiredState").mockReturnValueOnce("unknown")
+              : null;
           let rollback: Promise<void> | null;
           try {
             rollback = state.rollbackLandingDraftMove(transfer);
@@ -1857,20 +1938,26 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           }
           if (rollback === null) throw new Error("Rollback refused");
           await rollback;
-          const restored = state.get("window-a").landingDrafts.find(
-            (draft) => draft.id === draftId,
-          );
+          const restored = state
+            .get("window-a")
+            .landingDrafts.find((draft) => draft.id === draftId);
           const current = restored?.ownershipEpoch;
           if (current === undefined) throw new Error("Rollback owner missing");
           expect(current).not.toBe(epoch);
           if (phase === "unrelated hold") return;
-          expect(landingSync(101, submitted)).toMatchObject({ kind: "unavailable" });
-          expect(landingSync(202, moved)).toMatchObject({ kind: "unavailable" });
+          expect(landingSync(101, submitted)).toMatchObject({
+            kind: "unavailable",
+          });
+          expect(landingSync(202, moved)).toMatchObject({
+            kind: "unavailable",
+          });
           expect(landing.retiredState(draftId)).toBe("live");
-          expect(landingSync(101, {
-            ...receipt,
-            confirmedSource: { ...original, ownershipEpoch: current },
-          })).toMatchObject({ kind: "draft-retired" });
+          expect(
+            landingSync(101, {
+              ...receipt,
+              confirmedSource: { ...original, ownershipEpoch: current },
+            }),
+          ).toMatchObject({ kind: "draft-retired" });
         }
         await snapshots.flush();
         expect(landing.retiredState(draftId)).toBe("retired");
@@ -2071,9 +2158,10 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           landingDrafts: [{ ...buildDraft("moved"), closed: true }],
           activeLandingDraftId: "moved",
         });
-        expect(
-          await admittedDraftMove(original, 101, "moved"),
-        ).toEqual({ result: "moved", windowId: "created-1" });
+        expect(await admittedDraftMove(original, 101, "moved")).toEqual({
+          result: "moved",
+          windowId: "created-1",
+        });
       } finally {
         await closeDraftWindows(original);
       }
@@ -2353,10 +2441,14 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             .landingProjection("created-1")
             .landingDrafts.some(({ id }) => id === draft.id);
         };
-        expect(
-          await admittedDraftMove(windows, 101, draft.id),
-        ).toEqual({ result: "moved", windowId: "created-1" });
-        expect({ sourceRelinquishedAtLoad, destinationVisibleBeforeAdmission }).toEqual({
+        expect(await admittedDraftMove(windows, 101, draft.id)).toEqual({
+          result: "moved",
+          windowId: "created-1",
+        });
+        expect({
+          sourceRelinquishedAtLoad,
+          destinationVisibleBeforeAdmission,
+        }).toEqual({
           sourceRelinquishedAtLoad: true,
           destinationVisibleBeforeAdmission: false,
         });
@@ -2498,9 +2590,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         activeRoute: "/draft/" + draft.id,
       });
       windows.registry.createFailure = new Error("destination load failed");
-      expect(
-        await admittedDraftMove(windows, 101, draft.id),
-      ).toMatchObject({ runnerHostFault: { code: null, name: "Error" } });
+      expect(await admittedDraftMove(windows, 101, draft.id)).toMatchObject({
+        runnerHostFault: { code: null, name: "Error" },
+      });
       expect(windows.registry.forceCloseRequests).toEqual(["created-1"]);
       const restoredEpoch = observedDraftEpoch(windows.source, draft.id);
       expect(restoredEpoch).toEqual(expect.any(String));
@@ -2763,9 +2855,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           scope: refusedScope,
         }),
       ).toMatchObject({
-        drafts: [
-          { actionId: refusedActionId, submitted: refusedSubmitted },
-        ],
+        drafts: [{ actionId: refusedActionId, submitted: refusedSubmitted }],
       });
     } finally {
       windowRenameFault.path = "";
@@ -2854,12 +2944,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         tabStripLayout: layout,
       });
       setAccountSession(windows.session, "account-b", "fixture-b", true);
-      await loadWindowAccount(
-        windows,
-        101,
-        "account-b",
-        "load-account-b",
-      );
+      await loadWindowAccount(windows, 101, "account-b", "load-account-b");
       await admittedWindowUpdate(windows, 101, {
         epicTabs: [
           {
@@ -2930,12 +3015,8 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       expect(JSON.stringify(projection)).not.toContain(
         "Account A synthetic text",
       );
-      expect(JSON.stringify(projection)).toContain(
-        "Account B synthetic label",
-      );
-      expect(JSON.stringify(projection)).toContain(
-        "Account B synthetic text",
-      );
+      expect(JSON.stringify(projection)).toContain("Account B synthetic label");
+      expect(JSON.stringify(projection)).toContain("Account B synthetic text");
     } finally {
       await closeDraftWindows(windows);
       await rm(directory, { recursive: true, force: true });
@@ -2943,7 +3024,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
   });
 
   it("refuses A's admitted move after B binds during destination loading, even for the same draft ID", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-account-move-race-"));
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-account-move-race-"),
+    );
     const windows = await registerDraftWindows(directory, true, true);
     const draftId = "same-id-across-account-move";
     const accountA = {
@@ -2990,9 +3073,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       setAccountSession(windows.session, ACCOUNT, "fixture-a-return", true);
       await loadDraftPicks(windows, 101);
       const accountAAdmission = windows.accounts.current();
-      expect(windows.perWindowState.get("window-a").landingDrafts).toMatchObject([
-        { id: draftId, content: accountA.content },
-      ]);
+      expect(
+        windows.perWindowState.get("window-a").landingDrafts,
+      ).toMatchObject([{ id: draftId, content: accountA.content }]);
 
       windows.registry.beforeDestinationLoad = async () => {
         destinationLoading.resolve();
@@ -3008,13 +3091,18 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
 
       setAccountSession(windows.session, "account-b", "fixture-b-return", true);
       await loadWindowAccount(windows, 101, "account-b", "move-rebind-b");
-      expect(windows.perWindowState.get("window-a").landingDrafts).toMatchObject([
-        { id: draftId, content: accountB.content },
-      ]);
+      expect(
+        windows.perWindowState.get("window-a").landingDrafts,
+      ).toMatchObject([{ id: draftId, content: accountB.content }]);
       windows.registry.quitting = true;
       await windows.registry.closeById("window-a");
       windows.registry.add("window-a", 303, buildWindow());
-      await loadWindowAccount(windows, 303, "account-b", "move-rebind-window-b");
+      await loadWindowAccount(
+        windows,
+        303,
+        "account-b",
+        "move-rebind-window-b",
+      );
       expect(windows.perWindowState.get("window-a")).toMatchObject({
         landingDrafts: [{ id: draftId, content: accountB.content }],
         activeLandingDraftId: null,
@@ -3197,9 +3285,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     try {
       await loadDraftPicks(windows, 101);
       expect(windows.accounts.isVerified(ACCOUNT)).toBe(false);
-      expect(windows.perWindowState.get("window-a").landingDrafts).toEqual(
-        [],
-      );
+      expect(windows.perWindowState.get("window-a").landingDrafts).toEqual([]);
       expect(await readFile(filePath, "utf8")).toContain(
         "Wait for verification",
       );
@@ -3278,8 +3364,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         101,
         undefined,
       );
-      expect(initialRouteForRestoredWindow(windows.perWindowState, "window-a"))
-        .toBe("/");
+      expect(
+        initialRouteForRestoredWindow(windows.perWindowState, "window-a"),
+      ).toBe("/");
       expect(held).toMatchObject({
         landingDrafts: [],
         activeLandingDraftId: null,
@@ -3311,11 +3398,12 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         ],
         activeLandingDraftId: null,
       });
-      expect(initialRouteForRestoredWindow(windows.perWindowState, "window-a"))
-        .toBe("/");
-      expect(windows.perWindowState.get("window-a").activeRoute ?? "").not.toMatch(
-        /^\/draft\//,
-      );
+      expect(
+        initialRouteForRestoredWindow(windows.perWindowState, "window-a"),
+      ).toBe("/");
+      expect(
+        windows.perWindowState.get("window-a").activeRoute ?? "",
+      ).not.toMatch(/^\/draft\//);
 
       const claimedRow = windows.perWindowState
         .get("window-a")
@@ -3349,10 +3437,12 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         activeLandingDraftId: draftId,
         activeRoute: `/draft/${draftId}`,
       });
-      expect(initialRouteForRestoredWindow(windows.perWindowState, "window-a"))
-        .toBe(`/draft/${draftId}`);
-      expect(windows.perWindowState.get("window-a").landingDrafts[0])
-        .not.toHaveProperty("closedOnThisDevice");
+      expect(
+        initialRouteForRestoredWindow(windows.perWindowState, "window-a"),
+      ).toBe(`/draft/${draftId}`);
+      expect(
+        windows.perWindowState.get("window-a").landingDrafts[0],
+      ).not.toHaveProperty("closedOnThisDevice");
     } finally {
       windowRenameFault.unreadablePath = "";
       if (windows !== null) await closeDraftWindows(windows);
@@ -3435,16 +3525,12 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       expect(windows.accounts.isVerified(ACCOUNT)).toBe(true);
       const firstLoad = loadDraftPicks(windows, 101);
       const secondLoad = loadDraftPicks(windows, 202);
-      expect(
-        windows.perWindowState.get("window-b").landingDrafts,
-      ).toEqual([]);
+      expect(windows.perWindowState.get("window-b").landingDrafts).toEqual([]);
 
       releaseRename.resolve();
       const failedRetry = windows.snapshots.flush();
       await retryEntered.promise;
-      expect(
-        windows.perWindowState.get("window-b").landingDrafts,
-      ).toEqual([]);
+      expect(windows.perWindowState.get("window-b").landingDrafts).toEqual([]);
 
       releaseRetry.resolve();
       await Promise.allSettled([firstLoad, secondLoad, failedRetry]);
@@ -3521,23 +3607,11 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       releaseRename.resolve();
       await retryRenamed.promise;
 
-      await loadWindowAccount(
-        windows,
-        101,
-        "account-b",
-        "load-claim-owner-b",
-      );
-      expect(windows.perWindowState.get("window-a").landingDrafts).toEqual(
-        [],
-      );
+      await loadWindowAccount(windows, 101, "account-b", "load-claim-owner-b");
+      expect(windows.perWindowState.get("window-a").landingDrafts).toEqual([]);
 
       setAccountSession(windows.session, ACCOUNT, "verified-a-again", true);
-      await loadWindowAccount(
-        windows,
-        101,
-        ACCOUNT,
-        "load-claim-owner-a",
-      );
+      await loadWindowAccount(windows, 101, ACCOUNT, "load-claim-owner-a");
       expect(windows.perWindowState.get("window-a")).toMatchObject({
         landingDrafts: [{ id: legacy.id, content: legacy.content }],
         activeLandingDraftId: legacy.id,
@@ -3601,9 +3675,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       releaseRename.resolve();
       await retryRenamed.promise;
       await bindOtherWindowToB;
-      expect(windows.perWindowState.get("window-b").landingDrafts).toEqual(
-        [],
-      );
+      expect(windows.perWindowState.get("window-b").landingDrafts).toEqual([]);
       await windows.snapshots.flush();
       await closeDraftWindows(windows);
       originalClosed = true;
@@ -3611,10 +3683,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       const reopened = await registerDraftWindows(directory, true, true);
       try {
         expect(
-          initialRouteForRestoredWindow(
-            reopened.perWindowState,
-            "window-a",
-          ),
+          initialRouteForRestoredWindow(reopened.perWindowState, "window-a"),
         ).toBe("/");
         await loadDraftPicks(reopened, 101);
         expect(reopened.perWindowState.get("window-a")).toMatchObject({
@@ -3686,9 +3755,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         "account-b",
         "late-read-load-claim-owner-b",
       );
-      expect(windows.perWindowState.get("window-a").landingDrafts).toEqual(
-        [],
-      );
+      expect(windows.perWindowState.get("window-a").landingDrafts).toEqual([]);
 
       setAccountSession(windows.session, ACCOUNT, "verified-a-again", true);
       await loadWindowAccount(
@@ -3738,7 +3805,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           activeLandingDraftId: null,
         });
         expect(original.perWindowState.get("window-a")).toMatchObject({
-          landingDrafts: [{ id: draft.id, content: draft.content, closed: true }],
+          landingDrafts: [
+            { id: draft.id, content: draft.content, closed: true },
+          ],
           activeLandingDraftId: null,
           activeRoute: null,
         });
@@ -3753,7 +3822,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         });
         expect(staleRouteAcknowledgement).not.toHaveProperty("landingRejected");
         expect(original.perWindowState.get("window-a")).toMatchObject({
-          landingDrafts: [{ id: draft.id, content: draft.content, closed: true }],
+          landingDrafts: [
+            { id: draft.id, content: draft.content, closed: true },
+          ],
           activeLandingDraftId: null,
           activeRoute: null,
         });
@@ -3778,14 +3849,17 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           101,
         );
         expect(projection).toMatchObject({
-          landingDrafts: [{ id: draft.id, content: draft.content, closed: true }],
+          landingDrafts: [
+            { id: draft.id, content: draft.content, closed: true },
+          ],
           activeLandingDraftId: null,
           activeRoute: null,
         });
         expect(projection).not.toHaveProperty("landingRoutePending");
         expect(projection).not.toHaveProperty("pendingLandingDraftId");
-        expect(initialRouteForRestoredWindow(restored.perWindowState, "window-a"))
-          .toBe("/");
+        expect(
+          initialRouteForRestoredWindow(restored.perWindowState, "window-a"),
+        ).toBe("/");
       } finally {
         await closeDraftWindows(restored);
       }
@@ -3834,7 +3908,8 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     // The source keeps working while the destination loads: a third draft is
     // started and becomes active. Writing the pre-await array back wholesale
     // would erase it.
-    let sourceUpdate: Promise<PerWindowStateUpdateAcknowledgement> | null = null;
+    let sourceUpdate: Promise<PerWindowStateUpdateAcknowledgement> | null =
+      null;
     registry.duringCreate = () => {
       sourceUpdate = perWindowState.update("window-a", {
         landingDrafts: [draftA, draftB, draftC],
@@ -4387,9 +4462,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           "window-a",
           ACCOUNT,
         );
-        let restoredDestination:
-          | ReopenedLandingAccount
-          | null = null;
+        let restoredDestination: ReopenedLandingAccount | null = null;
         try {
           if (destination === "empty") {
             expect(original.registry.getRecordById("created-1")).toBeNull();
@@ -4397,9 +4470,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
               "created-1",
             );
           } else {
-            expect(
-              original.registry.getRecordById("created-1"),
-            ).not.toBeNull();
+            expect(original.registry.getRecordById("created-1")).not.toBeNull();
             restoredDestination = await bindReopenedLandingAccount(
               reopened,
               "created-1",
@@ -4646,19 +4717,13 @@ describe("quit while the import index is unreadable", () => {
           ).toMatchObject({ landingDrafts: [{ id, content: draft.content }] });
           if (restart === "held on relaunch") {
             expect(
-              await draftWindowInvoke(
-                RunnerHostInvoke.perWindowStateGet,
-                101,
-              ),
+              await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
             ).toMatchObject({
               activeLandingDraftId: id,
               activeRoute: "/draft/" + id,
             });
             expect(
-              await draftWindowInvoke(
-                RunnerHostInvoke.perWindowStateGet,
-                101,
-              ),
+              await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
             ).not.toHaveProperty("landingRoutePending");
           }
           expect(
@@ -4833,21 +4898,27 @@ describe("drafts of a window closed while another stays open", () => {
     await windows.snapshots.flush();
     const listed = {
       landingDrafts: expect.arrayContaining([
-        expect.objectContaining({ id: draftId, content, closedOnThisDevice: true }),
+        expect.objectContaining({
+          id: draftId,
+          content,
+          closedOnThisDevice: true,
+        }),
       ]),
     };
     await expect(
       draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101, undefined),
     ).resolves.toMatchObject(listed);
-    expect(windows.snapshots.durableWindowSnapshots()?.["window-a"]).toMatchObject(
-      listed,
-    );
+    expect(
+      windows.snapshots.durableWindowSnapshots()?.["window-a"],
+    ).toMatchObject(listed);
   }
 
   it.each(["orderly close", "renderer loss"] as const)(
     "keeps a moved draft in Drafts after its new window's %s",
     async (ending) => {
-      const directory = await mkdtemp(join(tmpdir(), "traycer-moved-draft-close-"));
+      const directory = await mkdtemp(
+        join(tmpdir(), "traycer-moved-draft-close-"),
+      );
       const windows = await registerDraftWindows(directory, true, true);
       try {
         await loadDraftPicks(windows, 101);
@@ -4861,11 +4932,15 @@ describe("drafts of a window closed while another stays open", () => {
         windows.registry.beforeDestinationLoad = async () => {
           await loadDraftPicks(windows, 1001);
         };
-        await expect(admittedDraftMove(windows, 101, draftId)).resolves.toMatchObject({
+        await expect(
+          admittedDraftMove(windows, 101, draftId),
+        ).resolves.toMatchObject({
           result: "moved",
           windowId: "created-1",
         });
-        expect(windows.perWindowState.get("window-a").landingDrafts).toEqual([]);
+        expect(windows.perWindowState.get("window-a").landingDrafts).toEqual(
+          [],
+        );
         await windows.snapshots.flush();
 
         const movedEpoch = windows.perWindowState
@@ -4873,7 +4948,8 @@ describe("drafts of a window closed while another stays open", () => {
           .landingDrafts.find(({ id }) => id === draftId)?.ownershipEpoch;
         expect(movedEpoch).toEqual(expect.any(String));
 
-        if (ending === "orderly close") await windows.registry.closeById("created-1");
+        if (ending === "orderly close")
+          await windows.registry.closeById("created-1");
         else await windows.registry.forceCloseById("created-1", undefined);
 
         await listedInWindowA(windows, draftId, content);
@@ -4903,7 +4979,9 @@ describe("drafts of a window closed while another stays open", () => {
   );
 
   it("keeps a second window's typed draft in Drafts after that window closes", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-second-window-close-"));
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-second-window-close-"),
+    );
     const windows = await registerDraftWindows(directory, true, true);
     try {
       windows.registry.add("window-b", 102, buildWindow());
@@ -4988,7 +5066,9 @@ describe("drafts of a window closed while another stays open", () => {
   });
 
   it("keeps a closed window's drafts with its account when only another account's window survives", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-close-other-account-"));
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-close-other-account-"),
+    );
     const windows = await registerDraftWindows(directory, true, true);
     try {
       await loadDraftPicks(windows, 101);
@@ -5000,7 +5080,12 @@ describe("drafts of a window closed while another stays open", () => {
         activeRoute: "/draft/" + draftId,
       });
       await windows.snapshots.flush();
-      setAccountSession(windows.session, "account-b", "synthetic-bearer-b", true);
+      setAccountSession(
+        windows.session,
+        "account-b",
+        "synthetic-bearer-b",
+        true,
+      );
       windows.registry.add("window-b", 102, buildWindow());
       await expect(
         loadWindowAccount(windows, 102, "account-b", "load-window-b"),
@@ -5025,7 +5110,9 @@ describe("drafts of a window closed while another stays open", () => {
 
 describe("locally closed account draft moves", () => {
   it("keeps A's locally closed draft owned but unselected through cold B and return to A", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-closed-account-return-"));
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-closed-account-return-"),
+    );
     let initial: FullDurableDraftWindows | null = null;
     try {
       initial = await registerDraftWindows(directory, true, true);
@@ -5068,7 +5155,12 @@ describe("locally closed account draft moves", () => {
 
       const reopened = await registerDraftWindows(directory, true, false);
       try {
-        setAccountSession(reopened.session, "account-b", "synthetic-bearer-b", true);
+        setAccountSession(
+          reopened.session,
+          "account-b",
+          "synthetic-bearer-b",
+          true,
+        );
         await expect(
           loadWindowAccount(reopened, 101, "account-b", "closed-draft-load-b"),
         ).resolves.toMatchObject({ kind: "loaded", accountId: "account-b" });
@@ -5089,7 +5181,12 @@ describe("locally closed account draft moves", () => {
           initialRouteForRestoredWindow(reopened.perWindowState, "window-a"),
         ).toBe("/");
 
-        setAccountSession(reopened.session, ACCOUNT, "synthetic-a-return", true);
+        setAccountSession(
+          reopened.session,
+          ACCOUNT,
+          "synthetic-a-return",
+          true,
+        );
         await expect(
           loadWindowAccount(reopened, 101, ACCOUNT, "closed-draft-return-a"),
         ).resolves.toMatchObject({ kind: "loaded", accountId: ACCOUNT });
@@ -5132,7 +5229,9 @@ describe("locally closed account draft moves", () => {
   });
 
   it("moves a locally closed A draft after destination loading and restores its open route", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-closed-draft-move-"));
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-closed-draft-move-"),
+    );
     let fixture: FullDurableDraftWindows | null = null;
     let moveInvocation: Promise<unknown> | null = null;
     const destinationLoading = Promise.withResolvers<void>();
@@ -5147,13 +5246,22 @@ describe("locally closed account draft moves", () => {
       const draftId = "closed-draft-move-source";
       const content = {
         type: "doc",
-        content: [{ type: "paragraph", content: [{ type: "text", text: "Moved from a locally closed row" }] }],
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "Moved from a locally closed row" },
+            ],
+          },
+        ],
       };
-      await expect(admittedWindowUpdate(windows, 101, {
-        landingDrafts: [{ ...buildDraft(draftId), content }],
-        activeLandingDraftId: draftId,
-        activeRoute: "/draft/" + draftId,
-      })).resolves.toMatchObject({ revision: expect.any(Number) });
+      await expect(
+        admittedWindowUpdate(windows, 101, {
+          landingDrafts: [{ ...buildDraft(draftId), content }],
+          activeLandingDraftId: draftId,
+          activeRoute: "/draft/" + draftId,
+        }),
+      ).resolves.toMatchObject({ revision: expect.any(Number) });
       windows.registry.beforeDestinationLoad = async () => {
         destinationLoading.resolve();
         await continueLoading.promise;
@@ -5164,21 +5272,32 @@ describe("locally closed account draft moves", () => {
         moveInvocation.then(() => "move-finished" as const),
       ]);
       expect(beforeRelease).toBe("destination-loading");
-      const sourceDraft = windows.perWindowState.get("window-a").landingDrafts.find((row) => row.id === draftId);
+      const sourceDraft = windows.perWindowState
+        .get("window-a")
+        .landingDrafts.find((row) => row.id === draftId);
       if (sourceDraft === undefined) throw new Error("source draft missing");
       const closeAcknowledgement = await admittedWindowUpdate(windows, 101, {
         landingDrafts: [{ ...sourceDraft, closedOnThisDevice: true }],
         activeLandingDraftId: null,
         activeRoute: null,
       });
-      expect(closeAcknowledgement).toMatchObject({ revision: expect.any(Number) });
+      expect(closeAcknowledgement).toMatchObject({
+        revision: expect.any(Number),
+      });
       const sourceBeforeRelease = await draftWindowInvoke(
         RunnerHostInvoke.perWindowStateGet,
         101,
         undefined,
       );
       expect(sourceBeforeRelease).toMatchObject({
-        landingDrafts: [expect.objectContaining({ id: draftId, content, selection: null, closedOnThisDevice: true })],
+        landingDrafts: [
+          expect.objectContaining({
+            id: draftId,
+            content,
+            selection: null,
+            closedOnThisDevice: true,
+          }),
+        ],
         activeLandingDraftId: null,
         activeRoute: null,
       });
@@ -5187,12 +5306,22 @@ describe("locally closed account draft moves", () => {
         .landingDrafts.find((row) => row.id === draftId)?.ownershipEpoch;
       expect(sourceEpoch).toBeUndefined();
       expect(windows.registry.initialRoutes).toEqual(["/"]);
-      await expect(loadDraftPicks(windows, 1001)).resolves.toMatchObject({ kind: "loaded", accountId: ACCOUNT });
+      await expect(loadDraftPicks(windows, 1001)).resolves.toMatchObject({
+        kind: "loaded",
+        accountId: ACCOUNT,
+      });
       continueLoading.resolve();
-      await expect(moveInvocation).resolves.toMatchObject({ result: "moved", windowId: "created-1" });
+      await expect(moveInvocation).resolves.toMatchObject({
+        result: "moved",
+        windowId: "created-1",
+      });
       expect(windows.registry.closeRequests).not.toContain("window-a");
       expect(windows.registry.forceCloseRequests).not.toContain("window-a");
-      const destination = await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 1001, undefined);
+      const destination = await draftWindowInvoke(
+        RunnerHostInvoke.perWindowStateGet,
+        1001,
+        undefined,
+      );
       expect(destination).toMatchObject({
         landingDrafts: [expect.objectContaining({ id: draftId, content })],
         activeLandingDraftId: draftId,
@@ -5205,7 +5334,9 @@ describe("locally closed account draft moves", () => {
       expect(destinationDraft).not.toHaveProperty("closedOnThisDevice");
       expect(destinationDraft?.ownershipEpoch).toEqual(expect.any(String));
       expect(destinationDraft?.ownershipEpoch).not.toBe(sourceEpoch);
-      expect(initialRouteForRestoredWindow(windows.perWindowState, "created-1")).toBe("/draft/" + draftId);
+      expect(
+        initialRouteForRestoredWindow(windows.perWindowState, "created-1"),
+      ).toBe("/draft/" + draftId);
       expect(windows.perWindowState.get("window-a").landingDrafts).toEqual([]);
     } finally {
       continueLoading.resolve();
@@ -5219,7 +5350,9 @@ describe("locally closed account draft moves", () => {
   });
 
   it("restores a failed move's locally closed source row with a new ownership epoch", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-closed-draft-rollback-"));
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-closed-draft-rollback-"),
+    );
     let fixture: FullDurableDraftWindows | null = null;
     let moveInvocation: Promise<unknown> | null = null;
     const destinationLoading = Promise.withResolvers<void>();
@@ -5227,43 +5360,66 @@ describe("locally closed account draft moves", () => {
     try {
       fixture = await registerDraftWindows(directory, true, true);
       const windows = fixture;
-      await expect(loadDraftPicks(windows, 101)).resolves.toMatchObject({ kind: "loaded", accountId: ACCOUNT });
+      await expect(loadDraftPicks(windows, 101)).resolves.toMatchObject({
+        kind: "loaded",
+        accountId: ACCOUNT,
+      });
       const draftId = "closed-draft-rollback-source";
       const content = {
         type: "doc",
-        content: [{ type: "paragraph", content: [{ type: "text", text: "Restored after a refused move" }] }],
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Restored after a refused move" }],
+          },
+        ],
       };
-      windows.registry.createFailure = new Error("synthetic destination failure");
+      windows.registry.createFailure = new Error(
+        "synthetic destination failure",
+      );
       windows.registry.beforeDestinationLoad = async () => {
         destinationLoading.resolve();
         await continueLoading.promise;
       };
-      await expect(admittedWindowUpdate(windows, 101, {
-        landingDrafts: [{ ...buildDraft(draftId), content }],
-        activeLandingDraftId: draftId,
-        activeRoute: "/draft/" + draftId,
-      })).resolves.toMatchObject({ revision: expect.any(Number) });
+      await expect(
+        admittedWindowUpdate(windows, 101, {
+          landingDrafts: [{ ...buildDraft(draftId), content }],
+          activeLandingDraftId: draftId,
+          activeRoute: "/draft/" + draftId,
+        }),
+      ).resolves.toMatchObject({ revision: expect.any(Number) });
       moveInvocation = admittedDraftMove(windows, 101, draftId);
       const beforeRelease = await Promise.race([
         destinationLoading.promise.then(() => "destination-loading" as const),
         moveInvocation.then(() => "move-finished" as const),
       ]);
       expect(beforeRelease).toBe("destination-loading");
-      const sourceDraft = windows.perWindowState.get("window-a").landingDrafts.find((row) => row.id === draftId);
+      const sourceDraft = windows.perWindowState
+        .get("window-a")
+        .landingDrafts.find((row) => row.id === draftId);
       if (sourceDraft === undefined) throw new Error("source draft missing");
       const closeAcknowledgement = await admittedWindowUpdate(windows, 101, {
         landingDrafts: [{ ...sourceDraft, closedOnThisDevice: true }],
         activeLandingDraftId: null,
         activeRoute: null,
       });
-      expect(closeAcknowledgement).toMatchObject({ revision: expect.any(Number) });
+      expect(closeAcknowledgement).toMatchObject({
+        revision: expect.any(Number),
+      });
       const sourceBeforeRelease = await draftWindowInvoke(
         RunnerHostInvoke.perWindowStateGet,
         101,
         undefined,
       );
       expect(sourceBeforeRelease).toMatchObject({
-        landingDrafts: [expect.objectContaining({ id: draftId, content, selection: null, closedOnThisDevice: true })],
+        landingDrafts: [
+          expect.objectContaining({
+            id: draftId,
+            content,
+            selection: null,
+            closedOnThisDevice: true,
+          }),
+        ],
         activeLandingDraftId: null,
         activeRoute: null,
       });
@@ -5272,14 +5428,22 @@ describe("locally closed account draft moves", () => {
         .landingDrafts.find((row) => row.id === draftId)?.ownershipEpoch;
       expect(sourceEpoch).toBeUndefined();
       continueLoading.resolve();
-      await expect(moveInvocation).resolves.toMatchObject({ runnerHostFault: { code: null, name: "Error" } });
+      await expect(moveInvocation).resolves.toMatchObject({
+        runnerHostFault: { code: null, name: "Error" },
+      });
       const rolledBack = windows.perWindowState
         .get("window-a")
         .landingDrafts.find((row) => row.id === draftId);
-      expect(rolledBack).toMatchObject({ id: draftId, content, closedOnThisDevice: true });
+      expect(rolledBack).toMatchObject({
+        id: draftId,
+        content,
+        closedOnThisDevice: true,
+      });
       expect(rolledBack?.ownershipEpoch).toEqual(expect.any(String));
       expect(rolledBack?.ownershipEpoch).not.toBe(sourceEpoch);
-      expect(windows.perWindowState.get("window-a").activeLandingDraftId).toBe(null);
+      expect(windows.perWindowState.get("window-a").activeLandingDraftId).toBe(
+        null,
+      );
       expect(
         windows.perWindowState.get("window-a").activeRoute ?? "",
       ).not.toMatch(/^\/draft\//);
@@ -5297,12 +5461,13 @@ describe("locally closed account draft moves", () => {
       }
     }
   });
-
 });
 
 describe("account-aware per-window reset and organization projection", () => {
   it("clears neutral layout through IPC after Clear and rebind while retaining the new account draft", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-account-window-clear-"));
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-account-window-clear-"),
+    );
     const windows = await registerDraftWindows(directory, true, true);
     windows.perWindowState.followAcceptedClear(() =>
       windows.preferences.publishedClearRevision(),
@@ -5324,8 +5489,7 @@ describe("account-aware per-window reset and organization projection", () => {
         remotePartitionStoreMocks.renewRemotePartitionWriterId,
       ).toHaveBeenCalledOnce();
 
-      const appliedClearRevision =
-        windows.preferences.publishedClearRevision();
+      const appliedClearRevision = windows.preferences.publishedClearRevision();
       const rebound = await loadWindowAccount(
         windows,
         101,
@@ -5340,9 +5504,7 @@ describe("account-aware per-window reset and organization projection", () => {
           content: [
             {
               type: "paragraph",
-              content: [
-                { type: "text", text: "Synthetic post-clear content" },
-              ],
+              content: [{ type: "text", text: "Synthetic post-clear content" }],
             },
           ],
         },
@@ -5425,7 +5587,9 @@ describe("account-aware per-window reset and organization projection", () => {
   });
 
   it("withholds organization layout on unbound get and account-reset publication until retirement evidence is ready", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "traycer-org-layout-evidence-"));
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-org-layout-evidence-"),
+    );
     const windows = await registerDraftWindows(directory, true, true);
     let evidenceReady = windows.preferences.sharedAccountRecordsReady();
     windows.snapshots.setAccountRetirementEvidence(() => evidenceReady);
@@ -5460,16 +5624,25 @@ describe("account-aware per-window reset and organization projection", () => {
       // The owner-bearing maps of a projected layout, compared exactly.
       const layoutOf = (value: unknown): unknown => {
         const projected =
-          typeof value === "object" && value !== null && "tabStripLayout" in value
+          typeof value === "object" &&
+          value !== null &&
+          "tabStripLayout" in value
             ? value.tabStripLayout
             : null;
-        return typeof projected === "object" && projected !== null &&
-          "groups" in projected && "customizations" in projected
-          ? { groups: projected.groups, customizations: projected.customizations }
+        return typeof projected === "object" &&
+          projected !== null &&
+          "groups" in projected &&
+          "customizations" in projected
+          ? {
+              groups: projected.groups,
+              customizations: projected.customizations,
+            }
           : undefined;
       };
       expect(
-        layoutOf(await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101)),
+        layoutOf(
+          await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+        ),
       ).toEqual(layout);
       const neutralLayout = {
         groups: { "neutral-group": { label: "Unowned layout group" } },
@@ -5483,7 +5656,12 @@ describe("account-aware per-window reset and organization projection", () => {
         accepted: () => undefined,
       });
       expect(windows.preferences.sharedAccountRecordsReady()).toBe(false);
-      setAccountSession(windows.session, "account-b", "synthetic-account-b", true);
+      setAccountSession(
+        windows.session,
+        "account-b",
+        "synthetic-account-b",
+        true,
+      );
 
       const resetNotice = windows.source.sentMessages.find(
         ({ channel, payload }) =>
@@ -5492,10 +5670,14 @@ describe("account-aware per-window reset and organization projection", () => {
           payload !== null &&
           "landingAccountChanged" in payload,
       );
-      expect(resetNotice?.payload).toMatchObject({ landingAccountChanged: true });
+      expect(resetNotice?.payload).toMatchObject({
+        landingAccountChanged: true,
+      });
       expect(layoutOf(resetNotice?.payload)).toEqual(neutralLayout);
       expect(
-        layoutOf(await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101)),
+        layoutOf(
+          await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+        ),
       ).toEqual(neutralLayout);
 
       await retirement;
@@ -5507,10 +5689,14 @@ describe("account-aware per-window reset and organization projection", () => {
           payload !== null &&
           "organizationLayoutOnly" in payload,
       );
-      expect(layoutNotice?.payload).toMatchObject({ organizationLayoutOnly: true });
+      expect(layoutNotice?.payload).toMatchObject({
+        organizationLayoutOnly: true,
+      });
       expect(layoutOf(layoutNotice?.payload)).toEqual(neutralLayout);
       expect(
-        layoutOf(await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101)),
+        layoutOf(
+          await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+        ),
       ).toEqual(neutralLayout);
     } finally {
       stopRetirement();

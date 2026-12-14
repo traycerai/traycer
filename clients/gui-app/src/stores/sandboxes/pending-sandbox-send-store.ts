@@ -310,7 +310,10 @@ export function markedPendingSendFacts(
     )
       return { current: false, claim: false };
     if (authority === "served") {
-      const served = pendingSandboxSendRecordMatches(JSON.stringify(stored), send);
+      const served = pendingSandboxSendRecordMatches(
+        JSON.stringify(stored),
+        send,
+      );
       return {
         current: served,
         claim: served && (send.dispatch ?? null) !== null,
@@ -448,7 +451,11 @@ export function rehydratePendingSandboxSend(id: string): void {
   const send = readPendingSandboxSend(id);
   if (send !== null && Object.hasOwn(send, "landingSource")) {
     const stored = storedSend(id);
-    if (stored !== null && pendingSandboxSendRecordMatches(JSON.stringify(stored), send)) return;
+    if (
+      stored !== null &&
+      pendingSandboxSendRecordMatches(JSON.stringify(stored), send)
+    )
+      return;
   }
   void usePendingSandboxSendStore.persist.rehydrate();
 }
@@ -464,13 +471,18 @@ export function readPendingSandboxSend(id: string): PendingSandboxSend | null {
  * separate mailbox register that hydration merges in, never part of it.
  */
 export function pendingSandboxSendRecordText(send: PendingSandboxSend): string {
-  const { retryRequest: _retryRequest, ...record } = pendingSandboxSendStorageRecord(send);
+  const { retryRequest: _retryRequest, ...record } =
+    pendingSandboxSendStorageRecord(send);
   return JSON.stringify(record);
 }
 
 /** Whether main's stored text `raw` holds this send's record, compared as stored. */
-export function pendingSandboxSendRecordMatches(raw: string | null, send: PendingSandboxSend): boolean {
-  const { retryRequest: _retryRequest, ...record } = pendingSandboxSendStorageRecord(send);
+export function pendingSandboxSendRecordMatches(
+  raw: string | null,
+  send: PendingSandboxSend,
+): boolean {
+  const { retryRequest: _retryRequest, ...record } =
+    pendingSandboxSendStorageRecord(send);
   return storedJsonEquals(raw, record);
 }
 
@@ -516,7 +528,8 @@ function durableSendMatches(
 ): boolean {
   if (
     stored === null ||
-    Object.hasOwn(stored, "landingSource") || Object.hasOwn(send, "landingSource") ||
+    Object.hasOwn(stored, "landingSource") ||
+    Object.hasOwn(send, "landingSource") ||
     (stored.ended === true) !== (send.ended === true) ||
     (stored.stopRequested === true) !== (send.stopRequested === true) ||
     JSON.stringify(stored.returnRequested ?? null) !==
@@ -987,7 +1000,11 @@ export const usePendingSandboxSendStore =
           const { sends } = get();
           if (!Object.hasOwn(sends, id)) return false;
           const send = sends[id];
-          if (Object.hasOwn(send, "landingSource") || send.returnRequested !== undefined) return false;
+          if (
+            Object.hasOwn(send, "landingSource") ||
+            send.returnRequested !== undefined
+          )
+            return false;
           const stage = readStagedSandbox(pendingSendSurfaceKey(id));
           if (
             !pendingDecision(send, "prepared", {

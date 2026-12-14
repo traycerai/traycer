@@ -186,7 +186,9 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     await runsSettled();
     expect(pendingDispatchInFlight(row.id)).toBe(true);
     expect(screen.queryByTestId("pending-sandbox-dispatch-retry")).toBeNull();
-    expect(servedPending(row)).toMatchObject({ dispatch: { status: "sending" } });
+    expect(servedPending(row)).toMatchObject({
+      dispatch: { status: "sending" },
+    });
 
     const runsBefore = markedRuns().length;
     await reloadFromMain();
@@ -301,7 +303,9 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     mount();
 
     await waitFor(() => {
-      expect(screen.getAllByTestId("pending-sandbox-dispatch-retry")).toHaveLength(2);
+      expect(
+        screen.getAllByTestId("pending-sandbox-dispatch-retry"),
+      ).toHaveLength(2);
     });
     expect(syncCount("retry-driver")).toBe(0);
     expect(writesTo(absent.retryKey)).toEqual([]);
@@ -322,7 +326,9 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    fireEvent.click(await screen.findByTestId("pending-sandbox-dispatch-retry"));
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
 
     await waitFor(() => {
       expect(writesTo(row.retryKey)).toEqual(["put-retry"]);

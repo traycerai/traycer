@@ -417,7 +417,9 @@ export interface LandingComposerActions {
 
 /** A desktop handoff opens its tab before the create and confirmation settle. */
 export type LandingStagedSandboxResult =
-  LandingPlacementRefusal | null | Promise<void>;
+  | LandingPlacementRefusal
+  | null
+  | Promise<void>;
 
 export interface LandingPlacementRefusal {
   readonly message: string;
@@ -884,7 +886,11 @@ export function useLandingComposerActions(
           ? {}
           : {
               // mutateAsync can point at a later render after the projection save.
-              issueCurrent: createIssueCheck(submitClient, hostId, issueCurrent),
+              issueCurrent: createIssueCheck(
+                submitClient,
+                hostId,
+                issueCurrent,
+              ),
             }),
         // A team owner is floored at `epic.create@1.3` by the create
         // mutation, so it never reaches a host that would strip it.
@@ -1892,7 +1898,9 @@ export function useLandingComposerActions(
           }
         };
         const ownerAtSend = ():
-          LandingOwnerTeam | null | Promise<LandingOwnerTeam | null> =>
+          | LandingOwnerTeam
+          | null
+          | Promise<LandingOwnerTeam | null> =>
           landingOwnerStateOf(attempt.draftId) === "settled"
             ? args.owner
             : ownerForCreate(activeHostId, args.owner);
@@ -2760,7 +2768,8 @@ export function useLandingComposerActions(
             .getState()
             .drafts.some((row) => row.id === desktop.draftId),
         sourceRuntime:
-          desktop !== undefined && draftRuntimeRegistry.hasRuntime(desktop.draftId),
+          desktop !== undefined &&
+          draftRuntimeRegistry.hasRuntime(desktop.draftId),
       });
       // Browser refusals return the message to the composer or Drafts. An
       // attachment refused because the task is still reaching the cloud then

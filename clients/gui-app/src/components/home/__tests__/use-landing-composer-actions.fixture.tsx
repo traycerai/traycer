@@ -98,9 +98,10 @@ const landingMocks = vi.hoisted(() => ({
     readonly method: string;
     readonly params: unknown;
   }>(),
-  draftBlobRequest: vi.fn<
-    (hostId: string, method: string, params: unknown) => Promise<unknown>
-  >(),
+  draftBlobRequest:
+    vi.fn<
+      (hostId: string, method: string, params: unknown) => Promise<unknown>
+    >(),
   getActiveHost: vi.fn(() => ({
     hostId: "host-landing",
     label: "Local",
@@ -253,10 +254,17 @@ export function holdRecordingDraftBlobClient(
     method: string,
     params: unknown,
     _options: unknown,
-  ) => recordRequest(method, params)) as HostRequester<HostRpcRegistry>["requestWithOptions"];
+  ) =>
+    recordRequest(
+      method,
+      params,
+    )) as HostRequester<HostRpcRegistry>["requestWithOptions"];
   return holdDraftMirrorSession({
     ...args,
-    client: withDraftTestRequestMethods({ request, requestWithOptions }) as never,
+    client: withDraftTestRequestMethods({
+      request,
+      requestWithOptions,
+    }) as never,
   });
 }
 
@@ -730,9 +738,4 @@ export function createdEpicIdFromRequests(): string {
   return epicId;
 }
 
-export {
-  landingMocks,
-  fixFileMocks,
-  pollMocks,
-  imageStoreMocks,
-};
+export { landingMocks, fixFileMocks, pollMocks, imageStoreMocks };
