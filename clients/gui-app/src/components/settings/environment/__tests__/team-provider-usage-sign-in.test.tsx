@@ -332,10 +332,13 @@ describe("team Providers usage sign-in", () => {
           ? {
               ...state,
               loginCapability: {
-                ...state.loginCapability,
-                token: state.loginCapability.token ?? null,
                 oauthArgs: [],
+                token: state.loginCapability?.token ?? null,
+                codePaste: state.loginCapability?.codePaste ?? null,
+                terminalLogin: state.loginCapability?.terminalLogin ?? null,
                 remoteSafe: {},
+                selfOpensBrowser:
+                  state.loginCapability?.selfOpensBrowser ?? null,
               },
               localSignIn: { status: "signed-out", needsSignIn: true },
             }
