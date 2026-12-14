@@ -1122,9 +1122,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     expect(tooltipTextNear(addRow)).toBe(
       "Antigravity does not support browser sign-in. Authenticate with its own CLI.",
     );
-    const terminalOption = within(scopeBar).getByText(
-      /Local sign-in on/i,
-    );
+    const terminalOption = within(scopeBar).getByText(/Local sign-in on/i);
     fireEvent.click(terminalOption);
 
     expect(await screen.findByText("term_srv")).toBeTruthy();
