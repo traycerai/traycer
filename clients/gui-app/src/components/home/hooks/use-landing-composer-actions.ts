@@ -1058,6 +1058,76 @@ export function useLandingComposerActions(
               : undefined,
           );
         };
+        // Main's confirmed source is consumed only through the guarded replace.
+        const placeConfirmedLandedEpic = (
+          settlement: DraftSubmissionSettlement,
+          accountId: string,
+        ): void => {
+          const source = confirmedSource;
+          const row = useLandingDraftStore
+            .getState()
+            .drafts.find((draft) => draft.id === attempt.draftId);
+          if (source === null || row === undefined || !ownsSubmittedRow())
+            return;
+          const witness: { state: "pre" | "consumed" | "uncertain" } = {
+            state: "pre",
+          };
+          const current = (): boolean =>
+            ownsSubmittedRow() &&
+            draftRuntimeRegistry.settlement(attempt).kind === settlement.kind;
+          const consumed = (): boolean =>
+            witness.state === "consumed" &&
+            sameSendingAccount() &&
+            accountWriteLifetimeCurrent(workspaceContext.lifetime) &&
+            !draftRuntimeRegistry.hasRuntime(attempt.draftId) &&
+            !useLandingDraftStore
+              .getState()
+              .drafts.some((draft) => draft.id === attempt.draftId);
+          const consume = () =>
+            consumeConfirmedLandingDraft({
+              row,
+              runtime,
+              attempt,
+              accountId,
+              source,
+              current,
+              witness,
+            });
+          const publish = (): void => {
+            markUntitledEpicTitlePending(epicId, epicTitle);
+            scheduleLandingImageReconcile();
+          };
+          const placed =
+            settlement.kind === "closed"
+              ? { kind: "missing" as const }
+              : tabCommandCoordinator.replaceDraftWithEpicGuarded({
+                  command: {
+                    draftId: attempt.draftId,
+                    epicId,
+                    epicTabId: tabId,
+                    epicName: epicTitle,
+                  },
+                  current,
+                  postConsumeCurrent: consumed,
+                  consume,
+                  consumptionState: () => witness.state,
+                  publishTaskMetadata: publish,
+                });
+          if (placed.kind === "veto" || placed.kind === "uncertain") return;
+          if (placed.kind === "missing") {
+            if (consume() !== "consumed" || !consumed()) return;
+            placeCreatedEpicInBackground(epicId, epicTitle);
+          }
+          if (!consumed()) return;
+          args.onCreated?.(epicId);
+          if (
+            placed.kind === "replaced" &&
+            placed.activate &&
+            consumed() &&
+            placementOwnedFocusedRoute(attempt.placement)
+          )
+            activateCreatedEpic();
+        };
         // A create reply and a successful deadline lookup must use the same placement.
         const placeLandedEpic = (
           settlement: DraftSubmissionSettlement,
@@ -1097,70 +1167,7 @@ export function useLandingComposerActions(
             confirmedAccountId !== null &&
             (asSent || settlement.kind === "closed")
           ) {
-            const source = confirmedSource;
-            const row = useLandingDraftStore
-              .getState()
-              .drafts.find((draft) => draft.id === attempt.draftId);
-            if (source === null || row === undefined || !ownsSubmittedRow())
-              return;
-            const witness: { state: "pre" | "consumed" | "uncertain" } = {
-              state: "pre",
-            };
-            const current = (): boolean =>
-              ownsSubmittedRow() &&
-              draftRuntimeRegistry.settlement(attempt).kind === settlement.kind;
-            const consumed = (): boolean =>
-              witness.state === "consumed" &&
-              sameSendingAccount() &&
-              accountWriteLifetimeCurrent(workspaceContext.lifetime) &&
-              !draftRuntimeRegistry.hasRuntime(attempt.draftId) &&
-              !useLandingDraftStore
-                .getState()
-                .drafts.some((draft) => draft.id === attempt.draftId);
-            const consume = () =>
-              consumeConfirmedLandingDraft({
-                row,
-                runtime,
-                attempt,
-                accountId: confirmedAccountId,
-                source,
-                current,
-                witness,
-              });
-            const publish = (): void => {
-              markUntitledEpicTitlePending(epicId, epicTitle);
-              scheduleLandingImageReconcile();
-            };
-            const placed =
-              settlement.kind === "closed"
-                ? { kind: "missing" as const }
-                : tabCommandCoordinator.replaceDraftWithEpicGuarded({
-                    command: {
-                      draftId: attempt.draftId,
-                      epicId,
-                      epicTabId: tabId,
-                      epicName: epicTitle,
-                    },
-                    current,
-                    postConsumeCurrent: consumed,
-                    consume,
-                    consumptionState: () => witness.state,
-                    publishTaskMetadata: publish,
-                  });
-            if (placed.kind === "veto" || placed.kind === "uncertain") return;
-            if (placed.kind === "missing") {
-              if (consume() !== "consumed" || !consumed()) return;
-              placeCreatedEpicInBackground(epicId, epicTitle);
-            }
-            if (!consumed()) return;
-            args.onCreated?.(epicId);
-            if (
-              placed.kind === "replaced" &&
-              placed.activate &&
-              consumed() &&
-              placementOwnedFocusedRoute(attempt.placement)
-            )
-              activateCreatedEpic();
+            placeConfirmedLandedEpic(settlement, confirmedAccountId);
             return;
           }
           args.onCreated?.(epicId);
@@ -1227,9 +1234,11 @@ export function useLandingComposerActions(
         };
 
         const ownsDeadline = landingSendHasDeadline(initialMessage !== null);
-        const deadline =
+        // A press that brought its own deadline keeps it; otherwise one starts here if owned.
+        const deadlineForSend = (): LandingSendDeadline | null =>
           args.deadline ??
           (ownsDeadline ? startLandingSendDeadline(now) : null);
+        const deadline = deadlineForSend();
         const desktopClearRequired =
           desktopLandingSends() || accountPreferencesServedByMainProcess();
         const repairSignal =
@@ -1297,11 +1306,13 @@ export function useLandingComposerActions(
             }
           })();
         };
-        if (ownsDeadline && deadline !== null) {
+        const armOwnedDeadline = (): void => {
+          if (!ownsDeadline || deadline === null) return;
           deadline.signal.addEventListener("abort", onDeadline, { once: true });
           if (deadline.pastDeadline()) deadline.expire();
           else if (deadline.signal.aborted) onDeadline();
-        }
+        };
+        armOwnedDeadline();
 
         const stopBeforeDispatch = (): void => {
           if (!finish()) return;
@@ -1827,12 +1838,16 @@ export function useLandingComposerActions(
             if (!createDispatched) launchIds.close();
           }
         };
+        const ownerAtSend = ():
+          | LandingOwnerTeam
+          | null
+          | Promise<LandingOwnerTeam | null> =>
+          landingOwnerStateOf(attempt.draftId) === "settled"
+            ? args.owner
+            : ownerForCreate(activeHostId, args.owner);
         let owner: LandingOwnerTeam | null | Promise<LandingOwnerTeam | null>;
         try {
-          owner =
-            landingOwnerStateOf(attempt.draftId) === "settled"
-              ? args.owner
-              : ownerForCreate(activeHostId, args.owner);
+          owner = ownerAtSend();
         } catch {
           ownerContinuationOwnsLaunch = true;
           stopBeforeDispatch();
@@ -2221,11 +2236,7 @@ export function useLandingComposerActions(
       let releaseAttemptUpload = (): void => {};
       const desktopAtPress =
         desktopLandingSends() || accountPreferencesServedByMainProcess();
-      const original = useLandingDraftStore
-        .getState()
-        .drafts.find((entry) => entry.id === draftId);
-      const originalEpoch =
-        original === undefined ? undefined : (original.ownershipEpoch ?? null);
+      const originalEpoch = draftOwnershipEpochAtPress(draftId);
       const attempt = runtime.startSubmission(
         captureSubmissionPlacement(draftId),
         (dispatched) => {
@@ -2285,12 +2296,7 @@ export function useLandingComposerActions(
       //    something to gain;
       //  - the negotiated minor, read at dispatch and failing closed.
       const plan = planAttachmentsByHash(editorContent);
-      if (
-        submitClient !== null &&
-        !plan.hasInlineHashedNode &&
-        plan.eligible.length > 0 &&
-        createAttachmentsByHashSupported(hostId, "epic.create")
-      ) {
+      if (submitClient !== null && byHashCreateWorthwhile(plan, hostId)) {
         dispatchByHashSubmission({
           args: exactArgs,
           attempt,
@@ -3679,6 +3685,28 @@ function buildRepoIdentifiers(
  * frame and with the draft left as it is: one that runs an older Traycer,
  * since nothing could be typed into its chat from here, then a team owner's.
  */
+/** The draft row's ownership epoch at the press; undefined when it has no row. */
+function draftOwnershipEpochAtPress(
+  draftId: string,
+): string | null | undefined {
+  const original = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
+  return original === undefined ? undefined : (original.ownershipEpoch ?? null);
+}
+
+/** Hashes are sent in place of bytes only when that saves something and the host takes them. */
+function byHashCreateWorthwhile(
+  plan: AttachmentsByHashPlan,
+  hostId: string,
+): boolean {
+  return (
+    !plan.hasInlineHashedNode &&
+    plan.eligible.length > 0 &&
+    createAttachmentsByHashSupported(hostId, "epic.create")
+  );
+}
+
 function refuseTaskHost(
   owner: LandingOwnerTeam | null,
   hostId: string,
