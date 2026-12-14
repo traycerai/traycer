@@ -1,6 +1,5 @@
 import {
   use,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -14,7 +13,12 @@ import {
   type ViewEyePress,
   type ViewEyeScope,
 } from "@/components/courier/courier-view-eye-scope";
+import {
+  useViewEyeWordsFit,
+  ViewEyeSlot,
+} from "@/components/courier/view-eye-slot";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import {
   useCourierViewEyeShown,
@@ -30,8 +34,11 @@ import {
   useNewBotsDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 
-/** How long the eye keeps its words after a press that switched the view. */
-export const VIEW_EYE_WORDS_AFTER_SWITCH_MS = 2000;
+/**
+ * How long after a press an eye drawn in the pressed one's place still takes
+ * its focus: a switch that left no eye hands nothing on to one drawn later.
+ */
+const VIEW_EYE_FOCUS_HANDOFF_MS = 2000;
 
 /**
  * The chat whose view the eye under its composer switches. The eye sits at
@@ -48,20 +55,10 @@ export function CourierViewEyeScope(props: {
 }): ReactNode {
   const { chatId, loaded, hasMessages } = props;
   const [rowEyes, setRowEyes] = useState(0);
-  const press = useRef<ViewEyePress>({ focusPending: false });
-  const [wordsUntil, setWordsUntil] = useState(0);
+  const press = useRef<ViewEyePress>({ focusUntil: 0 });
   const scope = useMemo(
-    () => ({
-      chatId,
-      loaded,
-      hasMessages,
-      rowEyes,
-      setRowEyes,
-      press,
-      wordsUntil,
-      setWordsUntil,
-    }),
-    [chatId, loaded, hasMessages, rowEyes, wordsUntil],
+    () => ({ chatId, loaded, hasMessages, rowEyes, setRowEyes, press }),
+    [chatId, loaded, hasMessages, rowEyes],
   );
   return (
     <CourierViewEyeScopeContext value={scope}>
@@ -118,8 +115,10 @@ export function CourierBareEyeRow(props: {
     return null;
   }
   return props.frame(
-    <div data-testid="courier-bare-eye-row" className="flex justify-end">
-      <ChatViewEye scope={scope} inRow={false} />
+    <div data-testid="courier-bare-eye-row" className="flex">
+      <ViewEyeSlot>
+        <ChatViewEye scope={scope} inRow={false} />
+      </ViewEyeSlot>
     </div>,
   );
 }
@@ -128,15 +127,7 @@ function ChatViewEye(props: {
   readonly scope: ViewEyeScope;
   readonly inRow: boolean;
 }): ReactNode {
-  const {
-    chatId,
-    loaded,
-    hasMessages,
-    setRowEyes,
-    press,
-    wordsUntil,
-    setWordsUntil,
-  } = props.scope;
+  const { chatId, loaded, hasMessages, setRowEyes, press } = props.scope;
   const shown = useCourierViewEyeShown(chatId, loaded, hasMessages);
   const detailed = useCourierDetailedView(chatId);
   const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
@@ -153,8 +144,6 @@ function ChatViewEye(props: {
     <ViewEye
       detailed={detailed}
       pressRef={press}
-      wordsUntil={wordsUntil}
-      setWordsUntil={setWordsUntil}
       onSwitch={(next) => {
         if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
         else setCourierDetailedView(chatId, next);
@@ -170,14 +159,11 @@ function ChatViewEye(props: {
  */
 export function NewBotsDetailedViewToggle(): ReactNode {
   const detailed = useNewBotsDetailedView();
-  const press = useRef<ViewEyePress>({ focusPending: false });
-  const [wordsUntil, setWordsUntil] = useState(0);
+  const press = useRef<ViewEyePress>({ focusUntil: 0 });
   return (
     <ViewEye
       detailed={detailed}
       pressRef={press}
-      wordsUntil={wordsUntil}
-      setWordsUntil={setWordsUntil}
       onSwitch={setNewBotsDetailedView}
     />
   );
@@ -186,113 +172,109 @@ export function NewBotsDetailedViewToggle(): ReactNode {
 /**
  * The switch between a chat's conversation (the focused view) and Detailed
  * view. At rest an eye only: plain in the focused view, pressed in Detailed
- * view. It opens to the left to the words naming the view the person is in
- * while the pointer is over it or it has keyboard focus, and for two seconds
- * after a press that switched the view, so the words confirm where the press
- * landed. Its name says what a press does. It is one button in both views,
- * so the focus stays on it across a switch.
+ * view. While the pointer is over it or it has keyboard focus it names the
+ * view the person is in: it opens to the left to those words where its slot
+ * has room for them (`ViewEyeSlot`), and shows them in a tooltip where it does
+ * not. A press follows the same rule. Its name says what a press does. It is
+ * one button in both views, so the focus stays on it across a switch.
  */
 function ViewEye(props: {
   readonly detailed: boolean;
   readonly pressRef: RefObject<ViewEyePress>;
-  /** Until when the words stay after the last press that switched. */
-  readonly wordsUntil: number;
-  readonly setWordsUntil: (until: number) => void;
   readonly onSwitch: (detailed: boolean) => void;
 }): ReactNode {
-  const { detailed, pressRef, wordsUntil, setWordsUntil, onSwitch } = props;
+  const { detailed, pressRef, onSwitch } = props;
   const motion = useMotionEnabled();
   const focusIntent = usePaneActivationFocusIntent();
   const [hovered, setHovered] = useState(false);
   const [focusVisible, setFocusVisible] = useState(false);
-  // An eye drawn in another's place right after a press keeps its words up to
-  // the same moment. Each press that switches restarts the two seconds.
-  const [justSwitched, setJustSwitched] = useState(
-    () => wordsUntil > Date.now(),
-  );
-  useEffect(() => {
-    const left = wordsUntil - Date.now();
-    if (left <= 0) return;
-    const timer = setTimeout(() => {
-      setJustSwitched(false);
-    }, left);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [wordsUntil]);
+  const wordsText = detailed ? "Detailed view" : "Focused view";
+  const button = useRef<HTMLButtonElement>(null);
+  const words = useRef<HTMLSpanElement>(null);
+  const wordsFit = useViewEyeWordsFit(button, words, wordsText);
   // The focus stays on the eye across a switch, whether it is this button or
   // one drawn in its place, and the card that takes the composer's place does
   // not take it on its next frame: the pane is told the person's focus is on
   // a control.
-  const button = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (!pressRef.current.focusPending) return;
-    pressRef.current.focusPending = false;
-    // Only right after the press: a switch that left no eye hands nothing on
-    // to an eye drawn later.
-    if (wordsUntil <= Date.now()) return;
+    const until = pressRef.current.focusUntil;
+    if (until === 0) return;
+    pressRef.current.focusUntil = 0;
+    if (until <= Date.now()) return;
     const node = button.current;
     if (node === null) return;
     node.focus({ preventScroll: true });
     focusIntent.mark(node, node.closest('[data-testid="chat-tile"]') ?? node);
-  }, [detailed, focusIntent, pressRef, wordsUntil]);
-  const open = hovered || focusVisible || justSwitched;
+  }, [detailed, focusIntent, pressRef]);
+  const named = hovered || focusVisible;
+  const open = named && wordsFit;
+  const tooltip = named && !wordsFit;
   return (
     // Finger-sized on touch: the row gives a 24px button no slop of its own.
     <span data-mobile-shell-touch-scope="" className="contents">
-      <Button
-        ref={button}
-        type="button"
-        variant="outline"
-        size="icon-pill"
-        aria-label={detailed ? "Leave detailed view" : "Detailed view"}
-        aria-pressed={detailed}
-        data-testid="courier-detailed-view-toggle"
-        data-open={open ? "true" : "false"}
-        // A finger's touch is no hover: on a phone the eye opens only after a
-        // tap that switched the view.
-        onPointerEnter={(event) => {
-          if (event.pointerType !== "touch") setHovered(true);
-        }}
-        onPointerLeave={() => {
-          setHovered(false);
-        }}
-        onFocus={(event) => {
-          setFocusVisible(focusIsVisible(event.currentTarget));
-        }}
-        // A key pressed on the eye is keyboard focus, which the browser now
-        // shows, even when the focus came by a mouse press with no new focus.
-        onKeyDown={() => {
-          setFocusVisible(true);
-        }}
-        onBlur={() => {
-          setFocusVisible(false);
-        }}
-        onClick={(event) => {
-          const from = event.currentTarget;
-          pressRef.current.focusPending =
-            from.ownerDocument.activeElement === from;
-          setWordsUntil(Date.now() + VIEW_EYE_WORDS_AFTER_SWITCH_MS);
-          onSwitch(!detailed);
-          setJustSwitched(true);
-        }}
+      <TooltipWrapper
+        label={wordsText}
+        open={tooltip}
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
       >
-        <Eye className="size-3.5" aria-hidden />
-        <span
-          aria-hidden
-          data-testid="courier-detailed-view-words"
-          className={cn(
-            "grid overflow-hidden whitespace-nowrap",
-            motion &&
-              "transition-[grid-template-columns,margin] duration-150 ease-out",
-            open ? "ml-1 grid-cols-[1fr]" : "ml-0 grid-cols-[0fr]",
-          )}
+        <Button
+          ref={button}
+          type="button"
+          variant="outline"
+          size="icon-pill"
+          aria-label={detailed ? "Leave detailed view" : "Detailed view"}
+          aria-pressed={detailed}
+          data-testid="courier-detailed-view-toggle"
+          data-open={open ? "true" : "false"}
+          // A finger's touch is no hover: on a phone the eye stays an eye.
+          onPointerEnter={(event) => {
+            if (event.pointerType !== "touch") setHovered(true);
+          }}
+          onPointerLeave={() => {
+            setHovered(false);
+          }}
+          onFocus={(event) => {
+            setFocusVisible(focusIsVisible(event.currentTarget));
+          }}
+          // A key pressed on the eye is keyboard focus, which the browser now
+          // shows, even when the focus came by a mouse press with no new focus.
+          onKeyDown={() => {
+            setFocusVisible(true);
+          }}
+          onBlur={() => {
+            setFocusVisible(false);
+          }}
+          onClick={(event) => {
+            const from = event.currentTarget;
+            pressRef.current.focusUntil =
+              from.ownerDocument.activeElement === from
+                ? Date.now() + VIEW_EYE_FOCUS_HANDOFF_MS
+                : 0;
+            onSwitch(!detailed);
+          }}
         >
-          <span className="min-w-0">
-            {detailed ? "Detailed view" : "Focused view"}
+          <Eye className="size-3.5" aria-hidden />
+          {/* Clips the words' full width, which it reports as its scroll
+              width: the room rule reads it while the eye is closed. */}
+          <span
+            ref={words}
+            aria-hidden
+            data-testid="courier-detailed-view-words"
+            className={cn(
+              "grid overflow-hidden whitespace-nowrap",
+              motion &&
+                "transition-[grid-template-columns] duration-150 ease-out",
+              open ? "grid-cols-[1fr]" : "grid-cols-[0fr]",
+            )}
+          >
+            <span className="min-w-0">
+              <span className="pl-1">{wordsText}</span>
+            </span>
           </span>
-        </span>
-      </Button>
+        </Button>
+      </TooltipWrapper>
     </span>
   );
 }
