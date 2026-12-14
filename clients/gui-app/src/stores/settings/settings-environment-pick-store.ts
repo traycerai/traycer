@@ -3,6 +3,7 @@ import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { create } from "zustand";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import {
   UNRESOLVED_PICK,
   type EnvironmentPick,
@@ -118,9 +119,25 @@ export const useSettingsEnvironmentPickStore =
 /** The configuration the Environment group shows in this window. */
 export function useEnvironmentPick(): EnvironmentPick {
   const hostId = useSettingsDefaultHostId(useEffectiveHostId());
-  return useSettingsEnvironmentPickStore(
-    (state) =>
-      state.pick ??
-      (state.defaultHostId === hostId ? state.defaultPick : UNRESOLVED_PICK),
+  return useSettingsEnvironmentPickStore((state) =>
+    resolveEnvironmentPick(state, hostId),
+  );
+}
+
+/** The Environment selection at a dispatch edge, before the window rerenders. */
+export function readEnvironmentPickSnapshot(): EnvironmentPick {
+  return resolveEnvironmentPick(
+    useSettingsEnvironmentPickStore.getState(),
+    readEffectiveHostIdSnapshot(),
+  );
+}
+
+function resolveEnvironmentPick(
+  state: SettingsEnvironmentPickState,
+  hostId: string | null,
+): EnvironmentPick {
+  return (
+    state.pick ??
+    (state.defaultHostId === hostId ? state.defaultPick : UNRESOLVED_PICK)
   );
 }

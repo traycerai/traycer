@@ -64,6 +64,7 @@ import {
   useProvidersListForClient,
 } from "@/hooks/providers/use-providers-list-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
   readHostReadiness,
   useReactiveHostReadiness,
@@ -98,7 +99,13 @@ import {
   usePersonalComputerScope,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
-import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
+import {
+  readEnvironmentPickSnapshot,
+  useEnvironmentPick,
+} from "@/stores/settings/settings-environment-pick-store";
+import { environmentPickValue } from "@/lib/settings-environment-pages";
+import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { providerRailStateWord } from "./provider-rail-state-word";
 
 import type { HostRpcRegistry } from "@/lib/host";
@@ -1576,7 +1583,7 @@ interface ScopedLocalSignInInput {
   readonly onInitialSignInOpened: () => void;
 }
 
-interface ScopedLocalSignInAttempt {
+interface ScopedLocalSignInRequest {
   readonly hostId: string;
   readonly hostName: string;
   readonly state: ProviderListState;
@@ -1585,9 +1592,14 @@ interface ScopedLocalSignInAttempt {
   readonly tab: ProviderTabKey;
 }
 
+interface ScopedLocalSignInAttempt extends ScopedLocalSignInRequest {
+  readonly pickValue: string;
+  readonly servingHostId: string | null;
+}
+
 interface ScopedLocalSignInContextValue {
   readonly attempt: ScopedLocalSignInAttempt | null;
-  readonly open: (attempt: ScopedLocalSignInAttempt) => void;
+  readonly open: (request: ScopedLocalSignInRequest) => void;
   readonly close: () => void;
 }
 
@@ -1600,6 +1612,8 @@ function ScopedLocalSignInOwner(props: {
 }): ReactNode {
   const { scope, children } = props;
   const pick = useEnvironmentPick();
+  const pickValue = environmentPickValue(pick);
+  const servingHostId = useEffectiveHostId();
   const selectedHostId = pick.kind === "local" ? pick.hostId : scope.hostId;
   const scopeUsable =
     isHostScopeUsable(scope.status) && !hostScopeNeedsUpdate(scope.host);
@@ -1621,15 +1635,17 @@ function ScopedLocalSignInOwner(props: {
       : null;
   if (active !== attempt) setAttempt(null);
   const open = useCallback(
-    (next: ScopedLocalSignInAttempt) => {
+    (next: ScopedLocalSignInRequest) => {
       if (
         scopeUsable &&
         scope.hostId === next.hostId &&
         selectedHostId === next.hostId
       )
-        setAttempt((current) => current ?? next);
+        setAttempt(
+          (current) => current ?? { ...next, pickValue, servingHostId },
+        );
     },
-    [scopeUsable, scope.hostId, selectedHostId],
+    [scopeUsable, scope.hostId, selectedHostId, pickValue, servingHostId],
   );
   const close = useCallback(() => setAttempt(null), []);
   const context = useMemo(
@@ -1651,6 +1667,21 @@ function ScopedLocalSignInOwner(props: {
         />
       )}
     </ScopedLocalSignInContext.Provider>
+  );
+}
+
+function scopedLocalSignInSelectionIsCurrent(
+  attempt: ScopedLocalSignInAttempt,
+): boolean {
+  const pick = readEnvironmentPickSnapshot();
+  const { pendingHostId } = useSettingsHostScopeStore.getState();
+  const { focusTargetHostId } = useProvidersFocusStore.getState();
+  return (
+    environmentPickValue(pick) === attempt.pickValue &&
+    (pendingHostId === null || pendingHostId === attempt.hostId) &&
+    (focusTargetHostId === null || focusTargetHostId === attempt.hostId) &&
+    (pick.kind === "local" ||
+      readEffectiveHostIdSnapshot() === attempt.servingHostId)
   );
 }
 
@@ -1715,6 +1746,7 @@ function ScopedLocalSignInDialog(props: {
               const currentReadiness = readHostReadiness(client);
               return (
                 readyRef.current &&
+                scopedLocalSignInSelectionIsCurrent(attempt) &&
                 currentReadiness.hostId === hostId &&
                 currentReadiness.canExecute &&
                 current !== undefined &&

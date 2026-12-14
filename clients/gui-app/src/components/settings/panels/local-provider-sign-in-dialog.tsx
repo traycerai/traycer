@@ -135,21 +135,13 @@ function LocalProviderBrowserLogin(
   const client = useHostClientForHostId(hostId);
   const isLocalHost = client?.getActiveHost()?.kind !== "remote";
   const openLink = useOpenLink();
-  const startAdmitted = useRef(false);
   const admitDispatch =
     beforeWrite === null ? undefined : () => beforeWrite(false, undefined);
   const startLogin = useProvidersStartLoginForClient(
     client,
     beforeWrite === null
       ? (admitScopedStart ?? undefined)
-      : async () => {
-          const admission = await beforeWrite(
-            !startAdmitted.current,
-            undefined,
-          );
-          startAdmitted.current = true;
-          return admission;
-        },
+      : () => beforeWrite(true, undefined),
   );
   const awaitLogin = useProvidersAwaitLoginForClient({
     client,
@@ -267,6 +259,7 @@ function LocalProviderTerminalLogin(
     props;
   const navigate = useNavigate();
   const [attempt, setAttempt] = useState(0);
+  const [allocationFailed, setAllocationFailed] = useState(false);
   const login = useLandingProviderStartTerminalLogin({
     providerId: state.providerId,
     hostId,
@@ -319,7 +312,14 @@ function LocalProviderTerminalLogin(
     },
   });
   const start = useEffectEvent(() => {
-    login.start(allocateLandingDraftId());
+    let draftId: string;
+    try {
+      draftId = allocateLandingDraftId();
+    } catch {
+      setAllocationFailed(true);
+      return;
+    }
+    login.start(draftId);
   });
   useLayoutEffect(() => {
     const controller = new AbortController();
@@ -330,7 +330,9 @@ function LocalProviderTerminalLogin(
     });
     return () => controller.abort(terminalDialogClosed());
   }, [attempt, lifetimeRef]);
-  const failure = login.error?.message;
+  const failure = allocationFailed
+    ? "Couldn't open a sign-in terminal."
+    : login.error?.message;
   const body =
     failure === undefined ? (
       <p className="flex items-center gap-2 text-ui-sm text-muted-foreground">
@@ -348,6 +350,7 @@ function LocalProviderTerminalLogin(
           disabled={!props.canRetry}
           onClick={() => {
             login.reset();
+            setAllocationFailed(false);
             setAttempt(attempt + 1);
           }}
         >
