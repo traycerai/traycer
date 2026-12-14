@@ -459,6 +459,79 @@ describe("undelivered sends on the desktop", () => {
     });
   });
 
+  it.each(["picking it", "Settings' Open terminal"] as const)(
+    "wakes an existing sandbox after %s while main refuses to retire the draft's hidden saved Open, which stays retired",
+    async (press) => {
+      const fs = new SwitchableFs();
+      const main = await start(null, fs);
+      const first = await openWindow(main, "w1");
+      const { startStagedTerminal } =
+        await import("@/components/composer/use-staged-sandbox-send");
+      const earlier = first.staged.useStagedSandboxStore;
+      earlier.getState().stage(COMPOSER_SURFACE, TARGET);
+      const hidden: Array<string | null> = [];
+      startStagedTerminal(COMPOSER_SURFACE, (fresh) => {
+        hidden.push(
+          earlier.getState().begin(COMPOSER_SURFACE, fresh, 1000, false),
+        );
+      });
+      expect(hidden).toEqual([expect.any(String)]);
+      await main.close();
+
+      const relaunched = await start(main.directory, fs);
+      const second = await openWindow(relaunched, "w1");
+      const after =
+        await import("@/components/composer/use-staged-sandbox-send");
+      const stages = second.staged.useStagedSandboxStore;
+      expect(
+        second.staged.savedComposerCreate(COMPOSER_SURFACE, null)
+          ?.clientRequestId,
+      ).toBe(hidden[0]);
+      const begun: Array<string | null> = [];
+      const wake = (fresh: boolean): void => {
+        begun.push(
+          stages.getState().begin(COMPOSER_SURFACE, fresh, 2000, false),
+        );
+      };
+      fs.failWrites = true;
+      try {
+        if (press === "picking it") {
+          await stages
+            .getState()
+            .pick(COMPOSER_SURFACE, RESTING_TARGET, SANDBOX_HOST);
+          expect(after.startStagedTerminal(COMPOSER_SURFACE, wake).kind).toBe(
+            "taken",
+          );
+        } else {
+          expect(
+            after.startPickedTerminal(COMPOSER_SURFACE, RESTING_TARGET, wake)
+              .kind,
+          ).toBe("taken");
+        }
+      } finally {
+        fs.failWrites = false;
+      }
+
+      expect(begun).toEqual([expect.any(String)]);
+      expect(begun[0]).not.toBe(hidden[0]);
+      expect(second.staged.readStagedSandbox(COMPOSER_SURFACE)).toMatchObject({
+        target: RESTING_TARGET,
+        openTerminal: true,
+      });
+      expect(
+        second.staged.savedComposerCreate(COMPOSER_SURFACE, null),
+      ).toBeNull();
+
+      // The next write main accepts retires the hidden Open there too.
+      stages.getState().report(COMPOSER_SURFACE, { stepAt: 3000 });
+      await relaunched.close();
+      const third = await openWindow(await start(main.directory, fs), "w1");
+      expect(
+        third.staged.savedComposerCreate(COMPOSER_SURFACE, null),
+      ).toBeNull();
+    },
+  );
+
   it("keeps a claimed send and its create key across a Chromium wipe and a relaunch", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const first = await openWindow(main, "w1");
