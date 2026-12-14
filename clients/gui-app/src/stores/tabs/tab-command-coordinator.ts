@@ -17,7 +17,6 @@ import {
   type ClosedHeaderTab,
 } from "@/lib/tab-recovery/history";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
-import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { v4 as uuidv4 } from "uuid";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { releaseOpenEpicSessionIfUnused } from "@/lib/registries/epic-session-registry";
@@ -31,6 +30,7 @@ import {
 import {
   isOpenLandingDraft,
   landingDraftLeftToMirror,
+  isLandingDraftEmpty,
   resumableLandingDraftId,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -1682,7 +1682,7 @@ export class TabCommandCoordinator {
         previousLayout.activeItemId === item.id &&
         !isTabCloseLocked(ref) &&
         draft !== undefined &&
-        isEmptyLandingDraftContent(draft.content)
+        isLandingDraftEmpty(draft)
       )
         replacement = ref;
     }
@@ -1782,7 +1782,7 @@ export class TabCommandCoordinator {
       const draft = useLandingDraftStore
         .getState()
         .drafts.find((candidate) => candidate.id === ref.id);
-      if (draft !== undefined && !isEmptyLandingDraftContent(draft.content))
+      if (draft !== undefined && !isLandingDraftEmpty(draft))
         recovery = {
           kind: "draft",
           draftId: draft.id,

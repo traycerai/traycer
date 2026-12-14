@@ -367,6 +367,12 @@ function restoreLandingDraft(
       : { workspaceSeedPending: draft.workspaceSeedPending }),
     id,
     content: draft.content,
+    ...(draft.wholeDraftAnnotations === undefined
+      ? {}
+      : {
+          wholeDraftAnnotations: draft.wholeDraftAnnotations,
+          wholeDraftOwnerId: draft.wholeDraftOwnerId ?? null,
+        }),
     selection: draft.selection,
     lastTouchedAt: draft.lastTouchedAt,
     settings: runSettingsKey === undefined ? draft.settings : null,

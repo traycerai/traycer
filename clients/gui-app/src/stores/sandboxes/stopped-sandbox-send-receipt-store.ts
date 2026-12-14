@@ -45,6 +45,7 @@ export type StoppedSandboxSendReceipt = ReceiptOutcome & {
   readonly userId: string | null;
   readonly epicId: string;
   readonly chatId?: string;
+  readonly returnChatHostId?: string;
   readonly returned: RestoredMessage;
   readonly existingSendIds: ReadonlySet<string>;
   readonly picks: Readonly<Record<string, ReceiptPick>>;
@@ -177,6 +178,14 @@ function recordReturnedSandboxSend(
     userId: send.userId,
     epicId: send.epicId,
     ...(send.request.kind === "message" ? { chatId: send.request.chatId } : {}),
+    ...(returned.kind === "chat" &&
+    send.request.kind === "message" &&
+    send.request.hostId !== undefined &&
+    send.request.browserAnnotations?.some(
+      (record) => record.source.kind === "canvas",
+    )
+      ? { returnChatHostId: send.request.hostId }
+      : {}),
     returned: restored,
     existingSendIds: new Set(
       Object.keys(usePendingSandboxSendStore.getState().sends),

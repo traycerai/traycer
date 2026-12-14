@@ -25,6 +25,7 @@ import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file
 import type { SandboxSetupDraftStage } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import {
   basePersistOptions,
@@ -70,6 +71,8 @@ export type PendingSandboxSendRequest =
   | {
       readonly kind: "message";
       readonly chatId: string;
+      /** Editor document before transport added the annotation crop atoms. */
+      readonly restoreContent?: JsonContent;
       readonly hostId?: string;
       readonly worktreeIntent?: WorktreeIntent | null;
       readonly browserAnnotations?: readonly BrowserAnnotationRecord[];
@@ -147,6 +150,8 @@ export interface PendingSandboxSend {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  /** Inline bytes from an ended create, held until the draft owns its images. */
+  readonly returnImageBytes?: readonly string[];
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /**
@@ -610,7 +615,7 @@ export function pendingSandboxSendPublished(send: PendingSandboxSend): boolean {
     saved.text === send.text &&
     isRecord(saved.request) &&
     saved.request.kind === send.request.kind &&
-    // Ending a dispatch replaces the original content with the prepared prompt.
+    // Ending a dispatch can replace the original content with the prepared prompt.
     (saved.ended === true ||
       JSON.stringify(saved.content) ===
         JSON.stringify(stripBase64ImageNodes(send.content)))
@@ -745,6 +750,26 @@ function dispatchAfterEvent(
   )
     return withoutWakeHold(dispatch);
   return dispatch;
+}
+
+function endedPrompt(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch | null,
+): Pick<PendingSandboxSend, "content" | "returnImageBytes"> {
+  const prepared = dispatch?.input.initialMessage?.content;
+  if (
+    prepared === undefined ||
+    send.request.kind !== "chat" ||
+    !send.request.browserAnnotations?.length
+  )
+    return { content: prepared ?? send.content };
+
+  // The prepared document appends the cards' crops. The editor can also
+  // contain the same image deliberately, even more than once.
+  const bytes = collectImageAtoms(prepared).flatMap((atom) =>
+    atom.b64content === null ? [] : [atom.b64content],
+  );
+  return { content: send.content, returnImageBytes: [...new Set(bytes)] };
 }
 
 export const usePendingSandboxSendStore =
@@ -1124,8 +1149,7 @@ export const usePendingSandboxSendStore =
                 ...sends,
                 [id]: {
                   ...send,
-                  content:
-                    dispatch?.input.initialMessage?.content ?? send.content,
+                  ...endedPrompt(send, dispatch),
                   settings: dispatch?.input.settings ?? send.settings,
                   dispatch: null,
                   ended: true,
@@ -1348,6 +1372,10 @@ registerExtraImageRootSource({
         send.delivery === null
           ? [
               ...blobHashesFromContent(send.content),
+              ...(send.request.kind === "message" &&
+              send.request.restoreContent !== undefined
+                ? blobHashesFromContent(send.request.restoreContent)
+                : []),
               ...(send.request.kind === "message" ||
               send.request.kind === "chat"
                 ? collectAnnotationImageHashes(

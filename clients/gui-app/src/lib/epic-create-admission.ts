@@ -101,7 +101,7 @@ export function teamCreateRejectionMessage(
 ): string | null {
   if (error instanceof HostMethodVersionUnsatisfiedError) {
     return error.requirement.method === "epic.create" &&
-      error.requirement.version.minor >= EPIC_CREATE_TEAM_OWNER_MINOR
+      error.requirement.version.minor === EPIC_CREATE_TEAM_OWNER_MINOR
       ? TEAM_CREATE_HOST_TOO_OLD
       : null;
   }

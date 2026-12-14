@@ -1,3 +1,4 @@
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   confirmPendingSandboxSendEpic,
   handPendingSandboxSend,
@@ -35,11 +36,21 @@ export interface LandingSandboxSendHandoff {
 
 /** Landing setup returns its destination with the message if create or attach fails. */
 export function handLandingSandboxSend(
-  input: Omit<PendingSandboxSendInput, "request" | "epicConfirmed">,
+  input: Omit<PendingSandboxSendInput, "request" | "epicConfirmed"> & {
+    readonly browserAnnotations?:
+      | readonly BrowserAnnotationRecord[]
+      | undefined;
+  },
 ): LandingSandboxSendHandoff | null {
+  const { browserAnnotations, ...pending } = input;
   const id = handPendingSandboxSend({
-    ...input,
-    request: { kind: "chat", parentId: null, placement: null },
+    ...pending,
+    request: {
+      kind: "chat",
+      parentId: null,
+      placement: null,
+      ...(browserAnnotations === undefined ? {} : { browserAnnotations }),
+    },
     epicConfirmed: false,
   });
   if (id === null) return null;

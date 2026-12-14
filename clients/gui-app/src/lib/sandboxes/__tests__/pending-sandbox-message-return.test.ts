@@ -7,13 +7,17 @@ import {
 } from "@/lib/drafts/unrecorded-prompt-handoff";
 import {
   pendingSandboxRecoveryDraftId,
+  resumePendingSandboxMessageReturn,
   returnPendingSandboxMessage,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   MESSAGE_CONTENT,
@@ -22,14 +26,42 @@ import {
 } from "./pending-send-fixtures";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
+const handoffMock = vi.hoisted(() => ({
+  build: vi.fn<typeof buildUnrecordedPromptHandoff>(),
+}));
+
+// The return checks the draft it gets back was saved, so the stand-in
+// installs the draft it reports, as the real handoff does.
 vi.mock("@/lib/drafts/unrecorded-prompt-handoff", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/drafts/unrecorded-prompt-handoff")
   >()),
-  buildUnrecordedPromptHandoff: vi.fn(),
+  buildUnrecordedPromptHandoff: async (
+    input: Parameters<typeof buildUnrecordedPromptHandoff>[0],
+  ) => {
+    const outcome = await handoffMock.build(input);
+    const { draftId } = outcome;
+    if (
+      draftId !== null &&
+      !useLandingDraftStore.getState().drafts.some((row) => row.id === draftId)
+    )
+      useLandingDraftStore.getState().installLandingDraft({
+        id: draftId,
+        content: input.content,
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        workspace: emptyLandingDraftWorkspaceSnapshot(),
+        closed: true,
+        returnedSandbox: null,
+        namedHostId: null,
+        durability: "saved",
+      });
+    return outcome;
+  },
 }));
 
-const handoff = vi.mocked(buildUnrecordedPromptHandoff);
+const handoff = handoffMock.build;
 
 interface Deferred<T> {
   readonly promise: Promise<T>;
@@ -278,6 +310,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
       complete: true,
       readsSettled: reads.promise,
+      lateImport: null,
     });
     await Promise.resolve();
     await Promise.resolve();
@@ -294,6 +327,59 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     release();
   });
 
+  it.each([
+    { reads: "bring the images", brought: true, attempts: 2 },
+    { reads: "miss an image", brought: false, attempts: 1 },
+  ])(
+    "tries the return again only when image reads that outlived the deadline $reads",
+    async ({ brought, attempts }) => {
+      const release = await ownedMessageSend({
+        kind: "message",
+        chatId: CHAT_ID,
+        browserAnnotations: [ANNOTATION],
+      });
+      const reads = deferred<boolean>();
+      handoff.mockImplementation(() =>
+        Promise.resolve(
+          handoff.mock.calls.length === 1
+            ? {
+                draftId: null,
+                complete: false,
+                readsSettled: reads.promise.then(() => undefined),
+                lateImport: reads.promise,
+              }
+            : {
+                draftId: pendingSandboxRecoveryDraftId(SEND_ID),
+                complete: true,
+                readsSettled: Promise.resolve(),
+                lateImport: null,
+              },
+        ),
+      );
+      usePendingSandboxSendStore.getState().beginReturn(SEND_ID, true, null);
+
+      expect(await resumePendingSandboxMessageReturn(SEND_ID)).toEqual({
+        kind: "none",
+      });
+      reads.resolve(brought);
+      await reads.promise;
+      if (brought)
+        await vi.waitFor(() =>
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
+        );
+      else {
+        // The return a miss would retry completes within a few turns.
+        for (let turn = 0; turn < 5; turn += 1)
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toBeDefined();
+      }
+      expect(handoff).toHaveBeenCalledTimes(attempts);
+      release();
+    },
+  );
+
   it("a background Stop (saveInDrafts) always takes the handoff, even for an empty composer", async () => {
     const release = await ownedMessageSend({
       kind: "message",
@@ -303,6 +389,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
       complete: true,
       readsSettled: Promise.resolve(),
+      lateImport: null,
     });
 
     const returned = await returnPendingSandboxMessage(SEND_ID, true, true);
@@ -335,6 +422,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
       complete: true,
       readsSettled: Promise.resolve(),
+      lateImport: null,
     });
     await first;
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
@@ -361,6 +449,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
       complete: true,
       readsSettled: Promise.resolve(),
+      lateImport: null,
     });
     await returning;
     release();
@@ -385,6 +474,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
       complete: true,
       readsSettled: Promise.resolve(),
+      lateImport: null,
     });
 
     const returned = await returnPendingSandboxMessage(SEND_ID, false, true);
@@ -414,6 +504,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
       complete: true,
       readsSettled: Promise.resolve(),
+      lateImport: null,
     });
 
     const returned = await returnPendingSandboxMessage(SEND_ID, false, true);

@@ -49,7 +49,9 @@ import {
   stoppedAddAgentLine,
   stoppedSandboxLine,
 } from "@/lib/sandboxes/sandbox-strings";
-import { draftTabIntent } from "@/lib/tab-navigation";
+import { draftTabIntent, resourceEpicTabIntent } from "@/lib/tab-navigation";
+import { isMobileApp } from "@/lib/mobile-app";
+import { v4 as uuidv4 } from "uuid";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   type StagedSandbox,
@@ -103,6 +105,47 @@ function dismissReceipt(id: string): void {
 
 /** The app owns background receipts so closing a task cannot hide its returned draft. */
 export function StoppedSandboxSendReceipts(): ReactNode {
+  const router = use(CommandPaletteRouterContext);
+  useEffect(() => {
+    if (!isMobileApp() || router === null) return;
+    return useStoppedSandboxSendReceiptStore.subscribe((state, before) => {
+      for (const receipt of Object.values(state.receipts)) {
+        if (
+          Object.hasOwn(before.receipts, receipt.id) ||
+          receipt.returned.kind !== "chat" ||
+          receipt.returnChatHostId === undefined ||
+          receipt.userId !== (useAuthStore.getState().profile?.userId ?? null)
+        )
+          continue;
+        router.navigateToTabIntent(
+          resourceEpicTabIntent({
+            epicId: receipt.epicId,
+            tabId: null,
+            name: undefined,
+            focus: {
+              focusedAt: undefined,
+              focusArtifactId: undefined,
+              focusAgentPublicId: undefined,
+              focusThreadId: undefined,
+              migrationSource: undefined,
+            },
+            preparation: {
+              kind: "open-tile",
+              gesture: "explicit",
+              node: {
+                type: "chat",
+                id: receipt.returned.chatId,
+                instanceId: uuidv4(),
+                hostId: receipt.returnChatHostId,
+                name: "Agent",
+              },
+            },
+            includeNestedFocus: true,
+          }),
+        );
+      }
+    });
+  }, [router]);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const receipts = useStoppedSandboxSendReceiptStore(
     useShallow((state) =>

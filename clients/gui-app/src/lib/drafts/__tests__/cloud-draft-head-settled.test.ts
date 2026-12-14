@@ -292,7 +292,7 @@ describe("cloudDraftHeadSettled", () => {
     releaseCloudDraftHeadRead(summary);
     expect(cloudDraftHeadSettled(summary)).toBe(false);
 
-    settleCloudDraftHeadWithoutApply(summary);
+    settleCloudDraftHeadWithoutApply(summary, false);
     releaseCloudDraftHeadRead(summary);
     expect(cloudDraftHeadSettled(summary)).toBe(true);
   });
@@ -312,7 +312,7 @@ describe("cloudDraftHeadSettled", () => {
     const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
     expect(cloudDraftHeadSettled(summary)).toBe(false);
 
-    settleCloudDraftHeadWithoutApply(summary);
+    settleCloudDraftHeadWithoutApply(summary, false);
 
     expect(landingIds()).toEqual([]);
     expect(cloudDraftHeadSettled(summary)).toBe(true);
@@ -324,7 +324,7 @@ describe("cloudDraftHeadSettled", () => {
   it("replaces the row's record when a read of a new sha begins", () => {
     const older = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
     const newer = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_TWO);
-    settleCloudDraftHeadWithoutApply(older);
+    settleCloudDraftHeadWithoutApply(older, false);
     expect(cloudDraftHeadSettled(older)).toBe(true);
 
     beginCloudDraftHeadRead(newer);
@@ -345,7 +345,7 @@ describe("cloudDraftHeadSettled", () => {
     const listener = vi.fn<AbandonListener>();
     const unsubscribe = subscribeCloudDraftHeadAbandoned(listener);
 
-    settleCloudDraftHeadWithoutApply(early);
+    settleCloudDraftHeadWithoutApply(early, false);
     unsubscribe();
 
     expect(listener).toHaveBeenCalledTimes(1);
@@ -368,7 +368,7 @@ describe("cloudDraftHeadSettled", () => {
     const unsubscribe = subscribeCloudDraftHeadAbandoned(listener);
     beginCloudDraftHeadRead(early);
 
-    settleCloudDraftHeadWithoutApply(early);
+    settleCloudDraftHeadWithoutApply(early, false);
     unsubscribe();
 
     expect(listener).not.toHaveBeenCalled();
@@ -391,7 +391,7 @@ describe("cloudDraftHeadSettled", () => {
     beginCloudDraftHeadRead(early);
     expect(cloudDraftHeadSettled(later)).toBe(true);
 
-    settleCloudDraftHeadWithoutApply(early);
+    settleCloudDraftHeadWithoutApply(early, false);
     unsubscribeKept();
 
     expect(gone).not.toHaveBeenCalled();
@@ -413,7 +413,7 @@ describe("cloudDraftHeadSettled", () => {
     const unsubscribe = subscribeCloudDraftHeadAbandoned(listener);
     beginCloudDraftHeadRead(reading);
 
-    settleCloudDraftHeadWithoutApply(refused);
+    settleCloudDraftHeadWithoutApply(refused, false);
     unsubscribe();
 
     expect(listener).not.toHaveBeenCalled();
@@ -432,7 +432,7 @@ describe("cloudDraftHeadSettled", () => {
     // Advances the record's stamp from null to 9.
     expect(cloudDraftHeadSettled(withPublishedAt(unpublished, 9))).toBe(true);
 
-    settleCloudDraftHeadWithoutApply(unpublished);
+    settleCloudDraftHeadWithoutApply(unpublished, false);
     unsubscribe();
 
     expect(listener).not.toHaveBeenCalled();
@@ -600,7 +600,7 @@ describe("a listing older than the record", () => {
       summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE),
       5,
     );
-    settleCloudDraftHeadWithoutApply(newer);
+    settleCloudDraftHeadWithoutApply(newer, false);
 
     expect(cloudDraftHeadSettled(stale)).toBe(true);
     beginCloudDraftHeadRead(stale);
@@ -657,7 +657,7 @@ describe("a listing older than the record", () => {
       summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_THREE),
       12,
     );
-    settleCloudDraftHeadWithoutApply(settled);
+    settleCloudDraftHeadWithoutApply(settled, false);
 
     expect(cloudDraftHeadSettled(newer)).toBe(false);
     beginCloudDraftHeadRead(newer);
@@ -678,7 +678,7 @@ describe("a listing older than the record", () => {
       summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE),
       null,
     );
-    settleCloudDraftHeadWithoutApply(settled);
+    settleCloudDraftHeadWithoutApply(settled, false);
 
     expect(cloudDraftHeadSettled(unknown)).toBe(false);
     beginCloudDraftHeadRead(unknown);
@@ -696,7 +696,7 @@ describe("a listing older than the record", () => {
       summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE),
       5,
     );
-    settleCloudDraftHeadWithoutApply(settled);
+    settleCloudDraftHeadWithoutApply(settled, false);
 
     expect(cloudDraftHeadSettled(other)).toBe(false);
     beginCloudDraftHeadRead(other);
@@ -716,7 +716,7 @@ describe("a listing older than the record", () => {
       withPublishedAt(summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_THREE), 8),
       3,
     );
-    settleCloudDraftHeadWithoutApply(settled);
+    settleCloudDraftHeadWithoutApply(settled, false);
 
     expect(cloudDraftHeadSettled(later)).toBe(false);
     beginCloudDraftHeadRead(later);
@@ -768,7 +768,7 @@ describe("a listing older than the record", () => {
       summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE),
       9,
     );
-    settleCloudDraftHeadWithoutApply(retracted);
+    settleCloudDraftHeadWithoutApply(retracted, false);
     expect(cloudDraftHeadSettled(retracted)).toBe(true);
 
     expect(cloudDraftHeadSettled(republished)).toBe(false);
@@ -788,7 +788,7 @@ describe("a listing older than the record", () => {
       summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE),
       5,
     );
-    settleCloudDraftHeadWithoutApply(settled);
+    settleCloudDraftHeadWithoutApply(settled, false);
 
     expect(cloudDraftHeadSettled(settled)).toBe(true);
     expect(cloudDraftHeadSettled(earlierListing)).toBe(true);
@@ -816,7 +816,7 @@ describe("a listing older than the record", () => {
     // record settles at 5, the publication the refusal answers for, so the
     // intermediate head (7) is no longer stale and the republication (9) is
     // read again.
-    settleCloudDraftHeadWithoutApply(first);
+    settleCloudDraftHeadWithoutApply(first, false);
     expect(cloudDraftHeadSettled(intermediate)).toBe(false);
     expect(cloudDraftHeadSettled(first)).toBe(true);
     expect(cloudDraftHeadSettled(republished)).toBe(false);
@@ -840,7 +840,7 @@ describe("a listing older than the record", () => {
       summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_TWO),
       7,
     );
-    settleCloudDraftHeadWithoutApply(later);
+    settleCloudDraftHeadWithoutApply(later, false);
 
     expect(cloudDraftHeadSettled(earlierListing)).toBe(true);
     expect(cloudDraftHeadSettled(between)).toBe(true);
@@ -855,7 +855,7 @@ describe("a listing older than the record", () => {
       withPublishedAt(summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE), 5),
       9,
     );
-    settleCloudDraftHeadWithoutApply(settled);
+    settleCloudDraftHeadWithoutApply(settled, false);
 
     expect(cloudDraftHeadSettled(earlier)).toBe(true);
     beginCloudDraftHeadRead(earlier);
@@ -962,7 +962,7 @@ describe("cloudDraftHeadReading", () => {
     const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
     beginCloudDraftHeadRead(summary);
 
-    settleCloudDraftHeadWithoutApply(summary);
+    settleCloudDraftHeadWithoutApply(summary, false);
 
     expect(cloudDraftHeadReading(summary)).toBe(false);
     expect(cloudDraftHeadSettled(summary)).toBe(true);
@@ -1014,7 +1014,7 @@ describe("a settle is guarded by the head", () => {
     const newer = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_TWO);
     beginCloudDraftHeadRead(newer);
 
-    settleCloudDraftHeadWithoutApply(older);
+    settleCloudDraftHeadWithoutApply(older, false);
 
     expect(cloudDraftHeadReading(newer)).toBe(true);
     expect(cloudDraftHeadSettled(older)).toBe(false);
@@ -1025,9 +1025,9 @@ describe("a settle is guarded by the head", () => {
     const older = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
     const newer = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_TWO);
     beginCloudDraftHeadRead(newer);
-    settleCloudDraftHeadWithoutApply(older);
+    settleCloudDraftHeadWithoutApply(older, false);
 
-    settleCloudDraftHeadWithoutApply(newer);
+    settleCloudDraftHeadWithoutApply(newer, false);
 
     expect(cloudDraftHeadReading(newer)).toBe(false);
     expect(cloudDraftHeadSettled(newer)).toBe(true);
@@ -1037,9 +1037,9 @@ describe("a settle is guarded by the head", () => {
   it("keeps a settled newer head when an older head settles after it", () => {
     const older = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
     const newer = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_TWO);
-    settleCloudDraftHeadWithoutApply(newer);
+    settleCloudDraftHeadWithoutApply(newer, false);
 
-    settleCloudDraftHeadWithoutApply(older);
+    settleCloudDraftHeadWithoutApply(older, false);
 
     expect(cloudDraftHeadSettled(newer)).toBe(true);
     expect(cloudDraftHeadSettled(older)).toBe(false);
@@ -1049,10 +1049,10 @@ describe("a settle is guarded by the head", () => {
     const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
     expect(cloudDraftHeadSettled(summary)).toBe(false);
 
-    settleCloudDraftHeadWithoutApply(summary);
+    settleCloudDraftHeadWithoutApply(summary, false);
     expect(cloudDraftHeadSettled(summary)).toBe(true);
 
-    settleCloudDraftHeadWithoutApply(summary);
+    settleCloudDraftHeadWithoutApply(summary, false);
     expect(cloudDraftHeadSettled(summary)).toBe(true);
     expect(cloudDraftHeadReading(summary)).toBe(false);
   });
@@ -1133,7 +1133,7 @@ describe("abandonCloudDraftHeadRead", () => {
     const listener = vi.fn<AbandonListener>();
     subscribeCloudDraftHeadAbandoned(listener);
     beginCloudDraftHeadRead(summary);
-    settleCloudDraftHeadWithoutApply(summary);
+    settleCloudDraftHeadWithoutApply(summary, false);
 
     abandonCloudDraftHeadRead(summary, "released");
 
@@ -1835,7 +1835,7 @@ describe("noteCloudDraftHeadHost", () => {
       // The same digest is listed again at 9 while the read of 5 is in flight:
       // the record's stamp advances, and the refusal then answers for 5 only.
       expect(cloudDraftHeadSettled(headAtNine)).toBe(true);
-      settleCloudDraftHeadWithoutApply(headAtFive);
+      settleCloudDraftHeadWithoutApply(headAtFive, false);
 
       expect(cloudDraftHeadSettled(headAtFive)).toBe(true);
       expect(sources.count()).toBe(0);
@@ -1937,7 +1937,7 @@ describe("noteCloudDraftHeadHost", () => {
       beginCloudDraftHeadRead(summary);
       noteCloudDraftHeadHost(summary, SECOND_HOST_ID);
 
-      settleCloudDraftHeadWithoutApply(summary);
+      settleCloudDraftHeadWithoutApply(summary, false);
 
       expect(cloudDraftHeadSettled(summary)).toBe(true);
       expect(sources.count()).toBe(0);
@@ -2038,7 +2038,7 @@ describe("noteCloudDraftHeadHost", () => {
       // a host of the row, whatever the read goes on to decide.
       beginCloudDraftHeadRead(headA);
       noteCloudDraftHeadHost(headA, SECOND_HOST_ID);
-      settleCloudDraftHeadWithoutApply(headA);
+      settleCloudDraftHeadWithoutApply(headA, false);
 
       expect(cloudDraftHeadSettled(headA)).toBe(true);
       expect(sources.count()).toBe(0);

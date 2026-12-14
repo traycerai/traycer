@@ -31,9 +31,11 @@ import { useUnsyncedCloseDialog } from "@/components/layout/dialogs/use-unsynced
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { discardEpicDeviceCopyOnClose } from "@/lib/registries/epic-session-registry";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  isLandingDraftEmpty,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 
 export interface CloseTabFlow {
   readonly requestCloseTab: (tab: HeaderTab) => void;
@@ -528,5 +530,5 @@ function isOnlyBlankStartPage(tab: HeaderTab): boolean {
   const draft = useLandingDraftStore
     .getState()
     .drafts.find((candidate) => candidate.id === tab.id);
-  return draft !== undefined && isEmptyLandingDraftContent(draft.content);
+  return draft !== undefined && isLandingDraftEmpty(draft);
 }

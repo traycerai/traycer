@@ -6,10 +6,14 @@ import {
 } from "@traycer-clients/shared/cloud-chat/bytes";
 import {
   decodeDraftHeadDocument,
+  decodeDraftHeadDocumentV11,
   DRAFT_HEAD_DOCUMENT_CORRUPTION_MESSAGES,
   type DraftHeadDocumentCorruptionReason,
 } from "@traycer/protocol/persistence/draft/document";
-import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
+import type {
+  DraftComposerHeadV11,
+  DraftHeadReaderRecord,
+} from "@traycer/protocol/persistence/draft/schemas";
 
 /**
  * Byte-pipe read of a published draft head. Same digest-before-parse
@@ -23,6 +27,7 @@ export interface ReadCloudDraftOptions {
 }
 
 export type CloudDraftReadOutcome =
+  | { readonly kind: "whole"; readonly record: DraftComposerHeadV11 }
   | { readonly kind: "ok"; readonly record: DraftHeadReaderRecord }
   | { readonly kind: "unpublished" }
   | {
@@ -69,6 +74,10 @@ export async function readCloudDraft(
   const decoded = decodeDraftHeadDocument(outcome.head);
   if (decoded.status === "corrupt") {
     if (decoded.reason === "schema-rejected") {
+      const whole = decodeDraftHeadDocumentV11(outcome.head);
+      if (whole.status === "ok") {
+        return { kind: "whole", record: whole.record };
+      }
       return {
         kind: "needs-newer-app",
         message: decoded.message,

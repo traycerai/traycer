@@ -1,7 +1,13 @@
 import {
+  installPoolWholeDraft,
+  whenWholeDraftMatchesSave,
+  reconcilePoolWholeDrafts,
+} from "@/lib/drafts/save-unsent-whole-draft";
+import {
   desktopLandingSends,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
+import { resolvePoolTierHostClient } from "@/lib/host/binding-host-client";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -9,6 +15,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { DraftComposerHeadV11 } from "@traycer/protocol/persistence/draft/schemas";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { createHostCloudChatReadPort } from "@/lib/chats/cloud-chat-read-port";
 import {
@@ -35,8 +42,10 @@ import {
   noteCloudDraftHeadHost,
   readDesktopDraftMirrorAccountLifetime,
   releaseCloudDraftHeadRead,
+  reopenCloudDraftHead,
   reserveCloudDraftIngestFence,
   reserveCloudDraftSweepFence,
+  settleCloudDraftHead,
   settleCloudDraftHeadWithoutApply,
   subscribeCloudDraftHeadAbandoned,
   subscribeDraftMirrorSessions,
@@ -83,7 +92,10 @@ function guardMaySkip(summary: CloudChatSummary): boolean {
 const MAX_HEAD_READ_ATTEMPTS = 3;
 const HEAD_READ_RETRY_BASE_MS = 2_000;
 
-/** Read published drafts owned by other hosts. */
+/**
+ * Computer sessions receive their own rows through `drafts.subscribe`.
+ * The pool has no subscription, so its reader must ingest its own heads.
+ */
 export function useCloudDraftsIngest(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
@@ -167,8 +179,10 @@ export function useCloudDraftsIngest(
       `${cloudDraftHeadKey(summary)}@${summary.publishedAt ?? "unpublished"}`;
     const heads = directory.chats.filter(
       (chat) =>
-        chat.ownerHostId !== hostId &&
-        (hostId !== POOL_HOST_ID || !hasDraftMirrorSession(chat.ownerHostId)),
+        chat.ownerHostId === POOL_HOST_ID ||
+        (chat.ownerHostId !== hostId &&
+          (hostId !== POOL_HOST_ID ||
+            !hasDraftMirrorSession(chat.ownerHostId))),
     );
     const bulkIngest = heads.length > MAX_CLOUD_DRAFT_HEAD_READS;
     // A replica whose row the directory no longer lists was deleted on its
@@ -223,6 +237,7 @@ export function useCloudDraftsIngest(
       // A dropped mirror ends its coordinator record there, so a later
       // listing of the same head is read again; no memory here to release.
       sweepAbsentCloudDraftMirrors(hostId, listed, fenceSeq);
+      reconcilePoolWholeDrafts(listed, fenceSeq);
       // An own row the directory no longer lists is the owner host's to
       // settle (delete if unchanged, re-mint if edited): nudge its mounted
       // session with a flush so it probes the cloud, once per snapshot.
@@ -324,6 +339,60 @@ export function useCloudDraftsIngest(
         );
         pendingTimers.add(timer);
       };
+      const finishWholeRead = async (
+        head: DraftComposerHeadV11,
+        owner: string | null,
+        attempt: number,
+      ): Promise<void> => {
+        if (
+          owner === null ||
+          owner !== currentDraftBlobOwnerId() ||
+          !accountIsCurrent()
+        ) {
+          dropCancelledClaim();
+          return;
+        }
+        try {
+          const install = await installPoolWholeDraft({
+            poolClient:
+              hostId === POOL_HOST_ID
+                ? client
+                : resolvePoolTierHostClient(client),
+            draftId: summary.identity.chatId,
+            head,
+            answeredStamp: null,
+            owner,
+            signal: scope.signal,
+            stillCurrent: () =>
+              readIsCurrent() &&
+              accountIsCurrent() &&
+              !cloudDraftListingSuperseded(summary),
+          });
+          if (!readIsCurrent()) return;
+          // A race is not an answer about this head: the claim is released
+          // and the next delivery of the listing reads it again. A head held
+          // by unsaved local changes is read again once they are undone or
+          // saved.
+          if (install === "installed") {
+            settleCloudDraftHead(summary, {
+              mirrorId: summary.identity.chatId,
+              imageHashes: head.portable.blobHashes,
+            });
+          } else if (install === "refused") {
+            settleCloudDraftHeadWithoutApply(summary, true);
+          } else if (install === "held") {
+            settleCloudDraftHeadWithoutApply(summary, false);
+            whenWholeDraftMatchesSave(summary.identity.chatId, () =>
+              reopenCloudDraftHead(summary),
+            );
+          } else {
+            releaseCloudDraftHeadRead(summary);
+          }
+          settle();
+        } catch (error: unknown) {
+          failAttempt(attempt, error, "apply");
+        }
+      };
       const finishAdmittedRead = async (
         outcome: CloudDraftReadOutcome,
         attempt: number,
@@ -332,6 +401,18 @@ export function useCloudDraftsIngest(
           | { readonly readIsCurrent: () => boolean },
       ): Promise<void> => {
         if (!readIsCurrent()) return;
+        if (
+          outcome.kind === "whole" &&
+          summary.ownerHostId === POOL_HOST_ID &&
+          summary.isOwnedByViewer
+        ) {
+          const owner =
+            "readOwner" in readAdmission
+              ? readAdmission.readOwner
+              : currentDraftBlobOwnerId();
+          await finishWholeRead(outcome.record, owner, attempt);
+          return;
+        }
         // A SETTLED refusal - unpublished, corrupt, needs-newer-app - is
         // settled in the coordinator rather than retried: it is terminal for
         // THIS head, and a head that later publishes arrives under a new
@@ -348,11 +429,16 @@ export function useCloudDraftsIngest(
         // the change that resolves the precedence - a row of the viewer's
         // published, retracted or re-owned - is itself a directory change,
         // so the delivery that carries it is the right time to ask.
-        if (outcome.kind !== "ok") {
+        // Only a whole head can belong to the pool. An ordinary document
+        // under that owner must never enter a computer's replica path.
+        if (outcome.kind !== "ok" || summary.ownerHostId === POOL_HOST_ID) {
           if (outcome.kind === "ambiguous-identity") {
             releaseCloudDraftHeadRead(summary);
           } else {
-            settleCloudDraftHeadWithoutApply(summary);
+            settleCloudDraftHeadWithoutApply(
+              summary,
+              outcome.kind !== "unpublished",
+            );
           }
           settle();
           return;

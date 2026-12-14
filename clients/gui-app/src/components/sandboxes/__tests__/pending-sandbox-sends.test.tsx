@@ -98,7 +98,10 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { untilClockless } from "@/__tests__/until-clockless";
 import * as landingImageStore from "@/lib/composer/landing-image-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
-import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
+import {
+  foldAnnotationCards,
+  HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS,
+} from "@/lib/drafts/unrecorded-prompt-handoff";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -174,8 +177,16 @@ import {
 } from "@/stores/epics/new-conversation-modal-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
+  landingDraftImageHashes,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { v4 as uuidv4 } from "uuid";
+import { StoppedSandboxSendReceipts } from "@/components/sandboxes/stopped-sandbox-send-receipts";
+import { returnPendingSandboxMessage } from "@/lib/sandboxes/pending-sandbox-send";
+import { setMobileApp } from "@/lib/mobile-app";
+import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
+import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
+import type { TabActivationIntent } from "@/lib/tab-navigation";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
@@ -3051,6 +3062,186 @@ describe("a send recovered without its message going back to a task", () => {
     ).toBeUndefined();
   });
 
+  it("saves a recovered web canvas capture as one whole draft that a reload or a duplicated tab never doubles or installs into a free composer", async () => {
+    installFreshIndexedDb();
+    onTestFinished(resetDraftBlobTransportForTests);
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7]),
+    );
+    const capture: CanvasAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: uuidv4(),
+      source: {
+        kind: "canvas",
+        artifactId: uuidv4(),
+        artifactTitle: "Board",
+        boardPath: "board.html",
+        canvasPage: null,
+      },
+      capturedAt: 1,
+      comment: "Check this element",
+      counts: { elements: 0, regions: 1, strokes: 0 },
+      elements: [],
+      imageFileName: "crop.png",
+      imageHash: hash,
+      droppedElementCount: 0,
+    };
+    const seedRecovered = () =>
+      seed({
+        ...SEEDED,
+        phase: "creating",
+        created: false,
+        send: {
+          epicConfirmed: false,
+          request: {
+            kind: "chat",
+            parentId: null,
+            placement: null,
+            browserAnnotations: [capture],
+          },
+        },
+      });
+    seedRecovered();
+    mountDriverWithReceipts();
+
+    await sendRecovered();
+    const toastId = `sandbox-stopped:${SEND_ID}`;
+    await waitFor(() => {
+      expect(toastSpies.activeReceiptToasts.has(toastId)).toBe(true);
+    });
+    const shown = toastSpies.activeReceiptToasts.get(toastId);
+    if (shown === undefined) throw new Error("expected the receipt's toast");
+    const view = render(shown.content);
+    expect(view.container.textContent).toContain(SAVED_LINE);
+    const [draft] = useLandingDraftStore.getState().drafts;
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    expect(draft.wholeDraftAnnotations).toEqual([capture]);
+    expect(draft.content).toEqual(MESSAGE_CONTENT);
+    expect(landingLiveImageRootHashes().has(hash)).toBe(true);
+    expect(readNewConversationAnnotations("epic-1")).toEqual([]);
+
+    fireEvent.click(
+      within(view.container).getByRole("button", { name: "Open draft" }),
+    );
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(draft.id);
+
+    await act(async () => {
+      await useLandingDraftStore.persist.rehydrate();
+    });
+    seedRecovered();
+    mountDriverWithReceipts();
+    await sendRecovered();
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    expect(useLandingDraftStore.getState().drafts[0]?.id).toBe(draft.id);
+    expect(readNewConversationAnnotations("epic-1")).toEqual([]);
+  });
+
+  it("navigates the installed phone to the chat and host a canvas message returned to, and a web tab does not navigate", async () => {
+    installFreshIndexedDb();
+    onTestFinished(resetDraftBlobTransportForTests);
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7]),
+    );
+    const capture: CanvasAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: uuidv4(),
+      source: {
+        kind: "canvas",
+        artifactId: uuidv4(),
+        artifactTitle: "Board",
+        boardPath: "board.html",
+        canvasPage: null,
+      },
+      capturedAt: 1,
+      comment: "Check this element",
+      counts: { elements: 0, regions: 1, strokes: 0 },
+      elements: [],
+      imageFileName: "crop.png",
+      imageHash: hash,
+      droppedElementCount: 0,
+    };
+    const chatId = uuidv4();
+    const intents: TabActivationIntent[] = [];
+    const router: KeybindingRouter = {
+      getPathname: () => "/",
+      navigateHome: () => undefined,
+      navigateSettings: () => undefined,
+      navigateToEpic: () => undefined,
+      navigateToEpicTab: () => undefined,
+      navigateToEpicList: () => undefined,
+      navigateSettingsSection: () => undefined,
+      navigateToTabIntent: (intent) => {
+        intents.push(intent);
+      },
+      goBack: () => undefined,
+      goForward: () => undefined,
+      isHistoryNavAvailable: () => false,
+      canGoBack: () => false,
+      canGoForward: () => false,
+    };
+    const mountReceipts = (): void => {
+      render(
+        <CommandPaletteRouterContext.Provider value={router}>
+          <StoppedSandboxSendReceipts />
+        </CommandPaletteRouterContext.Provider>,
+      );
+    };
+    const returnMessage = async (
+      id: string,
+      kind: "chat" | "landing-draft",
+    ): Promise<void> => {
+      usePendingSandboxSendStore.getState().add(
+        pendingSend({
+          id,
+          request: {
+            kind: "message",
+            chatId,
+            hostId: SANDBOX_HOST,
+            browserAnnotations: [capture],
+          },
+        }),
+      );
+      const owner = holdPendingSandboxSendOwnership(id);
+      expect(await owner.ready).toBe(true);
+      expect(await returnPendingSandboxMessage(id, false, true)).toMatchObject({
+        kind,
+      });
+      owner.release();
+    };
+
+    const webSendId = uuidv4();
+    const phoneSendId = uuidv4();
+    mountReceipts();
+    await returnMessage(webSendId, "landing-draft");
+    expect(
+      useStoppedSandboxSendReceiptStore.getState().receipts[webSendId]
+        ?.returnChatHostId,
+    ).toBeUndefined();
+    expect(intents).toEqual([]);
+
+    cleanup();
+    useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
+    setMobileApp(true);
+    onTestFinished(() => setMobileApp(false));
+    mountReceipts();
+    await returnMessage(phoneSendId, "chat");
+
+    expect(
+      useStoppedSandboxSendReceiptStore.getState().receipts[phoneSendId],
+    ).toMatchObject({ returnChatHostId: SANDBOX_HOST });
+    expect(intents).toHaveLength(1);
+    expect(intents[0]).toMatchObject({
+      kind: "open-epic",
+      epicId: "epic-1",
+      preparation: {
+        kind: "open-tile",
+        node: { type: "chat", id: chatId, hostId: SANDBOX_HOST },
+      },
+    });
+  });
+
   it("keeps the recovered line when the boot restores another draft's sandbox as a composer stage, and Open draft still opens its draft", async () => {
     seed({
       ...SEEDED,
@@ -4498,10 +4689,10 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     const hash = await putAndEnd(landingImageStore.startImageWrite(), bytes);
     return {
       kind: "browser-annotation",
-      annotationId: "capture-1",
+      annotationId: uuidv4(),
       source: {
         kind: "canvas",
-        artifactId: "board-1",
+        artifactId: uuidv4(),
         artifactTitle: "Board",
         boardPath: "board.html",
         canvasPage: null,
@@ -4516,6 +4707,15 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     };
   }
 
+  function captureRequest(capture: BrowserAnnotationRecord) {
+    return {
+      kind: "chat" as const,
+      parentId: null,
+      placement: null,
+      browserAnnotations: [capture],
+    };
+  }
+
   function seedCapture(
     capture: BrowserAnnotationRecord,
     provision: boolean,
@@ -4523,14 +4723,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     seed({
       ...SEEDED,
       ...(provision ? { phase: "creating" as const, created: false } : {}),
-      send: {
-        request: {
-          kind: "chat",
-          parentId: null,
-          placement: null,
-          browserAnnotations: [capture],
-        },
-      },
+      send: { request: captureRequest(capture) },
     });
   }
 
@@ -4555,6 +4748,149 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       Buffer.from(IMAGE_BYTES).toString("base64"),
     );
   });
+
+  it.each(["card only", "repeated editor images"] as const)(
+    "returns the editor document after a lost capture reply, reload and rested wake (%s)",
+    async (scenario) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      const capture = await capturedMessage("png");
+      const names = scenario === "card only" ? [] : ["first.png", "second.png"];
+      const images = names.map((fileName) => ({
+        type: "imageAttachment",
+        attrs: {
+          id: uuidv4(),
+          fileName,
+          mimeType: "image/png",
+          hash: capture.imageHash,
+        },
+      }));
+      seed({
+        ...SEEDED,
+        send: {
+          request: captureRequest(capture),
+          content: {
+            type: "doc",
+            content: [...(MESSAGE_CONTENT.content ?? []), ...images],
+          },
+        },
+      });
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 5 },
+      });
+      mocks.createChatError = new Error("The reply was lost.");
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const first = mount();
+      await untilLanded(
+        () =>
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch
+            ?.status === "uncertain",
+      );
+      expect(
+        imageNodes(sentMessage().content).map((node) => node.attrs?.b64content),
+      ).toEqual(
+        Array.from({ length: names.length + 1 }, () =>
+          Buffer.from(IMAGE_BYTES).toString("base64"),
+        ),
+      );
+      first.unmount();
+      await reloadPendingSandboxStores();
+      if (scenario === "card only") {
+        // The saved create is now the only source for the missing crop.
+        const read = vi.spyOn(landingImageStore, "getImageBytes");
+        read.mockResolvedValue(undefined);
+        onTestFinished(() => read.mockRestore());
+      }
+      answerSandboxRows(
+        [
+          sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: SANDBOX_HOST,
+            state: "suspended",
+            environmentId: PERSONAL_ENVIRONMENT_ID,
+          }),
+        ],
+        Date.now() + 120_000,
+      );
+      mocks.wake.mockResolvedValue({ kind: "rested" });
+      mount();
+      fireEvent.click(
+        await screen.findByTestId("pending-sandbox-dispatch-retry"),
+      );
+      await untilLanded(
+        () =>
+          !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
+      );
+      const [draft] = useLandingDraftStore.getState().drafts;
+      expect(draft.wholeDraftAnnotations).toEqual([capture]);
+      expect(
+        imageNodes(draft.content).map((image) => image.attrs?.fileName),
+      ).toEqual(names);
+      if (scenario === "card only")
+        expect(
+          foldAnnotationCards(draft.content, [capture]).content?.slice(-2),
+        ).toMatchObject([
+          {
+            type: "paragraph",
+            content: [{ text: "Check this element — Board — board.html" }],
+          },
+          { type: "imageAttachment", attrs: { hash: capture.imageHash } },
+        ]);
+    },
+  );
+
+  it.each(["throws", "drops"] as const)(
+    "reports a refused canvas Cancel when storage %s the withdrawal and lets the person try again",
+    async (mode) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      const capture = await capturedMessage("png");
+      seedCapture(capture, false);
+      answerHost(SANDBOX_HOST, CODEX_UNAVAILABLE);
+      mount();
+      const cancel = await screen.findByRole("button", {
+        name: "Cancel the message",
+      });
+      const key = recordMapStorageKey(
+        persistKey(STORE_KEYS.pendingSandboxSend),
+        SEND_ID,
+      );
+      const write = localStorage.setItem.bind(localStorage);
+      const refused = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((name, value) => {
+          if (name !== key || !value.includes('"returnRequested"'))
+            write(name, value);
+          else if (mode === "throws")
+            throw new DOMException("full", "QuotaExceededError");
+        });
+      try {
+        fireEvent.click(cancel);
+        expect(
+          screen.getByText(
+            "Couldn't return your message. It is still kept here.",
+          ),
+        ).toBeDefined();
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID].returnRequested,
+        ).toBeUndefined();
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      } finally {
+        refused.mockRestore();
+      }
+      fireEvent.click(
+        screen.getByRole("button", { name: "Cancel the message" }),
+      );
+      await untilLanded(
+        () =>
+          !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
+      );
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.map((row) => row.wholeDraftAnnotations),
+      ).toEqual([[capture]]);
+      expect(createChatCalls()).toEqual([]);
+    },
+  );
 
   it("retries a pending capture after its crop read stops responding", async () => {
     const capture = await capturedMessage("png");
@@ -4643,6 +4979,8 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
   it("returns a failed sandbox create's capture to the original owner's task draft across reload and sign-in", async () => {
     const restoreLocks = installImmediateExclusiveLocks();
     onTestFinished(restoreLocks);
+    setMobileApp(true);
+    onTestFinished(() => setMobileApp(false));
     const capture = await capturedMessage("png");
     seedCapture(capture, true);
     mocks.createSandbox.mockResolvedValue(CREDITS_REFUSED);
@@ -4683,11 +5021,11 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
     act(() => userSignedIn());
     expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
-    expect(landingLiveImageRootHashes().has(capture.imageHash)).toBe(true);
+    expect(landingLiveImageRootHashes()).toContain(capture.imageHash);
   });
 
   it.each(["Save in Drafts", "occupied task draft"] as const)(
-    "keeps the crop, caption and source when returning through %s",
+    "returns the capture and its editable records whole through %s",
     async (destination) => {
       const restoreLocks = installImmediateExclusiveLocks();
       onTestFinished(restoreLocks);
@@ -4739,16 +5077,13 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
         );
       if (recovered === undefined) throw new Error("Missing recovered draft");
       expect(recovered.closed).toBe(true);
-      expect(
-        imageNodes(recovered.content).map((node) => node.attrs?.hash),
-      ).toEqual([capture.imageHash]);
-      const caption = composerDisplayPlainText(recovered.content);
-      expect(caption).toContain(
-        destination === "Save in Drafts"
-          ? "Check this element — Details — https://example.test/details"
-          : "Check this element — Board — board.html",
+      expect(recovered.wholeDraftAnnotations).toEqual([capture]);
+      expect(landingDraftImageHashes(recovered)).toEqual([capture.imageHash]);
+      expect(landingLiveImageRootHashes()).toContain(capture.imageHash);
+      expect(imageNodes(recovered.content)).toEqual([]);
+      expect(composerDisplayPlainText(recovered.content)).toBe(
+        composerDisplayPlainText(MESSAGE_CONTENT),
       );
-      expect(caption).toContain("The capture is kept as an image.");
       if (destination === "occupied task draft")
         expect(
           useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
@@ -4818,11 +5153,10 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
           !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
       );
       if (failure === "timed-out") held.resolve(undefined);
-      expect(
-        recovered().map((draft) =>
-          imageNodes(draft.content).map((node) => node.attrs?.hash),
-        ),
-      ).toEqual([[hash]]);
+      expect(recovered().map((draft) => draft.wholeDraftAnnotations)).toEqual([
+        [capture],
+      ]);
+      expect(landingLiveImageRootHashes().has(hash)).toBe(true);
     },
   );
 

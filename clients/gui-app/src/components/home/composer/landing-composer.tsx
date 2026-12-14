@@ -40,6 +40,8 @@ import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 
+import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
@@ -272,14 +274,25 @@ function landingDraftReadyToSend(args: {
   readonly attachmentPending: boolean;
   readonly workspaceCanStart: boolean;
   readonly hasSubmittableContent: boolean;
-}): boolean {
-  return (
+  readonly submitBlocked: boolean;
+  readonly cataloguePending: boolean;
+  readonly staged: StagedSandbox | null;
+  readonly stagedOwnerId: string | null;
+}) {
+  const canSubmitCaptured =
     !args.isSubmitting &&
     !args.ownerReadPending &&
     !args.attachmentPending &&
     args.workspaceCanStart &&
-    args.hasSubmittableContent
-  );
+    args.hasSubmittableContent;
+  return {
+    canSubmitCaptured,
+    canSubmit:
+      canSubmitCaptured &&
+      !args.submitBlocked &&
+      !args.cataloguePending &&
+      !capturedChatSendPending(args.staged, args.stagedOwnerId),
+  };
 }
 
 /**
@@ -676,6 +689,7 @@ function ComputerLandingComposer(
       return {
         generation: draft?.generation ?? 0,
         content: draft?.content ?? null,
+        annotations: draft?.wholeDraftAnnotations,
         settings: draft?.settings ?? null,
         workspace: draft?.workspace ?? null,
         closed: draft?.closed ?? null,
@@ -690,6 +704,7 @@ function ComputerLandingComposer(
     if (landingEditMark.generation <= seen.generation) return;
     const substantive =
       landingEditMark.content !== seen.content ||
+      landingEditMark.annotations !== seen.annotations ||
       landingEditMark.settings !== seen.settings ||
       landingEditMark.workspace !== seen.workspace ||
       landingEditMark.closed !== seen.closed;
@@ -868,7 +883,10 @@ function ComputerLandingComposer(
   );
   const mutationsDisabled = isSubmitting;
 
-  const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
+  const browserAnnotations = landingEditMark.annotations;
+  const hasSubmittableContent =
+    contentIsSubmittable(runtimeState.content) ||
+    Boolean(browserAnnotations?.length);
   const sendHeld = useSendHeld(draftId);
   // An idea fills the box only while it is empty and free to edit - no send
   // in flight, held or stamped from elsewhere - as the person's own edit,
@@ -1170,18 +1188,17 @@ function ComputerLandingComposer(
     stagedAhead: workspaceGate.stagedAhead,
     defaultAccountReady,
   });
-  const canSubmitCaptured = landingDraftReadyToSend({
+  const { canSubmitCaptured, canSubmit } = landingDraftReadyToSend({
     isSubmitting,
     ownerReadPending: actions.ownerReadPending,
     attachmentPending,
     workspaceCanStart,
     hasSubmittableContent,
+    submitBlocked,
+    cataloguePending: stagedCatalogueNotice !== null,
+    staged: stagedNow,
+    stagedOwnerId,
   });
-  const canSubmit =
-    canSubmitCaptured &&
-    !submitBlocked &&
-    stagedCatalogueNotice === null &&
-    !capturedChatSendPending(stagedNow, stagedOwnerId);
 
   // A send on a staged sandbox (the sandboxes plan). Phase 2 resets the
   // draft's workspace to the new host's, which starts empty, then resubmits it
@@ -1480,6 +1497,10 @@ function ComputerLandingComposer(
         !writePressEnded(press) &&
         readStagedSandbox(composerSurfaceKey) === staged &&
         signedInUserId() === account &&
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId)
+          ?.wholeDraftAnnotations === browserAnnotations &&
         JSON.stringify(toolbarStore.getState().values) === settingsKey &&
         generation.stillCurrent();
 
@@ -1530,6 +1551,7 @@ function ComputerLandingComposer(
                 epicId,
                 content,
                 ...landingDraftSetupFields(draftId),
+                browserAnnotations,
                 // The send carries its draft's marker, so whoever gives the
                 // message back makes the same New task or factory of it.
                 ...markerField(introDraftMarker(draftId)),
@@ -1562,6 +1584,7 @@ function ComputerLandingComposer(
     },
     [
       actions,
+      browserAnnotations,
       captureSetupTaskOrigin,
       composerSurfaceKey,
       draftId,
@@ -1630,6 +1653,7 @@ function ComputerLandingComposer(
           ? { onCreated: captureSetupTaskOrigin(staged) }
           : {}),
         editor: editorRef.current,
+        browserAnnotations,
         slashCatalog: pickerStore.getState().knownSlashCommands,
         toolbar,
         owner: introDraftOwnerNow(draftId, placementOwner),
@@ -1648,6 +1672,7 @@ function ComputerLandingComposer(
     },
     [
       actions,
+      browserAnnotations,
       captureSetupTaskOrigin,
       canSubmit,
       draftId,
@@ -1814,6 +1839,65 @@ function ComputerLandingComposer(
     [mutationsDisabled],
   );
 
+  function renderSubmissionNotices() {
+    return (
+      <>
+        {stagedSend.line}
+        <ComposerHostNotice
+          notice={hostNotice}
+          pendingNotice={stagedCatalogueNotice}
+          onDismiss={dismissHostNotice}
+        />
+        <LandingTeamChatLine owner={owner} />
+        <ComposerUploadProgressNotice progress={actions.attachmentUpload} />
+        {profileEligibility.disabled ? (
+          <ProfileDisabledBanner
+            profileLabel={profileEligibility.profileLabel}
+            enablePending={profileEligibility.enablePending}
+            onEnableProfile={profileEligibility.enableProfile}
+            onChooseProfile={() => {
+              toggleActiveModelPicker();
+            }}
+          />
+        ) : null}
+        {profileEligibility.disabled ? null : (
+          <LandingReauthBanner
+            gate={reauthGate}
+            hostId={resolvedHostId}
+            onContinueOnAmbient={() =>
+              commitProfileSelection(toolbarStore, null)
+            }
+          />
+        )}
+        {!profileEligibility.disabled &&
+        !reauthGate.signedOut &&
+        rateLimitPrompt.kind === "visible" ? (
+          <ProfileRateLimitSwitchBanner
+            key={rateLimitPrompt.warningKey}
+            harnessId={harnessId}
+            providerId={rateLimitPrompt.providerId}
+            severity={rateLimitPrompt.severity}
+            limitedFamilies={rateLimitPrompt.limitedFamilies}
+            current={rateLimitPrompt.current}
+            profiles={rateLimitPrompt.profiles}
+            destinations={rateLimitPrompt.destinations}
+            primaryTarget={rateLimitPrompt.primaryTarget}
+            probeTarget={rateLimitPrompt.probeTarget}
+            // The composer's resolved host (pin, else effective), matching
+            // the `hostId` this surface hands `ComposerBody` below - so the
+            // usage sidecar / R-key refresh reads the machine the turn will
+            // actually run on.
+            runTargetHostId={resolvedHostId}
+            onSwitchProfile={onSwitchRateLimitedProfile}
+            affectedChatCount={0}
+            onSwitchProfileForTask={noopSwitchProfileForTask}
+            onDismiss={rateLimitPrompt.dismiss}
+          />
+        ) : null}
+      </>
+    );
+  }
+
   return (
     <ComposerStagedSurfaceKeyProvider surfaceKey={composerSurfaceKey}>
       {prestart.connection}
@@ -1843,62 +1927,7 @@ function ComputerLandingComposer(
         }
         toolbarLayout={isMobile ? "collapsed" : "full"}
         expansion={composerExpansion}
-        topBanner={
-          <>
-            {stagedSend.line}
-            <ComposerHostNotice
-              notice={hostNotice}
-              pendingNotice={stagedCatalogueNotice}
-              onDismiss={dismissHostNotice}
-            />
-            <LandingTeamChatLine owner={owner} />
-            <ComposerUploadProgressNotice progress={actions.attachmentUpload} />
-            {profileEligibility.disabled ? (
-              <ProfileDisabledBanner
-                profileLabel={profileEligibility.profileLabel}
-                enablePending={profileEligibility.enablePending}
-                onEnableProfile={profileEligibility.enableProfile}
-                onChooseProfile={() => {
-                  toggleActiveModelPicker();
-                }}
-              />
-            ) : null}
-            {profileEligibility.disabled ? null : (
-              <LandingReauthBanner
-                gate={reauthGate}
-                hostId={resolvedHostId}
-                onContinueOnAmbient={() =>
-                  commitProfileSelection(toolbarStore, null)
-                }
-              />
-            )}
-            {!profileEligibility.disabled &&
-            !reauthGate.signedOut &&
-            rateLimitPrompt.kind === "visible" ? (
-              <ProfileRateLimitSwitchBanner
-                key={rateLimitPrompt.warningKey}
-                harnessId={harnessId}
-                providerId={rateLimitPrompt.providerId}
-                severity={rateLimitPrompt.severity}
-                limitedFamilies={rateLimitPrompt.limitedFamilies}
-                current={rateLimitPrompt.current}
-                profiles={rateLimitPrompt.profiles}
-                destinations={rateLimitPrompt.destinations}
-                primaryTarget={rateLimitPrompt.primaryTarget}
-                probeTarget={rateLimitPrompt.probeTarget}
-                // The composer's resolved host (pin, else effective), matching
-                // the `hostId` this surface hands `ComposerBody` below - so the
-                // usage sidecar / R-key refresh reads the machine the turn will
-                // actually run on.
-                runTargetHostId={resolvedHostId}
-                onSwitchProfile={onSwitchRateLimitedProfile}
-                affectedChatCount={0}
-                onSwitchProfileForTask={noopSwitchProfileForTask}
-                onDismiss={rateLimitPrompt.dismiss}
-              />
-            ) : null}
-          </>
-        }
+        topBanner={renderSubmissionNotices()}
         draftsControl={
           <ComposerDraftsControl
             scope={{ surface: "landing", activeDraftId: draftId }}
@@ -1913,6 +1942,9 @@ function ComputerLandingComposer(
         attachmentsStrip={
           <LandingComposerAttachmentStrip
             content={runtimeState.content}
+            annotations={browserAnnotations}
+            draftId={draftId}
+            annotationsReadOnly={mutationsDisabled}
             onRemoveImage={handleRemoveImage}
             hostId={resolvedHostId}
           />
@@ -2080,6 +2112,9 @@ function landingDraftSetupFields(
  * exists to catch.
  */
 export function LandingComposerAttachmentStrip(props: {
+  readonly draftId?: string | null;
+  readonly annotations?: readonly BrowserAnnotationRecord[] | undefined;
+  readonly annotationsReadOnly?: boolean;
   readonly content: JsonContent;
   readonly onRemoveImage: (id: string) => void;
   readonly hostId: string | null;
@@ -2101,12 +2136,29 @@ export function LandingComposerAttachmentStrip(props: {
   // The tab host can retain this composer after hiding its surface. Drop the
   // image leases so only visible consumers keep a shared fetch foreground.
   if (!visible) return null;
+  const { draftId } = props;
+  const onRemoveAnnotation =
+    typeof draftId !== "string" || props.annotationsReadOnly
+      ? null
+      : (id: string) =>
+          useLandingDraftStore
+            .getState()
+            .removeWholeDraftAnnotation(draftId, id);
   return (
     <AttachmentStrip
       content={props.content}
       onRemoveImage={props.onRemoveImage}
       fetcher={fetcher}
       sessionObjectUrl={sessionObjectUrl}
+      leadingAttachments={props.annotations?.map((record) => (
+        <BrowserAnnotationCard
+          key={record.annotationId}
+          record={record}
+          onRemove={onRemoveAnnotation}
+          imageFetcher={fetcher}
+          sessionObjectUrl={sessionObjectUrl}
+        />
+      ))}
     />
   );
 }

@@ -79,6 +79,7 @@ import {
   type ImageBytes,
 } from "@/lib/attachments/image-bytes";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
+import { appendAnnotationCropReferences } from "@/lib/composer/annotation-image-atoms";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import {
   DEFAULT_IMAGE_MIME_TYPE,
@@ -174,6 +175,12 @@ export interface PromptHandoffOutcome {
   readonly complete: boolean;
   /** Settles once every image read this handoff started has finished. */
   readonly readsSettled: Promise<void>;
+  /**
+   * When the image reads outlived the deadline: whether the import they
+   * finished brought every image, so another try can use the bytes it
+   * stored. `null` on every other path, where another try would end the same.
+   */
+  readonly lateImport: Promise<boolean> | null;
 }
 
 /**
@@ -214,8 +221,7 @@ export async function buildUnrecordedPromptHandoff(args: {
   /**
    * The prompt's annotation sidecar, or `[]` for a source that has none.
    * Required rather than defaulted, so a new handoff site has to decide - the
-   * draft this builds is the LAST copy of the text, and it cannot carry the
-   * sidecar at all.
+   * recovery either carries these records or accounts for their omission.
    */
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly reason: string;
@@ -237,13 +243,21 @@ export async function buildUnrecordedPromptHandoff(args: {
    * saved; `"in-memory"` for one whose copy is already gone.
    */
   readonly durability: LandingDraftDurability;
+  /** Only a recovery born whole may publish annotation records. */
+  readonly wholeDraftOwnerId?: string | null;
   /** A caller retaining the source can retry without publishing a partial draft. */
   readonly requireComplete?: boolean;
 }): Promise<PromptHandoffOutcome> {
   // Started BEFORE the race and held afterwards, whichever leg wins. The race
   // bounds how long the handoff waits; it does not cancel anything, so this
   // promise is the only remaining owner of whatever the import allocates.
-  const pending = resolveHandoffImages(args.content, args.readHashImage);
+  const whole = args.wholeDraftOwnerId !== undefined;
+  // Resolve the crops under the same reservation as the document images.
+  // Only the sidecar keeps them after import, so they render and send once.
+  const withCrops = whole
+    ? appendAnnotationCropReferences(args.content, args.browserAnnotations)
+    : args.content;
+  const pending = resolveHandoffImages(withCrops, args.readHashImage);
   const fallback = (cause: DroppedImageCause) =>
     args.requireComplete === true
       ? Promise.resolve(null)
@@ -266,13 +280,16 @@ export async function buildUnrecordedPromptHandoff(args: {
       // the only code that would have released it - so an outstanding charge
       // would sit against this window's image budget for the rest of the
       // session, refusing later pastes for bytes nothing references.
-      const readsSettled = pending.then((outcome) => {
-        if (outcome.kind === "imported") outcome.result.reservation.release();
+      const lateImport = pending.then((outcome) => {
+        if (outcome.kind !== "imported") return false;
+        outcome.result.reservation.release();
+        return outcome.droppedInline === 0;
       });
+      const readsSettled = lateImport.then(() => undefined);
       // Awaited INSIDE the try on purpose: a rejection from the text-only path
       // must reach the catch below, not escape to the caller.
       const draftId = await fallback("timed-out");
-      return { draftId, readsSettled, complete: false };
+      return { draftId, readsSettled, complete: false, lateImport };
     }
     if (raced.kind === "failed") throw raced.error;
     // A budget refusal, not a read failure - the words are still here and the
@@ -280,16 +297,39 @@ export async function buildUnrecordedPromptHandoff(args: {
     // than throwing.
     if (raced.kind === "refused") {
       const draftId = await fallback("capacity");
-      return { draftId, readsSettled: Promise.resolve(), complete: false };
+      return {
+        draftId,
+        readsSettled: Promise.resolve(),
+        complete: false,
+        lateImport: null,
+      };
     }
     try {
       const complete =
-        raced.droppedInline === 0 && args.browserAnnotations.length === 0;
+        raced.droppedInline === 0 &&
+        (whole || args.browserAnnotations.length === 0);
       if (args.requireComplete === true && !complete)
-        return { draftId: null, readsSettled: Promise.resolve(), complete };
+        return {
+          draftId: null,
+          readsSettled: Promise.resolve(),
+          complete,
+          lateImport: null,
+        };
       const draftId = installHandoffDraft({
         recovery: args.recovery,
-        content: raced.result.content,
+        ...(whole
+          ? {
+              whole: {
+                wholeDraftAnnotations: args.browserAnnotations,
+                wholeDraftOwnerId: args.wholeDraftOwnerId,
+              },
+            }
+          : {}),
+        content: importedPromptContent(
+          args.content,
+          withCrops,
+          raced.result.content,
+        ),
         stillCurrent: args.stillCurrent,
         returnedSandbox: args.returnedSandbox,
         durability: args.durability,
@@ -302,19 +342,14 @@ export async function buildUnrecordedPromptHandoff(args: {
           // the landing partition above.
           droppedImages: raced.droppedInline,
           droppedImageCause: raced.droppedInline > 0 ? "unsupported" : null,
-          // The sidecar is dropped unconditionally: a landing draft has no
-          // annotation sidecar to carry it in (M02). A record's comment, the
-          // page it was taken on and which elements were marked are none of
-          // them in the document text, and a draft that looks complete is how
-          // the user finds that out far too late, if at all - so the count is
-          // stated instead.
-          droppedAnnotations: args.browserAnnotations.length,
+          droppedAnnotations: whole ? 0 : args.browserAnnotations.length,
         }),
       });
       return {
         draftId,
         readsSettled: Promise.resolve(),
         complete: draftId !== null && complete,
+        lateImport: null,
       };
     } finally {
       // Always: an install that threw must not pin the reservation for the
@@ -325,7 +360,12 @@ export async function buildUnrecordedPromptHandoff(args: {
     const draftId = await fallback(causeOf(error));
     // The import either settled (that is how we got here) or has already had
     // its reservation released by the `finally` above.
-    return { draftId, readsSettled: Promise.resolve(), complete: false };
+    return {
+      draftId,
+      readsSettled: Promise.resolve(),
+      complete: false,
+      lateImport: null,
+    };
   }
 }
 
@@ -453,9 +493,8 @@ export interface TextOnlyPromptHandoffInput {
   readonly recovery?: PromptHandoffRecovery;
   readonly content: JsonContent;
   /**
-   * The sidecar this path is about to drop. It cannot be carried - a landing
-   * draft owns no sidecar - but the COUNT is what lets the draft say so
-   * instead of looking complete.
+   * An ordinary text-only fallback reports omitted annotations. A whole
+   * return retains its source until every image has been saved.
    */
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly reason: string;
@@ -477,6 +516,7 @@ export function buildTextOnlyPromptHandoff(
     draftId,
     complete: false,
     readsSettled: Promise.resolve(),
+    lateImport: null,
   }));
 }
 
@@ -519,6 +559,18 @@ function installTextOnly(
   }
 }
 
+function importedPromptContent(
+  original: JsonContent,
+  withCrops: JsonContent,
+  imported: JsonContent,
+): JsonContent {
+  if (original === withCrops) return imported;
+  return {
+    ...imported,
+    content: imported.content?.slice(0, original.content?.length ?? 0) ?? [],
+  };
+}
+
 /**
  * The install itself: a closed start-page draft, timestamped now so it sorts
  * to the top of the Drafts list the user will go looking in.
@@ -531,6 +583,10 @@ function installHandoffDraft(args: {
   readonly recovery: PromptHandoffRecovery | undefined;
   readonly content: JsonContent;
   readonly qualification: string;
+  readonly whole?: {
+    readonly wholeDraftOwnerId: string | null;
+    readonly wholeDraftAnnotations: readonly BrowserAnnotationRecord[];
+  };
   readonly stillCurrent: () => boolean;
   readonly returnedSandbox: ReturnedSandbox | null;
   readonly durability: LandingDraftDurability;
@@ -546,7 +602,12 @@ function installHandoffDraft(args: {
   const displacedRecovery = args.recovery?.displacedRecovery;
   const installed = useLandingDraftStore.getState().installLandingDraft({
     id: draftId,
-    content: appendPromptQualification(args.content, args.qualification),
+    ...args.whole,
+    content:
+      args.whole !== undefined &&
+      args.qualification === "Unsent — Your message wasn't sent."
+        ? args.content
+        : appendPromptQualification(args.content, args.qualification),
     selection: null,
     lastTouchedAt: Date.now(),
     settings:
@@ -586,7 +647,15 @@ function installHandoffDraft(args: {
   const reusable =
     args.durability === "in-memory" || args.recovery !== undefined;
   return reusable &&
-    useLandingDraftStore.getState().drafts.some((draft) => draft.id === draftId)
+    useLandingDraftStore
+      .getState()
+      .drafts.some(
+        (draft) =>
+          draft.id === draftId &&
+          (args.whole === undefined ||
+            (draft.wholeDraftAnnotations !== undefined &&
+              draft.wholeDraftOwnerId === args.whole.wholeDraftOwnerId)),
+      )
     ? draftId
     : null;
 }
@@ -674,6 +743,30 @@ export function teardownQualification(args: {
 function causeOf(error: unknown): DroppedImageCause {
   if (error instanceof ImageBlobMissingError) return "missing";
   return "unprepared";
+}
+
+/**
+ * Each card as its caption and its crop image, for a host that cannot take
+ * the cards themselves: the message goes in full, only not as cards.
+ */
+export function foldAnnotationCards(
+  content: JsonContent,
+  records: ReadonlyArray<BrowserAnnotationRecord>,
+): JsonContent {
+  let folded = content;
+  for (const record of records) {
+    const { comment, source } = record;
+    const [title, location] =
+      source.kind === "canvas"
+        ? [source.artifactTitle, source.boardPath]
+        : [source.pageTitle, source.pageUrl];
+    const caption = [comment, title === location ? null : title, location]
+      .filter(Boolean)
+      .join(" — ");
+    if (caption !== "") folded = appendPromptQualification(folded, caption);
+    folded = appendAnnotationCropReferences(folded, [record]);
+  }
+  return folded;
 }
 
 export function appendPromptQualification(

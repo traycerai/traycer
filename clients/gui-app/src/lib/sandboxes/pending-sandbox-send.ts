@@ -2,7 +2,15 @@ import {
   appendPromptQualification,
   buildUnrecordedPromptHandoff,
 } from "@/lib/drafts/unrecorded-prompt-handoff";
-import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
+import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import { isMobileApp } from "@/lib/mobile-app";
+import {
+  nativeWindowId,
+  persistWindowCanvasAnnotations,
+} from "@/stores/composer/composer-canvas-persistence";
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { base64ToBytes } from "@/lib/composer/image-base64";
+import { sha256Hex } from "@/lib/composer/landing-image-store";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
@@ -19,6 +27,7 @@ import {
 import { recordCancelledSandboxSend } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import {
   composerDraftTakeSource,
+  installReturnedComposerDraft,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -875,12 +884,30 @@ export function returnPendingSandboxSendWithDestination(
   return { kind: "none" };
 }
 
+// A browser can duplicate a tab's session storage, so it cannot prove which
+// composer owns a returned canvas. Only the installed shells can restore it.
+function browserReturnGoesToDrafts(
+  request: PendingSandboxSendRequest,
+): boolean {
+  return (
+    (request.kind === "message" || request.kind === "chat") &&
+    request.browserAnnotations?.some(
+      (record) => record.source.kind === "canvas",
+    ) === true &&
+    !isMobileApp() &&
+    getDesktopEpicOwnershipBridge() === null &&
+    nativeWindowId() === null
+  );
+}
+
 function returnPendingChat(
   send: PendingSandboxSend,
   request: Extract<PendingSandboxSendRequest, { kind: "chat" }>,
   saveInDrafts: boolean,
   destination: ReturnedSandbox | null,
 ): ReturnedPendingSandboxSend {
+  if (browserReturnGoesToDrafts(request))
+    return queueCaptureReturn(send, true, destination);
   const desktopCapture =
     (request.browserAnnotations?.length ?? 0) > 0 && desktopLandingSends();
   // Main can restore its taken draft slot before the renderer fills in the crop.
@@ -891,10 +918,11 @@ function returnPendingChat(
       .getState()
       .beginReturn(send.id, saveInDrafts, destination)
   )
-    return { kind: "none" };
+    return failedWithdrawal(send.id);
   const returned = restoreChatDraft(send, request, saveInDrafts, destination);
-  if (returned?.kind === "return-refused") return returned;
   if (returned === null) return { kind: "none" };
+  if (returned.kind === "return-refused" || returned.kind === "dispatching")
+    return returned;
   if (returned.kind === "task" && desktopCapture) {
     queueCaptureReturn(send, false, destination);
     return returned;
@@ -960,18 +988,26 @@ function restoreChatDraft(
   return returned;
 }
 
+function failedWithdrawal(id: string): ReturnedPendingSandboxSend {
+  return canWithdrawPendingSandboxSend(id)
+    ? { kind: "return-refused" }
+    : { kind: "dispatching" };
+}
+
 function queueCaptureReturn(
   send: PendingSandboxSend,
   saveInDrafts: boolean,
   destination: ReturnedSandbox | null,
-): void {
+): ReturnedPendingSandboxSend {
   if (
-    usePendingSandboxSendStore
+    !usePendingSandboxSendStore
       .getState()
-      .beginReturn(send.id, saveInDrafts, destination) &&
-    send.returnRequested === undefined
+      .beginReturn(send.id, saveInDrafts, destination)
   )
+    return failedWithdrawal(send.id);
+  if (send.returnRequested === undefined)
     void resumePendingSandboxMessageReturn(send.id).catch(() => undefined);
+  return { kind: "dispatching" };
 }
 
 const messageReturnsInFlight = new Map<
@@ -1126,6 +1162,7 @@ function boundMessageNeedsSavedDraft(
   return (
     send.ended === true ||
     send.returnRequested?.saveInDrafts === true ||
+    browserReturnGoesToDrafts(send.request) ||
     saveInDrafts ||
     occupied ||
     useLandingDraftStore
@@ -1143,10 +1180,11 @@ function planBoundComposerReturn(
 ) {
   const drafts = useComposerDraftStore.getState();
   const address = { epicId: send.epicId, chatId: request.chatId };
+  const content = request.restoreContent ?? send.content;
   const qualified =
     reason === "Your message wasn't sent."
-      ? send.content
-      : appendPromptQualification(send.content, `Unsent — ${reason}`);
+      ? content
+      : appendPromptQualification(content, `Unsent — ${reason}`);
   const annotations = request.browserAnnotations ?? [];
   const current = selectComposerDraft(drafts.drafts, address);
   // The composer may have reached disk before the take could retire.
@@ -1162,19 +1200,27 @@ function planBoundComposerReturn(
     !alreadyRestored &&
     (contentIsSubmittable(current.content) ||
       current.browserAnnotations.length > 0);
+  // The phone keeps canvas cards in a record of their own, which must be
+  // saved with the composer for the return to count as saved.
+  const canvasSaved = (): boolean =>
+    !isMobileApp() ||
+    !annotations.some((record) => record.source.kind === "canvas") ||
+    persistWindowCanvasAnnotations(useComposerDraftStore.getState().drafts);
   const restore = (): boolean => {
     try {
-      if (!alreadyRestored) {
-        drafts.replaceDraft(address, qualified, null);
-        drafts.restoreBrowserAnnotations(address, annotations);
-      }
+      if (
+        !alreadyRestored &&
+        !installReturnedComposerDraft(address, qualified, annotations)
+      )
+        return false;
       if (
         saveSandboxDraft(
           useComposerDraftStore.getState(),
           useComposerDraftStore.persist,
           { chatKey: chatDraftKey(address) },
           "return",
-        )
+        ) &&
+        canvasSaved()
       )
         return true;
     } catch {
@@ -1212,9 +1258,7 @@ async function returnBoundMessage(
   if (
     !usePendingSandboxSendStore.getState().beginReturn(id, toDraft, requested)
   )
-    return canWithdrawPendingSandboxSend(id)
-      ? { kind: "return-refused" }
-      : { kind: "dispatching" };
+    return failedWithdrawal(id);
   // The decision recorded when the withdrawal began, this one's or an
   // earlier one's: a replay never decides again.
   const destination = recordedReturnDestination(id);
@@ -1227,7 +1271,7 @@ async function returnBoundMessage(
   let returned: ReturnedPendingSandboxSend;
   if (toDraft) {
     const draftId = await stashPendingMessage(send, destination, {
-      content: send.content,
+      content: request.restoreContent ?? send.content,
       browserAnnotations: request.browserAnnotations ?? [],
       reason,
     });
@@ -1280,18 +1324,46 @@ async function stashPendingMessage(
   },
 ): Promise<string | null> {
   const recoveryId = pendingSandboxRecoveryDraftId(send.id);
-  const requireComplete = send.request.kind === "chat";
+  const admission = landingDraftAdmission(recoveryId);
+  if (admission === "unavailable") return null;
+  if (admission === "retired") {
+    if (finishDesktopSandboxDraftReturn(send.id, send.userId))
+      endPendingSandboxSend(send.id);
+    return null;
+  }
+  const whole = prompt.browserAnnotations.length > 0;
+  const requireComplete = whole || send.request.kind === "chat";
   const target = draftImageByteTargetForHost(
     send.request.kind === "chat"
       ? newChatBoundHostId(send.epicId)
       : boundMessageHostId(send),
   );
   const outcome = await buildUnrecordedPromptHandoff({
-    recovery: { draftId: recoveryId, settings: send.settings },
+    recovery: {
+      draftId: recoveryId,
+      settings: send.settings,
+    },
+    ...(whole ? { wholeDraftOwnerId: send.userId } : {}),
     ...prompt,
     // `boundMessageReturnReason` is the app's own sentence.
     reasonIsRemovedProfile: false,
-    readHashImage: (hash) => resolveDraftImageBytes(hash, target),
+    readHashImage: async (hash) => {
+      const bytes = await resolveDraftImageBytes(hash, target);
+      if (!whole) return bytes;
+      if (bytes !== null)
+        return (await sha256Hex(bytes)) === hash ? bytes : null;
+      const images =
+        send.request.kind === "message"
+          ? collectImageAtoms(send.content).map((atom) => atom.b64content)
+          : (send.returnImageBytes ?? []);
+      for (const image of images) {
+        if (image === null) continue;
+        const inline = base64ToBytes(image);
+        if (inline !== null && (await sha256Hex(inline)) === hash)
+          return inline;
+      }
+      return null;
+    },
     stillCurrent: () => boundReturnCurrent(send),
     returnedSandbox: destination,
     // The pending copy stays until the draft is saved.
@@ -1300,7 +1372,18 @@ async function stashPendingMessage(
   });
   // The importer releases a timed-out read's reservation when it settles.
   // Let the pending return retry even if that read never answers.
-  if (requireComplete && !outcome.complete) return null;
+  if (requireComplete && !outcome.complete) {
+    // Only once the late reads brought every image; a miss ends the retries
+    // for this return until the person acts again.
+    void outcome.lateImport
+      ?.then(async (brought) => {
+        if (!brought) return;
+        await messageReturnsInFlight.get(send.id);
+        await resumePendingSandboxMessageReturn(send.id);
+      })
+      .catch(() => undefined);
+    return null;
+  }
   // The pending copy and its image roots stay until the reads settle.
   await outcome.readsSettled;
   if (
@@ -1325,6 +1408,7 @@ async function saveRestoredComposerDraft(
   if (source === undefined) return false;
   const field =
     source.address.kind === "new-chat" ? "draftPatchesByEpicId" : "drafts";
+  const canvas = returnedCanvasWrite(send, source);
   const saved = await saveDurableDeviceEdit(
     draftTakeRecordKey(source.address),
     {
@@ -1335,6 +1419,7 @@ async function saveRestoredComposerDraft(
           path: [field, source.address.key],
           value: source.row,
         },
+        ...(canvas === null ? [] : [canvas]),
       ],
     },
     source.clearRevision,
@@ -1343,12 +1428,49 @@ async function saveRestoredComposerDraft(
   const state = isFieldRecord(value) ? value.state : null;
   const drafts = isFieldRecord(state) ? state[field] : null;
   if (!isFieldRecord(drafts)) return false;
+  if (
+    canvas !== null &&
+    (!isFieldRecord(state) || !canvasWriteStored(state.canvasByWindow, canvas))
+  )
+    return false;
   const stored = drafts[source.address.key];
   return (
     restoredDraftWasSaved(source, stored) &&
     boundReturnCurrent(send) &&
     finishDesktopSandboxDraftReturn(send.id, send.userId)
   );
+}
+
+// Desktop saves a chat row without canvas records. Include this window's
+// entry in the same durable edit before retiring the pending message.
+function returnedCanvasWrite(
+  send: PendingSandboxSend,
+  source: DraftTakeSource,
+) {
+  const windowId = nativeWindowId();
+  if (
+    source.address.kind !== "chat-composer" ||
+    windowId === null ||
+    send.request.kind !== "message"
+  )
+    return null;
+  const canvas = send.request.browserAnnotations?.filter(
+    (record) => record.source.kind === "canvas",
+  );
+  if (!canvas?.length) return null;
+  return {
+    kind: "set",
+    path: ["canvasByWindow", windowId, source.address.key],
+    value: JSON.stringify(canvas),
+  } as const;
+}
+
+function canvasWriteStored(
+  windows: unknown,
+  write: { readonly path: readonly string[]; readonly value: string },
+): boolean {
+  const entries = isFieldRecord(windows) ? windows[write.path[1]] : null;
+  return isFieldRecord(entries) && entries[write.path[2]] === write.value;
 }
 
 function restoredDraftWasSaved(
@@ -1384,18 +1506,15 @@ async function returnCapturedChat(
   if (send.request.kind !== "chat" || !boundReturnCurrent(send))
     return { kind: "none" };
   const { request } = send;
-  const records = request.browserAnnotations ?? [];
+  const records = request.browserAnnotations;
   const recovery = send.returnRequested;
-  if (records.length === 0 || recovery === undefined) return { kind: "none" };
+  if (!records?.length || recovery === undefined) return { kind: "none" };
   const destination = recordedReturnDestination(id);
-  if (recovery.saveInDrafts)
+  if (capturedDraftRequired(send))
     return saveCapturedLandingDraft(send, records, destination);
 
-  const current = readNewConversationAnnotations(send.epicId);
-  const alreadyRestored = records.every((record) =>
-    current.some((held) => held.annotationId === record.annotationId),
-  );
-  if (alreadyRestored) return saveCapturedTaskDraft(send, request);
+  if (capturedTaskRestored(send.epicId, records))
+    return saveCapturedTaskDraft(send, request);
   const restored = restorePendingMessage(send, request, false, destination);
   if (restored?.kind === "task") return saveCapturedTaskDraft(send, request);
   if (restored?.kind === "none") endPendingSandboxSend(id);
@@ -1405,6 +1524,23 @@ async function returnCapturedChat(
   )
     return saveCapturedLandingDraft(send, records, destination);
   return { kind: "none" };
+}
+
+function capturedDraftRequired(send: PendingSandboxSend): boolean {
+  return (
+    send.returnRequested?.saveInDrafts === true ||
+    browserReturnGoesToDrafts(send.request)
+  );
+}
+
+function capturedTaskRestored(
+  epicId: string,
+  records: readonly BrowserAnnotationRecord[],
+): boolean {
+  const current = readNewConversationAnnotations(epicId);
+  return records.every((record) =>
+    current.some((held) => held.annotationId === record.annotationId),
+  );
 }
 
 async function saveCapturedTaskDraft(
@@ -1441,65 +1577,16 @@ async function saveCapturedLandingDraft(
   const prepared = prepareDesktopSandboxDraftReturn(id, send.userId, null);
   if (prepared === "cleared") endPendingSandboxSend(id);
   if (prepared === "held" || prepared === "cleared") return { kind: "none" };
-  const admission = landingDraftAdmission(pendingSandboxRecoveryDraftId(id));
-  if (admission === "unavailable") return { kind: "none" };
-  if (admission === "retired") {
-    if (finishDesktopSandboxDraftReturn(id, send.userId))
-      endPendingSandboxSend(id);
-    return { kind: "none" };
-  }
-  let content = send.content;
-  let hasCrop = false;
-  for (const {
-    comment,
-    source,
-    annotationId,
-    imageHash,
-    imageFileName,
-  } of records) {
-    const [title, location] =
-      source.kind === "canvas"
-        ? [source.artifactTitle, source.boardPath]
-        : [source.pageTitle, source.pageUrl];
-    const caption = [comment, title === location ? null : title, location]
-      .filter(Boolean)
-      .join(" — ");
-    if (caption !== "") content = appendPromptQualification(content, caption);
-    if (imageHash !== null && imageFileName !== null) {
-      hasCrop = true;
-      content = appendImageAttachmentAtoms(content, [
-        {
-          id: annotationId,
-          hash: imageHash,
-          fileName: imageFileName,
-          mimeType: captureCropMimeType(imageFileName),
-          size: null,
-          b64content: null,
-        },
-      ]);
-    }
-  }
   const draftId = await stashPendingMessage(send, destination, {
-    content,
-    browserAnnotations: [],
-    reason: hasCrop
-      ? "Your message wasn't sent. The capture is kept as an image."
-      : "Your message wasn't sent.",
+    content: send.content,
+    browserAnnotations: records,
+    reason: "Your message wasn't sent.",
   });
   if (draftId === null) return { kind: "none" };
   endPendingSandboxSend(id);
   const returned = { kind: "landing-draft", draftId } as const;
   recordCancelledSandboxSend(send, returned);
   return returned;
-}
-
-function captureCropMimeType(fileName: string): string {
-  // Canvas capture starts as PNG. Image preparation updates the suffix
-  // whenever it re-encodes, and the handoff verifies it against the bytes.
-  if (fileName.endsWith(".webp")) return "image/webp";
-  if (fileName.endsWith(".jpg")) return "image/jpeg";
-  if (fileName.endsWith(".gif")) return "image/gif";
-  return "image/png";
 }
 
 /** A stable closed draft makes background give-back repeatable across fallback windows. */
@@ -1574,10 +1661,8 @@ function restorePendingMessage(
   if (
     (putAway || prepared === "displaced") &&
     request.browserAnnotations?.length
-  ) {
-    queueCaptureReturn(send, true, destination);
-    return null;
-  }
+  )
+    return queueCaptureReturn(send, true, destination);
   if (saveRecoveryDraft || prepared === "displaced")
     return restoreSavedPendingMessage(send, destination);
   if (putAway) {

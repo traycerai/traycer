@@ -1,3 +1,4 @@
+import { isMobileApp } from "@/lib/mobile-app";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   collectAnnotationImageHashes,
@@ -104,7 +105,8 @@ function windowStorage(): {
 } | null {
   if (typeof window === "undefined") return null;
   try {
-    const windowId = nativeWindowId();
+    // Capacitor has one app window. Its canvas must survive a process restart.
+    const windowId = nativeWindowId() ?? (isMobileApp() ? "mobile" : null);
     if (windowId !== null) {
       return {
         storage: window.localStorage,
@@ -151,9 +153,9 @@ export function persistWindowCanvasAnnotations(
       { readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord> }
     >
   >,
-): void {
+): boolean {
   const target = windowStorage();
-  if (target === null) return;
+  if (target === null) return false;
   const entries = Object.entries(drafts).flatMap(([key, draft]) => {
     const records =
       draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
@@ -166,8 +168,11 @@ export function persistWindowCanvasAnnotations(
         target.key,
         JSON.stringify(Object.fromEntries(entries)),
       );
+    if (isMobileApp())
+      window.sessionStorage.removeItem(composerCanvasAnnotationsKey("session"));
+    return true;
   } catch {
-    // Storage may be unavailable or full; the in-memory draft remains sendable.
+    return false;
   }
 }
 
@@ -175,7 +180,12 @@ export function readWindowCanvasAnnotations(): CanvasAnnotationsByDraft {
   const target = windowStorage();
   if (target === null) return {};
   try {
-    return parseCanvasAnnotations(target.storage.getItem(target.key));
+    const saved = target.storage.getItem(target.key);
+    if (saved === null && isMobileApp())
+      return parseCanvasAnnotations(
+        window.sessionStorage.getItem(composerCanvasAnnotationsKey("session")),
+      );
+    return parseCanvasAnnotations(saved);
   } catch {
     return {};
   }
@@ -190,13 +200,13 @@ export function readWindowCanvasAnnotations(): CanvasAnnotationsByDraft {
  * when storage refuses, and the retired record stays.
  */
 function moveRetiredCanvasAnnotations(
+  retired: { readonly storage: Storage; readonly key: string },
   storage: Storage,
-  retiredKey: string,
   key: string,
   movedByChatId: ReadonlyMap<string, ChatDraftAddress>,
 ): void {
-  const retired = storage.getItem(retiredKey);
-  if (retired === null) return;
+  const record = retired.storage.getItem(retired.key);
+  if (record === null) return;
   const moved: CanvasAnnotationsByDraft = {};
   for (const [draftKey, records] of Object.entries(
     parseCanvasAnnotations(storage.getItem(key)),
@@ -205,7 +215,7 @@ function moveRetiredCanvasAnnotations(
   }
   let changed = false;
   for (const [chatId, records] of Object.entries(
-    parseCanvasAnnotations(retired),
+    parseCanvasAnnotations(record),
   )) {
     if (records === undefined || records.length === 0) continue;
     const address = movedByChatId.get(chatId);
@@ -216,7 +226,28 @@ function moveRetiredCanvasAnnotations(
     changed = true;
   }
   if (changed) storage.setItem(key, JSON.stringify(moved));
-  storage.removeItem(retiredKey);
+  retired.storage.removeItem(retired.key);
+}
+
+/**
+ * Where this window's retired record may still be: its own storage, and on the
+ * phone also the session storage the app kept it in before its record moved
+ * to local storage, which a web bundle update without a restart keeps.
+ */
+function retiredWindowRecords(target: {
+  readonly storage: Storage;
+  readonly retiredKey: string;
+}): ReadonlyArray<{ readonly storage: Storage; readonly key: string }> {
+  const own = { storage: target.storage, key: target.retiredKey };
+  return isMobileApp()
+    ? [
+        own,
+        {
+          storage: window.sessionStorage,
+          key: retiredComposerCanvasAnnotationsKey("session"),
+        },
+      ]
+    : [own];
 }
 
 /**
@@ -244,8 +275,8 @@ export function adoptRetiredCanvasAnnotationsForMove(
     for (const retiredKey of retiredKeys) {
       try {
         moveRetiredCanvasAnnotations(
+          { storage: local, key: retiredKey },
           local,
-          retiredKey,
           `${composerCanvasAnnotationsKeyPrefix()}${retiredKey.slice(retiredPrefix.length)}`,
           movedByChatId,
         );
@@ -257,11 +288,13 @@ export function adoptRetiredCanvasAnnotationsForMove(
     complete = false;
   }
   const target = windowStorage();
-  if (target !== null && target.storage !== local) {
+  for (const retired of target === null ? [] : retiredWindowRecords(target)) {
+    // A record in local storage was placed by the pass above.
+    if (target === null || retired.storage === local) continue;
     try {
       moveRetiredCanvasAnnotations(
+        retired,
         target.storage,
-        target.retiredKey,
         target.key,
         movedByChatId,
       );
@@ -285,10 +318,12 @@ export function adoptRetiredCanvasAnnotationsForMove(
 export function dropRetiredWindowCanvasAnnotations(): void {
   const target = windowStorage();
   if (target === null) return;
-  try {
-    target.storage.removeItem(target.retiredKey);
-  } catch {
-    // Storage blocked: the record stays, and the next read deletes it.
+  for (const retired of retiredWindowRecords(target)) {
+    try {
+      retired.storage.removeItem(retired.key);
+    } catch {
+      // Storage blocked: the record stays, and the next read deletes it.
+    }
   }
 }
 

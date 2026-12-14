@@ -56,7 +56,10 @@ import {
   landingOwnerRefusal,
   type LandingOwnerTeam,
 } from "@/components/home/composer/landing-owner-model";
-import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import {
+  hostCreatesEpicWithCards,
+  readNegotiatedMethodVersion,
+} from "@/lib/host/read-negotiated-method-version";
 import { olderComputerCreateRefusal } from "@/lib/bots-in-tasks/older-computer";
 import {
   applyWorktreeStagingWrite,
@@ -113,11 +116,13 @@ import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-c
 // new-conversation create and the handoff resend - every surface that has to
 // hand the host base64 - so "what the host receives" has one implementation.
 import {
-  containsImageAtoms,
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
-import { containsFileAttachments } from "@/lib/composer/file-attachments";
+import { appendAnnotationCropReferences } from "@/lib/composer/annotation-image-atoms";
+import { foldAnnotationCards } from "@/lib/drafts/unrecorded-prompt-handoff";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { sessionImageBytes } from "@/lib/composer/landing-image-store";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
@@ -227,6 +232,7 @@ import type {
 } from "./landing-sandbox-send-handoff";
 
 export interface LandingComposerSubmitArgs {
+  readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
   /** The caller-owned draft; null creates one before the exact attempt starts. */
   readonly draftId: string | null;
   readonly onCreated?: ((epicId: string) => void) | undefined;
@@ -380,6 +386,11 @@ interface FinalizeLandingSubmissionInput {
    * ordinary output of the submit gate, not an edge case.
    */
   readonly attachmentsByHash: boolean;
+  /**
+   * The cards went into `resolvedContent` as captions and crops, decided once
+   * at dispatch; the create then carries no cards.
+   */
+  readonly cardsFolded: boolean;
   readonly text: string;
   readonly args: LandingComposerSubmitArgs;
   readonly workspaceContext: LandingWorkspaceContext;
@@ -806,6 +817,10 @@ export function useLandingComposerActions(
     (input: FinalizeLandingSubmissionInput) => {
       const { resolvedContent, text, args, workspaceContext, attempt } = input;
       const activeHostId = input.hostId;
+      const sentCards = cardsTheCreateCarries(
+        args.browserAnnotations,
+        input.cardsFolded,
+      );
       const { editor, toolbar } = args;
       if (editor === null) {
         draftRuntimeRegistry.complete(attempt);
@@ -869,7 +884,7 @@ export function useLandingComposerActions(
         const messageId = uuidv4();
         const clientActionId = uuidv4();
         const now = Date.now();
-        const userId = profile?.userId ?? null;
+        const userId = profile === null ? null : profile.userId;
         const initialMessage =
           userId !== null
             ? {
@@ -884,6 +899,9 @@ export function useLandingComposerActions(
                 // reads it, so the first turn's browser is placed by the same
                 // fact as every later one.
                 sentFromHostId: readLocalHostIdSnapshot(),
+                ...(sentCards === undefined
+                  ? {}
+                  : { browserAnnotations: [...sentCards] }),
                 // Spread rather than a `false` literal, like the sibling opt-in
                 // below: absent and `false` read identically on the host, and a
                 // request that names the key only when it is asking for something
@@ -954,6 +972,12 @@ export function useLandingComposerActions(
             // The deadline driver still owns the stamped Send.
           }
         };
+        const sameAnnotations = (): boolean =>
+          args.browserAnnotations === undefined ||
+          useLandingDraftStore
+            .getState()
+            .drafts.find((draft) => draft.id === attempt.draftId)
+            ?.wholeDraftAnnotations === args.browserAnnotations;
         const canStartOwnedCreate = (): boolean => {
           if (landingSend.pastDeadline()) {
             draftRuntimeRegistry.complete(attempt);
@@ -973,6 +997,7 @@ export function useLandingComposerActions(
           if (
             writePressEnded(input.press) ||
             !runtime.canStartCreate(attempt) ||
+            !sameAnnotations() ||
             (stamp !== null &&
               (currentStamp?.epicId !== stamp.epicId ||
                 currentStamp.sentAt !== stamp.sentAt))
@@ -1003,6 +1028,7 @@ export function useLandingComposerActions(
                 epicId,
                 chatId,
                 content: handoffContent,
+                browserAnnotations: sentCards,
                 settings,
                 worktreeIntent: workspaceContext.worktreeIntent,
                 placement: null,
@@ -1090,6 +1116,7 @@ export function useLandingComposerActions(
               // draft.
               const asSent =
                 settlement.kind === "current" &&
+                sameAnnotations() &&
                 introDraftMarkedAs(attempt.draftId, introAtSend);
               if (
                 (asSent || settlement.kind === "closed") &&
@@ -1613,9 +1640,17 @@ export function useLandingComposerActions(
       readonly plan: AttachmentsByHashPlan;
       readonly text: string;
       readonly workspaceContext: LandingWorkspaceContext;
+      readonly cardsFolded: boolean;
     }) => {
-      const { attempt, editorContent, press, newBotDetailed, hostId, plan } =
-        input;
+      const {
+        attempt,
+        editorContent,
+        press,
+        newBotDetailed,
+        hostId,
+        plan,
+        cardsFolded,
+      } = input;
       // BEFORE the upload, on the eligible set: an eligible set already over
       // the cap can never come back under it, so this keeps an oversized
       // request off the wire without paying for the uploads first. The
@@ -1655,6 +1690,7 @@ export function useLandingComposerActions(
           if (confirmed.inline.length === 0) {
             if (refusedOverWireHashCap(editorContent, attempt)) return;
             finalizeSubmission({
+              cardsFolded,
               resolvedContent: editorContent,
               hashOnlyContent: editorContent,
               attachmentsByHash: true,
@@ -1710,6 +1746,7 @@ export function useLandingComposerActions(
           );
           if (refusedOverWireHashCap(resolvedContent, attempt)) return;
           finalizeSubmission({
+            cardsFolded,
             resolvedContent,
             hashOnlyContent: editorContent,
             // `false` when the upload confirmed nothing at all: the document
@@ -1772,15 +1809,23 @@ export function useLandingComposerActions(
         editor.getJSON(),
         null,
       );
-      const editorContent = normalized.content;
-      const text = extractPlainTextFromComposerJSONContent(editorContent);
-      const hasAttachments =
-        containsImageAtoms(editorContent) ||
-        containsFileAttachments(editorContent);
-      if (text.trim().length === 0 && !hasAttachments) return false;
+      // Decided once: a version learned during an upload must not drop cards
+      // this content was not folded for.
+      const cardsFolded = !hostCreatesEpicWithCards(hostId);
+      const editorContent = contentWithCards(
+        normalized.content,
+        args.browserAnnotations,
+        cardsFolded,
+      );
+      const text = extractPlainTextFromComposerJSONContent(normalized.content);
+      if (
+        !contentIsSubmittable(editorContent) &&
+        !args.browserAnnotations?.length
+      )
+        return false;
       const draftId = ensureSubmissionDraft(
         args.draftId,
-        editorContent,
+        normalized.content,
         hostId,
         args.toolbar.accountChosen,
       );
@@ -1794,7 +1839,10 @@ export function useLandingComposerActions(
       // a cheap structural flag, not a document comparison, so this never
       // walks/serializes the (possibly multi-megabyte inline-image) content.
       if (normalized.changed) {
-        runtime.setSnapshot(editorContent, runtime.store.getState().selection);
+        runtime.setSnapshot(
+          normalized.content,
+          runtime.store.getState().selection,
+        );
       }
       const attempt = runtime.startSubmission(
         captureSubmissionPlacement(draftId),
@@ -1813,6 +1861,7 @@ export function useLandingComposerActions(
       const hashes = hashOnlyImageHashes(editorContent);
       if (hashes.length === 0) {
         finalizeSubmission({
+          cardsFolded,
           resolvedContent: editorContent,
           hashOnlyContent: editorContent,
           attachmentsByHash: false,
@@ -1856,12 +1905,14 @@ export function useLandingComposerActions(
           plan,
           text,
           workspaceContext,
+          cardsFolded,
         });
         return true;
       }
       const sessionBytes = sessionBase64ByHash(hashes);
       if (sessionBytes !== null) {
         finalizeSubmission({
+          cardsFolded,
           resolvedContent: inlineHashOnlyImageBytes(
             editorContent,
             sessionBytes,
@@ -1919,6 +1970,7 @@ export function useLandingComposerActions(
             return;
           }
           finalizeSubmission({
+            cardsFolded,
             resolvedContent: inlineHashOnlyImageBytes(
               editorContent,
               bytesByHash,
@@ -2897,6 +2949,29 @@ function refuseTaskHost(
  * is: a host below `epic.create@1.3`, or no cloud authorization. Personal is
  * never refused here.
  */
+/**
+ * The first message's content with its cards' crops, or, for a host below the
+ * version that takes cards, each card as its caption and crop, folded before
+ * the crops are uploaded or inlined like any other image.
+ */
+function contentWithCards(
+  content: JsonContent,
+  cards: readonly BrowserAnnotationRecord[] | undefined,
+  folded: boolean,
+): JsonContent {
+  return folded
+    ? foldAnnotationCards(content, cards ?? [])
+    : appendAnnotationCropReferences(content, cards);
+}
+
+/** The cards the create carries as cards: none once they were folded. */
+function cardsTheCreateCarries(
+  cards: readonly BrowserAnnotationRecord[] | undefined,
+  folded: boolean,
+): readonly BrowserAnnotationRecord[] | undefined {
+  return folded || !cards?.length ? undefined : cards;
+}
+
 function refuseTeamOwner(
   owner: LandingOwnerTeam | null,
   hostId: string,

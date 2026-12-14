@@ -1,8 +1,26 @@
+import { v4 as uuidv4 } from "uuid";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { hostRpcRegistry } from "@traycer/protocol/host";
+import * as coordinator from "@/lib/drafts/draft-mirror-coordinator";
+import { wholeDraftCard } from "@/lib/drafts/__tests__/whole-draft-card";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { bytesToBase64 } from "@/lib/composer/image-base64";
+import { sha256Hex } from "@/lib/composer/landing-image-store";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
-import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version";
+import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import {
+  draftComposerHeadSchemaV11,
+  type DraftComposerHeadV11,
+  type DraftHeadReaderRecord,
+} from "@traycer/protocol/persistence/draft/schemas";
+import {
+  DRAFT_HEAD_DIALECT,
+  DRAFT_HEAD_SCHEMA_VERSION_V11,
+} from "@traycer/protocol/persistence/draft/version";
 import type { CloudDraftReadOutcome } from "@/lib/drafts/cloud-draft-reader";
 import {
   CLOUD_DRAFT_READ_ADMISSION_LIMIT,
@@ -276,6 +294,125 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
 }
 
+function typedContent(text: string) {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function wholeHead(
+  text: string,
+  lastTouchedAt: number,
+  card: CanvasAnnotationRecord,
+): DraftComposerHeadV11 {
+  return draftComposerHeadSchemaV11.parse({
+    ...HEAD,
+    schemaVersion: DRAFT_HEAD_SCHEMA_VERSION_V11,
+    lastTouchedAt,
+    hostLocal: { hostId: POOL_HOST_ID, workspace: null },
+    portable: {
+      ...HEAD.portable,
+      content: typedContent(text),
+      annotations: [card],
+      blobHashes: card.imageHash === null ? [] : [card.imageHash],
+      closed: true,
+    },
+  });
+}
+
+/**
+ * A whole draft the pool mount installed from a head saved at time 1, and the
+ * phone's later head with an image, whose reads the test releases by hand.
+ */
+async function poolWholeDraftAtOne() {
+  installFreshIndexedDb();
+  const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7]);
+  const hash = await sha256Hex(bytes);
+  const blobReads: Array<() => void> = [];
+  const client = {
+    request: () => Promise.reject(new Error("unused")),
+    requestWithOptions: (method: string) => {
+      if (method !== "drafts.readBlob")
+        return Promise.reject(new Error("unused"));
+      return new Promise((resolve) => {
+        blobReads.push(() =>
+          resolve({ ok: true, bytesBase64: bytesToBase64(bytes) }),
+        );
+      });
+    },
+  };
+  const first = { ...row(uuidv4()), ownerHostId: POOL_HOST_ID };
+  const draftId = first.identity.chatId;
+  const owner = first.identity.ownerUserId;
+  const previousAuth = useAuthStore.getState();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: owner, username: owner },
+  });
+  onTestFinished(() => useAuthStore.setState(previousAuth, true));
+  const draft = () =>
+    useLandingDraftStore
+      .getState()
+      .drafts.find((candidate) => candidate.id === draftId);
+  directoryMock.chats = [first];
+  const mounted = renderHook(() =>
+    useCloudDraftsIngest(client as never, POOL_HOST_ID),
+  );
+  await vi.waitFor(() => expect(readsFor(draftId)).toHaveLength(1));
+  readsFor(draftId)[0].resolve({
+    kind: "whole",
+    record: wholeHead("Older text", 1, wholeDraftCard(null)),
+  });
+  await vi.waitFor(() => expect(draft()).toBeDefined());
+  let reads = 1;
+  /** The next head read, once it starts, answers `outcome`. */
+  const answer = async (outcome: CloudDraftReadOutcome): Promise<void> => {
+    reads += 1;
+    await vi.waitFor(() => expect(readsFor(draftId)).toHaveLength(reads));
+    readsFor(draftId)[reads - 1].resolve(outcome);
+  };
+  /** One more listing of `summary`, whose head read answers `outcome`. */
+  const list = async (
+    summary: CloudChatSummary,
+    outcome: CloudDraftReadOutcome,
+  ): Promise<void> => {
+    directoryMock.chats = [summary];
+    mounted.rerender();
+    await answer(outcome);
+  };
+  const deliver = (
+    summary: CloudChatSummary,
+    record: DraftComposerHeadV11,
+  ): Promise<void> => list(summary, { kind: "whole", record });
+  const phone = { ...first, publishedAt: 2, headSha256: "c".repeat(64) };
+  const phoneCard = wholeDraftCard(hash);
+  const phoneHead = wholeHead("Newer text from the phone", 2, phoneCard);
+  /** The phone's head is in the store after its `imageRead`th image read. */
+  const expectPhoneInstalled = async (imageRead: number): Promise<void> => {
+    await vi.waitFor(() => expect(blobReads).toHaveLength(imageRead));
+    blobReads[imageRead - 1]();
+    await vi.waitFor(() =>
+      expect(draft()?.wholeDraftAnnotations).toEqual([phoneCard]),
+    );
+    expect(draft()?.content).toEqual(phoneHead.portable.content);
+    expect(cloudDraftHeadSettled(phone)).toBe(true);
+  };
+  return {
+    draftId,
+    draft,
+    mounted,
+    answer,
+    list,
+    deliver,
+    blobReads,
+    phone,
+    phoneCard,
+    phoneHead,
+    expectPhoneInstalled,
+  };
+}
+
 afterEach(() => {
   // Unmount first: teardown releases the claims it still holds.
   cleanup();
@@ -293,6 +430,189 @@ afterEach(() => {
 });
 
 describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
+  it("installs the pool's own whole row without a computer and skips live computer mirrors", async () => {
+    const client = new HostClient({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => undefined },
+      findHostById: () => null,
+      messenger: new MockHostMessenger({
+        registry: hostRpcRegistry,
+        requestId: () => uuidv4(),
+        handlers: {},
+      }),
+    });
+    vi.spyOn(coordinator, "hasDraftMirrorSession").mockImplementation(
+      (id) => id === HOST_ID,
+    );
+    const pool = { ...row(uuidv4()), ownerHostId: POOL_HOST_ID };
+    const live = { ...row(uuidv4()), ownerHostId: HOST_ID };
+    const offline = row(uuidv4());
+    directoryMock.chats = [pool, live, offline];
+    const owner = pool.identity.ownerUserId;
+    const previousAuth = useAuthStore.getState();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: owner, username: owner },
+    });
+    try {
+      const mounted = renderHook(() =>
+        useCloudDraftsIngest(client, POOL_HOST_ID),
+      );
+      await vi.waitFor(() => expect(readMock.pending).toHaveLength(2));
+      expect(readsFor(live.identity.chatId)).toHaveLength(0);
+      readsFor(offline.identity.chatId)[0].resolve({ kind: "unpublished" });
+      const card = wholeDraftCard(null);
+      readsFor(pool.identity.chatId)[0].resolve({
+        kind: "whole",
+        record: draftComposerHeadSchemaV11.parse({
+          ...HEAD,
+          schemaVersion: DRAFT_HEAD_SCHEMA_VERSION_V11,
+          hostLocal: { hostId: POOL_HOST_ID, workspace: null },
+          portable: { ...HEAD.portable, annotations: [card], closed: true },
+        }),
+      });
+      await vi.waitFor(() =>
+        expect(useLandingDraftStore.getState().drafts).toMatchObject([
+          {
+            id: pool.identity.chatId,
+            wholeDraftAnnotations: [card],
+            closed: true,
+          },
+        ]),
+      );
+      expect(cloudDraftHeadSettled(pool)).toBe(true);
+      expect(cloudDraftHeadReading(pool)).toBe(false);
+      directoryMock.chats = [{ ...pool, publishedAt: 2 }, live, offline];
+      mounted.rerender();
+      renderHook(() => useCloudDraftsIngest(client, POOL_HOST_ID));
+      expect(readsFor(pool.identity.chatId)).toHaveLength(1);
+      const next = { ...pool, publishedAt: 3, headSha256: "b".repeat(64) };
+      directoryMock.chats = [next, live, offline];
+      mounted.rerender();
+      await vi.waitFor(() =>
+        expect(readsFor(pool.identity.chatId)).toHaveLength(2),
+      );
+      readsFor(pool.identity.chatId)[1].resolve({ kind: "ok", record: HEAD });
+      await vi.waitFor(() => expect(cloudDraftHeadReading(next)).toBe(false));
+      expect(cloudDraftHeadSettled(next)).toBe(true);
+      expect(
+        useLandingDraftStore.getState().drafts[0].wholeDraftAnnotations,
+      ).toEqual([card]);
+      directoryMock.chats = [{ ...next, publishedAt: 4 }, live, offline];
+      mounted.rerender();
+      expect(readsFor(pool.identity.chatId)).toHaveLength(2);
+    } finally {
+      useAuthStore.setState(previousAuth, true);
+    }
+  });
+
+  it("reads the phone's newer head again after a caret move during its image read, and keeps refusing an older one", async () => {
+    const whole = await poolWholeDraftAtOne();
+    await whole.deliver(whole.phone, whole.phoneHead);
+    await vi.waitFor(() => expect(whole.blobReads).toHaveLength(1));
+    const beforeCaret = whole.draft();
+    useLandingDraftStore
+      .getState()
+      .setDraftSelection(whole.draftId, { from: 1, to: 1 });
+    expect(whole.draft()).not.toBe(beforeCaret);
+    whole.blobReads[0]();
+    await vi.waitFor(() =>
+      expect(cloudDraftHeadReading(whole.phone)).toBe(false),
+    );
+    expect(cloudDraftHeadSettled(whole.phone)).toBe(false);
+    expect(whole.draft()?.wholeDraftAnnotations).not.toEqual([whole.phoneCard]);
+
+    await whole.deliver(whole.phone, whole.phoneHead);
+    await whole.expectPhoneInstalled(2);
+
+    // A head older than the local copy is final for its digest.
+    const older = {
+      ...whole.phone,
+      publishedAt: 3,
+      headSha256: "d".repeat(64),
+    };
+    await whole.deliver(
+      older,
+      wholeHead("Older text", 1, wholeDraftCard(null)),
+    );
+    await vi.waitFor(() => expect(cloudDraftHeadReading(older)).toBe(false));
+    expect(cloudDraftHeadSettled(older)).toBe(true);
+    whole.mounted.rerender();
+    expect(readsFor(whole.draftId)).toHaveLength(4);
+    expect(whole.draft()?.wholeDraftAnnotations).toEqual([whole.phoneCard]);
+  });
+
+  it("installs the phone's head over a local copy typed in and undone before it was saved", async () => {
+    const whole = await poolWholeDraftAtOne();
+    const installed = whole.draft();
+    if (installed === undefined) throw new Error("Missing whole draft");
+    const store = useLandingDraftStore.getState();
+    store.setDraftContent(whole.draftId, typedContent("Not kept"), null);
+    store.setDraftContent(
+      whole.draftId,
+      installed.content,
+      installed.selection,
+    );
+    expect(whole.draft()?.lastTouchedAt).toBeGreaterThan(
+      whole.phoneHead.lastTouchedAt,
+    );
+
+    await whole.deliver(whole.phone, whole.phoneHead);
+    await whole.expectPhoneInstalled(1);
+  });
+
+  it("keeps a local edit made after the copy was saved and settles the phone's head", async () => {
+    const whole = await poolWholeDraftAtOne();
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(whole.draftId, typedContent("Kept edit"), null);
+
+    await whole.deliver(whole.phone, whole.phoneHead);
+    await vi.waitFor(() =>
+      expect(cloudDraftHeadReading(whole.phone)).toBe(false),
+    );
+    expect(cloudDraftHeadSettled(whole.phone)).toBe(true);
+    expect(whole.blobReads).toHaveLength(0);
+    expect(whole.draft()?.content).toEqual(typedContent("Kept edit"));
+  });
+
+  it("installs the phone's head held by unsaved local changes once they are undone", async () => {
+    const whole = await poolWholeDraftAtOne();
+    const installed = whole.draft();
+    if (installed === undefined) throw new Error("Missing whole draft");
+    const store = useLandingDraftStore.getState();
+    store.setDraftContent(whole.draftId, typedContent("Not kept"), null);
+
+    await whole.deliver(whole.phone, whole.phoneHead);
+    await vi.waitFor(() =>
+      expect(cloudDraftHeadReading(whole.phone)).toBe(false),
+    );
+    expect(whole.blobReads).toHaveLength(0);
+    expect(whole.draft()?.content).toEqual(typedContent("Not kept"));
+
+    store.setDraftContent(
+      whole.draftId,
+      installed.content,
+      installed.selection,
+    );
+    await whole.answer({ kind: "whole", record: whole.phoneHead });
+    await whole.expectPhoneInstalled(1);
+  });
+
+  it("reads a pool head again when bytes it found unpublished are published again", async () => {
+    const whole = await poolWholeDraftAtOne();
+    await whole.list(whole.phone, { kind: "unpublished" });
+    await vi.waitFor(() =>
+      expect(cloudDraftHeadSettled(whole.phone)).toBe(true),
+    );
+
+    await whole.list(
+      { ...whole.phone, publishedAt: 5 },
+      { kind: "whole", record: whole.phoneHead },
+    );
+    await whole.expectPhoneInstalled(1);
+  });
+
   it("reads each head once for two simultaneous mounts, installs the mirrors, and reads nothing for a mount rendered afterwards", async () => {
     directoryMock.chats = [row("draft-1"), row("draft-2"), row("draft-3")];
 

@@ -277,7 +277,11 @@ function landingRows(
         "allowed"
     )
       continue;
-    if (isEmptyLandingDraftContent(draft.content)) continue;
+    if (
+      !draft.wholeDraftAnnotations?.length &&
+      isEmptyLandingDraftContent(draft.content)
+    )
+      continue;
     // Another account's New task or New factory stays hidden, and kept.
     if (!landingDraftShownNow(draft)) continue;
     rows.push({
