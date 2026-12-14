@@ -2345,6 +2345,8 @@ function ReadOnlyComposerNotice(props: {
       // On touch its 24px Stop, Try again and Clone get a finger-sized hit
       // area.
       data-mobile-shell-touch-scope=""
+      // A container, so the worker's Message bot can take a row of its own in
+      // a narrow bar whatever the window's width.
       className="@container/read-only-notice flex flex-wrap items-start gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
     >
       {/* The same lock the sidebar row and tab strip mark read-only chats
@@ -2353,11 +2355,7 @@ function ReadOnlyComposerNotice(props: {
       <span className="min-w-0 flex-1">
         {props.notice ?? "Read-only viewer."}
       </span>
-      {/* In a narrow bar - a split pane, a phone - the sentence keeps the
-          row and the buttons take a row of their own under it, at the right. */}
-      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 empty:hidden @max-[36rem]/read-only-notice:basis-full">
-        {props.actions}
-      </div>
+      {props.actions}
     </div>
   );
 }
