@@ -13,12 +13,13 @@ import { botConnectorQueryKeys } from "@/lib/query-keys";
 export function BotTriggersSection(props: {
   readonly controller: BotTriggersController;
   readonly bot: ConnectorBotKey | null;
-  readonly showSave: boolean;
+  readonly saveMode: "button" | "hint" | "none";
   readonly onConnectors: () => void;
 }) {
   const { controller } = props;
   const bot = props.bot;
   const viewer = useBotConnectorViewer();
+  const showSave = props.saveMode === "button" && controller.phase === "ready";
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -30,6 +31,17 @@ export function BotTriggersSection(props: {
       data-testid="bot-triggers"
     >
       <h2 className="text-ui-sm font-medium text-foreground">Triggers</h2>
+      {controller.needsSetup ? (
+        <p className="text-ui-xs text-muted-foreground">
+          In Connectors, select this bot’s environment before connecting a
+          service.
+        </p>
+      ) : null}
+      {props.saveMode === "hint" ? (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          Select Save to apply your trigger changes.
+        </p>
+      ) : null}
       {controller.loadFailed ? (
         <LoadFailed
           fetching={controller.loadFetching}
@@ -81,14 +93,12 @@ export function BotTriggersSection(props: {
             />
           ))
         : null}
-      {props.showSave &&
-      controller.saveFailed &&
-      controller.phase === "ready" ? (
+      {showSave && controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
           Couldn't save Triggers. Save again to retry.
         </p>
       ) : null}
-      {props.showSave && controller.phase === "ready" ? (
+      {showSave ? (
         <Button
           type="button"
           size="sm"

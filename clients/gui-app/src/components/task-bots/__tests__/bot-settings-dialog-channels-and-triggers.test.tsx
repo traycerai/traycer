@@ -5,6 +5,7 @@ import {
   type Deferred,
   triggerInput,
   EPIC_ID,
+  HOST_ID,
   OWNER_ID,
   BOT_ID,
   KEY,
@@ -14,19 +15,28 @@ import {
   saveButton,
   setupDialogChannelsHooks,
 } from "./bot-settings-dialog-channels-support";
+import { useEffect } from "react";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
+  NOT_CONNECTED_SLACK,
   binding,
   checkboxes,
   createServer,
@@ -41,6 +51,15 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import {
+  getSystemTabModalApi,
+  setSystemTabModalApi,
+} from "@/stores/tabs/system-tab-modal-bridge";
+import { useSystemTabModalController } from "@/stores/tabs/use-system-tab-modal";
 
 setupDialogChannelsHooks();
 
@@ -221,7 +240,7 @@ describe("the bot settings dialog's Channels section", () => {
       name: "Channels",
     });
     await user.click(
-      await within(channels).findByRole("button", { name: "Connect" }),
+      await within(channels).findByRole("button", { name: "Connect Telegram" }),
     );
     await waitFor(() =>
       expect(opsOf(server, "channels.claim")).toHaveLength(1),
@@ -395,6 +414,74 @@ const JIRA_ROW: ConnectorBindingWrite = {
   installKey: "J1",
   ...KEY,
 };
+
+/** Route the real settings command without mounting the live settings panels. */
+function SettingsBridge() {
+  const modal = useSystemTabModalController();
+  useEffect(() => {
+    setSystemTabModalApi(modal);
+    return () => setSystemTabModalApi(null);
+  }, [modal]);
+  return null;
+}
+
+it.each([
+  { section: "Channels", service: "Slack" },
+  { section: "Triggers", service: "Jira" },
+])(
+  "guides $section setup when Settings has another team selected",
+  async ({ section, service }) => {
+    const picks = useSettingsEnvironmentPickStore.getState();
+    const hosts = useSettingsHostScopeStore.getState();
+    const settings = useSettingsSectionStore.getState();
+    onTestFinished(() => {
+      useSettingsEnvironmentPickStore.setState(picks);
+      useSettingsHostScopeStore.setState(hosts);
+      useSettingsSectionStore.setState(settings);
+    });
+    hosts.selectHost(
+      { kind: "team", environmentId: "team-a" },
+      { hostId: HOST_ID, name: "Bot computer" },
+    );
+    const previousTeam = { kind: "team", environmentId: "team-b" } as const;
+    picks.setPick(previousTeam);
+    settings.setSection("general");
+    const router = createRouter({
+      routeTree: createRootRoute({
+        validateSearch: (raw) => systemTabOverlaySearchSchema.parse(raw),
+        component: SettingsBridge,
+      }),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(getSystemTabModalApi()).not.toBeNull());
+
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      descriptors: [JIRA_DESCRIPTOR],
+      optionsClosed: ["J1"],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false);
+    const region = within(await screen.findByRole("region", { name: section }));
+    const setup = await region.findByRole("button", {
+      name: `Open Connectors to set up ${service}`,
+    });
+    expect(region.getByText(/select this bot’s environment/)).not.toBeNull();
+    expect(region.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(region.queryByRole("checkbox")).toBeNull();
+    await user.click(setup);
+    await waitFor(() =>
+      expect(getSystemTabModalApi()?.active).toEqual({
+        kind: "settings",
+        section: "mcp-servers",
+      }),
+    );
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      previousTeam,
+    );
+  },
+);
 
 describe("the bot settings dialog's Triggers section", () => {
   it.each([
