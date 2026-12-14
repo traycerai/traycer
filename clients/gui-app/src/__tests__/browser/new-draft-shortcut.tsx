@@ -24,6 +24,7 @@ import {
   MockHostMessenger,
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { TraycerTeamSubscription } from "@traycer/protocol/auth";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -128,6 +129,33 @@ const TEAM_OWNER = { kind: "team", id: "org-acme", name: "acme" } as const;
 const TEAM_SHAREABLE: readonly EpicShareableTeam[] = [
   { teamId: TEAM_OWNER.id, slug: TEAM_OWNER.name, avatarUrl: null },
 ];
+const TEAM_SUBSCRIPTION_EPOCH = new Date(0);
+const TEAM_SUBSCRIPTION: TraycerTeamSubscription = {
+  id: "sub-acme",
+  userID: FIXTURE_USER_ID,
+  orgID: null,
+  teamID: TEAM_OWNER.id,
+  customerId: "cus-acme",
+  createdAt: TEAM_SUBSCRIPTION_EPOCH,
+  updatedAt: TEAM_SUBSCRIPTION_EPOCH,
+  subscriptionExpiry: null,
+  trialEndsAt: null,
+  hasPaymentMethod: true,
+  rechargeRateSeconds: 60,
+  subscriptionStatus: "ULTRA_1X_V3",
+  isInTrial: false,
+  totalPlanCredits: 100,
+  hasActiveBundle: false,
+  bundleSummary: { bundleTotal: 0, bundleConsumed: 0, bundleRemaining: 0 },
+  team: {
+    id: TEAM_OWNER.id,
+    slug: TEAM_OWNER.name,
+    avatarUrl: null,
+    privacyMode: false,
+    createdAt: TEAM_SUBSCRIPTION_EPOCH,
+    updatedAt: TEAM_SUBSCRIPTION_EPOCH,
+  },
+};
 const TEAM_ENVIRONMENTS: readonly EnvironmentDescriptorV11[] = [
   {
     environmentId: "env-personal",
@@ -328,6 +356,8 @@ interface NewDraftShortcutApi {
   readonly activeDraftIntro: () => string | null;
   /** What the stored draft behind `surface` is marked as: `task`, `factory`, or `null` unmarked. */
   readonly introOf: (surface: string) => string | null;
+  /** The environment id the active draft's intro is marked under, or `null`. */
+  readonly activeDraftEnvironmentId: () => string | null;
   readonly editorText: (surface: string) => string | null;
   /** What the stored draft behind `surface` holds, drawn or not. */
   readonly storedText: (surface: string) => string | null;
@@ -366,6 +396,13 @@ window.__newDraftShortcut = {
       .getState()
       .drafts.find((candidate) => `draft:${candidate.id}` === surface)?.intro
       ?.kind ?? null,
+  activeDraftEnvironmentId: () => {
+    const { activeDraftId, drafts } = useLandingDraftStore.getState();
+    return (
+      drafts.find((draft) => draft.id === activeDraftId)?.intro?.environment
+        .id ?? null
+    );
+  },
   editorText: (surface) => {
     const editor = document.querySelector(
       `[data-surface-ref="${surface}"] [data-testid="composer-editor"]`,
@@ -451,7 +488,8 @@ useSettingsStore.setState({ uiFontSize: 16 });
 const SIGN_IN_TOKEN = "new-draft-shortcut-token";
 const baseUser = createAuthenticatedUserFixture(undefined);
 const fixtureUser = createAuthenticatedUserFixture({
-  user: { ...baseUser.user, id: "new-draft-shortcut-user" },
+  user: { ...baseUser.user, id: FIXTURE_USER_ID },
+  teamSubscriptions: ownerTeam ? [TEAM_SUBSCRIPTION] : [],
 });
 
 /** A signed-in window: its host requests carry a bearer the runner accepts. */
