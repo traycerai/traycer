@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -31,6 +31,8 @@ import {
 import { queryClient } from "@/lib/query-client";
 import { prepareSavedDraft } from "@/lib/tab-recovery/saved-draft";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import type { ClosedHeaderTab } from "@/lib/tab-recovery/history";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import {
@@ -358,6 +360,31 @@ describe("prepareSavedDraft", () => {
 
     expect(mocks.resolveNamedHostClient).not.toHaveBeenCalled();
     expect(useLandingDraftStore.getState().drafts).toEqual([row]);
+  });
+
+  it("does not reopen a draft a pending Send consumed, though its host still lists it", async () => {
+    const draftId = "consumed-by-send";
+    const fixture = createHostFixture({
+      list: () =>
+        Promise.resolve(
+          listResponse([landingDocument(draftId, textDocument("sent words"), [])], []),
+        ),
+      readBlob: () => Promise.reject(new Error("unexpected blob read")),
+    });
+    mocks.resolveNamedHostClient.mockReturnValue(fixture.client);
+    usePendingSandboxSendStore.setState({
+      sends: {
+        "send-1": pendingSend({
+          landingSource: { draftId, windowId: "w1", ownershipEpoch: null, clearRevision: 0 },
+        }),
+      },
+    });
+    onTestFinished(() => usePendingSandboxSendStore.setState({ sends: {} }));
+
+    await expect(
+      prepareSavedDraft(recoveryItem(draftId, HOST_ID), () => true),
+    ).resolves.toBe(false);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
 
   it("returns false when the named host has an authoritative absence", async () => {
