@@ -213,10 +213,24 @@ it("keeps a create the host accepted delivered when the chat's UI step throws af
 });
 
 // Installs main's landing sends in this window for the rest of the file.
-it("delivers a create the host accepted when settling its draft throws, and settles the owed receipt from the host's replica after a reload", async () => {
+it("retries an accepted create's receipt after reload when draft settlement throws and the first confirmation misses main", async () => {
   const ledger = await LandingSendsTestMain.start(null);
   onTestFinished(() => ledger.remove());
-  installDesktopLandingSends(ledger.openWindow("renderer").landingSends);
+  const mainBridge = ledger.openWindow("renderer").landingSends;
+  let receiptAttempts = 0;
+  let returnRequested = false;
+  installDesktopLandingSends({
+    ...mainBridge,
+    call(request) {
+      if (request.kind === "refuse-chat-draft-send") returnRequested = true;
+      if (request.kind === "confirm-chat-draft-sends") {
+        receiptAttempts += 1;
+        if (receiptAttempts === 1)
+          throw new Error("synthetic confirmation IPC failure");
+      }
+      return mainBridge.call(request);
+    },
+  });
   useNewConversationModalStore.getState().setContent("epic-1", MESSAGE_CONTENT);
   const patch =
     useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
@@ -316,6 +330,19 @@ it("delivers a create the host accepted when settling its draft throws, and sett
     expect(replica.read).toHaveBeenCalledTimes(1);
   });
   expect(owedTakes(chatId)).toHaveLength(1);
+  expect(receiptAttempts).toBe(0);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await waitFor(() => {
+    expect(receiptAttempts).toBe(1);
+  });
+  expect(owedTakes(chatId)).toMatchObject([
+    { messageId, returned: false, initialCreate: false },
+  ]);
+  expect(
+    ledger.view().deliveries.filter((entry) => entry.draftId === draftId),
+  ).toEqual([]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(replica.read).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(5_000);
   await waitFor(() => {
     expect(
@@ -328,11 +355,13 @@ it("delivers a create the host accepted when settling its draft throws, and sett
     ]);
   });
   expect(owedTakes(chatId)).toEqual([]);
-  expect(replica.read).toHaveBeenCalledTimes(2);
+  expect(replica.read).toHaveBeenCalledTimes(3);
   mount();
   await settleAsyncWork();
   expect(createChatCalls()).toHaveLength(1);
   expect(settle).toHaveBeenCalledTimes(1);
+  expect(receiptAttempts).toBe(2);
+  expect(returnRequested).toBe(false);
   expect(
     ledger.view().deliveries.filter((entry) => entry.draftId === draftId),
   ).toHaveLength(1);
