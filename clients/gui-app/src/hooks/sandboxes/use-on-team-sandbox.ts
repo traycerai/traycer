@@ -9,12 +9,18 @@ import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
 
 const LOCAL_OWNER_SOURCE = Symbol("local-host-owner");
 
+/** Who owns a computer: a team or a person, by id. */
+export interface HostOwnerRead {
+  readonly kind: "team" | "user";
+  readonly id: string;
+}
+
 /**
- * Remote ownership comes from the registry. Local ownership uses the same
- * account-scoped read as Overview.
- * An unresolved read does not invent an owner.
+ * Who owns `hostId`, or `null` while that is not known. Remote ownership
+ * comes from the registry. Local ownership uses the same account-scoped read
+ * as Overview. An unresolved read does not invent an owner.
  */
-export function useHostOwnerTeamId(hostId: string | null): string | null {
+export function useHostOwner(hostId: string | null): HostOwnerRead | null {
   const subscribe = useCallback(
     (callback: () => void) =>
       hostId === null
@@ -22,8 +28,9 @@ export function useHostOwnerTeamId(hostId: string | null): string | null {
         : subscribeHostRowChanged(hostId, callback),
     [hostId],
   );
+  // A string, so the snapshot compares equal while the owner is the same.
   const getSnapshot = useCallback(():
-    | string
+    | `${HostOwnerRead["kind"]}:${string}`
     | typeof LOCAL_OWNER_SOURCE
     | null => {
     if (hostId === null) return null;
@@ -31,15 +38,35 @@ export function useHostOwnerTeamId(hostId: string | null): string | null {
     if (entry === null) return null;
     if (entry.kind === "local") return LOCAL_OWNER_SOURCE;
     if (!isRemoteHostDirectoryEntry(entry)) return null;
-    if (entry.owner !== null)
-      return entry.owner.kind === "team" ? entry.owner.id : null;
-    return entry.sandbox?.ownerTeamId ?? null;
+    if (entry.owner !== null) return `${entry.owner.kind}:${entry.owner.id}`;
+    const teamId = entry.sandbox?.ownerTeamId ?? null;
+    return teamId === null ? null : `team:${teamId}`;
   }, [hostId]);
   const source = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const local = source === LOCAL_OWNER_SOURCE;
+  const remote = source === LOCAL_OWNER_SOURCE ? null : source;
   const ownership = useHostOwnership(local ? hostId : null, local);
-  if (!local) return source;
-  const owner = ownership.data?.owner;
+  const localOwner = ownership.data?.owner;
+  const kind = local ? (localOwner?.kind ?? null) : sourceKind(remote);
+  const id = local ? (localOwner?.id ?? null) : sourceId(remote);
+  return useMemo(
+    () => (kind === null || id === null ? null : { kind, id }),
+    [kind, id],
+  );
+}
+
+function sourceKind(source: string | null): HostOwnerRead["kind"] | null {
+  if (source === null) return null;
+  return source.startsWith("team:") ? "team" : "user";
+}
+
+function sourceId(source: string | null): string | null {
+  return source === null ? null : source.slice(source.indexOf(":") + 1);
+}
+
+/** The team that owns `hostId`; `null` for a person's computer and while not known. */
+export function useHostOwnerTeamId(hostId: string | null): string | null {
+  const owner = useHostOwner(hostId);
   return owner?.kind === "team" ? owner.id : null;
 }
 

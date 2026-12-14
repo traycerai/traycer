@@ -154,7 +154,8 @@ export function __resetNewTaskActionsForTesting(): void {
 /**
  * `replace`: the new task takes the place of the entry being left.
  * `environmentId`: the task list environment it starts in, or `null` for the
- * list's first ticked one.
+ * window's own (`NewTaskActionHost`: the composer's computer's environment,
+ * else the list's first ticked one).
  */
 export interface NewTaskOptions {
   readonly replace: boolean;
@@ -187,7 +188,7 @@ function openNewTask(target: NewTaskTarget, options: NewTaskOptions): void {
 
 /**
  * Open the person's new task: a draft whose bot speaks first, under the
- * environment asked for, else the task list's first ticked one. It opens at
+ * environment asked for, else the window's own (`NewTaskActionHost`). It opens at
  * once, so what is typed straight after reaches it; asked for before the app
  * shell has published where it starts, it opens as soon as it has.
  */

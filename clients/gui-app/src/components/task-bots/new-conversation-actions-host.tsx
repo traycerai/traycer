@@ -7,7 +7,13 @@ import {
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { tickedEnvironmentIds } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { useTaskListEnvironmentsRead } from "@/components/layout/tabs/side-strip/use-task-list-environments";
-import { newTaskSpec, type NewConversationTargets } from "./intro-draft-list";
+import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
+import { useHostOwner } from "@/hooks/sandboxes/use-on-team-sandbox";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  newTaskSpecOnHost,
+  type NewConversationTargets,
+} from "./intro-draft-list";
 import {
   registerNewTaskTarget,
   registerTaskListActions,
@@ -41,9 +47,10 @@ export function NewConversationActionsHost(props: {
 }
 
 /**
- * Publishes where this window starts a new task: the task list's first
- * ticked environment, read from the environments and the ticks themselves, so
- * a new task opens the same way from every control, list on screen or not.
+ * Publishes where this window starts a new task: the environment of the
+ * computer the composer is on (a team's computer, that team; the person's
+ * own, Personal), else the task list's first ticked environment, so a new
+ * task opens the same way from every control, list on screen or not.
  * Mounted once, by the app shell.
  *
  * A new task never waits for the environment directory: before it answers
@@ -56,13 +63,18 @@ export function NewTaskActionHost(): ReactNode {
   const excludedEnvironmentIds = useSideTabStripStore(
     (state) => state.excludedEnvironmentIds,
   );
+  const { resolvedHostId } = useComposerSurfaceHostPin();
+  const hostOwner = useHostOwner(resolvedHostId);
+  const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const spec = useMemo(
     () =>
-      newTaskSpec(
+      newTaskSpecOnHost(
         environments,
         tickedEnvironmentIds(environments, excludedEnvironmentIds),
+        hostOwner,
+        userId,
       ),
-    [environments, excludedEnvironmentIds],
+    [environments, excludedEnvironmentIds, hostOwner, userId],
   );
   useEffect(
     () => registerNewTaskTarget({ spec, environments, navigate, answered }),
