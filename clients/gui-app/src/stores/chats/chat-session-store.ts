@@ -5831,10 +5831,13 @@ export function createChatSessionStoreWithNotificationDependencies(
       frame: ChatSnapshotFrame,
       extra: Partial<ChatSessionState> | null,
       authFailureTurnKey: string | null,
-      proof: SnapshotProof | null,
-      /** See `ReconcileSnapshotInput.tailMessageIds`. */
-      tailMessageIds: ReadonlySet<string> | null,
+      evidence: {
+        readonly proof: SnapshotProof | null;
+        /** See `ReconcileSnapshotInput.tailMessageIds`. */
+        readonly tailMessageIds: ReadonlySet<string> | null;
+      },
     ): void => {
+      const { proof, tailMessageIds } = evidence;
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
@@ -8454,12 +8457,14 @@ export function createChatSessionStoreWithNotificationDependencies(
         // the hydrated subset, and a failure several user rows back is exactly
         // the shape that falls outside the inline tail.
         frame.snapshot.derived.latestAssistantAuthFailureTurnKey,
-        baselineProof,
-        // The records are the hydrated subset; the tail is the stretch that
-        // reaches the newest row.
-        new Set(
-          frame.snapshot.tail.messages.map((message) => message.messageId),
-        ),
+        {
+          proof: baselineProof,
+          // The records are the hydrated subset; the tail is the stretch that
+          // reaches the newest row.
+          tailMessageIds: new Set(
+            frame.snapshot.tail.messages.map((message) => message.messageId),
+          ),
+        },
       );
     };
 
@@ -8501,8 +8506,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // The host's answer to a person's write lands with the transcript.
           { personWrite: personWriteOf(frame.snapshot) },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-          proof,
-          null,
+          { proof, tailMessageIds: null },
         );
         commitLegacyTranscriptBudget();
         return;
@@ -8569,8 +8573,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A downgrade frame is a LEGACY snapshot - full records - so the
         // scan is again the whole-transcript answer.
         latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-        proof,
-        null,
+        { proof, tailMessageIds: null },
       );
       commitLegacyTranscriptBudget();
     };
