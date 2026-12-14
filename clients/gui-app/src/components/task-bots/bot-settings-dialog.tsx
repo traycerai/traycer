@@ -222,8 +222,7 @@ function BotLeaveConfirm(props: {
   const close = (): void => {
     closeSettingsOf(epicId, botChatId, opening);
   };
-  // `eligible` already says both; the checks narrow them for the confirms.
-  if (!eligible || chat === null || hostId === null) return null;
+  if (!eligible) return null;
   const onOpenChange = (open: boolean): void => {
     if (!open) close();
   };
