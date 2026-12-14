@@ -1,3 +1,4 @@
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
@@ -242,7 +243,7 @@ import {
 } from "@/components/task-bots/intro-drafts";
 import { newTaskSendHold } from "@/components/task-bots/new-conversation-actions";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
-import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
+import { useStageDraftImages } from "../hooks/use-stage-draft-images";
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -1341,6 +1342,18 @@ function ComputerLandingComposer(
   });
   const stagedOwnerId = draftId ?? props.pendingCreateId;
   const stagedNow = readStagedSandbox(composerSurfaceKey);
+  const intro = useLandingDraftStore(
+    (state) => state.drafts.find((row) => row.id === draftId)?.intro,
+  );
+  useStageDraftImages({
+    draftId,
+    intro,
+    target: submitTarget,
+    content: runtimeState.content,
+    staged: stagedNow !== null,
+    active: activityEnabled,
+    admit: actions.admitIntroDraft,
+  });
   const stagedCatalogueNotice = stagedSandboxCheckingNotice(
     stagedNow,
     stagedSignInCheck.check,
@@ -2507,6 +2520,25 @@ function ComputerLandingComposer(
     if (!canSubmit || stagedHandoffRetryBusy(composerSurfaceKey)) return false;
     const authority = captureManualAuthority(true);
     const stage = readStagedSandbox(composerSurfaceKey);
+    if (stage === null && resolvedHostId !== null) {
+      const source =
+        runtime ??
+        draftRuntimeRegistry.getOrHydrate(createdUnboundDraftIdRef.current);
+      if (source !== null && editorRef.current !== null) {
+        const task = source.pendingTask;
+        if (task.view.getState()?.failed === false) return false;
+        const release = source.beginWork();
+        task.begin(
+          editorRef.current.getJSON(),
+          resolvedHostId,
+          useAccountContextStore.getState().accountContext,
+        );
+        return sendWithDeadline(null, true, authority).finally(() => {
+          task.cancelAdmission();
+          release();
+        });
+      }
+    }
     return stage !== null && stage.phase !== "handoff"
       ? admitThenSend(
           () => {
@@ -2531,7 +2563,21 @@ function ComputerLandingComposer(
     composerSurfaceKey,
     sendWithDeadline,
     submitDraft,
+    resolvedHostId,
+    runtime,
   ]);
+
+  useLayoutEffect(() => {
+    if (runtime === null) return;
+    const task = runtime.pendingTask;
+    return task.registerRetry(() => {
+      if (!canSubmit || task.view.getState()?.hostId !== resolvedHostId) {
+        task.edit();
+        return;
+      }
+      void handleSubmit();
+    });
+  }, [runtime, handleSubmit, canSubmit, resolvedHostId]);
 
   // A layout effect, so the staged handoff's effect (a passive one, declared
   // earlier) reads this render's submit, not the last one's. A send no host
@@ -2640,7 +2686,7 @@ function ComputerLandingComposer(
               onDismiss={dismissHostNotice}
             />
             <LandingTeamChatLine owner={owner} />
-            <ComposerUploadProgressNotice progress={actions.attachmentUpload} />
+
             {profileEligibility.disabled ? (
               <ProfileDisabledBanner
                 profileLabel={profileEligibility.profileLabel}

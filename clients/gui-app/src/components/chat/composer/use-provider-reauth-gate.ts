@@ -33,7 +33,7 @@ import {
  *   (old host, flag off, or an unsupported provider: a
  *   persisted/memory/default non-null `profileId` must not silently reach the
  *   wire against a no-support host). Never silently falls back to ambient -
- *   blocks send and offers the confirm-first "Continue on Terminal account"
+ *   blocks send and offers the confirm-first "Continue with local sign-in"
  *   affordance instead, while the Terminal login is signed in.
  * - `profile_unauthenticated`: the profile still exists but its OWN auth
  *   probe is signed out (distinct from the provider-level probe above, which

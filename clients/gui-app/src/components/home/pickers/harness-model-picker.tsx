@@ -104,7 +104,7 @@ import {
   profileDisplayLabel,
   removedProfilesForProvider,
   profileDropdownShown,
-  resolveProfilePin,
+  resolvePickerProfilePin,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
 import { unlistedProfilePinText } from "@/components/providers/profile-sync-copy";
@@ -114,6 +114,7 @@ import {
   deriveHarnessModelPickerPresentation,
   formatReasoningPosition,
   modelPickerLabel,
+  type HarnessModelPickerPresentation,
   type ReasoningStep,
 } from "@/components/home/pickers/harness-model-picker-presentation";
 import type {
@@ -123,12 +124,16 @@ import type {
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useRegisterActiveModelPicker } from "@/hooks/command-palette/use-register-active-model-picker";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
-import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import {
+  formatChordForDisplay,
+  type ChordString,
+} from "@/lib/keybindings/chord";
 import { useRegionValue } from "@/lib/layout-overrides";
 import type { ModelStyle, UltracodeStyle } from "@/lib/layout/layout-values";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { computerNameFromLabel } from "@/lib/host/host-name";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import {
@@ -466,6 +471,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     (s) => s.catalog.defaultsSignedOutAccount === true,
   );
   const catalogHostId = useStore(store, (s) => s.catalog.hostId);
+  const accountChosen = useStore(store, (s) => s.accountChosen);
+  const explicitProfileByHarness = useComposerHarnessMemoryStore(
+    (state) => state.lastExplicitProfileByHarness,
+  );
   const selectedModel = useStore(store, (s) => s.selectedModel);
   const reasoning = useStore(store, (s) => s.reasoning);
   const serviceTier = useStore(store, (s) => s.serviceTier);
@@ -561,6 +570,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // out from under its composer); `null` follows the mutable app-wide default,
   // which is the landing composer's own host by construction.
   const runTargetClient = useHostClientForHostId(runTargetHostId);
+  const targetHostId =
+    runTargetClient?.getActiveHostId() ??
+    runTargetHostId ??
+    UNKNOWN_HOST_PLACEHOLDER;
   const harnessesQuery = useGuiHarnessesQueryForClient(runTargetClient, {
     enabled: activityEnabled,
     subscribed: activityEnabled,
@@ -831,9 +844,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   );
   const refreshCatalog = useRefreshHarnessCatalogForClient(runTargetClient);
   const runTargetReadiness = useReactiveHostReadiness(runTargetClient);
-  const runTargetReachability = useHostReachability(
-    runTargetHostId ?? UNKNOWN_HOST_PLACEHOLDER,
+  const runTargetReachability = useHostReachability(targetHostId);
+  const computerName = computerNameFromLabel(
+    runTargetReachability.hostLabel,
+    targetHostId,
   );
+  const signedOutLocalLabel = `Local sign-in · signed out on ${computerName}`;
   const hostUnavailableLabel = modelPickerHostUnavailableLabel({
     hostId: runTargetHostId,
     hasRpcEndpoint: runTargetReadiness.hasRpcEndpoint,
@@ -846,13 +862,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   }, [refreshCatalog]);
   const selected = selectedModelsState({
     sandboxPick,
-    hostModels: selectedModelsQuery.data?.models ?? EMPTY_MODELS,
-    // "Pending" has to mean a fetch is actually coming. A disabled query with
-    // no cached data reports `isPending` forever, so reading it raw would
-    // leave an inactive surface spinning in place of its provider icon for a
-    // fetch it is deliberately not making.
-    hostModelsPending:
-      selectedHarnessRefetchGate && selectedModelsQuery.isPending,
+    hostCatalog: selectedModelsQuery.data,
+    hostModelsPending: selectedModelsQuery.isPending,
+    hostFetchEnabled: selectedHarnessRefetchGate,
     hostAvailable: selectedHarnessAvailable,
     activityEnabled,
   });
@@ -866,6 +878,19 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     runTargetClient,
     harnessesQuery.isPending,
   );
+  const selectedProviderState = providersQuery.data?.providers.find(
+    (provider) =>
+      providerIdToGuiHarnessId(provider.providerId) === selection.harnessId,
+  );
+  const selectedLocalPinLabel = labelForLocalPin({
+    profileId: selection.profileId,
+    provider: selectedProviderState,
+    pinned:
+      !defaultsAccount ||
+      accountChosen ||
+      explicitProfileByHarness[selection.harnessId] === null,
+    label: signedOutLocalLabel,
+  });
   const presentation = useMemo(
     () =>
       deriveHarnessModelPickerPresentation({
@@ -881,6 +906,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         selectedHarnessAvailable: selected.available,
         selectedHarnessProfiles:
           profilesByHarnessId.get(selection.harnessId) ?? [],
+        localPinLabel: selectedLocalPinLabel,
         selectedHarnessRemovedProfiles: removedProfilesForHarness(
           removedProfilesByHarnessId,
           selection.harnessId,
@@ -899,6 +925,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       serviceTierFooter,
       stagedModelName,
       maxModeContext,
+      selectedLocalPinLabel,
     ],
   );
   const trimmedQuery = query.trim();
@@ -960,6 +987,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     }
     return resolveActiveProfileForHarness({
       harnessId: resolvedActiveProviderId,
+      ambientSignedOut: degradedHarnessIds.has(resolvedActiveProviderId),
       profiles: profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
       browsedProfileId:
         activeProviderId === resolvedActiveProviderId
@@ -974,6 +1002,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     activeProfileId,
     activeProviderId,
     defaultsAccount,
+    degradedHarnessIds,
     profilesByHarnessId,
     defaultProfileId,
     resolvedActiveProviderId,
@@ -1236,6 +1265,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       const browsedProfileId =
         providerId === activeProviderId ? activeProfileId : undefined;
       const profiles = profilesByHarnessId.get(providerId) ?? [];
+      const ambientSignedOut = degradedHarnessIds.has(providerId);
       // Only an AVAILABLE, non-degraded entry commits a switch (restoring its
       // remembered model/effort/tier, or landing on an embedding's own
       // model). A degraded / unavailable entry just browses the rail - the
@@ -1249,10 +1279,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         entry !== undefined &&
         entry.harness.available &&
         !entry.degraded &&
-        !railEntryBrowseOnly(profiles)
+        !railEntryBrowseOnly({ profiles, ambientSignedOut })
       ) {
         const resolvedProfileId = resolveActiveProfileForHarness({
           harnessId: providerId,
+          ambientSignedOut,
           profiles,
           browsedProfileId,
           selectedProfileId:
@@ -1287,6 +1318,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     },
     [
       activeProfileId,
+      degradedHarnessIds,
       activeProviderId,
       embedding,
       profilesByHarnessId,
@@ -1422,52 +1454,38 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       stagedSurfaceKey,
     ],
   );
-  useRegisterActiveModelPicker(
-    registerActivation && activityEnabled && !disabled,
-    activationController,
-  );
-
-  // Same test the shortcut registration above uses to keep fork / add-node
-  // dialog pickers and the Auto-judge picker out - a genuine toolbar mount,
-  // not every place this component is used as a plain picker.
+  // Both shortcuts and the layout hotspot belong to an active composer.
   const modelHotspotInteractive = isModelHotspotInteractive(
     registerActivation,
     activityEnabled,
+  );
+  useRegisterActiveModelPicker(
+    modelHotspotInteractive && !disabled,
+    activationController,
   );
   const { ref: modelHotspotRef } = useLayoutRegion({
     regionId: "model",
     instanceId: tileId,
   });
-  const selectedHarnessLabel = selectedHarness?.label ?? selection.harnessId;
   // Layout ▸ Composer ▸ Reasoning level. Read here rather than in the trigger
   // so the chip stays a pure function of its props.
   const reasoningIndicator = useRegionValue("model", "style");
   const tooltipLabel = (
     <HarnessModelPickerTooltip
-      harnessLabel={selectedHarnessLabel}
-      modelLabel={presentation.label}
-      reasoningLabel={reasoningTooltipLabel(
-        reasoningIndicator,
-        presentation.reasoningLabel,
-        presentation.reasoningStep,
-      )}
-      serviceTierTooltip={serviceTierTooltip(serviceTierFooter, selectedModel)}
+      selection={selection}
+      selectedHarness={selectedHarness}
+      presentation={presentation}
+      reasoningIndicator={reasoningIndicator}
+      selectedModel={selectedModel}
+      serviceTierFooter={serviceTierFooter}
       ultracodeRequested={ultracodeControls.requested}
-      maxModeLabel={maxModeLabel(presentation.maxModeRequired)}
-      profileLabel={profileTooltipLabel(
+      profiles={profilesByHarnessId.get(selection.harnessId)}
+      removedProfiles={removedProfilesForHarness(
+        removedProfilesByHarnessId,
         selection.harnessId,
-        profilesByHarnessId.get(selection.harnessId),
-        removedProfilesForHarness(
-          removedProfilesByHarnessId,
-          selection.harnessId,
-        ),
-        selection.profileId,
       )}
-      shortcutLabel={
-        modelPickerChord === null
-          ? null
-          : formatChordForDisplay(modelPickerChord)
-      }
+      localPinLabel={selectedLocalPinLabel}
+      shortcut={modelPickerChord}
     />
   );
 
@@ -1523,6 +1541,18 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         activeProviderProfiles={activeProviderProfiles}
         profileEnablementPending={activeProviderProfileEnablementPending}
         activeProviderState={activeProviderState}
+        runTargetComputerName={computerName}
+        localPinLabel={
+          resolvedActiveProviderId === selection.harnessId
+            ? selectedLocalPinLabel
+            : labelForLocalPin({
+                profileId: activePanelProfileId,
+                provider: activeProviderState,
+                pinned:
+                  explicitProfileByHarness[resolvedActiveProviderId] === null,
+                label: signedOutLocalLabel,
+              })
+        }
         degradedHarnessIds={degradedHarnessIds}
         preparingByHarnessId={preparingByHarnessId}
         onRetryPack={handleRetryPack}
@@ -1796,44 +1826,64 @@ function PresentationHarnessModelPicker(props: HarnessModelPickerProps) {
 }
 
 function HarnessModelPickerTooltip({
-  harnessLabel,
-  modelLabel,
-  reasoningLabel,
-  serviceTierTooltip,
+  selection,
+  selectedHarness,
+  presentation,
+  reasoningIndicator,
+  selectedModel,
+  serviceTierFooter,
   ultracodeRequested,
-  maxModeLabel,
-  profileLabel,
-  shortcutLabel,
+  profiles,
+  removedProfiles,
+  localPinLabel,
+  shortcut,
 }: {
-  readonly harnessLabel: string;
-  readonly modelLabel: string;
-  readonly reasoningLabel: string | null;
-  readonly serviceTierTooltip: {
-    readonly label: string;
-    readonly value: string;
-  } | null;
-  readonly maxModeLabel: string | null;
+  readonly selection: HarnessModelSelection;
+  readonly selectedHarness: HarnessOption | undefined;
+  readonly presentation: HarnessModelPickerPresentation;
+  readonly reasoningIndicator: ModelStyle;
+  readonly selectedModel: ModelOption | null;
+  readonly serviceTierFooter: ServiceTierFooterConfig | null;
   readonly ultracodeRequested: boolean;
-  readonly profileLabel: string | null;
-  readonly shortcutLabel: string | null;
+  readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
+  readonly removedProfiles: readonly RemovedProviderProfile[];
+  readonly localPinLabel: string | null;
+  readonly shortcut: ChordString | null;
 }): ReactNode {
+  const reasoningLabel = reasoningTooltipLabel(
+    reasoningIndicator,
+    presentation.reasoningLabel,
+    presentation.reasoningStep,
+  );
+  const tier = serviceTierTooltip(serviceTierFooter, selectedModel);
+  const maxLabel = maxModeLabel(presentation.maxModeRequired);
+  const profileLabel =
+    localPinLabel ??
+    profileTooltipLabel(
+      selection.harnessId,
+      profiles,
+      removedProfiles,
+      selection.profileId,
+    );
+  const shortcutLabel =
+    shortcut === null ? null : formatChordForDisplay(shortcut);
   return (
     <div className="flex min-w-0 flex-col gap-1 text-left">
-      <div className="truncate font-medium">{modelLabel}</div>
-      <TooltipSummaryRow label="Harness" value={harnessLabel} />
+      <div className="truncate font-medium">{presentation.label}</div>
+      <TooltipSummaryRow
+        label="Harness"
+        value={selectedHarness?.label ?? selection.harnessId}
+      />
       {reasoningLabel === null ? null : (
         <TooltipSummaryRow label="Effort" value={reasoningLabel} />
       )}
-      {serviceTierTooltip === null ? null : (
-        <TooltipSummaryRow
-          label={serviceTierTooltip.label}
-          value={serviceTierTooltip.value}
-        />
+      {tier === null ? null : (
+        <TooltipSummaryRow label={tier.label} value={tier.value} />
       )}
-      {maxModeLabel === null ? null : (
+      {maxLabel === null ? null : (
         <div className="flex min-w-0 flex-col gap-0.5">
           <span className="text-background/70">Max Mode</span>
-          <p className="whitespace-normal font-medium">{maxModeLabel}</p>
+          <p className="whitespace-normal font-medium">{maxLabel}</p>
         </div>
       )}
       {ultracodeRequested ? <span>Ultracode requested</span> : null}
@@ -1912,6 +1962,27 @@ function serviceTierTooltip(
   };
 }
 
+function labelForLocalPin(input: {
+  readonly profileId: string | null;
+  readonly provider:
+    | ProvidersListResponse["providers"][number]
+    | null
+    | undefined;
+  readonly pinned: boolean;
+  readonly label: string;
+}): string | null {
+  if (input.profileId !== null) return null;
+  const { provider } = input;
+  if (
+    provider?.localSignIn?.status === "disabled" &&
+    provider.profiles.length > 0
+  )
+    return "Choose an account";
+  return input.pinned && provider?.localSignIn?.status === "signed-out"
+    ? input.label
+    : null;
+}
+
 function profileTooltipLabel(
   harnessId: GuiHarnessId,
   profiles: ReadonlyArray<ProviderProfile> | undefined,
@@ -1927,10 +1998,11 @@ function profileTooltipLabel(
     )
   )
     return null;
-  const pin = resolveProfilePin(
+  const pin = resolvePickerProfilePin(
     profiles ?? [],
     removedProfiles,
     selectedProfileId,
+    null,
   );
   if (pin.kind === "row") return profileDisplayLabel(pin.profile);
   return unlistedProfilePinText(pin.kind);
@@ -2141,8 +2213,11 @@ function hostAnswersSelectedHarness(
 /** The selected harness's models, from the cloud for a sandbox's Traycer pick. */
 function selectedModelsState(input: {
   readonly sandboxPick: SandboxTraycerPick;
-  readonly hostModels: ReadonlyArray<ModelOption>;
+  readonly hostCatalog:
+    | { readonly models: ReadonlyArray<ModelOption> }
+    | undefined;
   readonly hostModelsPending: boolean;
+  readonly hostFetchEnabled: boolean;
   readonly hostAvailable: boolean;
   readonly activityEnabled: boolean;
 }): {
@@ -2153,8 +2228,10 @@ function selectedModelsState(input: {
   const { sandboxPick } = input;
   if (sandboxPick.models === null) {
     return {
-      models: input.hostModels,
-      pending: input.hostModelsPending,
+      models: input.hostCatalog?.models ?? EMPTY_MODELS,
+      // A disabled query without cached data still reports pending, even
+      // though it will make no fetch and must not draw a spinner.
+      pending: input.hostFetchEnabled && input.hostModelsPending,
       available: input.hostAvailable,
     };
   }

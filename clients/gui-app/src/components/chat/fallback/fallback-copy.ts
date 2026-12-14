@@ -18,7 +18,7 @@ import { chatNoun } from "@/lib/display-title";
  * kind of thing that drifts one card at a time. The words that must never
  * appear anywhere below: "tier", "ladder", "rung", "grace", "fallback",
  * "Inherit", a raw reason code, or a time this client invented. The words that
- * must: "profile", "Terminal account", "equivalent model", "Don't switch",
+ * must: "profile", "Local sign-in", "equivalent model", "Don't switch",
  * "Stop waiting", and provider names from `PROVIDER_DISPLAY_NAMES`.
  *
  * A bare "Cancel" is banned for the card refusals on purpose: every one keeps

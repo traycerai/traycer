@@ -2374,7 +2374,7 @@ afterEach(() => {
 
 describe("<ProvidersSettingsPanel />", () => {
   it.each([true, false])(
-    "uses the managed Terminal badge to decide whether Settings shows the ambient row (%s)",
+    "uses the managed local sign-in badge to decide whether Settings shows the ambient row (%s)",
     (savedRowMatchesTerminal) => {
       providerMocks.listResult.data = {
         providers: [
@@ -2420,7 +2420,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
       expect(screen.getAllByText("Work").length).toBeGreaterThan(0);
       const ambientRow = screen.queryByRole("menuitem", {
-        name: /Codex's own login on dev-box/,
+        name: /^Local sign-in on dev-box$/,
       });
       if (savedRowMatchesTerminal) {
         expect(ambientRow).toBeNull();
@@ -2674,7 +2674,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     // The Profiles dropdown's trigger and the profile's own row each carry it.
     const profileSwitches = await screen.findAllByRole("switch", {
-      name: "Allow agents to use Claude Code's own login on dev-box",
+      name: "Allow agents to use Local sign-in on dev-box",
     });
     expect(profileSwitches).toHaveLength(2);
     fireEvent.click(profileSwitches[0]);
@@ -5298,14 +5298,14 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(screen.queryByRole("list", { name: "Providers" })).toBeNull();
     expect(railProviderNames()).toEqual([
-      "Codex own login",
-      "Claude Code own login",
-      "OpenRouter own login",
-      "Droid own login",
-      "Cursor own login",
-      "Copilot own login",
-      "Kilo Code own login",
-      "Qwen Code own login",
+      "Codex local sign-in",
+      "Claude Code local sign-in",
+      "OpenRouter local sign-in",
+      "Droid local sign-in",
+      "Cursor local sign-in",
+      "Copilot local sign-in",
+      "Kilo Code local sign-in",
+      "Qwen Code local sign-in",
     ]);
     expect(providerSelectLabels()).toEqual([
       "Codex",
@@ -5332,8 +5332,8 @@ describe("<ProvidersSettingsPanel />", () => {
     );
 
     expect(railProviderNames()).toEqual([
-      "OpenCode own login",
-      "OpenRouter own login",
+      "OpenCode local sign-in",
+      "OpenRouter local sign-in",
     ]);
     expect(providerSelectLabels()).toEqual([
       "OpenCode",
@@ -6149,7 +6149,7 @@ describe("<ProvidersSettingsPanel />", () => {
     }
   });
 
-  it("subtitles a rail row with its profile count, or own login when that is the only sign-in", () => {
+  it("subtitles a rail row with its profile count, or local sign-in when that is the only sign-in", () => {
     providerMocks.listResult.data = {
       providers: [
         providerState({
@@ -6202,9 +6202,9 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(codex.className).not.toContain("truncate");
     expect(codex.querySelector("[aria-hidden='true']")).not.toBeNull();
     const claude = railProviderRow(/^Claude Code/, false);
-    expect(within(claude).getByText("own login")).toBeDefined();
+    expect(within(claude).getByText("local sign-in")).toBeDefined();
     expect(within(claude).queryByText("key")).toBeNull();
-    expect(visibleButtonText(claude)).toBe("Claude Code own login");
+    expect(visibleButtonText(claude)).toBe("Claude Code local sign-in");
   });
 
   it("keeps all providers visible on the idle rail with their reconciled standing", () => {
@@ -6322,7 +6322,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(railProviderNames()).toEqual([
       "Codex off",
-      "Claude Code own login",
+      "Claude Code local sign-in",
       "Traycer",
       "OpenRouter key",
       "Cursor signed out",
@@ -6333,7 +6333,7 @@ describe("<ProvidersSettingsPanel />", () => {
       within(railProviderRow(/^OpenRouter/, false)).getByText("key"),
     ).toBeDefined();
     expect(
-      within(railProviderRow(/^Claude Code/, false)).getByText("own login"),
+      within(railProviderRow(/^Claude Code/, false)).getByText("local sign-in"),
     ).toBeDefined();
     expect(providerSelectLabels()).toEqual([
       "Codex",
@@ -7001,7 +7001,7 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBeDefined();
   });
 
-  it("draws the terminal login as a read-only own-login row whose one verb starts a new sign-in", () => {
+  it("draws the local sign-in as a read-only row whose one verb starts a new sign-in", () => {
     providerMocks.listResult.data = {
       providers: [
         {
@@ -7053,14 +7053,14 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(
       screen.getByRole("button", {
-        name: "Codex profile: Codex's own login on dev-box",
+        name: "Codex profile: Local sign-in on dev-box",
       }),
     ).toBeDefined();
     const ownLoginRow = document.querySelector(
       '[data-slot="profile-summary-actions"]',
     );
     if (!(ownLoginRow instanceof HTMLElement)) {
-      throw new Error("Expected own-login row");
+      throw new Error("Expected local sign-in row");
     }
     expect(ownLoginRow.className).toContain("flex-wrap");
     expect(screen.queryByText("works on this computer only")).toBeNull();
@@ -7081,7 +7081,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.queryByText("ambient@example.test")).toBeNull();
     expect(
       within(ownLoginRow).getByRole("button", {
-        name: "Reveal email for Terminal account",
+        name: "Reveal email for Local sign-in",
       }),
     ).toBeDefined();
     expect(
@@ -7098,7 +7098,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.startLoginMutate).not.toHaveBeenCalled();
   });
 
-  describe("the own-login row on a Local pick", () => {
+  describe("the local sign-in row on a Local pick", () => {
     // Both sources of the reconciled verdict (`isProviderAmbientSignedOut` /
     // `isProviderAmbientAuthenticated`) are driven from the SAME status here,
     // as a real `providers.list` row keeps them: the top-level summary and
@@ -7177,7 +7177,7 @@ describe("<ProvidersSettingsPanel />", () => {
         '[data-slot="profile-summary-actions"]',
       );
       if (!(row instanceof HTMLElement))
-        throw new Error("Expected own-login row");
+        throw new Error("Expected local sign-in row");
       return row;
     }
 
@@ -7499,7 +7499,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     fireEvent.click(
       screen.getByRole("menuitem", {
-        name: "Codex's own login on dev-box",
+        name: "Local sign-in on dev-box",
       }),
     );
     expect(
@@ -7740,7 +7740,7 @@ describe("<ProvidersSettingsPanel />", () => {
     openProfilesTab();
 
     expect(
-      screen.getAllByText("Codex's own login on dev-box").length,
+      screen.getAllByText("Local sign-in on dev-box").length,
     ).toBeGreaterThan(0);
     expect(screen.queryByText("works on this computer only")).toBeNull();
     expect(screen.queryByRole("button", { name: "Details" })).toBeNull();
@@ -7757,7 +7757,7 @@ describe("<ProvidersSettingsPanel />", () => {
       screen.getByText("Signed in", { selector: '[data-slot="badge"]' }),
     ).toBeDefined();
     expect(
-      screen.queryByText("Terminal account is now c•••@e…; was p•••@e…."),
+      screen.queryByText("Local sign-in is now c•••@e…; was p•••@e…."),
     ).toBeNull();
     expect(
       screen.queryByRole("button", {
@@ -7766,7 +7766,7 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBeNull();
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
-    expect(screen.getByText("Same account as Terminal account")).toBeDefined();
+    expect(screen.getByText("Same account as Local sign-in")).toBeDefined();
     const plan = screen.getByText("Team");
     expect(plan.className).toContain("truncate");
     expect(plan.parentElement?.getAttribute("data-variant")).toBe("outline");
@@ -9779,13 +9779,13 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(
       screen
         .getByRole("menuitem", {
-          name: "Claude Code's own login on dev-box, Signed out",
+          name: "Local sign-in on dev-box, Signed out",
           hidden: true,
         })
         .getAttribute("aria-current"),
     ).toBe("true");
     expect(
-      screen.getByRole("dialog", { name: "Sign in to Terminal account" }),
+      screen.getByRole("dialog", { name: "Sign in to Local sign-in" }),
     ).toBeDefined();
     await waitFor(() => {
       expect(providerMocks.startLoginMutate).toHaveBeenCalledWith(
@@ -9861,7 +9861,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(
       screen
         .getByRole("menuitem", {
-          name: "Claude Code's own login on dev-box",
+          name: "Local sign-in on dev-box",
         })
         .getAttribute("aria-current"),
     ).toBe("true");
@@ -10638,7 +10638,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Add a profile" }));
     const checkbox = screen.getByRole("checkbox", {
-      name: "Use terminal account skills and plugins",
+      name: "Use local sign-in skills and plugins",
     });
     expect(checkbox.getAttribute("aria-checked")).toBe("true");
     expect(screen.getByText("Use terminal skills and plugins")).toBeDefined();
@@ -11030,7 +11030,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.recolorProfileMutate).toHaveBeenCalledTimes(2);
   });
 
-  it("warns when the selected accent color is already used by the ambient terminal account", () => {
+  it("warns when the selected accent color is already used by the local sign-in", () => {
     const ambientColor = PROVIDER_PROFILE_ACCENT_COLORS[0];
     const ambient = profileWithAccent(
       {
@@ -11093,7 +11093,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(
       screen.getByText(
-        "Terminal account already uses this color. You can keep it, but matching colors may be harder to scan.",
+        "Local sign-in already uses this color. You can keep it, but matching colors may be harder to scan.",
       ),
     ).toBeDefined();
   });

@@ -19,7 +19,10 @@ import {
 } from "@/components/layout-editor/regions/row-availability";
 import { toggleHiddenProvider } from "@/components/layout-editor/layout-gestures";
 import { AccentDot } from "@/components/providers/accent-dot";
-import { profileCommitId } from "@/components/providers/provider-profile-model";
+import {
+  profileCommitId,
+  profileDisplayLabel,
+} from "@/components/providers/provider-profile-model";
 import { Button } from "@/components/ui/button";
 import { resolveStatusBarProfileIds } from "@/hooks/rate-limits/use-rate-limit-profile-selection";
 import { writeArrangement } from "@/lib/layout/arrangement-gestures";
@@ -187,7 +190,9 @@ function ProviderProfileRows(props: {
                 />
               </span>
               <div className="min-w-0 flex-1">
-                <span className="block truncate">{profile.label}</span>
+                <span className="block truncate">
+                  {profileDisplayLabel(profile)}
+                </span>
                 {last ? (
                   <RowAvailabilityLine
                     id={reasonId}
@@ -198,7 +203,7 @@ function ProviderProfileRows(props: {
               </div>
             </div>
             <EyeButton
-              label={`${shown ? "Hide" : "Show"} ${profile.label}`}
+              label={`${shown ? "Hide" : "Show"} ${profileDisplayLabel(profile)}`}
               shown={shown}
               disabled={hostId === null || last}
               describedBy={last ? reasonId : null}
