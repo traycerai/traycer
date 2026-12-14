@@ -135,6 +135,7 @@ import { EnvironmentLocalSignIns } from "@/components/settings/environment/envir
 import { useLocalProviderSignInMode } from "./use-local-provider-sign-in-mode";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
+import { computerNameFromLabel } from "@/lib/host/host-name";
 import { LocalProviderSignInDialog } from "./local-provider-sign-in-dialog";
 import { ProviderApiKeySection } from "./provider-api-key-section";
 import { ProviderRailControls } from "./provider-rail-controls";
@@ -1552,7 +1553,7 @@ function useScopedLocalSignIn(input: {
       (needsSignIn ||
         (state.localSignIn === undefined && isProviderAmbientSignedOut(state))),
   );
-  const hostName = usePersonalHostName() ?? "this computer";
+  const hostName = computerNameFromLabel(usePersonalHostName(), hostId ?? "");
   const profile =
     disabledProfile ??
     (state.localSignIn?.status === "signed-in"
