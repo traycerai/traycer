@@ -269,9 +269,11 @@ import {
   subscribePendingSandboxLandings,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
+  getAppHostClientSnapshot,
   getHostBindingSnapshot,
   subscribeHostBindingSnapshot,
 } from "@/lib/host/runtime";
+import { probeEpicExistence } from "@/lib/epics/epic-existence-poll";
 import {
   settleVerdict,
   stagedRunActive,
@@ -570,10 +572,16 @@ function PendingSendDriver(props: { readonly id: string }): ReactNode {
   return <ActivePendingSendDriver {...props} />;
 }
 
+/** How long a lookup that could not tell waits before it asks again. */
+const UNCONFIRMED_LOOKUP_RETRY_MS = 30_000;
+
 /**
  * An unconfirmed marked send no landing is finishing, whose source main
- * proves gone, goes back to Drafts. A held return is tried again whenever the
- * record, its stage, the window's binding or the landing changes.
+ * proves gone, may still have created its task: its message goes back to
+ * Drafts only once the task is proven absent. A task that exists keeps the
+ * message as its first prompt. A lookup that cannot tell asks again later,
+ * and whenever the record, its stage, the window's binding or the landing
+ * changes.
  */
 function UnconfirmedMarkedSendReturn(props: {
   readonly send: PendingSandboxSend;
@@ -587,23 +595,43 @@ function UnconfirmedMarkedSendReturn(props: {
     getHostBindingSnapshot,
   );
   const stage = useStagedSandbox(pendingSendSurfaceKey(send.id));
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    const client = getAppHostClientSnapshot();
     if (
       binding === null ||
+      client === null ||
       landing ||
       !canCancelMarkedPendingSandboxSend(send.id)
     )
       return;
+    let disposed = false;
+    let retry: number | null = null;
     const accountId = send.userId;
-    void returnMarkedPendingSandboxSend(
-      send.id,
-      {
-        ended: null,
-        destination: stage === null ? null : stagedSandboxDestination(stage),
-      },
-      () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
-    );
-  }, [binding, landing, send, stage]);
+    void probeEpicExistence(client, send.epicId).then((verdict) => {
+      if (disposed || verdict === "exists") return;
+      if (verdict === "absent") {
+        void returnMarkedPendingSandboxSend(
+          send.id,
+          {
+            ended: null,
+            destination:
+              stage === null ? null : stagedSandboxDestination(stage),
+          },
+          () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
+        );
+        return;
+      }
+      retry = window.setTimeout(
+        () => setAttempt((count) => count + 1),
+        UNCONFIRMED_LOOKUP_RETRY_MS,
+      );
+    });
+    return () => {
+      disposed = true;
+      if (retry !== null) window.clearTimeout(retry);
+    };
+  }, [attempt, binding, landing, send, stage]);
   return null;
 }
 
