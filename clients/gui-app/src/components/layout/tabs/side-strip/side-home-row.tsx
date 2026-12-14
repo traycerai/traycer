@@ -1,4 +1,4 @@
-import type { KeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent, ReactNode, SyntheticEvent } from "react";
 import { House } from "lucide-react";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { HomeTabContextMenu } from "../tab-strip-context-menu";
@@ -64,6 +64,8 @@ function SideHomeRowBody(props: SideHomeRowProps): ReactNode {
     "aria-label": HOME_LABEL,
     "data-testid": "tab-home",
     "data-tab-kind": "home",
+    onMouseDownCapture: swallowWhileMenuOpen,
+    onClickCapture: swallowWhileMenuOpen,
     onClick: onActivate,
     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key !== "Enter" && event.key !== " ") return;
@@ -98,4 +100,20 @@ function SideHomeRowBody(props: SideHomeRowProps): ReactNode {
       dragSource={false}
     />
   );
+}
+
+/**
+ * A touch held until Home's menu opens ends, as it lifts, in a mouse press and
+ * a click on the row. Both are the hold's: the press would move focus to the
+ * row, which closes the menu, and the click would open Home. The menu is the
+ * shared region menu, which keeps its own open state, so the row reads it from
+ * the trigger around it. A pointer's own press closes the menu before either.
+ */
+function swallowWhileMenuOpen(event: SyntheticEvent<HTMLDivElement>): void {
+  const trigger = event.currentTarget.closest(
+    '[data-slot="context-menu-trigger"]',
+  );
+  if (trigger?.getAttribute("data-state") !== "open") return;
+  event.preventDefault();
+  event.stopPropagation();
 }

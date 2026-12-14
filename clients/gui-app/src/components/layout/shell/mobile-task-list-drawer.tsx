@@ -151,15 +151,19 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
           >
             <MobileTaskListTop onClose={onClose} />
             {/* Home's fixed row while it is on, 4px under the controls as in
-                the desktop list. A press opens Home and closes the drawer,
-                as any tab's does. */}
+                the desktop list. A tap, Enter or Space opens Home and closes
+                the drawer, also while Home is already in front, when opening
+                it changes no surface. */}
             {controller.homeTabDrawn ? (
               <div className={cn("pt-1", SIDE_STRIP_INSET_CLASS)}>
                 <SideHomeRow
                   variant="expanded"
                   align="section-headings"
                   isActive={controller.homeIsActive}
-                  onActivate={controller.onHomeTab}
+                  onActivate={() => {
+                    onClose();
+                    controller.onHomeTab();
+                  }}
                 />
               </div>
             ) : null}
