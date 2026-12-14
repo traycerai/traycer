@@ -11,7 +11,7 @@ import {
  * available hosts are nested sub-pages backed by transient clients, so cross-host creation remains
  * possible without changing the app-wide active host or opening a modal.
  */
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { toast } from "sonner";
 import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host";
@@ -22,7 +22,14 @@ import { useActiveEpicSurfaceHostPin } from "@/lib/commands/sources/open/use-act
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useActiveEpicHostId } from "@/lib/commands/sources/open/use-active-epic-projection";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
-import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import {
+  hostChoiceConsequence,
+  hostChoiceWakeTermsKey,
+} from "@/components/settings/host-scope/host-choice-consequence";
+import {
+  useHostOptions,
+  type HostOptions,
+} from "@/components/settings/host-scope/use-host-options";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   isHostOptionSelectable,
@@ -311,6 +318,7 @@ function terminalWorkspaceQueryItems(
 function useHostTerminalWorkspaceItems(
   ctx: CommandContext,
   hostId: string,
+  enabled: boolean,
 ): ReadonlyArray<CommandItem> {
   const hostClient = useHostClient();
   const client = useHostClientForHostId(hostId);
@@ -318,7 +326,7 @@ function useHostTerminalWorkspaceItems(
   const bindings = useTerminalWorkspaceBindingsForClient({
     client,
     epicId: ctx.activeEpicId ?? "",
-    enabled: ctx.activeEpicId !== null,
+    enabled: enabled && ctx.activeEpicId !== null,
   });
   const retryBindings = bindings.refetch;
   return useMemo(
@@ -353,39 +361,88 @@ function useHostTerminalWorkspaceItems(
   );
 }
 
-/**
- * Opening a host's sub-page is the pick, as in the new-terminal picker: a
- * sleeping sandbox is woken, and its workspaces list once it answers.
- */
+// Root search mounts every host page to index its rows. Only choosing the
+// disclosed wake action may start a sandbox and expose its workspace list.
 function useHostWorkspaceSubpageItems(
   ctx: CommandContext,
   host: HostScopeOption,
+  readHosts: HostOptions["readHosts"],
 ): ReadonlyArray<CommandItem> {
-  useEffect(() => {
-    wakeSandboxOnPick(host, "open-terminal");
-  }, [host]);
-  return useHostTerminalWorkspaceItems(ctx, host.hostId);
+  const [acceptedTerms, setAcceptedTerms] = useState<string | null>(null);
+  const terms = hostChoiceWakeTermsKey(host);
+  const needsWake = terms !== null && acceptedTerms !== terms;
+  const folders = useHostTerminalWorkspaceItems(ctx, host.hostId, !needsWake);
+  if (!needsWake) return folders;
+
+  const description = hostChoiceConsequence(host, "wake");
+  const readOffer = (): HostScopeOption | null => {
+    const current = pickableHostOptions(readHosts(), null).find(
+      (option) => option.hostId === host.hostId,
+    );
+    if (
+      current === undefined ||
+      current.name !== host.name ||
+      (current.entry === null &&
+        useSelectionAuthorityStore.getState().servingPeer?.kind !== "pool") ||
+      !isHostOptionSelectable(
+        current,
+        "pin",
+        AVAILABLE_HOST_ROW_SURFACE_STATE,
+      ) ||
+      hostChoiceWakeTermsKey(current) !== terms ||
+      hostChoiceConsequence(current, "wake") !== description
+    )
+      return null;
+    return current;
+  };
+  return [
+    {
+      ...openerActionLeaf({
+        id: `terminal-wake:${host.hostId}`,
+        label: `Wake ${host.name}`,
+        keywords: [host.name, "sandbox", "terminal", "wake"],
+        run: () => {
+          const current = readOffer();
+          if (current === null) return;
+          wakeSandboxOnPick(current, "open-terminal");
+          setAcceptedTerms(terms);
+        },
+      }),
+      description,
+      browserHostGestureKey: JSON.stringify([
+        ctx.activeEpicId,
+        ctx.activeTabId,
+        ctx.targetGroupId,
+        host.name,
+        terms,
+        description,
+      ]),
+      readDisabled: () => readOffer() === null,
+      keepOpen: true,
+    },
+  ];
 }
 
-function makeHostWorkspaceSubpage(host: HostScopeOption): CommandSubpage {
+function makeHostWorkspaceSubpage(
+  host: HostScopeOption,
+  readHosts: HostOptions["readHosts"],
+): CommandSubpage {
   return {
     id: `open:terminals:new:host:${host.hostId}`,
     title: `Create terminal on ${host.name}`,
-    useItems: (ctx) => useHostWorkspaceSubpageItems(ctx, host),
+    useItems: (ctx) => useHostWorkspaceSubpageItems(ctx, host, readHosts),
   };
 }
 
 function useOtherTerminalWorkspaceHosts(
   resolvedHostId: string | null,
+  hostOptions: readonly HostScopeOption[],
 ): readonly HostScopeOption[] {
   const directory = useHostDirectoryList();
-  const hostOptions = useHostOptions().hosts;
   const onPool = useSelectionAuthorityStore(
     (state) => state.servingPeer?.kind === "pool",
   );
   return useMemo(() => {
-    // Match the picker's rule, including sleeping sandboxes. The subpage
-    // wakes them and fetches workspaces through the named client.
     const offeredHosts = pickableHostOptions(hostOptions, null).filter(
       (host) =>
         host.hostId !== resolvedHostId &&
@@ -424,10 +481,9 @@ function useNewTerminalWorkspaceItems(
     enabled: ctx.activeEpicId !== null && resolvedHostId !== null,
   });
   const binding = useHostBinding();
-  // Command subpages mount only when selected, so this refresh gives the
-  // workspace chooser the same freshly-reachable host list as the old dialog.
   useRefreshHostDirectoryOnOpen(true, binding?.directory ?? null);
-  const otherHosts = useOtherTerminalWorkspaceHosts(resolvedHostId);
+  const { hosts, readHosts } = useHostOptions();
+  const otherHosts = useOtherTerminalWorkspaceHosts(resolvedHostId, hosts);
   const retryBindings = bindings.refetch;
   return useMemo(() => {
     const selectedHostLeaves =
@@ -456,7 +512,7 @@ function useNewTerminalWorkspaceItems(
           id: `open:terminals:new:host:${host.hostId}`,
           label: host.name,
           keywords: [host.hostId, host.name, "host", "computer", "machine"],
-          subpage: makeHostWorkspaceSubpage(host),
+          subpage: makeHostWorkspaceSubpage(host, readHosts),
         }),
       ),
     ];
@@ -471,6 +527,7 @@ function useNewTerminalWorkspaceItems(
     ctx,
     hostClient,
     otherHosts,
+    readHosts,
   ]);
 }
 
@@ -494,7 +551,10 @@ export function useTerminalsOpenerItems(
     ctx.activeEpicId,
   );
   const noComputer = usePoolComputerUnavailable(resolvedHostId);
-  const otherHosts = useOtherTerminalWorkspaceHosts(resolvedHostId);
+  const otherHosts = useOtherTerminalWorkspaceHosts(
+    resolvedHostId,
+    useHostOptions().hosts,
+  );
   const readDisabled = useCallback(
     (noResolvedComputer: boolean) =>
       terminalLaunchBlocked(

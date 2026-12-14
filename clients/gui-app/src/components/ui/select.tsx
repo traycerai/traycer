@@ -4,6 +4,7 @@ import * as React from "react";
 import { Select as SelectPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
+import { PopoverTrigger } from "@/components/ui/popover";
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react";
 import {
   usePaneAwareContentGuard,
@@ -89,15 +90,19 @@ function SelectValue({
 function SelectTrigger({
   className,
   size = "default",
+  popup = "listbox",
   children,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Trigger> & {
   // `xs` is the toolbar-chip step: three call sites were writing `text-ui-xs`
   // back on a `sm` trigger to get it.
   size?: "xs" | "sm" | "default";
+  /** Use the same closed control when a searchable picker opens a popover. */
+  popup?: "listbox" | "dialog";
 }) {
+  const Trigger = popup === "dialog" ? PopoverTrigger : SelectPrimitive.Trigger;
   return (
-    <SelectPrimitive.Trigger
+    <Trigger
       data-slot="select-trigger"
       data-size={size}
       className={cn(
@@ -110,7 +115,7 @@ function SelectTrigger({
       <SelectPrimitive.Icon asChild>
         <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
       </SelectPrimitive.Icon>
-    </SelectPrimitive.Trigger>
+    </Trigger>
   );
 }
 

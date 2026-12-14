@@ -968,11 +968,8 @@ Account; the rest is the app itself.
   setup, which Sandboxes edits. These pages
   read through the window's own host (`usePersonalHostScope()`), never
   through the picker.
-- **Host** - headed by THE host picker (`host-scope/host-switcher.tsx`).
-  Its popup is headed "Look at another host", with the caption "Changes what this
-  window shows. Nothing is created."
-  Everything under it - Overview, Worktrees, Diagnostics - is scoped by that
-  one selection.
+- **Host** — the sidebar picker scopes Overview, Worktrees and Diagnostics.
+  Its open menu names the configuration when known and offers **Add host**.
 
 Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
@@ -1314,20 +1311,30 @@ footer adds one, and everything else about a host lives on that host's Overview
 (`host-scope/host-registry-updates.tsx` holds the registry half of Updates,
 beside the local controller's own region in the SAME card).
 
-**Every host picker shares one row anatomy** (`host-scope/host-option-row.tsx`):
-a kind glyph and a one-line name beside its state and environment marks; a
-cut-off name remains available in full. Supplemental composer and in-task facts
-(shape, rate, payer, compatibility, and a computer's platform, status, and
-reach) sit under the name and wrap. Showing them does not pick or wake the host.
-A selectable row's own pick still does, and an unavailable row stays unpicked.
-The rail trigger keeps icon, name, status and chevron on one row. Its name stays
-one line, and the full name is in a tooltip, the same as every other trigger. A
-staged sandbox's shape gear stays beside its trigger. The rail keeps the
-“Viewing — the active host is …” note. The account menu's Host list scrolls
-within the available menu height, keeping account actions visible; a pickable
-row's tooltip explains the activation consequence, and an unavailable row's
-tooltip reveals a cut-off name. Search appears from six hosts up; below that it
-is one more thing to skip past.
+**Viewing a host.** The Settings rail keeps the icon, host name, status and
+chevron on one line. Its tooltip gives the full name. The menu opens with up
+to four destinations and checks the displayed host. Search and **Browse**
+reach the rest of the permitted list. Settings can inspect offline computers
+and includes agent sandboxes, configuration labels and update details.
+Selecting a host here changes which settings are shown. A partial list
+failure keeps known hosts available and offers **Try again**.
+
+A click or keyboard choice rechecks the host against the current inventory
+and the configuration that supplied the row. Settings reads the existing
+membership and host-status caches for this check. A removal or loss of
+membership before the menu redraws leaves the viewing choice alone.
+
+Usage and Resources share a viewing choice and recent hosts. Their **Manage
+hosts** action opens Settings for the displayed host. Settings remembers
+recent choices separately for each configuration. Each shortlist can use
+the last three explicitly accepted host IDs for that scope in this signed-in
+window. A default, a recovery fallback and a cancelled choice contribute
+nothing to history. The tour keeps its history for the current visit and
+shows the selected host's name alone when it is the sole known choice.
+
+The account menu's Host list scrolls within the available menu height,
+keeping account actions visible. Its row tooltip explains the activation
+consequence and reveals a truncated name.
 
 Environment picker names also wrap in full. An outdated computer's row reads
 “Update to view these settings.” Its disabled state and Move sheet are unchanged.
@@ -1385,13 +1392,8 @@ directly above a destructive button) and Agent selection (floating above the
 editor). They differed in width, placement and scoping mechanism while doing
 one job.
 
-All four are gone, and nothing replaced them: a panel states NOTHING about which
-host it is scoped to. An interim pass put an inert `HostScopeLine` readout where
-each dropdown had been, on the theory that content owes the reader the host name
-at the point of use. It does not - the sidebar picker already carries the name,
-the health dot and the "Viewing -" note, and the readout was that same fact
-printed a second time in four places, which is the duplication this surface
-exists to remove. So panels carry only the controls they own.
+The sidebar picker shows the scoped host's name and health. Each panel under
+it carries only the controls it owns.
 
 One caveat, stated because an earlier draft of this file got it wrong: the
 picker is NOT permanently on screen. The rail is a single `overflow-y-auto`
@@ -1410,8 +1412,8 @@ the whole surface guards against:
   Renders as neutral chrome; never accent-coloured.
 - **Active for this window** (`HostDirectoryService.selectById`, read through
   `useAddressableHostId`) - which host this window talks to for ambient
-  work: notification indicators, the bell, rate limits, the resource monitor,
-  and where newly started work lands. Changed ONLY by a labelled verb that
+  work, including notification indicators and the bell. Usage and Resources
+  follow that host until a host is chosen to monitor. Changed ONLY by a labelled verb that
   states its consequence ("Use in this window", in the Overview card's action
   bar, with the tabs-stay-put asymmetry on its tooltip), never as a dropdown
   side effect. Always wears the accent - on the Overview that is the `Active`

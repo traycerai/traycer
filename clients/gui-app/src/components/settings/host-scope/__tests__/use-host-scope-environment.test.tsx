@@ -36,6 +36,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     useHostOptions: () =>
       hostOptionsFixture({
         hosts: harness.listsResolved ? harness.hosts : [],
+        readHosts: () => harness.hosts,
         activeHostId: harness.activeHostId,
         listsResolved: harness.listsResolved,
         isLoading: !harness.listsResolved,
@@ -51,6 +52,8 @@ vi.mock(
         name: hostId,
       })),
       state: harness.membershipState,
+      isMemberAtDispatch: (hostId: string) =>
+        harness.membershipHostIds.includes(hostId),
       collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
@@ -173,6 +176,42 @@ afterEach(() => {
 });
 
 describe("Settings host scope membership", () => {
+  it.each(["directory", "membership"] as const)(
+    "rejects a %s withdrawal through the retained selection callback",
+    (withdrawal) => {
+      installHosts();
+      const teamPick = { kind: "team" as const, environmentId: "team-one" };
+      useSettingsEnvironmentPickStore.getState().setPick(teamPick);
+      useSettingsHostScopeStore.getState().selectHost(teamPick, {
+        hostId: "host-a",
+        name: "host-a",
+      });
+      const { result } = renderHookWithQueryClient(() => useHostScope());
+      const selectHost = result.current.setHostId;
+      const before = useSettingsHostScopeStore.getState().hostByEnvironment;
+
+      if (withdrawal === "directory") {
+        harness.hosts = harness.hosts.filter(
+          (host) => host.hostId !== "host-b",
+        );
+      } else {
+        harness.membershipHostIds = harness.membershipHostIds.filter(
+          (hostId) => hostId !== "host-b",
+        );
+      }
+
+      let accepted: boolean | void = false;
+      act(() => {
+        accepted = selectHost("host-b");
+      });
+
+      expect(accepted).toBe(false);
+      expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual(
+        before,
+      );
+    },
+  );
+
   it("chooses the first filtered option and remembers explicit hosts by environment", () => {
     installHosts();
     const { result, rerender } = renderHookWithQueryClient(() =>
@@ -181,7 +220,9 @@ describe("Settings host scope membership", () => {
 
     expect(result.current.hostId).toBe("host-b");
 
-    act(() => result.current.setHostId("host-a"));
+    act(() => {
+      result.current.setHostId("host-a");
+    });
     act(() => {
       harness.membershipHostIds = ["host-b", "host-c"];
       useSettingsEnvironmentPickStore
@@ -191,7 +232,9 @@ describe("Settings host scope membership", () => {
     rerender();
     expect(result.current.hostId).toBe("host-b");
 
-    act(() => result.current.setHostId("host-c"));
+    act(() => {
+      result.current.setHostId("host-c");
+    });
     act(() => {
       harness.membershipHostIds = ["host-a", "host-b"];
       useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
@@ -232,7 +275,9 @@ describe("Settings host scope membership", () => {
     // An invitation's Accept, still waiting on its answer.
     const accept = useSettingsEnvironmentPickStore.getState().startFollow();
 
-    act(() => result.current.setHostId("host-a"));
+    act(() => {
+      result.current.setHostId("host-a");
+    });
     act(() => {
       useSettingsEnvironmentPickStore
         .getState()

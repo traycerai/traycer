@@ -68,17 +68,14 @@ import {
   MutedAgentSpinner,
 } from "@/components/ui/agent-spinning-dots";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
-import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
+import { MonitorHostPicker } from "@/components/settings/host-scope/monitor-host-picker";
 import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
 import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/host-switcher-portal";
-import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useScopedStreamBinding } from "@/components/settings/host-scope/use-scoped-stream-binding";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useWatchHostScope } from "@/hooks/host-scope/use-watch-host-scope";
 import { useDesktopAppResourceUsage } from "@/hooks/resources/use-desktop-app-resource-usage";
-import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
-import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { ManagedCommandStopButton } from "@/components/managed-commands/managed-command-action-buttons";
 import { useManagedCommandStop } from "@/hooks/managed-command/use-managed-command-lifecycle-mutations";
@@ -199,7 +196,6 @@ import type {
   EpicNodeRef,
   EpicViewTab,
 } from "@/stores/epics/canvas/types";
-import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   formatMemoryBytesOrUnavailable,
@@ -903,13 +899,6 @@ function ResourceMonitorContent(props: {
   const placement = useColumnOverlayPlacement("foot");
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const scope = props.scope;
-  // The picker earns its row once there is a choice to make. One host means one
-  // possible answer, and a control whose only outcome is the state you are
-  // already in is chrome. The `vanished` exception is not a choice but a way
-  // OUT: a pick that no longer resolves must never leave someone stranded on a
-  // notice with the only control that could clear it hidden.
-  const showHostPicker =
-    scope.hosts.length > 1 || scope.vanishedHostId !== null;
   // Everything below reads through this subtree's stream binding, and a PICK
   // that is not `ready` did not produce one - so every process, every total and
   // every kill target would describe the AMBIENT host under the name this
@@ -992,9 +981,13 @@ function ResourceMonitorContent(props: {
         }
       }}
     >
-      {showHostPicker ? (
-        <ResourceMonitorHostPickerRow scope={scope} onClose={props.onClose} />
-      ) : null}
+      <MonitorHostPicker
+        scope={scope}
+        selected={scope.host}
+        onClose={props.onClose}
+        testId="resource-monitor-host-picker-row"
+        singleHost={null}
+      />
       <ResourceMonitorBody
         searchQuery={props.searchQuery}
         onSearchQueryChange={props.onSearchQueryChange}
@@ -1046,83 +1039,6 @@ function ResourceMonitorBody(props: {
       sortMenuOpen={props.sortMenuOpen}
       onSortMenuOpenChange={props.onSortMenuOpenChange}
     />
-  );
-}
-
-/**
- * The host row above the panel: which machine's processes this surface is
- * reporting. It heads the whole card rather than sitting inside the list,
- * because it scopes every section in it - the host app, the task trees and the
- * Other roots alike.
- *
- * `HostSwitcher` is Settings' picker, reused rather than re-skinned, on the
- * same terms as the usage popover's row: the two surfaces answer different
- * questions (administer vs. watch) but the rows answer the same one - which
- * machine is this, can I reach it, which one is active - and a second picker
- * over one concept is how two vocabularies for it start.
- */
-function ResourceMonitorHostPickerRow(props: {
-  readonly scope: HostScope;
-  readonly onClose: () => void;
-}) {
-  const { openSettings } = useSystemTabModalActions();
-  // The registry list this picker renders is served by a NON-polling observer;
-  // the Settings sidebar is normally the surface that opts the window into the
-  // liveness poll. When this popover is the only host-list surface mounted, a
-  // row would otherwise keep an Online dot from the last registry DTO until
-  // something else happened to refetch - so this picker carries the same opt-in
-  // for exactly as long as it is on screen.
-  useRegisteredHostsPollLiveness();
-  const scope = props.scope;
-  return (
-    // Full-bleed on purpose: the strip's own edges ARE the card's, so the
-    // picker's list can drop from it at exactly the card's width. Padding here
-    // would inset the trigger, and with it the list anchored to the trigger,
-    // leaving a few pixels of card showing down both sides of the open list.
-    <div
-      className="flex shrink-0 items-center border-b"
-      data-testid="resource-monitor-host-picker-row"
-    >
-      <HostSwitcher
-        hosts={scope.hosts}
-        selected={scope.host}
-        activeHostId={scope.activeHostId}
-        onSelect={scope.setHostId}
-        refusalByHostId={NO_HOST_OPTION_REFUSALS}
-        inertExceptHostId={null}
-        // Managing hosts - adding, renaming, updating, removing - is Settings'
-        // job, with its own dialogs and failure states; this popover watches
-        // processes. So the list ends in one link to where that work already
-        // lives, rather than a second copy of one verb from it.
-        action={{
-          kind: "manage-hosts",
-          onSelect: () => {
-            props.onClose();
-            carryViewedHostIntoSettingsScope(scope.hostId);
-            // Named rather than left null: an Overview already open on
-            // another tab comes back to Updates, as every host link does.
-            openSettings({
-              section: "host",
-              resetToGeneral: false,
-              tab: "updates",
-              draft: null,
-              hostId: null,
-            });
-          },
-        }}
-        surface="panel-header"
-        intent="view"
-        consequence={null}
-        disabled={false}
-        isLoading={scope.isLoading}
-        listsFailed={scope.listsFailed}
-        accountHasHost={false}
-        onRetryLists={scope.retryLists}
-        updateViewForHost={null}
-        composer={null}
-        environmentLabelForHost={null}
-      />
-    </div>
   );
 }
 

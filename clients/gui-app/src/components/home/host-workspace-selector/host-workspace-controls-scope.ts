@@ -35,6 +35,7 @@ export type HostWorkspaceControlsHostScope =
        * directory: a dialog-local target is not an app-wide binding.
        */
       readonly onSelect: (hostId: string) => void;
+      readonly canPickAtDispatch?: (hostId: string) => boolean;
       /**
        * Per-host reasons this surface cannot use a host (`hostId` -> the one
        * word the row shows). `NO_HOST_OPTION_REFUSALS` when it has none.
@@ -96,9 +97,18 @@ export function hostWorkspaceControlsScopeHostId(
 export function hostWorkspaceControlsScopeRefusals(
   scope: HostWorkspaceControlsHostScope,
 ): ReadonlyMap<string, string> {
-  return scope.kind === "selected"
-    ? scope.refusalByHostId
-    : NO_HOST_OPTION_REFUSALS;
+  if (scope.kind !== "selected") return NO_HOST_OPTION_REFUSALS;
+  if (
+    scope.onlyHostIds !== null &&
+    !scope.onlyHostIds.has(scope.hostId) &&
+    !scope.refusalByHostId.has(scope.hostId)
+  ) {
+    return new Map(scope.refusalByHostId).set(
+      scope.hostId,
+      "Current host only",
+    );
+  }
+  return scope.refusalByHostId;
 }
 
 /**

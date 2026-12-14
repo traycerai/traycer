@@ -60,8 +60,8 @@ export function HostOptionRow(props: {
    * place the person changes it.
    */
   readonly environmentLabel: string | null;
-  /** The composer already explains this computer's offline state below its name. */
-  readonly offlineInSubLine?: boolean;
+  /** A flat picker's projected name. Its shared detail line carries the status. */
+  readonly choiceName?: string;
 }): ReactNode {
   const {
     host,
@@ -77,9 +77,11 @@ export function HostOptionRow(props: {
   // installed. When another host can serve the window that setup is NOT a
   // window-wide event — the global modal deliberately stays away, and this row
   // plus Settings' progress banner are where it shows instead.
-  const statusWord = hostOptionStatusWord(host, surfaceState);
-  const visibleStatusWord =
-    props.offlineInSubLine && statusWord === "offline" ? null : statusWord;
+  const statusWord =
+    props.choiceName === undefined
+      ? hostOptionStatusWord(host, surfaceState)
+      : null;
+  const name = props.choiceName ?? host.name;
   // Two INDEPENDENT words, and a row may carry both — "offline · update failed"
   // is a real and useful pair. They are not merged because they answer
   // different questions (route/health vs update), which is the distinction
@@ -109,7 +111,7 @@ export function HostOptionRow(props: {
       <span className="sr-only">{hostOptionKindLabel(host)}</span>
       <span className="flex min-w-0 flex-1 items-center gap-2 text-start">
         <TooltipWrapper
-          label={nameRef === null ? host.name : null}
+          label={nameRef === null ? name : null}
           side="top"
           sideOffset={6}
           align={undefined}
@@ -119,8 +121,16 @@ export function HostOptionRow(props: {
             (about eight characters at the row's font). The name gives space
             back down to that floor before the marks group shrinks.
           */}
-          <span ref={nameRef} className="min-w-[8ch] flex-1 truncate">
-            {host.name}
+          <span
+            ref={nameRef}
+            className={cn(
+              "flex-1",
+              props.choiceName === undefined
+                ? "min-w-[8ch] truncate"
+                : "min-w-0 wrap-anywhere",
+            )}
+          >
+            {name}
           </span>
         </TooltipWrapper>
         {picked && intent === "view" ? (
@@ -128,7 +138,7 @@ export function HostOptionRow(props: {
         ) : null}
         <HostOptionMarks
           host={host}
-          statusWord={visibleStatusWord}
+          statusWord={statusWord}
           updateBadge={updateBadge}
           environmentLabel={environmentLabel}
           showActiveTag={showActiveTag}

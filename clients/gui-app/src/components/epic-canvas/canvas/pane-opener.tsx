@@ -1,3 +1,4 @@
+import { useBrowserHostCommandGuard } from "@/components/command-palette/use-browser-host-command-guard";
 import { registerPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
 /**
  * Inline opener rendered directly inside an empty tile pane (no modal). The
@@ -519,6 +520,7 @@ function OpenerCommand(props: OpenerCommandProps) {
     onKeyDown,
   } = props;
   const [selected, setSelected] = useState(initialValue);
+  const browserHostGuard = useBrowserHostCommandGuard("pane");
   // The row the person moved the selection to; `null` follows the first row.
   const choiceRef = useRef<string | null>(null);
   const scrollPendingRef = useRef(false);
@@ -526,6 +528,7 @@ function OpenerCommand(props: OpenerCommandProps) {
   useKeepSelectedOptionInViewOnResize(listRef);
 
   const choose = (option: HTMLElement | undefined, scroll: boolean) => {
+    browserHostGuard.armKeyboard(scroll ? (option ?? null) : null);
     if (option === undefined) return;
     const value = optionValue(option);
     choiceRef.current = value;
@@ -599,6 +602,7 @@ function OpenerCommand(props: OpenerCommandProps) {
   // input's `aria-label` is overridden by an empty name.
   return (
     <Command
+      {...browserHostGuard.handlers}
       value={selected}
       onValueChange={handleValueChange}
       shouldFilter={false}

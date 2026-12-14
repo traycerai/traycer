@@ -1,0 +1,111 @@
+import type { ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type { HostChoice, HostTypeFilter } from "./host-choice-model";
+import { HOST_SWITCHER_LIST_ATTRIBUTE } from "./host-switcher-portal";
+
+const TYPE_LABELS = {
+  all: "All",
+  computers: "Computers",
+  sandboxes: "Sandboxes",
+  offline: "Offline",
+  "agent-sandboxes": "Agent sandboxes",
+} as const;
+
+export function HostChoiceFilters(props: {
+  readonly choices: readonly HostChoice[];
+  readonly filter: HostTypeFilter;
+  readonly ownerKey: string | null;
+  readonly onFilter: (type: HostTypeFilter) => void;
+  readonly onOwner: (key: string | null) => void;
+  readonly countLabel: string;
+}): ReactNode {
+  const owners = new Map(
+    props.choices.map((row) => [row.ownerKey, row.ownerLabel]),
+  );
+  const ownerOptions = [...owners].sort(
+    ([aKey, a], [bKey, b]) => a.localeCompare(b) || aKey.localeCompare(bKey),
+  );
+  const ownerGroups = Map.groupBy(ownerOptions, ([, label]) => label);
+  const types: HostTypeFilter[] = ["all", "computers", "sandboxes", "offline"];
+  if (
+    props.filter === "agent-sandboxes" ||
+    props.choices.some((row) => row.kind === "agent-sandbox")
+  ) {
+    types.push("agent-sandboxes");
+  }
+  return (
+    <div className="shrink-0 space-y-1 px-2 py-1">
+      <div
+        role="group"
+        aria-label="Filter by type"
+        className="flex flex-wrap gap-0.5"
+      >
+        {types.map((type) => (
+          <Button
+            key={type}
+            type="button"
+            size="xs"
+            variant="ghost"
+            aria-pressed={props.filter === type}
+            onClick={() => props.onFilter(type)}
+          >
+            {TYPE_LABELS[type]}
+          </Button>
+        ))}
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-ui-xs text-muted-foreground">
+        <span role="status">{props.countLabel}</span>
+        {owners.size > 1 || props.ownerKey !== null ? (
+          <Select
+            value={props.ownerKey === null ? "all" : `owner:${props.ownerKey}`}
+            onValueChange={(value) =>
+              props.onOwner(value === "all" ? null : value.slice(6))
+            }
+          >
+            <SelectTrigger
+              size="xs"
+              aria-label="Filter by owner"
+              className="max-w-full"
+            >
+              <SelectValue placeholder="Choose owner" />
+            </SelectTrigger>
+            <SelectContent {...{ [HOST_SWITCHER_LIST_ATTRIBUTE]: "true" }}>
+              <SelectItem value="all">All owners</SelectItem>
+              {ownerOptions.map(([key, label]) => {
+                const group = ownerGroups.get(label);
+                let text = label;
+                if (group && group.length > 1) {
+                  const uniqueHost = props.choices.find(
+                    (row) =>
+                      row.ownerKey === key &&
+                      !props.choices.some(
+                        (other) =>
+                          other.ownerKey !== key &&
+                          other.ownerLabel === label &&
+                          other.name === row.name,
+                      ),
+                  );
+                  text = uniqueHost
+                    ? `${label} · ${uniqueHost.name}`
+                    : `${label} (${group.findIndex(([id]) => id === key) + 1})`;
+                }
+                return (
+                  <SelectItem key={key} value={`owner:${key}`}>
+                    {text}
+                  </SelectItem>
+                );
+              })}
+            </SelectContent>
+          </Select>
+        ) : null}
+      </div>
+    </div>
+  );
+}

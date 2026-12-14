@@ -45,7 +45,13 @@ const STUDIO = { hostId: "host-a", hostLabel: "Studio" };
 const LAPTOP = { hostId: "host-b", hostLabel: "Laptop" };
 
 function renderPicker(): void {
-  render(<TeamViewingHostPicker open={false} onOpenChange={vi.fn()} />);
+  render(
+    <TeamViewingHostPicker
+      open={false}
+      onOpenChange={vi.fn()}
+      configurationName="Acme"
+    />,
+  );
 }
 
 beforeEach(() => {

@@ -1,3 +1,5 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
@@ -47,6 +49,7 @@ import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-h
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
+  hostRunsOlderTraycer,
   olderComputerCreateRefusal,
   useOlderTraycerHostIds,
 } from "@/lib/bots-in-tasks/older-computer";
@@ -64,7 +67,10 @@ import {
 } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useCloneSourceOwnerUserId } from "@/hooks/chats/use-clone-source-owner";
-import { useChatPublicationState } from "@/hooks/chats/use-chat-publication-state-query";
+import {
+  useChatPublicationState,
+  readChatPublicationState,
+} from "@/hooks/chats/use-chat-publication-state-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useHostClient } from "@/lib/host";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
@@ -300,6 +306,7 @@ function ChatForkModelPicker(props: {
 // eslint-disable-next-line complexity
 function ChatForkDialogBody(props: ChatForkDialogProps) {
   const { epicId, onOpenChange, open, tabId, target } = props;
+  const queryClient = useQueryClient();
   const sourceChatKind = useChatTitleKind(target?.sourceChatId ?? null);
   const activityEnabled = useSurfaceActivity();
   const titleInputId = useId();
@@ -1251,6 +1258,30 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       hostClient: selectedHostClient,
       onSelect: selectHostId,
       refusalByHostId: hostRefusals,
+      canPickAtDispatch: (hostId) => {
+        if (hostRunsOlderTraycer(hostId)) return false;
+        if (hostId === tabHostId) return true;
+        if (
+          chatForkTargetSupport(
+            readNegotiatedMethodVersion(hostId, "epic.createChat"),
+          ).kind === "refused"
+        )
+          return false;
+        if (
+          activeWorkspaceTarget === null ||
+          tabHostClient === null ||
+          !hasRemoteHostOption
+        )
+          return true;
+        const latest = readChatPublicationState(queryClient, tabHostId, {
+          epicId,
+          chatId: activeWorkspaceTarget.sourceChatId,
+          boundaryMessageId: activeWorkspaceTarget.assistantMessageId,
+        });
+        return !remoteClassIsUnreachable(
+          chatForkRemoteClassState(latest, sourceChatKind),
+        );
+      },
       // The remote CLASS, not a per-row word: an unpublished or definitively
       // unavailable source chat is one fact about the chat, so the rows stay
       // silent and the dialog says it once below. `sourceHostId` is what tells
@@ -1260,7 +1291,13 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       onlyHostIds: target?.onlyHostIds ?? null,
     }),
     [
+      activeWorkspaceTarget,
+      epicId,
+      hasRemoteHostOption,
       hostRefusals,
+      queryClient,
+      sourceChatKind,
+      tabHostClient,
       remoteRowsUnselectable,
       selectHostId,
       selectedHostClient,

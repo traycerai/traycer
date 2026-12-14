@@ -1181,7 +1181,7 @@ afterEach(() => {
 });
 
 describe("<RateLimitPopover /> Traycer cloud with no computer", () => {
-  it("offers one Connect a computer, names no computer in its header, and never the provider prompt", async () => {
+  it("keeps host selection explicit for an offline computer and never shows the provider prompt", async () => {
     vi.useFakeTimers();
     onTestFinished(() => {
       vi.useRealTimers();
@@ -1210,9 +1210,10 @@ describe("<RateLimitPopover /> Traycer cloud with no computer", () => {
     expect(
       screen.queryByText("Connect a supported provider to see usage here."),
     ).toBeNull();
-    expect(screen.getByTestId("rate-limit-host-identity").textContent).toBe(
-      "No host",
-    );
+    expect(screen.queryByTestId("rate-limit-host-identity")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Settings host: none selected" }),
+    ).not.toBeNull();
     expect(screen.queryByText("Offline laptop")).toBeNull();
   });
 });
@@ -4593,6 +4594,25 @@ describe("<RateLimitPopover /> Traycer tab", () => {
 });
 
 describe("<RateLimitPopover /> host picker", () => {
+  it("keeps listed hosts available and retries a partially failed directory", () => {
+    const retryLists = vi.fn();
+    renderPopoverWithScope(
+      twoHostScope({ listsFailed: true, retryLists }),
+      false,
+    );
+
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+
+    expect(
+      screen.getByTestId("settings-host-switcher-option-host-b"),
+    ).not.toBeNull();
+    expect(
+      screen.getByTestId("settings-host-switcher-partial-failure").textContent,
+    ).toContain("Some hosts may be missing");
+    fireEvent.click(screen.getByTestId("settings-host-switcher-retry-lists"));
+    expect(retryLists).toHaveBeenCalledOnce();
+  });
+
   it("shows one host as an identity line, not a picker", () => {
     const host = hostScopeOptionFixture({
       hostId: "host-a",

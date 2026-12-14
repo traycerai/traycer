@@ -5,7 +5,6 @@ import {
   fireEvent,
   render,
   screen,
-  within,
 } from "@testing-library/react";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
@@ -14,6 +13,7 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { CONFIGURATION_HOSTS_HIDDEN_LINE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   buildHostScopeOptions,
   type HostScopeOption,
@@ -191,8 +191,8 @@ function offlineComputer(
   });
 }
 
-describe("<HostSwitcher /> offline computer folds", () => {
-  it("folds offline computers in personal and team groups, then unfolds both while searching", () => {
+describe("<HostSwitcher /> Browse filters", () => {
+  it("keeps offline computers in a flat list and filters them without reopening groups", () => {
     const selectedOffline = offlineComputer(
       "selected-offline",
       "Offline personal selected",
@@ -236,43 +236,18 @@ describe("<HostSwitcher /> offline computer folds", () => {
       />,
     );
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    fireEvent.click(screen.getByRole("button", { name: /Browse all hosts/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Offline" }));
 
-    const personalFold = screen.getByTestId(
-      "settings-host-switcher-personal-offline",
-    );
-    const teamFold = screen.getByTestId(
-      "settings-host-switcher-team-team-a-offline",
-    );
     expect(
-      within(personalFold).getByRole("option", {
-        name: "Show 2 offline computers",
-      }),
-    ).not.toBeNull();
+      screen.queryByTestId("settings-host-switcher-personal-offline"),
+    ).toBeNull();
     expect(
-      within(teamFold).getByRole("option", {
-        name: "Show 2 offline computers",
-      }),
-    ).not.toBeNull();
+      screen.queryByTestId("settings-host-switcher-team-team-a-offline"),
+    ).toBeNull();
     expect(
       screen.getByTestId("settings-host-switcher-option-selected-offline"),
     ).not.toBeNull();
-    expect(
-      screen.getByTestId("settings-host-switcher-option-online-workstation"),
-    ).not.toBeNull();
-    expect(
-      screen.queryByTestId("settings-host-switcher-option-personal-offline-a"),
-    ).toBeNull();
-
-    fireEvent.change(screen.getByPlaceholderText("Search computers"), {
-      target: { value: "offline" },
-    });
-
-    expect(
-      screen.queryByTestId("settings-host-switcher-personal-offline-toggle"),
-    ).toBeNull();
-    expect(
-      screen.queryByTestId("settings-host-switcher-team-team-a-offline-toggle"),
-    ).toBeNull();
     for (const host of [...personalOffline, ...teamOffline]) {
       expect(
         screen.getByTestId(`settings-host-switcher-option-${host.hostId}`),
@@ -500,7 +475,9 @@ describe("<HostSwitcher /> empty vs failed", () => {
     }
 
     function searchBox(): HTMLInputElement {
-      return screen.getByPlaceholderText<HTMLInputElement>("Search computers");
+      return screen.getByPlaceholderText<HTMLInputElement>(
+        "Search computers and sandboxes",
+      );
     }
 
     it("reopens unfiltered after the popover was dismissed with a search that matched nothing", () => {
@@ -510,7 +487,13 @@ describe("<HostSwitcher /> empty vs failed", () => {
       expect(screen.getByText("No hosts match.")).not.toBeNull();
 
       fireEvent.keyDown(searchBox(), { key: "Escape" });
-      expect(screen.queryByPlaceholderText("Search computers")).toBeNull();
+      expect(screen.queryByText("No hosts match.")).toBeNull();
+      fireEvent.keyDown(screen.getByRole("listbox", { name: "Hosts" }), {
+        key: "Escape",
+      });
+      expect(
+        screen.queryByPlaceholderText("Search computers and sandboxes"),
+      ).toBeNull();
       openSwitcher();
 
       expect(searchBox().value).toBe("");
@@ -534,6 +517,8 @@ describe("<HostSwitcher /> empty vs failed", () => {
       openSwitcher();
 
       expect(searchBox().value).toBe("");
+      const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
+      if (browse !== null) fireEvent.click(browse);
       expect(
         screen.getByTestId("settings-host-switcher-option-host-a"),
       ).not.toBeNull();
@@ -544,13 +529,6 @@ describe("<HostSwitcher /> empty vs failed", () => {
   });
 
   it("labels a host with no route by its health word 'offline', not 'unreachable'", () => {
-    // The row's word comes from `health.state`, not from `connectable` — that
-    // decides whether the row can be PICKED, which is a route question, while
-    // the word is a status question (ruling D). So the fixture has to
-    // say what the host's health IS, and the route flag stays because pick
-    // legality is still its to decide. `unreachable` is no longer a row word
-    // at all, which makes the second assertion below stronger than it was
-    // rather than weaker.
     render(
       <HostSwitcher
         refusalByHostId={NO_HOST_OPTION_REFUSALS}
@@ -590,8 +568,11 @@ describe("<HostSwitcher /> empty vs failed", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Settings host: none selected" }),
     );
-    expect(screen.getByText("offline")).not.toBeNull();
-    expect(screen.queryByText("unreachable")).toBeNull();
+    const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
+    if (browse !== null) fireEvent.click(browse);
+    const row = screen.getByTestId("settings-host-switcher-option-host-down");
+    expect(row.textContent).toContain("offline");
+    expect(row.textContent).not.toContain("unreachable");
   });
 });
 
@@ -813,7 +794,11 @@ describe("<HostSwitcher /> trigger status", () => {
       sandbox: {
         state: "awake",
         frozen: false,
-        summary: null,
+        summary: sandboxSummaryFixture({
+          id: "sbx-sandbox-a",
+          hostId: "sandbox-a",
+          state: "awake",
+        }),
         ownerKind: "unknown",
         teamOwned: false,
       },
@@ -1118,6 +1103,8 @@ describe("<HostSwitcher /> setting-up status word (M5)", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Settings host: none selected" }),
     );
+    const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
+    if (browse !== null) fireEvent.click(browse);
 
     const localRow = screen.getByTestId(
       "settings-host-switcher-option-host-local",
@@ -1162,6 +1149,8 @@ describe("<HostSwitcher /> environment labels (Tracy Bots)", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Settings host: none selected" }),
     );
+    const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
+    if (browse !== null) fireEvent.click(browse);
   }
 
   it("shows the resolver's label on its own row and nothing on a host it returns null for", () => {

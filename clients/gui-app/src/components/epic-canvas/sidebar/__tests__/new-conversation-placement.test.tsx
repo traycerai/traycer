@@ -1920,7 +1920,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
           state,
           frozen: false,
           teamOwned: false,
-          ownerKind: "unknown",
+          ownerKind: "user",
           summary: sandboxSummaryFixture({ hostId: sandboxHostId, state }),
         },
       });
@@ -1973,7 +1973,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
         state: "stopped",
         frozen: true,
         teamOwned: false,
-        ownerKind: "unknown",
+        ownerKind: "user",
         summary: sandboxSummaryFixture({
           hostId: sandboxHostId,
           state: "stopped",

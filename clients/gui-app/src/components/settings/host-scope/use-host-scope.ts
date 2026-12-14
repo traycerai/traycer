@@ -1,3 +1,8 @@
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import {
+  servingComputerHostIdOf,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
@@ -75,6 +80,8 @@ import { useServedByCloud } from "@/lib/host/serving-decision";
 export interface HostScope {
   /** The surface's options, with the global host facts preserved. */
   readonly hosts: readonly HostScopeOption[];
+  /** Refresh facts for an already offered ID against this scope's current authority. */
+  readonly readHostAtDispatch: (hostId: string) => HostScopeOption | null;
   /** The host being administered. `null` when there are no hosts, or `vanished`. */
   readonly host: HostScopeOption | null;
   readonly hostId: string | null;
@@ -111,7 +118,8 @@ export interface HostScope {
    * live exactly when the client would serve its method.
    */
   readonly localMaintenanceFallback: boolean;
-  readonly setHostId: (hostId: string) => void;
+  /** A view picker records a recent choice only when its owner returns true. */
+  readonly setHostId: (hostId: string) => boolean | void;
   /**
    * ACTIVATE: the app's one and only writer of `preferredHostId`.
    * It does not bind anything here - it asks the
@@ -168,7 +176,7 @@ export interface HostScopeSelection {
   /** `null` means "follow the active host" — not "no host". */
   readonly scopedHostId: string | null;
   /** `null` returns to following the active host. */
-  readonly setScopedHostId: (hostId: string | null) => void;
+  readonly setScopedHostId: (hostId: string | null) => boolean | void;
   /**
    * Following, and the active host not listed once the lists settle: the
    * first computer, for a surface whose own host picker can change it, or no
@@ -211,10 +219,10 @@ export function useHostScope(): SettingsHostScope {
     (s) => s.pick !== null,
   );
   const entry = useSettingsHostEntry();
-  const configurationPicked = pick.kind === "personal" || pick.kind === "team";
+  const configuration = configurationOf(pick);
   const membership = useHostsRunningConfiguration(
-    configurationPicked ? pick : { kind: "personal" },
-    configurationPicked,
+    configuration ?? { kind: "personal" },
+    configuration !== null,
   );
   const membershipState = settingsMembershipState(pick, membership.state);
   const ready = membershipState === "ready";
@@ -246,6 +254,7 @@ export function useHostScope(): SettingsHostScope {
       pendingHostId,
       ready,
       membershipState,
+      membershipReadFailed: configuration !== null && membership.readFailed,
       entryFailed: entry.failed,
       retryLists,
     }),
@@ -293,28 +302,44 @@ export function useHostScope(): SettingsHostScope {
     () => settingsRowHosts(fromRow, members, mainOptions.hosts),
     [fromRow, members, mainOptions.hosts],
   );
-  const setScopedHostId = useCallback(
-    (hostId: string | null) => {
-      if (fromRow !== null) {
-        settingsRowWrite({
-          hostId,
-          fromRow,
-          hosts,
-          pendingHostId,
-          pendingAct,
-          pick,
-        });
-        return;
+  const liveHost = offeredHostReader(options, hosts);
+  const renderedConfiguration = settingsPickerConfiguration();
+  const readHostAtDispatch = (hostId: string): HostScopeOption | null => {
+    const store = useSettingsHostScopeStore.getState();
+    if (
+      renderedConfiguration !== settingsPickerConfiguration() ||
+      store.pendingHostId !== pendingHostId ||
+      store.pendingAct !== pendingAct ||
+      store.hostByEnvironment[environmentPickValue(pick)]?.hostId !==
+        selection?.hostId
+    )
+      return null;
+    if (
+      hostId !== fromRow?.hostId &&
+      configuration !== null &&
+      !membership.isMemberAtDispatch(hostId)
+    )
+      return null;
+    return liveHost(hostId);
+  };
+  const setScopedHostId = (hostId: string | null): boolean | void => {
+    if (hostId === null) {
+      if (fromRow === null) chooseHost(pick, null);
+      else {
+        // Forget only the pending entry this callback was drawn for.
+        const store = useSettingsHostScopeStore.getState();
+        if (pendingHostId !== null && store.pendingAct === pendingAct)
+          store.abandonHostEntry(pendingHostId);
       }
-      if (hostId === null) {
-        chooseHost(pick, null);
-        return;
-      }
-      const host = findHostOption(hosts, hostId);
-      if (host !== null) chooseHost(pick, { hostId, name: host.name });
-    },
-    [pick, hosts, fromRow, pendingHostId, pendingAct],
-  );
+      return false;
+    }
+    // Pinning the displayed account row would cancel its pending placement.
+    if (hostId === fromRow?.hostId) return;
+    const host = readHostAtDispatch(hostId);
+    if (host === null) return false;
+    chooseHost(pick, { hostId, name: host.name });
+    return true;
+  };
   const scope = useHostScopeWithOptions(
     {
       scopedHostId:
@@ -323,6 +348,7 @@ export function useHostScope(): SettingsHostScope {
       defaultsToFirstHost: true,
     },
     fromRow === null ? mainOptions : { ...options, hosts, retryLists },
+    readHostAtDispatch,
   );
   return {
     ...scope,
@@ -338,6 +364,38 @@ export function useHostScope(): SettingsHostScope {
         : null,
     shownFromRow: fromRow !== null,
     ...accountFacts(options),
+  };
+}
+
+// Read the same window-local pick stores at the click edge, ahead of React's
+// next render. An implicit configuration also belongs to its default host.
+function settingsPickerConfiguration(): string {
+  const { pick, defaultPick, defaultHostId } =
+    useSettingsEnvironmentPickStore.getState();
+  return JSON.stringify([
+    environmentPickValue(pick ?? defaultPick),
+    pick === null
+      ? [
+          defaultHostId,
+          servingComputerHostIdOf(useSelectionAuthorityStore.getState()),
+        ]
+      : null,
+  ]);
+}
+
+/** The live inventory can withdraw a row but cannot expand the offered list. */
+function offeredHostReader(
+  options: HostOptions,
+  offered: readonly HostScopeOption[],
+): (hostId: string) => HostScopeOption | null {
+  const viewer = currentViewerGeneration();
+  return (hostId) => {
+    if (
+      viewer !== currentViewerGeneration() ||
+      findHostOption(offered, hostId) === null
+    )
+      return null;
+    return findHostOption(options.readHosts(), hostId);
   };
 }
 
@@ -412,6 +470,7 @@ function settingsMainOptions(input: {
   readonly pendingHostId: string | null;
   readonly ready: boolean;
   readonly membershipState: "ready" | "loading" | "failed";
+  readonly membershipReadFailed: boolean;
   readonly entryFailed: boolean;
   readonly retryLists: () => void;
 }): HostOptions {
@@ -424,6 +483,7 @@ function settingsMainOptions(input: {
     listsFailed:
       options.listsFailed ||
       input.membershipState === "failed" ||
+      input.membershipReadFailed ||
       input.entryFailed,
     isLoading:
       options.isLoading ||
@@ -447,35 +507,6 @@ function settingsRowHosts(
   return findHostOption(members, fromRow.hostId) === null
     ? [...members, fromRow]
     : members.map((host) => (host.hostId === fromRow.hostId ? fromRow : host));
-}
-
-/**
- * A pick made while the scope shows a computer from its row. Picking that
- * computer again is already the view; pinning it would end the wait that
- * places it. Returning to the active host (after the computer was removed
- * from the account, say) ends only the wait main is in, and only the named
- * entry this callback was made for: a late call never ends a request made
- * since, for this computer or another. It never clears a pin the person made
- * for another computer. Any other row is picked as main picks it.
- */
-function settingsRowWrite(input: {
-  readonly hostId: string | null;
-  readonly fromRow: HostScopeOption;
-  readonly hosts: readonly HostScopeOption[];
-  readonly pendingHostId: string | null;
-  readonly pendingAct: number;
-  readonly pick: EnvironmentPick;
-}): void {
-  const { hostId } = input;
-  const store = useSettingsHostScopeStore.getState();
-  if (hostId === null) {
-    if (input.pendingHostId !== null && store.pendingAct === input.pendingAct)
-      store.abandonHostEntry(input.pendingHostId);
-    return;
-  }
-  if (hostId === input.fromRow.hostId) return;
-  const host = findHostOption(input.hosts, hostId);
-  if (host !== null) chooseHost(input.pick, { hostId, name: host.name });
 }
 
 /**
@@ -607,7 +638,12 @@ export function useAccountHostScope(): HostScope {
  * wrongly.
  */
 export function useHostScopeFor(selection: HostScopeSelection): HostScope {
-  return useHostScopeWithOptions(selection, useHostOptions());
+  const options = useHostOptions();
+  return useHostScopeWithOptions(
+    selection,
+    options,
+    offeredHostReader(options, options.hosts),
+  );
 }
 
 /** {@link hostReadsAway} for the scope's host, reading its lease. */
@@ -619,6 +655,7 @@ function useListedAway(host: HostScopeOption | null): boolean {
 function useHostScopeWithOptions(
   selection: HostScopeSelection,
   options: HostOptions,
+  readHostAtDispatch: HostScope["readHostAtDispatch"],
 ): HostScope {
   const ambientClient = useHostClient();
   const runnerHost = useRunnerHost();
@@ -732,6 +769,7 @@ function useHostScopeWithOptions(
 
   return {
     hosts,
+    readHostAtDispatch,
     host,
     hostId: host?.hostId ?? null,
     // A vanished pick is a host nothing lists any more: nothing names it.

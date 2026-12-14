@@ -180,28 +180,33 @@ test("the device picker opens from the keyboard, lists every device and returns 
 
   const picker = page.getByTestId("browser-create-device-picker");
   await expect(picker).toBeVisible();
-  await expect(picker.getByRole("menuitem")).toHaveCount(3);
+  await expect(picker.getByRole("option")).toHaveCount(3);
   await expect(
-    picker.getByRole("menuitem").filter({ hasText: "This Mac" }),
+    picker.getByRole("option").filter({ hasText: "This Mac" }),
   ).toBeVisible();
   await settleAnimations(page);
-  // Every device keeps a readable name beside its status word, and short
-  // names are not cut at all.
-  for (const item of await picker.getByRole("menuitem").all()) {
-    const name = item.locator("span.truncate").first();
-    expect((await boxOf(name)).width).toBeGreaterThanOrEqual(48);
-  }
-  for (const short of ["This Mac", "Lab"]) {
-    const name = picker
-      .getByRole("menuitem")
-      .filter({ hasText: short })
-      .locator("span.truncate")
-      .first();
-    expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
-      false,
-    );
-  }
   const pickerBox = await boxOf(picker);
+  for (const expectedName of [
+    "This Mac",
+    "Lab",
+    "Production build runner in the east datacenter",
+  ]) {
+    const name = picker
+      .getByRole("option")
+      .filter({ hasText: expectedName })
+      .locator(".wrap-anywhere")
+      .first();
+    await expect(name).toHaveText(expectedName);
+    const nameBox = await boxOf(name);
+    expect(nameBox.x).toBeGreaterThanOrEqual(pickerBox.x);
+    expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(
+      pickerBox.x + pickerBox.width,
+    );
+    expect(await hasHorizontalOverflow(name)).toBe(false);
+    if (expectedName.startsWith("Production")) {
+      expect(nameBox.width).toBeGreaterThanOrEqual(48);
+    }
+  }
   expect(pickerBox.x).toBeGreaterThanOrEqual(0);
   expect(pickerBox.x + pickerBox.width).toBeLessThanOrEqual(900);
 

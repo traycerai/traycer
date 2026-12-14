@@ -1,0 +1,132 @@
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
+import type {
+  HostScopeOption,
+  HostScopeSandbox,
+} from "@/components/settings/host-scope/host-scope-model";
+import {
+  awakeHourlyRate,
+  UNPRICED_AWAKE_RATE,
+  usesCreditsClause,
+} from "@/lib/sandboxes/sandbox-strings";
+
+type ChoiceMode = "view" | "stage" | "wake" | "sweep" | "fork";
+
+interface HostChoiceOwner {
+  readonly kind: HostScopeSandbox["ownerKind"];
+  readonly id: string | null;
+  readonly name: string | null;
+}
+
+/** A missing team display name must never expose its account ID. */
+function teamOwner(id: string | null, name: string | null): HostChoiceOwner {
+  const label = name?.trim();
+  return { kind: "team", id, name: label && label !== id ? label : null };
+}
+
+function ownerFromPrincipal(host: HostScopeOption): HostChoiceOwner | null {
+  const owner = host.item?.owner ?? host.entry?.owner;
+  if (owner?.kind === "team") return teamOwner(owner.id, owner.name);
+  if (owner?.kind === "user") return { kind: "user", id: owner.id, name: null };
+  return null;
+}
+
+function ownerFromDirectoryTeam(host: HostScopeOption): HostChoiceOwner | null {
+  const entry = host.entry;
+  if (entry === null || !isRemoteHostDirectoryEntry(entry)) return null;
+  const directorySandbox = entry.sandbox;
+  const teamId = directorySandbox?.ownerTeamId ?? null;
+  const teamName = directorySandbox?.ownerTeamName ?? null;
+  if (teamId === null && teamName === null && !host.sandbox?.teamOwned) {
+    return null;
+  }
+  return teamOwner(teamId, teamName);
+}
+
+function ownerWhenUnlabeled(host: HostScopeOption): HostChoiceOwner {
+  const kind = host.sandbox?.ownerKind;
+  if (kind !== undefined) return { kind, id: null, name: null };
+  if (host.kind === "machine") return teamOwner(null, null);
+  return {
+    kind: host.kind === "personal" ? "user" : "unknown",
+    id: null,
+    name: null,
+  };
+}
+
+/** The owning configuration also pays for a sandbox, whoever woke it last. */
+export function hostChoiceOwner(host: HostScopeOption): HostChoiceOwner {
+  return (
+    ownerFromPrincipal(host) ??
+    ownerFromDirectoryTeam(host) ??
+    ownerWhenUnlabeled(host)
+  );
+}
+
+export function hostChoiceWakeCost(
+  host: HostScopeOption,
+  sandbox: HostScopeSandbox,
+): string {
+  const payer = hostChoiceOwner(host);
+  if (sandbox.summary?.kind === "automation" && payer.kind === "user") {
+    return "No charge";
+  }
+  const price = sandbox.summary?.priceMcPerHour ?? null;
+  const rate =
+    price === null
+      ? UNPRICED_AWAKE_RATE
+      : `${awakeHourlyRate(price.awakeMc, price.offer ?? null)} while awake`;
+  if (payer.kind === "unknown") return `${rate} · Payer unknown`;
+  const credits = usesCreditsClause(
+    payer.kind === "team"
+      ? { kind: "team", teamName: payer.name ?? "your team" }
+      : { kind: "personal" },
+  );
+  return `${rate} · ${credits}`;
+}
+
+export function hostChoiceConsequence(
+  host: HostScopeOption,
+  mode: ChoiceMode,
+): string | null {
+  const sandbox = host.sandbox;
+  if (sandbox === null || !isSleepingSandboxPick(host)) return null;
+  switch (mode) {
+    case "view":
+      return "View without waking";
+    case "stage":
+      // Staging needs the sandbox ID from the summary. Released pods have no stage.
+      return sandbox.summary === null || sandbox.state === "released"
+        ? null
+        : "Selecting won’t wake it";
+    case "sweep":
+      return `Wakes on switch · ${hostChoiceWakeCost(host, sandbox)}`;
+    case "wake":
+    case "fork":
+      return `Wakes on selection · ${hostChoiceWakeCost(host, sandbox)}`;
+  }
+}
+
+/** Compare the terms offered at the gesture to the live row. Displayed prices are rounded. */
+export function hostChoiceWakeTermsKey(host: HostScopeOption): string | null {
+  const sandbox = host.sandbox;
+  if (sandbox === null || !isSleepingSandboxPick(host)) return null;
+  const payer = hostChoiceOwner(host);
+  const summary = sandbox.summary;
+  const price = summary?.priceMcPerHour;
+  return JSON.stringify([
+    host.hostId,
+    sandbox.state,
+    summary?.id,
+    summary?.kind,
+    summary?.environmentId,
+    payer.kind,
+    payer.id,
+    payer.name,
+    price?.awakeMc,
+    price?.suspendedMc,
+    price?.stoppedMc,
+    price?.offer?.startAwakeMc,
+    price?.offer?.ceilingAwakeMc,
+  ]);
+}

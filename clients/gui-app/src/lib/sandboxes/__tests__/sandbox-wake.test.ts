@@ -9,14 +9,21 @@ import {
 } from "vitest";
 import type { QueryClient } from "@tanstack/react-query";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostSandboxState } from "@traycer/protocol/host/host-status";
+import type {
+  HostListItem,
+  HostListResponse,
+  HostSandboxState,
+} from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   createFakeSandboxBinding,
   refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   sandboxHostEntry,
   sandboxHostEntryWithoutOwner,
@@ -57,8 +64,13 @@ vi.mock("@/lib/query-client", async () => {
 });
 
 import { queryClient } from "@/lib/query-client";
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { sandboxMutationKeys } from "@/lib/query-keys";
-import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import {
+  startSandboxWake,
+  wakeSandboxOnPick,
+} from "@/lib/sandboxes/sandbox-wake";
+import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 function sandboxOption(
@@ -77,6 +89,53 @@ function sandboxOption(
       teamOwned: false,
     },
   });
+}
+
+function sandboxOptionWithEntry(
+  state: HostSandboxState,
+  frozen: boolean,
+  entry: HostDirectoryEntry,
+): HostScopeOption {
+  return { ...sandboxOption(state, frozen), entry };
+}
+
+function pickerSandboxOption(
+  summary: SandboxSummary,
+  entry: HostDirectoryEntry | null,
+  frozen: boolean,
+): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId: summary.hostId,
+    kind: "sandbox",
+    connectable: false,
+    entry,
+    sandbox: {
+      state: summary.state,
+      frozen,
+      summary,
+      ownerKind: "unknown",
+      teamOwned: false,
+    },
+  });
+}
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+function expectWakeTermsRetry(binding: FakeSandboxBinding): void {
+  expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+  expect(mocks.toastError).toHaveBeenCalledWith("Couldn't wake this sandbox", {
+    description: "Try again in a moment.",
+  });
+  expect(mocks.toastWarning).not.toHaveBeenCalled();
 }
 
 function listOf(row: Partial<SandboxSummary>) {
@@ -143,6 +202,35 @@ function wakeMutations(): number {
     mutationKey: sandboxMutationKeys.wake(HOST_ID),
   });
 }
+
+const WAKE_TERMS_VIEWER = "wake-terms-viewer";
+
+function signInForWakeTerms(): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: WAKE_TERMS_VIEWER,
+      username: WAKE_TERMS_VIEWER,
+    },
+  });
+}
+
+function seedRegisteredHosts(
+  binding: FakeSandboxBinding,
+  item: HostListItem,
+): void {
+  signInForWakeTerms();
+  queryClient.setQueryData<HostListResponse>(
+    authQueryKeys.registeredHosts(binding.auth, WAKE_TERMS_VIEWER),
+    { hosts: [item] },
+  );
+}
+
+const PRICED_WAKE: SandboxSummary["priceMcPerHour"] = {
+  awakeMc: 120,
+  suspendedMc: 4,
+  stoppedMc: 2,
+};
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -251,7 +339,8 @@ describe("wakeSandboxOnPick", () => {
   it("names the credit shortfall rounded up, and none when the gate sent none", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
-    binding.directory.findById.mockReturnValue(sandboxHostEntry(HOST_ID, null));
+    const entry = sandboxHostEntry(HOST_ID, null);
+    binding.directory.findById.mockReturnValue(entry);
     binding.auth.listSandboxes.mockImplementation(
       listOf({ state: "suspended" }),
     );
@@ -260,7 +349,7 @@ describe("wakeSandboxOnPick", () => {
       shortfallMc: 10_100,
     });
 
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    wakeSandboxOnPick(sandboxOptionWithEntry("suspended", false, entry), null);
     await settleWake();
     expect(mocks.toastWarning).toHaveBeenLastCalledWith(
       "Not enough credits to wake this sandbox",
@@ -270,7 +359,7 @@ describe("wakeSandboxOnPick", () => {
     binding.auth.runSandboxVerb.mockResolvedValueOnce(
       refusal(402, "insufficient_credit"),
     );
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    wakeSandboxOnPick(sandboxOptionWithEntry("suspended", false, entry), null);
     await settleWake();
     expect(mocks.toastWarning).toHaveBeenLastCalledWith(
       "Not enough credits to wake this sandbox",
@@ -296,7 +385,11 @@ describe("wakeSandboxOnPick", () => {
         creditSource: "personal",
       });
 
-      wakeSandboxOnPick(sandboxOption("suspended", false), null);
+      const pick =
+        row === null
+          ? sandboxOption("suspended", false)
+          : sandboxOptionWithEntry("suspended", false, row);
+      wakeSandboxOnPick(pick, null);
       await settleWake();
 
       expect(mocks.toastWarning).toHaveBeenCalledWith(
@@ -308,9 +401,8 @@ describe("wakeSandboxOnPick", () => {
   it("names the pot a team sandbox's refused wake was checked against, in the line a row shows", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
-    binding.directory.findById.mockReturnValue(
-      sandboxHostEntry(HOST_ID, { id: "team_1", name: "Acme" }),
-    );
+    const entry = sandboxHostEntry(HOST_ID, { id: "team_1", name: "Acme" });
+    binding.directory.findById.mockReturnValue(entry);
     binding.auth.listSandboxes.mockImplementation(
       listOf({ state: "suspended" }),
     );
@@ -322,7 +414,7 @@ describe("wakeSandboxOnPick", () => {
       });
 
     refuseFrom("team-allowance");
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    wakeSandboxOnPick(sandboxOptionWithEntry("suspended", false, entry), null);
     await settleWake();
     expect(mocks.toastWarning).toHaveBeenLastCalledWith(
       "Not enough credits to wake this sandbox",
@@ -333,7 +425,7 @@ describe("wakeSandboxOnPick", () => {
     );
 
     refuseFrom("team");
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    wakeSandboxOnPick(sandboxOptionWithEntry("suspended", false, entry), null);
     await settleWake();
     expect(mocks.toastWarning).toHaveBeenLastCalledWith(
       "Not enough credits to wake this sandbox",
@@ -377,9 +469,8 @@ describe("wakeSandboxOnPick", () => {
   it("keeps personal and generic add-credits wording for known balances", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
-    binding.directory.findById.mockReturnValue(
-      sandboxHostEntry(HOST_ID, { id: "team_1", name: "Acme" }),
-    );
+    const entry = sandboxHostEntry(HOST_ID, { id: "team_1", name: "Acme" });
+    binding.directory.findById.mockReturnValue(entry);
     binding.auth.listSandboxes.mockImplementation(
       listOf({ state: "suspended" }),
     );
@@ -389,7 +480,7 @@ describe("wakeSandboxOnPick", () => {
       shortfallMc: 10_100,
       creditSource: "personal",
     });
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    wakeSandboxOnPick(sandboxOptionWithEntry("suspended", false, entry), null);
     await settleWake();
     expect(mocks.toastWarning).toHaveBeenLastCalledWith(
       "Not enough credits to wake this sandbox",
@@ -400,7 +491,7 @@ describe("wakeSandboxOnPick", () => {
       ...refusal(402, "insufficient_credit"),
       shortfallMc: 10_100,
     });
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    wakeSandboxOnPick(sandboxOptionWithEntry("suspended", false, entry), null);
     await settleWake();
     expect(mocks.toastWarning).toHaveBeenLastCalledWith(
       "Not enough credits to wake this sandbox",
@@ -597,6 +688,125 @@ describe("wakeSandboxOnPick", () => {
   });
 });
 
+describe("wakeSandboxOnPick picker wake terms", () => {
+  afterEach(() => {
+    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  });
+
+  it("refuses a verb when the list row no longer matches the pick's wake terms", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const entry = sandboxHostEntry(HOST_ID, { id: "team_1", name: "Acme" });
+    const item = sandboxHostListItemFixture(HOST_ID, "suspended", false);
+    binding.directory.findById.mockReturnValue(entry);
+    seedRegisteredHosts(binding, item);
+    const pick = pickerSandboxOption(
+      sandboxSummaryFixture({
+        id: "sbx_1",
+        hostId: HOST_ID,
+        state: "suspended",
+        priceMcPerHour: PRICED_WAKE,
+      }),
+      entry,
+      false,
+    );
+    binding.auth.listSandboxes.mockImplementation(
+      listOf({
+        state: "suspended",
+        priceMcPerHour: { awakeMc: 150, suspendedMc: 4, stoppedMc: 2 },
+      }),
+    );
+
+    wakeSandboxOnPick(pick, null);
+    await settleWake();
+
+    expectWakeTermsRetry(binding);
+  });
+
+  it("sends the verb when the pick's wake terms still match the live row", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const entry = sandboxHostEntry(HOST_ID, null);
+    seedRegisteredHosts(
+      binding,
+      sandboxHostListItemFixture(HOST_ID, "suspended", false),
+    );
+    binding.directory.findById.mockReturnValue(entry);
+    scriptListUntilVerb(binding, "suspended");
+
+    wakeSandboxOnPick(sandboxOptionWithEntry("suspended", false, entry), null);
+    await settleWake();
+
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+});
+
+describe("startSandboxWake", () => {
+  it("resumes a suspended sandbox without comparing a picker offer", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    scriptListUntilVerb(binding, "suspended");
+
+    const outcomePromise = startSandboxWake(
+      queryClient,
+      getHostBindingSnapshot(),
+      HOST_ID,
+      "send",
+    );
+    await settleWake();
+    const outcome = await outcomePromise;
+
+    expect(outcome?.kind).toBe("awake");
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledWith(
+      "sbx_1",
+      "resume",
+      "send",
+      WAKE_BUDGET_MS,
+    );
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it("still sends a verb when a picker would have refused a higher live price", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const entry = sandboxHostEntry(HOST_ID, { id: "team_1", name: "Acme" });
+    binding.directory.findById.mockReturnValue(entry);
+    seedRegisteredHosts(
+      binding,
+      sandboxHostListItemFixture(HOST_ID, "suspended", false),
+    );
+    binding.auth.listSandboxes.mockImplementation(() =>
+      listOf({
+        state:
+          binding.auth.runSandboxVerb.mock.calls.length > 0
+            ? "awake"
+            : "suspended",
+        priceMcPerHour: { awakeMc: 150, suspendedMc: 4, stoppedMc: 2 },
+      })(),
+    );
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: true,
+      state: "awake",
+    });
+
+    const outcomePromise = startSandboxWake(
+      queryClient,
+      getHostBindingSnapshot(),
+      HOST_ID,
+      null,
+    );
+    await settleWake();
+    const outcome = await outcomePromise;
+
+    expect(outcome?.kind).toBe("awake");
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+  });
+});
+
 describe("wakeSandboxOnPick when the lifecycle request hangs", () => {
   // A wake still pending when a test ends would hold its host in the module's
   // in-flight map and be joined by the next test's pick: run every clock out.
@@ -699,19 +909,6 @@ describe("wakeSandboxOnPick when the lifecycle request hangs", () => {
 // nothing: its outcome belongs to the account that started it.
 describe("wakeSandboxOnPick across accounts", () => {
   const REGISTERED_HOSTS_KEY = ["auth", "registered-hosts"];
-
-  interface Deferred<T> {
-    readonly promise: Promise<T>;
-    readonly resolve: (value: T) => void;
-  }
-
-  function deferred<T>(): Deferred<T> {
-    let resolve: (value: T) => void = () => undefined;
-    const promise = new Promise<T>((res) => {
-      resolve = res;
-    });
-    return { promise, resolve };
-  }
 
   function signInAs(userId: string): void {
     useAuthStore.setState({
@@ -924,7 +1121,8 @@ describe("wakeSandboxOnPick across accounts", () => {
   it("control: with the same account throughout, the outcome is toasted and the directory and host list are refreshed", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
-    binding.directory.findById.mockReturnValue(sandboxHostEntry(HOST_ID, null));
+    const entry = sandboxHostEntry(HOST_ID, null);
+    binding.directory.findById.mockReturnValue(entry);
     binding.auth.listSandboxes.mockImplementation(
       listOf({ state: "suspended" }),
     );
@@ -932,7 +1130,7 @@ describe("wakeSandboxOnPick across accounts", () => {
       refusal(402, "insufficient_credit"),
     );
 
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
+    wakeSandboxOnPick(sandboxOptionWithEntry("suspended", false, entry), null);
     await settleWake();
 
     expect(mocks.toastWarning).toHaveBeenCalledTimes(1);
