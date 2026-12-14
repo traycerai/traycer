@@ -437,7 +437,6 @@ test("a warm window: the shortcut opens a new task, marked as one, on the start 
   const drawn = page.locator(`[data-surface-ref="${surface}"]`);
   await expect(drawn.locator("[data-landing-hero]")).toBeVisible();
   await expect(drawn.locator('[data-composer-placement="top"]')).toBeVisible();
-  await expect(drawn.getByTestId("intro-draft-hero")).toHaveCount(0);
 });
 
 test("a warm window: the shortcut again goes back to the open new task and opens no second one", async ({

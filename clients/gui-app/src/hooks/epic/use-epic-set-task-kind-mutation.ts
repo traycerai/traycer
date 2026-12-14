@@ -23,7 +23,7 @@ export interface SetTaskKindVariables extends SetTaskKindRequest {
  * its own. A task's kind decides where it is listed and how it is drawn, and
  * a read before the write still names the old one.
  */
-export function invalidateTaskListsAfterKindChange(
+function invalidateTaskListsAfterKindChange(
   queryClient: QueryClient,
   epicId: string,
 ): void {

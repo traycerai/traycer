@@ -71,7 +71,6 @@ import {
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { useIntroDraftOwner } from "@/components/task-bots/intro-drafts";
 import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
-import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
@@ -3429,24 +3428,19 @@ describe("useLandingComposerActions", () => {
    * `isPending`), so a regression back to a second, uncalled observer would
    * fail this.
    */
-  describe("the list's New task and New factory draft", () => {
-    const FACTORY_INTRO: LandingDraftIntro = {
-      kind: "factory",
+  describe("the list's New task draft", () => {
+    const TASK_INTRO: LandingDraftIntro = {
+      kind: "task",
       environment: {
         id: "personal",
         bucket: "personal",
         ownerId: null,
         hostId: null,
       },
-      badgeColor: "green",
+      badgeColor: null,
       openedAt: 7,
       accountId: "user-landing",
       hostId: TEST_HOST_ID,
-    };
-    const TASK_INTRO: LandingDraftIntro = {
-      ...FACTORY_INTRO,
-      kind: "task",
-      badgeColor: null,
     };
     /** What the composer itself would send were the draft not marked. */
     const COMPOSER_TEAM = { teamId: "team-acme", slug: "acme" };
@@ -3495,6 +3489,32 @@ describe("useLandingComposerActions", () => {
       await useLandingDraftStore.persist.rehydrate();
     }
 
+    /** What a build that still started factories stored: the marker's kind and colour. */
+    function saveIntroAsFactory(): void {
+      const key = `${LANDING_DRAFT_PERSIST_KEY}:device-only`;
+      const stored: unknown = JSON.parse(
+        window.localStorage.getItem(key) ?? "null",
+      );
+      if (!Array.isArray(stored)) throw new Error("expected stored drafts");
+      const marked = stored.filter(
+        (row: unknown) => isRecord(row) && isRecord(row.intro),
+      );
+      if (marked.length !== 1) throw new Error("expected one marked draft");
+      window.localStorage.setItem(
+        key,
+        JSON.stringify(
+          stored.map((row: unknown) =>
+            isRecord(row) && isRecord(row.intro)
+              ? {
+                  ...row,
+                  intro: { ...row.intro, kind: "factory", badgeColor: "green" },
+                }
+              : row,
+          ),
+        ),
+      );
+    }
+
     function renderActions(draftId: string, queryClient: QueryClient) {
       return renderHook(
         () => ({
@@ -3531,19 +3551,6 @@ describe("useLandingComposerActions", () => {
       )?.[1];
     }
 
-    function persistedFactoryColor(epicId: string): unknown {
-      const raw = window.localStorage.getItem(
-        persistKey(STORE_KEYS.factoryLandings),
-      );
-      const stored: unknown = raw === null ? null : JSON.parse(raw);
-      if (!isRecord(stored) || !isRecord(stored.state)) return null;
-      const byEpicId = stored.state.byEpicId;
-      if (!isRecord(byEpicId)) return null;
-      const landing = byEpicId[epicId];
-      if (!isRecord(landing) || !isRecord(landing.appearance)) return null;
-      return landing.appearance.color;
-    }
-
     const ambiguousDrop = (): HostTransportFailureError =>
       new HostTransportFailureError({
         code: "RPC_ERROR",
@@ -3562,13 +3569,14 @@ describe("useLandingComposerActions", () => {
       );
     });
 
-    it("sends a factory draft closed and restored by a reload as a new task: under Personal, with no greeting and no factory colour", async () => {
+    it("sends a draft saved as a New factory, closed and restored by a reload, as a new task under Personal with no greeting", async () => {
       const draftId = markedDraft(
         "draft-factory",
-        FACTORY_INTRO,
+        TASK_INTRO,
         "Build the release factory",
       );
       useLandingDraftStore.getState().closeDraft(draftId);
+      saveIntroAsFactory();
       await reloadDrafts();
       expect(introOf(draftId)).toEqual(TASK_INTRO);
       useLandingDraftStore.getState().openDraft(draftId);
@@ -3596,11 +3604,10 @@ describe("useLandingComposerActions", () => {
         ).toBeDefined();
       });
       expect(readChatGreeting(chatId)).toBeNull();
-      expect(persistedFactoryColor(epicId)).toBeNull();
       queryClient.clear();
     });
 
-    it("lands a create as the draft was marked when sent, though it is marked a factory before the reply, and keeps the draft with that newer marker", async () => {
+    it("lands a create as the draft was marked when sent, though it is marked anew before the reply, and keeps the draft with that newer marker", async () => {
       const draftId = markedDraft("draft-remarked", TASK_INTRO, "Plan it");
       const createGate = deferred<unknown>();
       landingMocks.request.mockImplementation((method) =>
@@ -3621,7 +3628,8 @@ describe("useLandingComposerActions", () => {
         throw new Error("expected epic and chat ids");
       }
 
-      useLandingDraftStore.getState().setDraftIntro(draftId, FACTORY_INTRO);
+      const remarked = { ...TASK_INTRO, openedAt: 8 };
+      useLandingDraftStore.getState().setDraftIntro(draftId, remarked);
       createGate.resolve({ roomInfo: null });
 
       // Landed in the background: the draft is not what was sent any more.
@@ -3630,12 +3638,11 @@ describe("useLandingComposerActions", () => {
           useEpicCanvasStore.getState().mostRecentTabIdByEpicId[epicId],
         ).toBeDefined();
       });
-      // It was sent as a new task: no greeting, and not a factory.
+      // It was sent as a new task: no greeting.
       expect(readChatGreeting(chatId)).toBeNull();
-      expect(persistedFactoryColor(epicId)).toBeNull();
-      // Its text is the one sent, but it is a new factory now: it stays.
+      // Its text is the one sent, but it is marked anew now: it stays.
       expect(hasDraft(draftId)).toBe(true);
-      expect(introOf(draftId)).toEqual(FACTORY_INTRO);
+      expect(introOf(draftId)).toEqual(remarked);
       queryClient.clear();
     });
 
@@ -3659,7 +3666,6 @@ describe("useLandingComposerActions", () => {
       });
       // A new task opens on no greeting, so its first chat keeps none.
       expect(readChatGreeting(chatId)).toBeNull();
-      expect(persistedFactoryColor(epicId)).toBeNull();
       expect(useHostLocalTasksStore.getState().accountId).toBe("user-landing");
       expect(
         useHostLocalTasksStore.getState().syncingTasks.get(epicId),

@@ -44,11 +44,7 @@ const TEAM: IntroDraftEnvironment = {
   hostId: null,
 };
 
-const SPEC: IntroDraftSpec = {
-  kind: "task",
-  environment: TEAM,
-  badgeColor: null,
-};
+const SPEC: IntroDraftSpec = { environment: TEAM };
 
 const dormant: UseNavigateResult<string> = vi.fn();
 

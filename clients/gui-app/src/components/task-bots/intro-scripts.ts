@@ -82,18 +82,3 @@ export const INTRO_SCRIPTS: Readonly<Record<ChatGreetingScript, IntroScript>> =
     factory: NEW_FACTORY_SCRIPT,
     bot: NEW_BOT_SCRIPT,
   };
-
-/**
- * The choice of `script` that a first message of `text` is, or `null` for
- * words of the person's own: those are left to the generated titles.
- */
-export function introChoiceSent(
-  script: ChatGreetingScript,
-  text: string,
-): IntroChoice | null {
-  const sent = text.trim();
-  return (
-    INTRO_SCRIPTS[script].choices.find((choice) => choice.label === sent) ??
-    null
-  );
-}

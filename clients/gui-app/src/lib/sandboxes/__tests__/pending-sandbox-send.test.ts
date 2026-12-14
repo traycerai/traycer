@@ -53,6 +53,7 @@ import {
 import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
 import * as draftImageBytes from "@/lib/drafts/resolve-draft-image-bytes";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { runSilentCapableEpicTerminalCreate } from "@/lib/terminals/epic-terminal-silent-create";
@@ -872,7 +873,7 @@ describe("returnPendingSandboxSend", () => {
     }
   });
 
-  it("gives a New factory's message back as a New task under the same environment", () => {
+  it("gives a message held as a New factory back as a New task under the same environment", async () => {
     const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
     Reflect.deleteProperty(navigator, "locks");
     try {
@@ -890,9 +891,9 @@ describe("returnPendingSandboxSend", () => {
         request: { kind: "chat", parentId: null, placement: null },
         content: MESSAGE_CONTENT,
         intro: {
-          kind: "factory",
+          kind: "task",
           environment,
-          badgeColor: "green",
+          badgeColor: null,
           openedAt: 7,
           accountId: "user-1",
           hostId: "host-a",
@@ -903,6 +904,28 @@ describe("returnPendingSandboxSend", () => {
         now: 5_000,
       });
       if (id === null) throw new Error("expected the message handed");
+      // What a build that still started factories stored for the held send.
+      const key = recordMapStorageKey(
+        persistKey(STORE_KEYS.pendingSandboxSend),
+        id,
+      );
+      const stored: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
+      if (!isRecord(stored) || !isRecord(stored.intro)) {
+        throw new Error("expected the held send stored with its marker");
+      }
+      localStorage.setItem(
+        key,
+        JSON.stringify({
+          ...stored,
+          intro: { ...stored.intro, kind: "factory", badgeColor: "green" },
+        }),
+      );
+      await usePendingSandboxSendStore.persist.rehydrate();
+      expect(
+        usePendingSandboxSendStore.getState().sends[id]?.intro,
+      ).toMatchObject({
+        kind: "factory",
+      });
 
       const returned = returnPendingSandboxSendToDraft(id);
 
