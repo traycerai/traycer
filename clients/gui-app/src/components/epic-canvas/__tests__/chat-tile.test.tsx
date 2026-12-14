@@ -3601,8 +3601,9 @@ async function completePoolTask(
   taskTransport: PoolTaskTransportSpy,
 ): Promise<void> {
   const controller = getEpicSessionController();
-  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(EPIC_ID);
-  if (tabId === null) throw new Error("Expected an open task tab");
+  // TestEpicSessionWrapper uses the epic id only when no tab was seeded.
+  const tabId =
+    useEpicCanvasStore.getState().resolveTabIdForEpic(EPIC_ID) ?? EPIC_ID;
   await waitFor(() => {
     expect(taskTransport.sessions[0]?.status).not.toBeNull();
     expect(taskTransport.sessions[0]?.state).not.toBeNull();
