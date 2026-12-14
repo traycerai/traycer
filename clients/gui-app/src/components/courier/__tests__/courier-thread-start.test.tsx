@@ -229,7 +229,10 @@ interface ThreadSetup {
   readonly threadIds: ReadonlyArray<string>;
   readonly anchorMessageId: string | null;
   /** The bot's record: `null` leaves it out of the task, as a hidden one is. */
-  readonly bot: { readonly hostId: string; readonly userId: string } | null;
+  readonly bot: {
+    readonly hostId: string | null;
+    readonly userId: string | null;
+  } | null;
 }
 
 const DEFAULT_SETUP: ThreadSetup = {
@@ -653,6 +656,14 @@ describe("whose bot a thread's start is asked of", () => {
   it.each([
     ["another computer's", { hostId: OTHER_HOST, userId: OWNER_ID }],
     ["another person's", { hostId: HOST_ID, userId: "owner-2" }],
+    [
+      "another computer's (owner omitted)",
+      { hostId: OTHER_HOST, userId: null },
+    ],
+    [
+      "another person's (computer omitted)",
+      { hostId: null, userId: "owner-2" },
+    ],
   ])("asks nothing and claims nothing over %s bot record", (_name, bot) => {
     threadStartHost.answerWith(THREAD, "removed");
     mountThread({ ...DEFAULT_SETUP, bot }, LIVE_TILE);
@@ -670,6 +681,20 @@ describe("whose bot a thread's start is asked of", () => {
       expect(openingLine(THREAD_ID)).toBe(DELETED);
     });
     expect(headerHasNote(THREAD_ID)).toBe(true);
+  });
+
+  it("still answers when the bot record names this computer and omits its owner", async () => {
+    threadStartHost.answerWith(THREAD, "removed");
+    mountThread(
+      { ...DEFAULT_SETUP, bot: { hostId: HOST_ID, userId: null } },
+      LIVE_TILE,
+    );
+
+    await vi.waitFor(() => {
+      expect(openingLine(THREAD_ID)).toBe(DELETED);
+    });
+    expect(headerHasNote(THREAD_ID)).toBe(true);
+    expect(threadStartHost.requests).toHaveLength(1);
   });
 });
 
