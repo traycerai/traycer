@@ -35,15 +35,39 @@ const script = [
 ];
 
 function history(id: string): Message[] {
+  if (id === "search")
+    return [
+      {
+        id: "ask",
+        role: "user",
+        text: "Can you make search feel faster on mobile?",
+      },
+      {
+        id: "answer",
+        role: "assistant",
+        text: [
+          "I’d keep typing instant and delay just the request.",
+          "",
+          "### Two changes",
+          "",
+          "1. **Keep results visible** while the next page loads.",
+          "2. Cancel the previous request when the query changes.",
+          "",
+          "```ts",
+          "const query = input.trim()",
+          "if (query) search(query, signal)",
+          "```",
+          "",
+          "Use a `250 ms` delay for typing. Tapping **Search** should skip the wait.",
+        ].join("\n"),
+      },
+    ];
   if (id !== "check")
     return [
       {
         id: "1",
         role: "assistant",
-        text:
-          id === "search"
-            ? "Let’s start with the search field. What should happen when you tap it?"
-            : "What should we highlight in this release?",
+        text: "What should we highlight in this release?",
       },
     ];
   return script.flatMap(([question, answer], i) => [

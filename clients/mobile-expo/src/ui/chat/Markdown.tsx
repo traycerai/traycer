@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import {
   Alert,
   Clipboard,
@@ -12,8 +12,37 @@ import {
 } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import { useAppearance } from "../appearance";
-import { blocks, inline } from "./parse-markdown";
+import { blocks, inline, type Run } from "./parse-markdown";
 
+function codeText(source: string, language: string, dark: boolean) {
+  if (
+    source.length > 6000 ||
+    !/^(js|ts|tsx|jsx|typescript|javascript|json|swift|java|kotlin|py|python|go|rust)$/i.test(
+      language,
+    )
+  )
+    return source;
+  const pattern =
+    /(\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:return|const|let|func|function|if|else|for|while|class|import|from|export|await|async|def|public|var|true|false|null|nil|new|type|interface|struct|guard|try|catch|throw)\b|\b\d+(?:\.\d+)?\b)/g;
+  const palette = dark
+    ? ["#a1a1aa", "#99d8bd", "#ffbf80", "#cab2ff"]
+    : ["#666973", "#12674b", "#a3421d", "#7036ad"];
+  return source.split(pattern).map((token, i) => {
+    if (i % 2 === 0) return token;
+    const role = /^(?:#|\/\/)/.test(token)
+      ? 0
+      : /^["']/.test(token)
+        ? 1
+        : /^\d/.test(token)
+          ? 2
+          : 3;
+    return (
+      <Text key={i} style={{ color: palette[role] }}>
+        {token}
+      </Text>
+    );
+  });
+}
 const mono = Platform.OS === "ios" ? "Menlo" : "monospace";
 
 function open(url: string) {
@@ -33,7 +62,10 @@ function open(url: string) {
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   const { colors, dark } = useAppearance();
   function rich(line: string) {
-    return inline(line).map((run, i) => {
+    return renderRuns(inline(line));
+  }
+  function renderRuns(runs: Run[]): ReactNode {
+    return runs.map((run, i) => {
       switch (run.kind) {
         case "text":
           return run.text;
@@ -45,6 +77,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
                 fontFamily: mono,
                 fontSize: 14,
                 backgroundColor: colors.sent,
+                color: dark ? "#d3c0ff" : "#653da0",
               }}
             >
               {run.text}
@@ -52,20 +85,20 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
           );
         case "bold":
           return (
-            <Text key={i} style={{ fontWeight: "700" }}>
-              {run.text}
+            <Text key={i} style={{ fontWeight: "600" }}>
+              {run.children ? renderRuns(run.children) : run.text}
             </Text>
           );
         case "italic":
           return (
             <Text key={i} style={{ fontStyle: "italic" }}>
-              {run.text}
+              {run.children ? renderRuns(run.children) : run.text}
             </Text>
           );
         case "strike":
           return (
             <Text key={i} style={{ textDecorationLine: "line-through" }}>
-              {run.text}
+              {run.children ? renderRuns(run.children) : run.text}
             </Text>
           );
         case "link":
@@ -87,9 +120,10 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
   }
   const body = [styles.body, { color: colors.text }];
   const edge = { borderColor: colors.border };
+  const content = blocks(text);
   return (
     <View style={styles.content}>
-      {blocks(text).map((block, i) => {
+      {content.map((block, i) => {
         switch (block.kind) {
           case "rule":
             return <View key={i} style={[edge, { borderTopWidth: 1 }]} />;
@@ -108,7 +142,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
                     numberOfLines={1}
                     style={{ color: colors.muted, flex: 1, fontSize: 12 }}
                   >
-                    {block.language}
+                    {block.language || "Code"}
                   </Text>
                   <Pressable
                     accessibilityLabel="Copy code"
@@ -131,7 +165,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
                       color: colors.text,
                     }}
                   >
-                    {block.text}
+                    {codeText(block.text, block.language, dark)}
                   </Text>
                 </ScrollView>
               </View>
@@ -180,11 +214,21 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
                 key={i}
                 style={{
                   flexDirection: "row",
-                  paddingLeft: block.indent * 15 + 4,
+                  marginTop: content[i - 1]?.kind === "item" ? -5 : 0,
+                  paddingLeft: block.indent * 16 + 2,
                   gap: 8,
                 }}
               >
-                <Text style={[styles.body, { color: colors.muted }]}>
+                <Text
+                  style={[
+                    styles.body,
+                    {
+                      color: colors.muted,
+                      minWidth: 15,
+                      fontVariant: ["tabular-nums"],
+                    },
+                  ]}
+                >
                   {block.prefix}
                 </Text>
                 <Text selectable style={[...body, { flexShrink: 1 }]}>
@@ -201,9 +245,11 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
                 style={[
                   ...body,
                   {
-                    fontSize: Math.max(16, 24 - block.depth * 2),
-                    fontWeight: "700",
-                    lineHeight: 28,
+                    marginTop: i ? 6 : 0,
+                    fontSize: Math.max(17, 24 - block.depth * 2),
+                    fontWeight: "600",
+                    letterSpacing: -0.4,
+                    lineHeight: 26,
                   },
                 ]}
               >
@@ -214,7 +260,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
             return (
               <View
                 key={i}
-                style={[edge, { borderLeftWidth: 4, paddingLeft: 12 }]}
+                style={[edge, { borderLeftWidth: 2, paddingLeft: 12 }]}
               >
                 <Text selectable style={[...body, { fontStyle: "italic" }]}>
                   {rich(block.text)}
@@ -234,18 +280,18 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
 });
 
 const styles = StyleSheet.create({
-  content: { gap: 10, flexShrink: 1, maxWidth: "100%" },
-  body: { fontSize: 16, lineHeight: 24 },
+  content: { gap: 12, width: "100%", flexShrink: 1 },
+  body: { fontSize: 16.5, lineHeight: 24, letterSpacing: -0.15 },
   frame: {
     maxWidth: "100%",
-    borderRadius: 8,
-    borderWidth: 1,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
   bar: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 36,
+    minHeight: 40,
     paddingHorizontal: 12,
   },
   cell: {

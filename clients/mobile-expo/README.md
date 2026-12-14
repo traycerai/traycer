@@ -5,6 +5,8 @@ A separate staging-only Expo client for iPhone. The native application has its o
 ## Evaluate on an iPhone
 
 - **Try a sample workspace** opens the new task composer directly. Tap **View history**, then **Test the checkout flow** to enter **Checkout review**. Send a message, interrupt the sample reply, then start a draft and reopen the chat. Exit sample clears the session.
+- In **Checkout review**, focus the composer while reading the last reply. The newest line should remain visible above the keyboard. Scroll back and check that incoming text leaves your reading position alone.
+- Open **Improve search on mobile** from the sample drawer. In **Search design**, check the numbered steps, inline code and TypeScript block. Use the copy button in the block to copy just the code. Tap the answer for message actions or hold it for details.
 - Tap the menu or swipe from the left edge for open factories and tasks. Use the clock for all recent tasks and the bell for notifications. The plus next to the environment starts a new task or factory. Hold a task for its summary. Closing a task removes its tab.
 - In a task, tap the title for open tabs or the list icon for **In this task**. Scroll the panel strip or tap the trailing menu to choose any panel. Try Bots, Artifacts, Workers and Threads. Hold a bot name in the top bar to rename it or change its mascot.
 - Use **Settings → Appearance → Themes** to compare Neutral and AMOLED. System mode follows the phone. AMOLED uses true black in dark mode. Under **Start page**, turn off both the greeting and recent tasks to center the composer. Appearance preferences are device-local.

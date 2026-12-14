@@ -191,9 +191,13 @@ export const MessageRow = memo(function MessageRow({
     sent ||
     (parts.length === 1 &&
       parts[0].kind === "markdown" &&
-      !/^(?:[-+]|\d+[.)])\s|[\n#>`*~]|https?:\/\//i.test(body));
+      !/^(?:[-+]|\d+[.)])\s|[\n#>`*~]|__|https?:\/\//i.test(body));
   return (
-    <View style={{ marginTop: previous?.role === message.role ? 8 : 15 }}>
+    <View
+      style={{
+        marginTop: previous?.role === message.role ? 8 : sent ? 24 : 16,
+      }}
+    >
       {showDay && (
         <Text style={[styles.day, { color: colors.muted }]}>{day}</Text>
       )}
@@ -215,7 +219,7 @@ export const MessageRow = memo(function MessageRow({
             sent
               ? [styles.sent, { backgroundColor: colors.sent }]
               : focused
-                ? [styles.received, { borderColor: colors.border }]
+                ? styles.received
                 : styles.detailed,
           ]}
         >
@@ -229,11 +233,6 @@ export const MessageRow = memo(function MessageRow({
           {plain ? (
             <Text selectable style={[styles.body, { color: colors.text }]}>
               {body}
-              {clock !== "" && (sent || focused) && (
-                <Text style={[styles.clock, { color: "transparent" }]}>
-                  {"   " + clock}
-                </Text>
-              )}
             </Text>
           ) : (
             parts.map((part) => {
@@ -296,18 +295,10 @@ export const MessageRow = memo(function MessageRow({
               );
             })
           )}
-          {!!clock && (
-            <Text
-              style={[
-                styles.clock,
-                { color: sent ? colors.text : colors.muted },
-                plain && (sent || focused) && styles.corner,
-              ]}
-            >
-              {clock}
-            </Text>
-          )}
         </Pressable>
+        {!!clock && (
+          <Text style={[styles.clock, { color: colors.muted }]}>{clock}</Text>
+        )}
         {(expanded || (!focused && !sent)) && (
           <View style={styles.buttons}>
             {expanded && onReply && (
@@ -373,28 +364,21 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   sent: {
-    borderRadius: 16,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    maxWidth: "86%",
-  },
-  received: {
-    borderWidth: 1,
-    borderRadius: 16,
-    paddingVertical: 11,
+    borderRadius: 21,
+    paddingVertical: 10,
     paddingHorizontal: 15,
-    maxWidth: "100%",
+    maxWidth: "87%",
   },
+  received: { width: "100%" },
   detailed: { width: "100%", paddingVertical: 4 },
   clock: {
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 11,
+    lineHeight: 15,
     fontVariant: ["tabular-nums"],
-    alignSelf: "flex-end",
-    marginTop: 3,
+    marginTop: 5,
+    marginHorizontal: 3,
   },
-  corner: { position: "absolute", right: 15, bottom: 9 },
-  body: { fontSize: 16, lineHeight: 24 },
+  body: { fontSize: 16.5, lineHeight: 23, letterSpacing: -0.15 },
   step: {
     borderWidth: 1,
     borderRadius: 8,

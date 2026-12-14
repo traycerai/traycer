@@ -24,6 +24,55 @@ it("skips the table alignment row and resumes prose after the last row", () => {
   ]);
 });
 
+it("keeps an escaped pipe inside its table cell as literal text", () => {
+  expect(
+    blocks("| Input | Result |\n| --- | --- |\n| A \\| B | Both |"),
+  ).toEqual([
+    {
+      kind: "table",
+      rows: [
+        ["Input", "Result"],
+        ["A | B", "Both"],
+      ],
+    },
+  ]);
+});
+
+it("tracks nested bullets and returns to the parent indentation", () => {
+  expect(blocks("- Files\n  - Source\n    - Main\n- Tests")).toEqual([
+    { kind: "item", prefix: "•", text: "Files", indent: 0 },
+    { kind: "item", prefix: "•", text: "Source", indent: 1 },
+    { kind: "item", prefix: "•", text: "Main", indent: 2 },
+    { kind: "item", prefix: "•", text: "Tests", indent: 0 },
+  ]);
+});
+
+it("preserves inline code inside bold text", () => {
+  expect(inline("**Open `file.ts`**")).toEqual([
+    {
+      kind: "bold",
+      text: "Open `file.ts`",
+      children: [
+        { kind: "text", text: "Open " },
+        { kind: "code", text: "file.ts" },
+      ],
+    },
+  ]);
+});
+
+it("recognizes double underscores as bold", () => {
+  expect(inline("__bold__")).toMatchObject([{ kind: "bold", text: "bold" }]);
+});
+
+it("keeps balanced parentheses in web links and leaves local links literal", () => {
+  const url = "https://example.com/wiki/Guide_(mobile)";
+  const local = "[Draft](file:///tmp/Guide_(draft))";
+  expect(inline(`[Guide](${url}) and ${local}`)).toEqual([
+    { kind: "link", text: "Guide", url },
+    { kind: "text", text: ` and ${local}` },
+  ]);
+});
+
 it("links web URLs while leaving other schemes and inline code inert", () => {
   expect(
     inline(

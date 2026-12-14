@@ -251,7 +251,7 @@ export function Composer({
           <View
             style={[
               styles.frame,
-              { borderColor: keyboard ? colors.muted : colors.border },
+              { borderColor: colors.border, backgroundColor: colors.surface },
               compact && styles.compact,
             ]}
           >
@@ -284,7 +284,7 @@ export function Composer({
                   style={styles.button}
                   onPress={() => setPicking(true)}
                 >
-                  <Feather name="paperclip" size={16} color={colors.muted} />
+                  <Feather name="paperclip" size={18} color={colors.muted} />
                 </Pressable>
                 {ready && (workspace.folders !== null || workspace.failed) && (
                   <ModelControls
@@ -323,7 +323,7 @@ export function Composer({
                 hitSlop={5}
                 style={({ pressed }) => [
                   styles.button,
-                  { backgroundColor: disabled ? colors.surface : colors.text },
+                  { backgroundColor: disabled ? colors.selected : colors.text },
                   pressed && common.pressed,
                 ]}
               >
@@ -377,9 +377,9 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   lock: { padding: 14, gap: 10, alignItems: "center", flexDirection: "row" },
-  frame: { borderWidth: 1, borderRadius: 9 },
+  frame: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 23 },
   input: {
-    paddingHorizontal: 15,
+    paddingHorizontal: 17,
     paddingTop: 13,
     paddingBottom: 8,
     fontSize: 16,

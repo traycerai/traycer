@@ -79,6 +79,8 @@ function ConversationView({
   const thread = useRef<Thread | null>(null);
   const list = useRef<FlatList<Message>>(null);
   const following = useRef(true);
+  const dragging = useRef(false);
+  const measurements = useRef({ content: 0, viewport: 0 });
   const canSwitch = chat.kind === "bot" || chat.kind === "thread";
   const focused = canSwitch && !detailed;
   const lastId = state.messages.at(-1)?.id;
@@ -100,41 +102,51 @@ function ConversationView({
     };
   }, [computer, taskId, chat.id, attempt]);
 
-  function showLatest() {
+  // FlatList estimates the last row and can retain the pre-keyboard
+  // viewport. Use both native measurements, whichever arrives last.
+  const followLatest = useCallback(() => {
+    const { content, viewport } = measurements.current;
+    if (!following.current || !viewport || !content) return;
+    list.current?.scrollToOffset({
+      offset: Math.max(0, content - viewport),
+      animated: false,
+    });
+  }, []);
+  const showLatest = useCallback(() => {
+    dragging.current = false;
     following.current = true;
     setAway(null);
-    list.current?.scrollToEnd({ animated: false });
-  }
-  function followLatest() {
-    if (following.current) list.current?.scrollToEnd({ animated: false });
-  }
-  // FlatList can still have its pre-keyboard viewport during onLayout.
-  // Follow only readers who were already at the end of the conversation.
+    followLatest();
+  }, [followLatest]);
   useEffect(() => {
     let frame: number | undefined;
     const subscription = Keyboard.addListener("keyboardDidShow", () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (following.current) list.current?.scrollToEnd({ animated: false });
-      });
+      frame = requestAnimationFrame(followLatest);
     });
     return () => {
       subscription.remove();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [followLatest]);
   function beginScroll() {
+    dragging.current = true;
     following.current = false;
     setExpanded(null);
   }
   function finishScroll({
     nativeEvent,
   }: NativeSyntheticEvent<NativeScrollEvent>) {
+    // UIKit also emits momentum-end when a programmatic scroll is
+    // interrupted by a resize. Only a reader gesture can turn follow off.
+    if (!dragging.current) return;
     const { contentSize, contentOffset, layoutMeasurement } = nativeEvent;
     following.current =
       contentSize.height - contentOffset.y - layoutMeasurement.height < 56;
-    if (following.current) setAway(null);
-    else setAway((current) => current ?? { lastId, working: state.working });
+    if (following.current) {
+      dragging.current = false;
+      setAway(null);
+    } else setAway((current) => current ?? { lastId, working: state.working });
   }
   const toggle = useCallback(
     (id: string) => setExpanded((prev) => (prev === id ? null : id)),
@@ -179,7 +191,7 @@ function ConversationView({
       showLatest();
       return true;
     },
-    [drafts, draftKey],
+    [drafts, draftKey, showLatest],
   );
   const canStep =
     state.status === "ready" &&
@@ -242,13 +254,21 @@ function ConversationView({
               Platform.OS === "ios" ? "interactive" : "on-drag"
             }
             keyboardShouldPersistTaps="handled"
-            onContentSizeChange={followLatest}
-            onLayout={followLatest}
+            onContentSizeChange={(_, content) => {
+              measurements.current.content = content;
+              followLatest();
+            }}
+            onLayout={(event) => {
+              measurements.current.viewport = event.nativeEvent.layout.height;
+              followLatest();
+            }}
             onScrollBeginDrag={beginScroll}
-            onMomentumScrollBegin={beginScroll}
             onScrollEndDrag={finishScroll}
             onMomentumScrollEnd={finishScroll}
-            onScrollToTop={finishScroll}
+            onScrollToTop={(event) => {
+              beginScroll();
+              finishScroll(event);
+            }}
           />
           {away && (
             <Pressable
@@ -307,8 +327,8 @@ function ConversationView({
 
 const styles = StyleSheet.create({
   feed: {
-    paddingHorizontal: 16,
-    paddingTop: 8,
+    paddingHorizontal: 18,
+    paddingTop: 6,
     paddingBottom: 16,
     flexGrow: 1,
   },

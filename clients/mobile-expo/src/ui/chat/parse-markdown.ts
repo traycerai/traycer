@@ -1,3 +1,4 @@
+import { Lexer, type Token } from "marked";
 type Block =
   | { kind: "paragraph" | "quote"; text: string }
   | { kind: "heading"; text: string; depth: number }
@@ -7,11 +8,20 @@ type Block =
   | { kind: "table"; rows: string[][] };
 
 function cells(line: string) {
-  return line
-    .trim()
-    .replace(/^\||\|$/g, "")
-    .split("|")
-    .map((cell) => cell.trim());
+  const cells: string[] = [];
+  let value = "";
+  const source = line.trim().replace(/^\|/, "");
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === "\\" && source[i + 1] === "|") {
+      value += "|";
+      i++;
+    } else if (source[i] === "|") {
+      cells.push(value.trim());
+      value = "";
+    } else value += source[i];
+  }
+  if (value || !source.endsWith("|")) cells.push(value.trim());
+  return cells;
 }
 
 // An open fence at the end of a streaming reply is already a code block.
@@ -95,25 +105,58 @@ export function blocks(text: string): Block[] {
   return result;
 }
 
-type Run =
-  | { kind: "text" | "bold" | "italic" | "strike" | "code"; text: string }
+export type Run =
+  | { kind: "text" | "code"; text: string }
+  | { kind: "bold" | "italic" | "strike"; text: string; children?: Run[] }
   | { kind: "link"; text: string; url: string };
 
-export function inline(text: string): Run[] {
+function format(tokens: readonly Token[], depth: number): Run[] {
   const runs: Run[] = [];
-  const pattern =
-    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|~~([^~\n]+)~~|\[([^[\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>]+)/gi;
-  let at = 0;
-  for (const m of text.matchAll(pattern)) {
-    if (m.index > at)
-      runs.push({ kind: "text", text: text.slice(at, m.index) });
-    if (m[1]) runs.push({ kind: "code", text: m[1] });
-    else if (m[2]) runs.push({ kind: "bold", text: m[2] });
-    else if (m[3]) runs.push({ kind: "italic", text: m[3] });
-    else if (m[4]) runs.push({ kind: "strike", text: m[4] });
-    else runs.push({ kind: "link", text: m[5] || m[7], url: m[6] || m[7] });
-    at = m.index + m[0].length;
+  function literal(text: string) {
+    const last = runs.at(-1);
+    if (last?.kind === "text") last.text += text;
+    else runs.push({ kind: "text", text });
   }
-  if (at < text.length) runs.push({ kind: "text", text: text.slice(at) });
+  for (const token of tokens) {
+    if (token.type === "codespan")
+      runs.push({ kind: "code", text: token.text });
+    else if (token.type === "br") literal("\n");
+    else if (
+      token.type === "strong" ||
+      token.type === "em" ||
+      token.type === "del"
+    ) {
+      const kind =
+        token.type === "strong"
+          ? "bold"
+          : token.type === "em"
+            ? "italic"
+            : "strike";
+      const nested =
+        depth < 8 && token.tokens ? format(token.tokens, depth + 1) : [];
+      if (nested.length === 1 && nested[0].kind === "text")
+        runs.push({ kind, text: nested[0].text });
+      else if (nested.length)
+        runs.push({ kind, text: token.text, children: nested });
+      else literal(token.text);
+    } else if (
+      token.type === "link" &&
+      /^https?:\/\/[^\s]+$/i.test(token.href)
+    ) {
+      runs.push({ kind: "link", text: token.text, url: token.href });
+    } else if (token.type === "text" || token.type === "escape")
+      literal(token.text);
+    else literal(token.raw);
+  }
   return runs;
+}
+
+// Only translate tokens to native text. Never evaluate HTML or load remote
+// images as a side effect of displaying an incoming message.
+export function inline(text: string): Run[] {
+  try {
+    return format(Lexer.lexInline(text), 0);
+  } catch {
+    return [{ kind: "text", text }];
+  }
 }

@@ -35,6 +35,7 @@
     "inversify": "^8.3.1",
     "jsdom": "^30.1.3",
     "jsonc-parser": "^3.3.1",
+    "marked": "catalog:",
     "react": "19.3.0",
     "react-native": "0.88.2",
     "react-native-nitro-modules": "0.37.2",
