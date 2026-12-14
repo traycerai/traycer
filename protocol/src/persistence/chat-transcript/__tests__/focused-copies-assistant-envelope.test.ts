@@ -4,7 +4,7 @@
  * `clients/gui-app/src/stores/chats/rendered-messages.ts`, and
  * `resolveAgentSenderDisplay`, `resolveAgentReasoningLabel`, and
  * `resolveAgentServiceTierLabel` in `lib/chat/sender-display.ts`), and what
- * `assistantEnvelopeCopy(record, blocks, details)` keeps:
+ * `assistantEnvelopeCopy(record, blocks, details, live)` keeps:
  *
  * - The sender's `harnessId` always: it sets error visibility and the provider.
  * - With `details` only (`FocusedTurnDetails`):
@@ -15,7 +15,13 @@
  *     counts, no optional token keys);
  *   - `profileLabel`: drawn from `turnProfile.labelSnapshot`, else `profileId`
  *     null gives `"Terminal account"` and non-null gives `"profile"`.
- * - `messageId`, `turnId`, `startedAt`, `timestamp`; `blocks` as handed.
+ * - `messageId`, `turnId`, `startedAt`; `imageResolutions` always `[]`.
+- A credential variable keeps any variable name at any length; one that is not
+  a name makes the whole copy `null` (the row is sent whole).
+- `blocks` are deep-copied, never shared.
+- `timestamp`: the record's `startedAt` when `live` and the record has a turn
+  id and a start (a private streaming update moves its own time); otherwise
+  its own (finished turns, and a record of no turn, whose time names it).
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -30,6 +36,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
   assistantTurnWith,
+  errorBlock,
   parseBlock,
   resetBlockSeq,
   sendToPerson,
@@ -37,6 +44,17 @@ import {
 } from "./support/focused-records";
 
 type AssistantRecord = Extract<OpenMessage, { readonly role: "assistant" }>;
+
+function envelope(
+  record: AssistantRecord,
+  blocks: readonly OpenContentBlock[],
+  details: FocusedTurnDetails | null,
+  live: boolean,
+): AssistantRecord {
+  const copy = assistantEnvelopeCopy(record, blocks, details, live);
+  if (copy === null) throw new Error("expected an envelope copy, got null");
+  return copy;
+}
 
 function sortedJsonKeys(value: unknown): readonly string[] {
   const parsed: unknown = JSON.parse(JSON.stringify(value));
@@ -153,7 +171,7 @@ describe("focused-copies assistant envelope", () => {
   it("keeps only harnessId and identity when details is null, dropping all original details and prose", () => {
     const orig = richOriginal({});
     const copy = assertParsesAsAssistantMessage(
-      assistantEnvelopeCopy(orig, [], null),
+      envelope(orig, [], null, false),
     );
 
     expect(copy.messageId).toBe(orig.messageId);
@@ -185,7 +203,7 @@ describe("focused-copies assistant envelope", () => {
   it("populates model, effort, tier, env, cost-only usage, and profile label from details while stripping original markers", () => {
     const orig = richOriginal({});
     const copy = assertParsesAsAssistantMessage(
-      assistantEnvelopeCopy(orig, [], SAMPLE_DETAILS),
+      envelope(orig, [], SAMPLE_DETAILS, false),
     );
 
     expect(copy.sender).toEqual({
@@ -222,41 +240,48 @@ describe("focused-copies assistant envelope", () => {
     }
   });
 
-  it("handles edge detail values: zero/null cost, invalid/overlong env var, and null profileLabel", () => {
+  it("handles edge detail values: zero/null cost, a long env var kept, a malformed one making the copy null, and null profileLabel", () => {
     const orig = richOriginal({});
 
     const zeroCost = assertParsesAsAssistantMessage(
-      assistantEnvelopeCopy(orig, [], { ...SAMPLE_DETAILS, costUsd: 0 }),
+      envelope(orig, [], { ...SAMPLE_DETAILS, costUsd: 0 }, false),
     );
     expect(zeroCost.usage).toBeNull();
 
     const nullCost = assertParsesAsAssistantMessage(
-      assistantEnvelopeCopy(orig, [], { ...SAMPLE_DETAILS, costUsd: null }),
+      envelope(orig, [], { ...SAMPLE_DETAILS, costUsd: null }, false),
     );
     expect(nullCost.usage).toBeNull();
 
-    const badEnv = assertParsesAsAssistantMessage(
-      assistantEnvelopeCopy(orig, [], {
-        ...SAMPLE_DETAILS,
-        envCredentialVar: "BAD VAR;x",
-      }),
+    const longEnv = assertParsesAsAssistantMessage(
+      envelope(
+        orig,
+        [],
+        { ...SAMPLE_DETAILS, envCredentialVar: "A".repeat(129) },
+        false,
+      ),
     );
-    expect(badEnv.envCredentialVar).toBeNull();
-    expect(JSON.stringify(badEnv)).not.toContain("BAD VAR;x");
+    expect(longEnv.envCredentialVar).toBe("A".repeat(129));
 
-    const overlongEnv = assertParsesAsAssistantMessage(
-      assistantEnvelopeCopy(orig, [], {
-        ...SAMPLE_DETAILS,
-        envCredentialVar: "A".repeat(129),
-      }),
-    );
-    expect(overlongEnv.envCredentialVar).toBeNull();
+    expect(
+      assistantEnvelopeCopy(
+        orig,
+        [],
+        { ...SAMPLE_DETAILS, envCredentialVar: "BAD VAR;x" },
+        false,
+      ),
+    ).toBeNull();
 
     const noProfile = assertParsesAsAssistantMessage(
-      assistantEnvelopeCopy(orig, [], {
-        ...SAMPLE_DETAILS,
-        profileLabel: null,
-      }),
+      envelope(
+        orig,
+        [],
+        {
+          ...SAMPLE_DETAILS,
+          profileLabel: null,
+        },
+        false,
+      ),
     );
     expect(noProfile.turnProfile).toBeUndefined();
   });
@@ -289,15 +314,15 @@ describe("focused-copies assistant envelope", () => {
     });
 
     const copyA = assertParsesAsAssistantMessage(
-      assistantEnvelopeCopy(origA, [], SAMPLE_DETAILS),
+      envelope(origA, [], SAMPLE_DETAILS, false),
     );
     const copyB = assertParsesAsAssistantMessage(
-      assistantEnvelopeCopy(origB, [], SAMPLE_DETAILS),
+      envelope(origB, [], SAMPLE_DETAILS, false),
     );
     expect(JSON.stringify(copyA)).toBe(JSON.stringify(copyB));
 
     const copyNewCost = assertParsesAsAssistantMessage(
-      assistantEnvelopeCopy(origA, [], { ...SAMPLE_DETAILS, costUsd: 1.25 }),
+      envelope(origA, [], { ...SAMPLE_DETAILS, costUsd: 1.25 }, false),
     );
     expect(JSON.stringify(copyNewCost)).not.toBe(JSON.stringify(copyA));
   });
@@ -308,12 +333,161 @@ describe("focused-copies assistant envelope", () => {
     const handed: OpenContentBlock[] = [sendBlock];
 
     const copy = assertParsesAsAssistantMessage(
-      assistantEnvelopeCopy(orig, handed, SAMPLE_DETAILS),
+      envelope(orig, handed, SAMPLE_DETAILS, false),
     );
     expect(copy.blocks).toEqual([sendBlock]);
     expect(copy.blocks).not.toBe(handed);
 
     handed.push(parseBlock(sendToPerson({ blockId: "send-2" })));
     expect(copy.blocks).toEqual([sendBlock]);
+  });
+
+  it("detaches nested block data: a later change to the original block does not reach the copy", () => {
+    const orig = richOriginal({});
+    const block = parseBlock(sendToPerson({ blockId: "send-alias" }));
+    if (block.type !== "tool_call" || block.agentMessageSend == null) {
+      throw new Error("expected a send block");
+    }
+    const copy = envelope(orig, [block], SAMPLE_DETAILS, false);
+    const before = JSON.stringify(copy);
+    expect(before).toContain("done");
+
+    block.agentMessageSend.message = "changed";
+
+    expect(JSON.stringify(copy)).toBe(before);
+    expect(JSON.stringify(copy)).not.toContain("changed");
+  });
+
+  it("makes the whole copy null for a malformed credential variable, whatever else the record holds", () => {
+    const orig = richOriginal({});
+    const sendBlock = parseBlock(sendToPerson({ blockId: "send-null" }));
+    expect(
+      assistantEnvelopeCopy(
+        orig,
+        [sendBlock],
+        { ...SAMPLE_DETAILS, envCredentialVar: "1BAD" },
+        true,
+      ),
+    ).toBeNull();
+  });
+
+  describe("identity and lifecycle", () => {
+    function record(
+      turnId: string | null,
+      extra: Record<string, unknown>,
+      blocks: readonly Record<string, unknown>[],
+    ): AssistantRecord {
+      return assistantTurnWith(blocks, turnId ?? "unused", {
+        turnId,
+        sender: {
+          type: "agent",
+          harnessId: "claude",
+          agentId: "a-1",
+          displayName: null,
+          reply: { expectsReply: false },
+          inReplyTo: null,
+        },
+        ...extra,
+      });
+    }
+
+    it("a running turn's copy carries its own ids and takes its start as the time", () => {
+      const orig = record(
+        "turn-run",
+        { messageId: "msg-run", startedAt: 7000, timestamp: 7400 },
+        [sendToPerson({ blockId: "s-run" })],
+      );
+      const copy = assertParsesAsAssistantMessage(
+        envelope(orig, [], SAMPLE_DETAILS, true),
+      );
+      expect(copy.messageId).toBe("msg-run");
+      expect(copy.turnId).toBe("turn-run");
+      expect(copy.startedAt).toBe(7000);
+      expect(copy.timestamp).toBe(7000);
+      expect(copy.sender.type === "agent" && copy.sender.harnessId).toBe(
+        "claude",
+      );
+    });
+
+    it("a finished turn's copy keeps its own time", () => {
+      const orig = record(
+        "turn-done",
+        { messageId: "msg-done", startedAt: 8000, timestamp: 8900 },
+        [sendToPerson({ blockId: "s-done" })],
+      );
+      const copy = envelope(orig, [], SAMPLE_DETAILS, false);
+      expect(copy.messageId).toBe("msg-done");
+      expect(copy.turnId).toBe("turn-done");
+      expect(copy.startedAt).toBe(8000);
+      expect(copy.timestamp).toBe(8900);
+    });
+
+    it("failed and stopped turns keep their own time and harness", () => {
+      const failed = record(
+        "turn-fail",
+        { messageId: "msg-fail", startedAt: 9000, timestamp: 9500 },
+        [errorBlock({ blockId: "e-fail" })],
+      );
+      const failedCopy = envelope(
+        failed,
+        [parseBlock(errorBlock({ blockId: "e-fail" }))],
+        SAMPLE_DETAILS,
+        false,
+      );
+      expect(failedCopy.messageId).toBe("msg-fail");
+      expect(failedCopy.turnId).toBe("turn-fail");
+      expect(failedCopy.startedAt).toBe(9000);
+      expect(failedCopy.timestamp).toBe(9500);
+      expect(
+        failedCopy.sender.type === "agent" && failedCopy.sender.harnessId,
+      ).toBe("claude");
+      expect(failedCopy.blocks.map((b) => b.type)).toEqual(["error"]);
+
+      const stopped = record(
+        "turn-stop",
+        { messageId: "msg-stop", startedAt: 11000, timestamp: 11250 },
+        [text({ blockId: "t-stop" })],
+      );
+      const stoppedCopy = envelope(stopped, [], SAMPLE_DETAILS, false);
+      expect(stoppedCopy.messageId).toBe("msg-stop");
+      expect(stoppedCopy.turnId).toBe("turn-stop");
+      expect(stoppedCopy.startedAt).toBe(11000);
+      expect(stoppedCopy.timestamp).toBe(11250);
+      expect(
+        stoppedCopy.sender.type === "agent" && stoppedCopy.sender.harnessId,
+      ).toBe("claude");
+    });
+
+    it("a record of no turn keeps its own time even when live, since it names its turn", () => {
+      const legacy = record(
+        null,
+        { messageId: "msg-legacy", startedAt: 5000, timestamp: 5600 },
+        [text({ blockId: "t-legacy" })],
+      );
+      const copy = envelope(legacy, [], SAMPLE_DETAILS, true);
+      expect(copy.messageId).toBe("msg-legacy");
+      expect(copy.turnId).toBeNull();
+      expect(copy.startedAt).toBe(5000);
+      expect(copy.timestamp).toBe(5600);
+    });
+
+    it("a running turn encodes the same while its private time moves, and differently when not live", () => {
+      const early = record(
+        "turn-live",
+        { messageId: "msg-live", startedAt: 100, timestamp: 180 },
+        [text({ blockId: "t-live" })],
+      );
+      const later = record(
+        "turn-live",
+        { messageId: "msg-live", startedAt: 100, timestamp: 200 },
+        [text({ blockId: "t-live" })],
+      );
+      expect(JSON.stringify(envelope(early, [], SAMPLE_DETAILS, true))).toBe(
+        JSON.stringify(envelope(later, [], SAMPLE_DETAILS, true)),
+      );
+      expect(
+        JSON.stringify(envelope(early, [], SAMPLE_DETAILS, false)),
+      ).not.toBe(JSON.stringify(envelope(later, [], SAMPLE_DETAILS, false)));
+    });
   });
 });
