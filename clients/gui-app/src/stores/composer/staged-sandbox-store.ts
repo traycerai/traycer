@@ -972,14 +972,15 @@ export function handOverStagedSandbox(input: {
         state.bySurface[toSurfaceKey] !== handover.adopted
       )
         return state;
-      const exact =
-        state.bySurface === handover.adoptedMap &&
-        state.bySurface[fromSurfaceKey] === undefined;
+      const sourceEmpty = state.bySurface[fromSurfaceKey] === undefined;
+      const exact = state.bySurface === handover.adoptedMap && sourceEmpty;
       if (restoreCurrent !== null && (!exact || !restoreCurrent()))
         return state;
       const next = { ...state.bySurface };
       delete next[toSurfaceKey];
-      if (exact) {
+      // Without an owner check, a write to another surface does not cost the
+      // stage its way back; a newer choice on the source still keeps it out.
+      if (restoreCurrent === null ? sourceEmpty : exact) {
         if (creates !== undefined) stageCreates.set(stage, creates);
         next[fromSurfaceKey] = stage;
         result.restored = true;

@@ -434,6 +434,30 @@ describe("staged sandbox store", () => {
     },
   );
 
+  it("restores an unowned hand-off to its empty source after another surface changed", () => {
+    const store = useStagedSandboxStore.getState();
+    store.stage(SURFACE, NEW_TARGET);
+    const clientRequestId = store.begin(SURFACE, false, 1_000, false);
+    const source = stageOf(SURFACE);
+    const key = pendingSendSurfaceKey("send-unowned");
+    const handoff = handOverStagedSandbox({
+      fromSurfaceKey: SURFACE,
+      toSurfaceKey: key,
+      userId: null,
+      stage: source,
+      current: () => readStagedSandbox(SURFACE) === source,
+      patch: { clientRequestId, ownerId: null, sendTaken: true, openTerminal: false },
+      restoreCurrent: null,
+    });
+    if (handoff === null) throw new Error("stage was not handed off");
+    store.stage("another-surface", EXISTING_TARGET);
+
+    expect(handoff.restore()).toBe(true);
+    expect(readStagedSandbox(SURFACE)).toBe(source);
+    expect(readStagedSandbox(key)).toBeNull();
+    expect(store.begin(SURFACE, false, 2_000, false)).toBe(clientRequestId);
+  });
+
   it("takes up a run a reload stopped with its step and times, while a send starts them again", () => {
     const store = useStagedSandboxStore.getState();
     store.stage(SURFACE, NEW_TARGET);
