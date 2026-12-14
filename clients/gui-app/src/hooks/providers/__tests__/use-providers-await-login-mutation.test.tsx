@@ -2233,6 +2233,88 @@ describe("useProvidersAwaitLoginForClient profileOutcome list reads", () => {
     };
   }
 
+  it("keeps a failed list and its prior data through an await echo until the held full-list refetch succeeds", async () => {
+    const previousList = seededProvidersList();
+    const refreshedList: ProvidersListResponse = {
+      ...previousList,
+      providers: previousList.providers.map((provider) => ({
+        ...provider,
+        auth: { ...provider.auth, status: "authenticated" },
+        checkedAt: "2026-12-15T00:00:00.000Z",
+      })),
+    };
+    let listReads = 0;
+    let releaseFullList!: (response: ProvidersListResponse) => void;
+    const heldFullList = new Promise<ProvidersListResponse>((resolve) => {
+      releaseFullList = resolve;
+    });
+    const awaitAnswer = awaitBody(
+      null,
+      v21Echo({
+        auth: {
+          status: "authenticated",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+      }),
+    );
+    const { client } = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {
+        "providers.list": () => {
+          listReads += 1;
+          if (listReads === 1) return previousList;
+          if (listReads === 2) {
+            throw new HostRpcError({
+              code: "RPC_ERROR",
+              message: "providers.list failed",
+              requestId: "req-await-list-error",
+              method: "providers.list",
+              fatalDetails: null,
+            });
+          }
+          return heldFullList;
+        },
+        "providers.awaitLogin": () => awaitAnswer,
+      },
+    });
+    const { queryClient, wrapper } = makeWrapper();
+    const { result } = renderHook(() => useListAndAwait(client), { wrapper });
+    await waitFor(() => expect(result.current.list.isSuccess).toBe(true));
+    await queryClient.refetchQueries({ queryKey: listKey, exact: true });
+    await waitFor(() => {
+      expect(result.current.list.isError).toBe(true);
+      expect(queryClient.getQueryState(listKey)?.status).toBe("error");
+    });
+    expect(result.current.list.data).toEqual(previousList);
+    act(() => {
+      result.current.awaitLogin.mutate({
+        request: { providerId: "copilot", profileId: null },
+        signal: new AbortController().signal,
+        readsProfileOutcome: false,
+      });
+    });
+
+    await waitFor(() => expect(listReads).toBe(3));
+    await waitFor(() => {
+      expect(queryClient.getQueryState(listKey)?.fetchStatus).toBe("fetching");
+    });
+    expect(result.current.list.isError).toBe(true);
+    expect(queryClient.getQueryState(listKey)?.status).toBe("error");
+    expect(result.current.list.data).toEqual(previousList);
+
+    releaseFullList(refreshedList);
+    await waitFor(() => {
+      expect(result.current.list.isSuccess).toBe(true);
+      expect(queryClient.getQueryState(listKey)?.status).toBe("success");
+    });
+    await waitFor(() => expect(result.current.awaitLogin.isSuccess).toBe(true));
+    expect(result.current.list.data).toEqual(refreshedList);
+    expect(queryClient.getQueryData(listKey)).toEqual(refreshedList);
+    expect(listReads).toBe(3);
+  });
+
   it("reads providers.list once when profileOutcome is null and state is present", async () => {
     const { reads, mountReads, queryClient, result } = await settleMount({
       outcome: null,
