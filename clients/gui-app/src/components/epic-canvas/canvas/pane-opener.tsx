@@ -18,9 +18,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   type RefObject,
+  type SetStateAction,
 } from "react";
 import { useCommandState } from "cmdk";
 import { ArrowLeftIcon } from "lucide-react";
@@ -29,14 +32,16 @@ import { InputGroupButton } from "@/components/ui/input-group";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useCommandPaletteRouter } from "@/components/command-palette/command-palette-context";
 import {
+  OpenerRowsProvider,
+  type OpenerRows,
+} from "@/components/command-palette/opener-rows";
+import {
   OpenerRootSearchView,
   OpenerRootView,
   SubpageView,
 } from "@/components/command-palette/palette-cmdk";
 import {
-  buildCmdkValue,
-  handlePalettePageNavigation,
-  paletteFilter,
+  paletteRowOnePageAway,
   usePaletteController,
   usePaletteScrollReset,
 } from "@/components/command-palette/palette-cmdk-controller";
@@ -67,6 +72,20 @@ import "./pane-opener.css";
 
 const TWO_COLUMN_MIN_INNER_REM = 20.3333;
 
+/**
+ * Selection values while no row can be selected. cmdk selects its first row,
+ * and focuses its own input, whenever its value is empty, so an opener with
+ * nothing to select holds a value no row has. There are two so that cmdk
+ * emptying its value while the opener already holds one still changes the
+ * controlled value and so reaches cmdk's store.
+ */
+const NO_ROW = "pane-opener:no-row";
+const NO_ROW_AGAIN = "pane-opener:no-row-again";
+
+function isNoRow(value: string): boolean {
+  return value === NO_ROW || value === NO_ROW_AGAIN;
+}
+
 export interface PaneOpenerProps {
   readonly epicId: string;
   readonly tabId: string;
@@ -77,13 +96,6 @@ export interface PaneOpenerProps {
    * is focused so the user can type into the opener without a mouse click.
    */
   readonly active: boolean;
-}
-
-function pointerMoveEvent(): Event {
-  if (typeof PointerEvent === "function") {
-    return new PointerEvent("pointermove", { bubbles: true });
-  }
-  return new MouseEvent("pointermove", { bubbles: true });
 }
 
 function scrollOptionIntoView(target: HTMLElement): void {
@@ -97,80 +109,6 @@ function scrollOptionIntoView(target: HTMLElement): void {
   target.scrollIntoView({ block: "nearest" });
 }
 
-let dispatchingSyntheticSelect = false;
-
-function handleSyntheticPageNavigation(
-  event: KeyboardEvent<HTMLDivElement>,
-  listRef: RefObject<HTMLDivElement | null>,
-): void {
-  dispatchingSyntheticSelect = true;
-  try {
-    handlePalettePageNavigation(event, listRef);
-  } finally {
-    dispatchingSyntheticSelect = false;
-  }
-}
-
-/**
- * Selects an arbitrary cmdk option while keeping `value`, `data-selected`,
- * `aria-selected`, and `aria-activedescendant` in sync through cmdk's own
- * store, without letting cmdk 1.1.1's `setState("value")` steal focus from an
- * input inside another split pane, then scrolls the option into view.
- */
-function selectCmdkOption(target: HTMLElement): void {
-  const root = target.closest('[cmdk-root=""]');
-  const prevActive = document.activeElement;
-  const externalCmdkActive =
-    prevActive instanceof HTMLElement &&
-    root !== null &&
-    !root.contains(prevActive) &&
-    (prevActive.hasAttribute("cmdk-input") ||
-      prevActive.hasAttribute("cmdk-root"));
-  const hadInputAttr =
-    externalCmdkActive && prevActive.hasAttribute("cmdk-input");
-  const hadRootAttr =
-    externalCmdkActive && prevActive.hasAttribute("cmdk-root");
-  if (hadInputAttr) prevActive.removeAttribute("cmdk-input");
-  if (hadRootAttr) prevActive.removeAttribute("cmdk-root");
-  dispatchingSyntheticSelect = true;
-  try {
-    target.dispatchEvent(pointerMoveEvent());
-  } finally {
-    dispatchingSyntheticSelect = false;
-    if (hadInputAttr) prevActive.setAttribute("cmdk-input", "");
-    if (hadRootAttr) prevActive.setAttribute("cmdk-root", "");
-  }
-  scrollOptionIntoView(target);
-}
-
-/**
- * Keeps `aria-activedescendant` on both the combobox input and the listbox
- * pointing at the live selected option's DOM id. cmdk skips refreshing
- * `selectedItemId` when a view remounts with the same string `value` under a
- * new React `useId()`, leaving `aria-activedescendant` absent or stale.
- */
-function syncActiveDescendant(
-  input: HTMLInputElement | null,
-  list: HTMLElement | null,
-): void {
-  const selectedEl =
-    list === null
-      ? undefined
-      : visibleEnabledOptions(list).find(
-          (el) => el.getAttribute("aria-selected") === "true",
-        );
-  const activeId =
-    selectedEl !== undefined && selectedEl.id.length > 0 ? selectedEl.id : null;
-  for (const target of [input, list]) {
-    if (target === null) continue;
-    if (activeId === null) {
-      target.removeAttribute("aria-activedescendant");
-    } else {
-      target.setAttribute("aria-activedescendant", activeId);
-    }
-  }
-}
-
 function visibleEnabledOptions(list: HTMLElement): ReadonlyArray<HTMLElement> {
   return Array.from(
     list.querySelectorAll<HTMLElement>(
@@ -179,93 +117,8 @@ function visibleEnabledOptions(list: HTMLElement): ReadonlyArray<HTMLElement> {
   ).filter((el) => el.closest("[hidden]") === null);
 }
 
-function optionScore(
-  element: HTMLElement,
-  scores: ReadonlyMap<string, number>,
-): number {
-  const option = element.matches('[cmdk-item=""]')
-    ? element
-    : element.querySelector<HTMLElement>('[cmdk-item=""]');
-  if (option === null) return 0;
-  return scores.get(option.id) ?? 0;
-}
-
-/**
- * Re-applies cmdk's descending score order to mounted visible options and
- * groups when cmdk's own sort ran before returning items mounted after a
- * zero-hit query. Stable on ties and a no-op when already ordered.
- */
-function sortVisibleOptionsByScore(
-  list: HTMLElement,
-  scores: ReadonlyMap<string, number>,
-): boolean {
-  let reordered = false;
-
-  const containers = list.querySelectorAll<HTMLElement>(
-    '[cmdk-group-items=""]',
-  );
-  for (const container of containers) {
-    if (container.closest("[hidden]") !== null) continue;
-    const children = Array.from(container.children).filter(
-      (child): child is HTMLElement => child instanceof HTMLElement,
-    );
-    if (children.length < 2) continue;
-    const sorted = [...children].sort(
-      (left, right) => optionScore(right, scores) - optionScore(left, scores),
-    );
-    let changed = false;
-    for (let index = 0; index < children.length; index += 1) {
-      if (children[index] !== sorted[index]) {
-        changed = true;
-        break;
-      }
-    }
-    if (!changed) continue;
-    for (const child of sorted) {
-      container.appendChild(child);
-    }
-    reordered = true;
-  }
-
-  const sizer = list.querySelector<HTMLElement>('[cmdk-list-sizer=""]');
-  if (sizer !== null) {
-    const groups = Array.from(sizer.children).filter(
-      (child): child is HTMLElement =>
-        child instanceof HTMLElement &&
-        child.matches('[cmdk-group=""]') &&
-        !child.hasAttribute("hidden"),
-    );
-    if (groups.length >= 2) {
-      const groupScore = (group: HTMLElement): number => {
-        let best = 0;
-        for (const item of group.querySelectorAll<HTMLElement>(
-          '[cmdk-item=""]',
-        )) {
-          const score = scores.get(item.id) ?? 0;
-          if (score > best) best = score;
-        }
-        return best;
-      };
-      const sortedGroups = [...groups].sort(
-        (left, right) => groupScore(right) - groupScore(left),
-      );
-      let changed = false;
-      for (let index = 0; index < groups.length; index += 1) {
-        if (groups[index] !== sortedGroups[index]) {
-          changed = true;
-          break;
-        }
-      }
-      if (changed) {
-        for (const group of sortedGroups) {
-          sizer.appendChild(group);
-        }
-        reordered = true;
-      }
-    }
-  }
-
-  return reordered;
+function optionValue(option: HTMLElement): string {
+  return option.getAttribute("data-value") ?? "";
 }
 
 /**
@@ -316,43 +169,111 @@ function isTwoColumnRootGrid(
   return true;
 }
 
-function navigateRootGrid(
+/** The cell an arrow key reaches in the two-column root grid, if it is one. */
+function rootGridTarget(
   key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown",
   list: HTMLElement,
   columnEl: HTMLElement | null,
-): boolean {
+): HTMLElement | undefined {
   const options = visibleEnabledOptions(list);
-  if (options.length === 0) return false;
-  if (!isTwoColumnRootGrid(options, columnEl)) return false;
+  if (options.length === 0) return undefined;
+  if (!isTwoColumnRootGrid(options, columnEl)) return undefined;
 
   const selectedIndex = options.findIndex(
     (el) => el.getAttribute("data-selected") === "true",
   );
   const currentIndex = selectedIndex === -1 ? 0 : selectedIndex;
   const current = options[currentIndex];
-  let target: HTMLElement | undefined;
 
   if (key === "ArrowRight") {
-    target = options[(currentIndex + 1) % options.length];
-  } else if (key === "ArrowLeft") {
-    target = options[(currentIndex - 1 + options.length) % options.length];
-  } else {
-    const colKey = current.dataset.openerCol;
-    const column =
-      colKey === undefined
-        ? options
-        : options.filter((el) => el.dataset.openerCol === colKey);
-    const colIndex = column.indexOf(current);
-    const resolvedIndex = colIndex === -1 ? 0 : colIndex;
-    target =
-      key === "ArrowDown"
-        ? column[(resolvedIndex + 1) % column.length]
-        : column[(resolvedIndex - 1 + column.length) % column.length];
+    return options[(currentIndex + 1) % options.length];
   }
+  if (key === "ArrowLeft") {
+    return options[(currentIndex - 1 + options.length) % options.length];
+  }
+  const colKey = current.dataset.openerCol;
+  const column =
+    colKey === undefined
+      ? options
+      : options.filter((el) => el.dataset.openerCol === colKey);
+  const colIndex = column.indexOf(current);
+  const resolvedIndex = colIndex === -1 ? 0 : colIndex;
+  return key === "ArrowDown"
+    ? column[(resolvedIndex + 1) % column.length]
+    : column[(resolvedIndex - 1 + column.length) % column.length];
+}
 
-  if (target === undefined) return false;
-  selectCmdkOption(target);
-  return true;
+type ListMove =
+  | "next"
+  | "previous"
+  | "first"
+  | "last"
+  | "next-group"
+  | "previous-group";
+
+/** The move cmdk's own keyboard handling binds to a key, if any. */
+function listMoveForKey(event: KeyboardEvent<HTMLDivElement>): ListMove | null {
+  switch (event.key) {
+    case "ArrowDown":
+      if (event.metaKey) return "last";
+      return event.altKey ? "next-group" : "next";
+    case "ArrowUp":
+      if (event.metaKey) return "first";
+      return event.altKey ? "previous-group" : "previous";
+    case "Home":
+      return "first";
+    case "End":
+      return "last";
+    case "n":
+    case "j":
+      return event.ctrlKey ? "next" : null;
+    case "p":
+    case "k":
+      return event.ctrlKey ? "previous" : null;
+    default:
+      return null;
+  }
+}
+
+function siblingGroup(group: Element, forward: boolean): Element | null {
+  let sibling = forward
+    ? group.nextElementSibling
+    : group.previousElementSibling;
+  while (sibling !== null && !sibling.matches('[cmdk-group=""]')) {
+    sibling = forward
+      ? sibling.nextElementSibling
+      : sibling.previousElementSibling;
+  }
+  return sibling;
+}
+
+/** The row a list move reaches from `selected`, wrapping at either end. */
+function optionAfterMove(
+  list: HTMLElement,
+  selected: string,
+  move: ListMove,
+): HTMLElement | undefined {
+  const options = visibleEnabledOptions(list);
+  const last = options.length - 1;
+  const index = options.findIndex((el) => optionValue(el) === selected);
+  if (move === "first") return options[0];
+  if (move === "last") return options[last];
+  if (move === "next-group" || move === "previous-group") {
+    const forward = move === "next-group";
+    let group = index === -1 ? null : options[index].closest('[cmdk-group=""]');
+    while (group !== null) {
+      const candidate = siblingGroup(group, forward);
+      const first =
+        candidate === null
+          ? undefined
+          : options.find((el) => candidate.contains(el));
+      if (first !== undefined) return first;
+      group = candidate;
+    }
+    return optionAfterMove(list, selected, forward ? "next" : "previous");
+  }
+  if (move === "next") return index === last ? options[0] : options[index + 1];
+  return index <= 0 ? options[last] : options[index - 1];
 }
 
 function findNextSurvivingValue(
@@ -368,26 +289,6 @@ function findNextSurvivingValue(
     if (currentSet.has(candidate)) return candidate;
   }
   return enabledRootValues[0];
-}
-
-function selectOptionByValue(list: HTMLElement, value: string): boolean {
-  const match = visibleEnabledOptions(list).find(
-    (el) => el.getAttribute("data-value") === value,
-  );
-  if (match === undefined) return false;
-  selectCmdkOption(match);
-  return true;
-}
-
-function clearPendingFallbackRefs(
-  pendingFallbackRef: RefObject<string | null>,
-  fallbackFrameRef: RefObject<number | null>,
-): void {
-  pendingFallbackRef.current = null;
-  if (fallbackFrameRef.current !== null) {
-    cancelAnimationFrame(fallbackFrameRef.current);
-    fallbackFrameRef.current = null;
-  }
 }
 
 function useKeepSelectedOptionInViewOnResize(
@@ -419,300 +320,299 @@ function useKeepSelectedOptionInViewOnResize(
   }, [listRef]);
 }
 
-function reconcileRootFallback(args: {
-  readonly list: HTMLElement;
-  readonly selectedValue: string;
-  readonly enabledRootValues: ReadonlyArray<string>;
-  readonly prevSelectedValueRef: RefObject<string>;
-  readonly prevRootOrderRef: RefObject<ReadonlyArray<string>>;
-  readonly pendingFallbackRef: RefObject<string | null>;
-  readonly fallbackFrameRef: RefObject<number | null>;
-}): string {
-  const {
-    list,
-    selectedValue,
-    enabledRootValues,
-    prevSelectedValueRef,
-    prevRootOrderRef,
-    pendingFallbackRef,
-    fallbackFrameRef,
-  } = args;
-  const pendingFallback = pendingFallbackRef.current;
-  if (pendingFallback !== null) {
-    const currentSelected =
-      visibleEnabledOptions(list)
-        .find((el) => el.getAttribute("data-selected") === "true")
-        ?.getAttribute("data-value") ?? "";
-    if (
-      selectedValue !== pendingFallback ||
-      currentSelected !== pendingFallback
-    ) {
-      const applied = selectOptionByValue(list, pendingFallback);
-      clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
-      return applied ? pendingFallback : selectedValue;
-    }
-    return selectedValue;
-  }
+/** Lets the opener's rows tell its selection that the row list changed. */
+interface RowsSignal {
+  readonly notify: () => void;
+  readonly subscribe: (listener: () => void) => () => void;
+}
 
-  const prevSelected = prevSelectedValueRef.current;
-  const prevOrder = prevRootOrderRef.current;
-  if (
-    prevSelected.length > 0 &&
-    !enabledRootValues.includes(prevSelected) &&
-    prevOrder.length > 0 &&
-    enabledRootValues.length > 0
-  ) {
-    const fallbackValue = findNextSurvivingValue(
-      prevSelected,
-      prevOrder,
-      enabledRootValues,
-    );
-    if (selectOptionByValue(list, fallbackValue)) {
-      clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
-      pendingFallbackRef.current = fallbackValue;
-      fallbackFrameRef.current = requestAnimationFrame(() => {
-        pendingFallbackRef.current = null;
-        fallbackFrameRef.current = null;
-      });
-      return fallbackValue;
-    }
-  }
-  return selectedValue;
+function createRowsSignal(): RowsSignal {
+  const listeners = new Set<() => void>();
+  return {
+    notify: () => {
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
 }
 
 /**
- * Keeps opener selection, `aria-activedescendant`, and resize scroll position
- * aligned with the keyboard and focus contract:
- * - If the selected root option disappears or becomes disabled, advance to the
- *   next surviving option in reading order (wrapping as needed) rather than
- *   always snapping back to index 0.
- * - When clearing a root search or returning to a page, select the first
- *   enabled option once cmdk clears its filter.
- * - After any filter or view transition that leaves visible enabled options
- *   with none selected, select the first visible enabled option.
- * - Always sync `aria-activedescendant` to the live selected DOM option id.
- * - Keep the selected option scrolled into view when a resize changes layout.
+ * The row the person chose, while it is still listed. On the root grid a
+ * chosen cell that leaves passes the choice to the next cell in reading order.
  */
-function OpenerSelectionGuard(props: {
-  readonly inputRef: RefObject<HTMLInputElement | null>;
-  readonly listRef: RefObject<HTMLDivElement | null>;
+function survivingChoice(
+  choice: string | null,
+  values: ReadonlyArray<string>,
+  previousRootValues: ReadonlyArray<string> | null,
+): string | null {
+  if (choice === null || values.includes(choice)) return choice;
+  if (previousRootValues === null || values.length === 0) return null;
+  return findNextSurvivingValue(choice, previousRootValues, values);
+}
+
+function pointActiveDescendant(
+  option: HTMLElement | undefined,
+  targets: ReadonlyArray<HTMLElement | null>,
+): void {
+  for (const target of targets) {
+    if (target === null) continue;
+    if (option === undefined || option.id.length === 0) {
+      target.removeAttribute("aria-activedescendant");
+    } else {
+      target.setAttribute("aria-activedescendant", option.id);
+    }
+  }
+}
+
+interface OpenerSelectionSyncProps {
+  readonly selected: string;
+  readonly setSelected: Dispatch<SetStateAction<string>>;
+  readonly choiceRef: RefObject<string | null>;
+  readonly scrollPendingRef: RefObject<boolean>;
+  /** Changes with the query and the page; a change selects the first row. */
+  readonly scope: string;
   readonly rootGridActive: boolean;
-  readonly shouldFilter: boolean;
-  readonly activeSubpageId: string | null;
-  readonly rootItems: ReadonlyArray<CommandItemShape>;
-}) {
+  readonly rowsSignal: RowsSignal;
+  readonly listRef: RefObject<HTMLDivElement | null>;
+  readonly inputRef: RefObject<HTMLInputElement | null>;
+}
+
+/**
+ * Runs after every change to the rows or the selection: picks the selected row
+ * by the opener's rules, then, once cmdk's store holds it, points
+ * `aria-activedescendant` on the input and the list at its DOM id and scrolls
+ * it into view when a key or a list change (never the pointer) moved it.
+ */
+function OpenerSelectionSync(props: OpenerSelectionSyncProps) {
   const {
-    inputRef,
-    listRef,
+    selected,
+    setSelected,
+    choiceRef,
+    scrollPendingRef,
+    scope,
     rootGridActive,
-    shouldFilter,
-    activeSubpageId,
-    rootItems,
+    rowsSignal,
+    listRef,
+    inputRef,
   } = props;
-  // cmdk's store sets `value` to `undefined` when zero items match a query,
-  // even though its public type declares `string`.
-  const selectedValue =
-    useCommandState((state): string | undefined => state.value) ?? "";
-  const cmdkSearch =
-    useCommandState((state): string | undefined => state.search) ?? "";
-  const cmdkSelectedItemId =
-    useCommandState((state): string | undefined => state.selectedItemId) ?? "";
-  const filteredCount =
-    useCommandState((state): number | undefined => state.filtered.count) ?? 0;
-  const filteredItems = useCommandState(
-    (state): ReadonlyMap<string, number> => state.filtered.items,
+  // cmdk's store takes the controlled value one commit after `selected`.
+  const storeValue = useCommandState(
+    (state): string | undefined => state.value,
   );
-  const prevRootOrderRef = useRef<ReadonlyArray<string>>([]);
-  const prevSelectedValueRef = useRef<string>("");
-  const prevRootGridActiveRef = useRef<boolean>(rootGridActive);
-  const prevSubpageIdRef = useRef<string | null>(activeSubpageId);
-  const cmdkSearchRef = useRef<string>(cmdkSearch);
-  const shouldFilterRef = useRef<boolean>(shouldFilter);
-  const filteredItemsRef = useRef<ReadonlyMap<string, number>>(filteredItems);
-  const pendingSelectFirstRef = useRef<boolean>(false);
-  const pendingFallbackRef = useRef<string | null>(null);
-  const fallbackFrameRef = useRef<number | null>(null);
+  // cmdk writes its own, older active descendant when this id changes; the
+  // subscription re-runs the sync after it.
+  useCommandState((state): string | undefined => state.selectedItemId);
+  const [, setRowsVersion] = useState(0);
+  const scopeRef = useRef<string | null>(null);
+  const rootValuesRef = useRef<ReadonlyArray<string>>([]);
+
+  useLayoutEffect(
+    () => rowsSignal.subscribe(() => setRowsVersion((version) => version + 1)),
+    [rowsSignal],
+  );
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (list === null) return;
+    const options = visibleEnabledOptions(list);
+    const values = options.map(optionValue);
+    if (scopeRef.current !== scope) {
+      scopeRef.current = scope;
+      choiceRef.current = null;
+    }
+    choiceRef.current = survivingChoice(
+      choiceRef.current,
+      values,
+      rootGridActive ? rootValuesRef.current : null,
+    );
+    rootValuesRef.current = rootGridActive ? values : [];
+    const nothing = isNoRow(selected) ? selected : NO_ROW;
+    const next = choiceRef.current ?? values.at(0) ?? nothing;
+    if (next !== selected) {
+      scrollPendingRef.current = true;
+      setSelected(next);
+      return;
+    }
+    if (storeValue !== selected) return;
+    const option = options.find((el) => optionValue(el) === selected);
+    pointActiveDescendant(option, [inputRef.current, list]);
+    if (scrollPendingRef.current && option !== undefined) {
+      scrollOptionIntoView(option);
+    }
+    scrollPendingRef.current = false;
+  });
+
+  return null;
+}
+
+interface OpenerCommandProps {
+  readonly children: ReactNode;
+  readonly initialValue: string;
+  readonly query: string;
+  readonly pageId: string | null;
+  readonly rootGridActive: boolean;
+  readonly rowsSignal: RowsSignal;
+  readonly listRef: RefObject<HTMLDivElement | null>;
+  readonly inputRef: RefObject<HTMLInputElement | null>;
+  readonly columnRef: RefObject<HTMLDivElement | null>;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+}
+
+function isRootGridArrow(
+  event: KeyboardEvent<HTMLDivElement>,
+): event is KeyboardEvent<HTMLDivElement> & {
+  readonly key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown";
+} {
+  return (
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    (event.key === "ArrowLeft" ||
+      event.key === "ArrowRight" ||
+      event.key === "ArrowUp" ||
+      event.key === "ArrowDown") &&
+    !(
+      event.target instanceof Element && event.target.closest("button") !== null
+    )
+  );
+}
+
+/**
+ * The opener's cmdk root and the selection it owns. cmdk's filtering is off
+ * (the views rank their rows) and so are its pointer and keyboard selection:
+ * the opener moves the selection itself, so cmdk never focuses the input of
+ * an idle split pane. `children` do not re-render when only the selection
+ * moves.
+ *
+ * - Until the person moves the selection, the first row is selected.
+ * - A row they moved to stays selected, by id, while it is still listed, even
+ *   as its title, parent or position change.
+ * - A new query or page, or the chosen row leaving the list, selects the first
+ *   row again; on the root grid, the next cell in reading order.
+ * - Hover moves the selection only in the opener that has keyboard focus.
+ */
+function OpenerCommand(props: OpenerCommandProps) {
+  const {
+    children,
+    initialValue,
+    query,
+    pageId,
+    rootGridActive,
+    rowsSignal,
+    listRef,
+    inputRef,
+    columnRef,
+    onKeyDown,
+  } = props;
+  const [selected, setSelected] = useState(initialValue);
+  // The row the person moved the selection to; `null` follows the first row.
+  const choiceRef = useRef<string | null>(null);
+  const scrollPendingRef = useRef(false);
 
   useKeepSelectedOptionInViewOnResize(listRef);
 
-  // Sync filter refs and re-rank returning options before cmdk's parent
-  // `useLayoutEffect` runs `selectFirstItem` so recovering from zero hits
-  // never selects an unsorted row even for a frame.
-  useLayoutEffect(() => {
-    cmdkSearchRef.current = cmdkSearch;
-    shouldFilterRef.current = shouldFilter;
-    filteredItemsRef.current = filteredItems;
+  const choose = (option: HTMLElement | undefined, scroll: boolean) => {
+    if (option === undefined) return;
+    const value = optionValue(option);
+    choiceRef.current = value;
+    scrollPendingRef.current = scroll;
+    setSelected(value);
+  };
+
+  // cmdk still sets its value for a click and for its first row after a query
+  // change; an empty value means it found no row.
+  const handleValueChange = (value: string) => {
+    if (value !== "") {
+      setSelected(value);
+      return;
+    }
+    setSelected((current) => (current === NO_ROW ? NO_ROW_AGAIN : NO_ROW));
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    onKeyDown(event);
     const list = listRef.current;
     if (
-      list !== null &&
-      !pendingSelectFirstRef.current &&
-      pendingFallbackRef.current === null &&
-      shouldFilter &&
-      cmdkSearch.trim().length > 0 &&
-      sortVisibleOptionsByScore(list, filteredItems)
+      event.defaultPrevented ||
+      list === null ||
+      event.nativeEvent.isComposing ||
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports a key an input method handles with isComposing false; only keyCode 229 marks it, and there is no non-deprecated spelling
+      event.keyCode === 229
     ) {
-      const options = visibleEnabledOptions(list);
-      if (options.length > 0) {
-        selectCmdkOption(options[0]);
-      }
-      syncActiveDescendant(inputRef.current, list);
+      return;
     }
-  }, [
-    cmdkSearch,
-    filteredCount,
-    filteredItems,
-    inputRef,
-    listRef,
-    shouldFilter,
-  ]);
-
-  useEffect(() => {
-    const list = listRef.current;
-    if (list === null || typeof MutationObserver === "undefined") return;
-    // When entering filter mode replaces a sub-page's grouped CommandGroups
-    // with a flat CommandGroup (or async items mount / groups un-hide), cmdk
-    // can finish its filter pass and commit visible options without re-running
-    // sort, selectFirstItem, or refreshing selectedItemId. Re-rank and
-    // reconcile selection and aria-activedescendant directly on DOM settlement.
-    const observer = new MutationObserver(() => {
-      if (pendingSelectFirstRef.current) {
-        if (cmdkSearchRef.current.trim() === "") {
-          const first = visibleEnabledOptions(list)[0];
-          if (first !== undefined) {
-            selectCmdkOption(first);
-            pendingSelectFirstRef.current = false;
-          }
-        }
-      } else if (pendingFallbackRef.current === null) {
-        const reordered =
-          shouldFilterRef.current && cmdkSearchRef.current.trim().length > 0
-            ? sortVisibleOptionsByScore(list, filteredItemsRef.current)
-            : false;
-        const options = visibleEnabledOptions(list);
-        if (
-          options.length > 0 &&
-          (reordered ||
-            !options.some((el) => el.getAttribute("aria-selected") === "true"))
-        ) {
-          selectCmdkOption(options[0]);
-        }
+    if (rootGridActive && isRootGridArrow(event)) {
+      const target = rootGridTarget(event.key, list, columnRef.current);
+      if (target !== undefined) {
+        event.preventDefault();
+        choose(target, true);
+        return;
       }
-      syncActiveDescendant(inputRef.current, list);
-    });
-    observer.observe(list, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["hidden", "aria-selected", "aria-disabled", "id"],
-    });
-    return () => observer.disconnect();
-  }, [inputRef, listRef]);
-
-  useEffect(() => {
-    const root = listRef.current?.closest('[cmdk-root=""]');
-    if (root === null || root === undefined) return;
-    const onKeyDown = () => {
-      clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
-    };
-    root.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      root.removeEventListener("keydown", onKeyDown, true);
-      clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
-    };
-  }, [listRef]);
-
-  const enabledRootValues = useMemo(
-    () =>
-      rootItems
-        .filter((item) => item.disabled !== true)
-        .map((item) => buildCmdkValue(item)),
-    [rootItems],
-  );
-
-  useEffect(() => {
-    const list = listRef.current;
-    const subpageChanged = prevSubpageIdRef.current !== activeSubpageId;
-    const returnedToGrid =
-      !prevRootGridActiveRef.current && rootGridActive && !subpageChanged;
-    if (subpageChanged || returnedToGrid) {
-      clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
-      pendingSelectFirstRef.current = true;
     }
-
-    let nextRecordedSelected = selectedValue;
-    if (pendingSelectFirstRef.current) {
-      if (list !== null && cmdkSearch.trim() === "") {
-        const first = visibleEnabledOptions(list)[0];
-        if (first !== undefined) {
-          selectCmdkOption(first);
-          nextRecordedSelected =
-            first.getAttribute("data-value") ?? selectedValue;
-          pendingSelectFirstRef.current = false;
-        }
-      }
-    } else if (list !== null && rootGridActive) {
-      nextRecordedSelected = reconcileRootFallback({
+    if (event.key === "PageDown" || event.key === "PageUp") {
+      event.preventDefault();
+      const target = paletteRowOnePageAway(
         list,
-        selectedValue,
-        enabledRootValues,
-        prevSelectedValueRef,
-        prevRootOrderRef,
-        pendingFallbackRef,
-        fallbackFrameRef,
-      });
-    } else {
-      clearPendingFallbackRefs(pendingFallbackRef, fallbackFrameRef);
-    }
-
-    if (
-      list !== null &&
-      !pendingSelectFirstRef.current &&
-      pendingFallbackRef.current === null
-    ) {
-      const reordered =
-        shouldFilter && cmdkSearch.trim().length > 0
-          ? sortVisibleOptionsByScore(list, filteredItems)
-          : false;
-      const options = visibleEnabledOptions(list);
-      if (
-        options.length > 0 &&
-        (reordered ||
-          !options.some((el) => el.getAttribute("aria-selected") === "true"))
-      ) {
-        selectCmdkOption(options[0]);
-        nextRecordedSelected =
-          options[0].getAttribute("data-value") ?? nextRecordedSelected;
+        event.key === "PageDown" ? "down" : "up",
+      );
+      if (target !== null && target.getAttribute("aria-disabled") !== "true") {
+        choose(target, true);
       }
+      return;
     }
+    const move = listMoveForKey(event);
+    if (move === null) return;
+    event.preventDefault();
+    choose(optionAfterMove(list, selected, move), true);
+  };
 
-    syncActiveDescendant(inputRef.current, list);
-
-    prevSubpageIdRef.current = activeSubpageId;
-    prevRootGridActiveRef.current = rootGridActive;
-    if (rootGridActive) {
-      prevRootOrderRef.current = enabledRootValues;
-      if (nextRecordedSelected.length > 0) {
-        prevSelectedValueRef.current = nextRecordedSelected;
-      }
-    } else {
-      prevRootOrderRef.current = [];
-      prevSelectedValueRef.current = "";
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(document.activeElement)) return;
+    const option =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[cmdk-item=""]')
+        : null;
+    if (option === null || option.getAttribute("aria-disabled") === "true") {
+      return;
     }
-  }, [
-    activeSubpageId,
-    cmdkSearch,
-    cmdkSelectedItemId,
-    enabledRootValues,
-    filteredCount,
-    filteredItems,
-    inputRef,
-    listRef,
-    rootGridActive,
-    selectedValue,
-    shouldFilter,
-  ]);
+    if (optionValue(option) !== selected) choose(option, false);
+  };
 
-  return null;
+  // `label` is what actually names the search box: cmdk points the input's
+  // `aria-labelledby` at its own hidden label element, so without this the
+  // input's `aria-label` is overridden by an empty name.
+  return (
+    <Command
+      value={selected}
+      onValueChange={handleValueChange}
+      shouldFilter={false}
+      disablePointerSelection
+      label="Open into pane"
+      onKeyDown={handleKeyDown}
+      onPointerMove={handlePointerMove}
+      variant="opener"
+      className="h-full min-h-0"
+    >
+      {children}
+      <OpenerSelectionSync
+        selected={selected}
+        setSelected={setSelected}
+        choiceRef={choiceRef}
+        scrollPendingRef={scrollPendingRef}
+        scope={JSON.stringify([pageId, query])}
+        rootGridActive={rootGridActive}
+        rowsSignal={rowsSignal}
+        listRef={listRef}
+        inputRef={inputRef}
+      />
+    </Command>
+  );
 }
 
 export function PaneOpener(props: PaneOpenerProps) {
@@ -762,6 +662,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   const columnRef = useRef<HTMLDivElement>(null);
   const focusedActivation = useRef<string | null>(null);
   const coarsePointer = useCoarsePointer();
+  const [rowsSignal] = useState(createRowsSignal);
 
   useEffect(() => {
     if (!active) {
@@ -813,10 +714,6 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
     return orderOpenerRootItems(withRecovery);
   }, [ctx, deletedArtifactsAvailable, epicHostId]);
   const { activeSubpage, runItem, popSubpage } = controller;
-  const initialRootValue = useMemo(() => {
-    const first = openerItems.find((item) => item.disabled !== true);
-    return first === undefined ? undefined : buildCmdkValue(first);
-  }, [openerItems]);
 
   const handleBack = () => {
     popSubpage();
@@ -836,27 +733,31 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   };
 
   // The text-search step-2 sub-page is rendered by a bespoke view (query +
-  // options + results) rather than the generic fuzzy list, and cmdk's own
-  // filtering is disabled for it: content search is literal/regex, so the
-  // pattern must never fuzzy-filter the result rows.
+  // options + results) rather than the generic fuzzy list, and is never
+  // ranked: content search is literal/regex, so the pattern must never
+  // fuzzy-filter the result rows.
   const searchRunTarget =
     activeSubpage !== null && isSearchRunSubpageId(activeSubpage.id)
       ? parseSearchRunSubpageId(activeSubpage.id)
       : null;
 
   // The Files step-2 result lists come pre-ranked from `workspace.searchPaths`
-  // (host Fuse, typo/transposition tolerant). cmdk's own filter must NOT
-  // re-score/re-order them or drop typo matches, and must not hide the typed
-  // notice/truncation rows under a non-matching query. Its filtering stays ON
-  // for the Files step-1 source picker and every other opener page.
+  // (host Fuse, typo/transposition tolerant). The opener must NOT re-score or
+  // re-order them or drop typo matches, and must not hide the typed
+  // notice/truncation rows under a non-matching query. Ranking stays ON for
+  // the Files step-1 source picker and every other opener page.
   const hostRankedResultSubpage =
     activeSubpage !== null && isFilesResultSubpageId(activeSubpage.id);
 
   const rootGridActive = activeSubpage === null && query.trim() === "";
-  // Treat whitespace-only queries as empty for cmdk filtering/sorting so
-  // typing spaces at the root keeps the full categorized grid unfiltered.
-  const shouldFilter =
-    searchRunTarget === null && !hostRankedResultSubpage && query.trim() !== "";
+  const rankQuery =
+    searchRunTarget === null && !hostRankedResultSubpage ? query : null;
+  const openerRows = useMemo<OpenerRows>(
+    () => ({ rankQuery, rowsChanged: rowsSignal.notify }),
+    [rankQuery, rowsSignal],
+  );
+  const initialRootValue =
+    openerItems.find((item) => item.disabled !== true)?.id ?? NO_ROW;
 
   const inputPlaceholder = (): string => {
     if (searchRunTarget !== null) return "Text search…";
@@ -900,69 +801,14 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   // first match in view by snapping the scroll container back to the top.
   const { listRef, handleQueryChange } = usePaletteScrollReset(setQuery);
 
+  // Escape backs out of a sub-page (returning focus to the input on fine
+  // pointers, including when Back was focused); at the root it does nothing
+  // (the pane stays empty/open, still a drop target).
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    // Escape backs out of a sub-page (returning focus to the input on fine
-    // pointers, including when Back was focused); at the root it does nothing
-    // (the pane stays empty/open, still a drop target).
     if (event.key === "Escape" && activeSubpage !== null) {
       event.preventDefault();
       event.stopPropagation();
       handleBack();
-      return;
-    }
-
-    if (
-      rootGridActive &&
-      !event.nativeEvent.isComposing &&
-      event.keyCode !== 229 &&
-      !event.altKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.shiftKey &&
-      (event.key === "ArrowLeft" ||
-        event.key === "ArrowRight" ||
-        event.key === "ArrowUp" ||
-        event.key === "ArrowDown")
-    ) {
-      if (
-        event.target instanceof Element &&
-        event.target.closest("button") !== null
-      ) {
-        return;
-      }
-      const list = listRef.current;
-      if (
-        list !== null &&
-        navigateRootGrid(event.key, list, columnRef.current)
-      ) {
-        event.preventDefault();
-        return;
-      }
-    }
-
-    handleSyntheticPageNavigation(event, listRef);
-  };
-
-  // Hovering an option in an inactive split (or behind another open cmdk
-  // surface such as the modal palette) must never run cmdk's pointer-move
-  // selection, which calls `focus()` on this opener's input and steals
-  // keyboard ownership. Clicking an option or input still activates it.
-  const handlePointerMoveCapture = (
-    event: ReactPointerEvent<HTMLDivElement>,
-  ) => {
-    if (dispatchingSyntheticSelect) return;
-    if (!active) {
-      event.stopPropagation();
-      return;
-    }
-    const activeEl = document.activeElement;
-    if (
-      activeEl instanceof HTMLElement &&
-      !event.currentTarget.contains(activeEl) &&
-      (activeEl.hasAttribute("cmdk-input") ||
-        activeEl.hasAttribute("cmdk-root"))
-    ) {
-      event.stopPropagation();
     }
   };
 
@@ -971,77 +817,68 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
       data-testid="pane-opener"
       data-group-id={groupId}
       className="flex h-full min-h-0 w-full flex-col"
-      onPointerMoveCapture={handlePointerMoveCapture}
     >
-      {/* `label` is what actually names the search box: cmdk points the input's
-          `aria-labelledby` at its own hidden label element, so without this the
-          input's `aria-label` is overridden by an empty name. */}
-      <Command
-        defaultValue={initialRootValue}
-        filter={paletteFilter}
-        label="Open into pane"
-        loop
-        shouldFilter={shouldFilter}
+      <OpenerCommand
+        initialValue={initialRootValue}
+        query={query}
+        pageId={activeSubpage?.id ?? null}
+        rootGridActive={rootGridActive}
+        rowsSignal={rowsSignal}
+        listRef={listRef}
+        inputRef={inputRef}
+        columnRef={columnRef}
         onKeyDown={handleKeyDown}
-        variant="opener"
-        className="h-full min-h-0"
       >
         <div
           ref={columnRef}
           data-pane-opener-column=""
           className="flex h-full min-h-0 flex-col"
         >
-          <PaletteQueryProvider value={query}>
-            <CommandInput
-              ref={inputRef}
-              value={query}
-              onValueChange={handleQueryChange}
-              leading={
-                activeSubpage !== null ? (
-                  <InputGroupButton
-                    size="icon-xs"
-                    aria-label="Back"
-                    data-opener-back-button="true"
-                    data-own-hit-area=""
-                    onClick={handleBack}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        handleBack();
-                      } else if (event.key === " ") {
-                        event.stopPropagation();
-                      }
-                    }}
-                  >
-                    <ArrowLeftIcon />
-                  </InputGroupButton>
-                ) : undefined
-              }
-              placeholder={inputPlaceholder()}
-              aria-label="Open into pane"
-            />
-            {/* `max-h-none` overrides the primitive's `max-h-72` cap so the list
-                fills the full pane height instead of clipping mid-way. */}
-            <CommandList
-              ref={listRef}
-              data-pane-opener-list=""
-              data-opener-layout={rootGridActive ? "grid" : "list"}
-              className="max-h-none min-h-0 flex-1"
-            >
-              {renderListBody()}
-            </CommandList>
-            <OpenerSelectionGuard
-              inputRef={inputRef}
-              listRef={listRef}
-              rootGridActive={rootGridActive}
-              shouldFilter={shouldFilter}
-              activeSubpageId={activeSubpage?.id ?? null}
-              rootItems={openerItems}
-            />
-          </PaletteQueryProvider>
+          <OpenerRowsProvider value={openerRows}>
+            <PaletteQueryProvider value={query}>
+              <CommandInput
+                ref={inputRef}
+                value={query}
+                onValueChange={handleQueryChange}
+                leading={
+                  activeSubpage !== null ? (
+                    <InputGroupButton
+                      size="icon-xs"
+                      aria-label="Back"
+                      data-opener-back-button="true"
+                      data-own-hit-area=""
+                      onClick={handleBack}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          handleBack();
+                        } else if (event.key === " ") {
+                          event.stopPropagation();
+                        }
+                      }}
+                    >
+                      <ArrowLeftIcon />
+                    </InputGroupButton>
+                  ) : undefined
+                }
+                placeholder={inputPlaceholder()}
+                aria-label="Open into pane"
+              />
+              {/* `max-h-none` overrides the primitive's `max-h-72` cap so the list
+                  fills the full pane height instead of clipping mid-way. */}
+              <CommandList
+                ref={listRef}
+                data-pane-opener-list=""
+                data-opener-layout={rootGridActive ? "grid" : "list"}
+                className="max-h-none min-h-0 flex-1"
+              >
+                {renderListBody()}
+              </CommandList>
+            </PaletteQueryProvider>
+          </OpenerRowsProvider>
         </div>
-      </Command>
+      </OpenerCommand>
     </div>
   );
 }
