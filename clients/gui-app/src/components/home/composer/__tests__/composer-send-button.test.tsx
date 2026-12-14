@@ -487,4 +487,106 @@ describe("ComposerSendButton mid-turn", () => {
       screen.getByRole("button", { name: "Stop" }).hasAttribute("disabled"),
     ).toBe(false);
   });
+
+  it("phone ignores a pointer click on Stop after a remount from Queue, then accepts a fresh tap", () => {
+    vi.useFakeTimers();
+    viewport.mobile = true;
+    const onSubmit = vi.fn();
+    const { unmount } = renderButton({
+      activeTurnStatus: "running",
+      canSubmit: true,
+      attachmentPending: false,
+      onSubmit,
+      onStopTurn: vi.fn(),
+    });
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Queue" }));
+    unmount();
+
+    const onStopTurn = vi.fn();
+    renderButton({
+      activeTurnStatus: "running",
+      canSubmit: false,
+      attachmentPending: false,
+      onSubmit: vi.fn(),
+      onStopTurn,
+    });
+
+    const stop = screen.getByRole("button", { name: "Stop" });
+    fireEvent.click(stop, { detail: 1 });
+    expect(onStopTurn).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(stop);
+    fireEvent.click(stop, { detail: 1 });
+    expect(onStopTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it("phone ignores a pointer click on Queue after a remount from Stop", () => {
+    vi.useFakeTimers();
+    viewport.mobile = true;
+    const { unmount } = renderButton({
+      activeTurnStatus: "running",
+      canSubmit: false,
+      attachmentPending: false,
+      onSubmit: vi.fn(),
+      onStopTurn: vi.fn(),
+    });
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Stop" }));
+    unmount();
+
+    const onSubmit = vi.fn();
+    renderButton({
+      activeTurnStatus: "running",
+      canSubmit: true,
+      attachmentPending: false,
+      onSubmit,
+      onStopTurn: vi.fn(),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }), {
+      detail: 1,
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("phone ignores a pointer click on Stop whose press began while Stop was held", () => {
+    vi.useFakeTimers();
+    viewport.mobile = true;
+    const onSubmit = vi.fn();
+    const onStopTurn = vi.fn();
+    const { rerender } = renderButton({
+      activeTurnStatus: "running",
+      canSubmit: true,
+      attachmentPending: false,
+      onSubmit,
+      onStopTurn,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    rerender(
+      buildButton({
+        activeTurnStatus: "running",
+        canSubmit: false,
+        attachmentPending: false,
+        onSubmit,
+        onStopTurn,
+      }),
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(365);
+    });
+    const heldStop = screen.getByRole("button", { name: "Stop" });
+    expect(heldStop.hasAttribute("disabled")).toBe(true);
+    fireEvent.pointerDown(heldStop);
+
+    act(() => {
+      vi.advanceTimersByTime(135);
+    });
+    const enabledStop = screen.getByRole("button", { name: "Stop" });
+    expect(enabledStop.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(enabledStop, { detail: 1 });
+    expect(onStopTurn).not.toHaveBeenCalled();
+  });
 });
