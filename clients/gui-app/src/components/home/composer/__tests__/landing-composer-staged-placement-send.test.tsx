@@ -18,6 +18,7 @@ import { nodeUndeliveredSendsFs } from "../../../../../../desktop/src/electron-m
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import type { HostDirectoryFixture } from "./landing-composer-real-actions-harness-core";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
+import type { LandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import type { RealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import type { QueuedEpicRequester } from "@/hooks/epic/__tests__/queued-epic-create-fixture";
@@ -50,6 +51,13 @@ const CREATE_ANSWERS = {
     result: { roomInfo: null, task: null, initialTurnStarted: true },
     error: null,
   },
+  // A second press, made while the first holds the staged attempt, waits in
+  // admission; the first stands down on the pick changed between them, and
+  // the second is accepted.
+  afterSupersededPress: {
+    result: { roomInfo: null, task: null, initialTurnStarted: true },
+    error: null,
+  },
   refused: {
     result: null,
     error: { code: "E_NO_PROVIDER", message: "No provider is signed in" },
@@ -72,8 +80,18 @@ function answerCreate<Answer extends object>(
 const CREATE_COMPLETIONS = {
   accepted: "resolved",
   afterRefusedHand: "resolved",
+  afterSupersededPress: "resolved",
   refused: "rejected",
   unknownAbsent: "rejected",
+} as const;
+
+/** The Send presses each case makes, and how many of them reach a staged launch. */
+const PRESSES = {
+  accepted: { presses: 1, launches: 1 },
+  afterRefusedHand: { presses: 2, launches: 2 },
+  afterSupersededPress: { presses: 2, launches: 1 },
+  refused: { presses: 1, launches: 1 },
+  unknownAbsent: { presses: 1, launches: 1 },
 } as const;
 
 /** Publish the window's host binding, as its provider does; a give-back's authority reads it. */
@@ -778,7 +796,7 @@ describe("desktop staged placement", () => {
       let actionObservation: { desktop: boolean; handCalled: boolean } | null =
         null;
       let submitCalls = 0;
-      const presses = outcome === "afterRefusedHand" ? 2 : 1;
+      const { presses, launches } = PRESSES[outcome];
       let submittedPromise: Promise<unknown> | null = null;
       type SubmitTerminal =
         | { readonly kind: "resolved"; readonly value: unknown }
@@ -798,7 +816,7 @@ describe("desktop staged placement", () => {
             (error: unknown) => ({ kind: "rejected" as const, error }),
           );
           unfinished.push(settled);
-          void settled.then(submitTerminal.resolve);
+          void settled.then((value) => submitTerminal.resolve(value));
         } else {
           submitTerminal.resolve({
             kind: "resolved",
@@ -811,12 +829,41 @@ describe("desktop staged placement", () => {
       });
       // The staged launch: main removes the source, then the task is created.
       const launch = Promise.withResolvers<void>();
+      // The first press's owner read and the second press's admission, held.
+      const ownerHeld = Promise.withResolvers<void>();
+      const releaseOwner = Promise.withResolvers<void>();
+      const admissionHeld = Promise.withResolvers<void>();
+      const releaseAdmission = Promise.withResolvers<void>();
+      let ownerReadsForCreate = 0;
+      let admissions = 0;
+      const holdSupersededPresses = (
+        actions: LandingComposerActions,
+      ): Partial<LandingComposerActions> => {
+        if (outcome !== "afterSupersededPress") return {};
+        return {
+          resolveOwnerForCreate: (owner) => {
+            ownerReadsForCreate += 1;
+            const resolved = actions.resolveOwnerForCreate(owner);
+            if (ownerReadsForCreate > 1) return resolved;
+            ownerHeld.resolve();
+            return releaseOwner.promise.then(() => resolved);
+          },
+          admitIntroDraft: (sendingDraftId, sandbox) => {
+            admissions += 1;
+            const admitted = actions.admitIntroDraft(sendingDraftId, sandbox);
+            if (admissions !== 2) return admitted;
+            admissionHeld.resolve();
+            return releaseAdmission.promise.then(() => admitted);
+          },
+        };
+      };
       const actionSpy = vi
         .spyOn(actionsModule, "useLandingComposerActions")
         .mockImplementation((target) => {
           const actions = actualActions(target);
           return {
             ...actions,
+            ...holdSupersededPresses(actions),
             startTaskOnStagedSandbox: (args) => {
               let handCalled = false;
               const result = actions.startTaskOnStagedSandbox({
@@ -980,8 +1027,39 @@ describe("desktop staged placement", () => {
           ),
         );
       }
-      requireReadyStage();
-      fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+      /** Press, change the pick while that press holds its staged attempt, press again. */
+      const pressThenSupersede = async (): Promise<void> => {
+        requireReadyStage();
+        fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+        mark("hold-first-owner-read");
+        await wait(ownerHeld.promise);
+        // A pick changed after the first press supersedes it; the second
+        // press, made while the first still holds the staged attempt,
+        // carries the new pick.
+        const toolbar = host.toolbar;
+        if (toolbar === null) throw new Error("the composer has no toolbar");
+        const picked = toolbar.getState().values.permission;
+        act(() =>
+          toolbar
+            .getState()
+            .setPermission(picked === "auto" ? "full_access" : "auto"),
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+        mark("hold-second-admission");
+        await wait(admissionHeld.promise);
+        releaseOwner.resolve();
+        mark("observe-superseded-submit-terminal");
+        const supersededTerminal = await observe(submitTerminal.promise);
+        expect(supersededTerminal).toEqual({ kind: "resolved", value: false });
+        expect(actionCalls).toBe(0);
+        submitTerminal = Promise.withResolvers<SubmitTerminal>();
+        releaseAdmission.resolve();
+      };
+      if (outcome === "afterSupersededPress") await pressThenSupersede();
+      else {
+        requireReadyStage();
+        fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+      }
       mark("observe-submit-terminal");
       const terminal = await observe(submitTerminal.promise);
       expect(submitCalls).toBe(presses);
@@ -991,7 +1069,7 @@ describe("desktop staged placement", () => {
         });
       expect(terminal.value).toBe(true);
       expect(submittedPromise).not.toBeNull();
-      expect(actionCalls).toBe(presses);
+      expect(actionCalls).toBe(launches);
       expect(actionObservation).toEqual({ desktop: true, handCalled: true });
 
       // One pending row, in memory and in main, holding the staged sandbox.
@@ -1072,6 +1150,7 @@ describe("desktop staged placement", () => {
       await {
         accepted: () => Promise.resolve(),
         afterRefusedHand: () => Promise.resolve(),
+        afterSupersededPress: () => Promise.resolve(),
         refused: () => Promise.resolve(),
         unknownAbsent: serveAbsentLookup,
       }[outcome]();
@@ -1086,7 +1165,7 @@ describe("desktop staged placement", () => {
         const stored =
           sendsPort.listUndeliveredSends(pendingName).entries[pendingKey];
         // Main's record names the host the task was created on.
-        expect(JSON.parse(stored ?? "null")).toMatchObject({
+        expect(JSON.parse(stored)).toMatchObject({
           taskHostId: hostId,
           sourceMirrorHostId: null,
         });
@@ -1111,6 +1190,7 @@ describe("desktop staged placement", () => {
       await {
         accepted: expectAccepted,
         afterRefusedHand: expectAccepted,
+        afterSupersededPress: expectAccepted,
         refused: expectReturned,
         unknownAbsent: expectReturned,
       }[outcome]();
@@ -1157,6 +1237,10 @@ describe("desktop staged placement", () => {
   it("gives a refused Start-page sandbox handoff's stage back, says so, and sends the next press once", ({
     signal,
   }) => stagedSend("afterRefusedHand", signal));
+
+  it("sends a second press that waited out a superseded first press's staged attempt, once", ({
+    signal,
+  }) => stagedSend("afterSupersededPress", signal));
 
   it("returns a Start-page sandbox Send to Drafts when its dropped create made no task", ({
     signal,
