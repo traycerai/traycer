@@ -426,6 +426,14 @@ describe("what marks a row", () => {
       },
     });
     shell.skills = [used, overridden];
+    shell.addVersion(
+      "review-old-v1",
+      {
+        "SKILL.md":
+          "# Displaced instructions\n\nPreview unique: review-old-v1 text.",
+      },
+      {},
+    );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
@@ -442,10 +450,15 @@ describe("what marks a row", () => {
       throw new Error("could not identify the two skill rows");
     expect(within(currentRow).queryByText("Not in use")).toBeNull();
     expect(within(overriddenRow).getByText("Not in use")).toBeTruthy();
+    expect(within(overriddenRow).getByText("review").className).toContain(
+      "text-muted-foreground",
+    );
 
     await user.click(within(overriddenRow).getByText("Not in use"));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Displaced copy")).toBeTruthy();
+    expect(
+      await within(dialog).findByText("Preview unique: review-old-v1 text."),
+    ).toBeTruthy();
   });
 
   it("marks a frozen skill with a lock", async () => {
