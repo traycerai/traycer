@@ -1,12 +1,17 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
+/** Where the marks live, relative to this file. */
+const MARK_DIR = "../../../assets/connector-marks/";
+
 /**
- * Bundled URLs of the marks, keyed by their path under the app root. Never
- * inlined, so each file ships byte for byte.
+ * Bundled URLs of the marks, keyed by their path relative to this file. Never
+ * inlined, so each file ships byte for byte. Relative, not root-absolute: the
+ * desktop renderer builds this file under its own Vite root, where
+ * `/src/...` names no file and the glob would match nothing.
  */
 const MARK_URLS = import.meta.glob<string>(
-  "/src/assets/connector-marks/*.{svg,png,jpg,ico}",
+  "../../../assets/connector-marks/*.{svg,png,jpg,ico}",
   { eager: true, query: "?no-inline", import: "default" },
 );
 
@@ -82,11 +87,24 @@ const MARK_SIZES: Readonly<Record<string, string>> = {
   stripe: "size-8",
 };
 
-function markUrl(file: string): string {
-  const key = `/src/assets/connector-marks/${file}`;
-  if (!Object.hasOwn(MARK_URLS, key))
-    throw new Error(`Connector mark ${file} is not bundled`);
-  return MARK_URLS[key];
+/** The bundled URL of a mark file; `null` for one this build does not carry. */
+function markUrl(file: string): string | null {
+  const key = `${MARK_DIR}${file}`;
+  return Object.hasOwn(MARK_URLS, key) ? MARK_URLS[key] : null;
+}
+
+/**
+ * The bundled URLs of a catalogue or service id's mark, light then dark;
+ * `null` when the id has no mark or either file is not in the build.
+ */
+function connectorMarkUrls(
+  id: string,
+): readonly [light: string, dark: string] | null {
+  if (!Object.hasOwn(MARKS, id)) return null;
+  const [lightFile, darkFile] = MARKS[id];
+  const light = markUrl(lightFile);
+  const dark = markUrl(darkFile);
+  return light === null || dark === null ? null : [light, dark];
 }
 
 /** A catalogue or service id's mark in both themes, else the fallback. */
@@ -95,10 +113,9 @@ export function ConnectorMarkImage(props: {
   readonly className: string;
   readonly fallback: ReactNode;
 }): ReactNode {
-  if (!Object.hasOwn(MARKS, props.id)) return props.fallback;
-  const [lightFile, darkFile] = MARKS[props.id];
-  const light = markUrl(lightFile);
-  const dark = markUrl(darkFile);
+  const urls = connectorMarkUrls(props.id);
+  if (urls === null) return props.fallback;
+  const [light, dark] = urls;
   const className = cn(props.className, "object-contain");
   return light === dark ? (
     <img alt="" src={light} className={className} />
@@ -119,15 +136,16 @@ export function ConnectorMark(props: {
   readonly catalogueId: string | null;
 }): ReactNode {
   const id = props.catalogueId;
+  const initial = props.name.trim().slice(0, 1).toUpperCase();
   const content =
-    id !== null && Object.hasOwn(MARKS, id) ? (
+    id === null ? (
+      initial
+    ) : (
       <ConnectorMarkImage
         id={id}
         className={Object.hasOwn(MARK_SIZES, id) ? MARK_SIZES[id] : "size-6"}
-        fallback={null}
+        fallback={initial}
       />
-    ) : (
-      props.name.trim().slice(0, 1).toUpperCase()
     );
   return (
     <span
