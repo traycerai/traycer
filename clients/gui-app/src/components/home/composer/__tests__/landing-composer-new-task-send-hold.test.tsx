@@ -27,6 +27,7 @@ import {
   LANDING_SURFACE,
   editComposerContent,
   mountComposer,
+  mountComposerWithPendingFrame,
   payloadAt,
   prepareComposerContent,
   sharedComposerMocks,
@@ -166,6 +167,74 @@ afterEach(() => {
   for (const draft of useLandingDraftStore.getState().drafts) {
     useLandingDraftStore.getState().deleteDraft(draft.id);
   }
+});
+
+describe("the pending conversation opened by Send", () => {
+  it("shows the message and accepts a follow-up while the environment is unresolved", async () => {
+    world.owner = TEAM_OWNER;
+    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+    publish(PERSONAL, false);
+    markNewDraftAsNewTask(DRAFT_ID);
+    mountComposerWithPendingFrame(DRAFT_ID);
+    await prepareComposerContent();
+    vi.useFakeTimers();
+    createEpic.mockImplementation(() => new Promise(() => undefined));
+
+    press();
+    expect(
+      screen.getByRole("region", { name: "Task conversation" }).textContent,
+    ).toContain("hello");
+    expect(createEpic).not.toHaveBeenCalled();
+    const followUp = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Write a follow-up",
+    });
+    fireEvent.change(followUp, { target: { value: "another detail" } });
+    fireEvent.click(screen.getByRole("button", { name: "Queue follow-up" }));
+    expect(screen.getByText("another detail")).toBeTruthy();
+    expect(followUp.value).toBe("");
+
+    act(() => {
+      publish(TEAM, true);
+    });
+    await advance(0);
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    expect(sentOwner()).toEqual({ kind: "team", teamId: "org-acme" });
+    expect(screen.getByText("another detail")).toBeTruthy();
+  });
+
+  it("retries a refused create and can return to editing after another refusal", async () => {
+    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+    publish(PERSONAL, true);
+    markNewDraftAsNewTask(DRAFT_ID);
+    mountComposerWithPendingFrame(DRAFT_ID);
+    await prepareComposerContent();
+    vi.useFakeTimers();
+    createEpic.mockResolvedValue({ refusal: { message: "not now" } });
+
+    press();
+    await advance(0);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Couldn’t confirm delivery",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(0);
+    expect(createEpic).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
+    expect(
+      screen.queryByRole("region", { name: "Task conversation" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Submit landing" })
+        .disabled,
+    ).toBe(false);
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((entry) => entry.id === DRAFT_ID);
+    if (draft === undefined) throw new Error("expected the retained draft");
+    expect(extractPlainTextFromComposerJSONContent(draft.content)).toBe(
+      "hello",
+    );
+  });
 });
 
 describe("the Send of a new task whose environment is provisional", () => {

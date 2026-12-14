@@ -1,3 +1,5 @@
+import { PendingTask, pendingTasks } from "./pending-task";
+import { clearTaskFollowUps } from "./task-follow-ups";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
@@ -128,6 +130,7 @@ export interface DraftRuntimeConsumeClaim {
 }
 
 export class DraftRuntime {
+  readonly pendingTask: PendingTask;
   readonly store: StoreApi<DraftRuntimeState>;
   private pending: PendingDraftWrite | null = null;
   private timer: number | null = null;
@@ -154,6 +157,7 @@ export class DraftRuntime {
     private readonly source: () => DraftRuntimeSource | null,
     private readonly settlementGeneration: () => number,
   ) {
+    this.pendingTask = new PendingTask(draftId);
     this.creationGeneration = this.settlementGeneration();
     this.store = createStore<DraftRuntimeState>(() => ({
       content: initial.content,
@@ -657,12 +661,14 @@ export class DraftRuntime {
   finishSubmission(attempt: DraftSubmissionAttempt): boolean {
     if (!this.ownsAttempt(attempt)) return false;
     this.attempt = null;
+    this.pendingTask.finish(attempt);
     this.store.setState({ isSubmitting: false });
     if (!attempt.createStarted) attempt.onSettled?.(false);
     return true;
   }
 
   close(): void {
+    if (this.attempt === null) this.pendingTask.edit();
     this.flush();
     this.hostProjection = null;
     this.closed = true;
@@ -701,6 +707,7 @@ export class DraftRuntime {
       !this.moveHeld &&
       !this.attached() &&
       this.attempt === null &&
+      (this.closed || this.pendingTask.view.getState() === null) &&
       !this.guardedFlush
     );
   }
@@ -1148,6 +1155,8 @@ export class DraftRuntimeRegistry {
    * notice reaches the window first.
    */
   clearAll(): void {
+    pendingTasks.setState(new Map(), true);
+    clearTaskFollowUps();
     const previousRuntimes = [...this.runtimes.entries()];
     const previousLeaseController = this.displacedLeaseController;
     this.displacedLeaseController = null;
@@ -1161,6 +1170,8 @@ export class DraftRuntimeRegistry {
   }
 
   teardown(): void {
+    pendingTasks.setState(new Map(), true);
+    clearTaskFollowUps();
     const previousRuntimes = [...this.runtimes.entries()];
     const previousLeaseController = this.displacedLeaseController;
     this.displacedLeaseController = null;
@@ -1197,6 +1208,8 @@ export class DraftRuntimeRegistry {
   }
 
   resetForTesting(): void {
+    pendingTasks.setState(new Map(), true);
+    clearTaskFollowUps();
     const previousRuntimes = [...this.runtimes.entries()];
     const previousRetired = [...this.retiredRuntimes];
     const previousLeaseController = this.displacedLeaseController;

@@ -252,7 +252,6 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     startTaskOnStagedSandbox: host.startTask,
     placementAdmitsTask: () => true,
     isPending: false,
-    attachmentUpload: null,
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({

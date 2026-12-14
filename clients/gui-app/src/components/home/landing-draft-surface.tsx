@@ -1,3 +1,4 @@
+import { PendingTaskFrame } from "./pending-task-surface";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
 import { useRouterState } from "@tanstack/react-router";
@@ -189,18 +190,19 @@ export function LandingDraftSurface() {
       data-primary-focus-scope="true"
       data-testid="landing-draft-surface"
     >
-      <MobileDrawerTaskPaintReporter ready={surfaceEffectivelyFocused} />
-      <LandingVisibleDraftImagePrefetch
-        draftId={draftId}
-        active={surfaceEffectivelyFocused}
-      />
-      {/* The column track must be minmax(0,1fr), not the implicit `auto`: an
+      <PendingTaskFrame draftId={draftId} focused={surfaceEffectivelyFocused}>
+        <MobileDrawerTaskPaintReporter ready={surfaceEffectivelyFocused} />
+        <LandingVisibleDraftImagePrefetch
+          draftId={draftId}
+          active={surfaceEffectivelyFocused}
+        />
+        {/* The column track must be minmax(0,1fr), not the implicit `auto`: an
           auto track's minimum is its items' min-content, so the composer
           toolbar's intrinsic width would lock the whole column wider than a
           narrow viewport (or the space left beside the terminal panel) and
           the outer overflow-clip would clip the right edge instead of
           letting content reflow. */}
-      {/* Desktop splits the window between the greeting and the composer row.
+        {/* Desktop splits the window between the greeting and the composer row.
           Current tasks share that composer row and scroll inside it. A
           composer taller than its row (a long draft in a short window) runs
           past it and the page scrolls, so Send and the folder row stay
@@ -210,98 +212,99 @@ export function LandingDraftSurface() {
           both the greeting and the recent list off there is no pair to
           balance, so the hero row collapses and the composer centres itself
           in the remainder. */}
-      <div
-        ref={appearanceSurfaceRef}
-        className={cn(
-          "landing-appearance-surface relative isolate grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-x-hidden overflow-y-auto max-md:short-landscape:content-start",
-          layout.rows,
-        )}
-      >
-        <LandingAppearanceWallpaper />
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-6 pt-3 max-md:px-4">
-          <HostUpdateBanner className={undefined} />
-          <AccessCheckNotice />
-        </div>
-
-        <section
-          className={cn(
-            "relative mx-auto flex w-full max-w-3xl justify-center px-6 max-md:px-4",
-            layout.hero,
-          )}
-        >
-          {factory === null ? (
-            <HomeHero workspaceFolders={workspaceFolders} />
-          ) : (
-            <NewFactoryHero
-              draftId={factory.draftId}
-              openedAt={factory.openedAt}
-            />
-          )}
-        </section>
-
-        {/* Composer and Current tasks share this row, so adding a folder grows
-            the composer downward into the scrollable task list. */}
         <div
-          data-composer-placement={layout.placement}
+          ref={appearanceSurfaceRef}
           className={cn(
-            "relative mx-auto flex w-full max-w-3xl flex-col px-6 max-md:px-4",
-            layout.composer,
+            "landing-appearance-surface relative isolate grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-x-hidden overflow-y-auto max-md:short-landscape:content-start",
+            layout.rows,
           )}
         >
-          <div className="shrink-0">
-            <SurfaceActivityProvider active={surfaceEffectivelyFocused}>
-              <LandingComposer
-                key={composerKey}
-                draftId={draftId}
-                pendingCreateId={draftId === null ? pendingDraftId : null}
-                initialSettings={settings}
-                workspaceControls={workspaceControls}
-              />
-            </SurfaceActivityProvider>
+          <LandingAppearanceWallpaper />
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-6 pt-3 max-md:px-4">
+            <HostUpdateBanner className={undefined} />
+            <AccessCheckNotice />
           </div>
 
-          <FirstTaskLandingGuide
-            enabled={firstTaskGuideEnabled(
-              surfaceEffectivelyFocused,
-              hostStarting,
+          <section
+            className={cn(
+              "relative mx-auto flex w-full max-w-3xl justify-center px-6 max-md:px-4",
+              layout.hero,
             )}
-            rootRef={surfaceRef}
-            workspaceFolders={workspaceFolders}
-          />
+          >
+            {factory === null ? (
+              <HomeHero workspaceFolders={workspaceFolders} />
+            ) : (
+              <NewFactoryHero
+                draftId={factory.draftId}
+                openedAt={factory.openedAt}
+              />
+            )}
+          </section>
 
-          {layout.recentTasks && isMobile ? (
-            /* Recent tasks live in the hamburger drawer at this width, which is
+          {/* Composer and Current tasks share this row, so adding a folder grows
+            the composer downward into the scrollable task list. */}
+          <div
+            data-composer-placement={layout.placement}
+            className={cn(
+              "relative mx-auto flex w-full max-w-3xl flex-col px-6 max-md:px-4",
+              layout.composer,
+            )}
+          >
+            <div className="shrink-0">
+              <SurfaceActivityProvider active={surfaceEffectivelyFocused}>
+                <LandingComposer
+                  key={composerKey}
+                  draftId={draftId}
+                  pendingCreateId={draftId === null ? pendingDraftId : null}
+                  initialSettings={settings}
+                  workspaceControls={workspaceControls}
+                />
+              </SurfaceActivityProvider>
+            </div>
+
+            <FirstTaskLandingGuide
+              enabled={firstTaskGuideEnabled(
+                surfaceEffectivelyFocused,
+                hostStarting,
+              )}
+              rootRef={surfaceRef}
+              workspaceFolders={workspaceFolders}
+            />
+
+            {layout.recentTasks && isMobile ? (
+              /* Recent tasks live in the hamburger drawer at this width, which is
                not discoverable from a landing page that is otherwise empty
                below the composer. `mt-auto` drops this into that dead space at
                the bottom of the row; the bottom inset keeps it clear of the
                home indicator. */
-            <button
-              type="button"
-              data-testid="home-view-history"
-              className="mt-auto shrink-0 self-center pt-4 pb-safe-bottom-gutter text-ui-xs text-muted-foreground transition-colors active:text-foreground"
-              onClick={() => {
-                // The strip has replaced the drawer, so this goes to the list itself.
-                if (stripMounted) openHistory();
-                else setNavOpen(true);
-              }}
-            >
-              View history
-            </button>
-          ) : null}
-          {layout.recentTasks && !isMobile ? (
-            <div className="flex min-h-0 flex-1 flex-col pb-6">
-              {!systemModalOpen && activity.visible ? (
-                <CurrentTasksSection />
-              ) : null}
-            </div>
-          ) : null}
+              <button
+                type="button"
+                data-testid="home-view-history"
+                className="mt-auto shrink-0 self-center pt-4 pb-safe-bottom-gutter text-ui-xs text-muted-foreground transition-colors active:text-foreground"
+                onClick={() => {
+                  // The strip has replaced the drawer, so this goes to the list itself.
+                  if (stripMounted) openHistory();
+                  else setNavOpen(true);
+                }}
+              >
+                View history
+              </button>
+            ) : null}
+            {layout.recentTasks && !isMobile ? (
+              <div className="flex min-h-0 flex-1 flex-col pb-6">
+                {!systemModalOpen && activity.visible ? (
+                  <CurrentTasksSection />
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+          {/* Its settings are the start page's; a new factory has none. */}
+          {factory === null ? <CustomizeStartPageButton /> : null}
         </div>
-        {/* Its settings are the start page's; a new factory has none. */}
-        {factory === null ? <CustomizeStartPageButton /> : null}
-      </div>
-      {draftId === null ? null : (
-        <LandingTerminalPaneAnchor draftId={draftId} />
-      )}
+        {draftId === null ? null : (
+          <LandingTerminalPaneAnchor draftId={draftId} />
+        )}
+      </PendingTaskFrame>
     </div>
   );
 }

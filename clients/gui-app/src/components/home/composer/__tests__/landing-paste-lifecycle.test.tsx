@@ -525,7 +525,6 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     submit: mocks.submit,
     admitIntroDraft: () => null,
-    attachmentUpload: null,
   }),
 }));
 

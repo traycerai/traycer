@@ -365,7 +365,6 @@ vi.mock(
         startTaskOnStagedSandbox: host.startTask,
         placementAdmitsTask: () => host.placementAdmits,
         isPending: false,
-        attachmentUpload: null,
       }),
     };
   },

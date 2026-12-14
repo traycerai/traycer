@@ -1,3 +1,10 @@
+import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { transferTaskFollowUps } from "@/stores/home/task-follow-ups";
 import {
   applyAccountWrite,
   accountWriteLifetimeCurrent,
@@ -163,9 +170,9 @@ import {
 } from "@/lib/composer/attachments-by-hash";
 import {
   currentDraftBlobOwnerId,
+  isDraftBlobConfirmed,
   DRAFT_BLOB_UPLOAD_CONCURRENCY,
   type DraftBlobClient,
-  type DraftBlobUploadProgress,
 } from "@/lib/drafts/draft-blob-transport";
 import {
   blobClientOnPress,
@@ -193,7 +200,10 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import {
+  useAccountContextStore,
+  type AccountContext,
+} from "@/stores/auth/account-context-store";
 import {
   armEpicCreateSeedHoldTimer,
   clearEpicCreateSeedPending,
@@ -407,12 +417,6 @@ export interface LandingComposerActions {
    * depend on who owns the host.
    */
   readonly ownerReadPending: boolean;
-  /**
-   * Where the by-hash submit's image upload is, while one runs; `null` the
-   * rest of the time. `isPending` is already true throughout that window; this
-   * is what lets the composer say "k of N" instead of only disabling Send.
-   */
-  readonly attachmentUpload: DraftBlobUploadProgress | null;
 }
 
 /** A desktop handoff opens its tab before the create and confirmation settle. */
@@ -450,6 +454,8 @@ function landingDraftOwner(draftId: string): string | null {
 }
 
 interface StartedLandingArgs extends LandingComposerSubmitArgs {
+  readonly introAtSend: LandingDraftIntro | null;
+  readonly accountContext: AccountContext;
   readonly desktopAtPress: boolean;
   readonly originalEpoch: string | null | undefined;
 }
@@ -710,15 +716,8 @@ export function useLandingComposerActions(
   // inside the deferred `finalizeSubmission`, so without this a second submit
   // during the IndexedDB read would create a second epic.
   const submissionInFlightRef = useRef<string | null>(null);
-  // STATE, not a ref, because the composer has to see it: the by-hash submit
-  // path spends its time in `drafts.putBlob`, before `createEpic.isPending`
-  // flips, and a Send button that stays live through a multi-megabyte upload is
-  // a second epic waiting to happen. The ref above guards re-entry; this is the
-  // same window reported to the UI - `null` outside it, and inside it how far
-  // the upload burst has got, so the composer can say "k of N" instead of
-  // sitting disabled with nothing changing for the whole pass.
-  const [attachmentUpload, setAttachmentUpload] =
-    useState<DraftBlobUploadProgress | null>(null);
+  // Guard re-entry even when submitting the first edit in an unbound tab.
+  const [uploading, setUploading] = useState(false);
 
   // Single create path shared by the chat and staged-sandbox flows so the
   // epic.create request (epic light + repos + workspaces + folded chat) - and
@@ -991,7 +990,7 @@ export function useLandingComposerActions(
       }
       // Global, single-selection billing context captured at create time; it
       // rides as a sibling of the per-chat settings on the initial message.
-      const accountContext = useAccountContextStore.getState().accountContext;
+      const { accountContext, introAtSend } = args;
       // The folded chat is bound to a device for life. `activeHostId` is the
       // composer's re-validated placement host (see the input's `hostId`), so
       // there is no "no active device" arm left here - a missing/unusable
@@ -1013,14 +1012,18 @@ export function useLandingComposerActions(
         worktreeIntent: workspaceContext.worktreeIntent,
         workspaceFolders: workspaceContext.workspaceFolders,
       });
-      const { epicId, chatId } = launchIds;
+      const { epicId, chatId, messageId, clientActionId } =
+        runtime.pendingTask.launch(attempt, () => ({
+          epicId: launchIds.epicId,
+          chatId: launchIds.chatId,
+          messageId: uuidv4(),
+          clientActionId: uuidv4(),
+        }));
       let createDispatched = false;
       let ownerContinuationOwnsLaunch = false;
       try {
         // Pre-mint so the same ids ride on `epic.createChat`'s `initialMessage`
         // (turn-overlap) and any fallback `send`; the host dedupes on them.
-        const messageId = uuidv4();
-        const clientActionId = uuidv4();
         const now = Date.now();
         const userId = profile?.userId ?? null;
         const initialMessage =
@@ -1059,9 +1062,6 @@ export function useLandingComposerActions(
           attempt.draftId,
           text,
         );
-        // The marker this text is sent under: what the task lands as, however
-        // the draft is marked by the time the create answers.
-        const introAtSend = introDraftMarker(attempt.draftId);
         const confirmedAccountId = confirmedLandingSendAccount(
           initialMessage !== null,
           userId,
@@ -1187,6 +1187,23 @@ export function useLandingComposerActions(
         const placeLandedEpic = (
           settlement: DraftSubmissionSettlement,
         ): void => {
+          const pending = runtime.pendingTask.landed(attempt);
+          if (
+            pending !== null &&
+            userId !== null &&
+            accountWriteLifetimeCurrent(workspaceContext.lifetime)
+          ) {
+            transferTaskFollowUps(pending, {
+              hostId: activeHostId,
+              userId,
+              epicId,
+              chatId,
+              settings,
+              accountContext,
+              messageId,
+            });
+            restoreFollowUpInput(epicId, chatId, pending.input);
+          }
           rememberTaskEnvironment(
             userId,
             epicId,
@@ -2105,10 +2122,7 @@ export function useLandingComposerActions(
         return;
       }
       submissionInFlightRef.current = attempt.id;
-      // `total: 0` until the leaf has diffed the plan against the memo and
-      // knows how many digests it will actually send; the listener replaces it
-      // before the first request goes out.
-      setAttachmentUpload({ completed: 0, total: 0 });
+      setUploading(true);
       const pressClient = blobClientOnPress(press, input.client);
       const checkStagedUpload = (): void => {
         if (stagedSubmissionCurrent(input.args)) return;
@@ -2126,20 +2140,30 @@ export function useLandingComposerActions(
           return pressClient.requestWithOptions(method, params, options);
         },
       };
+      const pendingTask = draftRuntimeRegistry.getOrHydrate(
+        attempt.draftId,
+      )?.pendingTask;
+      const ownerId = currentDraftBlobOwnerId();
       void confirmAttachmentsByHash({
         hostId,
         client:
           input.args.stagedCurrent === undefined ? pressClient : stagedClient,
         plan,
-        ownerUserId: currentDraftBlobOwnerId(),
+        ownerUserId: ownerId,
         writeSignal: draftMirrorAttemptSignal(attempt.abortController.signal),
-        onProgress: (progress) => {
-          if (submissionInFlightRef.current === attempt.id)
-            setAttachmentUpload(progress);
+        onProgress: () => {
+          if (submissionInFlightRef.current !== attempt.id) return;
+          pendingTask?.markUploads(
+            attempt,
+            plan.eligible.filter(
+              (hash) => !isDraftBlobConfirmed(hostId, hash, ownerId),
+            ),
+          );
         },
       })
         .then(async (confirmed) => {
           if (attemptAborted(attempt)) return;
+          pendingTask?.markUploads(attempt, []);
           if (writePressEnded(press) || !stagedSubmissionCurrent(input.args)) {
             draftRuntimeRegistry.complete(attempt);
             return;
@@ -2160,12 +2184,6 @@ export function useLandingComposerActions(
             });
             return;
           }
-          // Back to the "preparing" line for the inline fallback: the
-          // listener's last update was "N of N", and the bounded reads and
-          // encodes below take real time for a cold draft with large images,
-          // during which a counter that reads as finished is the stall this
-          // notice exists to remove.
-          setAttachmentUpload({ completed: 0, total: 0 });
           const bytesByHash = await resolveBase64ByHash(confirmed.inline, {
             ...draftImageByteTargetForHost(hostId),
             waitSignal: attempt.abortController.signal,
@@ -2238,7 +2256,7 @@ export function useLandingComposerActions(
         .finally(() => {
           if (submissionInFlightRef.current === attempt.id) {
             submissionInFlightRef.current = null;
-            setAttachmentUpload(null);
+            setUploading(false);
           }
         });
     },
@@ -2305,11 +2323,21 @@ export function useLandingComposerActions(
       releaseAttemptUpload = () => {
         if (submissionInFlightRef.current === attempt.id) {
           submissionInFlightRef.current = null;
-          setAttachmentUpload(null);
+          setUploading(false);
         }
       };
       if (!runtime.ownsAttempt(attempt)) return true;
-      const exactArgs = { ...args, draftId, originalEpoch, desktopAtPress };
+      runtime.pendingTask.attach(attempt, hostId);
+      const exactArgs = {
+        ...args,
+        draftId,
+        originalEpoch,
+        desktopAtPress,
+        // Neither a sync nor a subscription picker change while images upload
+        // may redirect the first message.
+        introAtSend: introDraftMarker(draftId),
+        accountContext: useAccountContextStore.getState().accountContext,
+      };
 
       // The live editor content is hash-only (landing pastes hashes, never
       // base64). Re-inline each image hash back to base64 so the host ingests it
@@ -2362,7 +2390,7 @@ export function useLandingComposerActions(
         });
         return true;
       }
-      const sessionBytes = sessionBase64ByHash(hashes);
+      const sessionBytes = sessionBase64ByHash(hashes, runtime);
       if (sessionBytes !== null) {
         finalizeSubmission({
           resolvedContent: inlineHashOnlyImageBytes(
@@ -3099,18 +3127,13 @@ export function useLandingComposerActions(
       // without it the composer would report itself idle for the whole of a
       // multi-megabyte `drafts.putBlob` pass and keep Send live through it.
       isPending:
-        createEpic.isPending ||
-        attachEnvironment.isPending ||
-        attachmentUpload !== null,
+        createEpic.isPending || attachEnvironment.isPending || uploading,
       ownerReadPending:
         localOwnership.isPending && localOwnership.fetchStatus === "fetching",
-      // The upload burst's position, for the composer to render beside its
-      // disabled Send; `null` whenever no by-hash submit is uploading.
-      attachmentUpload,
     }),
     [
       admitIntroDraft,
-      attachmentUpload,
+      uploading,
       attachEnvironment.isPending,
       createEpic.isPending,
       localOwnership.fetchStatus,
@@ -3616,7 +3639,10 @@ export async function resolveBase64ByHash(
  */
 function sessionBase64ByHash(
   hashes: ReadonlyArray<string>,
+  runtime: DraftRuntime,
 ): Map<string, string> | null {
+  // Keep multi-megabyte encodes off the first conversation paint.
+  if (runtime.pendingTask.view.getState() !== null) return null;
   const base64ByHash = new Map<string, string>();
   for (const hash of hashes) {
     const bytes = sessionImageBytes(hash);
@@ -3624,6 +3650,29 @@ function sessionBase64ByHash(
     base64ByHash.set(hash, bytesToBase64(bytes));
   }
   return base64ByHash;
+}
+
+/** A follow-up still being typed crosses the tab swap as an ordinary chat draft. */
+function restoreFollowUpInput(
+  epicId: string,
+  chatId: string,
+  input: string,
+): void {
+  if (input.length === 0) return;
+  const address = { epicId, chatId };
+  const prior = readComposerDraftSnapshot(address);
+  try {
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(
+        address,
+        appendBlocks(prior.content, plainTextParagraphs(input)),
+        null,
+      );
+  } catch {
+    // Delivery has already succeeded. A local storage error must not veto it.
+    reportMessageNotSaved();
+  }
 }
 
 function saveInitialChatHandoff(

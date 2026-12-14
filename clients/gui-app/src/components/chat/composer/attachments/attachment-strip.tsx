@@ -20,7 +20,8 @@ import {
 
 export interface AttachmentStripProps {
   content: JsonContent;
-  onRemoveImage: (id: string) => void;
+  onRemoveImage: ((id: string) => void) | null;
+  readonly uploading?: ReadonlySet<string>;
   /**
    * Byte source for hash-only chips (epic doc for chat, IndexedDB for landing),
    * bundled with the subject its bytes are authorized against - the blob cache
@@ -65,6 +66,9 @@ export function AttachmentStrip(props: AttachmentStripProps) {
               atom={atom}
               displayLabel={labelsByImageId.get(atom.id)}
               onRemove={onRemoveImage}
+              uploading={
+                atom.hash !== null && props.uploading?.has(atom.hash) === true
+              }
               onOpen={() => setViewer({ open: true, index })}
               fetcher={fetcher}
               sessionObjectUrl={sessionObjectUrl}

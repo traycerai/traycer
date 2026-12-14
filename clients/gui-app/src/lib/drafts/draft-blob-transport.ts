@@ -689,7 +689,13 @@ function joinBlobUploadInFlight(
   const flight = inFlightBlobUploads
     .get(hostId)
     ?.get(blobUploadKey(sha256, ownerUserId));
-  return flight?.lifetime === lifetime ? flight.result : null;
+  if (flight === undefined || !draftMirrorWriteIsCurrent(flight.lifetime))
+    return null;
+  if (flight.lifetime === lifetime) return flight.result;
+  // A Send may join its draft's transfer. The digest and owner match and
+  // both signals belong to the live Clear. Cancelling this waiter leaves
+  // the upload running for the draft that started it.
+  return untilAborted(flight.result, lifetime).catch(() => false);
 }
 
 /** Resolves `true` when the host acknowledged holding the digest. Never rejects. */

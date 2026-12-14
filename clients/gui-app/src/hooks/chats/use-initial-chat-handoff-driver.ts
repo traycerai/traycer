@@ -1,3 +1,4 @@
+import { sendTaskFollowUps } from "@/stores/home/task-follow-ups";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { consumeMainDraftHandBack } from "@/lib/persist/landing-sends-port";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
@@ -158,6 +159,20 @@ export function useInitialChatHandoffDriver(
       failedSendRestoration,
       deliveryMessageId,
     });
+    if (
+      handoff === null ||
+      step.kind === "consume" ||
+      handoff.status === "sending"
+    ) {
+      sendTaskFollowUps({
+        scope,
+        chatId: nodeId,
+        state,
+        sender,
+        acceptedId:
+          step.kind === "consume" ? (handoff?.messageId ?? null) : null,
+      });
+    }
     applyInitialChatHandoffStep({
       builtFrom: failedSendRestoration,
       draftAddress: { epicId: handle.epicId, chatId: nodeId },

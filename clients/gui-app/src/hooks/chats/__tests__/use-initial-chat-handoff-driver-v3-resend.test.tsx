@@ -37,6 +37,10 @@ import {
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { SEND_NOT_RECORDED_NOTICE_CODE } from "@/stores/chats/chat-queue-reconciler";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  clearTaskFollowUps,
+  transferTaskFollowUps,
+} from "@/stores/home/task-follow-ups";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -125,12 +129,15 @@ function noopChatStreamClientFactory(bridgeSupported: boolean) {
   });
 }
 
-function buildHandle(bridgeSupported: boolean): ChatSessionStoreHandle {
+function buildHandle(
+  bridgeSupported: boolean,
+  chatId: string,
+): ChatSessionStoreHandle {
   return createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: HOST_ID,
     epicId: EPIC_ID,
-    chatId: CHAT_ID,
+    chatId,
     userId: null,
     onAuthError: null,
     onProviderAuthError: null,
@@ -324,6 +331,7 @@ beforeEach(() => {
   useComposerDraftStore.setState({ drafts: {} });
   useWorktreeIntentStagingStore.getState().resetForTests();
   handles = [];
+  clearTaskFollowUps();
   resetDraftBlobTransportForTests();
   // `currentDraftBlobOwnerId()` reads `contextMetadata.userId` - NOT
   // `profile.userId`. Seeding the wrong one leaves the owner `null`, which
@@ -338,7 +346,91 @@ afterEach(() => {
   for (const handle of handles) handle.dispose();
   handles = [];
   useInitialChatHandoffStore.getState().resetForTests();
+  clearTaskFollowUps();
   resetDraftBlobTransportForTests();
+});
+
+describe("follow-ups queued during task creation", () => {
+  it("dispatches only on the first chat after its initial message is acknowledged", async () => {
+    registerWaitingChatHandoff(textDoc("first message"));
+    useInitialChatHandoffStore
+      .getState()
+      .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+    transferTaskFollowUps(
+      {
+        content: textDoc("first message"),
+        hostId: HOST_ID,
+        failed: false,
+        uploading: new Set<string>(),
+        input: "",
+        queued: [
+          {
+            text: "follow-up",
+            messageId: "follow-up-message",
+            clientActionId: "follow-up-action",
+          },
+        ],
+      },
+      {
+        hostId: HOST_ID,
+        userId: USER_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        messageId: "msg-1",
+        settings: SETTINGS,
+        accountContext: { type: "PERSONAL" },
+      },
+    );
+    const first = buildHandle(false, CHAT_ID);
+    const other = buildHandle(false, "another-chat");
+    handles.push(first, other);
+    markSnapshotLoadedAndActable(first, false);
+    markSnapshotLoadedAndActable(other, false);
+    const getDraftBlobBridgeSupported = (): boolean => false;
+    renderHook(() =>
+      useInitialChatHandoffDriver({
+        handle: other,
+        nodeId: "another-chat",
+        scope: SCOPE,
+        profileUserId: USER_ID,
+        getDraftBlobBridgeSupported,
+        isQueueEditOpen: () => false,
+      }),
+    );
+    mountDriver(first, () => false);
+    expect(first.store.getState().pendingUserMessages).toHaveLength(0);
+    expect(other.store.getState().pendingUserMessages).toHaveLength(0);
+
+    act(() => {
+      first.store.setState({
+        messages: [
+          {
+            role: "user",
+            messageId: "msg-1",
+            sender: { type: "user", userId: USER_ID },
+            message: {
+              kind: "user",
+              content: textDoc("first message"),
+              browserAnnotations: [],
+            },
+            timestamp: 1,
+            sessionAnchor: null,
+          },
+        ],
+      });
+    });
+    await waitFor(() => {
+      expect(
+        first.store
+          .getState()
+          .pendingUserMessages.map((message) => message.messageId),
+      ).toEqual(["follow-up-message"]);
+    });
+    expect(first.store.getState().pendingUserMessages[0]?.content).toEqual(
+      textDoc("follow-up"),
+    );
+    expect(other.store.getState().pendingUserMessages).toHaveLength(0);
+  });
 });
 
 describe("initial-chat-handoff driver: legacy v3 (fully-inlined) resend", () => {
@@ -346,7 +438,7 @@ describe("initial-chat-handoff driver: legacy v3 (fully-inlined) resend", () => 
     const content = b64ImageContent();
     registerWaitingChatHandoff(content);
 
-    const handle = buildHandle(false);
+    const handle = buildHandle(false, CHAT_ID);
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, false);
 
@@ -378,7 +470,7 @@ describe("initial-chat-handoff driver: legacy v3 (fully-inlined) resend", () => 
 describe("initial-chat-handoff driver: a handoff finishes only as the account that registered it", () => {
   it("does not send while the host's context is another account's, and sends as the owner under its own", () => {
     registerWaitingChatHandoff(textDoc("hello"));
-    const handle = buildHandle(false);
+    const handle = buildHandle(false, CHAT_ID);
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, false);
 
@@ -423,7 +515,7 @@ describe("initial-chat-handoff driver: hash-first resend", () => {
     expect(confirmed).toEqual([hash]);
     registerWaitingChatHandoff(byHashImageDoc(hash));
 
-    const handle = buildHandle(true);
+    const handle = buildHandle(true, CHAT_ID);
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, true);
 
@@ -450,7 +542,7 @@ describe("initial-chat-handoff driver: hash-first resend", () => {
     expect(confirmed).toEqual([hash]);
     registerWaitingChatHandoff(byHashImageDoc(hash));
 
-    const handle = buildHandle(false);
+    const handle = buildHandle(false, CHAT_ID);
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, false);
 
@@ -473,7 +565,7 @@ describe("initial-chat-handoff driver: hash-first resend", () => {
     const hash = await putAndEnd(startImageWrite(), pngBytes());
     registerWaitingChatHandoff(byHashImageDoc(hash));
 
-    const handle = buildHandle(true);
+    const handle = buildHandle(true, CHAT_ID);
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, true);
 
@@ -509,7 +601,7 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
   }
 
   it("goes into an empty composer when no queue edit is open", () => {
-    const handle = buildHandle(false);
+    const handle = buildHandle(false, CHAT_ID);
     handles.push(handle);
     seedReturnedDraft(handle);
 
@@ -527,7 +619,7 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
   });
 
   it("is kept as a last copy, and the composer left alone, while a queue edit is open", () => {
-    const handle = buildHandle(false);
+    const handle = buildHandle(false, CHAT_ID);
     handles.push(handle);
     seedReturnedDraft(handle);
 
@@ -598,7 +690,7 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
   }
 
   it("is stated, not adopted, when another pane of the chat holds the edit", () => {
-    const handle = buildHandle(false);
+    const handle = buildHandle(false, CHAT_ID);
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, false);
     renderPanes({ edit: EDIT }, handle);
@@ -611,7 +703,7 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
   });
 
   it("is stated, not adopted, when the edit begins in the same commit as the return", () => {
-    const handle = buildHandle(false);
+    const handle = buildHandle(false, CHAT_ID);
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, false);
     const view = renderPanes({ edit: null }, handle);
@@ -625,7 +717,7 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
   });
 
   it("is put in the chat's composer by neither of two drivers once one has stated it", () => {
-    const handle = buildHandle(false);
+    const handle = buildHandle(false, CHAT_ID);
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, false);
     const getDraftBlobBridgeSupported = (): boolean => false;

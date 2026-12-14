@@ -24,7 +24,8 @@ interface ComposerImageSource {
 
 export interface ImageAttachmentChipProps extends ComposerImageSource {
   displayLabel: ImageAttachmentDisplayLabel | undefined;
-  onRemove: (id: string) => void;
+  onRemove: ((id: string) => void) | null;
+  readonly uploading?: boolean;
   /** Opens the strip's viewer at this image. */
   onOpen: () => void;
 }
@@ -108,26 +109,35 @@ export function ImageAttachmentChip(props: ImageAttachmentChipProps) {
           )}
         </button>
       </TooltipWrapper>
-      <Button
-        type="button"
-        size="icon"
-        variant="secondary"
-        aria-label={`Remove ${label.ariaLabel}`}
-        onPointerDown={(event) => {
-          event.stopPropagation();
-        }}
-        onMouseDown={(event) => {
-          event.stopPropagation();
-        }}
-        onClick={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          onRemove(atom.id);
-        }}
-        className="absolute right-0.5 top-0.5 z-10 size-4 rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
-      >
-        <X className="size-3" aria-hidden />
-      </Button>
+      {props.uploading === true ? (
+        <span
+          role="progressbar"
+          aria-label={`Uploading ${label.ariaLabel}`}
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-1 animate-pulse bg-primary"
+        />
+      ) : null}
+      {onRemove === null ? null : (
+        <Button
+          type="button"
+          size="icon"
+          variant="secondary"
+          aria-label={`Remove ${label.ariaLabel}`}
+          onPointerDown={(event) => {
+            event.stopPropagation();
+          }}
+          onMouseDown={(event) => {
+            event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onRemove(atom.id);
+          }}
+          className="absolute right-0.5 top-0.5 z-10 size-4 rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+        >
+          <X className="size-3" aria-hidden />
+        </Button>
+      )}
     </div>
   );
 }
