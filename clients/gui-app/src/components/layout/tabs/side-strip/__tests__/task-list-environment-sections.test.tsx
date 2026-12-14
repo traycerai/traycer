@@ -36,7 +36,6 @@ import {
   mine,
   mineFactory,
   openTabs,
-  openMenu,
   resetWorld,
   rowsOf,
   sectionKeys,
@@ -149,7 +148,7 @@ describe("the task list's environment sections", () => {
       screen.queryByRole("button", { name: /^Personal, \d+ open$/ }),
     ).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "New in Personal" }),
+      screen.queryByRole("button", { name: "New task in Personal" }),
     ).toBeNull();
     expect(rowsOf("personal").map(([, id]) => id)).toEqual([
       "tab-epic-a",
@@ -167,7 +166,7 @@ describe("the task list's environment sections", () => {
       within(team).getByRole("button", { name: "acme, 0 open" }),
     ).toBeTruthy();
     expect(
-      within(team).getByRole("button", { name: "New in acme" }),
+      within(team).getByRole("button", { name: "New task in acme" }),
     ).toBeTruthy();
     expect(team.querySelector("[data-strip-lane]")).toBeNull();
   });
@@ -181,13 +180,10 @@ describe("the task list's environment sections", () => {
     expect(
       within(group).getByRole("button", { name: "Ada's Mac, 0 open" }),
     ).toBeTruthy();
-    expect(
-      within(group).queryByRole("button", { name: /^New in / }),
-    ).toBeNull();
-
     fireEvent.click(
       within(group).getByRole("button", { name: "New task in Ada's Mac" }),
     );
+    expect(screen.queryByRole("menu")).toBeNull();
 
     const draft = useLandingDraftStore.getState().drafts.at(-1);
     expect(draft?.intro).toMatchObject({
@@ -402,30 +398,30 @@ describe("folding a section", () => {
 });
 
 describe("the + of a section", () => {
-  it("opens a menu named for the section whose New task starts a task in that environment, and whose New factory starts a factory there", async () => {
-    openTabs([epicTab("a")], [mine("a")], "a");
-    await renderList();
+  it.each([
+    { heading: "Personal", environmentId: "personal", bucket: "personal" },
+    { heading: "acme", environmentId: TEAM.environmentId, bucket: "team" },
+  ] as const)(
+    "starts a task in $heading with one click and opens no menu",
+    async ({ heading, environmentId, bucket }) => {
+      openTabs([epicTab("a")], [mine("a")], "a");
+      await renderList();
 
-    openMenu(screen.getByRole("button", { name: "New in acme" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "New task" }));
-    expect(useLandingDraftStore.getState().drafts.at(-1)?.intro).toMatchObject({
-      kind: "task",
-      environment: { id: TEAM.environmentId, bucket: "team" },
-    });
-  });
+      fireEvent.click(
+        screen.getByRole("button", { name: `New task in ${heading}` }),
+      );
 
-  it("starts a factory in the section's environment from New factory", async () => {
-    openTabs([epicTab("a")], [mine("a")], "a");
-    await renderList();
-
-    openMenu(screen.getByRole("button", { name: "New in acme" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "New factory" }));
-
-    expect(useLandingDraftStore.getState().drafts.at(-1)?.intro).toMatchObject({
-      kind: "factory",
-      environment: { id: TEAM.environmentId, bucket: "team" },
-    });
-  });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(screen.queryAllByRole("menuitem")).toEqual([]);
+      expect(screen.queryByText("New factory")).toBeNull();
+      expect(
+        useLandingDraftStore.getState().drafts.at(-1)?.intro,
+      ).toMatchObject({
+        kind: "task",
+        environment: { id: environmentId, bucket },
+      });
+    },
+  );
 
   it("unfolds the section it starts something in", async () => {
     openTabs([epicTab("a")], [mine("a")], "a");
@@ -434,8 +430,7 @@ describe("the + of a section", () => {
     });
     await renderList();
 
-    openMenu(screen.getByRole("button", { name: "New in acme" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "New task" }));
+    fireEvent.click(screen.getByRole("button", { name: "New task in acme" }));
 
     expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([
       "personal",
@@ -463,8 +458,7 @@ describe("the + of a section", () => {
     await renderList();
     expect(rowsOf("personal")).toHaveLength(1);
 
-    openMenu(screen.getByRole("button", { name: "New in acme" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "New task" }));
+    fireEvent.click(screen.getByRole("button", { name: "New task in acme" }));
 
     const intro = () =>
       useLandingDraftStore.getState().drafts.find((d) => d.id === draftId)
@@ -486,26 +480,12 @@ describe("the + of a section in the phone's drawer", () => {
     useMobileNavStore.getState().setOpen(false);
   });
 
-  it("closes the drawer when New task is chosen, and not before", async () => {
+  it("closes the drawer when a section's + is clicked", async () => {
     await renderListInDrawer();
 
-    openMenu(screen.getByRole("button", { name: "New in acme" }));
-    await screen.findByRole("menuitem", { name: "New task" });
-    expect(useMobileNavStore.getState().open).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "New task in acme" }));
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "New task" }));
-
-    expect(useMobileNavStore.getState().open).toBe(false);
-  });
-
-  it("closes the drawer when New factory is chosen", async () => {
-    await renderListInDrawer();
-
-    openMenu(screen.getByRole("button", { name: "New in acme" }));
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "New factory" }),
-    );
-
+    expect(screen.queryByRole("menu")).toBeNull();
     expect(useMobileNavStore.getState().open).toBe(false);
   });
 
@@ -521,12 +501,14 @@ describe("the + of a section in the phone's drawer", () => {
 
   it("closes it also when the draft opened is the one already shown", async () => {
     await renderListInDrawer();
-    openMenu(screen.getByRole("button", { name: "New in Personal" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "New task" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "New task in Personal" }),
+    );
     useMobileNavStore.getState().setOpen(true);
 
-    openMenu(screen.getByRole("button", { name: "New in Personal" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "New task" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "New task in Personal" }),
+    );
 
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
     expect(useMobileNavStore.getState().open).toBe(false);
@@ -535,8 +517,7 @@ describe("the + of a section in the phone's drawer", () => {
   it("does not touch the drawer outside it", async () => {
     await renderList();
 
-    openMenu(screen.getByRole("button", { name: "New in acme" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "New task" }));
+    fireEvent.click(screen.getByRole("button", { name: "New task in acme" }));
     fireEvent.click(
       screen.getByRole("button", { name: "New task in Ada's Mac" }),
     );

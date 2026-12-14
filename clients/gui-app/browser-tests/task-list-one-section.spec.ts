@@ -53,7 +53,7 @@ async function expectOneSection(page: Page): Promise<void> {
   await expect(headings(page)).toHaveCount(0);
   await expect(rowNew(page)).toBeVisible();
   await expect(
-    rowNew(page).getByRole("button", { name: "New in Personal" }),
+    rowNew(page).getByRole("button", { name: "New task in Personal" }),
   ).toBeVisible();
 }
 
