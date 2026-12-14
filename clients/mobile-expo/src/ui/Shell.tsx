@@ -3,7 +3,7 @@ import { type InitialWorkspace, saveOpenTasks } from "./openTasks";
 import { ChatHost } from "./ChatHost";
 import { ChatIdentity } from "./ChatIdentity";
 import Feather from "@expo/vector-icons/Feather";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
   AppState,
@@ -71,6 +71,17 @@ export function Shell({
   const page = trail.pages[trail.index];
   const [dialog, show] = useState<Dialog>(null);
   const [tabs, setTabs] = useState(initial.tabs);
+  const [tabsEdited, editTabs] = useState(false);
+  const [unresolved, setUnresolved] = useState<readonly string[]>(
+    initial.unresolved ?? [],
+  );
+  const recover = useCallback(
+    (tasks: readonly Task[], remaining: readonly string[]) => {
+      setUnresolved(remaining);
+      setTabs((prev) => mergeRows(prev, tasks));
+    },
+    [],
+  );
   const [excluded, exclude] = useState<string[]>([]);
   const focus = trail.pages
     .slice(0, trail.index + 1)
@@ -81,16 +92,11 @@ export function Shell({
         (entry.type === "create" && entry.kind === "task"),
     );
   useEffect(() => {
-    // Reading an old tab can fail temporarily while the host wakes. Do not
-    // erase it with the fallback composer before the user navigates.
-    if (
-      focus &&
-      (!initial.preserveUntilNavigation ||
-        focus !== initial.page ||
-        tabs !== initial.tabs)
-    )
-      saveOpenTasks(computer, tabs, focus);
-  }, [computer, tabs, focus, initial]);
+    // A restore or background repair is never a user edit. Do not overwrite
+    // saved tabs if a cold host returned a partial list or a fallback draft.
+    if (focus && (focus !== initial.page || tabsEdited))
+      saveOpenTasks(computer, tabs, focus, unresolved);
+  }, [computer, tabs, focus, initial, unresolved, tabsEdited]);
   const [opened, setOpened] = useState(() => {
     const entries = new Map<string, readonly Chat[]>();
     if (initial.page.type === "task" && initial.page.chat)
@@ -189,6 +195,10 @@ export function Shell({
     show("task");
   }
   function display(item: Task, selected: Chat | null, section: Panel) {
+    editTabs(true);
+    setUnresolved((ids) =>
+      ids.includes(item.id) ? ids.filter((id) => id !== item.id) : ids,
+    );
     setTabs((rows) => mergeRows(rows, [item]));
     if (selected)
       setOpened((prev) =>
@@ -245,6 +255,7 @@ export function Shell({
   }
   function close(item: Task) {
     dismiss();
+    editTabs(true);
     setTabs((prev) => prev.filter((t) => t.id !== item.id));
     setOpened((prev) => {
       const next = new Map(prev);
@@ -372,6 +383,8 @@ export function Shell({
           <Sidebar
             computer={computer}
             tabs={tabs}
+            unresolved={unresolved}
+            recover={recover}
             excluded={excluded}
             exclude={exclude}
             current={task?.id ?? null}

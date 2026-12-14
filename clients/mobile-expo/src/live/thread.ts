@@ -1,3 +1,17 @@
+import {
+  applyIndexChange,
+  applyRangeResponse,
+  applySkeletonChunk,
+  applyWindowedSnapshot,
+  emptyTranscriptWindow,
+  EAGER_TAIL_ROW_COUNT,
+  evictTranscriptWindowToBudget,
+  planTranscriptHydration,
+  spanMessages,
+  spanEvents,
+  TRANSCRIPT_WINDOW_MAX_BYTES,
+  type TranscriptWindow,
+} from "../../../gui-app/src/stores/chats/transcript-window";
 import { resolveSubmitDeliveryPolicy } from "../../../gui-app/src/lib/chats/resolve-steer-submit";
 import { decideSteerSettings } from "../../../gui-app/src/lib/chats/decide-steer-settings";
 import { chatSubscribeHostHandlesPersonReaction } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
@@ -20,10 +34,7 @@ import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-inp
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { chatRunSettingsStrictSchema } from "@traycer/protocol/persistence/epic/foundation";
 import type { Conversation, Thread } from "../client";
-import type {
-  OpenChatEvent,
-  OpenMessage,
-} from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type { OpenChatRangeResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { Transcript } from "./transcript";
 
@@ -205,6 +216,27 @@ export function openThread(
   const deciding = new Map<string, string>();
   let pending: PendingSend | null = null;
   let windowId = 0;
+  let history = emptyTranscriptWindow();
+  // The desktop window owns the stream's row identities, coverage and revision.
+  // Transcript keeps lightweight bubbles after older record bodies are evicted.
+  function seat(next: TranscriptWindow) {
+    history = evictTranscriptWindowToBudget(
+      next,
+      TRANSCRIPT_WINDOW_MAX_BYTES,
+      null,
+      [],
+    );
+  }
+  function recentGap(start: number) {
+    return planTranscriptHydration(
+      history,
+      {
+        fromOrdinal: Math.max(start, history.rowCount - EAGER_TAIL_ROW_COUNT),
+        toOrdinal: history.rowCount,
+      },
+      [],
+    );
+  }
   function reactionsAvailable() {
     return (
       !!hostSettings &&
@@ -215,17 +247,25 @@ export function openThread(
   }
   function publish(patch: Partial<Conversation>): void {
     if (closed) return;
-    state = { ...state, ...patch };
+    // Keep the last complete frame while the initial window is in flight.
+    // A delta, queue update or auxiliary snapshot must not expose a half turn.
+    const syncing =
+      page?.opening === true || (resyncing && state.syncing === true);
+    state = {
+      ...state,
+      ...patch,
+      syncing,
+      messages: syncing ? state.messages : (patch.messages ?? state.messages),
+    };
     if (state.status !== "ready" || state.readOnly) state.approvals = [];
     onChange(state);
   }
   interface Page {
+    opening: boolean;
     epoch: number;
-    fromOrdinal: number;
     toOrdinal: number;
     next: number;
-    records: OpenMessage[];
-    events: OpenChatEvent[];
+    parts: OpenChatRangeResponse[];
     requestId: string;
   }
   let page: Page | null = null;
@@ -236,13 +276,14 @@ export function openThread(
     if (pageTimer !== null) clearTimeout(pageTimer);
     pageTimer = null;
   }
+  function failPage() {
+    cancelPage();
+    publish({ earlier: "failed", messages: transcript.messages() });
+  }
   function sendRange(current: Page) {
     current.requestId = "history-" + ++pageSequence;
     if (pageTimer !== null) clearTimeout(pageTimer);
-    pageTimer = setTimeout(() => {
-      cancelPage();
-      publish({ earlier: "failed" });
-    }, 15000);
+    pageTimer = setTimeout(failPage, 15000);
     stream.requestTranscriptRange({
       requestId: current.requestId,
       epoch: current.epoch,
@@ -251,27 +292,33 @@ export function openThread(
       maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
     });
   }
-  function loadEarlier() {
-    if (closed || !hasSnapshot || state.status !== "ready" || page) return;
+  function preparePage(opening: boolean) {
     const bounds = transcript.earlier();
-    if (!bounds) return;
+    if (!bounds) return null;
+    const gap = opening ? recentGap(0) : null;
+    if (opening && (!gap || gap.fromOrdinal > bounds.toOrdinal)) return null;
+    // The shared planner uses a half-open interval. loadRange includes its end.
+    const fromOrdinal = gap?.fromOrdinal ?? bounds.fromOrdinal;
     page = {
-      ...bounds,
+      epoch: bounds.epoch,
+      toOrdinal: bounds.toOrdinal,
+      opening,
       requestId: "",
-      next: bounds.fromOrdinal,
-      records: [],
-      events: [],
+      next: fromOrdinal,
+      parts: [],
     };
+    return page;
+  }
+  function loadEarlier() {
+    if (closed || !hasSnapshot || state.status !== "ready" || page || resyncing)
+      return;
+    const request = preparePage(false);
+    if (!request) return;
     publish({ earlier: "loading" });
-    sendRange(page);
+    sendRange(request);
   }
   // A held stream may resume without replaying the body that changed while
-  // iOS suspended the app. A revision gap needs a fresh index. For an
-  // ordinary index update without a live body, read only the changed span.
-  let epoch = -1;
-  let revision = 0;
-  let count = 0;
-  let hasLiveWrite = false;
+  // iOS suspended the app. A revision gap needs a fresh index.
   let resyncing = false;
   let catchUp: { id: string; from: number; to: number; stale: boolean } | null =
     null;
@@ -296,13 +343,11 @@ export function openThread(
     }, 15000);
     stream.requestResnapshot();
   }
-  function changed() {
-    hasLiveWrite = true;
-    if (catchUp) catchUp.stale = true;
-  }
+
   function readMissing(from: number, to: number) {
     if (resyncing || from > to) return;
     if (catchUp) {
+      if (catchUp.from <= from && catchUp.to >= to) return;
       from = Math.min(catchUp.from, from);
       to = Math.max(catchUp.to, to);
     }
@@ -316,7 +361,7 @@ export function openThread(
     catchUpTimer = setTimeout(refresh, 15000);
     stream.requestTranscriptRange({
       requestId: id,
-      epoch,
+      epoch: history.epoch,
       fromOrdinal: from,
       toOrdinal: to,
       maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
@@ -443,47 +488,68 @@ export function openThread(
           chat.hostId !== hostId ||
           chat.id !== chatId
         ) {
+          cancelPage();
           publish({
             status: "closed",
             working: false,
+            messages: [],
             error: "This chat is unavailable.",
           });
           thread.close();
           return;
         }
-        if (
-          snapshot.indexRevision !== null &&
-          epoch === snapshot.transcriptEpoch &&
-          hasSnapshot
-        ) {
-          if (snapshot.indexRevision < revision) return;
-          if (
-            snapshot.indexRevision > revision ||
-            snapshot.rowCount !== count
-          ) {
-            refresh();
-            return;
-          }
+        // A fresh subscription can start with the same numeric epoch. Its
+        // previous range coverage no longer proves we hold those messages.
+        const before = hasSnapshot ? history : emptyTranscriptWindow();
+        const next = applyWindowedSnapshot(
+          before,
+          {
+            epoch: snapshot.transcriptEpoch,
+            rowCount: snapshot.rowCount,
+            indexRevision: snapshot.indexRevision,
+            tail: snapshot.tail,
+          },
+          activeTurn?.turnId ?? null,
+          null,
+        );
+        if (next === before) return;
+        seat(next);
+        if (next.invalidated) {
+          refresh();
+          return;
         }
-        if (!transcript.snapshot(snapshot)) return;
-        if (
+        const disconnectedTail = snapshot.tail.fromOrdinal > before.rowCount;
+        const rebuild =
+          disconnectedTail ||
+          !hasSnapshot ||
           snapshot.indexRevision === null ||
-          epoch !== snapshot.transcriptEpoch
-        ) {
+          before.epoch !== next.epoch;
+        const replace =
+          disconnectedTail ||
+          !hasSnapshot ||
+          before.epoch !== next.epoch ||
+          next.rowCount < before.rowCount ||
+          (snapshot.indexRevision === null &&
+            snapshot.tail.fromOrdinal === 0) ||
+          before.invalidated;
+        transcript.snapshot(snapshot, replace);
+        if (rebuild) {
           resetSync();
-          windowId++;
-          hasLiveWrite = false;
-        }
-        epoch = snapshot.transcriptEpoch;
-        revision = snapshot.indexRevision ?? 0;
-        count = snapshot.rowCount;
-        if (
-          page &&
-          (page.epoch !== snapshot.transcriptEpoch ||
-            snapshot.indexRevision === null ||
-            page.toOrdinal !== transcript.earlier()?.toOrdinal)
-        )
           cancelPage();
+          windowId++;
+        } else if (page && page.toOrdinal !== transcript.earlier()?.toOrdinal) {
+          cancelPage();
+        }
+        const bubbles = transcript.messages();
+        const opening =
+          !page && (rebuild || state.syncing) ? preparePage(true) : null;
+        // A complete exchange can render while the older portion loads.
+        if (
+          opening &&
+          bubbles.some((m) => m.role === "user" && !m.delivery) &&
+          bubbles.some((m) => m.role === "assistant")
+        )
+          opening.opening = false;
         canAct = access.canAct && access.role === "owner";
         const blocked =
           !canAct ||
@@ -525,7 +591,7 @@ export function openThread(
           status: "ready",
           windowId,
           reactions: !blocked && reactionsAvailable(),
-          messages: transcript.messages(),
+          messages: bubbles,
           earlier: page ? "loading" : transcript.earlier() ? "available" : null,
           settings,
           working: snapshot.runStatus !== "idle",
@@ -533,6 +599,7 @@ export function openThread(
           readOnly: blocked,
           error: blocked ? readOnly : null,
         });
+        if (opening) sendRange(opening);
       },
       onPersonWriteChanged(frame) {
         if (!matches(frame) || !hasSnapshot) return;
@@ -557,7 +624,6 @@ export function openThread(
         if (!matches(frame) || !hasSnapshot) return;
         if (frame.event.type === "error") publish({ error: chatError });
         if (transcript.delta(frame.event)) {
-          changed();
           publish({ messages: transcript.messages() });
         }
       },
@@ -565,7 +631,6 @@ export function openThread(
         if (!matches(frame) || !hasSnapshot) return;
         if (pending?.messageId === frame.message.messageId)
           pending.finish(null);
-        changed();
         transcript.accept(frame.message);
         publish({ messages: transcript.messages() });
       },
@@ -600,40 +665,39 @@ export function openThread(
         publish({ error: chatError });
       },
       onIndexChanged(frame) {
-        if (!matches(frame) || !hasSnapshot || resyncing || frame.epoch < epoch)
-          return;
-        const appended = frame.changes.reduce(
-          (n, c) => n + (c.type === "appended" ? c.entries.length : 0),
-          0,
-        );
+        if (!matches(frame) || !hasSnapshot || resyncing) return;
+        const next = applyIndexChange(history, {
+          ...frame,
+          activeTurnId: activeTurn?.turnId ?? null,
+        });
+        if (next === history) return;
+        const pendingRead = catchUp;
         if (
-          frame.epoch !== epoch ||
-          frame.indexRevision !== revision + 1 ||
-          frame.rowCount !== count + appended ||
-          frame.changes.some((c) => c.type === "reindexed")
-        ) {
+          pendingRead &&
+          frame.changes.some(
+            (c) =>
+              c.type === "updated" &&
+              c.entries.some(
+                ({ ordinal }) =>
+                  ordinal >= pendingRead.from && ordinal <= pendingRead.to,
+              ),
+          )
+        )
+          pendingRead.stale = true;
+        seat(next);
+        if (next.invalidated) {
           refresh();
           return;
         }
-        const first = count;
-        count = frame.rowCount;
-        revision = frame.indexRevision;
-        // Most index frames echo an update already applied via the live stream.
-        // A frame without that companion is the only signal of a missed body.
-        if (!hasLiveWrite) {
-          let from = appended ? first : count;
-          let to = appended ? count - 1 : -1;
-          for (const c of frame.changes) {
-            if (c.type !== "updated") continue;
-            for (const { ordinal } of c.entries) {
-              if (ordinal <= (transcript.earlier()?.toOrdinal ?? -1)) continue;
-              from = Math.min(from, ordinal);
-              to = Math.max(to, ordinal);
-            }
-          }
-          readMissing(from, to);
-        }
-        hasLiveWrite = false;
+        // A live token can accompany an unrelated append in the same frame.
+        // Check which rows really lack bodies instead of skipping the frame.
+        const previous = transcript.earlier()?.toOrdinal ?? -1;
+        const gap = recentGap(previous + 1);
+        if (gap)
+          readMissing(
+            Math.max(previous + 1, gap.fromOrdinal),
+            gap.toOrdinal - 1,
+          );
       },
       readSkeletonResume: () => null,
       onSnapshot(frame) {
@@ -645,7 +709,11 @@ export function openThread(
         });
         thread.close();
       },
-      onSkeletonChunk: ignore,
+      onSkeletonChunk(frame) {
+        if (!matches(frame) || !hasSnapshot || resyncing) return;
+        history = applySkeletonChunk(history, frame.chunk);
+        if (history.invalidated) refresh();
+      },
       onRange(frame) {
         const { range } = frame;
         if (
@@ -658,7 +726,7 @@ export function openThread(
           resetSync();
           const next = range.fromOrdinal + range.rowIds.length;
           if (
-            epoch !== range.epoch ||
+            history.epoch !== range.epoch ||
             range.fromOrdinal !== request.from ||
             next <= request.from ||
             next > request.to + 1 ||
@@ -671,7 +739,22 @@ export function openThread(
             readMissing(request.from, request.to);
             return;
           }
-          for (const record of range.messages) transcript.accept(record);
+          seat(
+            applyRangeResponse(
+              history,
+              range,
+              activeTurn?.turnId ?? null,
+              null,
+            ),
+          );
+          if (history.invalidated) {
+            refresh();
+            return;
+          }
+          for (const record of range.messages)
+            transcript.accept(
+              history.records.messages.get(record.messageId)?.record ?? record,
+            );
           for (const event of range.events) transcript.notice(event);
           publish({ messages: transcript.messages() });
           if (next <= request.to) readMissing(next, request.to);
@@ -692,19 +775,43 @@ export function openThread(
           next > page.toOrdinal + 1 ||
           range.incompleteRowIds?.length
         ) {
-          cancelPage();
-          publish({ earlier: "failed" });
+          failPage();
           return;
         }
-        page.records.push(...range.messages);
-        page.events.push(...range.events);
+        page.parts.push(range);
         if (next <= page.toOrdinal) {
           page.next = next;
           sendRange(page);
           return;
         }
-        transcript.prepend(page.fromOrdinal, page.records);
-        for (const event of page.events) transcript.notice(event);
+        // Commit all fragments together. An interrupted read must not make
+        // the planner skip a prefix that the phone never actually displayed.
+        let joined = history;
+        for (const part of page.parts) {
+          joined = applyRangeResponse(
+            joined,
+            part,
+            activeTurn?.turnId ?? null,
+            null,
+          );
+          if (joined.invalidated) {
+            refresh();
+            return;
+          }
+        }
+        // The new tail may jump past messages sent while iOS slept. Walk
+        // backward only over contiguous, current spans, including the prefix
+        // we retained from before suspension. Never bridge an unread hole.
+        let cursor = page.toOrdinal + 1;
+        for (const span of [...joined.spans].reverse()) {
+          if (span.fromOrdinal >= cursor) continue;
+          if (span.fromOrdinal + span.rowIds.length < cursor) break;
+          transcript.prepend(span.fromOrdinal, spanMessages(joined, span));
+          for (const event of spanEvents(joined, span))
+            transcript.notice(event);
+          cursor = span.fromOrdinal;
+        }
+        seat(joined);
         cancelPage();
         publish({
           messages: transcript.messages(),

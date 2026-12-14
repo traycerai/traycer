@@ -89,10 +89,7 @@ export function Workspace({
             setConnection({
               hostId,
               client,
-              initial:
-                !target && saved && saved.host !== hostId
-                  ? { ...initial, preserveUntilNavigation: true }
-                  : initial,
+              initial,
             });
         } catch {
           // An unavailable saved tab shouldn't gate access to a new task.
@@ -103,7 +100,7 @@ export function Workspace({
               initial: {
                 tabs: [],
                 page: resumePage([], null, []),
-                preserveUntilNavigation: true,
+                unresolved: saved?.host === hostId ? saved.ids : [],
               },
             });
         }

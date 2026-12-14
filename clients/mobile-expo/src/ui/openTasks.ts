@@ -15,9 +15,50 @@ export function loadSession(userId: string | null) {
 }
 
 export interface InitialWorkspace {
-  preserveUntilNavigation?: boolean;
+  unresolved?: readonly string[];
   tabs: readonly Task[];
   page: Page;
+}
+
+export async function readOpenTasks(
+  remote: NonNullable<ComputerClient["remote"]>,
+  ids: readonly string[],
+) {
+  // Revalidate every tab, including older tasks beyond the first History page.
+  const result = await remote.session.sendUnary(
+    "epic.getTaskContexts",
+    { taskIds: [...ids] },
+    null,
+    remote.signal,
+    null,
+    undefined,
+    false,
+    null,
+  );
+  const unresolved: string[] = [];
+  const tabs = ids.flatMap((id): Task[] => {
+    const row = result.tasks[id];
+    if (!row || row.status === "unknown") {
+      if (
+        row?.reason !== "denied" &&
+        row?.reason !== "not-found-or-not-permitted"
+      )
+        unresolved.push(id);
+      return [];
+    }
+    if (row.status !== "found" || row.task.epic?.light?.id !== id) return [];
+    const task = taskFromRow(
+      {
+        ...row.task,
+        ...result.taskKindByTaskId?.[id],
+        home: result.localHomedTaskIds?.includes(id) ? "local" : undefined,
+        recentAt: result.recentAtByTaskId?.[id],
+      },
+      remote.hostId,
+    );
+    return task ? [task] : [];
+  });
+  return { tabs, unresolved };
 }
 
 export async function restoreWorkspace(
@@ -35,37 +76,18 @@ export async function restoreWorkspace(
     !saved.ids.length
   )
     return { tabs: [], page: fresh };
-  // Revalidate every tab, including older tasks beyond the first History page.
-  const result = await remote.session.sendUnary(
-    "epic.getTaskContexts",
-    { taskIds: saved.ids },
-    null,
-    remote.signal,
-    null,
-    undefined,
-    false,
-    null,
-  );
-  const tabs = saved.ids.flatMap((id): Task[] => {
-    const row = result.tasks[id];
-    if (row?.status !== "found" || row.task.epic?.light?.id !== id) return [];
-    const task = taskFromRow(
-      {
-        ...row.task,
-        ...result.taskKindByTaskId?.[id],
-        home: result.localHomedTaskIds?.includes(id) ? "local" : undefined,
-        recentAt: result.recentAtByTaskId?.[id],
-      },
-      remote.hostId,
-    );
-    return task ? [task] : [];
-  });
+  const { tabs, unresolved } = await readOpenTasks(remote, saved.ids);
   const focus = saved.focus;
-  const chats =
-    focus?.chatId && tabs.some((t) => t.id === focus.taskId)
-      ? await computer.chats(focus.taskId)
-      : [];
-  return { tabs, page: resumePage(tabs, focus, chats) };
+  if (focus?.chatId && tabs.some((t) => t.id === focus.taskId)) {
+    try {
+      const chats = await computer.chats(focus.taskId);
+      return { tabs, page: resumePage(tabs, focus, chats), unresolved };
+    } catch {
+      // Chat discovery can fail after task access has already been checked.
+      return { tabs, page: fresh, unresolved };
+    }
+  }
+  return { tabs, page: resumePage(tabs, focus, []), unresolved };
 }
 
 // Never persist chat content or run a creation action when resuming a tab.
@@ -75,6 +97,7 @@ export function saveOpenTasks(
   computer: ComputerClient,
   tabs: readonly Task[],
   page: Page,
+  unresolved: readonly string[],
 ) {
   const { remote } = computer;
   if (!remote) return;
@@ -86,7 +109,9 @@ export function saveOpenTasks(
           panel: page.panel,
         }
       : null;
-  const ids = tabs.map((t) => t.id).filter((id) => id !== focus?.taskId);
+  const ids = [...new Set([...unresolved, ...tabs.map((t) => t.id)])].filter(
+    (id) => id !== focus?.taskId,
+  );
   if (focus) ids.push(focus.taskId);
   const saved: Saved = {
     account: remote.userId,

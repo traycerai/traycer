@@ -20,6 +20,7 @@ import {
 } from "../../../gui-app/src/components/layout/tabs/side-strip/task-list-grouping";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { request } from "./create/creation";
+import { readOpenTasks } from "./openTasks";
 import { listHistory } from "../live/tasks";
 import { Button, Choices, layout } from "./parts";
 import {
@@ -34,6 +35,8 @@ import { Mascot } from "./Mascot";
 interface Props {
   computer: ComputerClient;
   tabs: readonly Task[];
+  unresolved: readonly string[];
+  recover: (tasks: readonly Task[], remaining: readonly string[]) => void;
   excluded: string[];
   exclude: (ids: string[]) => void;
   current: string | null;
@@ -159,6 +162,7 @@ export function Sidebar(props: Props) {
     };
   }, [computer]);
   const { remote } = computer;
+  const { unresolved, recover } = props;
   useEffect(() => {
     let active = true;
     async function load() {
@@ -168,14 +172,22 @@ export function Sidebar(props: Props) {
         setLoading(false);
         return;
       }
-      const [environments, history] = await Promise.allSettled([
+      const [environments, history, repair] = await Promise.allSettled([
         request(remote, "environment.list", {}),
         listHistory(remote, {}),
+        unresolved.length ? readOpenTasks(remote, unresolved) : null,
       ]);
       if (!active) return;
       if (environments.status === "fulfilled")
         setDirectory(environments.value.environments);
       if (history.status === "fulfilled") setListed(history.value.tasks);
+      if (
+        repair.status === "fulfilled" &&
+        repair.value &&
+        repair.value.unresolved.length < unresolved.length
+      ) {
+        recover(repair.value.tabs, repair.value.unresolved);
+      }
       setFailedList(
         history.status === "rejected" || environments.status === "rejected",
       );
@@ -185,7 +197,7 @@ export function Sidebar(props: Props) {
     return () => {
       active = false;
     };
-  }, [remote, refresh]);
+  }, [remote, refresh, unresolved, recover]);
   const viewerId = remote?.userId ?? "sample";
   const environments = taskListEnvironments(directory, [
     { hostId: remote?.hostId ?? "sample", label: computer.name },
@@ -381,18 +393,22 @@ export function Sidebar(props: Props) {
             >
               {group.heading}
             </Text>
-            {!group.factories.length && !group.tasks.length && !loading && (
-              <Text
-                style={{
-                  marginHorizontal: 12,
-                  marginTop: 6,
-                  fontSize: 14,
-                  color: colors.muted,
-                }}
-              >
-                No open tasks
-              </Text>
-            )}
+            {!group.factories.length &&
+              !group.tasks.length &&
+              !loading &&
+              !failedList &&
+              !unresolved.length && (
+                <Text
+                  style={{
+                    marginHorizontal: 12,
+                    marginTop: 6,
+                    fontSize: 14,
+                    color: colors.muted,
+                  }}
+                >
+                  No open tasks
+                </Text>
+              )}
             {[...group.factories, ...group.tasks].map(({ task }) => {
               const count = needs.get(task.id) ?? 0;
               const selected = task.id === current;
@@ -466,9 +482,9 @@ export function Sidebar(props: Props) {
           </View>
         ))}
         {loading && !tabs.length && <Loading label="Loading environments…" />}
-        {failedList && (
+        {(failedList || (!loading && unresolved.length > 0)) && (
           <Action
-            label="Refresh environments"
+            label="Retry loading tasks"
             onPress={() => retry((v) => v + 1)}
           />
         )}

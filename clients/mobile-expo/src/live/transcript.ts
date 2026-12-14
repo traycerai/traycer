@@ -350,17 +350,8 @@ export class Transcript {
     return true;
   }
 
-  snapshot(snapshot: OpenChatWindowedSnapshot): boolean {
-    if (
-      this.epoch !== null &&
-      snapshot.indexRevision !== null &&
-      snapshot.transcriptEpoch < this.epoch
-    )
-      return false;
-    if (
-      this.epoch !== snapshot.transcriptEpoch ||
-      snapshot.indexRevision === null
-    ) {
+  snapshot(snapshot: OpenChatWindowedSnapshot, replace: boolean): void {
+    if (replace) {
       this.rows.clear();
       this.notices.clear();
       this.active = null;
@@ -373,7 +364,6 @@ export class Transcript {
     for (const message of snapshot.tail.messages) this.accept(message);
     for (const event of snapshot.tail.events) this.notice(event);
     this.queue(snapshot.queue);
-    return true;
   }
 
   earlier() {

@@ -148,7 +148,7 @@ function ConversationView({
     requestedFirst.current = null;
     // Bound automatic reads when the host has a long run of activity.
     // Another gesture or an explicit tap can always continue.
-    if (consecutiveLoads.current < 4 && (stillAtSeam || messages.length < 5))
+    if (consecutiveLoads.current < 4 && (stillAtSeam || !messages.length))
       requestEarlier();
   }, [
     firstId,
@@ -326,6 +326,7 @@ function ConversationView({
               />
             )}
             ListHeaderComponent={
+              !state.syncing &&
               state.working &&
               !state.approvals?.length &&
               state.status === "ready" &&
@@ -339,7 +340,12 @@ function ConversationView({
               ) : undefined
             }
             ListFooterComponent={
-              state.status === "ready" ? (
+              state.syncing ? (
+                <ActivityIndicator
+                  accessibilityLabel="Loading messages"
+                  color={colors.muted}
+                />
+              ) : state.status === "ready" ? (
                 <>
                   {state.earlier && (
                     <Pressable

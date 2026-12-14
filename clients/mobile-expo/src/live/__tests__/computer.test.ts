@@ -25,7 +25,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { Conversation } from "../../client";
-import { restoreWorkspace } from "../../ui/openTasks";
+import { readOpenTasks, restoreWorkspace } from "../../ui/openTasks";
 import type { Saved } from "../../ui/startup";
 import { visibleMessages } from "../transcript";
 import { createComputer } from "../computer";
@@ -248,6 +248,53 @@ it("restores an older tab and its exact chat by ID without paging through Histor
   expect(session.sendUnary.mock.calls.map((call) => call.slice(0, 2))).toEqual([
     ["epic.getTaskContexts", { taskIds: saved.ids }],
     ["epic.listChatRecords", expect.objectContaining({ epicId: IDS.epicId })],
+  ]);
+});
+
+it("keeps verified tabs on a failed chat lookup", async () => {
+  const { computer, session, saved, light } = savedWorkspace();
+  session.sendUnary.mockRejectedValueOnce(new Error("Disconnected"));
+  const restored = await restoreWorkspace(computer, saved);
+  expect(restored).toMatchObject({
+    tabs: [light],
+    unresolved: [],
+    page: { type: "create" },
+  });
+});
+
+it("preserves unresolved tab ids for recovery and removes confirmed missing tabs", async () => {
+  const { computer, session, remote } = connect();
+  session.sendUnary.mockResolvedValueOnce({
+    tasks: {
+      gone: { status: "confirmed-absent" },
+      slow: { status: "unknown", reason: "transport" },
+    },
+  });
+  const result = await restoreWorkspace(computer, {
+    account: remote.userId,
+    host: remote.hostId,
+    ids: ["gone", "slow", "unanswered"],
+    focus: null,
+  });
+  expect(result).toMatchObject({
+    tabs: [],
+    unresolved: ["slow", "unanswered"],
+  });
+  const light = { id: "slow", title: "Recovered", createdAt: 1, updatedAt: 1 };
+  session.sendUnary.mockResolvedValueOnce({
+    tasks: {
+      slow: { status: "found", task: { epic: { light } } },
+      unanswered: { status: "confirmed-absent" },
+    },
+  });
+  assert(result.unresolved);
+  expect(await readOpenTasks(remote, result.unresolved)).toMatchObject({
+    tabs: [light],
+    unresolved: [],
+  });
+  expect(session.sendUnary.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+    "epic.getTaskContexts",
+    { taskIds: ["slow", "unanswered"] },
   ]);
 });
 
@@ -513,6 +560,275 @@ it("keeps worker reports out of Focused and attributes them in Detailed", () => 
     { role: "activity", author: "Review", text: "Review complete" },
   ]);
   expect(visibleMessages(state.messages, true)).toEqual([]);
+});
+
+it("opens a byte-limited snapshot without flashing a reply before its prompt and preserves both on refresh", () => {
+  const { stream, thread, states, snapshot } = openChat(settings);
+  const tail = {
+    fromOrdinal: 1,
+    messages: [assistantTurn([sendToPerson({ blockId: "answer" })], "turn")],
+    events: [],
+  };
+  const frame = {
+    ...address,
+    kind: "snapshot",
+    snapshot: {
+      ...snapshot,
+      transcriptEpoch: 7,
+      rowCount: 2,
+      indexRevision: null,
+      tail,
+    },
+  };
+  const start = states.length;
+  stream.emit(frame, null);
+  expect(states.slice(start).some((state) => state.messages.length === 1)).toBe(
+    false,
+  );
+  const page = chatSubscribeWindowedClientFrameSchema.parse(
+    stream.sentFrames.at(-1),
+  );
+  assert(page.kind === "loadRange");
+  expect(page.request).toMatchObject({
+    epoch: 7,
+    fromOrdinal: 0,
+    toOrdinal: 0,
+  });
+  const prompt = userMessage("first", sender, {
+    type: "doc",
+    content: [paragraph("Question")],
+  });
+  stream.emit(
+    {
+      ...address,
+      kind: "range",
+      range: {
+        requestId: page.request.requestId,
+        epoch: 7,
+        fromOrdinal: 0,
+        rowIds: ["first"],
+        messages: [prompt],
+        events: [],
+        reachedStart: true,
+        reachedEnd: false,
+      },
+    },
+    null,
+  );
+  const complete = states.at(-1)?.messages;
+  expect(complete?.map((m) => m.text)).toEqual(["Question", "done"]);
+  thread.refresh?.();
+  stream.emit(frame, null);
+  expect(states.at(-1)?.messages).toEqual(complete);
+  expect(stream.sentFrames.at(-1)).toMatchObject({ kind: "resnapshot" });
+  stream.emit(
+    {
+      ...frame,
+      snapshot: {
+        ...frame.snapshot,
+        transcriptEpoch: 8,
+        rowCount: 0,
+        tail: { fromOrdinal: 0, messages: [], events: [] },
+      },
+    },
+    null,
+  );
+  expect(states.at(-1)?.messages).toEqual([]);
+});
+it("shows a complete assistant-only conversation immediately and ignores a late range from another epoch", () => {
+  const { stream, states, snapshot } = openChat(settings);
+  const frame = {
+    ...address,
+    kind: "snapshot",
+    snapshot: {
+      ...snapshot,
+      transcriptEpoch: 7,
+      indexRevision: null,
+      rowCount: 1,
+      tail: { fromOrdinal: 1, messages: [], events: [] },
+    },
+  };
+  stream.emit(frame, null);
+  const old = chatSubscribeWindowedClientFrameSchema.parse(
+    stream.sentFrames.at(-1),
+  );
+  assert(old.kind === "loadRange");
+  const tail = {
+    fromOrdinal: 0,
+    messages: [assistantTurn([sendToPerson({ blockId: "hello" })], "welcome")],
+    events: [],
+  };
+  stream.emit(
+    { ...frame, snapshot: { ...frame.snapshot, transcriptEpoch: 8, tail } },
+    null,
+  );
+  stream.emit(
+    {
+      ...address,
+      kind: "range",
+      range: {
+        requestId: old.request.requestId,
+        epoch: 7,
+        fromOrdinal: 0,
+        rowIds: ["first"],
+        messages: [
+          userMessage("first", sender, {
+            type: "doc",
+            content: [paragraph("Old")],
+          }),
+        ],
+        events: [],
+        reachedStart: true,
+        reachedEnd: true,
+      },
+    },
+    null,
+  );
+  expect(states.at(-1)?.messages.map((m) => m.text)).toEqual(["done"]);
+  expect(stream.sentFrames).toHaveLength(1);
+});
+
+it("keeps the old frame during a gapped foreground refresh and requests the missing recent rows", () => {
+  const { stream, states, thread, snapshot } = openChat(settings);
+  const message = userMessage("old", sender, {
+    type: "doc",
+    content: [paragraph("Before sleep")],
+  });
+  const frame = {
+    ...address,
+    kind: "snapshot",
+    snapshot: {
+      ...snapshot,
+      indexRevision: null,
+      rowCount: 1,
+      tail: { fromOrdinal: 0, messages: [message], events: [] },
+    },
+  };
+  stream.emit(frame, null);
+  thread.refresh?.();
+  const reply = assistantTurn([sendToPerson({ blockId: "new" })], "after");
+  stream.emit(
+    {
+      ...frame,
+      snapshot: {
+        ...frame.snapshot,
+        rowCount: 3,
+        tail: { fromOrdinal: 2, messages: [reply], events: [] },
+      },
+    },
+    null,
+  );
+  expect(states.at(-1)?.messages.map((m) => m.text)).toEqual(["Before sleep"]);
+  const page = chatSubscribeWindowedClientFrameSchema.parse(
+    stream.sentFrames.at(-1),
+  );
+  assert(page.kind === "loadRange");
+  expect(page.request).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+  stream.emit(
+    {
+      ...address,
+      kind: "range",
+      range: {
+        requestId: page.request.requestId,
+        epoch: 0,
+        fromOrdinal: 1,
+        rowIds: ["p"],
+        messages: [
+          userMessage("p", sender, {
+            type: "doc",
+            content: [paragraph("While away")],
+          }),
+        ],
+        events: [],
+        reachedStart: false,
+        reachedEnd: false,
+      },
+    },
+    null,
+  );
+  expect(states.at(-1)?.messages.map((m) => m.text)).toEqual([
+    "Before sleep",
+    "While away",
+    "done",
+  ]);
+});
+
+it("accepts the continuing host revision after a rebuild and does not skip a missing row after a live write", () => {
+  const { stream, thread, states, snapshot } = openChat(settings);
+  const live = userMessage("live", sender, {
+    type: "doc",
+    content: [paragraph("Already accepted")],
+  });
+  const confirmed = {
+    ...address,
+    kind: "snapshot",
+    snapshot: {
+      ...snapshot,
+      transcriptEpoch: 12,
+      indexRevision: 65,
+      rowCount: 1,
+      tail: { fromOrdinal: 0, messages: [live], events: [] },
+    },
+  };
+  stream.emit(confirmed, null);
+  thread.refresh?.();
+  stream.emit(
+    { ...confirmed, snapshot: { ...confirmed.snapshot, indexRevision: null } },
+    null,
+  );
+  stream.emit({ ...address, kind: "messageAccepted", message: live }, null);
+  const entry = {
+    rowId: "from-phone",
+    role: "user",
+    createdAt: 15,
+    byteLength: 14,
+    bodyDigest: "d",
+  };
+  const delta = {
+    ...address,
+    kind: "indexChanged",
+    epoch: 12,
+    indexRevision: 66,
+    rowCount: 2,
+    changes: [{ type: "appended", entries: [entry] }],
+  };
+  stream.emit(delta, null);
+  const page = chatSubscribeWindowedClientFrameSchema.parse(
+    stream.sentFrames.at(-1),
+  );
+  assert(page.kind === "loadRange");
+  expect(page.request).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+  stream.emit(
+    {
+      ...address,
+      kind: "range",
+      range: {
+        requestId: page.request.requestId,
+        epoch: 12,
+        fromOrdinal: 1,
+        rowIds: ["from-phone"],
+        messages: [
+          userMessage("reply", sender, {
+            type: "doc",
+            content: [paragraph("From another device")],
+          }),
+        ],
+        events: [],
+        reachedStart: false,
+        reachedEnd: true,
+      },
+    },
+    null,
+  );
+  stream.emit(delta, null);
+  expect(states.at(-1)?.messages.map((m) => m.text)).toEqual([
+    "Already accepted",
+    "From another device",
+  ]);
+  expect(stream.sentFrames).toMatchObject([
+    { kind: "resnapshot" },
+    { kind: "loadRange" },
+  ]);
 });
 
 it("requests preceding rows, joins truncated ranges and keeps a newer live message at the seam", () => {

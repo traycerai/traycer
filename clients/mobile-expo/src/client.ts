@@ -61,6 +61,7 @@ export interface Message {
 export interface Conversation {
   reactions?: boolean;
   windowId?: number;
+  syncing?: boolean;
   earlier?: "available" | "loading" | "failed" | null;
   settings?: ChatRunSettings | null;
   approvals?: readonly {
