@@ -33,7 +33,10 @@ const FLOATING = '[data-testid="courier-floating-eye"]';
 const EYE = '[data-testid="courier-detailed-view-toggle"]';
 const WORDS = '[data-testid="courier-detailed-view-words"]';
 const FIND_BAR = '[data-testid="tile-find-bar"]';
-const MINIMAP_GROUP = '[data-testid="chat-turn-minimap"] [role="group"]';
+const MINIMAP_GROUP =
+  '[data-testid="chat-turn-minimap"] [aria-label="Message minimap controls"]';
+const MINIMAP_BUTTON = '[data-testid="chat-turn-minimap-hit-strip"]';
+const DOCK_OVERLAY = "[data-chat-lower-surfaces-overlay]";
 const COMPOSER = "[data-composer-shell]";
 const PANE = "[data-chat-pane]";
 const TRANSCRIPT = "[data-chat-transcript]";
@@ -261,5 +264,141 @@ test.describe("phone 390 tap words", () => {
     await expect
       .poll(async () => (await wordsWidth(page)) < 1, { timeout: 2_000 })
       .toBe(true);
+  });
+});
+
+test.describe("short pane with find bar and minimap rail", () => {
+  test.use({
+    viewport: { width: 1280, height: 360 },
+    deviceScaleFactor: 1,
+  });
+
+  test("moves left of the minimap rail and a real click switches the view without opening the minimap", async ({
+    page,
+  }) => {
+    await openScrollingChat(page, { width: 360, detailed: true });
+
+    const eye = page.locator(EYE);
+    const rail = page.locator(MINIMAP_GROUP);
+    const minimapButton = page.locator(MINIMAP_BUTTON);
+    const findBar = page.locator(FIND_BAR);
+
+    await expect(rail).toBeVisible();
+    await expect(minimapButton).toHaveAttribute("aria-expanded", "false");
+
+    await page.evaluate(() => window.__eyeProbe?.openFind());
+    await expect(findBar).toBeVisible();
+
+    await expect
+      .poll(async () => {
+        const eyeBox = await box(eye);
+        const railBox = await box(rail);
+        const barBox = await box(findBar);
+        return !intersects(eyeBox, railBox) && !intersects(eyeBox, barBox);
+      })
+      .toBe(true);
+
+    const eyeBox = await box(eye);
+    const railBox = await box(rail);
+    const barBox = await box(findBar);
+    expect(intersects(eyeBox, railBox)).toBe(false);
+    expect(intersects(eyeBox, barBox)).toBe(false);
+
+    await page.mouse.click(
+      eyeBox.x + eyeBox.width / 2,
+      eyeBox.y + eyeBox.height / 2,
+    );
+
+    await expect(eye).toHaveAttribute("aria-pressed", "false");
+    await expect(minimapButton).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("chat-turn-minimap-card")).toHaveCount(0);
+  });
+});
+
+test.describe("short pane where the eye does not fit above the dock", () => {
+  test.use({
+    viewport: { width: 660, height: 600 },
+    deviceScaleFactor: 1,
+  });
+
+  test("hides the eye when the dock reaches it so clicks pass through, and shows it at normal height", async ({
+    page,
+  }) => {
+    await openScrollingChat(page, { width: null, detailed: false });
+
+    const floating = page.locator(FLOATING);
+    const eye = page.locator(EYE);
+    const dock = page.locator(DOCK_OVERLAY).first();
+
+    await expect(floating).toHaveCSS("visibility", "visible");
+    await expect(floating).not.toHaveClass(/\binvisible\b/);
+
+    const dockBox = await box(dock);
+    const shortHeight = Math.max(120, Math.round(dockBox.height + 16));
+    await page.setViewportSize({ width: 660, height: shortHeight });
+
+    await expect(floating).toHaveCSS("visibility", "hidden");
+    await expect(floating).toHaveClass(/\binvisible\b/);
+
+    const hiddenEyeBox = await box(floating);
+    const shortDockBox = await box(dock);
+    expect(shortDockBox.y).toBeLessThan(
+      hiddenEyeBox.y + hiddenEyeBox.height + 6,
+    );
+
+    const cx = hiddenEyeBox.x + hiddenEyeBox.width / 2;
+    const cy = hiddenEyeBox.y + hiddenEyeBox.height / 2;
+    const hitInsideEye = await floating.evaluate(
+      (node, point) => {
+        const hit = document.elementFromPoint(point.x, point.y);
+        return hit !== null && (hit === node || node.contains(hit));
+      },
+      { x: cx, y: cy },
+    );
+    expect(hitInsideEye).toBe(false);
+
+    await page.mouse.click(cx, cy);
+    await expect(eye).toHaveAttribute("aria-pressed", "false");
+
+    await page.setViewportSize({ width: 660, height: 600 });
+    await expect(floating).toHaveCSS("visibility", "visible");
+    await expect(floating).not.toHaveClass(/\binvisible\b/);
+  });
+});
+
+test.describe("subagent drill-in in a real chat tile", () => {
+  test.use({
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  });
+
+  test("hides the floating eye while a subagent conversation is open and restores it on close", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("courier-old-chat-eye")}?history=folded&subagent=1`,
+    );
+    await expect(page.getByTestId("chat-tile")).toBeVisible();
+    await page.waitForFunction(() => window.__eyeProbe?.ready === true);
+    await page.evaluate(() => window.__eyeProbe?.chooseView(true));
+
+    const floating = page.locator(FLOATING);
+    await expect(floating).toBeVisible();
+
+    const openSubagent = page.locator(
+      '[data-subagent-open-as-chat="subagent-block-1"]',
+    );
+    await expect(openSubagent).toBeVisible();
+    await openSubagent.click();
+
+    await expect(page.getByTestId("subagent-chat-view")).toBeVisible();
+    await expect(floating).toHaveCount(0);
+    await expect(page.locator(EYE)).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Back to agent" }).click();
+
+    await expect(page.getByTestId("subagent-chat-view")).toHaveCount(0);
+    await expect(floating).toBeVisible();
+    await expect(page.locator(EYE)).toHaveCount(1);
   });
 });

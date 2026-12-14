@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
   CourierFloatingEye,
   CourierViewEyeScope,
@@ -67,6 +68,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  DeliverableResizeObserver.instances.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   useEngagedMobileTileStore.setState({ byTabId: new Map() });
 });
 
@@ -144,8 +148,119 @@ describe("the Detailed view eye", () => {
     const wrapper = screen.getByTestId("courier-floating-eye");
     expect(wrapper.contains(toggle())).toBe(true);
     expect(wrapper.className).toContain("absolute");
-    expect(wrapper.className).toContain("right-1");
+    expect(wrapper.style.right).toBe("4px");
     expect(wrapper.className).toContain("bg-canvas");
+  });
+
+  it("moves left of the minimap rail when the two meet vertically", () => {
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    setCourierDetailedView(BOT, true);
+    const chats = [
+      chatProjection(BOT, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
+    ];
+    warmEpic(EPIC_ID, chats);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(handle, HOST);
+
+    render(
+      <EpicSessionContext value={handle}>
+        <div data-testid="pane">
+          <div data-chat-transcript="" />
+          <div data-testid="chat-turn-minimap">
+            <div aria-label="Message minimap controls" role="group" />
+          </div>
+          <CourierViewEyeScope chatId={BOT} loaded hasMessages>
+            <CourierFloatingEye hidden={false} />
+          </CourierViewEyeScope>
+        </div>
+      </EpicSessionContext>,
+    );
+
+    const pane = screen.getByTestId("pane");
+    const wrapper = screen.getByTestId("courier-floating-eye");
+    const rail = screen.getByLabelText("Message minimap controls");
+    const transcript = pane.querySelector("[data-chat-transcript]");
+    if (!(transcript instanceof HTMLElement)) {
+      throw new Error("missing transcript");
+    }
+
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 360, 360),
+    );
+    vi.spyOn(transcript, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 360, 360),
+    );
+    vi.spyOn(wrapper, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(332, 6, 24, 24),
+    );
+    vi.spyOn(rail, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(330, 10, 18, 120),
+    );
+
+    act(() => {
+      DeliverableResizeObserver.deliver();
+    });
+
+    // paneBox.right (360) - rail.left (330) + 6 = 36px
+    expect(wrapper.style.right).toBe("36px");
+  });
+
+  it("hides with invisible when the dock reaches the eye's vertical space", () => {
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    setCourierDetailedView(BOT, false);
+    const chats = [
+      chatProjection(BOT, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
+    ];
+    warmEpic(EPIC_ID, chats);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(handle, HOST);
+
+    render(
+      <EpicSessionContext value={handle}>
+        <div data-testid="pane">
+          <div data-chat-transcript="" />
+          <div data-chat-lower-surfaces-overlay="" data-testid="dock" />
+          <CourierViewEyeScope chatId={BOT} loaded hasMessages>
+            <CourierFloatingEye hidden={false} />
+          </CourierViewEyeScope>
+        </div>
+      </EpicSessionContext>,
+    );
+
+    const pane = screen.getByTestId("pane");
+    const wrapper = screen.getByTestId("courier-floating-eye");
+    const dock = screen.getByTestId("dock");
+    const transcript = pane.querySelector("[data-chat-transcript]");
+    if (!(transcript instanceof HTMLElement)) {
+      throw new Error("missing transcript");
+    }
+
+    const paneRect = vi
+      .spyOn(pane, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 0, 660, 180));
+    vi.spyOn(transcript, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 660, 180),
+    );
+    vi.spyOn(wrapper, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(632, 6, 24, 24),
+    );
+    const dockRect = vi
+      .spyOn(dock, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 20, 660, 160));
+
+    act(() => {
+      DeliverableResizeObserver.deliver();
+    });
+    expect(wrapper.classList.contains("invisible")).toBe(true);
+
+    paneRect.mockReturnValue(new DOMRect(0, 0, 660, 560));
+    dockRect.mockReturnValue(new DOMRect(0, 400, 660, 160));
+    act(() => {
+      DeliverableResizeObserver.deliver();
+    });
+    expect(wrapper.classList.contains("invisible")).toBe(false);
   });
 
   it("is hidden while a subagent's conversation is open", () => {

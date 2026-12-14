@@ -88,7 +88,6 @@ import {
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import { ChatStateLineContext } from "@/components/epic-canvas/renderers/chat-state-line";
-import type { SubagentDockView } from "@/components/chat/segments/subagent-open-as-chat";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { ComposerShell } from "@/components/home/composer/composer-shell";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
@@ -489,26 +488,6 @@ describe("the view eye in a chat tile's lower surface", () => {
     },
   );
 
-  it("is hidden under a subagent's open conversation", () => {
-    const subagentView: SubagentDockView = {
-      name: "Worker",
-      runningCount: 0,
-      close: () => undefined,
-    };
-
-    render(
-      <>
-        <CourierFloatingEye hidden />
-        <ChatLowerInteractionSurfaces {...props({}, { subagentView })} />
-      </>,
-      "bot",
-      (inner) => inner,
-    );
-
-    expect(eyes()).toHaveLength(0);
-    expect(floatingEye()).toBeNull();
-  });
-
   describe("with one simple question pending in a writable bot", () => {
     const SIMPLE = {
       pending: {
@@ -528,10 +507,9 @@ describe("the view eye in a chat tile's lower surface", () => {
     function mountSimple(
       overrides: Partial<ChatLowerInteractionSurfacesProps>,
     ) {
-      const subagentView = overrides.subagentView ?? null;
       render(
         <>
-          <CourierFloatingEye hidden={subagentView !== null} />
+          <CourierFloatingEye hidden={false} />
           <ChatLowerInteractionSurfaces
             {...props({}, { interview: SIMPLE, ...overrides })}
           />
@@ -590,20 +568,6 @@ describe("the view eye in a chat tile's lower surface", () => {
       frame();
 
       expect(document.activeElement).not.toBe(theEye());
-    });
-
-    it("hides the eye while a subagent's conversation is open", () => {
-      const subagentView: SubagentDockView = {
-        name: "Worker",
-        runningCount: 0,
-        close: () => undefined,
-      };
-
-      mountSimple({ subagentView });
-
-      expect(screen.getByTestId("composer-stub")).toBeTruthy();
-      expect(eyes()).toHaveLength(0);
-      expect(floatingEye()).toBeNull();
     });
   });
 

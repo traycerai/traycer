@@ -133,6 +133,9 @@ const SAMPLE_SCENE = PARAMS.get("sampleScene") === "1";
 const FIND = PARAMS.get("find") === "1";
 /** `?long=1`: repeats exchanges so both views scroll. */
 const LONG = PARAMS.get("long") === "1";
+/** `?subagent=1`: includes a subagent card that can be opened as a chat. */
+const SUBAGENT = PARAMS.get("subagent") === "1";
+const SUBAGENT_BLOCK_ID = "subagent-block-1";
 const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
 /** When the new message was accepted: after every old exchange. */
@@ -311,6 +314,55 @@ function extraFoldedRows(): Chat["messages"] {
   return result;
 }
 
+function subagentMessage(): Chat["messages"][number] {
+  return messageSchema.parse({
+    role: "assistant",
+    messageId: "message-subagent",
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "claude",
+      displayName: "Claude",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: [
+      {
+        type: "subagent",
+        blockId: SUBAGENT_BLOCK_ID,
+        agentType: null,
+        name: "Mendel",
+        task: "Check the branch history.",
+        progressUpdates: [],
+        result: null,
+        status: "completed",
+        timestamp: NEW_AT + 2,
+        startedAt: NEW_AT + 2,
+        spawnToolCallId: null,
+        stopped: false,
+        workflowMeta: null,
+      },
+      {
+        type: "text",
+        blockId: "subagent-child-text",
+        parentBlockId: SUBAGENT_BLOCK_ID,
+        text: "Branch history checked.",
+        status: "completed",
+        timestamp: NEW_AT + 3,
+        providerNotice: null,
+      },
+    ],
+    startedAt: NEW_AT + 2,
+    timestamp: NEW_AT + 3,
+    turnId: "message-subagent-turn",
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  });
+}
+
 let transcript: Chat["messages"] = EMPTY
   ? []
   : [
@@ -318,6 +370,7 @@ let transcript: Chat["messages"] = EMPTY
       ...(HISTORY === "folded"
         ? [...sendRows("Now add a tag to it"), ...extraFoldedRows()]
         : []),
+      ...(SUBAGENT ? [subagentMessage()] : []),
     ];
 
 let liveCallbacks: ChatStreamCallbacks | null = null;
