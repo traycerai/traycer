@@ -247,6 +247,10 @@ import {
   takeNewChatLaunchIds,
 } from "@/lib/epics/new-chat-prestart";
 import type { DesktopLandingHandoff } from "./desktop-landing-handoff";
+import {
+  logLandingSendStop,
+  type LandingSendStopFields,
+} from "@/lib/sandboxes/landing-send-log";
 import type {
   LandingGiveBack,
   LandingSandboxSendHandoff,
@@ -486,6 +490,30 @@ interface FinalizeLandingSubmissionInput {
   readonly newBotDetailed: boolean;
 }
 
+/**
+ * The create's own check that its Send is still current, on the client it
+ * runs on; a refusal is logged with the client check that failed.
+ */
+function createIssueCurrent(
+  executing: HostClient<HostRpcRegistry> | null,
+  submitClient: HostClient<HostRpcRegistry> | null,
+  hostId: string,
+  issueCurrent: () => boolean,
+): boolean {
+  const clientCurrent =
+    executing !== null &&
+    executing === submitClient &&
+    executing.getActiveHostId() === hostId;
+  const current =
+    clientCurrent && issueCurrent() && executing.getActiveHostId() === hostId;
+  if (!current)
+    logLandingSendStop("create-issue-not-current", {
+      hasClient: executing !== null,
+      sameClient: executing === submitClient,
+      clientCurrent,
+    });
+  return current;
+}
 /**
  * Composes host mutations + store writes + navigation behind two stable
  * callbacks. Identities change only when the underlying mutation handles,
@@ -845,11 +873,7 @@ export function useLandingComposerActions(
               issueCurrent: (
                 executing: HostClient<HostRpcRegistry> | null,
               ): boolean =>
-                executing !== null &&
-                executing === submitClient &&
-                executing.getActiveHostId() === hostId &&
-                issueCurrent() &&
-                executing.getActiveHostId() === hostId,
+                createIssueCurrent(executing, submitClient, hostId, issueCurrent),
             }),
         // A team owner is floored at `epic.create@1.3` by the create
         // mutation, so it never reaches a host that would strip it.
@@ -2613,8 +2637,18 @@ export function useLandingComposerActions(
       };
       const authorized = (): boolean =>
         stagedIssueCurrentAtDispatch(lifetime, true, originCurrent);
-      const reportHeld = (): void => {
-        if (authorized()) toast.error("Couldn't finish sending this message.");
+      const reportHeld = (reason: string): void => {
+        const shown = authorized();
+        logLandingSendStop("report-held", { reason, authorized: shown });
+        if (shown) toast.error("Couldn't finish sending this message.");
+      };
+      /** The first placement check that refused, for the log line. */
+      const placementStop = (): string => {
+        if (!desktopAtPress) return "not-desktop-at-press";
+        if (desktop === undefined) return "no-handoff";
+        if (desktop.draftId !== args.draftId) return "other-draft";
+        if (dispatchUserId === null) return "no-account";
+        return "issue-not-current";
       };
       let finishLaunch: (() => void) | null = null;
       let discardUnissued: (() => boolean) | null = null;
@@ -2638,8 +2672,12 @@ export function useLandingComposerActions(
             desktop.draftId !== args.draftId ||
             dispatchUserId === null ||
             !stagedIssueCurrentAtDispatch(lifetime, true, originCurrent)
-          )
+          ) {
+            logLandingSendStop("place-task-refused", {
+              check: placementStop(),
+            });
             return false;
+          }
           discardUnissued = placeStagedDesktopTask({
             desktop,
             navigate,
@@ -2652,6 +2690,8 @@ export function useLandingComposerActions(
             originCurrent,
             publish,
           });
+          if (discardUnissued === null)
+            logLandingSendStop("place-task-refused", { check: "not-placed" });
           return discardUnissued !== null;
         } finally {
           if (discardUnissued === null) {
@@ -2663,7 +2703,7 @@ export function useLandingComposerActions(
             else {
               // No create follows: a consumed source is the driver's to give back.
               desktop?.finishConfirmation();
-              reportHeld();
+              reportHeld("place-task-no-create");
             }
           }
         }
@@ -2685,6 +2725,25 @@ export function useLandingComposerActions(
         desktop.issueCurrent() &&
         originCurrent() &&
         sourceStillGone();
+      /** The launch's own checks, for a stop's log line; the handoff logs its own. */
+      const launchChecks = (step: string): LandingSendStopFields => ({
+        step,
+        desktopNow: desktopNow(),
+        sameAccount: sameAccount(),
+        lifetimeCurrent: accountWriteLifetimeCurrent(lifetime),
+        clientOnHost: placement.client.getActiveHostId() === hostId,
+        stagedIssueCurrent: args.stagedIssueCurrent?.() === true,
+        authorized: authorized(),
+        sourceStillGone: sourceStillGone(),
+        consumption: desktop === undefined ? null : desktop.consumptionState(),
+        sourceRowPresent:
+          desktop !== undefined &&
+          useLandingDraftStore
+            .getState()
+            .drafts.some((row) => row.id === desktop.draftId),
+        sourceRuntime:
+          desktop !== undefined && draftRuntimeRegistry.hasRuntime(desktop.draftId),
+      });
       // Browser refusals return the message to the composer or Drafts. An
       // attachment refused because the task is still reaching the cloud then
       // deletes it, unless an agent was started in it meanwhile: the next Send
@@ -2789,27 +2848,34 @@ export function useLandingComposerActions(
           desktop === undefined ||
           args.stagedRecoveryCurrent?.() !== true ||
           !currentDesktopIssue()
-        )
+        ) {
+          logLandingSendStop("settle-skipped", launchChecks("return-unissued"));
           return;
+        }
         let saved = false;
         try {
           saved = await desktop.recoverUnissued();
         } finally {
           if (args.stagedRecoveryCurrent()) {
             if (saved) presentReturn();
-            else reportHeld();
+            else reportHeld("recover-unissued-held");
           }
         }
       };
       const settleCreated = async (
         createdOwner: EpicCreateOwner | null,
       ): Promise<void> => {
-        if (desktop !== undefined && !currentDesktopIssue()) return;
+        if (desktop !== undefined && !currentDesktopIssue()) {
+          logLandingSendStop("settle-skipped", launchChecks("created"));
+          return;
+        }
         markEpicCreatedThisSession(epicId, hostId);
         if (
           desktop === undefined ? !handed.isCurrent() : !currentDesktopIssue()
-        )
+        ) {
+          logLandingSendStop("settle-skipped", launchChecks("created-marked"));
           return;
+        }
         // The task stays on its placement, with its chosen owner. Its team
         // sandbox may serve it only after this personal-host attachment.
         const settledAttachTeamId = attachTeamAfterCreate(createdOwner);
@@ -2822,15 +2888,21 @@ export function useLandingComposerActions(
             });
           } catch (error) {
             if (!isAttachEnvironmentUnsupported(error)) {
+              logLandingSendStop("attach-refused", {
+                code: error instanceof HostRpcError ? error.code : null,
+              });
               reportAttachRefusal(error);
               return;
             }
           }
         }
         if (desktop !== undefined) {
-          if (!currentDesktopIssue()) return;
+          if (!currentDesktopIssue()) {
+            logLandingSendStop("settle-skipped", launchChecks("confirm"));
+            return;
+          }
           if (!(await desktop.confirmAccepted())) {
-            reportHeld();
+            reportHeld("confirm-refused");
             return;
           }
           // The confirmation itself can publish a new owner.
@@ -2859,6 +2931,7 @@ export function useLandingComposerActions(
           const outcome = await decideAtDeadline(target, deps, readyBy).catch(
             () => "deadline-given-up" as const,
           );
+          logLandingSendStop("create-lookup", { outcome });
           if (!sameAccount()) return;
           if (outcome === "landed")
             await settleCreated(
@@ -2882,6 +2955,7 @@ export function useLandingComposerActions(
       const launch = async (): Promise<void> => {
         if (desktop !== undefined) {
           let ready = false;
+          let step = "before-flush";
           try {
             if (
               !originCurrent() ||
@@ -2889,7 +2963,9 @@ export function useLandingComposerActions(
               !desktop.postConsumeCurrent()
             )
               return;
+            step = "flush";
             await flushLandingDraftProjection();
+            step = "remove-source";
             // Grant-time hydration may replace equivalent stage objects while
             // we wait. removeSource validates them under the original reservation.
             if (
@@ -2898,12 +2974,16 @@ export function useLandingComposerActions(
               !(await desktop.removeSource())
             )
               return;
+            step = "issue";
             ready = currentDesktopIssue();
             if (!ready) return;
           } finally {
             // A missing receipt can follow a successful save. Leave the
             // pending operation and its tab in place for reconciliation.
-            if (!ready) reportHeld();
+            if (!ready) {
+              logLandingSendStop("launch-gate", launchChecks(step));
+              reportHeld("launch-not-ready");
+            }
           }
         }
         desktop?.markCreateIssued();
@@ -2929,6 +3009,9 @@ export function useLandingComposerActions(
           async (response) => {
             if (!sameAccount()) return;
             if (response.refusal !== undefined) {
+              logLandingSendStop("create-refused", {
+                desktop: desktop !== undefined,
+              });
               if (desktop === undefined) refused();
               else await returnUnissued();
               return;
@@ -2942,11 +3025,15 @@ export function useLandingComposerActions(
             }
             // This arm receives only create failures, never a later attachment,
             // confirmation or delivery failure.
-            if (
-              !(error instanceof HostRpcError) ||
-              hostWriteFailureOutcome(error, hostId) === "unknown"
-            )
-              await settleUnknownCreate();
+            const outcome =
+              error instanceof HostRpcError
+                ? hostWriteFailureOutcome(error, hostId)
+                : "unknown";
+            logLandingSendStop("create-rejected", {
+              code: error instanceof HostRpcError ? error.code : null,
+              outcome,
+            });
+            if (outcome === "unknown") await settleUnknownCreate();
             else await returnUnissued();
           },
         );

@@ -1,3 +1,4 @@
+import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   appendPromptQualification,
   buildUnrecordedPromptHandoff,
@@ -1311,20 +1312,36 @@ async function finishUnissuedLandingSandboxSend(
   settlement: { reload: boolean },
 ): Promise<"committed" | "held" | PendingReturnHandoff> {
   const { id, accountId, current } = request;
-  if (!desktopUndeliveredSends() || accountId === null || !current()) return "held";
+  if (!desktopUndeliveredSends() || accountId === null || !current()) return heldUnissued("finish-unissued-held", id, 1);
   try {
     const reservationCurrent = await waitPendingSandboxSendReservation(id);
-    if (reservationCurrent === null || !current()) return "held";
+    if (reservationCurrent === null || !current()) return heldUnissued("finish-unissued-held", id, 2);
     const send = readPendingSandboxSend(id);
     const stage = readStagedSandbox(pendingSendSurfaceKey(id));
     if (send === null || !landingReturnAdmitted(send, stage, request) ||
-        !pendingLandingIntroAdmitted(send.intro, accountId)) return "held";
+        !pendingLandingIntroAdmitted(send.intro, accountId)) return heldUnissued("finish-unissued-held", id, 3);
     if (send.epicConfirmed)
       return await finishConfirmedMarkedReturn({ send, stage, accountId, request, reservationCurrent, settlement });
     return await recordUnissuedReturn(request, { send, stage, accountId, reservationCurrent }, settlement);
   } catch {
-    return "held";
+    return heldUnissued("finish-unissued-held", id, 4);
   }
+}
+
+/** Log a give-back held at `check`, and hold it. */
+function heldUnissued(
+  stop: "finish-unissued-held" | "record-unissued-held",
+  pendingId: string,
+  check: number,
+): "held" {
+  logLandingSendStop(stop, { pendingId, check });
+  return "held";
+}
+
+/** Log a give-back whose intent could not be prepared at `check`. */
+function unprepared(pendingId: string, check: number): null {
+  logLandingSendStop("prepare-unissued-held", { pendingId, check });
+  return null;
 }
 
 /** An unconfirmed send a give-back holds, with its stage and reservation. */
@@ -1354,7 +1371,7 @@ function prepareUnissuedReturn(
   const { send, stage, accountId, reservationCurrent } = scope;
   const guarded = Object.hasOwn(send, "landingSource");
   // A marked send's stage may be gone: its message goes back with no sandbox.
-  if (stage === null && !guarded) return null;
+  if (stage === null && !guarded) return unprepared(id, 1);
   const unchanged = (): boolean => current() && reservationCurrent() &&
     usePendingSandboxSendStore.getState().sends[id] === send &&
     readStagedSandbox(pendingSendSurfaceKey(id)) === stage;
@@ -1363,19 +1380,19 @@ function prepareUnissuedReturn(
   // Main's put compares text: expect the text it serves for this record.
   const expected = before.value;
   if (expected === null || before.revision !== originalRevision || !pendingSandboxSendRecordMatches(expected, send) ||
-      expected !== request.originalText || !unchanged()) return null;
+      expected !== request.originalText || !unchanged()) return unprepared(id, 2);
   if (guarded && pendingLandingIssueRecord(expected, id, accountId, originalRevision) === null) {
     appLogger.errorWithFields("[pending-send] unconfirmed marked record is not an issue record", { pendingId: id });
-    return null;
+    return unprepared(id, 3);
   }
   // The marked record is withheld from generic transitions. Only this
   // original, proven-unissued operation may record its return intent.
   const facts = pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS);
   if (!transitionPendingSend(pendingSendState(send, "none"), "return",
-      guarded ? { ...facts, current: true } : facts).effects.includes("remove") || !unchanged()) return null;
+      guarded ? { ...facts, current: true } : facts).effects.includes("remove") || !unchanged()) return unprepared(id, 4);
   const intent = unissuedReturnIntent(send, stage, request.marked, accountId);
   return intent === null
-    ? null
+    ? unprepared(id, 5)
     : { key, revision: before.revision, expected, next: intent.next, nextRaw: intent.raw, unchanged };
 }
 
@@ -1412,11 +1429,12 @@ async function recordUnissuedReturn(
   try {
     const written = writeUndeliveredSends([{ kind: "put", key, expected, value: nextRaw }], revision);
     if (written.kind !== "written" || written.revision !== revision || written.outcomes[0] !== "written")
-      return "held";
+      return heldUnissued("record-unissued-held", id, 1);
     intentWritten = true;
     const after = readUndeliveredSendAt(key);
-    if (after.revision !== revision || after.value !== nextRaw || !unchanged()) return "held";
-    if (!publishUnissuedIntent(request, scope, next)) return "held";
+    if (after.revision !== revision || after.value !== nextRaw || !unchanged())
+      return heldUnissued("record-unissued-held", id, 2);
+    if (!publishUnissuedIntent(request, scope, next)) return heldUnissued("record-unissued-held", id, 3);
     locallyPublished = true;
     const result = await finishRecordedPendingLandingReturn({ id, reservationCurrent, priorCurrent: current,
       expectedRaw: nextRaw, expectedRevision: revision, expectedSend: next });

@@ -1,3 +1,4 @@
+import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
@@ -229,8 +230,19 @@ function captureDriverAuthority(
     port === null ||
     reservation === null ||
     accountCurrent === null
-  )
+  ) {
+    logLandingSendStop("driver-proof-null", {
+      pendingId: send.id,
+      check: "authority",
+      admissionForAccount: admission?.accountId === accountId,
+      writeAdmission: validWriteId(writeId),
+      removalCapability: bridgeCurrent !== null,
+      returnPort: port !== null,
+      reservation: reservation !== null,
+      recordedAuthority: accountCurrent !== null,
+    });
     return null;
+  }
   const current = (): boolean => {
     const now = desktopWriteAdmission();
     return (
@@ -287,10 +299,27 @@ function readProvedRecords(
     pending.revision !== revision ||
     storedStage.revision !== revision ||
     !pendingSandboxSendRecordMatches(pending.value, send)
-  )
+  ) {
+    logLandingSendStop("driver-proof-null", {
+      pendingId: send.id,
+      check: "records",
+      recordServed:
+        pending.value !== null && pending.value !== UNDELIVERED_SEND_TOMBSTONE,
+      stageServed: storedStage.value !== null,
+      stageGoneAgrees: stageGone === (stage === null),
+      recordRevision: pending.revision === revision,
+      stageRevision: storedStage.revision === revision,
+      recordMatches: pendingSandboxSendRecordMatches(pending.value, send),
+    });
     return null;
-  if (stage !== null && !stagedSandboxRecordMatches(storedStage.value, stage))
+  }
+  if (stage !== null && !stagedSandboxRecordMatches(storedStage.value, stage)) {
+    logLandingSendStop("driver-proof-null", {
+      pendingId: send.id,
+      check: "stage-differs",
+    });
     return null;
+  }
   return { surface, stage, raw: pending.value, stageRaw: storedStage.value };
 }
 
@@ -318,7 +347,14 @@ function captureMarkedPendingDriverProof(
       readStagedSandbox(surface) === stage &&
       pendingSandboxSendRecordMatches(raw, send) &&
       JSON.stringify(stage) === selectedStageRaw;
-    if (!authority() || !selected()) return null;
+    if (!authority() || !selected()) {
+      logLandingSendStop("driver-proof-null", {
+        pendingId: send.id,
+        check: "selection",
+        authority: authority(),
+      });
+      return null;
+    }
     const prepared = port.prepareDriver({
       kind: "prepare-driver",
       pendingId: send.id,
@@ -339,6 +375,12 @@ function captureMarkedPendingDriverProof(
           pendingId: send.id,
           token: prepared.token,
         });
+      logLandingSendStop("driver-proof-null", {
+        pendingId: send.id,
+        check: "prepare-driver",
+        answer: prepared.kind,
+        unissued,
+      });
       return null;
     }
     let token: string | null = prepared.token;

@@ -1,3 +1,4 @@
+import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { closeNewConversationSandboxStage } from "@/lib/sandboxes/staged-sandbox-close";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
@@ -2133,6 +2134,7 @@ export class TabCommandCoordinator {
       (useAuthStore.getState().profile?.userId ?? null) !== userId
     )
       return;
+    logLandingSendStop("epic-access-lost", { tasks: epicIds.length });
     recoverPendingSandboxSendsAfterTaskLoss(epicIds, userId);
     pruneRecoveryEpics(epicIds);
     const ids = new Set(epicIds);

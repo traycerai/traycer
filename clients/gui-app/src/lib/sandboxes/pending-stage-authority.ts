@@ -1,3 +1,7 @@
+import {
+  logLandingSendStop,
+  type LandingSendStopFields,
+} from "@/lib/sandboxes/landing-send-log";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
@@ -108,23 +112,39 @@ export function holdMarkedWakeBoundary(
   return holdMarkedBoundary(send, true);
 }
 
+/** Log a boundary main did not write, and answer none. */
+function boundaryHeld(
+  pendingId: string,
+  fields: LandingSendStopFields,
+): null {
+  logLandingSendStop("boundary-held", { pendingId, ...fields });
+  return null;
+}
+
 function holdMarkedBoundary(
   send: PendingSandboxSend,
   strict: boolean,
 ): number | null {
   try {
     if (send.returnRequested !== undefined || pendingDispatchInFlight(send.id))
-      return null;
+      return boundaryHeld(send.id, { check: "returning-or-dispatching" });
     const facts = markedPendingSendFacts(
       send.id,
       UNKNOWN_PENDING_SEND_FACTS,
       "served",
     );
-    if (!facts.current || !facts.accountActive || !facts.owns) return null;
+    if (!facts.current || !facts.accountActive || !facts.owns)
+      return boundaryHeld(send.id, {
+        check: "facts",
+        current: facts.current,
+        accountActive: facts.accountActive,
+        owns: facts.owns,
+      });
     const reservation = capturePendingSandboxSendReservation(send.id);
-    if (reservation === null) return null;
+    if (reservation === null)
+      return boundaryHeld(send.id, { check: "reservation" });
     const proof = captureMarkedStageProof(send, reservation);
-    if (proof === null) return null;
+    if (proof === null) return boundaryHeld(send.id, { check: "proof" });
     let observed:
       | { readonly kind: "observed"; readonly raw: string }
       | "held"
@@ -135,16 +155,17 @@ function holdMarkedBoundary(
       proof.release();
     }
     // A held boundary wrote nothing; reloading for it could only ask again.
-    if (observed === "held") return null;
+    if (observed === "held") return boundaryHeld(send.id, { check: "held" });
     void usePendingSandboxSendStore.persist.rehydrate();
-    if (typeof observed === "string") return null;
+    if (typeof observed === "string")
+      return boundaryHeld(send.id, { check: observed });
     const written: unknown = JSON.parse(observed.raw);
     return isFieldRecord(written) &&
       typeof written.observationRequestedAt === "number"
       ? written.observationRequestedAt
-      : null;
+      : boundaryHeld(send.id, { check: "no-boundary" });
   } catch {
-    return null;
+    return boundaryHeld(send.id, { check: "threw" });
   }
 }
 

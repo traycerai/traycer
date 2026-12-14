@@ -1,3 +1,4 @@
+import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   confirmPendingSandboxSendEpic,
   dropLeftMarkedSendsForDraft,
@@ -158,6 +159,12 @@ function issuedLandingHandoff(
   };
 }
 
+/** Log a Send the hand refused, and refuse it. */
+function refuseHand(pendingId: string | null, check: number): null {
+  logLandingSendStop("hand-refused", { pendingId, check });
+  return null;
+}
+
 /** Landing setup returns its destination with the message if create or attach fails. */
 export function handLandingSandboxSend(
   input: Omit<
@@ -177,9 +184,10 @@ export function handLandingSandboxSend(
   },
 ): LandingSandboxSendHandoff | null {
   const { desktopSource, landingMode, refused, ...handoffInput } = input;
-  if ((landingMode === "desktop") !== (desktopSource !== null)) return null;
+  if ((landingMode === "desktop") !== (desktopSource !== null))
+    return refuseHand(null, 1);
   const ports = landingMode === "desktop" ? captureDesktopLandingPorts() : null;
-  if (landingMode === "desktop" && ports === null) return null;
+  if (landingMode === "desktop" && ports === null) return refuseHand(null, 2);
   const pendingInput: PendingSandboxSendInput = {
     ...handoffInput,
     landingMode,
@@ -191,7 +199,7 @@ export function handLandingSandboxSend(
     desktopSource === null
       ? null
       : preflightDesktopHandoff(desktopSource, pendingInput, ports, refused);
-  if (desktopSource !== null && expected === null) return null;
+  if (desktopSource !== null && expected === null) return refuseHand(null, 3);
   const detailedView = readNewBotsDetailedView();
   let unwind = (): boolean => false;
   // Written by the issue's capture callback, which control flow cannot see.
@@ -215,7 +223,7 @@ export function handLandingSandboxSend(
   const refuseDesktop = (error: unknown): null => {
     if (desktopSource === null) throw error;
     unwindDesktop();
-    return null;
+    return refuseHand(null, 4);
   };
   let id: string | null;
   try {
@@ -238,7 +246,7 @@ export function handLandingSandboxSend(
   const issued = issuedPendingSend(id);
   if (issued === null) {
     unwindDesktop();
-    return null;
+    return refuseHand(id, 5);
   }
   const { send: originalSend, stage: originalStage } = issued;
   const createDesktop = (issuedId: string): DesktopLandingHandoff | null =>
@@ -267,11 +275,11 @@ export function handLandingSandboxSend(
     desktop = createDesktop(issued.id);
   } catch {
     unwindDesktop();
-    return null;
+    return refuseHand(issued.id, 6);
   }
   if (desktopSource !== null && desktop === null) {
     unwindDesktop();
-    return null;
+    return refuseHand(issued.id, 7);
   }
   // The task's first bot uses the view chosen at this Send.
   try {
@@ -281,7 +289,7 @@ export function handLandingSandboxSend(
   }
   if (desktop !== null && !desktop.current()) {
     unwindDesktop();
-    return null;
+    return refuseHand(issued.id, 8);
   }
   return issuedLandingHandoff(
     issued.id,
