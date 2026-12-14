@@ -97,7 +97,7 @@ export function useBotChannelUpdateMutation(
       };
     },
     {
-      mutationKey: botConnectorMutationKeys.updateChannel(),
+      mutationKey: botConnectorMutationKeys.updateChannel(viewer, bot),
       mutationFn: (update, pressed) => sendChannelUpdate(update, pressed),
     },
   );
@@ -137,7 +137,7 @@ async function sendChannelUpdate(
       !(error instanceof BotConnectorSettingsError) ||
       error.failure.kind !== "channel_refused"
     ) {
-      void refreshEveryRead();
+      await refreshEveryRead();
     }
     throw error;
   }

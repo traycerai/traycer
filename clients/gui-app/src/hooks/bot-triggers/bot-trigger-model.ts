@@ -120,23 +120,21 @@ export function linksToConnectors(provider: ConnectorProviderId): boolean {
   return provider !== "webhook";
 }
 
-export function installReady(service: BotTriggerServiceAdvertisement): boolean {
-  return (
-    service.connected &&
-    service.installKey !== null &&
-    isIdentifier(service.installKey)
-  );
-}
-
 /**
- * A disconnected service still shows the settings the server returned.
- * The server already limited that list to the current install.
+ * The webhook endpoint owns its binding. Generic binding writes, including
+ * removal, are refused. Other disconnected services can show retained rows.
  */
 export function showsStoredTriggers(
   service: BotTriggerServiceAdvertisement,
 ): boolean {
+  if (service.provider === "webhook") return false;
   if (!service.connected) return true;
-  return installReady(service);
+  return service.installKey !== null && isIdentifier(service.installKey);
+}
+
+/** Only an installed service with editable bindings gets a scope picker and a draft. */
+export function installReady(service: BotTriggerServiceAdvertisement): boolean {
+  return service.connected && showsStoredTriggers(service);
 }
 
 export function draftFromBinding(

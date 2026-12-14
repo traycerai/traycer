@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useId, useLayoutEffect, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { IssuedBotWebhook } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -23,6 +23,7 @@ export function BotWebhookEndpoint(props: {
   readonly installKey: string | null;
 }) {
   const read = useBotWebhookQuery(props.bot);
+  const actionHintId = useId();
   const create = useBotWebhookCreateMutation(props.bot);
   const remove = useBotWebhookRemoveMutation(props.bot);
   const { key, setIssued, awaitingDisplay } = useIssuedWebhookKey(
@@ -71,6 +72,21 @@ export function BotWebhookEndpoint(props: {
     );
   }
   const webhook = read.data;
+  const action =
+    webhook === null
+      ? {
+          label: "Create",
+          hint: "Create takes effect immediately. The key is shown only once.",
+          testId: "bot-webhook-create",
+          run: () => create.mutate(undefined, { onSuccess: setIssued }),
+        }
+      : {
+          label: "Remove",
+          hint: "Remove takes effect immediately.",
+          testId: "bot-webhook-remove",
+          run: () =>
+            remove.mutate(undefined, { onSuccess: () => setIssued(null) }),
+        };
   return (
     <div className="flex flex-col gap-3">
       {webhook === null ? null : (
@@ -82,36 +98,38 @@ export function BotWebhookEndpoint(props: {
         />
       )}
       {key === null ? null : (
-        <CopyField label="Key" value={key} testId="bot-webhook-key" />
+        <div className="flex flex-col gap-1.5">
+          <p role="status" className="text-ui-xs text-foreground">
+            Copy the key before closing. You won’t see it again.
+          </p>
+          <CopyField label="Key" value={key} testId="bot-webhook-key" />
+        </div>
       )}
       {props.canEdit ? (
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          className="self-start"
-          disabled={props.pending}
-          data-testid={
-            webhook === null ? "bot-webhook-create" : "bot-webhook-remove"
-          }
-          onClick={() => {
-            if (webhook === null) {
-              create.mutate(undefined, { onSuccess: setIssued });
-            } else {
-              remove.mutate(undefined, { onSuccess: () => setIssued(null) });
-            }
-          }}
-        >
-          {props.pending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId="bot-webhook-pending"
-              variant={undefined}
-              tone="inherit"
-            />
-          ) : null}
-          {webhook === null ? "Create" : "Remove"}
-        </Button>
+        <div className="flex flex-col items-start gap-1.5">
+          <p id={actionHintId} className="text-ui-xs text-muted-foreground">
+            {action.hint}
+          </p>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            aria-describedby={actionHintId}
+            disabled={props.pending}
+            data-testid={action.testId}
+            onClick={action.run}
+          >
+            {props.pending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId="bot-webhook-pending"
+                variant={undefined}
+                tone="inherit"
+              />
+            ) : null}
+            {action.label}
+          </Button>
+        </div>
       ) : null}
       {create.isError ? (
         <p role="alert" className="text-ui-xs text-destructive">
