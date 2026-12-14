@@ -135,10 +135,7 @@ test.describe("joined chat dock pill at 1280px", () => {
     expect(bottom(pill) - frame.y).toBeGreaterThanOrEqual(0.5);
     expect(bottom(pill) - frame.y).toBeLessThanOrEqual(1.5);
 
-    const topRightRadius = await page
-      .locator(DOCK_FRAME)
-      .evaluate((node) => getComputedStyle(node).borderTopRightRadius);
-    expect(topRightRadius).toBe("0px");
+    await expect(page.locator(DOCK_FRAME)).toHaveClass(/rounded-se-none/);
   });
 
   test("the status text sits left of the pill on the same single line", async ({
@@ -352,4 +349,117 @@ test.describe("joined chat dock pill with composer reconnecting notice", () => {
     expect(radii.topLeft).not.toBe("0px");
     expect(radii.topRight).not.toBe("0px");
   });
+});
+
+test.describe("joined pill status width at narrow sizes", () => {
+  for (const width of [300, 360] as const) {
+    test(`keeps 40px of status at ${String(width)}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await openDock(page, {
+        working: "agents",
+        agents: "10",
+        failed: "3",
+        doing: "messagingThread",
+        chips: "many",
+        view: "bots",
+      });
+      const status = await boxOf(page.locator(WORKING_STATUS));
+      const pill = await boxOf(page.locator(PILL));
+      expect(status.width).toBeGreaterThanOrEqual(40);
+      expect(right(status)).toBeLessThanOrEqual(pill.x + 0.5);
+    });
+  }
+});
+
+test("the focused pill border takes the message box's focus tone", async ({
+  page,
+}) => {
+  await openDock(page, {
+    chips: "one",
+    view: "detailed",
+    working: "none",
+    agents: "0",
+    failed: "0",
+  });
+  await page.locator("[data-composer-editor]").click();
+  const colors = await page.evaluate(
+    ([pillSelector, boxSelector]) => {
+      const pill = document.querySelector(pillSelector);
+      const box = document.querySelector(boxSelector);
+      if (pill === null || box === null) throw new Error("missing pill or box");
+      if (!box.matches(":focus-within"))
+        throw new Error("message box did not focus");
+      const reference = document.createElement("div");
+      reference.className = "border border-ring/30";
+      box.append(reference);
+      const referenceColor = getComputedStyle(reference).borderTopColor;
+      reference.remove();
+      return getComputedStyle(pill).borderTopColor === referenceColor;
+    },
+    [PILL, COMPOSER] as const,
+  );
+  expect(colors).toBe(true);
+});
+
+test("the joined pill follows the writing direction", async ({ page }) => {
+  await openDock(page, { chips: "one", view: "detailed", working: "none" });
+  await page.evaluate(() => {
+    document.documentElement.dir = "rtl";
+  });
+  await nextFrames(page, 3);
+  const pill = await boxOf(page.locator(PILL));
+  const box = await boxOf(page.locator(COMPOSER));
+  expect(Math.abs(pill.x - box.x)).toBeLessThanOrEqual(1);
+  const radii = await page.locator(COMPOSER).evaluate((node) => {
+    const style = getComputedStyle(node);
+    return {
+      left: style.borderTopLeftRadius,
+      right: style.borderTopRightRadius,
+    };
+  });
+  expect(radii.left).toBe("0px");
+  expect(radii.right).not.toBe("0px");
+});
+
+test("the pill covers the focused box edge in short landscape", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 667, height: 375 });
+  await openDock(page, {
+    chips: "one",
+    view: "detailed",
+    working: "none",
+    agents: "0",
+    failed: "0",
+  });
+  await page.locator("[data-composer-editor]").click();
+  const visibleOverlap = await page.evaluate(
+    ([pillSelector, boxSelector]) => {
+      const pill = document.querySelector(pillSelector);
+      const box = document.querySelector(boxSelector);
+      if (pill === null || box === null) throw new Error("missing pill or box");
+      const pillRect = pill.getBoundingClientRect();
+      const boxTop = box.getBoundingClientRect().top;
+      let visibleBottom = pillRect.bottom;
+      let ancestor = pill.parentElement;
+      while (ancestor !== null) {
+        const style = getComputedStyle(ancestor);
+        if (
+          [style.overflowY, style.overflow].some((value) =>
+            ["auto", "scroll", "hidden", "clip"].includes(value),
+          )
+        ) {
+          visibleBottom = Math.min(
+            visibleBottom,
+            ancestor.getBoundingClientRect().bottom,
+          );
+        }
+        ancestor = ancestor.parentElement;
+      }
+      return visibleBottom - boxTop;
+    },
+    [PILL, COMPOSER] as const,
+  );
+  expect(visibleOverlap).toBeGreaterThanOrEqual(0.5);
+  expect(visibleOverlap).toBeLessThanOrEqual(1.5);
 });

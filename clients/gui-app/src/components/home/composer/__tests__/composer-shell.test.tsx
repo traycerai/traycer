@@ -740,7 +740,7 @@ describe("ComposerShell top join", () => {
 
   it("squares only the top-right corner when joined as a tab", () => {
     const el = renderWithTopJoin("tab", null);
-    expect(classTokens(el)).toContain("rounded-tr-none");
+    expect(classTokens(el)).toContain("rounded-se-none");
     expect(classTokens(el)).not.toContain("rounded-t-none");
   });
 

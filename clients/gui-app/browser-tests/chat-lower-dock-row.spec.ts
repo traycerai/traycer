@@ -463,11 +463,59 @@ test.describe("the bots view, at desktop width", () => {
       x: Math.round(label.x + label.width / 2),
       y: Math.round(label.y + label.height / 2),
     };
-    const statusHit = await hitsTranscript(page, statusPoint);
+    await page.evaluate(
+      ([selector, x, y]) => {
+        const transcript = document.querySelector(selector);
+        if (!(transcript instanceof HTMLElement))
+          throw new Error("missing transcript");
+        transcript.dataset.pressEvents = "0";
+        for (const type of [
+          "pointerdown",
+          "pointerup",
+          "mousedown",
+          "mouseup",
+          "click",
+          "dblclick",
+          "auxclick",
+          "contextmenu",
+        ]) {
+          transcript.addEventListener(type, () => {
+            const count = Number(transcript.dataset.pressEvents ?? "0");
+            transcript.dataset.pressEvents = String(count + 1);
+          });
+        }
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.underStatus = "";
+        button.style.position = "fixed";
+        button.style.left = `${String(x - 12)}px`;
+        button.style.top = `${String(y - 12)}px`;
+        button.style.width = "24px";
+        button.style.height = "24px";
+        button.style.opacity = "0";
+        button.addEventListener("click", () => {
+          button.dataset.activated = "true";
+        });
+        transcript.append(button);
+        if (document.elementFromPoint(x, y) !== button) {
+          throw new Error("the transcript button is not under the status text");
+        }
+      },
+      [TRANSCRIPT, statusPoint.x, statusPoint.y] as const,
+    );
+    await page.mouse.click(statusPoint.x, statusPoint.y);
     expect(
-      statusHit.inTranscript,
-      `the pointer over the status text reaches ${statusHit.described}`,
-    ).toBe(true);
+      await page.locator(TRANSCRIPT).getAttribute("data-press-events"),
+    ).toBe("0");
+    expect(
+      await page
+        .locator(`${TRANSCRIPT} [data-under-status]`)
+        .getAttribute("data-activated"),
+    ).toBeNull();
+    await page
+      .locator(`${TRANSCRIPT} [data-under-status]`)
+      .evaluate((node) => node.remove());
+
     await page.mouse.move(statusPoint.x, statusPoint.y);
     await page.mouse.wheel(0, 240);
     await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
@@ -565,6 +613,22 @@ test.describe("the bots view, at desktop width", () => {
       ).toBeLessThanOrEqual(12);
     });
   }
+
+  test("the line and overlay keep one height as chips appear and disappear", async ({
+    page,
+  }) => {
+    const lineHeights: number[] = [];
+    const overlayHeights: number[] = [];
+    for (const chips of ["many", "one", "none"] as const) {
+      await open(page, { working: "plain", chips, agents: 0, failed: 0 });
+      const line = await boxOf(page.locator(CHIP_ROW));
+      const overlay = await boxOf(page.locator(OVERLAY));
+      lineHeights.push(line.height);
+      overlayHeights.push(overlay.height);
+    }
+    expect(new Set(lineHeights).size).toBe(1);
+    expect(new Set(overlayHeights).size).toBe(1);
+  });
 
   test("scrolled to the bottom, the last line ends above the row: no line is hidden under a chip", async ({
     page,
