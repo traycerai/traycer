@@ -73,6 +73,8 @@ import "@/index.css";
  * `window.__mobileTaskListDrawerProbe.setTheme` switches mode and palette
  * through the real settings store and theme applier.
  *
+ * `?home=1` turns Home on, which draws its fixed row under the drawer's top row.
+ *
  * `?drafts=1` opens six stored drafts and opens Settings and History after
  * the tasks.
  *
@@ -381,6 +383,9 @@ useAuthStore.getState().setSignedIn(
 useLayoutStore.setState({
   arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
 });
+if (params.get("home") === "1") {
+  useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+}
 seedTasks();
 if (params.get("listing") === "1") {
   void seedPersonalTasks({
