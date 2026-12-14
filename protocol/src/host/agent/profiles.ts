@@ -32,6 +32,7 @@ import {
   providerIdSchemaV80,
   providerIdSchemaV91,
   providerProfileRateLimitStatusSchema,
+  providerLocalSignInStatusSchema,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   degradeProviderRateLimitsToV151,
@@ -108,10 +109,15 @@ export type AgentProviderProfileSummary = z.infer<
   typeof agentProviderProfileSummarySchema
 >;
 
-export const agentListProviderProfilesResponseSchema = lazySchema(() =>
+const agentListProviderProfilesResponseSchemaV7 = lazySchema(() =>
   z.object({
     providerId: providerIdSchema,
     profiles: z.array(agentProviderProfileSummarySchema),
+  }),
+);
+export const agentListProviderProfilesResponseSchema = lazySchema(() =>
+  agentListProviderProfilesResponseSchemaV7.extend({
+    localSignInStatus: providerLocalSignInStatusSchema.optional(),
   }),
 );
 export type AgentListProviderProfilesResponse = z.infer<
@@ -290,7 +296,24 @@ export const agentListProviderProfilesV70 = defineRpcContract({
   method: "agent.listProviderProfiles",
   schemaVersion: { major: 7, minor: 0 } as const,
   requestSchema: agentListProviderProfilesRequestSchema,
+  responseSchema: agentListProviderProfilesResponseSchemaV7,
+});
+
+export const agentListProviderProfilesV71 = defineRpcContract({
+  method: "agent.listProviderProfiles",
+  schemaVersion: { major: 7, minor: 1 } as const,
+  requestSchema: agentListProviderProfilesRequestSchema,
   responseSchema: agentListProviderProfilesResponseSchema,
+});
+
+export const agentListProviderProfilesUpgradeV70ToV71 = defineUpgradePath<
+  typeof agentListProviderProfilesV70,
+  typeof agentListProviderProfilesV71
+>({
+  from: { major: 7, minor: 0 },
+  to: { major: 7, minor: 1 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const agentListProviderProfilesUpgradeV60ToV70 = defineUpgradePath<

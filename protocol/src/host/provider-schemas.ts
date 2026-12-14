@@ -3046,7 +3046,7 @@ export const providersListResponseSchemaV1018Preimage = lazySchema(() =>
   }),
 );
 /** Only a managed local listing can attest to the revision of the selected folder. */
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1019Preimage = lazySchema(() =>
   providersListResponseSchemaV1018Preimage.extend({
     onHostOnly: z
       .array(
@@ -3057,6 +3057,42 @@ export const providersListResponseSchema = lazySchema(() =>
           }),
       )
       .optional(),
+  }),
+);
+export const providerLocalSignInStatusSchema = lazySchema(() =>
+  z.enum(["signed-in", "signed-out", "unchecked", "disabled"]),
+);
+export type ProviderLocalSignInStatus = z.infer<
+  typeof providerLocalSignInStatusSchema
+>;
+
+const providerLocalSignInSchema = lazySchema(() =>
+  z.object({
+    status: providerLocalSignInStatusSchema,
+    // A confirmed signed-out login with no covering profile on this host.
+    needsSignIn: z.boolean(),
+    // Kept for Settings so the person can turn the login back on.
+    disabledProfile: providerProfileProjectionSchema.optional(),
+  }),
+);
+export type ProviderLocalSignIn = z.infer<typeof providerLocalSignInSchema>;
+
+export const providersListRequestSchemaV1020 = lazySchema(() =>
+  providersListRequestSchemaV1016.extend({
+    expectedEnvironmentId: z.string().min(1).optional(),
+  }),
+);
+export type ProvidersListRequestV1020 = z.infer<
+  typeof providersListRequestSchemaV1020
+>;
+
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1019Preimage.extend({
+    providers: z.array(
+      providersListResponseSchemaV1019Preimage.shape.providers.element.extend({
+        localSignIn: providerLocalSignInSchema.optional(),
+      }),
+    ),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
