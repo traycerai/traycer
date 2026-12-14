@@ -246,3 +246,65 @@ describe.each(["direct", "step back through persistent history"] as const)(
     });
   },
 );
+
+describe("the History search memory across links", () => {
+  it("keeps the remembered search for a plain /epics link while the route's search hook is already mounted", async () => {
+    setWindowWidth(DESKTOP_WIDTH);
+    const epicPath = seedEpicTab();
+    const router = buildRouter(
+      createMemoryHistory({ initialEntries: [epicPath] }),
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+    await waitFor(() => expect(searchControl.current).not.toBeNull());
+    act(() => {
+      useHistorySearchStore.setState({
+        search: { ...DEFAULT_HISTORY_SEARCH, query: "previous" },
+      });
+    });
+
+    act(() => {
+      router.history.push("/epics");
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(epicPath);
+      expect(router.state.location.search).toMatchObject({
+        historyOverlay: true,
+      });
+    });
+    expect(useHistorySearchStore.getState().search.query).toBe("previous");
+  });
+
+  it("drops a draft the next History link replaces, so reopening History shows the committed query", async () => {
+    setWindowWidth(PHONE_WIDTH);
+    const epicPath = seedEpicTab();
+    const router = buildRouter(
+      createMemoryHistory({
+        initialEntries: [epicPath, "/epics?historyQuery=foo"],
+        initialIndex: 1,
+      }),
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/epics"));
+    await waitFor(() => expect(searchControl.current).not.toBeNull());
+    act(() => {
+      searchControl.current?.update({ query: "bar" });
+    });
+
+    act(() => {
+      router.history.push("/epics?historyQuery=foo&historyScope=tasks");
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        historyScope: "tasks",
+      });
+    });
+    act(() => {
+      router.history.push(epicPath);
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+
+    expect(useHistorySearchStore.getState().search.query).toBe("foo");
+  });
+});

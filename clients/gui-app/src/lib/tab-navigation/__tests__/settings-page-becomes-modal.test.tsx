@@ -373,4 +373,91 @@ describe("useSystemPageBecomesModal", () => {
     );
     expect(controller.canGoBack()).toBe(false);
   });
+
+  describe("a step-back hand-over that is still pending", () => {
+    async function widenFromPhoneDetail() {
+      publishModalApi();
+      setWindowWidth(PHONE_WIDTH);
+      const epicPath = seedEpicTab();
+      const windowId = "settings-widen-pending";
+      window.localStorage.setItem(
+        `traycer-gui-app:last-route:${windowId}`,
+        JSON.stringify({
+          entries: [epicPath, "/settings", "/settings/permissions"],
+          index: 2,
+        }),
+      );
+      const router = buildRouter(
+        createPersistentMemoryHistory(null, windowId),
+        {
+          hookMounted: true,
+          hydrated: true,
+        },
+      );
+      render(<RouterProvider router={router} />);
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/settings/permissions");
+      });
+      act(() => {
+        setWindowWidth(DESKTOP_WIDTH);
+        window.dispatchEvent(new Event("resize"));
+      });
+      return { router, epicPath };
+    }
+
+    it("opens no modal once the window narrows to a phone before the step lands", async () => {
+      const { router, epicPath } = await widenFromPhoneDetail();
+
+      act(() => {
+        setWindowWidth(PHONE_WIDTH);
+        window.dispatchEvent(new Event("resize"));
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(epicPath);
+      });
+      await act(async () => {
+        await router.latestLoadPromise;
+      });
+
+      expect(router.state.location.search).not.toHaveProperty(
+        "settingsOverlay",
+      );
+    });
+
+    it("opens no modal once the app stops offering modals before the step lands", async () => {
+      const { router, epicPath } = await widenFromPhoneDetail();
+
+      act(() => {
+        clearModalApi();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(epicPath);
+      });
+      await act(async () => {
+        await router.latestLoadPromise;
+      });
+
+      expect(router.state.location.search).not.toHaveProperty(
+        "settingsOverlay",
+      );
+    });
+
+    it("opens nothing later when the host unmounts while it is pending", async () => {
+      const { router, epicPath } = await widenFromPhoneDetail();
+
+      act(() => {
+        hostControl.setHookMounted(false);
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(epicPath);
+      });
+      await act(async () => {
+        await router.latestLoadPromise;
+      });
+
+      expect(router.state.location.search).not.toHaveProperty(
+        "settingsOverlay",
+      );
+    });
+  });
 });

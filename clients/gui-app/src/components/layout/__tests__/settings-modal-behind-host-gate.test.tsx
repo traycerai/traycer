@@ -63,9 +63,13 @@ import {
 } from "@/components/layout/host-readiness-controller-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabNavigationControllerForTesting,
+  __resetTabNavigationHydrationForTesting,
+} from "@/lib/tab-navigation";
 import { epicPathname } from "@/lib/routes";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
+import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -118,19 +122,30 @@ function controllerFor(ready: boolean): HostReadinessController {
   };
 }
 
-const readinessControl: { setReady: (ready: boolean) => void } = {
+const readinessControl: {
+  setReady: (ready: boolean) => void;
+  setHydrated: (hydrated: boolean) => void;
+} = {
   setReady: () => undefined,
+  setHydrated: () => undefined,
 };
+
+/** Whether the window's tabs start out hydrated; a case that holds it sets this. */
+const startup: { hydrated: boolean } = { hydrated: true };
 
 function ReadinessProvider(props: { readonly children: ReactNode }) {
   const [ready, setReady] = useState(false);
-  useEffect(() => {
-    readinessControl.setReady = setReady;
-  }, []);
+  const [hydrated, setHydrated] = useState(startup.hydrated);
+  readinessControl.setReady = setReady;
+  readinessControl.setHydrated = setHydrated;
   return (
-    <HostReadinessControllerContext.Provider value={controllerFor(ready)}>
-      {props.children}
-    </HostReadinessControllerContext.Provider>
+    <WindowsBridgeContext
+      value={{ bridge: null, hasHydrated: hydrated, restoredChat: null }}
+    >
+      <HostReadinessControllerContext.Provider value={controllerFor(ready)}>
+        {props.children}
+      </HostReadinessControllerContext.Provider>
+    </WindowsBridgeContext>
   );
 }
 
@@ -222,6 +237,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  startup.hydrated = true;
   setSystemModalsAvailable(false);
   restoreWindowWidth();
   useAuthStore.setState({ status: "signed-out" });
@@ -322,5 +338,29 @@ describe("Settings behind the host readiness gate on a wide window", () => {
     await waitFor(() => {
       expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy();
     });
+  });
+
+  it("draws no History dialog over Settings' routed page between the gate opening and the page becoming its modal", async () => {
+    seedEpicTab();
+    startup.hydrated = false;
+    __resetTabNavigationHydrationForTesting();
+    const router = mount("/settings/host?historyOverlay=true");
+    await screen.findByTestId("settings-page");
+
+    act(() => {
+      readinessControl.setReady(true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(router.state.location.pathname).toBe("/settings/host");
+
+    act(() => {
+      readinessControl.setHydrated(true);
+    });
+
+    await screen.findByRole("dialog", { name: "Settings" });
+    expect(screen.queryByRole("dialog", { name: "History" })).toBeNull();
   });
 });
