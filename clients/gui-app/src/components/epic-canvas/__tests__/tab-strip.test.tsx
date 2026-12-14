@@ -80,7 +80,6 @@ import {
 import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
-import userEvent from "@testing-library/user-event";
 import { markRenameInFlight } from "@/stores/epics/open-epic/rename-in-flight";
 
 interface CapturedDraggableInput {
@@ -475,13 +474,8 @@ function renderTabStripWithSession(
   );
 }
 
-interface TaskPaneStripOptions {
-  readonly canCloseOtherTiles: boolean;
-  readonly onCloseOtherTiles: (() => void) | undefined;
-}
-
-/** The leading task pane's strip, with its split and close-others tools. */
-function renderTaskPaneStrip(options: TaskPaneStripOptions): void {
+/** The leading task pane's strip, with its split button alone. */
+function renderTaskPaneStrip(): void {
   const tab = TERMINAL_TAB;
   seedActivePreviewTab(tab, []);
   render(
@@ -508,8 +502,6 @@ function renderTaskPaneStrip(options: TaskPaneStripOptions): void {
                   canRenameTabs
                   taskPane
                   taskTools
-                  canCloseOtherTiles={options.canCloseOtherTiles}
-                  onCloseOtherTiles={options.onCloseOtherTiles}
                   menuHandlers={{
                     onClose: () => undefined,
                     onCloseOthers: () => undefined,
@@ -1771,53 +1763,13 @@ describe("<TabStrip /> leading task pane strip tools", () => {
   });
 
   it("shows the split button and no More menu", () => {
-    renderTaskPaneStrip({
-      canCloseOtherTiles: false,
-      onCloseOtherTiles: undefined,
-    });
+    renderTaskPaneStrip();
 
     expect(screen.queryByTestId("tab-strip-more")).toBeNull();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Close the other tiles" }),
+    ).toBeNull();
     expect(screen.getByTestId("tab-strip-split")).toBeTruthy();
-  });
-
-  it("draws no Close the other tiles button unless other tiles can be closed with a handler", () => {
-    renderTaskPaneStrip({
-      canCloseOtherTiles: false,
-      onCloseOtherTiles: vi.fn(),
-    });
-    expect(screen.queryByTestId("tab-strip-close-other-tiles")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Close the other tiles" }),
-    ).toBeNull();
-    cleanup();
-
-    renderTaskPaneStrip({
-      canCloseOtherTiles: true,
-      onCloseOtherTiles: undefined,
-    });
-    expect(screen.queryByTestId("tab-strip-close-other-tiles")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Close the other tiles" }),
-    ).toBeNull();
-  });
-
-  it("draws Close the other tiles when other tiles are open and calls its handler on click", async () => {
-    const onCloseOtherTiles = vi.fn();
-    renderTaskPaneStrip({
-      canCloseOtherTiles: true,
-      onCloseOtherTiles,
-    });
-
-    const button = screen.getByRole("button", {
-      name: "Close the other tiles",
-    });
-    expect(button.getAttribute("data-testid")).toBe(
-      "tab-strip-close-other-tiles",
-    );
-
-    await userEvent.setup().click(button);
-
-    expect(onCloseOtherTiles).toHaveBeenCalledOnce();
   });
 });
