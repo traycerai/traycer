@@ -524,6 +524,26 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     ).toBe(true);
   });
 
+  it("shows the empty-instructions message in a writable skill's preview", async () => {
+    const user = userEvent.setup();
+    skillMocks.editScopes = ["global"];
+    skillMocks.readFile = {
+      ...SUCCESSFUL_READ,
+      data: { ...SUCCESSFUL_READ.data, content: "" },
+    };
+    renderTab();
+
+    await user.click(
+      screen.getByRole("button", { name: "Open find-skills (Shared)" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+
+    expect(within(dialog).getByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(
+      await within(dialog).findByText("This skill has no instructions."),
+    ).toBeTruthy();
+  });
+
   it("reports a readFile that resolves with an error instead of rendering blank", () => {
     skillMocks.readFile = {
       data: { content: null, truncated: false, error: "File is unavailable." },

@@ -609,9 +609,15 @@ function EditableSkillDetail(props: {
                     )}
                     data-testid="skill-detail-body-preview"
                   >
-                    <div className="mx-auto max-w-[72ch] [&_.md-prose]:text-ui [&_.md-prose_h1]:text-title-lg [&_.md-prose_h2]:text-title-md [&_.md-prose_h3]:text-title-sm">
-                      <MarkdownPreview value={field.state.value} />
-                    </div>
+                    {field.state.value.trim().length === 0 ? (
+                      <p className="py-3 text-ui-sm text-muted-foreground">
+                        This skill has no instructions.
+                      </p>
+                    ) : (
+                      <div className="mx-auto max-w-[72ch] [&_.md-prose]:text-ui [&_.md-prose_h1]:text-title-lg [&_.md-prose_h2]:text-title-md [&_.md-prose_h3]:text-title-sm">
+                        <MarkdownPreview value={field.state.value} />
+                      </div>
+                    )}
                   </div>
                   <div
                     ref={bodyEditor}
