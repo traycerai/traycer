@@ -65,6 +65,10 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 import { namesHostOutsideSurface } from "@/components/epics/sweep-host-model";
 import { CapabilityGate } from "./capability-gate";
+import {
+  GitDiffRefreshContext,
+  usePublishGitDiffRefresh,
+} from "./git-diff-panel-refresh";
 import { GitDiffPanelInlineActions } from "./git-diff-panel-actions";
 import { DiffLoadingSkeleton } from "./diff-loading-skeleton";
 import { GitBindingsUnreadable } from "./empty-states/git-bindings-unreadable";
@@ -678,6 +682,7 @@ function GitDiffPanelLoaded(props: GitDiffPanelLoadedProps): ReactNode {
     externalRefreshing: snapshot.isPending || isRefreshing,
     timeoutMs: GIT_REFERENCE_REFRESH_TIMEOUT_MS,
   });
+  usePublishGitDiffRefresh(referenceRefresh);
 
   const handleSelectRoot = useCallback(
     (row: WorktreeBindingSelectorRowV12) => {
@@ -742,7 +747,9 @@ function GitDiffPanelLoaded(props: GitDiffPanelLoadedProps): ReactNode {
           compact={false}
         />
         {isMobileViewport ? (
-          <GitDiffPanelInlineActions epicId={epicId} />
+          <GitDiffRefreshContext.Provider value={referenceRefresh}>
+            <GitDiffPanelInlineActions epicId={epicId} />
+          </GitDiffRefreshContext.Provider>
         ) : null}
       </div>
       <CapabilityGate

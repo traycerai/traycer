@@ -1,46 +1,30 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import {
   GitDiffPanelActions,
+  GitDiffPanelRefreshProvider,
   GitDiffPanelInlineActions,
 } from "../git-diff-panel-actions";
 import { useGitPanelStore } from "@/stores/epics/git-panel-store";
-import { DEFAULT_DIFF_VIEWER_PREFERENCES } from "@/lib/diff/diff-viewer-preferences";
-import { useSettingsStore } from "@/stores/settings/settings-store";
+import { usePublishGitDiffRefresh } from "../git-diff-panel-refresh";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 
-interface RefreshHookArgs {
-  readonly hostId: string | null;
-  readonly rootRunningDir: string | null;
-  readonly ignoreWhitespace: boolean;
+function wrapper({ children }: { readonly children: ReactNode }) {
+  return <TooltipProvider delayDuration={0}>{children}</TooltipProvider>;
 }
 
-const testState = vi.hoisted(() => ({
-  refresh: vi.fn<() => Promise<void>>(),
-  refreshArgs: [] as RefreshHookArgs[],
-}));
-
-vi.mock("@/hooks/git/use-git-submodule-snapshot-refresh", () => ({
-  useGitSubmoduleSnapshotRefresh: (args: RefreshHookArgs) => {
-    testState.refreshArgs.push(args);
-    return { refresh: testState.refresh, isRefreshing: false };
-  },
-}));
-
-function setup() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  const wrapper = ({ children }: { readonly children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider delayDuration={0}>{children}</TooltipProvider>
-    </QueryClientProvider>
-  );
-  return { wrapper };
+function ActivePanel(props: { readonly trigger: () => void }) {
+  usePublishGitDiffRefresh({ trigger: props.trigger, refreshing: false });
+  return null;
 }
+
+beforeEach(() => {
+  cleanup();
+  useGitPanelStore.setState({ stateByEpicId: {} });
+  usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
+});
 
 function openMoreMenu(): void {
   fireEvent.pointerDown(
@@ -50,25 +34,7 @@ function openMoreMenu(): void {
 }
 
 describe("<GitDiffPanelActions />", () => {
-  beforeEach(() => {
-    cleanup();
-    testState.refresh.mockReset();
-    testState.refresh.mockResolvedValue(undefined);
-    testState.refreshArgs = [];
-    useGitPanelStore.setState({ stateByEpicId: {} });
-    usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
-    useSettingsStore.setState({
-      diffViewerPreferences: DEFAULT_DIFF_VIEWER_PREFERENCES,
-    });
-    useGitPanelStore.getState().setSelectedRepo("epic-1", {
-      hostId: "host-1",
-      rootRunningDir: "/repo",
-      repoRoot: "/repo",
-    });
-  });
-
   it("renders layout toggle and refresh in the stable overflow menu", () => {
-    const { wrapper } = setup();
     render(
       <GitDiffPanelActions epicId="epic-1" tabId="tab-1" mode="normal" />,
       { wrapper },
@@ -83,7 +49,6 @@ describe("<GitDiffPanelActions />", () => {
   });
 
   it("toggles list layout from the header action", () => {
-    const { wrapper } = setup();
     render(
       <GitDiffPanelActions epicId="epic-1" tabId="tab-1" mode="normal" />,
       { wrapper },
@@ -100,7 +65,6 @@ describe("<GitDiffPanelActions />", () => {
   });
 
   it("explains the stable overflow trigger in a keyboard-accessible tooltip", async () => {
-    const { wrapper } = setup();
     render(
       <GitDiffPanelActions epicId="epic-1" tabId="tab-1" mode="normal" />,
       { wrapper },
@@ -116,62 +80,32 @@ describe("<GitDiffPanelActions />", () => {
     );
   });
 
-  it("refreshes the active root's nested snapshot slot", () => {
-    const { wrapper } = setup();
-    render(
-      <GitDiffPanelActions epicId="epic-1" tabId="tab-1" mode="normal" />,
-      { wrapper },
-    );
-
-    openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
-
-    expect(testState.refresh).toHaveBeenCalledTimes(1);
-  });
-
-  it("refresh honors the global whitespace preference in the slot key", () => {
-    useSettingsStore.getState().setDiffViewerPreferences({
-      ...DEFAULT_DIFF_VIEWER_PREFERENCES,
-      ignoreWhitespace: true,
-    });
-    const { wrapper } = setup();
-    render(
-      <GitDiffPanelActions epicId="epic-1" tabId="tab-1" mode="normal" />,
-      { wrapper },
-    );
-
-    openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
-
-    expect(testState.refresh).toHaveBeenCalledTimes(1);
-    expect(testState.refreshArgs.at(-1)).toEqual({
-      hostId: "host-1",
-      rootRunningDir: "/repo",
-      ignoreWhitespace: true,
-    });
-  });
-});
-
-describe("<GitDiffPanelInlineActions />", () => {
-  beforeEach(() => {
-    cleanup();
-    testState.refresh.mockReset();
-    testState.refresh.mockResolvedValue(undefined);
-    testState.refreshArgs = [];
-    useGitPanelStore.setState({ stateByEpicId: {} });
-    usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
-    useSettingsStore.setState({
-      diffViewerPreferences: DEFAULT_DIFF_VIEWER_PREFERENCES,
-    });
+  it("disconnects Refresh when the panel body unmounts, even with a saved root", () => {
     useGitPanelStore.getState().setSelectedRepo("epic-1", {
       hostId: "host-1",
       rootRunningDir: "/repo",
       repoRoot: "/repo",
     });
+    const trigger = vi.fn();
+    const section = (expanded: boolean) => (
+      <GitDiffPanelRefreshProvider>
+        <GitDiffPanelActions epicId="epic-1" tabId="tab-1" mode="normal" />
+        {expanded ? <ActivePanel trigger={trigger} /> : null}
+      </GitDiffPanelRefreshProvider>
+    );
+    const view = render(section(true), { wrapper });
+    openMoreMenu();
+    const refresh = screen.getByRole("menuitem", { name: "Refresh" });
+    expect(refresh.hasAttribute("data-disabled")).toBe(false);
+    view.rerender(section(false));
+    expect(refresh.hasAttribute("data-disabled")).toBe(true);
+    fireEvent.click(refresh);
+    expect(trigger).not.toHaveBeenCalled();
   });
+});
 
+describe("<GitDiffPanelInlineActions />", () => {
   it("offers the same menu the sidebar header does", () => {
-    const { wrapper } = setup();
     render(<GitDiffPanelInlineActions epicId="epic-1" />, { wrapper });
 
     openMoreMenu();
@@ -183,7 +117,6 @@ describe("<GitDiffPanelInlineActions />", () => {
   });
 
   it("drives the same layout mutation as the sidebar header", () => {
-    const { wrapper } = setup();
     render(<GitDiffPanelInlineActions epicId="epic-1" />, { wrapper });
 
     openMoreMenu();
@@ -196,18 +129,17 @@ describe("<GitDiffPanelInlineActions />", () => {
     );
   });
 
-  it("refreshes the active root's nested snapshot slot", () => {
-    const { wrapper } = setup();
+  it("disables Refresh when no repository is displayed", () => {
     render(<GitDiffPanelInlineActions epicId="epic-1" />, { wrapper });
-
     openMoreMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
-
-    expect(testState.refresh).toHaveBeenCalledTimes(1);
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Refresh" })
+        .hasAttribute("data-disabled"),
+    ).toBe(true);
   });
 
   it("keeps its open state local to the trigger", () => {
-    const { wrapper } = setup();
     render(<GitDiffPanelInlineActions epicId="epic-1" />, { wrapper });
 
     openMoreMenu();

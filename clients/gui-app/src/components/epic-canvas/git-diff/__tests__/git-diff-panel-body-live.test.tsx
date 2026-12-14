@@ -41,12 +41,24 @@ import {
 } from "@/stores/epics/git-panel-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { GitDiffPanelBodyLive } from "../git-diff-panel-body-live";
+import {
+  GitDiffPanelActions,
+  GitDiffPanelRefreshProvider,
+} from "../git-diff-panel-actions";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { gitDiffPanelSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { expectModuleHeaderPreview } from "./git-module-header-test-utils";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+
+interface RefreshTarget {
+  readonly hostId: string | null;
+  readonly rootRunningDir: string | null;
+  readonly ignoreWhitespace: boolean;
+}
 
 const testState = vi.hoisted(() => ({
   rows: [] as WorktreeBindingSelectorRowV12[],
@@ -65,7 +77,13 @@ const testState = vi.hoisted(() => ({
     reason: null,
   },
   prefetch: vi.fn(),
-  refresh: vi.fn<() => Promise<void>>(),
+  refresh: vi.fn<(args: RefreshTarget) => Promise<void>>(),
+  mobile: false,
+}));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => testState.mobile,
 }));
 
 // The panel re-provides its own `StreamRuntimeContext` for the host its pin
@@ -297,8 +315,8 @@ vi.mock("@/hooks/git/use-git-list-changed-files-with-submodules", () => ({
 }));
 
 vi.mock("@/hooks/git/use-git-submodule-snapshot-refresh", () => ({
-  useGitSubmoduleSnapshotRefresh: () => ({
-    refresh: testState.refresh,
+  useGitSubmoduleSnapshotRefresh: (args: RefreshTarget) => ({
+    refresh: () => testState.refresh(args),
     isRefreshing: false,
   }),
 }));
@@ -488,7 +506,7 @@ function streamClientFixture(): WsStreamClient<HostStreamRpcRegistry> {
   });
 }
 
-function renderPanel(selected: GitPanelSelectedRepo): QueryClient {
+function renderPanel(selected: GitPanelSelectedRepo | null): QueryClient {
   useGitPanelStore.setState({
     stateByEpicId: {
       [EPIC_ID]: {
@@ -555,7 +573,14 @@ function renderPanelWithControls(selected: GitPanelSelectedRepo | null): {
     return (
       <QueryClientProvider client={queryClient}>
         <TooltipProvider delayDuration={0}>
-          <GitDiffPanelBodyLive epicId={EPIC_ID} tabId={TAB_ID} />
+          <GitDiffPanelRefreshProvider>
+            <GitDiffPanelActions
+              epicId={EPIC_ID}
+              tabId={TAB_ID}
+              mode="normal"
+            />
+            <GitDiffPanelBodyLive epicId={EPIC_ID} tabId={TAB_ID} />
+          </GitDiffPanelRefreshProvider>
         </TooltipProvider>
       </QueryClientProvider>
     );
@@ -574,6 +599,8 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     testState.prefetch.mockClear();
     testState.refresh.mockReset();
     testState.refresh.mockResolvedValue(undefined);
+    testState.mobile = false;
+    usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
     testState.rows = [
       row({}),
       row({
@@ -938,6 +965,58 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
           .getAttribute("data-workspace-path"),
       ).toBe("/repo");
     });
+  });
+
+  it("refreshes the displayed fallback from the header without changing the saved root", async () => {
+    const preferences = useSettingsStore.getState().diffViewerPreferences;
+    try {
+      useSettingsStore
+        .getState()
+        .patchDiffViewerPreferences({ ignoreWhitespace: true });
+      testState.rows = [testState.rows[1]];
+      renderPanelWithControls(rootSelected);
+      await screen.findByTestId("file-list-/other");
+
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "More Git Diff actions" }),
+        { button: 0 },
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
+
+      expect(testState.refresh).toHaveBeenCalledExactlyOnceWith({
+        hostId: "host-1",
+        rootRunningDir: "/other",
+        ignoreWhitespace: true,
+      });
+      expect(
+        useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+      ).toEqual(rootSelected);
+    } finally {
+      useSettingsStore.setState({ diffViewerPreferences: preferences });
+    }
+  });
+
+  it("refreshes the displayed default from the mobile menu without saving it", async () => {
+    testState.mobile = true;
+    testState.rows = [testState.rows[1]];
+    renderPanel(null);
+    await screen.findByTestId("file-list-/other");
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "More Git Diff actions" }),
+      { button: 0 },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
+
+    expect(testState.refresh).toHaveBeenCalledExactlyOnceWith({
+      hostId: "host-1",
+      rootRunningDir: "/other",
+      ignoreWhitespace:
+        useSettingsStore.getState().diffViewerPreferences.ignoreWhitespace,
+    });
+    expect(
+      useGitPanelStore.getState().stateByEpicId[EPIC_ID].selectedRepo,
+    ).toBeNull();
   });
 
   it("displays the root with changes without saving a selection", () => {
