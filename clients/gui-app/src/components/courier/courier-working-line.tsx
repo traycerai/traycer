@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Hourglass } from "lucide-react";
+import { Hourglass, Square } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
   ChatDockLineSegment,
@@ -20,6 +20,9 @@ import {
   chatDockPillClass,
 } from "@/components/chat/chat-dock-compact-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useFocusStopAgent } from "@/hooks/home-focus/use-focus-stop-agent-mutation";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { isUnknownHost } from "@/lib/host/constants";
 import {
   courierWorkingLineState,
   courierWorkingLineText,
@@ -308,6 +311,14 @@ export function CourierWorkerList(props: {
     setWorkerListOpen(epicId, chatId, null);
     openTaskChat(epicId, worker.id, mobileTarget);
   };
+  // What the working list's Stop all stops: every worker it shows that this
+  // chat can stop, the same ones each row's own Stop is drawn for.
+  const stoppable =
+    list === "working"
+      ? props.workers.flatMap((worker) =>
+          props.stopTargets.filter((agent) => agent.id === worker.id),
+        )
+      : [];
   return (
     <div
       ref={listRef}
@@ -335,6 +346,9 @@ export function CourierWorkerList(props: {
           : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",
       )}
     >
+      {stoppable.length === 0 ? null : (
+        <WorkersStopAll epicId={epicId} workers={stoppable} />
+      )}
       {props.workers.map((worker) => (
         <CourierWorkerRow
           key={worker.id}
@@ -351,6 +365,53 @@ export function CourierWorkerList(props: {
           onOpenWorker={onOpenWorker}
         />
       ))}
+    </div>
+  );
+}
+
+/**
+ * The working list's Stop all, at the top right of the open list as every
+ * open list's actions are: stops each worker the list shows, and what each
+ * delegated to in turn, on the worker's own host. The bot itself goes on
+ * working; the composer's Stop is its own.
+ */
+function WorkersStopAll(props: {
+  readonly epicId: string;
+  readonly workers: ReadonlyArray<AgentRow>;
+}): ReactNode {
+  const tabHostId = useTabHostId();
+  const stop = useFocusStopAgent();
+  return (
+    <div className="col-span-full flex justify-end">
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        className="shrink-0"
+        disabled={stop.isPending}
+        data-testid="courier-workers-stop-all"
+        onClick={() => {
+          for (const worker of props.workers) {
+            stop.mutate({
+              hostId: isUnknownHost(worker.hostId) ? tabHostId : worker.hostId,
+              epicId: props.epicId,
+              agentId: worker.id,
+              cascade: true,
+            });
+          }
+        }}
+      >
+        {stop.isPending ? (
+          <AgentSpinningDots
+            className="size-3"
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : (
+          <Square aria-hidden className="size-3 fill-current" />
+        )}
+        Stop all
+      </Button>
     </div>
   );
 }

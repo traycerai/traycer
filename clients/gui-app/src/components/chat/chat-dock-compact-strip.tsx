@@ -186,7 +186,7 @@ function ChipGlyph(props: {
 /**
  * A chip's icon, lit and shimmering while what it counts is in flight: the
  * treatment {@link ChipGlyph} gives a section's glyph, for a chip in the row
- * that is not a dock section (the bots view's workers chip).
+ * that is not a dock section (a bot's chat's workers chip).
  */
 export function ChatDockChipIcon(props: {
   readonly icon: LucideIcon;
@@ -345,7 +345,7 @@ function ChatDockCompactPillItem(props: {
 }
 
 /**
- * One section of the line drawn as a segment of the pill: the bots view's
+ * One section of the line drawn as a segment of the pill: a bot's chat's
  * worker lists here, and the same where the dock is not drawn, in a pill of
  * their own beside the working line.
  */
@@ -461,7 +461,7 @@ function byUrgency(
 }
 
 /**
- * Every section the line holds, most urgent first: the bots view's worker
+ * Every section the line holds, most urgent first: a bot's chat's worker
  * lists and the folded dock members.
  */
 function phoneLineSections(
@@ -1025,7 +1025,7 @@ export function ChatDockPhoneSwitcher(): ReactNode {
 /**
  * The dock's ONE pill, at the right end of the line above the composer, with
  * every count the dock has standing as one of its segments (A12, L-97): the
- * bots view's worker counts first (`workerSections`), then each folded dock
+ * bot's worker counts first (`workerSections`), then each folded dock
  * row in dock order. A segment with nothing to show is absent, and a dock with
  * no segment draws no pill.
  *
@@ -1045,7 +1045,7 @@ export function ChatDockPhoneSwitcher(): ReactNode {
  * gesture used a handful of times a session.
  */
 export function ChatDockCompactStrip(props: {
-  /** The bots view's worker lists as sections; empty elsewhere. */
+  /** A bot's chat's worker lists as sections; empty elsewhere. */
   readonly workerSections: ReadonlyArray<ChatDockLineSection>;
   readonly join: ChatDockPillJoin;
   /**

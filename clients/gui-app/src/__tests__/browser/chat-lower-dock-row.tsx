@@ -28,6 +28,7 @@ import {
 import type { CourierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
   CourierBotDoingContext,
+  CourierLineContext,
   CourierSkinContext,
   CourierWorkingContext,
 } from "@/components/courier/courier-skin-context";
@@ -107,8 +108,8 @@ import "@/index.css";
  * filler text of this file's own, never a real chat's.
  *
  * The layout is the Compact preset, where file changes, background tasks and
- * the Todo are chips. Under the conversation skin (a bot's chat, Detailed view
- * off) with the bot working it has the working line; `window.__lowerDock.set`
+ * the Todo are chips. A bot's chat, in either view: with the bot working it
+ * has the working line; `window.__lowerDock.set`
  * changes any of:
  * - `working`: `none`, `plain` (the bot's turn runs, no worker), `agents` (its
  *   turn runs and N workers run) or `waiting` (its turn has ended while N
@@ -127,7 +128,8 @@ import "@/index.css";
  * - `theme`: `light` or `dark` (only as a query parameter);
  * - `chips`: `none`, `one` (file changes) or `many` (file changes, background
  *   tasks, Todo);
- * - `view`: `bots` (conversation skin) or `detailed` (skin off);
+ * - `view`: `bots` (conversation skin) or `detailed` (skin off; the line
+ *   stands where it does in the conversation);
  * - `question`: a pending question, which the working line gives way to;
  * - `queue`: a message queued behind the running turn;
  * - `tintTranscript`: the transcript turns into one flat magenta ground, its
@@ -561,10 +563,13 @@ export function LowerDockRowFixture(): ReactElement {
   const queueStages = state.reconnecting
     ? { ...NO_QUEUED_MESSAGE_STAGES, streamReconnecting: true }
     : NO_QUEUED_MESSAGE_STAGES;
+  // A bot's chat in either view, as the tile says of one.
   const surfaces = (
-    <QueuedMessageStagesContext value={queueStages}>
-      <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
-    </QueuedMessageStagesContext>
+    <CourierLineContext value>
+      <QueuedMessageStagesContext value={queueStages}>
+        <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+      </QueuedMessageStagesContext>
+    </CourierLineContext>
   );
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("sandboxes") !== "1") {

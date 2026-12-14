@@ -474,7 +474,7 @@ function dockListOpenMark(
     : undefined;
 }
 
-/** The bots view's worker lists as sections of the line; none elsewhere. */
+/** A bot's chat's worker lists as sections of the line; none elsewhere. */
 function dockWorkerSections(
   lead: ChatDockRowLead | null,
 ): ReadonlyArray<ChatDockLineSection> {
@@ -598,7 +598,7 @@ function useLineSwallowsPresses(
 }
 
 /**
- * The line: the bots view's status text on the left, truncating before it
+ * The line: a bot's status text on the left, truncating before it
  * reaches the pill, and the pill at the right end. One line of one height,
  * whether or not the pill is there, so the conversation's inset never moves
  * as segments come and go. Opaque across its whole width, so no message shows
@@ -646,7 +646,7 @@ function ChatDockLine(props: {
 }
 
 /**
- * The bots view's open worker list, where a section's list opens: one list at
+ * A bot's chat's open worker list, where a section's list opens: one list at
  * a time, so it and the attached slot never draw together. It draws the rule
  * under itself as the slot does, or the pixel the frame's tuck takes.
  */

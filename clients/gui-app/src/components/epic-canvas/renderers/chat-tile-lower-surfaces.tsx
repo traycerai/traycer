@@ -113,9 +113,12 @@ import { PendingInterviewCard } from "@/components/chat/segments/pending-intervi
 import { CourierQuestionCard } from "@/components/courier/courier-pending-cards";
 import { courierAsksSimply } from "@traycer/protocol/host/agent/gui/courier-question-shape";
 import {
+  CourierLineContext,
+  useCourierLine,
   useCourierSkin,
   useCourierWorking,
 } from "@/components/courier/courier-skin-context";
+import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import {
   CourierWorkerList,
@@ -523,13 +526,18 @@ export const ChatLowerInteractionSurfaces = memo(
   function ChatLowerInteractionSurfaces(
     props: ChatLowerInteractionSurfacesProps,
   ) {
+    // A bot's chat has its line above the message box in either view.
+    const inheritedLine = useCourierLine();
+    const courierChat = useIsCourierChat(props.chatId);
     // The provider re-renders on its own reads (the workers' failures, each
     // under its host); the body below is memoized on these same props, so
     // only a change in the lists it provides reaches it.
     return (
-      <CourierWorkersProvider epicId={props.epicId} chatId={props.chatId}>
-        <ChatLowerInteractionSurfacesBody {...props} />
-      </CourierWorkersProvider>
+      <CourierLineContext value={inheritedLine || courierChat}>
+        <CourierWorkersProvider epicId={props.epicId} chatId={props.chatId}>
+          <ChatLowerInteractionSurfacesBody {...props} />
+        </CourierWorkersProvider>
+      </CourierLineContext>
     );
   },
 );
@@ -543,7 +551,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       rootAgentId: props.chatId,
     });
     const activeAgents = stopControls.descendants;
-    const courierSkin = useCourierSkin();
+    const courierLine = useCourierLine();
     const tabHostClient = useTabHostClient();
     const agentStop = useAgentStop(tabHostClient);
     const [stopConfirmation, setStopConfirmation] = useState<{
@@ -723,7 +731,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     );
     const sandboxRow = useChatSandboxRow(props.access.sandboxesReadOnly);
     const activeAgentsVisible = dockListsActiveAgents(
-      courierSkin,
+      courierLine,
       stopControls.self,
       activeAgents,
     );
@@ -1219,14 +1227,14 @@ function RuntimeGatedApprovalSurface(props: {
 
 /**
  * Whether the dock lists the agents this chat started. A bot's chat lists
- * them on its own line above the message box instead.
+ * them on its own line above the message box instead, in either view.
  */
 function dockListsActiveAgents(
-  courierSkin: boolean,
+  courierLine: boolean,
   selfAgent: AgentRow | null,
   activeAgents: ReadonlyArray<AgentRow>,
 ): boolean {
-  return !courierSkin && selfAgent !== null && activeAgents.length > 0;
+  return !courierLine && selfAgent !== null && activeAgents.length > 0;
 }
 
 interface CourierLine {
@@ -1253,7 +1261,7 @@ function useCourierWorkingLine(props: {
   readonly approvals: ChatLowerApprovalsState;
   readonly interview: ChatLowerInterviewState;
 }): CourierLine | null {
-  const courierSkin = useCourierSkin();
+  const courierLine = useCourierLine();
   const working = useCourierWorking();
   const listId = useId();
   // The bot's own chat, whose lists these are; the tile's chat stands in
@@ -1267,7 +1275,7 @@ function useCourierWorkingLine(props: {
     props.approvals.pendingFileEditApprovals.length > 0 ||
     props.interview.pending !== null;
   if (
-    !courierSkin ||
+    !courierLine ||
     !props.snapshotLoaded ||
     props.selfAgent === null ||
     (props.workers.working.length === 0 &&
@@ -1350,9 +1358,9 @@ function useCourierWorkingAnnouncer(props: {
   readonly selfAgent: AgentRow | null;
   readonly workers: number;
 }): ReactNode {
-  const courierSkin = useCourierSkin();
+  const courierLine = useCourierLine();
   const working = useCourierWorking();
-  if (!courierSkin || !props.snapshotLoaded || props.selfAgent === null) {
+  if (!courierLine || !props.snapshotLoaded || props.selfAgent === null) {
     return null;
   }
   return (
