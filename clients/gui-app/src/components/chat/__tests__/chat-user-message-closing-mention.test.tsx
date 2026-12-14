@@ -72,8 +72,8 @@ describe("a mention that ends a sent message", () => {
 
     const [chip] = chips(container);
     expect(chip.tagName).toBe("BUTTON");
-    expect(chip.textContent?.endsWith(".")).toBe(false);
-    expect(container.textContent?.endsWith(".")).toBe(true);
+    expect(chip.textContent.endsWith(".")).toBe(false);
+    expect(container.textContent.endsWith(".")).toBe(true);
   });
 
   it("keeps a token no attachment names as text", () => {
