@@ -406,19 +406,23 @@ export function useOpenTaskAgentsOutsideBots(
 }
 
 /** The open task's archived bots, each with its archived threads and agents. */
-export function useArchivedTaskBots(): ReadonlyArray<ArchivedTaskBot> {
+export function useArchivedTaskBots(
+  enabled: boolean,
+): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   return useMemo(
     () =>
-      archivedTaskBots({
-        chats: rows,
-        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-        uncheckedChatIds,
-      }),
-    [artifacts, deletedArtifacts, rows, uncheckedChatIds],
+      enabled
+        ? archivedTaskBots({
+            chats: rows,
+            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+            uncheckedChatIds,
+          })
+        : [],
+    [artifacts, deletedArtifacts, enabled, rows, uncheckedChatIds],
   );
 }
 
@@ -498,20 +502,27 @@ function tilesInFront(
  * front of one of its panes, or on the phone layout a tile the phone shows. A
  * chat shown as its published copy counts as that chat.
  */
-export function useInFrontOnCanvas(nodeIds: ReadonlyArray<string>): boolean {
+export function useInFrontOnCanvas(
+  nodeIds: ReadonlyArray<string> | ReadonlySet<string>,
+): boolean {
   const tabId = useEpicViewTabId();
   const screen = usePanelCanvasScreen();
   return useEpicCanvasStore((state) => {
-    if (tabId === null || nodeIds.length === 0) return false;
+    if (
+      tabId === null ||
+      ("size" in nodeIds ? nodeIds.size : nodeIds.length) === 0
+    )
+      return false;
     const canvas = state.canvasByTabId[tabId];
     if (canvas === undefined) return false;
     return tilesInFront(
       canvas,
       state.mobileSecondaryTileByTabId[tabId],
       screen,
-    ).some(({ ref }) =>
-      nodeIds.includes(isPublishedChatTileRef(ref) ? ref.chatId : ref.id),
-    );
+    ).some(({ ref }) => {
+      const id = isPublishedChatTileRef(ref) ? ref.chatId : ref.id;
+      return "has" in nodeIds ? nodeIds.has(id) : nodeIds.includes(id);
+    });
   });
 }
 

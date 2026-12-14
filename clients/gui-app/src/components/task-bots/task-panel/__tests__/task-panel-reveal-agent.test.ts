@@ -340,6 +340,19 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     ).toBeUndefined();
   });
 
+  it("still reveals a set-aside bot in Bots", () => {
+    setAside("bot-1");
+    revealChatInTaskPanel(handleOf(), TAB, "bot-1");
+    expect(activePanel()).toBe("bots");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+    ).toMatchObject({
+      nodeId: "bot-1",
+      localChat: true,
+      destination: "bots",
+    });
+  });
+
   it("reveals a thread with no title that branched from a message", () => {
     revealChatInTaskPanel(handleOf(), TAB, "thread-anchored");
 

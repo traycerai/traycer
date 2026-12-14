@@ -33,8 +33,10 @@ afterEach(() => {
 
 function ProgrammaticDialog({
   onCloseAutoFocus,
+  onFocusReturnComplete,
 }: {
   readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
+  readonly onFocusReturnComplete?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -44,7 +46,10 @@ function ProgrammaticDialog({
         Open programmatically
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
+        <DialogContent
+          onCloseAutoFocus={onCloseAutoFocus}
+          onFocusReturnComplete={onFocusReturnComplete}
+        >
           <DialogTitle>Dialog title</DialogTitle>
           <button type="button">Dialog action</button>
         </DialogContent>
@@ -257,7 +262,13 @@ describe("overlay focus return", () => {
   it.each(["Escape", "close button"] as const)(
     "returns focus to the opener when a trigger-less dialog closes by %s",
     async (method) => {
-      render(<ProgrammaticDialog onCloseAutoFocus={undefined} />);
+      const onFocusReturnComplete = vi.fn();
+      render(
+        <ProgrammaticDialog
+          onCloseAutoFocus={undefined}
+          onFocusReturnComplete={onFocusReturnComplete}
+        />,
+      );
       const opener = screen.getByRole("textbox", { name: "Page search" });
       opener.focus();
       fireEvent.click(
@@ -267,6 +278,7 @@ describe("overlay focus return", () => {
 
       await closeAndSettle(method);
       expect(document.activeElement).toBe(opener);
+      expect(onFocusReturnComplete).toHaveBeenCalledOnce();
     },
   );
 
@@ -304,8 +316,14 @@ describe("overlay focus return", () => {
 
   it("honors a caller close-autofocus handler that prevents focus return", async () => {
     const onCloseAutoFocus = vi.fn((event: Event) => event.preventDefault());
+    const onFocusReturnComplete = vi.fn();
 
-    render(<ProgrammaticDialog onCloseAutoFocus={onCloseAutoFocus} />);
+    render(
+      <ProgrammaticDialog
+        onCloseAutoFocus={onCloseAutoFocus}
+        onFocusReturnComplete={onFocusReturnComplete}
+      />,
+    );
     const opener = screen.getByRole("textbox", { name: "Page search" });
     opener.focus();
     fireEvent.click(
@@ -316,6 +334,66 @@ describe("overlay focus return", () => {
 
     expect(onCloseAutoFocus).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(document.body);
+    expect(onFocusReturnComplete).toHaveBeenCalledOnce();
+  });
+
+  it("forwards focus return completion to a successor overlay", async () => {
+    const sourceComplete = vi.fn();
+    const successorComplete = vi.fn();
+    function ChainedDialogs() {
+      const [sourceOpen, setSourceOpen] = useState(false);
+      const [successorOpen, setSuccessorOpen] = useState(false);
+      return (
+        <>
+          <input aria-label="Page search" />
+          <button type="button" onClick={() => setSourceOpen(true)}>
+            Open source dialog
+          </button>
+          <Dialog open={sourceOpen} onOpenChange={setSourceOpen}>
+            <DialogContent onFocusReturnComplete={sourceComplete}>
+              <DialogTitle>Source dialog</DialogTitle>
+              <button
+                type="button"
+                onClick={() => {
+                  flushSync(() => setSourceOpen(false));
+                  flushSync(() => setSuccessorOpen(true));
+                }}
+              >
+                Open successor dialog
+              </button>
+            </DialogContent>
+          </Dialog>
+          <Dialog open={successorOpen} onOpenChange={setSuccessorOpen}>
+            <DialogContent onFocusReturnComplete={successorComplete}>
+              <DialogTitle>Successor dialog</DialogTitle>
+            </DialogContent>
+          </Dialog>
+        </>
+      );
+    }
+
+    render(<ChainedDialogs />);
+    const opener = screen.getByRole("textbox", { name: "Page search" });
+    opener.focus();
+    fireEvent.click(screen.getByRole("button", { name: "Open source dialog" }));
+    const source = await screen.findByRole("dialog", { name: "Source dialog" });
+    vi.useFakeTimers();
+    fireEvent.click(
+      within(source).getByRole("button", { name: "Open successor dialog" }),
+    );
+    const successor = screen.getByRole("dialog", {
+      name: "Successor dialog",
+    });
+    await settleFocusStep();
+
+    expect(sourceComplete).not.toHaveBeenCalled();
+    expect(successor.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(successor, { key: "Escape" });
+    await settleFocusStep();
+
+    expect(sourceComplete).toHaveBeenCalledOnce();
+    expect(successorComplete).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(opener);
   });
 
   it("leaves focus to a primary-focus request still waiting to place it", async () => {
