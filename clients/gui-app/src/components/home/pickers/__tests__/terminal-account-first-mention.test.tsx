@@ -18,7 +18,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
 }));
 
 const SENTENCE =
-  "This computer's own sign-in, which stays on this computer. Sign in on Providers to use one everywhere.";
+  "This local sign-in works on this computer. Add a profile in Providers to use the account everywhere.";
 const PERSIST_NAME = "traycer-gui-app:terminal-account-mention";
 
 function resetStore(): void {
@@ -129,7 +129,7 @@ describe("<TerminalAccountFirstMention />", () => {
       expect(
         screen.getByTestId("terminal-account-first-mention").textContent,
       ).toBe(
-        "e2e-sbx-p1's own sign-in, which stays on e2e-sbx-p1. Sign in on Providers to use one everywhere.",
+        "This local sign-in works on e2e-sbx-p1. Add a profile in Providers to use the account everywhere.",
       );
     });
 
@@ -190,7 +190,7 @@ describe("<TerminalAccountFirstMention /> on a composer with a sandbox staged", 
     expect(
       screen.getByTestId("terminal-account-first-mention").textContent,
     ).toBe(
-      "e2e-sbx-p1's own sign-in, which stays on e2e-sbx-p1. Sign in on Providers to use one everywhere.",
+      "This local sign-in works on e2e-sbx-p1. Add a profile in Providers to use the account everywhere.",
     );
   });
 
