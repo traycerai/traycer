@@ -194,10 +194,23 @@ export function sharedComposerMocks() {
 
 const PLACEMENT_CLIENT = vi.hoisted(() => {
   let activeHost: null | undefined = undefined;
+  const clients = new Map<string, {
+    readonly getActiveHostId: () => string;
+    readonly getActiveHost: () => null | undefined;
+  }>();
   return {
-    getActiveHostId: () => host.placementHostId,
-    // Returning undefined skips the dialable check; null models a host still starting.
-    getActiveHost: () => activeHost,
+    /** The client addressing `hostId`, as the real binding gives one per host. */
+    forHost: (hostId: string) => {
+      const existing = clients.get(hostId);
+      if (existing !== undefined) return existing;
+      const client = {
+        getActiveHostId: () => hostId,
+        // Returning undefined skips the dialable check; null models a host still starting.
+        getActiveHost: () => activeHost,
+      };
+      clients.set(hostId, client);
+      return client;
+    },
     setUnavailable: (unavailable: boolean) => {
       activeHost = unavailable ? null : undefined;
     },
@@ -467,7 +480,7 @@ vi.mock("@/hooks/host/use-composer-placement", async () => {
         (host.hostlessSource ? null : ambientHostId);
       const placementClient =
         host.placementClient ??
-        (resolvedHostId === null ? null : PLACEMENT_CLIENT);
+        (resolvedHostId === null ? null : PLACEMENT_CLIENT.forHost(resolvedHostId));
       const target = {
         resolvedHostId,
         client: placementClient,
@@ -734,7 +747,7 @@ vi.mock("@/lib/host", () => {
   };
   const hostClient = {
     createRequesterForHostId: (hostId: string | null) =>
-      hostId === null ? null : PLACEMENT_CLIENT,
+      hostId === null ? null : PLACEMENT_CLIENT.forHost(hostId),
   };
   return {
     useHostBinding: () =>
