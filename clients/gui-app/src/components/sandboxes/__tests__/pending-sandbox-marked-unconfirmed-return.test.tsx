@@ -73,7 +73,8 @@ describe("an unconfirmed marked send its landing left behind", () => {
     expect(main.raw(row.pendingKey)).toBe("null");
   });
 
-  it("keeps a send whose task exists, with no draft", async () => {
+  it("keeps a send whose task exists on its own host, with no draft", async () => {
+    // Any other host never held the task and would answer absent.
     mocks.taskLookup = "found";
     const row = await seedUnconfirmedMarked();
     publishAccountBinding();
@@ -81,7 +82,7 @@ describe("an unconfirmed marked send its landing left behind", () => {
     await reloadFromMain();
     mount();
     await waitFor(() => {
-      expect(mocks.taskLookups).toBe(1);
+      expect(mocks.taskLookups).toEqual(["task-host"]);
     });
     // The lookup's answer settles inside React's flush.
     await act(() => Promise.resolve());
@@ -102,7 +103,7 @@ describe("an unconfirmed marked send its landing left behind", () => {
     await reloadFromMain();
     mount();
     await waitFor(() => {
-      expect(mocks.taskLookups).toBe(1);
+      expect(mocks.taskLookups).toEqual(["task-host"]);
     });
     // The lookup's answer settles inside React's flush.
     await act(() => Promise.resolve());
@@ -117,4 +118,28 @@ describe("an unconfirmed marked send its landing left behind", () => {
     });
     expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
   });
+
+  it("keeps a send whose task host its record does not name", async () => {
+    const row = await seedUnconfirmedMarked();
+    main.setRaw(row.pendingKey, withoutTaskHost(main.raw(row.pendingKey)));
+    publishAccountBinding();
+    endLanding(row);
+    await reloadFromMain();
+    mount();
+    await act(() => Promise.resolve());
+
+    expect(mocks.taskLookups).toEqual([]);
+    expect(main.commits).toBe(0);
+    expect(main.raw(row.pendingKey)).not.toBe("null");
+  });
 });
+
+/** A record written before sends named their task's host. */
+function withoutTaskHost(raw: string | null): string {
+  if (raw === null) throw new Error("no record to rewrite");
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null)
+    throw new Error("the record is not an object");
+  Reflect.deleteProperty(parsed, "taskHostId");
+  return JSON.stringify(parsed);
+}

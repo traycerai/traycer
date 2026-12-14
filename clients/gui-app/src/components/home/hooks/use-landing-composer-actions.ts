@@ -338,7 +338,11 @@ export interface LandingStagedSandboxTaskArgs {
    * reused source keeps its newer choice, and the message is saved in
    * Drafts. `null` when there was nothing to hand, and nothing is created.
    */
-  readonly hand: (epicId: string) => LandingSandboxSendHandoff | null;
+  /** `taskHostId` is the host the task is created on. */
+  readonly hand: (
+    epicId: string,
+    taskHostId: string,
+  ) => LandingSandboxSendHandoff | null;
 }
 
 /**
@@ -2550,7 +2554,7 @@ export function useLandingComposerActions(
       const surfaceMoved = (): boolean =>
         desktopAtPress ? !desktopNow() : anyDesktop();
       if (surfaceMoved()) return null;
-      const browser = desktopAtPress ? null : args.hand(epicId);
+      const browser = desktopAtPress ? null : args.hand(epicId, hostId);
       if (!desktopAtPress && browser === null) return null;
       const dispatchUserId = useAuthStore.getState().profile?.userId ?? null;
       const operation = takeOperation === null ? null : takeOperation();
@@ -2582,7 +2586,7 @@ export function useLandingComposerActions(
         !stagedIssueCurrentAtDispatch(lifetime, true, originCurrent) ||
         args.stagedCurrent?.() !== true;
       if (desktopAtPress && desktopPressUnready()) return null;
-      const handed = desktopAtPress ? args.hand(epicId) : browser;
+      const handed = desktopAtPress ? args.hand(epicId, hostId) : browser;
       if (handed === null) return null;
       const desktop = handed.desktop;
       let ownsTaskSync = (): boolean => false;

@@ -203,6 +203,10 @@ export function handLandingSandboxSend(
   try {
     id = handPendingSandboxSend({
       ...pendingInput,
+      // The draft main removes may have a host copy that goes with it.
+      ...(expected === null
+        ? {}
+        : { sourceMirrorHostId: expected.mirrorHostId ?? null }),
       captureIssueOwnership: (owns) => {
         opened = true;
         ownershipCurrent = owns;

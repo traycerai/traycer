@@ -307,6 +307,8 @@ export interface PendingSandboxSendInput {
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
   readonly landingSource?: PendingLandingSourceRef;
+  readonly taskHostId?: PendingSandboxSend["taskHostId"];
+  readonly sourceMirrorHostId?: PendingSandboxSend["sourceMirrorHostId"];
   readonly landingMode?: "desktop" | "browser";
   readonly draftDeliveries?: PendingSandboxSend["draftDeliveries"];
   readonly sandboxSetupFixFile?: PendingSandboxSend["sandboxSetupFixFile"];
@@ -343,6 +345,8 @@ type SandboxDraftSource = Pick<
   PendingSandboxSend,
   | "draftDeliveries"
   | "landingSource"
+  | "taskHostId"
+  | "sourceMirrorHostId"
   | "sandboxSetupFixFile"
   | "intro"
   | "sandboxSetupOrigin"
@@ -360,9 +364,17 @@ function sandboxDraftSource(
     intro,
     sandboxSetupOrigin,
     sandboxSetupStage,
+    taskHostId,
+    sourceMirrorHostId,
   } = input;
   return {
     ...(landingSource === undefined ? {} : { landingSource }),
+    ...(landingSource === undefined || taskHostId === undefined
+      ? {}
+      : { taskHostId }),
+    ...(landingSource === undefined || sourceMirrorHostId === undefined
+      ? {}
+      : { sourceMirrorHostId }),
     ...(draftDeliveries === undefined
       ? {}
       : {

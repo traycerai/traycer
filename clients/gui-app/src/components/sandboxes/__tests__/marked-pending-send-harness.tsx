@@ -512,8 +512,11 @@ class FakeMain {
       case "presence-driver":
         return this.writeProof(
           request,
-          (slot) => (slot.state === "claimed" && !slot.unissued) || (slot.state === "unclaimed" && slot.unissued),
-          (raw, stage) => presence(raw, stage, request.sandboxId, request.rowSeen),
+          (slot) =>
+            (slot.state === "claimed" && !slot.unissued) ||
+            (slot.state === "unclaimed" && slot.unissued),
+          (raw, stage) =>
+            presence(raw, stage, request.sandboxId, request.rowSeen),
         );
     }
   }
@@ -751,15 +754,26 @@ class FakeMain {
  * Main's Stop intent, as its `stop-driver` writes it: strictly after the last
  * boundary, on a stage that names its created sandbox.
  */
-function stopped(raw: Record<string, unknown>, stage: Record<string, unknown>): DriverWrite | null {
+function stopped(
+  raw: Record<string, unknown>,
+  stage: Record<string, unknown>,
+): DriverWrite | null {
   const prior = raw.observationRequestedAt;
   const at = Date.now();
-  if ((prior !== undefined && (typeof prior !== "number" || at <= prior)) || stage.createdSandboxId === null)
+  if (
+    (prior !== undefined && (typeof prior !== "number" || at <= prior)) ||
+    stage.createdSandboxId === null
+  )
     return null;
   return {
     stageRaw: null,
-    pendingRaw: JSON.stringify({ ...raw, stopRequested: true, stopRequestedAt: at, observationRequestedAt: at,
-      stopStage: stage }),
+    pendingRaw: JSON.stringify({
+      ...raw,
+      stopRequested: true,
+      stopRequestedAt: at,
+      observationRequestedAt: at,
+      stopStage: stage,
+    }),
   };
 }
 
@@ -776,12 +790,29 @@ function presence(
 ): DriverWrite | null {
   const prior = isRecord(raw.createdSandbox) ? raw.createdSandbox : null;
   const priorId = typeof prior?.sandboxId === "string" ? prior.sandboxId : null;
-  const stageId = typeof stage.createdSandboxId === "string" ? stage.createdSandboxId : null;
+  const stageId =
+    typeof stage.createdSandboxId === "string" ? stage.createdSandboxId : null;
   const unclaimed = (raw.dispatch ?? null) === null;
-  if (stageId === null ? !unclaimed || stage.phase !== "creating" : stageId !== sandboxId) return null;
-  if (rowSeen && priorId !== sandboxId && !(priorId === null && stageId === sandboxId)) return null;
+  if (
+    stageId === null
+      ? !unclaimed || stage.phase !== "creating"
+      : stageId !== sandboxId
+  )
+    return null;
+  if (
+    rowSeen &&
+    priorId !== sandboxId &&
+    !(priorId === null && stageId === sandboxId)
+  )
+    return null;
   if (priorId === sandboxId && prior?.rowSeen === rowSeen) return null;
-  return { stageRaw: null, pendingRaw: JSON.stringify({ ...raw, createdSandbox: { sandboxId, rowSeen } }) };
+  return {
+    stageRaw: null,
+    pendingRaw: JSON.stringify({
+      ...raw,
+      createdSandbox: { sandboxId, rowSeen },
+    }),
+  };
 }
 
 /** main's wake failure: a plain sending dispatch now blocked on the wake. */
@@ -1081,6 +1112,7 @@ export async function seedUnconfirmedMarked(): Promise<MarkedRow> {
   const send = sendFixtures.pendingSend({
     id,
     landingSource: LANDING_SOURCE,
+    taskHostId: "task-host",
     epicConfirmed: false,
     dispatch: null,
   });
