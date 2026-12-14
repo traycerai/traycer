@@ -1,13 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
-import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { FakeRenderer } from "./boot-fixtures";
 import {
   bootOneWindow,
   bootSandboxRoot,
   bootShell as shell,
-  invoke,
   quitOutcome,
+  signIn,
   useBootHarness,
   WORDS,
   writeDraft,
@@ -15,16 +14,22 @@ import {
 
 useBootHarness();
 
-/** The app with one window, and the calls that end the copy of old picks. */
+/**
+ * The app with one window, signed in, and the calls that end the copy of old
+ * picks.
+ */
 async function boot(rows: Parameters<typeof bootOneWindow>[0]) {
   const { RunnerIpcBridge } = await import("../../ipc/runner-ipc-bridge");
   const endPicksCopy = vi.spyOn(
     RunnerIpcBridge.prototype,
     "endLegacyLandingPicks",
   );
-  return { renderer: await bootOneWindow(rows), endPicksCopy };
+  const renderer = await bootOneWindow(rows);
+  await signIn(renderer);
+  return { renderer, endPicksCopy };
 }
 
+/** The window file, which holds each account's landing drafts. */
 function savedFile(): Promise<string> {
   return readFile(`${bootSandboxRoot}/state.json`, "utf8");
 }
