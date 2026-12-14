@@ -1381,6 +1381,10 @@ describe("Triggers create", () => {
         ).toBeNull();
       }
 
+      await waitFor(() => {
+        expect(saveGateText()).toBe(closure === "removed" ? "open" : "blocked");
+      });
+
       fireEvent.keyDown(
         within(cardG2).getByRole("combobox", { name: "Scope" }),
         { key: "ArrowDown" },
@@ -1398,6 +1402,8 @@ describe("Triggers create", () => {
 
       await waitFor(() => {
         expect(only(server, "bindings.create")).toHaveLength(1);
+        expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+        expect(saveGateText()).toBe(closure === "removed" ? "open" : "blocked");
       });
       expect(single(only(server, "bindings.create")).binding).toMatchObject({
         provider: "github",
@@ -1406,6 +1412,21 @@ describe("Triggers create", () => {
       });
       expect(only(server, "bindings.update")).toHaveLength(0);
       expect(only(server, "bindings.remove")).toHaveLength(0);
+
+      if (closure === "not_connected") {
+        await user.click(
+          screen.getByRole("button", { name: "Discard unavailable edits" }),
+        );
+        expect(saveGateText()).toBe("open");
+        server.state.optionsClosed = [];
+        await act(async () => {
+          await invalidateOptions(queryClient, server);
+        });
+        const push = await within(cardG1).findByRole("checkbox", {
+          name: "Push",
+        });
+        expect(isChecked(push)).toBe(false);
+      }
     },
   );
 });
@@ -1533,33 +1554,66 @@ describe("Triggers remove", () => {
     expect(Object.hasOwn(removal.query, "environmentId")).toBe(false);
   });
 
-  it("does not remove a row the refreshed list already omitted", async () => {
-    let release = (): void => undefined;
-    const hold = new Promise<void>((resolve) => {
-      release = resolve;
+  it("keeps G2's missing removal pending without stopping a later G1 update", async () => {
+    const hold = deferred();
+    const g2 = { ...GITHUB_ROW, id: "g2", installKey: "G2" };
+    const other = { ...GITHUB_ROW, id: "other", scopeKey: "repo:2" };
+    const server = createServer({
+      bindings: [GITHUB_ROW, g2, other],
+      removeHold: hold.promise,
     });
-    const server = createServer({ bindings: [MAIN_ONLY, SECOND] });
     const user = userEvent.setup();
-    const queryClient = mount(server, BASE);
-    await scopeLoaded();
-    const [first, second] = screen.getAllByRole("button", { name: "Remove" });
-    await user.click(first);
-    await user.click(second);
-    server.state.removeHold = hold;
+    const queryClient = mount(server, {
+      ...BASE,
+      services: [GITHUB, GITHUB_G2],
+    });
+    await user.click(await screen.findByTestId("bot-trigger-remove-g1"));
+    await user.click(screen.getByTestId("bot-trigger-remove-g2"));
+    fireEvent.change(
+      screen.getByTestId("bot-trigger-param-other-push-branch"),
+      {
+        target: { value: "release" },
+      },
+    );
     await user.click(saveButton());
     await waitFor(() => {
       expect(only(server, "bindings.remove")).toHaveLength(1);
     });
 
-    queryClient.setQueryData(bindingsKey(server), [MAIN_ONLY]);
+    server.state.bindings = [GITHUB_ROW, other];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
     server.state.removeHold = null;
-    release();
+    hold.resolve();
 
     await waitFor(() => {
-      expect(saveButton().disabled).toBe(true);
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+      expect(saveGateText()).toBe("blocked");
     });
-    expect(only(server, "bindings.remove")).toHaveLength(1);
-    expect(single(only(server, "bindings.remove")).query.bindingId).toBe("b1");
+    expect(single(only(server, "bindings.remove")).query.bindingId).toBe("g1");
+    expect(single(only(server, "bindings.update")).binding).toMatchObject({
+      id: "other",
+      triggers: [{ kind: "push", parameters: { branch: "release" } }],
+    });
+
+    server.state.bindings.push(g2);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(saveGateText()).toBe("open");
+      expect(saveButton().disabled).toBe(true);
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+    });
+    expect(
+      only(server, "bindings.remove").map((call) => call.query.bindingId),
+    ).toEqual(["g1", "g2"]);
+    expect(only(server, "bindings.update")).toHaveLength(1);
   });
 });
 

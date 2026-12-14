@@ -72,7 +72,7 @@ export type NewTriggerDraft = {
 
 export type BotTriggerSaveResult =
   | "saved"
-  /** A connected edit landed. A closed provider's edit is still held. */
+  /** A write landed while another edit was unavailable. */
   | "partial"
   | "stale"
   | "refused"
@@ -102,6 +102,7 @@ export type BotTriggersController = {
    * stays off so it cannot drop the edit.
    */
   readonly saveBlocked: boolean;
+  readonly discardUnavailableEdits: (() => void) | null;
   readonly saveFailed: boolean;
   readonly loadFailed: boolean;
   readonly loadFetching: boolean;
@@ -250,16 +251,11 @@ export function useBotTriggers(input: {
   });
   if (draft !== held) setHeld(draft);
   const shown = shownDrafts(read.owned, draft.touches, draft.pruned);
-  const canSave =
-    allowed &&
-    read.phase === "ready" &&
-    settled &&
-    !saving &&
-    saveIsReady(shown, read.owned, draft.newDrafts, planned);
-  const saveBlocked = sectionSaveBlocked({
-    phase: read.phase,
-    settled,
+  const ready = read.phase === "ready" && settled;
+  const { canSave, saveBlocked } = sectionSaveState({
     allowed,
+    ready,
+    saving,
     owned: read.owned,
     held: draft,
     shown,
@@ -302,6 +298,10 @@ export function useBotTriggers(input: {
     saving,
     canSave,
     saveBlocked,
+    discardUnavailableEdits:
+      ready && !descriptors.isFetching
+        ? discardUnavailableAction(draft, read.owned, planned, setHeld)
+        : null,
     saveFailed,
     loadFailed: read.loadFailed,
     loadFetching: read.loadFetching,
@@ -726,74 +726,72 @@ function hasUnlistedTouch(
   );
 }
 
-function hasHeldEdit(input: {
-  readonly phase: BotTriggersController["phase"];
-  readonly settled: boolean;
-  readonly owned: readonly ConnectorBindingRead[];
-  readonly touches: Readonly<Record<string, BindingTouch>>;
-  readonly pruned: Readonly<Record<string, true>>;
-  readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
-  readonly services: readonly BotTriggerServiceAdvertisement[];
-}): boolean {
-  if (input.phase !== "ready" || !input.settled) {
-    return (
-      Object.keys(input.touches).length > 0 ||
-      Object.values(input.newDrafts).some(hasNewDraftEdit)
-    );
-  }
-  if (hasUnlistedTouch(input.touches, input.owned)) return true;
-  // A scoped draft survives a temporary options failure. An unscoped
-  // selection needs attention only while its card is editable.
-  if (
-    Object.values(input.newDrafts).some(
-      (draft) =>
-        draft.scopeKey !== null ||
-        (draft.triggers.length > 0 &&
-          newDraftService(input.services, draft) !== undefined),
-    )
-  ) {
-    return true;
-  }
-  return input.owned.some((binding) =>
-    bindingDirty(
-      applyBindingTouch(
-        binding,
-        activeTouch(input.touches, input.pruned, binding.id),
-      ),
-      binding,
-    ),
-  );
-}
-
-function sectionSaveBlocked(input: {
-  readonly phase: BotTriggersController["phase"];
-  readonly settled: boolean;
+function sectionSaveState(input: {
   readonly allowed: boolean;
+  readonly ready: boolean;
+  readonly saving: boolean;
   readonly owned: readonly ConnectorBindingRead[];
   readonly held: Held;
   readonly shown: readonly ExistingBindingDraft[];
   readonly planned: readonly BotTriggerServiceAdvertisement[];
-}): boolean {
+}): Pick<BotTriggersController, "canSave" | "saveBlocked"> {
+  const { ready, owned, held, shown, planned } = input;
   if (
-    !hasHeldEdit({
-      phase: input.phase,
-      settled: input.settled,
-      owned: input.owned,
-      touches: input.held.touches,
-      pruned: input.held.pruned,
-      newDrafts: input.held.newDrafts,
-      services: input.planned,
-    })
+    input.allowed &&
+    ready &&
+    saveIsReady(shown, owned, held.newDrafts, planned)
   ) {
-    return false;
+    return { canSave: !input.saving, saveBlocked: false };
   }
-  if (!input.allowed || input.phase !== "ready" || !input.settled) return true;
-  return !saveIsReady(
-    input.shown,
-    input.owned,
-    input.held.newDrafts,
-    input.planned,
-  );
+  // A failed options read can hide a checked event before a scope was chosen.
+  const saveBlocked =
+    Object.values(held.newDrafts).some(hasNewDraftEdit) ||
+    Object.entries(held.touches).some(([id, touch]) => {
+      if (!ready) return true;
+      const binding = owned.find((row) => row.id === id);
+      return (
+        binding === undefined ||
+        bindingDirty(applyBindingTouch(binding, touch), binding)
+      );
+    });
+  return { canSave: false, saveBlocked };
+}
+
+/**
+ * A missing row may still exist on a disconnected account. Only discard
+ * the unavailable edits the user saw, leaving editable drafts intact.
+ */
+function discardUnavailableAction(
+  held: Held,
+  owned: readonly ConnectorBindingRead[],
+  services: readonly BotTriggerServiceAdvertisement[],
+  setHeld: Dispatch<SetStateAction<Held>>,
+): (() => void) | null {
+  const bindingIds = Object.keys(held.touches).filter((id) => {
+    const binding = owned.find((row) => row.id === id);
+    if (binding === undefined) return true;
+    return (
+      connectedService(services, binding) === undefined &&
+      bindingDirty(applyBindingTouch(binding, held.touches[id]), binding)
+    );
+  });
+  const draftKeys = Object.keys(held.newDrafts).filter((key) => {
+    const draft = held.newDrafts[key];
+    return (
+      hasNewDraftEdit(draft) && newDraftService(services, draft) === undefined
+    );
+  });
+  if (bindingIds.length === 0 && draftKeys.length === 0) return null;
+  return () => {
+    setHeld((current) => {
+      if (current !== held) return current;
+      const touches = { ...current.touches };
+      const newDrafts = { ...current.newDrafts };
+      for (const id of bindingIds) delete touches[id];
+      for (const key of draftKeys) delete newDrafts[key];
+      return { ...current, touches, newDrafts };
+    });
+  };
 }
 
 function draftAt(
@@ -1198,13 +1196,14 @@ async function writeDrafts(input: {
   const creates = planCreates(input);
   if (creates === "unavailable") return "unavailable";
   const removed = await sendRemovals(input.io, planned.removals);
-  if (removed !== "saved") return removed;
+  if (removed === "idle") return removed;
   const updated = await sendUpdates(input.io, planned.updates);
   if (updated !== "saved") return updated;
   const created = await sendCreates(input.io, creates.creates);
   if (created !== "saved") return created;
-  // The landed rows are already retired. A closed provider's edit stays put.
-  if (planned.heldBack || creates.heldBack) return "partial";
+  if (removed === "partial" || planned.heldBack || creates.heldBack) {
+    return "partial";
+  }
   return "saved";
 }
 
@@ -1261,11 +1260,12 @@ function planCreates(input: {
   const creates: PlannedCreate[] = [];
   let heldBack = false;
   for (const [key, draft] of Object.entries(input.newDrafts)) {
-    if (draft.scopeKey === null) continue;
+    if (!hasNewDraftEdit(draft)) continue;
     if (newDraftService(input.services, draft) === undefined) {
       heldBack = true;
       continue;
     }
+    if (draft.scopeKey === null) return "unavailable";
     const write = createBindingWrite({
       id: input.newId(),
       bot: input.io.bot,
@@ -1285,15 +1285,17 @@ function planCreates(input: {
 async function sendRemovals(
   io: WriteIO,
   removals: readonly ExistingBindingDraft[],
-): Promise<DraftWriteResult> {
+): Promise<"saved" | "partial" | "idle"> {
+  let result: "saved" | "partial" = "saved";
   for (const draft of removals) {
-    if (settledBindingList(io) === null) return "idle";
-    const listed = listedBinding(io, draft.bindingId);
-    if (listed === "absent") {
-      io.setHeld(retireTouch(draft.bindingId));
+    const listed = settledBindingList(io);
+    if (listed === null) return "idle";
+    // An intervening refresh can hide a disconnected install's rows.
+    // Retire a removal only once the server has acknowledged it.
+    if (!listed.some((row) => row.id === draft.bindingId)) {
+      result = "partial";
       continue;
     }
-    if (listed !== "present") continue;
     const seen = bindingsSnapshot(io);
     await sendBotConnectorCall(
       io.client,
@@ -1308,7 +1310,7 @@ async function sendRemovals(
     );
     io.setHeld(retireTouch(draft.bindingId));
   }
-  return "saved";
+  return result;
 }
 
 async function sendUpdates(
@@ -1355,17 +1357,6 @@ function withAnswer(
 ): readonly ConnectorBindingRead[] {
   if (!list.some((row) => row.id === binding.id)) return [...list, binding];
   return list.map((row) => (row.id === binding.id ? binding : row));
-}
-
-function listedBinding(
-  io: WriteIO,
-  bindingId: string,
-): "present" | "absent" | "unknown" {
-  const list = io.queryClient.getQueryData<readonly ConnectorBindingRead[]>(
-    botConnectorQueryKeys.bindings(io.scope, io.bot),
-  );
-  if (list === undefined) return "unknown";
-  return list.some((row) => row.id === bindingId) ? "present" : "absent";
 }
 
 /**
