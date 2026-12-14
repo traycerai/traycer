@@ -204,26 +204,28 @@ describe("ComposerSendButton mid-turn", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   });
 
-  it("phone holds Stop disabled for 500 ms after Queue clears to Stop", () => {
+  it("phone holds Stop disabled for 500 ms after Queue is clicked", () => {
     vi.useFakeTimers();
     viewport.mobile = true;
+    const onSubmit = vi.fn();
     const onStopTurn = vi.fn();
     const { rerender } = renderButton({
       activeTurnStatus: "running",
       canSubmit: true,
       attachmentPending: false,
-      onSubmit: vi.fn(),
+      onSubmit,
       onStopTurn,
     });
 
-    expect(screen.getByRole("button", { name: "Queue" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
 
     rerender(
       buildButton({
         activeTurnStatus: "running",
         canSubmit: false,
         attachmentPending: false,
-        onSubmit: vi.fn(),
+        onSubmit,
         onStopTurn,
       }),
     );
@@ -250,6 +252,36 @@ describe("ComposerSendButton mid-turn", () => {
     const stopAfterHold = screen.getByRole("button", { name: "Stop" });
     expect(stopAfterHold.hasAttribute("disabled")).toBe(false);
     fireEvent.click(stopAfterHold);
+    expect(onStopTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it("phone enables Stop immediately when a running draft clears without clicking Queue", () => {
+    vi.useFakeTimers();
+    viewport.mobile = true;
+    const onStopTurn = vi.fn();
+    const { rerender } = renderButton({
+      activeTurnStatus: "running",
+      canSubmit: true,
+      attachmentPending: false,
+      onSubmit: vi.fn(),
+      onStopTurn,
+    });
+
+    expect(screen.getByRole("button", { name: "Queue" })).not.toBeNull();
+
+    rerender(
+      buildButton({
+        activeTurnStatus: "running",
+        canSubmit: false,
+        attachmentPending: false,
+        onSubmit: vi.fn(),
+        onStopTurn,
+      }),
+    );
+
+    const stop = screen.getByRole("button", { name: "Stop" });
+    expect(stop.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(stop);
     expect(onStopTurn).toHaveBeenCalledTimes(1);
   });
 });
