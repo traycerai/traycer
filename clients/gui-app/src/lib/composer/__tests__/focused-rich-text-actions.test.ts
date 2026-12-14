@@ -31,6 +31,7 @@ import {
   readComposerContentFromClipboardData,
 } from "@/lib/composer/composer-clipboard";
 import { normalizeComposerContent } from "@/lib/composer/composer-content-normalizer";
+import { fileAttachmentAttrsOf } from "@/lib/composer/file-attachments";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 
@@ -734,5 +735,276 @@ describe("focused-rich-text app actions parity", () => {
     const copyEdited = editAndSubmit(copied);
     expect(copyEdited).toEqual(origEdited);
     expect(copyEdited.content?.[0]?.attrs).toEqual({ start: 3, type: "A" });
+  });
+
+  it("drops inline bytes for any non-empty hash while matching collectImageAtoms, and keeps hashless bytes", () => {
+    const PNG_B64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const gallerySource = (doc: JsonContent) =>
+      collectImageAtoms(doc).map((atom) => ({
+        id: atom.id,
+        fileName: atom.fileName,
+        mimeType: atom.mimeType,
+        size: atom.size,
+        source:
+          atom.hash !== null
+            ? { kind: "hash", hash: atom.hash }
+            : { kind: "bytes", b64content: atom.b64content },
+      }));
+
+    for (const hash of ["legacy-hash", "A".repeat(64), VALID_HASH]) {
+      const doc: JsonContent = {
+        type: "doc",
+        content: [
+          {
+            type: "attachmentGroup",
+            content: [
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "img-mixed",
+                  fileName: "shot.png",
+                  mimeType: "image/png",
+                  hash,
+                  b64content: PNG_B64,
+                  size: 68,
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const copied = richTextCopy(doc);
+      expect(JSON.stringify(copied), hash).not.toContain(PNG_B64);
+      expect(gallerySource(copied), hash).toEqual(gallerySource(doc));
+    }
+
+    const hashlessDoc: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "attachmentGroup",
+          content: [
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "img-raw",
+                fileName: "raw.png",
+                mimeType: "image/png",
+                b64content: PNG_B64,
+                size: 68,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const hashlessCopy = richTextCopy(hashlessDoc);
+    expect(JSON.stringify(hashlessCopy)).toContain(PNG_B64);
+    expect(gallerySource(hashlessCopy)).toEqual(gallerySource(hashlessDoc));
+  });
+
+  it("preserves 257- and 300-character worktree paths and 257-character git branches through real paste and edit", () => {
+    const wt257 = `/projects/${"w".repeat(247)}`;
+    const wt300 = `/projects/${"w".repeat(290)}`;
+    const branch257 = `feature/${"b".repeat(249)}`;
+
+    function pasteAndPrompt(doc: JsonContent): string {
+      const editor = createTestEditor();
+      const plain = composerClipboardPlainText(doc);
+      const html = buildComposerClipboardHtml(doc, plain);
+      const clipboardData = {
+        files: [],
+        types: ["text/html", "text/plain"],
+        items: [],
+        getData: (type: string) =>
+          type === "text/html" ? html : type === "text/plain" ? plain : "",
+      };
+      const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
+      expect(notCancelled).toBe(false);
+      const submitted = buildSubmittedChatJSONContent(editor.getJSON(), null);
+      return jsonContentToMarkdown(submitted, {
+        mentionFormat: "llm",
+        platform: "POSIX",
+      });
+    }
+
+    function editAndPrompt(doc: JsonContent): string {
+      const editor = createTestEditor();
+      editor.commands.setContent(normalizeComposerContent(doc));
+      const submitted = buildSubmittedChatJSONContent(editor.getJSON(), null);
+      return jsonContentToMarkdown(submitted, {
+        mentionFormat: "llm",
+        platform: "POSIX",
+      });
+    }
+
+    for (const [label, wtPath] of [
+      ["worktree 257", wt257],
+      ["worktree 300", wt300],
+    ] as const) {
+      const doc: JsonContent = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "check " },
+              {
+                type: "mention",
+                attrs: {
+                  contextType: "worktree",
+                  id: wtPath,
+                  worktreePath: wtPath,
+                  path: wtPath,
+                  label: "wt",
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const copied = richTextCopy(doc);
+      const origPaste = pasteAndPrompt(doc);
+      const copyPaste = pasteAndPrompt(copied);
+      expect(copyPaste, `${label} (paste)`).toBe(origPaste);
+      expect(copyPaste, `${label} (paste) contains path`).toContain(wtPath);
+
+      const origEdit = editAndPrompt(doc);
+      const copyEdit = editAndPrompt(copied);
+      expect(copyEdit, `${label} (edit)`).toBe(origEdit);
+      expect(copyEdit, `${label} (edit) contains path`).toContain(wtPath);
+    }
+
+    const branchDoc: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "diff " },
+            {
+              type: "mention",
+              attrs: {
+                contextType: "git",
+                gitType: "against_branch",
+                branchName: branch257,
+                id: `git:against_branch:${branch257}`,
+                path: `git:against_branch:${branch257}`,
+                label: branch257,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const branchCopy = richTextCopy(branchDoc);
+    const origBranchPaste = pasteAndPrompt(branchDoc);
+    const copyBranchPaste = pasteAndPrompt(branchCopy);
+    expect(copyBranchPaste, "branch 257 (paste)").toBe(origBranchPaste);
+    expect(copyBranchPaste).toContain(`@git-diff:branch:${branch257}`);
+    expect(copyBranchPaste).not.toContain("@git-diff:working-tree");
+
+    const origBranchEdit = editAndPrompt(branchDoc);
+    const copyBranchEdit = editAndPrompt(branchCopy);
+    expect(copyBranchEdit, "branch 257 (edit)").toBe(origBranchEdit);
+    expect(copyBranchEdit).toContain(`@git-diff:branch:${branch257}`);
+    expect(copyBranchEdit).not.toContain("@git-diff:working-tree");
+  });
+
+  it("keeps fileAttachment mediaType with parameters and matches fileAttachmentAttrsOf", () => {
+    const origNode: JsonContent = {
+      type: "fileAttachment",
+      attrs: {
+        id: "fa-param",
+        hash: FILE_HASH,
+        fileName: "notes.txt",
+        mediaType: "text/plain;charset=utf-8",
+        size: 128,
+      },
+    };
+    const copiedDoc = richTextCopy({
+      type: "doc",
+      content: [{ type: "paragraph", content: [origNode] }],
+    });
+    const copiedNode = copiedDoc.content?.[0]?.content?.[0];
+    expect(copiedNode?.attrs?.["mediaType"]).toBe("text/plain;charset=utf-8");
+
+    const origDecoded = fileAttachmentAttrsOf(origNode.attrs);
+    const copyDecoded = fileAttachmentAttrsOf(copiedNode?.attrs);
+    expect(origDecoded).not.toBeNull();
+    expect(copyDecoded).toEqual(origDecoded);
+  });
+
+  it("preserves signed (-1) and large (1000000) orderedList starts through real paste, edit, and Copy text", () => {
+    function pasteAndSubmit(doc: JsonContent): JsonContent {
+      const editor = createTestEditor();
+      const plain = composerClipboardPlainText(doc);
+      const html = buildComposerClipboardHtml(doc, plain);
+      const clipboardData = {
+        files: [],
+        types: ["text/html", "text/plain"],
+        items: [],
+        getData: (type: string) =>
+          type === "text/html" ? html : type === "text/plain" ? plain : "",
+      };
+      const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
+      expect(notCancelled).toBe(false);
+      return buildSubmittedChatJSONContent(editor.getJSON(), null);
+    }
+
+    function editAndSubmit(doc: JsonContent): JsonContent {
+      const editor = createTestEditor();
+      editor.commands.setContent(normalizeComposerContent(doc));
+      return buildSubmittedChatJSONContent(editor.getJSON(), null);
+    }
+
+    const negSeed = createTestEditor();
+    negSeed.commands.setContent(
+      '<ol type="A" start="-1"><li><p>Three</p></li></ol>',
+    );
+    const negDoc = negSeed.getJSON();
+    const negCopy = richTextCopy(negDoc);
+    expect(composerClipboardPlainText(negCopy)).toBe(
+      composerClipboardPlainText(negDoc),
+    );
+    expect(composerClipboardPlainText(negCopy)).toBe("-1. Three");
+    expect(pasteAndSubmit(negCopy)).toEqual(pasteAndSubmit(negDoc));
+    expect(editAndSubmit(negCopy)).toEqual(editAndSubmit(negDoc));
+    expect(pasteAndSubmit(negCopy).content?.[0]?.attrs).toEqual({
+      start: -1,
+      type: "A",
+    });
+
+    const largeDoc: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "orderedList",
+          attrs: { start: 1_000_000, type: "A" },
+          content: [
+            {
+              type: "listItem",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "Millionth" }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const largeCopy = richTextCopy(largeDoc);
+    expect(composerClipboardPlainText(largeCopy)).toBe(
+      composerClipboardPlainText(largeDoc),
+    );
+    expect(pasteAndSubmit(largeCopy)).toEqual(pasteAndSubmit(largeDoc));
+    expect(editAndSubmit(largeCopy)).toEqual(editAndSubmit(largeDoc));
+    expect(pasteAndSubmit(largeCopy).content?.[0]?.attrs).toEqual({
+      start: 1_000_000,
+      type: "A",
+    });
   });
 });

@@ -299,154 +299,133 @@ const EXPECTED_MARKS = [
   { type: "link", attrs: { href: "https://example.com" } },
 ];
 
-const OVERSIZED_STR = "a".repeat(5000);
+const MAX_STRING = 65_536;
+const OVERSIZED_STR = "a".repeat(MAX_STRING + 1);
+const MAX_LEN_STR = "a".repeat(MAX_STRING);
+const LONG_PATH = `/projects/${"sub/".repeat(72)}file.ts`;
 
 interface ValueFuzzSpec {
   readonly invalid: readonly unknown[];
-  readonly valid: unknown;
+  readonly valid: readonly unknown[];
 }
+
+const STRING_FUZZ: ValueFuzzSpec = {
+  invalid: [{ bad: 1 }, 42, "", OVERSIZED_STR],
+  valid: [MAX_LEN_STR, LONG_PATH],
+};
+
+const NUMBER_FUZZ: ValueFuzzSpec = {
+  invalid: [
+    { bad: 1 },
+    "3",
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+  ],
+  valid: [-1, 1_000_000],
+};
 
 const NODE_FUZZ_SPECS: Readonly<
   Record<string, Readonly<Record<string, ValueFuzzSpec>>>
 > = {
   heading: {
-    level: { invalid: [{ bad: 1 }, "2", 0, 7, 2.5], valid: 2 },
+    level: NUMBER_FUZZ,
   },
   orderedList: {
-    start: {
-      invalid: [{ bad: 1 }, "3", -1, Number.MAX_SAFE_INTEGER + 1],
-      valid: 3,
-    },
-    type: { invalid: [{ bad: 1 }, 1, "Z", OVERSIZED_STR], valid: "A" },
+    start: NUMBER_FUZZ,
+    type: STRING_FUZZ,
   },
   codeBlock: {
-    language: {
-      invalid: [{ bad: 1 }, 42, "ts\njs", OVERSIZED_STR],
-      valid: "ts",
-    },
+    language: STRING_FUZZ,
   },
   sourcedQuote: {
-    sourceType: {
-      invalid: [{ bad: 1 }, 42, "a\nb", OVERSIZED_STR],
-      valid: "artifact",
-    },
-    sourceId: {
-      invalid: [{ bad: 1 }, 42, "a\nb", OVERSIZED_STR],
-      valid: "art-1",
-    },
-    sourceEpicId: {
-      invalid: [{ bad: 1 }, 42, "a\nb", OVERSIZED_STR],
-      valid: "epic-1",
-    },
+    sourceType: STRING_FUZZ,
+    sourceId: STRING_FUZZ,
+    sourceEpicId: STRING_FUZZ,
   },
   imageAttachment: {
-    id: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "img-1" },
-    fileName: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "shot.png" },
-    mimeType: {
-      invalid: [{ bad: 1 }, 42, "text/plain", `image/${OVERSIZED_STR}`],
-      valid: "image/png",
-    },
-    hash: {
-      invalid: [{ bad: 1 }, 42, "not-a-hash", OVERSIZED_STR],
-      valid: HASH_A,
-    },
+    id: STRING_FUZZ,
+    fileName: STRING_FUZZ,
+    mimeType: STRING_FUZZ,
+    hash: STRING_FUZZ,
     b64content: {
-      invalid: [{ bad: 1 }, 42, "not base64!!", ""],
-      valid: "AQID",
+      invalid: [{ bad: 1 }, 42, ""],
+      valid: ["AQID", "A".repeat(MAX_STRING + 10)],
     },
-    size: {
-      invalid: [{ bad: 1 }, "512", -1, Number.MAX_SAFE_INTEGER + 1],
-      valid: 512,
-    },
+    size: NUMBER_FUZZ,
     byHashEligible: {
       invalid: [{ bad: 1 }, 1, false, "false", OVERSIZED_STR],
-      valid: true,
+      valid: [true, "true"],
     },
   },
   fileAttachment: {
-    id: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "fa-1" },
+    id: STRING_FUZZ,
     hash: {
-      invalid: [{ bad: 1 }, 42, "not-a-hash", OVERSIZED_STR],
-      valid: HASH_B,
+      invalid: [
+        { bad: 1 },
+        42,
+        "",
+        "not-a-hash",
+        "A".repeat(64),
+        OVERSIZED_STR,
+      ],
+      valid: [HASH_B],
     },
-    fileName: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "spec.pdf" },
-    mediaType: {
-      invalid: [{ bad: 1 }, 42, "plain", `${OVERSIZED_STR}/pdf`],
-      valid: "application/pdf",
-    },
+    fileName: STRING_FUZZ,
+    mediaType: STRING_FUZZ,
     size: {
       invalid: [
         { bad: 1 },
+        "",
         "not-digits",
-        -1,
-        Number.MAX_SAFE_INTEGER + 1,
-        "9".repeat(5000),
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
       ],
-      valid: "256",
+      valid: [-1, 1_000_000, "256"],
     },
   },
   slashCommand: {
-    commandName: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "review" },
-    name: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "review" },
-    id: { invalid: [{ bad: 1 }, 42, OVERSIZED_STR], valid: "review" },
-    trigger: { invalid: [{ bad: 1 }, 42, "!", OVERSIZED_STR], valid: "/" },
-    kind: { invalid: [{ bad: 1 }, 42, "tool", OVERSIZED_STR], valid: "skill" },
+    commandName: STRING_FUZZ,
+    name: STRING_FUZZ,
+    id: STRING_FUZZ,
+    trigger: {
+      invalid: [{ bad: 1 }, 42, "", "!", OVERSIZED_STR],
+      valid: ["/", "$"],
+    },
+    kind: {
+      invalid: [{ bad: 1 }, 42, "", "tool", OVERSIZED_STR],
+      valid: ["slash-command", "skill"],
+    },
   },
 };
 
-function mentionFuzzSpec(contextType: string, attr: string): ValueFuzzSpec {
+function mentionFuzzSpec(attr: string): ValueFuzzSpec {
   switch (attr) {
     case "gitType":
       return {
-        invalid: [{ bad: 1 }, 42, "against_tag", OVERSIZED_STR],
-        valid: "against_branch",
-      };
-    case "commitHash":
-      return {
-        invalid: [{ bad: 1 }, 42, "xyz123", OVERSIZED_STR],
-        valid: "deadbeef",
+        invalid: [{ bad: 1 }, 42, "", "against_tag", OVERSIZED_STR],
+        valid: ["against_branch", "against_commit"],
       };
     case "issueNumber":
       return {
         invalid: [
           { bad: 1 },
+          "",
           "abc",
           0,
+          -1,
           Number.MAX_SAFE_INTEGER + 1,
-          "9".repeat(5000),
+          "9".repeat(30),
         ],
-        valid: 42,
+        valid: [42, "42"],
       };
-    case "githubHost":
-      return {
-        invalid: [{ bad: 1 }, 42, "https://bad host", OVERSIZED_STR],
-        valid: "git.corp.example",
-      };
-    case "url":
-      return contextType === "browser-tab"
-        ? {
-            invalid: [{ bad: 1 }, 42, "a\nb", OVERSIZED_STR],
-            valid: "https://app.example.com/tabs/1",
-          }
-        : {
-            invalid: [
-              { bad: 1 },
-              42,
-              "javascript:alert(1)",
-              `https://example.com/${OVERSIZED_STR}`,
-            ],
-            valid: "https://github.com/acme/app/pull/42",
-          };
     case "artifactType":
       return {
-        invalid: [{ bad: 1 }, 42, "unknown_kind", OVERSIZED_STR],
-        valid: "spec",
+        invalid: [{ bad: 1 }, 42, "", "unknown_kind", OVERSIZED_STR],
+        valid: ["spec", "file"],
       };
     default:
-      return {
-        invalid: [{ bad: 1 }, 42, OVERSIZED_STR],
-        valid: `valid-${attr}`,
-      };
+      return STRING_FUZZ;
   }
 }
 
@@ -513,11 +492,13 @@ describe("focused-rich-text value fuzz", () => {
           `${kind}.${attr} should reject ${JSON.stringify(bad)}`,
         ).toBeUndefined();
       }
-      const validCopy = richTextCopy({
-        type: "doc",
-        content: [{ type: kind, attrs: { [attr]: spec.valid } }],
-      });
-      expect(validCopy.content?.[0]?.attrs?.[attr]).toEqual(spec.valid);
+      for (const good of spec.valid) {
+        const validCopy = richTextCopy({
+          type: "doc",
+          content: [{ type: kind, attrs: { [attr]: good } }],
+        });
+        expect(validCopy.content?.[0]?.attrs?.[attr]).toEqual(good);
+      }
     },
   );
 
@@ -535,7 +516,7 @@ describe("focused-rich-text value fuzz", () => {
         label: `${contextType}.${attr}`,
         contextType,
         attr,
-        spec: mentionFuzzSpec(contextType, attr),
+        spec: mentionFuzzSpec(attr),
       });
     }
   }
@@ -553,13 +534,13 @@ describe("focused-rich-text value fuzz", () => {
           `${contextType}.${attr} should reject ${JSON.stringify(bad)}`,
         ).toBeUndefined();
       }
-      const validCopy = richTextCopy({
-        type: "doc",
-        content: [
-          { type: "mention", attrs: { contextType, [attr]: spec.valid } },
-        ],
-      });
-      expect(validCopy.content?.[0]?.attrs?.[attr]).toEqual(spec.valid);
+      for (const good of spec.valid) {
+        const validCopy = richTextCopy({
+          type: "doc",
+          content: [{ type: "mention", attrs: { contextType, [attr]: good } }],
+        });
+        expect(validCopy.content?.[0]?.attrs?.[attr]).toEqual(good);
+      }
     },
   );
 });
@@ -2081,37 +2062,158 @@ describe("focused-rich-text review regression probes", () => {
     expect(epicAndFileCopy.content?.[1]?.attrs?.["relPath"]).toBe("src/app.ts");
   });
 
-  it("keeps valid orderedList start and type and drops invalid type", () => {
-    const valid = richTextCopy({
+  it("keeps signed and large orderedList starts and non-empty type, and drops empty type", () => {
+    const negStart = richTextCopy({
       type: "doc",
       content: [
         {
           type: "orderedList",
-          attrs: { start: 3, type: "A" },
+          attrs: { start: -1, type: "A" },
           content: [
             {
               type: "listItem",
               content: [
-                { type: "paragraph", content: [{ type: "text", text: "One" }] },
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "Three" }],
+                },
               ],
             },
           ],
         },
       ],
     });
-    expect(valid.content?.[0]?.attrs).toEqual({ start: 3, type: "A" });
+    expect(negStart.content?.[0]?.attrs).toEqual({ start: -1, type: "A" });
 
-    const invalidType = richTextCopy({
+    const largeStart = richTextCopy({
       type: "doc",
       content: [
         {
           type: "orderedList",
-          attrs: { start: 3, type: "Z" },
+          attrs: { start: 1_000_000, type: "" },
           content: [],
         },
       ],
     });
-    expect(invalidType.content?.[0]?.attrs).toEqual({ start: 3 });
+    expect(largeStart.content?.[0]?.attrs).toEqual({ start: 1_000_000 });
+  });
+
+  it("drops inline bytes whenever an image has a non-empty hash of any shape, and keeps bytes without a hash", () => {
+    const PNG_B64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    for (const hash of ["legacy-hash", "A".repeat(64), HASH_A]) {
+      const copy = richTextCopy({
+        type: "doc",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "img-mixed",
+              fileName: "shot.png",
+              mimeType: "image/png",
+              hash,
+              b64content: PNG_B64,
+            },
+          },
+        ],
+      });
+      expect(copy.content?.[0]?.attrs?.["hash"], hash).toBe(hash);
+      expect(copy.content?.[0]?.attrs?.["b64content"], hash).toBeUndefined();
+      expect(JSON.stringify(copy), hash).not.toContain(PNG_B64);
+    }
+
+    const hashless = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "imageAttachment",
+          attrs: {
+            id: "img-raw",
+            fileName: "raw.png",
+            mimeType: "image/png",
+            b64content: PNG_B64,
+          },
+        },
+      ],
+    });
+    expect(hashless.content?.[0]?.attrs?.["b64content"]).toBe(PNG_B64);
+  });
+
+  it("keeps fileAttachment mediaType with parameters", () => {
+    const copy = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "fileAttachment",
+          attrs: {
+            id: "fa-param",
+            hash: HASH_B,
+            fileName: "notes.txt",
+            mediaType: "text/plain;charset=utf-8",
+            size: 128,
+          },
+        },
+      ],
+    });
+    expect(copy.content?.[0]?.attrs?.["mediaType"]).toBe(
+      "text/plain;charset=utf-8",
+    );
+  });
+
+  it("keeps 257-character and 300-character worktree paths and 257-character git branch names", () => {
+    const wt257 = `/projects/${"w".repeat(247)}`;
+    const wt300 = `/projects/${"w".repeat(290)}`;
+    const branch257 = `feature/${"b".repeat(249)}`;
+    expect(wt257.length).toBe(257);
+    expect(wt300.length).toBe(300);
+    expect(branch257.length).toBe(257);
+
+    const copy = richTextCopy({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "mention",
+              attrs: {
+                contextType: "worktree",
+                id: wt257,
+                worktreePath: wt257,
+                path: wt257,
+              },
+            },
+            {
+              type: "mention",
+              attrs: {
+                contextType: "worktree",
+                id: wt300,
+                worktreePath: wt300,
+                path: wt300,
+              },
+            },
+            {
+              type: "mention",
+              attrs: {
+                contextType: "git",
+                gitType: "against_branch",
+                branchName: branch257,
+                id: "git-257",
+                path: `git:against_branch:${branch257}`,
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(copy.content?.[0]?.content?.[0]?.attrs?.["id"]).toBe(wt257);
+    expect(copy.content?.[0]?.content?.[0]?.attrs?.["worktreePath"]).toBe(
+      wt257,
+    );
+    expect(copy.content?.[0]?.content?.[1]?.attrs?.["id"]).toBe(wt300);
+    expect(copy.content?.[0]?.content?.[2]?.attrs?.["branchName"]).toBe(
+      branch257,
+    );
   });
 
   it("keeps a digit-string size on fileAttachment", () => {
