@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import {
   focusedTurnBody,
@@ -603,6 +604,275 @@ describe("focusedTurnBody", () => {
 });
 
 describe("focusedTurnBody envelope copies", () => {
+  it("moves slice version on settled cost changes only when the turn draws a person bubble", () => {
+    const completed = eventOf("turn.completed", {
+      eventId: "e-done",
+      turnId: "t-done",
+      timestamp: 50,
+    });
+    const turnA = assistantTurnWith(
+      [sendToPerson({ blockId: "send-1" })],
+      "t-done",
+      {
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          totalTokens: 15,
+          costUsd: 0.1,
+        },
+      },
+    );
+    const turnB = assistantTurnWith(
+      [sendToPerson({ blockId: "send-1" })],
+      "t-done",
+      {
+        usage: {
+          inputTokens: 100,
+          outputTokens: 50,
+          totalTokens: 150,
+          costUsd: 0.2,
+        },
+      },
+    );
+
+    const bodyA = buildTurnBody([turnA], [completed], "t-done", false);
+    const bodyB = buildTurnBody([turnB], [completed], "t-done", false);
+    expect(bodyB.slices.get(0)?.version).not.toBe(bodyA.slices.get(0)?.version);
+
+    const completedNoBubble = eventOf("turn.completed", {
+      eventId: "e-done-nb",
+      turnId: "t-no-bubble",
+      timestamp: 50,
+    });
+    const noBubbleA = assistantTurnWith(
+      [
+        artifactOperation({
+          blockId: "art-1",
+          kind: "html",
+          operation: "create",
+          timestamp: 10,
+        }),
+      ],
+      "t-no-bubble",
+      {
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          totalTokens: 15,
+          costUsd: 0.1,
+        },
+      },
+    );
+    const noBubbleB = assistantTurnWith(
+      [
+        artifactOperation({
+          blockId: "art-1",
+          kind: "html",
+          operation: "create",
+          timestamp: 10,
+        }),
+      ],
+      "t-no-bubble",
+      {
+        usage: {
+          inputTokens: 100,
+          outputTokens: 50,
+          totalTokens: 150,
+          costUsd: 0.2,
+        },
+      },
+    );
+
+    const bodyNoBubbleA = buildTurnBody(
+      [noBubbleA],
+      [completedNoBubble],
+      "t-no-bubble",
+      false,
+    );
+    const bodyNoBubbleB = buildTurnBody(
+      [noBubbleB],
+      [completedNoBubble],
+      "t-no-bubble",
+      false,
+    );
+    expect(bodyNoBubbleB.slices.get(0)?.version).toBe(
+      bodyNoBubbleA.slices.get(0)?.version,
+    );
+    expect(JSON.stringify(bodyNoBubbleB)).toBe(JSON.stringify(bodyNoBubbleA));
+    for (const record of bodyNoBubbleB.records) {
+      if (record.role === "assistant") {
+        expect(record.usage).toBeNull();
+      }
+    }
+  });
+
+  it("derives turn details across records, clears usage while running, and resolves profile label fallbacks", () => {
+    const rec1 = assistantTurnWith(
+      [text({ blockId: "draft-1", text: "working", timestamp: 5 })],
+      "t-multi",
+      {
+        messageId: "m-rec-1",
+        sender: {
+          type: "agent",
+          harnessId: "claude",
+          agentId: "m1",
+          displayName: "M1",
+          reply: { expectsReply: false },
+          inReplyTo: null,
+        },
+        reasoningEffort: null,
+        serviceTier: "fast",
+        envCredentialVar: null,
+        turnProfile: { profileId: "p1", labelSnapshot: "Old" },
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          totalTokens: 15,
+          costUsd: 1,
+        },
+      },
+    );
+    const rec2 = assistantTurnWith(
+      [sendToPerson({ blockId: "send-multi", timestamp: 20 })],
+      "t-multi",
+      {
+        messageId: "m-rec-2",
+        sender: {
+          type: "agent",
+          harnessId: "claude",
+          agentId: "m2",
+          displayName: "M2",
+          reply: { expectsReply: false },
+          inReplyTo: null,
+        },
+        reasoningEffort: "high",
+        serviceTier: "slow",
+        envCredentialVar: "KEY_A",
+        turnProfile: { profileId: "p2", labelSnapshot: "Work" },
+        usage: {
+          inputTokens: 20,
+          outputTokens: 10,
+          totalTokens: 30,
+          costUsd: 7.43,
+        },
+      },
+    );
+    const completed = eventOf("turn.completed", {
+      eventId: "e-multi-done",
+      turnId: "t-multi",
+      timestamp: 30,
+    });
+
+    const endedBody = buildTurnBody(
+      [rec1, rec2],
+      [completed],
+      "t-multi",
+      false,
+    );
+    const assistantCopies = endedBody.records.filter(
+      (
+        record,
+      ): record is Extract<OpenMessage, { readonly role: "assistant" }> =>
+        record.role === "assistant",
+    );
+    expect(assistantCopies).toHaveLength(2);
+    for (const copy of assistantCopies) {
+      expect(copy.sender.agentId).toBe("m1");
+      expect(copy.sender.displayName).toBe("M1");
+      expect(copy.reasoningEffort).toBe("high");
+      expect(copy.serviceTier).toBe("fast");
+      expect(copy.envCredentialVar).toBe("KEY_A");
+      expect(copy.turnProfile).toEqual({
+        profileId: "-",
+        labelSnapshot: "Work",
+      });
+      expect(copy.usage).toEqual({
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costUsd: 7.43,
+      });
+    }
+    const endedJson = JSON.stringify(endedBody.records);
+    for (const marker of ["p1", "p2", "Old", "m2"]) {
+      expect(endedJson).not.toContain(marker);
+    }
+
+    const runningBody = buildTurnBody([rec1, rec2], [], "t-multi", true);
+    for (const record of runningBody.records) {
+      if (record.role === "assistant") {
+        expect(record.usage).toBeNull();
+      }
+    }
+
+    const recordedNoSnapshot = assistantTurnWith(
+      [sendToPerson({ blockId: "send-prof-1" })],
+      "t-prof-1",
+      {
+        turnProfile: { profileId: "p", labelSnapshot: null },
+      },
+    );
+    const profBody1 = buildTurnBody([recordedNoSnapshot], [], "t-prof-1", true);
+    const profRec1 = profBody1.records[0];
+    if (profRec1 === undefined || profRec1.role !== "assistant") {
+      throw new Error("expected assistant copy for t-prof-1");
+    }
+    expect(profRec1.turnProfile?.labelSnapshot).toBe(
+      profileLabelFromSnapshot({ profileId: "p", labelSnapshot: null }),
+    );
+    expect(profRec1.turnProfile?.labelSnapshot).toBe("profile");
+
+    const terminalAccount = assistantTurnWith(
+      [sendToPerson({ blockId: "send-prof-2" })],
+      "t-prof-2",
+      {
+        turnProfile: { profileId: null, labelSnapshot: null },
+      },
+    );
+    const profBody2 = buildTurnBody([terminalAccount], [], "t-prof-2", true);
+    const profRec2 = profBody2.records[0];
+    if (profRec2 === undefined || profRec2.role !== "assistant") {
+      throw new Error("expected assistant copy for t-prof-2");
+    }
+    expect(profRec2.turnProfile?.labelSnapshot).toBe(
+      profileLabelFromSnapshot({ profileId: null, labelSnapshot: null }),
+    );
+    expect(profRec2.turnProfile?.labelSnapshot).toBe("Terminal account");
+  });
+
+  function bubbleTurn(extra: Record<string, unknown>) {
+    return assistantTurnWith([sendToPerson({ blockId: "send-1" })], "t-env", {
+      ...extra,
+    });
+  }
+
+  it("declines the turn when its credential variable is not a variable name", () => {
+    expect(
+      declinedOf(
+        [bubbleTurn({ envCredentialVar: "BAD VAR;x" })],
+        [],
+        "t-env",
+        false,
+      ),
+    ).toBe("envelope");
+  });
+
+  it("copies a valid credential variable onto the records", () => {
+    const body = buildTurnBody(
+      [bubbleTurn({ envCredentialVar: "OPENAI_API_KEY" })],
+      [],
+      "t-env",
+      false,
+    );
+    const assistants = body.records.filter(
+      (record) => record.role === "assistant",
+    );
+    expect(assistants.length).toBeGreaterThan(0);
+    for (const record of assistants) {
+      expect(record.envCredentialVar).toBe("OPENAI_API_KEY");
+    }
+  });
+
   function timestampOf(body: FocusedTurnBody): number {
     const record = body.records.find((r) => r.role === "assistant");
     if (record === undefined) throw new Error("expected an assistant record");
@@ -691,22 +961,6 @@ describe("focusedTurnBody declines", () => {
     answers: [],
     note: "no",
   };
-
-  it("declines a request card's folded sibling edits", () => {
-    const turn = assistantTurnWith(
-      [
-        fileChange({
-          blockId: "ask:file-change:0",
-          filePath: "first.ts",
-          request: PERMISSION_REQUEST_STAMP,
-        }),
-        fileChange({ blockId: "ask:file-change:1", filePath: "next.ts" }),
-      ],
-      "t-fold",
-      {},
-    );
-    expect(declinedOf([turn], [], "t-fold", false)).toBe("folded-edits");
-  });
 
   it("declines a reaction, and its clear, on a call nested under a card", () => {
     for (const emoji of [REACTION_STAMP.emoji, null]) {
@@ -960,6 +1214,137 @@ describe("focusedTurnBody versions", () => {
 });
 
 describe("focusedTurnBody assembly", () => {
+  it("names the folded sibling edits and keeps their whole paths", () => {
+    const steerUser = userMessageWith("m-s", PERSON_SENDER, PLAIN_DOC, {});
+    const turn = assistantTurnWith(
+      [
+        fileChange({
+          blockId: "ap:file-change:0",
+          filePath: "/work/repo/src/first.ts",
+          request: PERMISSION_REQUEST_STAMP,
+        }),
+        fileChange({
+          blockId: "ap:file-change:1",
+          filePath: "/work/repo/src/deep/one.ts",
+          request: null,
+        }),
+        fileChange({
+          blockId: "ap:file-change:2",
+          filePath: "/work/repo/src/deep/two.ts",
+          request: null,
+        }),
+        steer({
+          blockId: "s-1",
+          queueItemId: "q-1",
+          messageId: "m-s",
+          sender: PERSON_SENDER,
+        }),
+        fileChange({
+          blockId: "ap:file-change:3",
+          filePath: "/work/repo/src/other-slice.ts",
+          request: null,
+        }),
+        sendToPerson({ blockId: "send-2" }),
+      ],
+      "t-fold-ids",
+      {},
+    );
+
+    const body = buildTurnBody([steerUser, turn], [], "t-fold-ids", false);
+    expect(body.foldedEditIds).toEqual([
+      "ap:file-change:1",
+      "ap:file-change:2",
+    ]);
+    expect(body.foldedEditIds).not.toContain("ap:file-change:0");
+    const paths = new Map(
+      assistantBlocksOf(body).flatMap((block) =>
+        block.type === "file_change"
+          ? [[block.blockId, block.filePath] as const]
+          : [],
+      ),
+    );
+    expect(paths.get("ap:file-change:1")).toBe("/work/repo/src/deep/one.ts");
+    expect(paths.get("ap:file-change:2")).toBe("/work/repo/src/deep/two.ts");
+  });
+
+  it("keeps folded file-edit siblings only within the same slice", () => {
+    const steerUser = userMessageWith("m-s", PERSON_SENDER, PLAIN_DOC, {});
+    const turn = assistantTurnWith(
+      [
+        fileChange({
+          blockId: "ap:file-change:0",
+          filePath: "first.ts",
+          request: PERMISSION_REQUEST_STAMP,
+        }),
+        fileChange({
+          blockId: "ap:file-change:1",
+          filePath: "sibling-same-slice.ts",
+          request: null,
+        }),
+        steer({
+          blockId: "s-1",
+          queueItemId: "q-1",
+          messageId: "m-s",
+          sender: PERSON_SENDER,
+        }),
+        fileChange({
+          blockId: "ap:file-change:2",
+          filePath: "sibling-other-slice.ts",
+          request: null,
+        }),
+        sendToPerson({ blockId: "send-2" }),
+      ],
+      "t-fold",
+      {},
+    );
+
+    const body = buildTurnBody([steerUser, turn], [], "t-fold", false);
+    const ids = assistantBlocksOf(body).map((block) => block.blockId);
+    expect(ids).toContain("ap:file-change:0");
+    expect(ids).toContain("ap:file-change:1");
+    expect(ids).not.toContain("ap:file-change:2");
+  });
+
+  it("copies a request card's folded sibling edits whole, and a sibling's path moves the slice version", () => {
+    const turnWith = (siblingPath: string) =>
+      assistantTurnWith(
+        [
+          fileChange({
+            blockId: "ask:file-change:0",
+            filePath: "first.ts",
+            request: PERMISSION_REQUEST_STAMP,
+          }),
+          fileChange({
+            blockId: "ask:file-change:1",
+            filePath: siblingPath,
+          }),
+        ],
+        "t-fold",
+        {},
+      );
+    const body = buildTurnBody(
+      [turnWith("/work/repo/src/next.ts")],
+      [],
+      "t-fold",
+      false,
+    );
+    expect(body.foldedEditIds).toEqual(["ask:file-change:1"]);
+    const sibling = assistantBlocksOf(body).find(
+      (block) => block.blockId === "ask:file-change:1",
+    );
+    if (sibling === undefined || sibling.type !== "file_change") {
+      throw new Error("expected the sibling file edit copy");
+    }
+    expect(sibling.filePath).toBe("/work/repo/src/next.ts");
+    const other = buildTurnBody(
+      [turnWith("/work/repo/src/renamed.ts")],
+      [],
+      "t-fold",
+      false,
+    );
+    expect(other.slices.get(0)?.version).not.toBe(body.slices.get(0)?.version);
+  });
+
   it("keeps a stub for an emptied run, so the run still plans as a slice", () => {
     const turn = assistantTurnWith(
       [
