@@ -612,6 +612,13 @@ interface LandingDraftSubmitRequest {
   readonly scope: ManualSendAuthority | null;
 }
 
+/** A Send that went nowhere; the draft keeps its message. */
+const MESSAGE_NOT_SENT_NOTICE = {
+  kind: "refused" as const,
+  message: "Message not sent. Try again.",
+  action: null,
+};
+
 /** The inline notice for a send's refusal; `null` clears it. */
 function refusalNotice(refusal: LandingPlacementRefusal | null) {
   return refusal === null
@@ -1866,12 +1873,7 @@ function ComputerLandingComposer(
           captureDesktopStagedLandingRemovalCapability()?.() !== true ||
           desktopPendingLandingReturn() === null
         ) {
-          if (stillCurrent())
-            raiseHostNotice({
-              kind: "refused",
-              message: "Message not sent. Try again.",
-              action: null,
-            });
+          if (stillCurrent()) raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
           return { refused: true, source: null };
         }
         const source = prepareDesktopLandingSource({
@@ -1898,11 +1900,16 @@ function ComputerLandingComposer(
       const settlePlacement = (
         placement: LandingStagedSandboxResult,
         handed: boolean,
+        handRefused: boolean,
       ): boolean => {
         // The handoff owns the message independently of this editor. A slow
         // launch must not keep the next draft's submit gate closed.
         if (placement instanceof Promise) void placement.catch(() => undefined);
         const refusal = placement instanceof Promise ? null : placement;
+        // A handoff refused once it began leaves the message here; the
+        // press holds only while its stage has come back.
+        if (!handed && handRefused && refusal === null && stillCurrent())
+          raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
         if (!handed && (refusal === null || !stillCurrent())) return false;
         raiseHostNotice(refusalNotice(refusal));
         if (refusal === null) setComposerExpanded(false);
@@ -1933,7 +1940,7 @@ function ComputerLandingComposer(
           const text = composerDisplayPlainText(content);
           if (!actions.placementAdmitsTask()) return interceptOnStagedSandbox();
           if (stagedDesktop && desktopPreparationRefused(text)) return false;
-          const handoff = { handed: false };
+          const handoff = { handed: false, refused: false };
           const issueCurrent = captureIssueCurrent();
           const desktop = prepareDesktopSource(issueCurrent);
           if (desktop.refused) return false;
@@ -1982,12 +1989,15 @@ function ComputerLandingComposer(
                 text,
                 settings,
                 now: Date.now(),
+                refused: () => {
+                  handoff.refused = true;
+                },
               });
               handoff.handed = result !== null;
               return result;
             },
           });
-          return settlePlacement(placement, handoff.handed);
+          return settlePlacement(placement, handoff.handed, handoff.refused);
         } catch (error) {
           if (error instanceof SupersededAuthEraError) return false;
           throw error;
@@ -2471,11 +2481,7 @@ function ComputerLandingComposer(
             (authority === null || authority.current()) &&
             signedInUserId() === account
           ) {
-            raiseHostNotice({
-              kind: "refused",
-              message: "Message not sent. Try again.",
-              action: null,
-            });
+            raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
           }
           finish(false);
         };

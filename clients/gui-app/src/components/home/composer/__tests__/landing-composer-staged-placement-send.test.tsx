@@ -44,6 +44,12 @@ const CREATE_ANSWERS = {
     result: { roomInfo: null, task: null, initialTurnStarted: true },
     error: null,
   },
+  // The first press's handoff is refused after its record is published; the
+  // second press is accepted.
+  afterRefusedHand: {
+    result: { roomInfo: null, task: null, initialTurnStarted: true },
+    error: null,
+  },
   refused: {
     result: null,
     error: { code: "E_NO_PROVIDER", message: "No provider is signed in" },
@@ -53,6 +59,7 @@ const CREATE_ANSWERS = {
 /** How the create's own promise settles, per case. */
 const CREATE_COMPLETIONS = {
   accepted: "resolved",
+  afterRefusedHand: "resolved",
   refused: "rejected",
 } as const;
 
@@ -758,15 +765,16 @@ describe("desktop staged placement", () => {
       let actionObservation: { desktop: boolean; handCalled: boolean } | null =
         null;
       let submitCalls = 0;
+      const presses = outcome === "afterRefusedHand" ? 2 : 1;
       let submittedPromise: Promise<unknown> | null = null;
       type SubmitTerminal =
         | { readonly kind: "resolved"; readonly value: unknown }
         | { readonly kind: "rejected"; readonly error: unknown }
         | { readonly kind: "threw"; readonly error: unknown };
-      const submitTerminal = Promise.withResolvers<SubmitTerminal>();
+      let submitTerminal = Promise.withResolvers<SubmitTerminal>();
       host.observeSubmit = (observation) => {
         submitCalls += 1;
-        if (submitCalls > 1 || cleanupStarted) duplicateActivity = true;
+        if (submitCalls > presses || cleanupStarted) duplicateActivity = true;
         if (observation.kind === "threw") {
           submitTerminal.resolve({ kind: "threw", error: observation.error });
         } else if (observation.value instanceof Promise) {
@@ -806,7 +814,8 @@ describe("desktop staged placement", () => {
                 },
               });
               actionCalls += 1;
-              if (actionCalls > 1 || cleanupStarted) duplicateActivity = true;
+              if (actionCalls > presses || cleanupStarted)
+                duplicateActivity = true;
               actionObservation = {
                 desktop: args.stagedDesktop === true,
                 handCalled,
@@ -894,18 +903,79 @@ describe("desktop staged placement", () => {
         if (ready === null || ready.sendTaken)
           throw new Error("the source stage is not ready");
       };
+      if (outcome === "afterRefusedHand") {
+        // Main refuses the published send's stage key: the record is taken
+        // back from main, the stage comes back to the composer, and the
+        // person is told, with no create.
+        const keySaved = stageStore.stagedCreateKeySaved;
+        let refusedChecks = 0;
+        const keySpy = vi
+          .spyOn(stageStore, "stagedCreateKeySaved")
+          .mockImplementation((surfaceKey, clientRequestId) => {
+            if (refusedChecks > 0) return keySaved(surfaceKey, clientRequestId);
+            refusedChecks += 1;
+            return false;
+          });
+        testSpies.push(() => keySpy.mockRestore());
+        requireReadyStage();
+        const stageAtPress = readStagedSandbox(SURFACE);
+        fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+        mark("observe-refused-submit-terminal");
+        const refusedTerminal = await observe(submitTerminal.promise);
+        expect(refusedTerminal).toEqual({ kind: "resolved", value: false });
+        expect(refusedChecks).toBe(1);
+        expect(screen.getByTestId("composer-host-notice").textContent).toContain(
+          "Message not sent. Try again.",
+        );
+        expect(readStagedSandbox(SURFACE)).toBe(stageAtPress);
+        expect(
+          Object.keys(
+            pendingStore.usePendingSandboxSendStore.getState().sends,
+          ).filter((id) => !Object.hasOwn(pendingBefore, id)),
+        ).toEqual([]);
+        const withdrawn = Object.entries(
+          sendsPort.listUndeliveredSends(pendingName).entries,
+        ).filter(
+          ([key]) =>
+            key !== pendingName && !Object.hasOwn(mainPendingBefore.entries, key),
+        );
+        expect(withdrawn.map(([, value]) => value)).toEqual(["null"]);
+        expect(activeLedger.windows.get("window-1").landingDrafts).toContainEqual(
+          expect.objectContaining({ id: draftId, content: TYPED }),
+        );
+        expect(
+          requester
+            .requestCompletions()
+            .filter(({ method }) => method === "epic.create"),
+        ).toEqual([]);
+        keySpy.mockRestore();
+        submitTerminal = Promise.withResolvers<SubmitTerminal>();
+        mark("composer-ready-again");
+        await wait(
+          waitFor(
+            () => {
+              const button = screen.getByRole("button", {
+                name: "Submit landing",
+              });
+              if (!(button instanceof HTMLButtonElement) || button.disabled)
+                throw new Error("composer not ready again");
+            },
+            { timeout: 15_000 },
+          ),
+        );
+      }
       requireReadyStage();
       fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
       mark("observe-submit-terminal");
       const terminal = await observe(submitTerminal.promise);
-      expect(submitCalls).toBe(1);
+      expect(submitCalls).toBe(presses);
       if (terminal.kind !== "resolved")
         throw new Error(`staged gesture ${terminal.kind}`, {
           cause: terminal.error,
         });
       expect(terminal.value).toBe(true);
       expect(submittedPromise).not.toBeNull();
-      expect(actionCalls).toBe(1);
+      expect(actionCalls).toBe(presses);
       expect(actionObservation).toEqual({ desktop: true, handCalled: true });
 
       // One pending row, in memory and in main, holding the staged sandbox.
@@ -982,7 +1052,11 @@ describe("desktop staged placement", () => {
             ).toBe("null");
           }),
         );
-      await { accepted: expectAccepted, refused: expectReturned }[outcome]();
+      await {
+        accepted: expectAccepted,
+        afterRefusedHand: expectAccepted,
+        refused: expectReturned,
+      }[outcome]();
       expect(
         requester
           .requestCompletions()
@@ -1022,4 +1096,8 @@ describe("desktop staged placement", () => {
   it("returns a Start-page sandbox Send the host refused to Drafts", ({
     signal,
   }) => stagedSend("refused", signal));
+
+  it("gives a refused Start-page sandbox handoff's stage back, says so, and sends the next press once", ({
+    signal,
+  }) => stagedSend("afterRefusedHand", signal));
 });

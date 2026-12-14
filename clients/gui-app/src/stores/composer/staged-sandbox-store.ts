@@ -460,7 +460,10 @@ function sameStagedSandboxLineage(a: StagedSandbox, b: StagedSandbox): boolean {
   );
 }
 
-/** A token exists only in memory and is invalidated when the stage is detached. */
+/**
+ * A token exists only in memory and is invalidated when the stage is detached;
+ * a handed-over stage given back keeps its token.
+ */
 export function stagedSandboxLineage(
   stage: StagedSandbox,
 ): StagedSandboxLineage {
@@ -950,7 +953,8 @@ export function handOverStagedSandbox(input: {
   const handover: {
     adopted: StagedSandbox | null;
     adoptedMap: StagedSandboxStoreState["bySurface"] | null;
-  } = { adopted: null, adoptedMap: null };
+    lineage: StagedSandboxLineage | undefined;
+  } = { adopted: null, adoptedMap: null, lineage: undefined };
   const isCurrent = (): boolean =>
     handover.adopted !== null &&
     useStagedSandboxStore.getState().bySurface[toSurfaceKey] ===
@@ -982,6 +986,10 @@ export function handOverStagedSandbox(input: {
       // stage its way back; a newer choice on the source still keeps it out.
       if (restoreCurrent === null ? sourceEmpty : exact) {
         if (creates !== undefined) stageCreates.set(stage, creates);
+        // The stage comes back as the same selection, so whoever pressed Send
+        // on it still holds it.
+        if (handover.lineage !== undefined)
+          stageLineages.set(stage, handover.lineage);
         next[fromSurfaceKey] = stage;
         result.restored = true;
       }
@@ -1002,6 +1010,7 @@ export function handOverStagedSandbox(input: {
         !current()
       )
         return state;
+      handover.lineage = stageLineages.get(stage);
       forgetStageLineage(stage);
       stageCreates.delete(stage);
       handover.adopted = {
