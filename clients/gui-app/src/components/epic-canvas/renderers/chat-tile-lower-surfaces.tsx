@@ -903,11 +903,13 @@ const ChatLowerInteractionSurfacesBody = memo(
             panel is open, where it is scrolled, the Background rows' own
             memory of their parents. On a phone on its side the dock scrolls
             in a strip of its own, which reaches one pixel over the box so the
-            pill and the frame still cover the box's top edge there. */}
+            pill and the frame still cover the box's top edge there. The strip
+            is a line high, and makes room for an open list beside its
+            switcher, which then scrolls inside it when it is longer. */}
               <div
                 className={cn(
                   dockShown
-                    ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px"
+                    ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px max-md:short-landscape:has-[[data-dock-list-open]]:max-h-[50dvh]"
                     : "hidden",
                 )}
                 inert={!dockShown}

@@ -13,7 +13,10 @@ import {
 import { createPortal } from "react-dom";
 import { AnimatePresence, useIsPresent, type Transition } from "motion/react";
 import * as m from "motion/react-m";
-import { ChatDockCompactStripContext } from "@/components/chat/chat-dock-compact-context";
+import {
+  ChatDockCompactStripContext,
+  ChatDockPhoneLineContext,
+} from "@/components/chat/chat-dock-compact-context";
 import {
   cancelActiveDockPanelResize,
   registerDockPanelResize,
@@ -690,6 +693,9 @@ export function ChatDockAttachedPanelSlot(props: {
   }, [present, onEscape]);
 
   const sectionName = CHAT_DOCK_SECTION_NAME[props.section];
+  // Under the phone's switcher the list is its selected tab's panel, named by
+  // that tab.
+  const tab = useContext(ChatDockPhoneLineContext)?.tab ?? null;
   // Spelled out rather than keyed by `CHAT_DOCK_PANEL_HEIGHT_PROPERTY`, the
   // same way the class below spells it: a computed key is a style object the
   // design linter cannot read, and `chat-dock-panel-pane-height.test.tsx`
@@ -703,8 +709,9 @@ export function ChatDockAttachedPanelSlot(props: {
     <m.div
       ref={slotRef}
       id={props.panelId}
-      role="region"
-      aria-label={sectionName}
+      role={tab === null ? "region" : "tabpanel"}
+      aria-label={tab === null ? sectionName : undefined}
+      aria-labelledby={tab ?? undefined}
       data-testid="chat-dock-attached-panel-slot"
       data-panel-leaving={present ? undefined : "true"}
       // The two decisions this component makes about motion, drawn where a

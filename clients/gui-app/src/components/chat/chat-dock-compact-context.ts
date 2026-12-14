@@ -60,7 +60,10 @@ export interface ChatDockLineSection {
  */
 export interface ChatDockRowLead {
   readonly status: ReactNode;
-  /** The worker lists with workers in them, failed first; empty with none. */
+  /**
+   * The worker lists with workers in them, working first as the pill draws
+   * them; empty with none.
+   */
   readonly workerSections: ReadonlyArray<ChatDockLineSection>;
   /** `null` while no worker list is open. */
   readonly list: ReactNode;
@@ -68,6 +71,28 @@ export interface ChatDockRowLead {
 
 /** The bots view's part of the dock's line; `null` everywhere else. */
 export const ChatDockRowLeadContext = createContext<ChatDockRowLead | null>(
+  null,
+);
+
+/**
+ * The line on a phone, where one chip stands for every section and the open
+ * list carries a switcher over them; `null` elsewhere, where each section has
+ * its own segment.
+ */
+export interface ChatDockPhoneLine {
+  /** Every section the line holds, most urgent first. */
+  readonly sections: ReadonlyArray<ChatDockLineSection>;
+  /**
+   * The DOM id of the switcher's tab for the open list, which that list is
+   * labelled by; `null` while no switcher is drawn (nothing open, or one
+   * section only).
+   */
+  readonly tab: string | null;
+  /** The DOM id of the switcher's tab for a section. */
+  readonly tabId: (key: string) => string;
+}
+
+export const ChatDockPhoneLineContext = createContext<ChatDockPhoneLine | null>(
   null,
 );
 

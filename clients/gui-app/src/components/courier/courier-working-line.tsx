@@ -1,8 +1,15 @@
 import { use, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
-import { ChatDockLineSegment } from "@/components/chat/chat-dock-compact-strip";
-import { chatDockPillClass } from "@/components/chat/chat-dock-compact-context";
+import {
+  ChatDockLineSegment,
+  ChatDockPhoneChip,
+} from "@/components/chat/chat-dock-compact-strip";
+import {
+  ChatDockPhoneLineContext,
+  chatDockPillClass,
+} from "@/components/chat/chat-dock-compact-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   courierWorkingLineState,
   courierWorkingLineText,
@@ -66,6 +73,7 @@ export function CourierWorkingLine(props: {
 }) {
   const { epicId, chatId, workers } = props;
   const listId = useId();
+  const phone = useIsMobileViewport();
   const open = useWorkerListOpen(epicId, chatId);
   // The list asked for, while it has workers to list.
   const shownList = open !== null && workers[open].length > 0 ? open : null;
@@ -95,9 +103,14 @@ export function CourierWorkingLine(props: {
       </div>
       {sections.length === 0 ? null : (
         <span className={chatDockPillClass("none")}>
-          {sections.map((section) => (
-            <ChatDockLineSegment key={section.key} section={section} />
-          ))}
+          {/* On a phone, one chip here too. */}
+          {phone ? (
+            <ChatDockPhoneChip sections={sections} />
+          ) : (
+            sections.map((section) => (
+              <ChatDockLineSegment key={section.key} section={section} />
+            ))
+          )}
         </span>
       )}
       {shownList === null ? null : (
@@ -196,6 +209,11 @@ export function CourierWorkerList(props: {
 }) {
   const { epicId, chatId, list, listId } = props;
   const mobileTarget = use(MobileTileOpenTargetContext);
+  // Under the phone's switcher the list is its selected tab's panel, named by
+  // that tab; where the dock is not drawn there is no switcher.
+  const phoneLine = use(ChatDockPhoneLineContext);
+  const tab =
+    props.placement === "frame" && phoneLine !== null ? phoneLine.tab : null;
   const { doing } = useEpicAgentActivity(epicId);
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -230,8 +248,9 @@ export function CourierWorkerList(props: {
     <div
       ref={listRef}
       id={listId}
-      role="group"
-      aria-label={LIST_NAMES[list]}
+      role={tab === null ? "group" : "tabpanel"}
+      aria-label={tab === null ? LIST_NAMES[list] : undefined}
+      aria-labelledby={tab ?? undefined}
       data-worker-list={list}
       // On touch each worker's Stop, 20-24px tall, gets a finger-sized hit
       // area.
