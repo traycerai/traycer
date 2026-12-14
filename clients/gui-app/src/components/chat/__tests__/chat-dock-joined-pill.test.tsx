@@ -5,7 +5,7 @@ import {
   ChatDockCompactStripProvider,
   type ChatDockCompactChipModel,
 } from "@/components/chat/chat-dock-compact-strip";
-import { CourierWorkerSegments } from "@/components/courier/courier-working-line";
+import { courierWorkerSections } from "@/components/courier/courier-worker-sections";
 import { courierWorkerLists } from "@/components/courier/__tests__/courier-workers-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -41,7 +41,13 @@ function renderJoinedPill(input: {
     waiting: 0,
     failed: input.failed,
   });
-  const hasWorkers = workers.working.length > 0 || workers.failed.length > 0;
+  const workerSections = courierWorkerSections({
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    workers,
+    shownList: null,
+    listId: "worker-list-1",
+  });
   return render(
     <TooltipProvider delayDuration={0}>
       <ChatDockCompactStripProvider
@@ -53,17 +59,7 @@ function renderJoinedPill(input: {
         }}
       >
         <ChatDockCompactStrip
-          leadSegments={
-            hasWorkers ? (
-              <CourierWorkerSegments
-                epicId={EPIC_ID}
-                chatId={CHAT_ID}
-                workers={workers}
-                shownList={null}
-                listId="worker-list-1"
-              />
-            ) : null
-          }
+          workerSections={workerSections}
           join="composer"
           snapshotLoaded
           onSettled={() => undefined}

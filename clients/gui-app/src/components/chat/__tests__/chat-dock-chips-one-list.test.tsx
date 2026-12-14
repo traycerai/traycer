@@ -33,9 +33,9 @@ import {
 } from "@/components/chat/chat-dock-compact-context";
 import {
   CourierWorkerList,
-  CourierWorkerSegments,
   CourierWorkingStatus,
 } from "@/components/courier/courier-working-line";
+import { courierWorkerSections } from "@/components/courier/courier-worker-sections";
 import { CourierWorkersProvider } from "@/components/courier/courier-workers";
 import {
   CourierBotDoingContext,
@@ -193,15 +193,13 @@ function UnifiedChipDockHarness(props: {
     status: (
       <CourierWorkingStatus working={false} workers={WORKERS.working.length} />
     ),
-    segments: (
-      <CourierWorkerSegments
-        epicId={props.epicId}
-        chatId={props.chatId}
-        workers={WORKERS}
-        shownList={shownWorkerList}
-        listId={workerListId}
-      />
-    ),
+    workerSections: courierWorkerSections({
+      epicId: props.epicId,
+      chatId: props.chatId,
+      workers: WORKERS,
+      shownList: shownWorkerList,
+      listId: workerListId,
+    }),
     list:
       shownWorkerList === null ? null : (
         <CourierWorkerList

@@ -714,7 +714,7 @@ test.describe("working list on a phone, touch", () => {
     });
     await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
     await page.waitForFunction("window.__lowerDock?.ready === true");
-    const group = page.getByRole("group", { name: "Workers working" });
+    const group = page.locator('[data-worker-list="working"][role="tabpanel"]');
     await expect(group).toBeVisible();
     await expect(page.locator("[data-composer-shell]")).toBeVisible();
     await nextFrames(page, 4);
@@ -1010,7 +1010,7 @@ function statusParts(page: Page) {
 test.describe("the working line in the real dock at 390", () => {
   test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
 
-  test("its words are whole, the dots follow them, the chips may wrap and nothing overflows sideways", async ({
+  test("its words are whole, the dots follow them, there is one chip and nothing overflows sideways", async ({
     page,
   }) => {
     await openDock(page, {});
@@ -1028,7 +1028,15 @@ test.describe("the working line in the real dock at 390", () => {
 
     const chips = page.locator(DOCK_CHIPS);
     const count = await chips.count();
-    expect(count).toBeGreaterThan(2);
+    expect(count).toBe(1);
+    const line = await page
+      .locator('[data-testid="chat-dock-chip-row"]')
+      .boundingBox();
+    const pill = await page
+      .locator('[data-testid="chat-dock-compact-strip"]')
+      .boundingBox();
+    if (line === null || pill === null) throw new Error("no dock line box");
+    expect(line.height).toBeLessThanOrEqual(pill.height + 1);
     for (let index = 0; index < count; index += 1) {
       const box = await chips.nth(index).boundingBox();
       if (box === null) throw new Error("no chip box");

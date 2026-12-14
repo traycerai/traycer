@@ -27,6 +27,7 @@ interface ChipProps {
   readonly expanded: boolean;
   readonly controls: string | null;
   readonly variant: "pill" | "segment";
+  readonly more: number;
   readonly testId: string;
   readonly onClick: () => void;
 }
@@ -47,6 +48,7 @@ function baseProps(): ChipProps {
     expanded: false,
     controls: null,
     variant: "pill",
+    more: 0,
     testId: "chip",
     onClick: vi.fn(),
   };

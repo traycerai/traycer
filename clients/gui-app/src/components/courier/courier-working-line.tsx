@@ -1,17 +1,15 @@
-import {
-  use,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
-import { BotMessageSquare, Hourglass } from "lucide-react";
+import { use, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
-import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
-import { ChatDockChipIcon } from "@/components/chat/chat-dock-compact-strip";
-import { chatDockPillClass } from "@/components/chat/chat-dock-compact-context";
+import {
+  ChatDockLineSegment,
+  ChatDockPhoneChip,
+} from "@/components/chat/chat-dock-compact-strip";
+import {
+  ChatDockPhoneLineContext,
+  chatDockPillClass,
+} from "@/components/chat/chat-dock-compact-context";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   courierWorkingLineState,
   courierWorkingLineText,
@@ -24,7 +22,6 @@ import type {
 } from "@/components/courier/courier-worker-lists";
 import { PROVIDER_ICON_CONFIG } from "@/components/home/data/harness-icon-map";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
-import { FAILURE_TONE } from "@/components/notifications/notification-indicator-tones";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -41,6 +38,10 @@ import {
   type WorkerList,
 } from "@/stores/task-bots/working-agents-open-store";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import {
+  courierWorkerSections,
+  workerSegmentId,
+} from "@/components/courier/courier-worker-sections";
 
 /**
  * The least time one wording of the line stays up, so a turn moving quickly
@@ -72,10 +73,17 @@ export function CourierWorkingLine(props: {
 }) {
   const { epicId, chatId, workers } = props;
   const listId = useId();
+  const phone = useIsMobileViewport();
   const open = useWorkerListOpen(epicId, chatId);
   // The list asked for, while it has workers to list.
   const shownList = open !== null && workers[open].length > 0 ? open : null;
-  const counted = workers.working.length > 0 || workers.failed.length > 0;
+  const sections = courierWorkerSections({
+    epicId,
+    chatId,
+    workers,
+    shownList,
+    listId,
+  });
   return (
     // `contents`, so the line, the pill and the list lay out in the row that
     // holds them: the line takes the slack on the left, the pill stands at
@@ -93,17 +101,18 @@ export function CourierWorkingLine(props: {
           workers={workers.working.length}
         />
       </div>
-      {counted ? (
+      {sections.length === 0 ? null : (
         <span className={chatDockPillClass("none")}>
-          <CourierWorkerSegments
-            epicId={epicId}
-            chatId={chatId}
-            workers={workers}
-            shownList={shownList}
-            listId={listId}
-          />
+          {/* On a phone, one chip here too. */}
+          {phone ? (
+            <ChatDockPhoneChip sections={sections} />
+          ) : (
+            sections.map((section) => (
+              <ChatDockLineSegment key={section.key} section={section} />
+            ))
+          )}
         </span>
-      ) : null}
+      )}
       {shownList === null ? null : (
         <CourierWorkerList
           epicId={epicId}
@@ -181,164 +190,6 @@ export function CourierWorkingStatus(props: {
  */
 const STATUS_DOTS_REST_OPACITY = 0.9;
 
-/** The id of the box around a worker segment, for the list's focus return. */
-function workerSegmentId(listId: string, list: WorkerList): string {
-  return `${listId}-${list}`;
-}
-
-/**
- * The chat's worker counts as segments of a pill: one counting the workers
- * working or waiting, one counting those that failed, each absent at zero. A
- * segment opens its list where the dock opens lists, closing whatever list
- * was open; pressed again, or Escape on it, closes it.
- */
-export function CourierWorkerSegments(props: {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly workers: CourierWorkerLists;
-  readonly shownList: WorkerList | null;
-  /** The open list's DOM id, shared with `CourierWorkerList`. */
-  readonly listId: string;
-}) {
-  const { epicId, chatId, shownList, listId } = props;
-  const toggle = (list: WorkerList): void => {
-    setWorkerListOpen(epicId, chatId, shownList === list ? null : list);
-  };
-  return (
-    <>
-      <WorkingChip
-        workers={props.workers.working}
-        segmentId={workerSegmentId(listId, "working")}
-        open={shownList === "working"}
-        listId={listId}
-        onToggle={() => {
-          toggle("working");
-        }}
-      />
-      <FailedChip
-        count={props.workers.failed.length}
-        segmentId={workerSegmentId(listId, "failed")}
-        open={shownList === "failed"}
-        listId={listId}
-        onToggle={() => {
-          toggle("failed");
-        }}
-      />
-    </>
-  );
-}
-
-/** Escape on an open segment closes its list and leaves focus on it. */
-function useEscapeClosesOpenSegment(
-  ref: RefObject<HTMLSpanElement | null>,
-  open: boolean,
-  onToggle: () => void,
-): void {
-  useEffect(() => {
-    const node = ref.current;
-    if (node === null || !open) return undefined;
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      if (useEpicDndStore.getState().activeSource !== null) return;
-      event.preventDefault();
-      onToggle();
-    };
-    node.addEventListener("keydown", onKeyDown);
-    return () => {
-      node.removeEventListener("keydown", onKeyDown);
-    };
-  }, [ref, open, onToggle]);
-}
-
-/** The segment counting the workers working or waiting; none at zero. */
-function WorkingChip({
-  workers,
-  segmentId,
-  open,
-  listId,
-  onToggle,
-}: {
-  readonly workers: ReadonlyArray<CourierWorker>;
-  readonly segmentId: string;
-  readonly open: boolean;
-  readonly listId: string;
-  readonly onToggle: () => void;
-}) {
-  const ref = useRef<HTMLSpanElement | null>(null);
-  useEscapeClosesOpenSegment(ref, open, onToggle);
-  const count = workers.length;
-  if (count === 0) return null;
-  // The icon moves only while a worker is in a turn.
-  const inTurn = workers.some((worker) => worker.activity === "working");
-  return (
-    <span ref={ref} id={segmentId} className={WORKER_SEGMENT_BOX}>
-      <ChatDockCompactChip
-        icon={<ChatDockChipIcon icon={BotMessageSquare} working={inTurn} />}
-        text={`${count}`}
-        working={inTurn}
-        tone="default"
-        lineDeltas={null}
-        awake={false}
-        label={`${count} working`}
-        tooltipLines={{ name: "Workers", detail: `${count} working` }}
-        pulseToken={null}
-        expanded={open}
-        controls={open ? listId : null}
-        variant="segment"
-        testId="courier-workers-chip"
-        onClick={onToggle}
-      />
-    </span>
-  );
-}
-
-/** The segment counting the workers that failed, in the failure tone; none at zero. */
-function FailedChip({
-  count,
-  segmentId,
-  open,
-  listId,
-  onToggle,
-}: {
-  readonly count: number;
-  readonly segmentId: string;
-  readonly open: boolean;
-  readonly listId: string;
-  readonly onToggle: () => void;
-}) {
-  const ref = useRef<HTMLSpanElement | null>(null);
-  useEscapeClosesOpenSegment(ref, open, onToggle);
-  if (count === 0) return null;
-  return (
-    <span ref={ref} id={segmentId} className={WORKER_SEGMENT_BOX}>
-      <ChatDockCompactChip
-        icon={
-          <FAILURE_TONE.Icon
-            className={cn("size-3.5 shrink-0", FAILURE_TONE.className)}
-            aria-hidden
-          />
-        }
-        text={`${count}`}
-        working={false}
-        tone="failure"
-        lineDeltas={null}
-        awake={false}
-        label={`${count} failed`}
-        tooltipLines={{ name: "Workers", detail: `${count} failed` }}
-        pulseToken={null}
-        expanded={open}
-        controls={open ? listId : null}
-        variant="segment"
-        testId="courier-failed-workers-chip"
-        onClick={onToggle}
-      />
-    </span>
-  );
-}
-
-/** A worker segment's box in the pill: it takes the pointer, as the pill does. */
-const WORKER_SEGMENT_BOX = "pointer-events-auto inline-flex shrink-0";
-
 /**
  * The open list. In the dock it fills the frame where a pill's list opens,
  * which draws its outline (`frame`); where the dock is not drawn it is a card
@@ -358,6 +209,11 @@ export function CourierWorkerList(props: {
 }) {
   const { epicId, chatId, list, listId } = props;
   const mobileTarget = use(MobileTileOpenTargetContext);
+  // Under the phone's switcher the list is its selected tab's panel, named by
+  // that tab; where the dock is not drawn there is no switcher.
+  const phoneLine = use(ChatDockPhoneLineContext);
+  const tab =
+    props.placement === "frame" && phoneLine !== null ? phoneLine.tab : null;
   const { doing } = useEpicAgentActivity(epicId);
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -370,10 +226,14 @@ export function CourierWorkerList(props: {
       if (useEpicDndStore.getState().activeSource !== null) return;
       event.preventDefault();
       setWorkerListOpen(epicId, chatId, null);
-      listNode.ownerDocument
-        .getElementById(workerSegmentId(listId, list))
-        ?.querySelector("button")
-        ?.focus();
+      // Its own segment, or the phone's one chip, which stands for every
+      // list.
+      const segment =
+        listNode.ownerDocument.getElementById(workerSegmentId(listId, list)) ??
+        listNode
+          .closest('[data-testid="chat-lower-dock"]')
+          ?.querySelector("[data-dock-phone-chip]");
+      segment?.querySelector("button")?.focus();
     };
     listNode.addEventListener("keydown", onKeyDown);
     return () => {
@@ -388,8 +248,9 @@ export function CourierWorkerList(props: {
     <div
       ref={listRef}
       id={listId}
-      role="group"
-      aria-label={LIST_NAMES[list]}
+      role={tab === null ? "group" : "tabpanel"}
+      aria-label={tab === null ? LIST_NAMES[list] : undefined}
+      aria-labelledby={tab ?? undefined}
       data-worker-list={list}
       // On touch each worker's Stop, 20-24px tall, gets a finger-sized hit
       // area.
