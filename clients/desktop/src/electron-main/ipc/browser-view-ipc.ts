@@ -44,7 +44,6 @@ import {
   browserPrimaryRemovalGeneration,
   browserPrimarySiteRemovedSince,
   browserPrimaryUnsentRemovalSites,
-  createBrowserViewWebPreferences,
   cancelBrowserViewDownload,
   clearBrowserViewPendingCertificateError,
   discardHeldBrowserViewDownloads,

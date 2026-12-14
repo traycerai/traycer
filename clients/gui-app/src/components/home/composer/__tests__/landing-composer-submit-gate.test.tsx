@@ -110,7 +110,7 @@ const testState = vi.hoisted(() => ({
             "No device is available right now. Connect a device before starting a task.",
         };
       }
-      args.hand("epic-new");
+      args.hand("epic-new", testState.placementHostId);
       return null;
     },
   ),

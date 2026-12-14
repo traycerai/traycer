@@ -395,7 +395,9 @@ describe("prepareSavedDraft", () => {
         }),
       },
     });
-    onTestFinished(() => usePendingSandboxSendStore.setState({ sends: {} }));
+    onTestFinished(() => {
+      usePendingSandboxSendStore.setState({ sends: {} });
+    });
 
     await expect(
       prepareSavedDraft(recoveryItem(draftId, HOST_ID), () => true),

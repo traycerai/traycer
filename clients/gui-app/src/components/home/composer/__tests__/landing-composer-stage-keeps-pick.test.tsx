@@ -798,7 +798,7 @@ beforeEach(() => {
   host.startTask.mockReset();
   host.startTask.mockImplementation(
     (args: LandingStagedSandboxTaskArgs): null => {
-      args.hand("epic-new");
+      args.hand("epic-new", host.placementHostId ?? HOST_ID);
       return null;
     },
   );
@@ -1808,7 +1808,7 @@ describe("a setup draft holding its own sandbox stays on this device", () => {
     );
     host.startTask.mockImplementation(
       (args: LandingStagedSandboxTaskArgs): null => {
-        args.hand("epic-new");
+        args.hand("epic-new", host.placementHostId ?? HOST_ID);
         args.onCreated?.(sandboxSetupSetupEpicId);
         return null;
       },

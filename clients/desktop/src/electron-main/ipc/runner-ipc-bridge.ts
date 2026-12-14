@@ -64,7 +64,6 @@ import type {
   MenuCommandPayload,
   OwnershipClaimResult,
   OwnershipEntry,
-  PerWindowLandingDraft,
   PerWindowSnapshot,
   PerWindowStateCapabilities,
   PerWindowStatePatch,
@@ -76,7 +75,6 @@ import type {
   SupportLogTarget,
   SupportLogTailResult,
   SupportOtherHostLogInput,
-  SupportReadFrozenLogTailInput,
   SupportRevealLogResult,
   SupportSaveDiagnosticBundleResult,
   SupportSnapshot,
@@ -109,7 +107,6 @@ import {
   isMruFallbackMenuCommand,
   readSenderWebContentsId,
 } from "./ipc-parsers";
-import { uniquePerWindowTabs } from "./landing-draft-helpers";
 import {
   findWindowIdForOpenArtifact,
   findWindowIdForOpenChat,

@@ -642,7 +642,7 @@ function installBrowserViewSessionPolicy(
   // request can end unanswered: it must be answered, and only once. A second
   // call of Electron's callback crashes the process (42.11.12); a first call
   // after the page gave up or went away is ignored.
-  target.on("select-webauthn-account", (event, details, callback) => {
+  target.on("select-webauthn-account", (_event, details, callback) => {
     let answered = false;
     const choose = (credentialId: string | undefined): void => {
       if (answered) return;
