@@ -74,6 +74,8 @@ interface ModelRowsStateProps {
   /** The same provider's `providers.list` row - its `loginCapability` is what
    *  decides whether a terminal sign-in applies. `null` until resolved. */
   readonly activeProviderState: ProviderCliState | null;
+  /** The account strip is already showing the sign-in action. */
+  readonly localSignInShown?: boolean;
   readonly rowsCount: number;
   readonly onOpenProviderSettings: (focusTab: string) => void;
   readonly onOpenHostUpdates: () => void;
@@ -163,11 +165,12 @@ export function ModelRowsState(props: ModelRowsStateProps): ReactNode | null {
   }
 
   if (activeProvider !== null && activeProvider.modelsError !== null) {
-    return modelCatalogErrorState(
+    const errorState = modelCatalogErrorState(
       activeProvider,
       activeProvider.modelsError,
       props,
     );
+    if (errorState !== null) return errorState;
   }
 
   if (rowsCount === 0) {
@@ -189,6 +192,7 @@ function modelCatalogErrorState(
   props: Pick<
     ModelRowsStateProps,
     | "activeProviderState"
+    | "localSignInShown"
     | "onOpenHostUpdates"
     | "terminalLoginSurface"
     | "runTargetHostId"
@@ -234,23 +238,27 @@ function modelCatalogErrorState(
       />
     );
   }
-  // A signed-out verdict for a provider whose sign-in runs in a terminal
-  // gets the action that fixes it, in the space the model rows would occupy
-  // - the host's "signed out, reconnect" sentence is true but names no
-  // action, and the report-issue icon beside it invites a bug report for a
-  // missing key.
-  const setup = providerSetupCta(provider, props.activeProviderState);
-  if (setup !== null) {
-    return (
-      <ProviderSetupCta
-        providerId={setup.providerId}
-        label={provider.label}
-        setup={setup.setup}
-        terminalLoginSurface={props.terminalLoginSurface}
-        runTargetHostId={props.runTargetHostId}
-        onClosePicker={props.onClosePicker}
-      />
+  const providerId = guiHarnessIdToProviderId(provider.id);
+  if (providerId !== null && isProviderSignedOutCatalogError(providerId, error)) {
+    // A provider-level sign-in action in the account strip already explains
+    // this error, including when the host has cached models to show below it.
+    if (props.localSignInShown === true) return null;
+    const setup = resolveProviderTerminalSetup(
+      providerId,
+      props.activeProviderState,
     );
+    if (setup !== null) {
+      return (
+        <ProviderSetupCta
+          providerId={providerId}
+          label={provider.label}
+          setup={setup}
+          terminalLoginSurface={props.terminalLoginSurface}
+          runTargetHostId={props.runTargetHostId}
+          onClosePicker={props.onClosePicker}
+        />
+      );
+    }
   }
   // Surface the host's specific reason for API-key providers and packaged SDK
   // failures instead of a generic catch-all. Fall back when the message is
@@ -425,28 +433,6 @@ function unavailableProviderState(
       action={undefined}
     />
   );
-}
-
-// The setup guidance to show in place of the model list, when the list failed
-// with the host's signed-out verdict AND the host says this provider signs in
-// from a terminal (Copilot's device code; Reasonix's credential wizard). Any
-// other failure keeps the host's own reason below. The `providers.list` row
-// may lag the catalog error by a fetch; until it lands this is `null` and the
-// generic reason row shows, then re-resolves.
-function providerSetupCta(
-  provider: GuiHarnessCatalogEntry,
-  state: ProviderCliState | null,
-): {
-  readonly providerId: ProviderId;
-  readonly setup: ProviderTerminalSetup;
-} | null {
-  const providerId = guiHarnessIdToProviderId(provider.id);
-  if (providerId === null) return null;
-  const setup = resolveProviderTerminalSetup(providerId, state);
-  if (setup === null) return null;
-  return isProviderSignedOutCatalogError(providerId, provider.modelsError)
-    ? { providerId, setup }
-    : null;
 }
 
 // Shown in place of the model list when a provider that signs in from a
