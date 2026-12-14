@@ -29,9 +29,6 @@ import {
   Eye,
   GitPullRequest,
   Lock,
-  Maximize2,
-  MoreHorizontal,
-  Plus,
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
@@ -46,11 +43,8 @@ import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
   TaskChatMark,
@@ -58,10 +52,6 @@ import {
 } from "@/components/task-bots/task-chat-mark-icon";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import {
-  showTaskPanel,
-  useTaskPanelViewReachable,
-} from "@/components/task-bots/task-panel/task-panel-open";
 import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import {
@@ -73,7 +63,6 @@ import {
   setUnwrittenBotDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
-import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { isUnwritten } from "@/lib/bots-in-tasks/unused-chat";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -220,13 +209,6 @@ export interface TabStripProps {
    * button on the active tab. Absent on every other strip.
    */
   readonly taskPane?: boolean;
-  /**
-   * The leading task pane replaces split and close-group with "Split into
-   * tiles" and More. A task pane that does not lead shows neither.
-   */
-  readonly taskTools?: boolean;
-  readonly canCloseOtherTiles?: boolean;
-  readonly onCloseOtherTiles?: () => void;
   readonly menuHandlers: Pick<
     TabStripContextMenuProps,
     | "onClose"
@@ -293,8 +275,6 @@ export function TabStrip(props: TabStripProps) {
     menuHandlers,
   } = props;
   const taskPane = props.taskPane === true;
-  const taskTools = props.taskTools === true;
-  const canCloseOtherTiles = props.canCloseOtherTiles === true;
 
   const stripRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -452,15 +432,9 @@ export function TabStrip(props: TabStripProps) {
           )}
         >
           <TabStripTools
-            taskTools={taskTools}
-            taskPane={taskPane}
-            epicId={epicId}
-            activeChat={activeChatTile(tabs, activeTabId)}
             groupId={groupId}
             onSplit={onSplit}
             onCloseGroup={onCloseGroup}
-            canCloseOtherTiles={canCloseOtherTiles}
-            onCloseOtherTiles={props.onCloseOtherTiles}
           />
         </div>
       </div>
@@ -468,66 +442,14 @@ export function TabStrip(props: TabStripProps) {
   );
 }
 
-/**
- * A chat in front of a strip: its id, the host its tab is bound to, and the
- * tile instance that shows it.
- */
-interface ActiveChatTile {
-  readonly chatId: string;
-  readonly hostId: string;
-  readonly instanceId: string;
-}
-
-function activeChatTile(
-  tabs: ReadonlyArray<EpicCanvasTileRef>,
-  activeTabId: string | null,
-): ActiveChatTile | null {
-  const active = tabs.find((tab) => tab.instanceId === activeTabId);
-  if (active === undefined || active.type !== "chat") return null;
-  return {
-    chatId: active.id,
-    hostId: active.hostId,
-    instanceId: active.instanceId,
-  };
-}
-
 function TabStripTools(props: {
-  readonly taskTools: boolean;
-  readonly taskPane: boolean;
-  readonly epicId: string;
-  /** The chat the strip's active tab shows, null for any other tile. */
-  readonly activeChat: ActiveChatTile | null;
   readonly groupId: string;
   readonly onSplit: (groupId: string, direction: SplitDirection) => void;
   readonly onCloseGroup: (groupId: string) => void;
-  readonly canCloseOtherTiles: boolean;
-  readonly onCloseOtherTiles: (() => void) | undefined;
 }): ReactNode {
-  if (props.taskPane && !props.taskTools) return null;
-  if (props.taskTools) {
-    return (
-      <>
-        <SplitGroupButton
-          groupId={props.groupId}
-          onSplit={props.onSplit}
-          tiles
-        />
-        <TaskPaneMoreMenu
-          epicId={props.epicId}
-          activeChat={props.activeChat}
-          canCloseOtherTiles={props.canCloseOtherTiles}
-          onCloseOtherTiles={props.onCloseOtherTiles}
-        />
-      </>
-    );
-  }
   return (
     <>
-      <SplitGroupButton
-        groupId={props.groupId}
-        onSplit={props.onSplit}
-        tiles={false}
-      />
+      <SplitGroupButton groupId={props.groupId} onSplit={props.onSplit} />
       <Button
         type="button"
         variant="ghost"
@@ -545,8 +467,6 @@ function TabStripTools(props: {
 interface SplitGroupButtonProps {
   readonly groupId: string;
   readonly onSplit: (groupId: string, direction: SplitDirection) => void;
-  /** Task panes name the same split "Split into tiles". */
-  readonly tiles: boolean;
 }
 
 function SplitGroupButton(props: SplitGroupButtonProps) {
@@ -557,7 +477,7 @@ function SplitGroupButton(props: SplitGroupButtonProps) {
   const splitVerticalBinding = useBindingForAction("group.split.vertical");
   const splitsDown = shiftHeld && (hovered || focused);
   const direction = splitsDown ? "vertical" : "horizontal";
-  const actionLabel = splitActionLabel(splitsDown, props.tiles);
+  const actionLabel = splitsDown ? "Split group down" : "Split group right";
   const shortcut = splitsDown ? splitVerticalBinding : splitHorizontalBinding;
 
   return (
@@ -662,67 +582,14 @@ export function TabItemIcon(props: {
   );
 }
 
-function splitActionLabel(splitsDown: boolean, tiles: boolean): string {
-  if (splitsDown) return "Split group down";
-  if (tiles) return "Split into tiles";
-  return "Split group right";
-}
-
-function TaskPaneMoreMenu(props: {
-  readonly epicId: string;
-  readonly activeChat: ActiveChatTile | null;
-  readonly canCloseOtherTiles: boolean;
-  readonly onCloseOtherTiles: (() => void) | undefined;
-}): ReactNode {
-  const panelReachable = useTaskPanelViewReachable("bots");
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="More"
-          data-testid="tab-strip-more"
-        >
-          <MoreHorizontal className="size-4" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {props.activeChat === null ? null : (
-          <DetailedViewMenuItem
-            chat={props.activeChat}
-            onSwitched={null}
-            separatorBefore={false}
-          />
-        )}
-        <DropdownMenuItem
-          onSelect={() => {
-            createTaskBot(props.epicId);
-          }}
-        >
-          <Plus aria-hidden />
-          Add a bot
-        </DropdownMenuItem>
-        {panelReachable ? (
-          <DropdownMenuItem
-            onSelect={() => {
-              showTaskPanel(props.epicId, "bots", null);
-            }}
-          >
-            <Maximize2 aria-hidden />
-            Everything in this task
-          </DropdownMenuItem>
-        ) : null}
-        {props.canCloseOtherTiles && props.onCloseOtherTiles !== undefined ? (
-          <DropdownMenuItem onSelect={props.onCloseOtherTiles}>
-            <X aria-hidden />
-            Close the other tiles
-          </DropdownMenuItem>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
+/**
+ * The chat in front: its id, the host its tab is bound to, and the tile
+ * instance that shows it.
+ */
+interface ActiveChatTile {
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly instanceId: string;
 }
 
 /**
@@ -731,14 +598,13 @@ function TaskPaneMoreMenu(props: {
  * where the eye is not offered (`useCourierViewSwitchOffered`), nor for a new
  * thread nothing has been written in yet. In a bot nothing has been written
  * in, the pick is also the view the bots made after it start in.
- * `onSwitched` runs after the switch, for a menu drawn over the chat that
- * should get out of its way. `separatorBefore` heads it with a separator,
- * drawn only with the item, for a menu where it opens a group.
+ * `onSwitched` runs after the switch, for the menu drawn over the chat to get
+ * out of its way. A separator heads it, drawn only with the item, since it
+ * opens a group of its own.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
-  readonly onSwitched: (() => void) | null;
-  readonly separatorBefore: boolean;
+  readonly onSwitched: () => void;
 }): ReactNode {
   const { chatId } = props.chat;
   const offered = useCourierViewSwitchOffered(chatId);
@@ -749,12 +615,12 @@ export function DetailedViewMenuItem(props: {
   if (!offered || (blankThread && !detailed)) return null;
   return (
     <>
-      {props.separatorBefore ? <DropdownMenuSeparator /> : null}
+      <DropdownMenuSeparator />
       <DropdownMenuItem
         onSelect={() => {
           if (emptyBot) setUnwrittenBotDetailedView(chatId, !detailed);
           else setCourierDetailedView(chatId, !detailed);
-          props.onSwitched?.();
+          props.onSwitched();
         }}
       >
         <Eye aria-hidden />

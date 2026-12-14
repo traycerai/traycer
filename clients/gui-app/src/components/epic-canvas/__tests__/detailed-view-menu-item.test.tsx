@@ -47,7 +47,7 @@ import { publishCourierThreadSummary } from "@/stores/courier/courier-thread-sum
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 /**
- * The task menu's "Detailed view" for a thread started on its own: hidden
+ * The phone drawer's "Detailed view" for a thread started on its own: hidden
  * only while the thread's transcript has nothing in it, not while its
  * conversation draws nothing.
  */
@@ -107,7 +107,7 @@ const UNSENT_HISTORY: ReadonlyArray<ChatMessage> = [
   },
 ];
 
-function renderItem(separatorBefore: boolean): void {
+function renderItem(): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT_ID, { chatKind: "bot", hostId: HOST_ID }),
     chatProjection(THREAD_ID, {
@@ -130,8 +130,7 @@ function renderItem(separatorBefore: boolean): void {
   render(
     <DetailedViewMenuItem
       chat={{ chatId: THREAD_ID, hostId: HOST_ID, instanceId: "thread-tile" }}
-      onSwitched={null}
-      separatorBefore={separatorBefore}
+      onSwitched={() => undefined}
     />,
     {
       wrapper: Menu,
@@ -148,20 +147,20 @@ function publish(messages: ReadonlyArray<ChatMessage>): void {
   });
 }
 
-describe("the task menu's Detailed view for a thread started on its own", () => {
+describe("the phone drawer's Detailed view for a thread started on its own", () => {
   it("is offered for a thread whose transcript the conversation draws none of", () => {
     const summary = courierThreadSummary(UNSENT_HISTORY, new Set(), true);
     expect(summary).toEqual({ count: 0, newest: null, hasHistory: true });
 
-    renderItem(false);
+    renderItem();
     publish(UNSENT_HISTORY);
     expect(
       screen.queryByRole("menuitem", { name: "Detailed view" }),
     ).not.toBeNull();
   });
 
-  it("heads the item with exactly one separator where the menu asks, and draws none for a thread that is offered nothing", () => {
-    renderItem(true);
+  it("heads the item with exactly one separator when drawn, and draws none for a thread that is offered nothing", () => {
+    renderItem();
     publish([]);
     expect(screen.queryAllByRole("separator")).toHaveLength(0);
 
@@ -173,7 +172,7 @@ describe("the task menu's Detailed view for a thread started on its own", () => 
   });
 
   it("is not offered for a thread with nothing in it yet", () => {
-    renderItem(false);
+    renderItem();
     publish([]);
     expect(
       screen.queryByRole("menuitem", { name: "Detailed view" }),
@@ -182,7 +181,7 @@ describe("the task menu's Detailed view for a thread started on its own", () => 
 
   it("keeps the way out for a thread with nothing in it that is in Detailed view", () => {
     setCourierDetailedView(THREAD_ID, true);
-    renderItem(false);
+    renderItem();
     publish([]);
     expect(
       screen.queryByRole("menuitem", { name: "Leave detailed view" }),
@@ -190,7 +189,7 @@ describe("the task menu's Detailed view for a thread started on its own", () => 
   });
 
   it("is offered for a thread with a send to the person", () => {
-    renderItem(false);
+    renderItem();
     publish([
       { ...makeMessage(0, "user"), content: "Check it." },
       {
@@ -239,7 +238,7 @@ describe("the task menu's Detailed view for a thread started on its own", () => 
   });
 });
 
-describe("the task menu's Detailed view for an old bot chat", () => {
+describe("the phone drawer's Detailed view for an old bot chat", () => {
   const OLD_BOT = "old-bot";
 
   function renderOldBot(oldHistory: ChatOldHistory): void {
@@ -263,8 +262,7 @@ describe("the task menu's Detailed view for an old bot chat", () => {
                 hostId: HOST_ID,
                 instanceId: "old-bot-tile",
               }}
-              onSwitched={null}
-              separatorBefore={false}
+              onSwitched={() => undefined}
             />
           </DropdownMenuContent>
         </DropdownMenu>
@@ -308,7 +306,7 @@ describe("the task menu's Detailed view for an old bot chat", () => {
   });
 });
 
-describe("the task menu's Detailed view for a new bot", () => {
+describe("the phone drawer's Detailed view for a new bot", () => {
   const NEW_BOT = "new-bot";
 
   // The empty-transcript rule reads the session the tile's own binding
@@ -366,8 +364,7 @@ describe("the task menu's Detailed view for a new bot", () => {
                 hostId: HOST_ID,
                 instanceId: "new-bot-tile",
               }}
-              onSwitched={null}
-              separatorBefore={false}
+              onSwitched={() => undefined}
             />
           </DropdownMenuContent>
         </DropdownMenu>
@@ -380,7 +377,7 @@ describe("the task menu's Detailed view for a new bot", () => {
   });
 });
 
-describe("the task menu's Detailed view for an empty bot", () => {
+describe("the phone drawer's Detailed view for an empty bot", () => {
   const EMPTY_BOT = "empty-bot";
   const INSTANCE = "empty-bot-tile";
 
@@ -457,8 +454,7 @@ describe("the task menu's Detailed view for an empty bot", () => {
                 hostId: HOST_ID,
                 instanceId: INSTANCE,
               }}
-              onSwitched={null}
-              separatorBefore={false}
+              onSwitched={() => undefined}
             />
           </DropdownMenuContent>
         </DropdownMenu>

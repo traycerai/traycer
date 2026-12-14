@@ -172,7 +172,7 @@ test("folded, in the tile the phone's header is for: the eye is in the footer ro
   await shot(page, testInfo, "folded-under-header");
 });
 
-test.describe("the task menu's Detailed view row, read from the tile's own session", () => {
+test.describe("the phone drawer's Detailed view row, read from the tile's own session", () => {
   const MENU = "&empty&menu";
   const item = (page: Page, name: string) =>
     page.getByRole("menuitem", { name });
