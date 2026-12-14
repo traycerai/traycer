@@ -1,8 +1,9 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 
-const HINT = "Not a valid Slack handle";
-const EMPTY = "Enter a handle like triage-bot";
+const EMPTY_HINT = "Enter a handle like triage-bot.";
+const RULES_HINT =
+  "Start with a letter or number. Use only letters, numbers, dots, underscores and hyphens.";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BOT,
@@ -774,24 +775,25 @@ describe("connecting Slack", () => {
     await sectionLoaded();
     expect(handleInput().value).toBe("");
     expect(buttonNamed("Connect Slack").disabled).toBe(true);
-    const emptyHint = await screen.findByText(EMPTY, { exact: false });
+    const emptyHint = await screen.findByText(EMPTY_HINT, { exact: false });
     expect(buttonNamed("Connect Slack").getAttribute("aria-describedby")).toBe(
       emptyHint.id,
     );
     await user.type(handleInput(), "has space");
     expect(buttonNamed("Connect Slack").disabled).toBe(true);
     expect(handleInput().getAttribute("aria-invalid")).toBe("true");
-    const hint = await screen.findByText(HINT, { exact: false });
+    const hint = await screen.findByText(RULES_HINT, { exact: false });
     const connect = buttonNamed("Connect Slack");
     expect(connect.getAttribute("aria-describedby")).toBe(hint.id);
     expect(handleInput().getAttribute("aria-describedby")).toBe(hint.id);
     await user.tab();
-    expect(screen.getByText(HINT, { exact: false })).not.toBeNull();
+    expect(screen.getByText(RULES_HINT, { exact: false })).not.toBeNull();
 
     await user.clear(handleInput());
     await user.type(handleInput(), "clean-handle");
     expect(connect.disabled).toBe(false);
-    expect(screen.queryByText(HINT, { exact: false })).toBeNull();
+    expect(screen.queryByText(RULES_HINT, { exact: false })).toBeNull();
+    expect(screen.queryByText(EMPTY_HINT, { exact: false })).toBeNull();
 
     expect(opsOf(server, "channels.update")).toHaveLength(0);
   });

@@ -97,7 +97,7 @@ export function useBotChannelUpdateMutation(
       };
     },
     {
-      mutationKey: botConnectorMutationKeys.updateChannel(),
+      mutationKey: botConnectorMutationKeys.updateChannel(viewer, bot),
       mutationFn: (update, pressed) => sendChannelUpdate(update, pressed),
     },
   );

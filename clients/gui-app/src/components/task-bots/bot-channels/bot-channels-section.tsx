@@ -595,8 +595,8 @@ function HandleField(props: {
 }): ReactNode {
   const inputId = useId();
   const hints = slackHandleFieldHints(props);
-  const { handle, invalid, formatHint, showFormatHint, showConnectHint } =
-    hints;
+  const { invalid, formatHint, showFormatHint, showConnectHint } = hints;
+  const handle = handleOfInput(props.text);
   const described =
     props.taken || showFormatHint || showConnectHint
       ? props.descriptionId

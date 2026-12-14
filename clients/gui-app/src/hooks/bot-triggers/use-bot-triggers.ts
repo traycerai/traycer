@@ -128,6 +128,10 @@ export type BotTriggersController = {
    * cleared that. Write planning treats the card as disconnected.
    */
   readonly setProviderClosed: (serviceKey: string, closed: boolean) => void;
+  readonly setScopeUnavailable: (
+    serviceKey: string,
+    unavailable: boolean,
+  ) => void;
   readonly save: () => Promise<BotTriggerSaveResult>;
 };
 
@@ -216,8 +220,16 @@ export function useBotTriggers(input: {
     bindingReadInvalidated(queryClient, viewer, bot),
   );
   const [closed, setClosed] = useState<Readonly<Record<string, true>>>({});
+  const [scopeUnavailable, setScopeUnavailableState] = useState<
+    Readonly<Record<string, true>>
+  >({});
   const setProviderClosed = useCallback((key: string, next: boolean) => {
     setClosed((current) => rememberProviderClosed(current, key, next));
+  }, []);
+  const setScopeUnavailable = useCallback((key: string, next: boolean) => {
+    setScopeUnavailableState((current) =>
+      rememberProviderClosed(current, key, next),
+    );
   }, []);
   const planned = servicesForWrites(read.visible, closed);
   const stamp = heldStamp(bot, viewer);
@@ -263,6 +275,7 @@ export function useBotTriggers(input: {
     held: draft,
     shown,
     planned,
+    scopeUnavailable,
   });
   const update = (change: (current: Held) => Held): void => {
     setHeld((current) => change(ownsHeld(current, stamp, viewer.client)));
@@ -358,6 +371,7 @@ export function useBotTriggers(input: {
       update((current) => withExistingTouch(current, read.owned, next));
     },
     setProviderClosed,
+    setScopeUnavailable,
     save,
   };
 }
@@ -741,11 +755,19 @@ function sectionSaveState(input: {
   readonly held: Held;
   readonly shown: readonly ExistingBindingDraft[];
   readonly planned: readonly BotTriggerServiceAdvertisement[];
+  readonly scopeUnavailable: Readonly<Record<string, true>>;
 }): Pick<BotTriggersController, "canSave" | "saveBlocked"> {
   if (input.webhookPending || input.webhookAwaitingDisplay) {
     return { canSave: false, saveBlocked: true };
   }
   const { ready, owned, held, shown, planned } = input;
+  const scopeRetryBlocking = Object.entries(held.newDrafts).some(
+    ([key, draft]) =>
+      Object.hasOwn(input.scopeUnavailable, key) && hasNewDraftEdit(draft),
+  );
+  if (scopeRetryBlocking) {
+    return { canSave: false, saveBlocked: true };
+  }
   if (
     input.allowed &&
     ready &&

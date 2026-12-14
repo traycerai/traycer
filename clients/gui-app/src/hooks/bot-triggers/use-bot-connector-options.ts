@@ -53,6 +53,7 @@ type ExtraOptionPages = {
   readonly stamp: string;
   readonly options: readonly BotTriggerScopeOption[];
   readonly nextCursor: string | null;
+  readonly paged: boolean;
 };
 
 function failureKind(error: unknown): string | null {
@@ -127,7 +128,7 @@ function cursorOf(
   page: ConnectorBindingOptionsResponse | null,
   extra: ExtraOptionPages,
 ): string | null {
-  if (extra.options.length > 0) return extra.nextCursor;
+  if (extra.paged) return extra.nextCursor;
   if (page === null) return null;
   return page.nextCursor;
 }
@@ -180,6 +181,7 @@ function appendPage(
     stamp,
     options: [...current.options, ...page.options],
     nextCursor: page.nextCursor,
+    paged: true,
   };
 }
 
@@ -277,6 +279,7 @@ export function useBotTriggerScopeOptions(input: {
     stamp,
     options: [],
     nextCursor: null,
+    paged: false,
   });
   const [loadingMore, setLoadingMore] = useState(false);
   const [laterClosed, setLaterClosed] = useState(false);
@@ -304,7 +307,7 @@ export function useBotTriggerScopeOptions(input: {
     };
   });
   if (extra.stamp !== stamp) {
-    setExtra({ stamp, options: [], nextCursor: null });
+    setExtra({ stamp, options: [], nextCursor: null, paged: false });
     if (loadingMore) setLoadingMore(false);
   }
   if (closedStamp !== stamp) {
@@ -314,7 +317,9 @@ export function useBotTriggerScopeOptions(input: {
   const pageClosed = laterClosed && closedStamp === stamp;
   const page = query.status === "success" ? query.data : null;
   const extraCurrent =
-    extra.stamp === stamp ? extra : { stamp, options: [], nextCursor: null };
+    extra.stamp === stamp
+      ? extra
+      : { stamp, options: [], nextCursor: null, paged: false };
   const nextCursor = cursorOf(page, extraCurrent);
   const kind = failureKind(query.error);
   const status = scopeStatus({

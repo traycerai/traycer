@@ -23,6 +23,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   liveSignIn,
   type BotConnectorSettingsClient,
@@ -43,7 +44,10 @@ import {
   useSlackChannelOptionsQuery,
   type SlackChannelOptions,
 } from "@/hooks/bot-connectors/use-slack-channel-options-query";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
+import {
+  botConnectorMutationKeys,
+  botConnectorQueryKeys,
+} from "@/lib/query-keys";
 import {
   DEFAULT_SLACK_CHANNEL_SELECTION,
   handleOfInput,
@@ -198,6 +202,68 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
  * Save; Connect and Disconnect act at once. Drafts belong to the bot and
  * viewer they were made for: another bot or account starts clean.
  */
+function channelsSectionWrites(args: {
+  readonly canEdit: boolean;
+  readonly channelsErrored: boolean;
+  readonly context: WriteContext;
+  readonly slack: SlackConnectedChannel | null;
+  readonly rename: string | null;
+  readonly channelList: ReadStatus;
+  readonly bindings: ReadonlyArray<ConnectorBindingRead> | undefined;
+  readonly draft: Draft;
+  readonly audience: ConnectorBotAudienceResponse | undefined;
+  readonly channelUpdatePending: boolean;
+  readonly unread: boolean;
+  readonly rows: ReadonlyArray<SlackChannelRow>;
+  readonly renameForGate: string | null;
+}): {
+  readonly writes: BotSettingsFieldWrite[];
+  readonly saveBlocked: boolean;
+} {
+  const writes =
+    args.canEdit && !args.channelsErrored
+      ? sectionWrites({
+          context: args.context,
+          slack: args.slack,
+          rename: args.rename,
+          stored: args.channelList === "ready" ? (args.bindings ?? []) : null,
+          draft: args.draft,
+          audience: args.audience,
+        })
+      : [];
+  return {
+    writes: writesDuringChannelUpdate(writes, args.channelUpdatePending),
+    saveBlocked: channelsSaveBlocked({
+      unread: args.unread,
+      rename: args.renameForGate,
+      rows: args.rows,
+      channelUpdatePending: args.channelUpdatePending,
+    }),
+  };
+}
+
+function writesDuringChannelUpdate(
+  writes: BotSettingsFieldWrite[],
+  channelUpdatePending: boolean,
+): BotSettingsFieldWrite[] {
+  return channelUpdatePending
+    ? writes.filter((write) => write.field !== HANDLE_FIELD)
+    : writes;
+}
+
+function channelsSaveBlocked(args: {
+  readonly unread: boolean;
+  readonly rename: string | null;
+  readonly rows: ReadonlyArray<SlackChannelRow>;
+  readonly channelUpdatePending: boolean;
+}): boolean {
+  return (
+    args.unread ||
+    hasInvalidPick(args.rename, args.rows) ||
+    args.channelUpdatePending
+  );
+}
+
 export function useBotChannelsForm(args: {
   readonly bot: ConnectorBotKey;
   readonly botName: string;
@@ -258,17 +324,10 @@ export function useBotChannelsForm(args: {
     bot,
     update: updateLater,
   };
-  const writes =
-    canEdit && !channels.isError
-      ? sectionWrites({
-          context,
-          slack,
-          rename: handle.rename,
-          stored: channelList === "ready" ? (bindings.data ?? []) : null,
-          draft,
-          audience: audience.data,
-        })
-      : [];
+  const channelUpdatePending =
+    useIsMutatingOf({
+      mutationKey: botConnectorMutationKeys.updateChannel(viewer, bot),
+    }) > 0;
   const unread = editsAwaitingReads({
     context,
     slack,
@@ -278,6 +337,22 @@ export function useBotChannelsForm(args: {
     stored: bindings.data ?? null,
     audience: { status: audienceRead, read: audience.data },
     draft,
+  });
+
+  const section = channelsSectionWrites({
+    canEdit,
+    channelsErrored: channels.isError,
+    context,
+    slack,
+    rename: handle.rename,
+    channelList,
+    bindings: bindings.data,
+    draft,
+    audience: audience.data,
+    channelUpdatePending,
+    unread,
+    rows,
+    renameForGate: handle.rename,
   });
 
   return {
@@ -335,8 +410,8 @@ export function useBotChannelsForm(args: {
     audienceValue: draft.audienceEdit ?? audience.data?.audience ?? null,
     setAudience: (audienceEdit) =>
       update((current) => ({ ...current, audienceEdit })),
-    writes,
-    saveBlocked: unread || hasInvalidPick(handle.rename, rows),
+    writes: section.writes,
+    saveBlocked: section.saveBlocked,
     ...pictures,
   };
 }
@@ -718,12 +793,31 @@ function handleWrites(
   ];
 }
 
+function pendingChannelUpdates(
+  queryClient: WriteContext["queryClient"],
+  mutationKey: readonly unknown[],
+): number {
+  return queryClient
+    .getMutationCache()
+    .findAll({ mutationKey, status: "pending" }).length;
+}
+
 async function writeHandle(
   context: WriteContext,
   installKey: string,
   handle: string,
 ): Promise<boolean> {
   const { viewer, queryClient, bot } = context;
+  const mutationKey = botConnectorMutationKeys.updateChannel(viewer, bot);
+  if (pendingChannelUpdates(queryClient, mutationKey) > 0) {
+    return false;
+  }
+  const live = connectedSlack(
+    queryClient.getQueryData<ReadonlyArray<BotChannel>>(channelsKey(context)),
+  );
+  if (live === null || !live.enabled || live.installKey !== installKey) {
+    return false;
+  }
   const origin = liveSignIn(viewer.client, viewer.signIn);
   if (origin === null) return false;
   try {
@@ -739,12 +833,26 @@ async function writeHandle(
       channelsKey(context),
       (current) => withChannel(current, answer.channel),
     );
+    await refreshRead(context, channelsKey(context));
+    const readback = connectedSlack(
+      queryClient.getQueryData<ReadonlyArray<BotChannel>>(channelsKey(context)),
+    );
+    if (
+      readback === null ||
+      !readback.enabled ||
+      readback.installKey !== installKey ||
+      readback.handle !== handle
+    ) {
+      if (pendingChannelUpdates(queryClient, mutationKey) === 0) {
+        await refreshEveryRead(context);
+      }
+      return false;
+    }
     context.update((current) => ({
       ...current,
       handleEdit: null,
       renameRefusal: null,
     }));
-    await refreshRead(context, channelsKey(context));
     return true;
   } catch (error: unknown) {
     const refusal =

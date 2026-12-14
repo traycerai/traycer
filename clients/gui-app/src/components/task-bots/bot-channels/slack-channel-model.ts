@@ -28,12 +28,14 @@ export function isValidHandle(handle: string): boolean {
   return slackHandleSchema.safeParse(handle).success;
 }
 
-/** A short hint when the typed handle fails slackHandleSchema, or when empty before connect. */
-export function slackHandleFormatHint(text: string): string | null {
+const SLACK_HANDLE_EMPTY_HINT = "Enter a handle like triage-bot.";
+const SLACK_HANDLE_RULES_HINT =
+  "Start with a letter or number. Use only letters, numbers, dots, underscores and hyphens.";
+
+function slackHandleFormatHint(text: string): string | null {
   const handle = handleOfInput(text);
-  if (handle.length === 0) {
-    return "Enter a handle like triage-bot. Use lowercase letters, numbers, dots, underscores, and hyphens; start with a letter or number.";
-  }
+  if (handle.length === 0) return SLACK_HANDLE_EMPTY_HINT;
+  if (isValidHandle(handle)) return null;
   const parsed = slackHandleSchema.safeParse(handle);
   if (parsed.success) return null;
   for (const issue of parsed.error.issues) {
@@ -44,7 +46,39 @@ export function slackHandleFormatHint(text: string): string | null {
       return "That handle is retired. Choose another.";
     }
   }
-  return "Not a valid Slack handle. Use lowercase letters, numbers, dots, underscores, and hyphens, like triage-bot.";
+  return SLACK_HANDLE_RULES_HINT;
+}
+
+export type SlackHandleFieldHints = {
+  readonly invalid: boolean;
+  readonly formatHint: string | null;
+  readonly showFormatHint: boolean;
+  readonly showConnectHint: boolean;
+};
+
+export function slackHandleFieldHints(input: {
+  readonly text: string;
+  readonly taken: boolean;
+  readonly disabled: boolean;
+  readonly connecting: boolean;
+}): SlackHandleFieldHints {
+  if (input.taken || input.disabled) {
+    return {
+      invalid: input.taken,
+      formatHint: null,
+      showFormatHint: false,
+      showConnectHint: false,
+    };
+  }
+  const formatHint = slackHandleFormatHint(input.text);
+  const valid = formatHint === null;
+  const showConnectHint = input.connecting && valid;
+  return {
+    invalid: !valid,
+    formatHint,
+    showFormatHint: formatHint !== null,
+    showConnectHint,
+  };
 }
 
 type Trigger = ConnectorBinding["triggers"][number];
@@ -174,40 +208,4 @@ export function channelIdOfScopeKey(scopeKey: string): string {
   return scopeKey.startsWith("channel:")
     ? scopeKey.slice("channel:".length)
     : scopeKey;
-}
-
-export type SlackHandleFieldHints = {
-  readonly handle: string;
-  readonly valid: boolean;
-  readonly invalid: boolean;
-  readonly formatHint: string | null;
-  readonly showFormatHint: boolean;
-  readonly showConnectHint: boolean;
-};
-
-export function slackHandleFieldHints(input: {
-  readonly text: string;
-  readonly taken: boolean;
-  readonly disabled: boolean;
-  readonly connecting: boolean;
-}): SlackHandleFieldHints {
-  const handle = handleOfInput(input.text);
-  const valid = isValidHandle(handle);
-  const invalid = input.taken || (handle.length > 0 && !valid);
-  const formatHint =
-    input.taken || input.disabled ? null : slackHandleFormatHint(input.text);
-  const showFormatHint =
-    formatHint !== null &&
-    (input.connecting || handle.length > 0) &&
-    (input.connecting ? true : !valid);
-  const showConnectHint =
-    input.connecting && !input.disabled && !input.taken && valid;
-  return {
-    handle,
-    valid,
-    invalid,
-    formatHint,
-    showFormatHint,
-    showConnectHint,
-  };
 }
