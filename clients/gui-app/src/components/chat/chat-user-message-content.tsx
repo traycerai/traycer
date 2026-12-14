@@ -27,7 +27,11 @@ import {
   mentionPlainTextFromAttrs,
 } from "@/lib/composer/tiptap-json-content";
 import { splitPromptIntoComposerSegments } from "@/lib/composer/segments";
-import type { Attachment, MentionAttachment } from "@/lib/composer/types";
+import type {
+  Attachment,
+  ComposerPromptSegment,
+  MentionAttachment,
+} from "@/lib/composer/types";
 import { basenameOfPath } from "@/lib/path";
 import { cn } from "@/lib/utils";
 import {
@@ -88,7 +92,7 @@ function ChatUserMessageContentImpl({
       .map((mention) => [mention.path, mention]),
   );
   let offset = 0;
-  return segments.flatMap((segment) => {
+  return withClosingMention(segments, mentionsByPath).flatMap((segment) => {
     const start = offset;
     if (segment.type === "mention") {
       offset += segment.path.length + 1;
@@ -118,6 +122,32 @@ function ChatUserMessageContentImpl({
     offset += segment.text.length;
     return [<span key={`t-${start}`}>{segment.text}</span>];
   });
+}
+
+/** A mention token that ends the text, and the text before it. */
+const CLOSING_TOKEN = /(^|\s)@([^\s@]+)$/u;
+
+/**
+ * The segments with a last token an attachment names drawn as its mention.
+ * The split leaves a token that ends the text as text, as it may still be
+ * being typed; a sent message's attachment says it was not.
+ */
+function withClosingMention(
+  segments: ReadonlyArray<ComposerPromptSegment>,
+  mentionsByPath: ReadonlyMap<string, MentionAttachment>,
+): ReadonlyArray<ComposerPromptSegment> {
+  const last = segments.at(-1);
+  if (last?.type !== "text") return segments;
+  const match = CLOSING_TOKEN.exec(last.text);
+  if (match === null || sentMentionAt(match[2], mentionsByPath) === null) {
+    return segments;
+  }
+  const before = last.text.slice(0, match.index + match[1].length);
+  return [
+    ...segments.slice(0, -1),
+    ...(before.length === 0 ? [] : [{ type: "text" as const, text: before }]),
+    { type: "mention", path: match[2] },
+  ];
 }
 
 /** What may follow a mention in a sentence without being part of it. */
