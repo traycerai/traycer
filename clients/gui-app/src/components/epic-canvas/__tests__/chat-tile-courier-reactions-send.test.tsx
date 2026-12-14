@@ -299,5 +299,39 @@ describe("React on a bot's bubble, through the chat tile", () => {
       if (frame?.kind !== "queueCancel") throw new Error("expected a cancel");
       expect(frame.queueItemId).toBe("held-reaction");
     });
+
+    it("is cancelled once on a connection, though the host refuses the cancel and the same paused queue comes again", async () => {
+      await botConversation(REACTIONS_MINOR);
+
+      for (let refusal = 0; refusal < 2; refusal += 1) {
+        emitQueued("paused");
+        await waitFor(() => {
+          expect(cancels()).toBeGreaterThanOrEqual(1);
+        });
+        const frame = chatHarness.sent.findLast(
+          (sent) => sent.kind === "queueCancel",
+        );
+        if (frame?.kind !== "queueCancel") throw new Error("expected a cancel");
+        act(() => {
+          chatHarness.callbacks().onActionAck({
+            kind: "actionAck",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ARTIFACT.id,
+            clientActionId: frame.clientActionId,
+            action: "queueCancel",
+            status: "rejected",
+            reason: "Not allowed.",
+            code: "ACTION_REJECTED",
+            backgroundStopTaskIds: [],
+            token: null,
+          });
+        });
+      }
+      emitQueued("paused");
+      await settleLegendList();
+
+      expect(cancels()).toBe(1);
+    });
   });
 });

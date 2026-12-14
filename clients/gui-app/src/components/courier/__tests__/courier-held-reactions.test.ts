@@ -1,5 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { heldPersonReactionIds } from "@/components/courier/courier-held-reactions";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  dropHeldPersonReactions,
+  heldPersonReactionIds,
+} from "@/components/courier/courier-held-reactions";
 import {
   CHAT_ID,
   CONTENT,
@@ -102,5 +105,83 @@ describe("heldPersonReactionIds", () => {
     });
 
     expect(held()).toEqual([]);
+  });
+});
+
+describe("dropHeldPersonReactions", () => {
+  function heldQueue(): void {
+    emitQueue(harness, "running", [reaction("r-1", OWNER_ID, "paused")]);
+  }
+
+  function drop(
+    sent: Map<string, number>,
+    cancel: (queueItemId: string) => string | null,
+    epochBump: number,
+  ): void {
+    const state = harness.handle.store.getState();
+    dropHeldPersonReactions(
+      { ...state, connectionEpoch: state.connectionEpoch + epochBump },
+      OWNER_ID,
+      sent,
+      cancel,
+    );
+  }
+
+  it("cancels a held reaction once on a connection, though the same paused queue comes again and the cancel was refused", () => {
+    harness = openHarness({});
+    heldQueue();
+    const cancel = vi.fn(() => "cancel-1");
+    const sent = new Map<string, number>();
+
+    drop(sent, cancel, 0);
+    heldQueue();
+    drop(sent, cancel, 0);
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith("queue-r-1");
+  });
+
+  it("cancels it once more on a new connection", () => {
+    harness = openHarness({});
+    heldQueue();
+    const cancel = vi.fn(() => "cancel-1");
+    const sent = new Map<string, number>();
+
+    drop(sent, cancel, 0);
+    drop(sent, cancel, 1);
+    drop(sent, cancel, 1);
+
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
+  it("tries again when a cancel could not be sent", () => {
+    harness = openHarness({});
+    heldQueue();
+    const cancel = vi.fn((): string | null => null);
+    const sent = new Map<string, number>();
+
+    drop(sent, cancel, 0);
+    drop(sent, cancel, 0);
+
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(sent.size).toBe(0);
+  });
+
+  it("forgets an item that has left the queue, and cancels it again if it comes back held", () => {
+    harness = openHarness({});
+    heldQueue();
+    const cancel = vi.fn(() => "cancel-1");
+    const sent = new Map<string, number>();
+    drop(sent, cancel, 0);
+    expect(sent.size).toBe(1);
+
+    emitQueue(harness, "idle", []);
+    drop(sent, cancel, 0);
+    expect(sent.size).toBe(0);
+
+    heldQueue();
+    drop(sent, cancel, 0);
+
+    expect(cancel).toHaveBeenCalledTimes(2);
   });
 });
