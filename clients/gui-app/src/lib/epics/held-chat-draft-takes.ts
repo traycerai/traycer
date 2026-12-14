@@ -97,7 +97,7 @@ export function startHeldChatDraftTakes(
       if (!take.returned) requested.add(key);
       const run = async (): Promise<void> => {
         if (acceptedSandbox) {
-          await confirmAcceptedSandboxOpening(take, deps, current);
+          await confirmAcceptedSandboxOpening(take, deps, current, driver.signal);
           return;
         }
         // An older or replaced handoff cannot prove the original time.
@@ -256,14 +256,22 @@ function acceptedSandboxOpening(take: ChatDraftTakeProjection): boolean {
 }
 
 /** Settles the owed receipt from the host's replica; it never returns the draft. */
+/**
+ * An accepted sandbox create is never returned as a draft: a read that fails
+ * or misses the opening message is asked again, paced, while the take holds.
+ */
 async function confirmAcceptedSandboxOpening(
   take: ChatDraftTakeProjection,
   deps: HeldChatDraftTakesDeps,
   current: () => boolean,
+  signal: AbortSignal,
 ): Promise<void> {
-  if (!current()) return;
-  const client = deps.clientFor(take.scope.hostId);
-  if (client !== null) await confirmOpeningMessage(take, client, current);
+  for (let attempt = 0; current(); attempt += 1) {
+    const client = deps.clientFor(take.scope.hostId);
+    if (client !== null && (await confirmOpeningMessage(take, client, current)))
+      return;
+    await waitForLandingSendRetry(attempt, signal);
+  }
 }
 
 function takeKey(take: ChatDraftTakeProjection): string {
