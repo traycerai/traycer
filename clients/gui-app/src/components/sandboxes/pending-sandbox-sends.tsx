@@ -3727,9 +3727,18 @@ function openMarkedReturnedDraft(
 
 const RETURNED_DRAFT_SETTLE_MS = 10_000;
 
+/**
+ * The Start page's surface key can name the window, not the draft, so a
+ * deferred action acts only while the returned draft is still the one shown.
+ */
+function startPageShows(draftId: string): boolean {
+  return useLandingDraftStore.getState().activeDraftId === draftId;
+}
+
 /** Runs `then` once the Start page has staged `target` from the returned draft, or gives up. */
 function whenStartPageStaged(
   surfaceKey: string,
+  draftId: string,
   target: StagedSandboxTarget,
   then: () => void,
 ): void {
@@ -3738,23 +3747,24 @@ function whenStartPageStaged(
     return stage !== undefined && jsonValuesEqual(stage.target, target);
   };
   if (staged()) {
-    then();
+    if (startPageShows(draftId)) then();
     return;
   }
   const stop = useStagedSandboxStore.subscribe(() => {
     if (!staged()) return;
     stop();
     clearTimeout(timer);
-    then();
+    if (startPageShows(draftId)) then();
   });
   const timer = setTimeout(stop, RETURNED_DRAFT_SETTLE_MS);
 }
 
 /** Opens the model picker on the Start page's composer once it is the returned draft's. */
-function whenStartPagePicker(surfaceKey: string): void {
+function whenStartPagePicker(surfaceKey: string, draftId: string): void {
   const deadline = Date.now() + RETURNED_DRAFT_SETTLE_MS;
   const attempt = (): void => {
     if (
+      !startPageShows(draftId) ||
       openActiveModelPickerForHarness("traycer", surfaceKey) ||
       Date.now() > deadline
     )
@@ -3827,6 +3837,7 @@ function markedGiveBackActions(input: {
 }): MarkedGiveBackActions {
   const { send, stage, rowState, router, startPageKey } = input;
   const accountId = send.userId;
+  const returnedDraftId = pendingSandboxRecoveryDraftId(send.id);
   const current = (): boolean =>
     (useAuthStore.getState().profile?.userId ?? null) === accountId;
   const giveBack = (
@@ -3856,7 +3867,7 @@ function markedGiveBackActions(input: {
     onChangeShape: () => {
       const destination = { target: stage.target, clientRequestId: null };
       giveBack(destination, () =>
-        whenStartPageStaged(startPageKey, stage.target, () =>
+        whenStartPageStaged(startPageKey, returnedDraftId, stage.target, () =>
           openStagedShapeSheet(startPageKey),
         ),
       );
@@ -3869,7 +3880,7 @@ function markedGiveBackActions(input: {
           target: pick.target,
           clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
         },
-        () => whenStartPagePicker(startPageKey),
+        () => whenStartPagePicker(startPageKey, returnedDraftId),
       );
     },
   };
