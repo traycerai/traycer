@@ -2,6 +2,7 @@ import type {
   ProviderAuthStatus,
   ProviderCliState,
   ProviderProfile,
+  ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   rateLimitCapableProviderIdSchema,
@@ -10,6 +11,9 @@ import {
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 
 export type RateLimitProviderId = RateLimitCapableProviderId;
+
+type ProviderUsageState = ProviderCliState &
+  Pick<ProvidersListResponse["providers"][number], "localSignIn">;
 
 /**
  * Fetch cost class for a rate-limit-capable provider - the load-bearing split
@@ -123,21 +127,25 @@ function hasUsableProfileCredential(profile: ProviderProfile): boolean {
   return hasUsableCredential(profile.auth.status);
 }
 
-function ambientFetchEligible(state: ProviderCliState): boolean {
-  if (!isRateLimitProviderAvailableForUsage(state)) return false;
+function ambientFetchEligible(state: ProviderUsageState): boolean {
+  if (
+    state.localSignIn?.status === "disabled" ||
+    !isRateLimitProviderAvailableForUsage(state)
+  )
+    return false;
   if (isProviderAmbientSignedOut(state)) return false;
   const ambientProfile = state.profiles.find(
     (profile) => profile.kind === "ambient",
   );
   if (ambientProfile !== undefined) {
-    return hasUsableProfileCredential(ambientProfile);
+    return ambientProfile.enabled && hasUsableProfileCredential(ambientProfile);
   }
   if (state.authPending) return false;
   return hasUsableCredential(state.auth.status);
 }
 
 export function resolveRateLimitFetchEligibility(
-  state: ProviderCliState,
+  state: ProviderUsageState,
 ): RateLimitFetchEligibility {
   const managedProfiles = isRateLimitProviderAvailableForUsage(state);
   return {
@@ -166,7 +174,7 @@ export function isRateLimitProfileFetchEligible(
 
 /** Backward-compatible ambient/legacy alias for the app-shell poll. */
 export function isRateLimitProviderConfigured(
-  state: ProviderCliState,
+  state: ProviderUsageState,
 ): boolean {
   return resolveRateLimitFetchEligibility(state).ambient;
 }

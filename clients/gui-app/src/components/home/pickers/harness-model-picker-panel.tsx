@@ -92,6 +92,8 @@ export interface HarnessModelPickerPanelBodyProps {
   >;
   readonly resolvedActiveProviderId: ProviderId;
   readonly activeProfileId: string | null;
+  readonly signedOutLocalPinLabel?: string | null;
+  readonly runTargetComputerName?: string | null;
   readonly activeProfileIdByHarnessId: ReadonlyMap<GuiHarnessId, string | null>;
   readonly activeProviderProfiles: ReadonlyArray<ProviderProfile>;
   readonly profileEnablementPending: (profileId: string | null) => boolean;
@@ -298,6 +300,8 @@ export function HarnessModelPickerPanelBody(
     removedProfilesByHarnessId,
     resolvedActiveProviderId,
     activeProfileId,
+    signedOutLocalPinLabel = null,
+    runTargetComputerName,
     activeProfileIdByHarnessId,
     activeProviderProfiles,
     profileEnablementPending,
@@ -357,12 +361,14 @@ export function HarnessModelPickerPanelBody(
     resolvedActiveProviderId,
   );
   const profileDropdown = useRef<ProfileDropdownOpenHandle>(null);
-  const showsProfileDropdown = profileDropdownShown(
-    guiHarnessIdToProviderId(resolvedActiveProviderId),
-    profilesByHarnessId.get(resolvedActiveProviderId),
-    activeRemovedProfiles,
-    activeProfileId,
-  );
+  const showsProfileDropdown =
+    signedOutLocalPinLabel !== null ||
+    profileDropdownShown(
+      guiHarnessIdToProviderId(resolvedActiveProviderId),
+      profilesByHarnessId.get(resolvedActiveProviderId),
+      activeRemovedProfiles,
+      activeProfileId,
+    );
   const browsedProfileRow = resolvedProfileRow(
     activeProviderProfiles,
     activeRemovedProfiles,
@@ -419,6 +425,8 @@ export function HarnessModelPickerPanelBody(
                   providerLabel={activeProviderLabel}
                   profiles={activeProviderProfiles}
                   activeProfileId={activeProfileId}
+                  signedOutLocalPinLabel={signedOutLocalPinLabel}
+                  computerName={runTargetComputerName}
                   onSelectProfile={(profileId) =>
                     onProfileChange(resolvedActiveProviderId, profileId)
                   }

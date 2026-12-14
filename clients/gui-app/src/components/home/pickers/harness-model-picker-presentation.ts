@@ -18,7 +18,7 @@ import {
   profileAccentDotInput,
   profileDisplayLabel,
   profileDropdownShown,
-  resolveProfilePin,
+  resolvePickerProfilePin,
   type ProfileAccentDotInput,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
@@ -52,6 +52,7 @@ interface HarnessModelPickerPresentationInput {
    *  provider. */
   readonly selectedHarnessProfiles: ReadonlyArray<ProviderProfile>;
   readonly selectedHarnessRemovedProfiles: readonly RemovedProviderProfile[];
+  readonly signedOutLocalPinLabel?: string | null;
 }
 
 /**
@@ -120,8 +121,6 @@ export function deriveHarnessModelPickerPresentation(
     harnessesPending,
     modelsPending,
     selectedHarnessAvailable,
-    selectedHarnessProfiles,
-    selectedHarnessRemovedProfiles,
     stagedModelName,
   } = input;
 
@@ -153,28 +152,7 @@ export function deriveHarnessModelPickerPresentation(
   });
   const isLoading =
     harnessesPending || (selectedHarnessAvailable && modelsPending);
-  // The profile a send will actually burn: the committed selection's profile
-  // (or the row it is an alias of), named wherever the account dropdown is
-  // drawn (`profileDropdownShown`). A stale/removed profileId that resolves to
-  // no row silently omits the badge rather than guessing.
-  const pin = profileDropdownShown(
-    guiHarnessIdToProviderId(selection.harnessId),
-    selectedHarnessProfiles,
-    selectedHarnessRemovedProfiles,
-    selection.profileId,
-  )
-    ? resolveProfilePin(
-        selectedHarnessProfiles,
-        selectedHarnessRemovedProfiles,
-        selection.profileId,
-      )
-    : null;
-  const activeProfile = pin?.kind === "row" ? pin.profile : null;
-  let profileLabel =
-    activeProfile === null ? null : profileDisplayLabel(activeProfile);
-  if (pin?.kind === "terminal") profileLabel = "Terminal account";
-  const profileAccentDot: ProfileAccentDotInput | null =
-    activeProfile === null ? null : profileAccentDotInput(activeProfile);
+  const { profileLabel, profileAccentDot } = pickerProfilePresentation(input);
 
   return {
     label,
@@ -187,6 +165,39 @@ export function deriveHarnessModelPickerPresentation(
     profileLabel,
     profileAccentDot,
   };
+}
+
+function pickerProfilePresentation({
+  selection,
+  selectedHarnessProfiles,
+  selectedHarnessRemovedProfiles,
+  signedOutLocalPinLabel = null,
+}: HarnessModelPickerPresentationInput): Pick<
+  HarnessModelPickerPresentation,
+  "profileLabel" | "profileAccentDot"
+> {
+  const pin =
+    signedOutLocalPinLabel !== null ||
+    profileDropdownShown(
+      guiHarnessIdToProviderId(selection.harnessId),
+      selectedHarnessProfiles,
+      selectedHarnessRemovedProfiles,
+      selection.profileId,
+    )
+      ? resolvePickerProfilePin(
+          selectedHarnessProfiles,
+          selectedHarnessRemovedProfiles,
+          selection.profileId,
+          signedOutLocalPinLabel,
+        )
+      : null;
+  const activeProfile = pin?.kind === "row" ? pin.profile : null;
+  let profileLabel =
+    activeProfile === null ? null : profileDisplayLabel(activeProfile);
+  if (pin?.kind === "terminal") profileLabel = pin.label ?? "Local sign-in";
+  const profileAccentDot: ProfileAccentDotInput | null =
+    activeProfile === null ? null : profileAccentDotInput(activeProfile);
+  return { profileLabel, profileAccentDot };
 }
 
 /** `3 of 4` for the glyph's name and the tooltip; `null` when the position

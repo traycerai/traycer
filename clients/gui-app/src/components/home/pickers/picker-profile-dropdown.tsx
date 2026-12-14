@@ -22,7 +22,7 @@ import {
   profileCommitId,
   profileTerminalAccountLine,
   removedProfilesForProvider,
-  resolveProfilePin,
+  resolvePickerProfilePin,
   type ProfileRowAdmission,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
@@ -36,6 +36,8 @@ interface PickerProfileDropdownProps {
   readonly providerLabel: string;
   readonly profiles: ReadonlyArray<ProviderProfile>;
   readonly activeProfileId: string | null;
+  readonly signedOutLocalPinLabel?: string | null;
+  readonly computerName?: string | null | undefined;
   readonly onSelectProfile: (profileId: string | null) => void;
   readonly onCreateProfile: () => void;
   readonly createProfileDisabled: boolean;
@@ -220,6 +222,13 @@ interface PickerProfileDropdownViewInput {
 
 // The directory is read only when a row that is this computer's Terminal login is listed.
 function PickerProfileDropdownView(input: PickerProfileDropdownViewInput) {
+  if (input.props.computerName !== undefined)
+    return (
+      <PickerProfileDropdownRows
+        {...input}
+        computerName={input.props.computerName}
+      />
+    );
   return input.props.profiles.some(
     (profile) => profileTerminalAccountLine(profile, null) !== null,
   ) ? (
@@ -251,10 +260,11 @@ function PickerProfileDropdownRows({
       unresolvedTriggerProfile={null}
       providerLabel={props.providerLabel}
       profiles={props.profiles}
-      pin={resolveProfilePin(
+      pin={resolvePickerProfilePin(
         props.profiles,
         removedProfiles,
         props.activeProfileId,
+        props.signedOutLocalPinLabel ?? null,
       )}
       onSelectProfile={props.onSelectProfile}
       onCreateProfile={props.onCreateProfile}

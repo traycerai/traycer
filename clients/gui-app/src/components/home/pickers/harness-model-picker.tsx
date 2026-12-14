@@ -102,7 +102,7 @@ import {
   profileDisplayLabel,
   removedProfilesForProvider,
   profileDropdownShown,
-  resolveProfilePin,
+  resolvePickerProfilePin,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
 import { unlistedProfilePinText } from "@/components/providers/profile-sync-copy";
@@ -127,6 +127,7 @@ import type { ModelStyle, UltracodeStyle } from "@/lib/layout/layout-values";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   hostLabelAtSentenceStart,
@@ -147,6 +148,7 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type {
   ProviderCliState,
   ProviderProfile,
+  ProviderLocalSignInStatus,
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import {
@@ -462,6 +464,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     (s) => s.catalog.defaultsSignedOutAccount === true,
   );
   const catalogHostId = useStore(store, (s) => s.catalog.hostId);
+  const accountChosen = useStore(store, (s) => s.accountChosen);
+  const explicitProfileByHarness = useComposerHarnessMemoryStore(
+    (state) => state.lastExplicitProfileByHarness,
+  );
   const selectedModel = useStore(store, (s) => s.selectedModel);
   const reasoning = useStore(store, (s) => s.reasoning);
   const serviceTier = useStore(store, (s) => s.serviceTier);
@@ -557,6 +563,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // out from under its composer); `null` follows the mutable app-wide default,
   // which is the landing composer's own host by construction.
   const runTargetClient = useHostClientForHostId(runTargetHostId);
+  const targetHostId = runTargetClient?.getActiveHostId() ?? runTargetHostId;
   const harnessesQuery = useGuiHarnessesQueryForClient(runTargetClient, {
     enabled: activityEnabled,
     subscribed: activityEnabled,
@@ -828,8 +835,16 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const refreshCatalog = useRefreshHarnessCatalogForClient(runTargetClient);
   const runTargetReadiness = useReactiveHostReadiness(runTargetClient);
   const runTargetReachability = useHostReachability(
-    runTargetHostId ?? UNKNOWN_HOST_PLACEHOLDER,
+    targetHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
+  const computerName = hostNameFromLabel(
+    runTargetReachability.hostLabel,
+    targetHostId ?? UNKNOWN_HOST_PLACEHOLDER,
+  );
+  const signedOutLocalLabel =
+    computerName === UNNAMED_HOST_LABEL
+      ? "Local sign-in · signed out on this computer"
+      : `Local sign-in · signed out on ${computerName}`;
   const hostUnavailableLabel = modelPickerHostUnavailableLabel({
     hostId: runTargetHostId,
     hasRpcEndpoint: runTargetReadiness.hasRpcEndpoint,
@@ -862,6 +877,19 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     runTargetClient,
     harnessesQuery.isPending,
   );
+  const selectedProviderState = providersQuery.data?.providers.find(
+    (provider) =>
+      providerIdToGuiHarnessId(provider.providerId) === selection.harnessId,
+  );
+  const selectedSignedOutLocalPin = labelForSignedOutLocalPin({
+    profileId: selection.profileId,
+    status: selectedProviderState?.localSignIn?.status,
+    pinned:
+      !defaultsAccount ||
+      accountChosen ||
+      explicitProfileByHarness[selection.harnessId] === null,
+    label: signedOutLocalLabel,
+  });
   const presentation = useMemo(
     () =>
       deriveHarnessModelPickerPresentation({
@@ -877,6 +905,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         selectedHarnessAvailable: selected.available,
         selectedHarnessProfiles:
           profilesByHarnessId.get(selection.harnessId) ?? [],
+        signedOutLocalPinLabel: selectedSignedOutLocalPin,
         selectedHarnessRemovedProfiles: removedProfilesForHarness(
           removedProfilesByHarnessId,
           selection.harnessId,
@@ -895,6 +924,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       serviceTierFooter,
       stagedModelName,
       maxModeContext,
+      selectedSignedOutLocalPin,
     ],
   );
   const trimmedQuery = query.trim();
@@ -956,6 +986,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     }
     return resolveActiveProfileForHarness({
       harnessId: resolvedActiveProviderId,
+      ambientSignedOut: degradedHarnessIds.has(resolvedActiveProviderId),
       profiles: profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
       browsedProfileId:
         activeProviderId === resolvedActiveProviderId
@@ -970,6 +1001,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     activeProfileId,
     activeProviderId,
     defaultsAccount,
+    degradedHarnessIds,
     profilesByHarnessId,
     defaultProfileId,
     resolvedActiveProviderId,
@@ -1220,6 +1252,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       const browsedProfileId =
         providerId === activeProviderId ? activeProfileId : undefined;
       const profiles = profilesByHarnessId.get(providerId) ?? [];
+      const ambientSignedOut = degradedHarnessIds.has(providerId);
       // Only an AVAILABLE, non-degraded entry commits a switch (restoring its
       // remembered model/effort/tier, or landing on an embedding's own
       // model). A degraded / unavailable entry just browses the rail - the
@@ -1233,10 +1266,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         entry !== undefined &&
         entry.harness.available &&
         !entry.degraded &&
-        !railEntryBrowseOnly(profiles)
+        !railEntryBrowseOnly({ profiles, ambientSignedOut })
       ) {
         const resolvedProfileId = resolveActiveProfileForHarness({
           harnessId: providerId,
+          ambientSignedOut,
           profiles,
           browsedProfileId,
           selectedProfileId:
@@ -1271,6 +1305,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     },
     [
       activeProfileId,
+      degradedHarnessIds,
       activeProviderId,
       embedding,
       profilesByHarnessId,
@@ -1438,15 +1473,18 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       serviceTierTooltip={serviceTierTooltip(serviceTierFooter, selectedModel)}
       ultracodeRequested={ultracodeControls.requested}
       maxModeLabel={maxModeLabel(presentation.maxModeRequired)}
-      profileLabel={profileTooltipLabel(
-        selection.harnessId,
-        profilesByHarnessId.get(selection.harnessId),
-        removedProfilesForHarness(
-          removedProfilesByHarnessId,
+      profileLabel={
+        selectedSignedOutLocalPin ??
+        profileTooltipLabel(
           selection.harnessId,
-        ),
-        selection.profileId,
-      )}
+          profilesByHarnessId.get(selection.harnessId),
+          removedProfilesForHarness(
+            removedProfilesByHarnessId,
+            selection.harnessId,
+          ),
+          selection.profileId,
+        )
+      }
       shortcutLabel={
         modelPickerChord === null
           ? null
@@ -1507,6 +1545,20 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         activeProviderProfiles={activeProviderProfiles}
         profileEnablementPending={activeProviderProfileEnablementPending}
         activeProviderState={activeProviderState}
+        runTargetComputerName={
+          computerName === UNNAMED_HOST_LABEL ? null : computerName
+        }
+        signedOutLocalPinLabel={
+          resolvedActiveProviderId === selection.harnessId
+            ? selectedSignedOutLocalPin
+            : labelForSignedOutLocalPin({
+                profileId: activePanelProfileId,
+                status: activeProviderState?.localSignIn?.status,
+                pinned:
+                  explicitProfileByHarness[resolvedActiveProviderId] === null,
+                label: signedOutLocalLabel,
+              })
+        }
         degradedHarnessIds={degradedHarnessIds}
         preparingByHarnessId={preparingByHarnessId}
         onRetryPack={handleRetryPack}
@@ -1895,6 +1947,19 @@ function serviceTierTooltip(
   };
 }
 
+function labelForSignedOutLocalPin(input: {
+  readonly profileId: string | null;
+  readonly status: ProviderLocalSignInStatus | undefined;
+  readonly pinned: boolean;
+  readonly label: string;
+}): string | null {
+  return input.profileId === null &&
+    input.pinned &&
+    input.status === "signed-out"
+    ? input.label
+    : null;
+}
+
 function profileTooltipLabel(
   harnessId: GuiHarnessId,
   profiles: ReadonlyArray<ProviderProfile> | undefined,
@@ -1910,10 +1975,11 @@ function profileTooltipLabel(
     )
   )
     return null;
-  const pin = resolveProfilePin(
+  const pin = resolvePickerProfilePin(
     profiles ?? [],
     removedProfiles,
     selectedProfileId,
+    null,
   );
   if (pin.kind === "row") return profileDisplayLabel(pin.profile);
   return unlistedProfilePinText(pin.kind);

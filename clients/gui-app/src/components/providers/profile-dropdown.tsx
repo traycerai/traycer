@@ -216,8 +216,10 @@ function ProfileDropdownView({
   // A non-row pin never checks a row; Settings may still display its fallback.
   const checkedProfile = pin.kind === "row" ? pin.profile : null;
   const triggerProfile = checkedProfile ?? unresolvedTriggerProfile;
-  const unlistedLabel =
+  let unlistedLabel =
     pin.kind === "row" ? "" : unlistedProfilePinText(pin.kind);
+  if (pin.kind === "terminal" && pin.label !== undefined)
+    unlistedLabel = pin.label;
   const activeCommitId =
     triggerProfile === null ? null : profileCommitId(triggerProfile);
   const [open, setOpen] = useState(false);
@@ -490,6 +492,7 @@ interface ProfileDropdownRowState {
   /** Why a pick of this row is refused: its admission's reason, or a disabled account's. */
   readonly refusedPickReason: string | null;
   readonly accessibleLabel: string;
+  readonly terminalLine: string | null;
 }
 
 function ProfileDropdownRow(props: {
@@ -621,7 +624,6 @@ function ProfileSelectionControl(props: {
         profile={profile}
         state={state}
         enablementPending={props.enablementPending}
-        terminalComputerName={context.terminalComputerName}
         showTerminalBadge={context.showTerminalBadge}
       />
       {visibleDisabledReason !== null ? (
@@ -637,14 +639,10 @@ function ProfileSelectionContents(props: {
   readonly profile: ProviderProfile;
   readonly state: ProfileDropdownRowState;
   readonly enablementPending: boolean;
-  readonly terminalComputerName: string | null;
   readonly showTerminalBadge: boolean;
 }): ReactNode {
   const { profile, state } = props;
-  const terminalLine = profileTerminalAccountLine(
-    profile,
-    props.terminalComputerName,
-  );
+  const { terminalLine } = state;
   const otherNames = profileOtherNames(profile);
   // The chips take the name's spare width so they sit beside it.
   const nameGrows = otherNames.length === 0;
@@ -901,6 +899,12 @@ function computeProfileRowState(input: {
     rowDisabled ? admission : null,
     input.disabledPickRefused,
   );
+  const terminalLine =
+    input.profile.kind === "ambient" &&
+    input.showTerminalBadge &&
+    input.terminalComputerName !== null
+      ? `On ${input.terminalComputerName}`
+      : profileTerminalAccountLine(input.profile, input.terminalComputerName);
   const accessibleLabel = profileRowAccessibleLabel({
     label,
     profile: input.profile,
@@ -910,10 +914,7 @@ function computeProfileRowState(input: {
     admissionReason: admission?.reason ?? refusedPickReason,
     enabled: input.profile.enabled,
     showTerminalBadge: input.showTerminalBadge,
-    terminalLine: profileTerminalAccountLine(
-      input.profile,
-      input.terminalComputerName,
-    ),
+    terminalLine,
   });
   return {
     statusSuffix,
@@ -926,6 +927,7 @@ function computeProfileRowState(input: {
     rowDisabled,
     refusedPickReason,
     accessibleLabel,
+    terminalLine,
   };
 }
 
