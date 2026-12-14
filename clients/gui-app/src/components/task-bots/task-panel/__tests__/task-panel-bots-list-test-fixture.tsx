@@ -329,5 +329,6 @@ export function cleanupBotsListAfterEach(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useLeftPanelStore.setState({ chatArchiveVisibilityByEpicId: {} });
+  useAgentActivityStore.getState().resetHost(HOST);
   window.localStorage.removeItem(PERSIST_KEY);
 }
