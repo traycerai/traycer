@@ -926,6 +926,8 @@ describe("the legacy import's destinations and cutoffs", () => {
     await passTime(next.service);
     expect(await marks()).not.toHaveProperty("stash");
 
+    // The window file's real write timer survives the simulated stop.
+    await next.windows.flush();
     stopMain();
     const relaunched = await launchWithHeldDeliveries();
     relaunched.readable();
