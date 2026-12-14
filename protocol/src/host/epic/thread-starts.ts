@@ -45,7 +45,9 @@ function refineDistinctThreads(
 ): void {
   const seen = new Set<string>();
   threads.forEach((thread, index) => {
-    const key = `${thread.ownerUserId}\u0000${thread.chatId}`;
+    // JSON, not a separator: either id may contain any character, so a joined
+    // key could make two different pairs equal.
+    const key = JSON.stringify([thread.ownerUserId, thread.chatId]);
     if (seen.has(key)) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
