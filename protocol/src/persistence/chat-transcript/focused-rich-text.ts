@@ -1,7 +1,13 @@
-import { artifactKindFromMentionContextType } from "@traycer/protocol/common/composer-mention-attrs";
+import {
+  epicArtifactKindSchema,
+  type JsonContent,
+} from "@traycer/protocol/common/registry";
+import { artifactMentionContextType } from "@traycer/protocol/common/composer-mention-attrs";
 import { imageAttachmentHasPayload } from "@traycer/protocol/common/image-attachment-payload";
-import type { JsonContent } from "@traycer/protocol/common/registry";
-import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
+import {
+  personReactionOfContent,
+  type PersonReaction,
+} from "@traycer/protocol/host/courier/person-reaction";
 import {
   COURIER_REPLY_TO_ATTR,
   leadingReplyQuote,
@@ -12,34 +18,38 @@ import {
  * # A person's document, as the focused view sends it
  *
  * A strict allowlist. For each node kind the bubble can hold, the copy keeps
- * exactly what the app's readers take of it: the renderer, Copy and a
- * selection's chip twins, Find, Reply-quote, and a paste or an edit sent
- * again (the editor, then the prompt serializer). Everything else is dropped:
- * an attribute, a mark, a text or a child not listed for its kind, and a kind
- * not listed at all, which keeps only its visible text.
+ * exactly what the app's readers take of it (the renderer, Copy and the chip
+ * twins, Find, Reply-quote, and a paste or an edit sent again) and only when
+ * the value is one those readers accept. Everything else is dropped: an
+ * attribute not listed for its kind or whose value fails its check, a mark,
+ * a text or a child not listed for its kind.
  *
  * | Kind | Kept |
  * | --- | --- |
- * | root | its kind (`doc`, or none); block children |
- * | paragraph | inline children |
+ * | root | its kind (`doc`, or none); its children |
+ * | doc, within the root | children |
+ * | paragraph, heading | inline children; a heading's `level` |
  * | text, or a node with no kind | its text; bold, italic, strike, underline and code marks; a link mark's `href` |
  * | hardBreak | nothing |
- * | bulletList, listItem | block children |
- * | orderedList | `start`; block children |
+ * | bulletList, listItem | children |
+ * | orderedList | `start`, `type`; children |
  * | codeBlock | `language`; each child's text, as plain text |
- * | blockquote | block children; on the reply quote a message leads with, its `courierReplyTo` |
- * | sourcedQuote | `sourceType`, `sourceId`, `sourceEpicId`; block children |
- * | attachmentGroup | the images the gallery draws: one held directly stays direct, one held deeper stays one level down, in a paragraph |
+ * | blockquote | children; `courierReplyTo` on the reply quote a message leads with (`leadingReplyQuote`) |
+ * | sourcedQuote | `sourceType`, `sourceId`, `sourceEpicId`; children |
+ * | attachmentGroup | the images the gallery draws: a direct one stays direct, a nested one stays nested in a paragraph |
  * | imageAttachment | `id`, `fileName`, `mimeType`, `size`, `byHashEligible`, `hash`; `b64content` only without a hash |
  * | fileAttachment | `id`, `hash`, `fileName`, `mediaType`, `size` |
- * | mention | `contextType` and the attributes its context is read by (`MENTION_ATTRIBUTES`); one of a context no reader knows keeps nothing |
- * | slashCommand | `commandName`, `name`, `id` (its name), `trigger`, `kind` (a skill) |
- * | personReaction | when the whole message is one reaction: `onMessageId`, `onBlockId`, `emoji` and its text; otherwise as an unknown kind |
- * | any other kind | its visible text: a paragraph of it among blocks, a text among inline nodes; nothing when it has none |
+ * | mention | `contextType` and its context's attributes (`FOCUSED_MENTION_ATTRIBUTES`); an unknown context keeps nothing |
+ * | slashCommand | its name, under the one spelling the readers take; `trigger`; `kind` |
+ * | personReaction | when the whole message is one reaction: what it marks and its emoji text |
+ * | any other kind | an `unknown` node of its copied children, which every reader draws, copies and finds as it did the original |
+ *
+ * The attribute checks are `FOCUSED_NODE_ATTRIBUTES` and
+ * `FOCUSED_MENTION_ATTRIBUTES`.
  */
 export function richTextCopy(document: JsonContent): JsonContent {
   const context: CopyContext = {
-    reaction: personReactionOfContent(document) !== null,
+    reaction: personReactionOfContent(document),
     replyTo: leadingReplyQuote(document)?.quoted ?? null,
   };
   return {
@@ -47,112 +57,261 @@ export function richTextCopy(document: JsonContent): JsonContent {
     ...(document.content === undefined
       ? {}
       : {
-          content: document.content.flatMap((node, index) =>
-            nodeCopy(node, context, "block", index === 0),
+          content: document.content.map((node, index) =>
+            nodeCopy(node, context, index === 0),
           ),
         }),
   };
 }
 
+type Check = (value: unknown) => boolean;
+
+/** One line of at most `max` characters. */
+function line(max: number): Check {
+  return (value) =>
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= max &&
+    !/[\n\r]/.test(value);
+}
+
+/** Text of at most `max` characters. */
+function text(max: number): Check {
+  return (value) => typeof value === "string" && value.length <= max;
+}
+
+function oneOf(values: readonly unknown[]): Check {
+  return (value) => values.includes(value);
+}
+
+function integer(min: number, max: number): Check {
+  return (value) =>
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= min &&
+    value <= max;
+}
+
+const isId = line(256);
+const isPath = line(4096);
+const isLabel = line(1024);
+const isDescription = text(4096);
+const isSha256: Check = (value) =>
+  typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+const isByteCount = integer(0, Number.MAX_SAFE_INTEGER);
+const isUrl: Check = (value) =>
+  isPath(value) && typeof value === "string" && /^https?:\/\//.test(value);
+
+/**
+ * The attributes each kept node kind is read by, each with the values its
+ * readers accept. A mention's are by its context
+ * (`FOCUSED_MENTION_ATTRIBUTES`).
+ */
+export const FOCUSED_NODE_ATTRIBUTES: Readonly<
+  Record<string, Readonly<Record<string, Check>>>
+> = {
+  heading: { level: integer(1, 6) },
+  orderedList: {
+    start: integer(0, Number.MAX_SAFE_INTEGER),
+    type: oneOf(["1", "a", "A", "i", "I"]),
+  },
+  codeBlock: { language: line(64) },
+  sourcedQuote: { sourceType: line(64), sourceId: isId, sourceEpicId: isId },
+  imageAttachment: {
+    id: isId,
+    fileName: isLabel,
+    mimeType: (value) =>
+      typeof value === "string" && /^image\/[\w.+-]{1,64}$/.test(value),
+    hash: isSha256,
+    b64content: (value) =>
+      typeof value === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(value),
+    size: isByteCount,
+    byHashEligible: oneOf([true, "true"]),
+  },
+  fileAttachment: {
+    id: isId,
+    hash: isSha256,
+    fileName: isLabel,
+    mediaType: (value) =>
+      typeof value === "string" &&
+      /^[\w.+-]{1,64}\/[\w.+-]{1,128}$/.test(value),
+    // A number; a digit string after an HTML clipboard round trip.
+    size: (value) =>
+      isByteCount(value) ||
+      (typeof value === "string" && /^\d{1,15}$/.test(value)),
+  },
+  slashCommand: {
+    commandName: line(256),
+    name: line(256),
+    id: line(256),
+    trigger: oneOf(["/", "$"]),
+    kind: oneOf(["slash-command", "skill"]),
+  },
+};
+
+const GITHUB_MENTION: Readonly<Record<string, Check>> = {
+  organizationLogin: line(128),
+  repositoryName: line(128),
+  issueNumber: (value) =>
+    integer(1, Number.MAX_SAFE_INTEGER)(value) ||
+    (typeof value === "string" && /^[1-9]\d{0,15}$/.test(value)),
+  githubHost: (value) =>
+    typeof value === "string" &&
+    /^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/.test(value),
+  url: isUrl,
+  path: isPath,
+  label: isLabel,
+  description: isDescription,
+};
+
+const ENTITY_MENTION = {
+  id: isId,
+  epicId: isId,
+  path: isPath,
+  label: isLabel,
+  description: isDescription,
+};
+
+/**
+ * An artifact mention's, whatever the artifact's kind. Not its stored path:
+ * a send resolves the artifact's path from its identity.
+ */
+const ARTIFACT_MENTION: Readonly<Record<string, Check>> = {
+  ...ENTITY_MENTION,
+  artifactId: isId,
+  artifactType: oneOf(epicArtifactKindSchema.options),
+};
+
+/**
+ * The attributes each mention context is read by (its chip, its clipboard
+ * text and the prompt serializer), each with the values its readers accept;
+ * every artifact context alike.
+ */
+export const FOCUSED_MENTION_ATTRIBUTES: Readonly<
+  Record<string, Readonly<Record<string, Check>>>
+> = {
+  file: { id: isId, path: isPath, relPath: isPath, absolutePath: isPath },
+  folder: { id: isId, path: isPath, relPath: isPath, absolutePath: isPath },
+  worktree: {
+    id: isId,
+    worktreePath: isPath,
+    path: isPath,
+    label: isLabel,
+    description: isDescription,
+  },
+  git: {
+    id: isId,
+    path: isPath,
+    gitType: oneOf([
+      "against_uncommitted_changes",
+      "against_branch",
+      "against_commit",
+    ]),
+    branchName: line(256),
+    commitHash: (value) =>
+      typeof value === "string" && /^[0-9a-f]{4,64}$/.test(value),
+    label: isLabel,
+    description: isDescription,
+  },
+  host: { id: isId, hostId: isId, label: isLabel, description: isDescription },
+  "browser-tab": {
+    id: isId,
+    tabId: isId,
+    sessionId: isId,
+    label: isLabel,
+    url: isPath,
+  },
+  github_pull_request: GITHUB_MENTION,
+  github_issue: GITHUB_MENTION,
+  epic: { ...ENTITY_MENTION, relPath: isPath },
+  chat: { ...ENTITY_MENTION, chatId: isId },
+  "terminal-agent": { ...ENTITY_MENTION, terminalAgentId: isId },
+  terminal: { ...ENTITY_MENTION, terminalId: isId },
+  bot: {
+    epicId: isId,
+    botId: isId,
+    botTrunkChatId: isId,
+    path: isPath,
+    label: isLabel,
+    description: isDescription,
+  },
+  ...Object.fromEntries(
+    epicArtifactKindSchema.options.map((kind) => [
+      artifactMentionContextType(kind),
+      ARTIFACT_MENTION,
+    ]),
+  ),
+};
+
 interface CopyContext {
-  /** Whether the whole message is one reaction. */
-  readonly reaction: boolean;
+  /** The reaction the whole message is, if it is one. */
+  readonly reaction: PersonReaction | null;
   /** The message the reply quote the message leads with answers, if any. */
   readonly replyTo: CourierQuotedMessage | null;
 }
 
-type Place = "block" | "inline";
+/** The kind a node takes that the copy does not keep: no reader knows it. */
+const UNKNOWN_KIND = "unknown";
 
 function nodeCopy(
   node: JsonContent,
   context: CopyContext,
-  place: Place,
   leading: boolean,
-): JsonContent[] {
-  const attrs = node.attrs ?? {};
+): JsonContent {
   switch (node.type) {
     case undefined:
     case "text":
-      return [textCopy(node)];
+      return textCopy(node);
     case "hardBreak":
-      return [{ type: "hardBreak" }];
+      return { type: "hardBreak" };
+    case "doc":
     case "paragraph":
-      return [container("paragraph", node, context, "inline")];
+    case "heading":
     case "bulletList":
     case "listItem":
-      return [container(node.type, node, context, "block")];
     case "orderedList":
-      return [
-        withAttrs(
-          container("orderedList", node, context, "block"),
-          pick(attrs, ["start"], isNumber),
-        ),
-      ];
-    case "codeBlock":
-      return [
-        withAttrs(
-          { type: "codeBlock", content: plainTexts(node) },
-          pick(attrs, ["language"], isString),
-        ),
-      ];
-    case "blockquote":
-      return [
-        withAttrs(
-          container("blockquote", node, context, "block"),
-          leading && context.replyTo !== null
-            ? { [COURIER_REPLY_TO_ATTR]: context.replyTo }
-            : {},
-        ),
-      ];
     case "sourcedQuote":
-      return [
-        withAttrs(
-          container("sourcedQuote", node, context, "block"),
-          pick(attrs, ["sourceType", "sourceId", "sourceEpicId"], isString),
-        ),
-      ];
+      return withAttrs(
+        container(node.type, node, context),
+        checked(node.attrs, FOCUSED_NODE_ATTRIBUTES[node.type]),
+      );
+    case "codeBlock":
+      return withAttrs(
+        { type: "codeBlock", content: plainTexts(node) },
+        checked(node.attrs, FOCUSED_NODE_ATTRIBUTES["codeBlock"]),
+      );
+    case "blockquote":
+      return withAttrs(
+        container("blockquote", node, context),
+        leading && context.replyTo !== null
+          ? { [COURIER_REPLY_TO_ATTR]: context.replyTo }
+          : {},
+      );
     case "attachmentGroup":
-      return [{ type: "attachmentGroup", content: groupImages(node) }];
+      return { type: "attachmentGroup", content: groupImages(node) };
     case "imageAttachment":
-      return [imageCopy(node)];
+      return imageCopy(node);
     case "fileAttachment":
-      return [
-        withAttrs(
-          { type: "fileAttachment" },
-          {
-            ...pick(attrs, ["id", "hash", "fileName", "mediaType"], isString),
-            ...pick(attrs, ["size"], isNumber),
-          },
-        ),
-      ];
+      return withAttrs(
+        { type: "fileAttachment" },
+        checked(node.attrs, FOCUSED_NODE_ATTRIBUTES["fileAttachment"]),
+      );
     case "mention":
-      return [withAttrs({ type: "mention" }, mentionAttrs(attrs))];
+      return withAttrs({ type: "mention" }, mentionAttrs(node.attrs));
     case "slashCommand":
-      return [
-        withAttrs(
-          { type: "slashCommand" },
-          pick(
-            attrs,
-            ["commandName", "name", "id", "trigger", "kind"],
-            isString,
-          ),
-        ),
-      ];
+      return withAttrs({ type: "slashCommand" }, slashAttrs(node.attrs));
     case "personReaction":
-      return context.reaction
-        ? [
-            withAttrs(
-              { type: "personReaction", content: plainTexts(node) },
-              pick(
-                attrs,
-                ["onMessageId", "onBlockId", "emoji"],
-                isStringOrNull,
-              ),
-            ),
-          ]
-        : visibleText(node, place);
+      if (context.reaction !== null) {
+        const { onMessageId, onBlockId, emoji } = context.reaction;
+        return {
+          type: "personReaction",
+          attrs: { onMessageId, onBlockId, emoji },
+          content: plainTexts(node),
+        };
+      }
+      return container(UNKNOWN_KIND, node, context);
     default:
-      return visibleText(node, place);
+      return container(UNKNOWN_KIND, node, context);
   }
 }
 
@@ -161,16 +320,13 @@ function container(
   type: string,
   node: JsonContent,
   context: CopyContext,
-  place: Place,
 ): JsonContent {
   return {
     type,
     ...(node.content === undefined
       ? {}
       : {
-          content: node.content.flatMap((child) =>
-            nodeCopy(child, context, place, false),
-          ),
+          content: node.content.map((child) => nodeCopy(child, context, false)),
         }),
   };
 }
@@ -187,6 +343,20 @@ function withAttrs(
   attrs: Record<string, unknown>,
 ): JsonContent {
   return Object.keys(attrs).length === 0 ? node : { ...node, attrs };
+}
+
+/** The named attributes whose values pass their checks. */
+function checked(
+  attrs: Record<string, unknown> | undefined,
+  checks: Readonly<Record<string, Check>> | undefined,
+): Record<string, unknown> {
+  const kept: Record<string, unknown> = {};
+  if (attrs === undefined || checks === undefined) return kept;
+  for (const [name, check] of Object.entries(checks)) {
+    const value = attrs[name];
+    if (check(value)) kept[name] = value;
+  }
+  return kept;
 }
 
 /** Marks the renderer applies by kind alone. */
@@ -206,9 +376,7 @@ function textCopy(node: JsonContent): JsonContent {
     if (mark.type !== "link") return [];
     const href = mark.attrs?.["href"];
     return [
-      typeof href === "string"
-        ? { type: "link", attrs: { href } }
-        : { type: "link" },
+      isPath(href) ? { type: "link", attrs: { href } } : { type: "link" },
     ];
   });
   return {
@@ -218,45 +386,15 @@ function textCopy(node: JsonContent): JsonContent {
   };
 }
 
-/**
- * A kind the copy does not keep, as its visible text: the text of the text
- * nodes in it, in order; a paragraph of it among blocks, a text among inline
- * nodes; nothing when it has none.
- */
-function visibleText(node: JsonContent, place: Place): JsonContent[] {
-  const text = textOf(node);
-  if (text === "") return [];
-  const run: JsonContent = { type: "text", text };
-  return place === "block" ? [{ type: "paragraph", content: [run] }] : [run];
-}
-
-function textOf(node: JsonContent): string {
-  if (node.type === undefined || node.type === "text") return node.text ?? "";
-  return (node.content ?? []).map(textOf).join("");
-}
-
-const IMAGE_ATTRIBUTES = [
-  "id",
-  "fileName",
-  "mimeType",
-  "hash",
-  "b64content",
-  "size",
-  "byHashEligible",
-];
-
 /** An image; one stored by its hash keeps no inline bytes. */
 function imageCopy(node: JsonContent): JsonContent {
-  const { b64content, ...rest } = pick(
-    node.attrs ?? {},
-    IMAGE_ATTRIBUTES,
-    isScalar,
+  const { b64content, ...rest } = checked(
+    node.attrs,
+    FOCUSED_NODE_ATTRIBUTES["imageAttachment"],
   );
-  const hash = rest["hash"];
-  const stored = typeof hash === "string" && hash !== "";
   return withAttrs(
     { type: "imageAttachment" },
-    stored || b64content === undefined ? rest : { ...rest, b64content },
+    "hash" in rest || b64content === undefined ? rest : { ...rest, b64content },
   );
 }
 
@@ -285,107 +423,36 @@ function nestedImages(nodes: readonly JsonContent[]): JsonContent[] {
   });
 }
 
-const GITHUB_MENTION_ATTRIBUTES = [
-  "organizationLogin",
-  "repositoryName",
-  "issueNumber",
-  "githubHost",
-  "url",
-  "path",
-  "label",
-  "description",
-];
+function mentionAttrs(
+  attrs: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const contextType = attrs?.["contextType"];
+  if (typeof contextType !== "string") return {};
+  if (!Object.hasOwn(FOCUSED_MENTION_ATTRIBUTES, contextType)) return {};
+  const checks = FOCUSED_MENTION_ATTRIBUTES[contextType];
+  return { contextType, ...checked(attrs, checks) };
+}
+
+/** The spellings of a command's name, in the order its readers take them. */
+const COMMAND_NAME_SPELLINGS = ["commandName", "name", "id"] as const;
 
 /**
- * The attributes each mention context is read by: its chip (label, tooltip,
- * icon, live tab), its clipboard text (`@path`), and the prompt serializer
- * (its reference and id).
+ * A slash command's name under the one spelling its readers take (the first
+ * that is not empty), when that passes its check, and its trigger and kind.
  */
-const MENTION_ATTRIBUTES: Readonly<Record<string, readonly string[]>> = {
-  file: ["id", "path", "relPath", "absolutePath"],
-  folder: ["id", "path", "relPath", "absolutePath"],
-  worktree: ["id", "worktreePath", "path", "label", "description"],
-  git: [
-    "id",
-    "path",
-    "gitType",
-    "branchName",
-    "commitHash",
-    "label",
-    "description",
-  ],
-  host: ["id", "hostId", "label", "description"],
-  "browser-tab": ["id", "tabId", "sessionId", "label", "url"],
-  github_pull_request: GITHUB_MENTION_ATTRIBUTES,
-  github_issue: GITHUB_MENTION_ATTRIBUTES,
-  epic: ["id", "epicId", "path", "relPath", "label", "description"],
-  chat: ["id", "epicId", "chatId", "path", "label", "description"],
-  "terminal-agent": [
-    "id",
-    "epicId",
-    "terminalAgentId",
-    "path",
-    "label",
-    "description",
-  ],
-  terminal: ["id", "epicId", "terminalId", "path", "label", "description"],
-  bot: ["epicId", "botId", "botTrunkChatId", "path", "label", "description"],
-};
-
-/** An artifact mention's, whatever the artifact's kind. */
-const ARTIFACT_MENTION_ATTRIBUTES = [
-  "id",
-  "epicId",
-  "artifactId",
-  "artifactType",
-  "relPath",
-  "path",
-  "label",
-  "description",
-];
-
-function mentionAttrs(attrs: Record<string, unknown>): Record<string, unknown> {
-  const contextType = attrs["contextType"];
-  if (typeof contextType !== "string") return {};
-  const names = Object.hasOwn(MENTION_ATTRIBUTES, contextType)
-    ? MENTION_ATTRIBUTES[contextType]
-    : artifactKindFromMentionContextType(contextType) === null
-      ? undefined
-      : ARTIFACT_MENTION_ATTRIBUTES;
-  if (names === undefined) return {};
-  return { contextType, ...pick(attrs, names, isScalar) };
-}
-
-function pick(
-  attrs: Record<string, unknown>,
-  names: readonly string[],
-  accepts: (value: unknown) => boolean,
+function slashAttrs(
+  attrs: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
+  const valid = checked(attrs, FOCUSED_NODE_ATTRIBUTES["slashCommand"]);
+  const spelling = COMMAND_NAME_SPELLINGS.find((name) => {
+    const value = attrs?.[name];
+    return typeof value === "string" && value.length > 0;
+  });
   const kept: Record<string, unknown> = {};
-  for (const name of names) {
-    const value = attrs[name];
-    if (accepts(value)) kept[name] = value;
+  if (spelling !== undefined && spelling in valid) {
+    kept[spelling] = valid[spelling];
   }
+  if ("trigger" in valid) kept["trigger"] = valid["trigger"];
+  if ("kind" in valid) kept["kind"] = valid["kind"];
   return kept;
-}
-
-function isString(value: unknown): boolean {
-  return typeof value === "string";
-}
-
-function isNumber(value: unknown): boolean {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function isStringOrNull(value: unknown): boolean {
-  return value === null || typeof value === "string";
-}
-
-/** A value a chip attribute holds: a string, a number or a boolean. */
-function isScalar(value: unknown): boolean {
-  return (
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  );
 }
