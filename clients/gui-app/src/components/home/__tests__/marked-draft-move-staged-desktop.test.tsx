@@ -223,13 +223,12 @@ describe("a marked draft move through the hook", () => {
   }) => {
     const at = guardPhases(signal);
     landingMocks.imagePartition = SOURCE;
-    const bound = await openBoundLandingWindow(
-      signal,
-      ACCOUNT,
-      SOURCE,
-      null,
-      true,
-    );
+    const bound = await openBoundLandingWindow(signal, {
+      accountId: ACCOUNT,
+      windowId: SOURCE,
+      directory: null,
+      bindSends: true,
+    });
     const { desktop } = bound;
     const owned = ownedBy(bound, signal);
     try {
