@@ -10250,7 +10250,7 @@ describe("<ChatTile />", () => {
     expect(workspaceRpcTestState.prestartSettings).toHaveLength(1);
   });
 
-  it("a blank chat keeps an explicit Terminal login through an edit and cleared drafts", async () => {
+  it("a blank chat keeps an explicit local sign-in through an edit and cleared drafts", async () => {
     installSignedOutCodexAccounts();
     harnessCatalogTestState.harnesses = harnessCatalogTestState.harnesses.map(
       (row) =>
@@ -10262,7 +10262,7 @@ describe("<ChatTile />", () => {
           : row,
     );
     const first = await openHydratedChat(BLANK_CHAT);
-    await pickCodexAccount("Terminal account");
+    await pickCodexAccount("Local sign-in");
     const composer = getFocusedComposerControls();
     if (composer === null) {
       throw new Error("expected focused composer controls");

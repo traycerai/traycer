@@ -753,7 +753,7 @@ export interface AssistantTurnMeta {
    * disagreement is the whole point. `profileLabel` is the account the user
    * SELECTED; this is the credential the provider CLI actually USED, and a CLI
    * prefers an env key/token over its own signed-in store. When this is
-   * non-null the tooltip annotates the profile row, because "Terminal account"
+   * non-null the tooltip annotates the profile row, because "Local sign-in"
    * on its own would otherwise be a confident, wrong answer to "what ran this?"
    *
    * Read, never derived: the host stamps it on the turn record from the spawn

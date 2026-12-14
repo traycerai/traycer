@@ -144,13 +144,13 @@ describe("nested picker profile-dropdown keyboard ownership", () => {
 
     fireEvent.pointerDown(
       screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
+        name: "Claude profile: Local sign-in on this computer",
       }),
       { button: 0, ctrlKey: false },
     );
     const menu = await screen.findByRole("menu");
     const terminalProfile = screen.getByRole("menuitem", {
-      name: "Terminal account, Terminal",
+      name: "Local sign-in on this computer",
     });
     const workProfile = screen.getByRole("menuitem", { name: "Work" });
     terminalProfile.focus();
@@ -301,13 +301,13 @@ describe("real Radix DropdownMenu: disabled-row roving focus and dismissal", () 
 
     fireEvent.pointerDown(
       screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
+        name: "Claude profile: Local sign-in on this computer",
       }),
       { button: 0, ctrlKey: false },
     );
     const menu = await screen.findByRole("menu");
     const terminalProfile = screen.getByRole("menuitem", {
-      name: "Terminal account, Terminal",
+      name: "Local sign-in on this computer",
     });
     const workProfile = screen.getByRole("menuitem", {
       name: /Work.*Can't continue this session under Work\./,

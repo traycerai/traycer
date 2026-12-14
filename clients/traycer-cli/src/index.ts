@@ -3320,7 +3320,7 @@ function registerProfileCommands(program: Command): void {
     );
   const providerArgument = "Provider name: claude, codex, grok or antigravity";
   const profileArgument =
-    "'ambient' for the provider's own CLI login, or a managed profile id from 'traycer profile list'";
+    "'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'";
 
   withRunner(
     profile
@@ -3417,7 +3417,7 @@ function registerProfileCommands(program: Command): void {
     profile
       .command("remove")
       .description(
-        "Remove a managed profile and its stored sign-in. The ambient profile cannot be removed.",
+        "Remove a managed profile and its stored sign-in. The local sign-in cannot be removed.",
       )
       .argument("<provider>", providerArgument)
       .argument("<profile>", "Managed profile id from 'traycer profile list'")
@@ -3623,7 +3623,7 @@ function registerTaskCommands(program: Command): void {
       )
       .option(
         "--profile <ambient|id>",
-        "Provider profile: 'ambient' for the provider's CLI login, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'.",
+        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'.",
       )
       .option(
         "--idempotency-key <key>",
@@ -3674,15 +3674,15 @@ function registerAgentCommands(
     : "";
   const harnessHelp = `Harness id: ${AGENT_FACING_HARNESS_ID_LIST}`;
   const profileHelp =
-    "Provider profile: 'ambient' for the provider's CLI login, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'.";
   // Rate-limit reads and configuration resolve no last-used fallback - they
   // act on the one profile the caller names - so `--profile` is required there.
   const profileRequiredHelp =
-    "Provider profile: 'ambient' for the provider's CLI login, or a managed profile id from 'traycer agent list-profiles <harness>'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'.";
   // Fork inherits the source profile, so it cannot reuse create's
   // ambient-default wording.
   const forkProfileHelp =
-    "Provider profile: 'ambient' for the provider's CLI login, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to inherit the source agent's own profile.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to inherit the source agent's own profile.";
   const agent = program
     .command("agent")
     .description(
@@ -3886,7 +3886,7 @@ function registerAgentCommands(
       )
       .option(
         "--profile <ambient|id>",
-        "Provider profile whose models and service tiers to list. Omit to use the ambient login.",
+        "Provider profile whose models and service tiers to list. Omit to use the local sign-in.",
       ),
     (opts, args) =>
       buildAgentListHarnessModelsCommand({

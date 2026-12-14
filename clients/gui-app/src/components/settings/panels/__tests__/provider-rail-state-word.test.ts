@@ -134,17 +134,19 @@ describe("providerRailStateWord", () => {
     ).toBe("signed out");
   });
 
-  it("says own login for a signed-in terminal login, but never for Traycer", () => {
-    expect(providerRailStateWord(state({ auth: SIGNED_IN }))).toBe("own login");
+  it("says local sign-in for a signed-in terminal login, but never for Traycer", () => {
+    expect(providerRailStateWord(state({ auth: SIGNED_IN }))).toBe(
+      "local sign-in",
+    );
     expect(
       providerRailStateWord(state({ providerId: "traycer", auth: SIGNED_IN })),
     ).toBeNull();
   });
 
-  it("says own login for a saved login the tool reports as configured, on the provider or on the terminal login's row, but never for Traycer", () => {
+  it("says local sign-in for a saved login the tool reports as configured, on the provider or on the terminal login's row, but never for Traycer", () => {
     const configured = { ...SIGNED_IN, status: "configured" } as const;
     expect(providerRailStateWord(state({ auth: configured }))).toBe(
-      "own login",
+      "local sign-in",
     );
     expect(
       providerRailStateWord(
@@ -152,7 +154,7 @@ describe("providerRailStateWord", () => {
           profiles: [{ ...profile("ambient", "configured") }],
         }),
       ),
-    ).toBe("own login");
+    ).toBe("local sign-in");
     expect(
       providerRailStateWord(state({ providerId: "traycer", auth: configured })),
     ).toBeNull();

@@ -889,8 +889,8 @@ describe("testAccountLabel", () => {
   const labelFor: FallbackSettingsProfileLabel = (profileId) =>
     `Account ${profileId}`;
 
-  it("codex with no profile picked names the Terminal account", () => {
-    expect(testAccountLabel("codex", null, labelFor)).toBe("Terminal account");
+  it("codex with no profile picked names the Local sign-in", () => {
+    expect(testAccountLabel("codex", null, labelFor)).toBe("Local sign-in");
   });
 
   // `traycer` has no provider-CLI login concept at all
@@ -913,8 +913,8 @@ describe("testRows - account label for a winning match with no profile (D3)", ()
   // Falsification: return `null` instead of `TERMINAL_ACCOUNT_LABEL` in
   // `testAccountLabel`'s codex-with-no-provider-CLI branch check (i.e. treat
   // `profileId: null` on codex the same as on `traycer`) - `account` would
-  // then read `null` instead of "Terminal account".
-  it("a winning match with profileId null on a codex row shows the Terminal account", () => {
+  // then read `null` instead of "Local sign-in".
+  it("a winning match with profileId null on a codex row shows the Local sign-in", () => {
     const tier: TierGroup = group("flagship", [
       candidate("codex", "*sol*", "high"),
     ]);
@@ -934,7 +934,7 @@ describe("testRows - account label for a winning match with no profile (D3)", ()
       catalog: catalogFixture(new Map([["codex", codexModels]])),
       labelFor: LABEL_FOR,
     });
-    expect(rows[0].account).toBe("Terminal account");
+    expect(rows[0].account).toBe("Local sign-in");
   });
 });
 
