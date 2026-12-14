@@ -16,6 +16,7 @@ import {
   freshLandingMirrorState,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { collectDraftMirrorDirtyWrites } from "@/lib/drafts/draft-mirror-coordinator";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
@@ -81,6 +82,7 @@ import {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type {
   DesktopJsonValue,
+  DesktopPerWindowLandingDraft,
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
@@ -377,16 +379,141 @@ describe("useLandingDraftStore", () => {
     );
   });
 
+  it("applies a surviving recovery upgrade in a removal notice and still restores only missing drafts", () => {
+    const fallbackContent = textContent("fallback while recovery is pending");
+    const recoveredContent = textContent("recovered content");
+    const survivor = {
+      id: "survivor",
+      content: desktopTextContent("fallback while recovery is pending"),
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+      closed: null,
+    };
+    const delivered = {
+      ...survivor,
+      id: "delivered",
+      content: desktopTextContent("delivered"),
+    };
+    const recovered = {
+      ...survivor,
+      content: desktopTextContent("recovered content"),
+      lastTouchedAt: 2,
+    };
+    const restoredIfMissing = {
+      ...survivor,
+      id: "restore-if-missing",
+      content: desktopTextContent("returned draft"),
+    };
+
+    applyLandingDraftDesktopProjection(
+      emptyWindowSnapshot({
+        landingDrafts: [survivor, delivered],
+        activeLandingDraftId: survivor.id,
+      }),
+    );
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === survivor.id)?.content,
+    ).toEqual(fallbackContent);
+
+    const recoveryUpgrade = {
+      token: "recovery-token",
+      previousFingerprint: landingDraftContentFingerprint(fallbackContent),
+      fingerprint: landingDraftContentFingerprint(recoveredContent),
+    };
+    applyLandingDraftDesktopProjection(
+      emptyWindowSnapshot({
+        landingDrafts: [recovered, restoredIfMissing],
+        landingDraftsRemoved: [delivered.id],
+        landingDraftsRestored: [restoredIfMissing.id],
+        landingDraftsRestoredIfMissing: true,
+        landingRecoveryUpgrades: { [survivor.id]: recoveryUpgrade },
+      }),
+    );
+
+    const drafts = useLandingDraftStore.getState().drafts;
+    expect(drafts.find(({ id }) => id === delivered.id)).toBeUndefined();
+    expect(drafts.find(({ id }) => id === survivor.id)?.content).toEqual(
+      recoveredContent,
+    );
+    expect(
+      drafts.find(({ id }) => id === restoredIfMissing.id)?.content,
+    ).toEqual(textContent("returned draft"));
+  });
+
+  it.each(["edited", "fingerprint-mismatched"] as const)(
+    "does not replace a surviving fallback that is %s",
+    async (caseKind) => {
+      const fallbackContent = textContent("fallback content");
+      const recoveredContent = textContent("recovered content");
+      const survivor = {
+        id: "survivor",
+        content: desktopTextContent("fallback content"),
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        workspace: null,
+        closed: null,
+      };
+      const delivered = { ...survivor, id: "delivered" };
+      const projection = caseKind === "edited" ? projectToMainWindow() : null;
+      applyLandingDraftDesktopProjection(
+        emptyWindowSnapshot({ landingDrafts: [survivor, delivered] }),
+      );
+
+      const expectedContent =
+        caseKind === "edited" ? textContent("local edit") : fallbackContent;
+      if (projection !== null) {
+        useLandingDraftStore
+          .getState()
+          .setDraftContent(survivor.id, expectedContent, null);
+        const edited = useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === survivor.id);
+        expect(edited?.localContentEditId).toBeDefined();
+        await projection.saved();
+      }
+
+      const previousFingerprint = landingDraftContentFingerprint(
+        caseKind === "edited" ? expectedContent : textContent("other fallback"),
+      );
+      applyLandingDraftDesktopProjection(
+        emptyWindowSnapshot({
+          landingDrafts: [
+            { ...survivor, content: desktopTextContent("recovered content") },
+          ],
+          landingDraftsRemoved: [delivered.id],
+          landingRecoveryUpgrades: {
+            [survivor.id]: {
+              token: "recovery-token",
+              previousFingerprint,
+              fingerprint: landingDraftContentFingerprint(recoveredContent),
+            },
+          },
+        }),
+      );
+
+      const drafts = useLandingDraftStore.getState().drafts;
+      expect(drafts.find(({ id }) => id === delivered.id)).toBeUndefined();
+      expect(drafts.find(({ id }) => id === survivor.id)?.content).toEqual(
+        expectedContent,
+      );
+    },
+  );
+
   describe("a New task or New factory draft stays on this device", () => {
     const INTRO: LandingDraftIntro = {
-      kind: "factory",
+      kind: "task",
       environment: {
         id: "personal",
         bucket: "personal",
         ownerId: null,
         hostId: null,
       },
-      badgeColor: "green",
+      badgeColor: null,
       openedAt: 5,
       accountId: "user-1",
       hostId: HOST_A,
@@ -402,6 +529,12 @@ describe("useLandingDraftStore", () => {
       return useLandingDraftStore
         .getState()
         .drafts.find((draft) => draft.id === draftId)?.intro;
+    }
+
+    function draftOf(draftId: string): LandingDraftTab | undefined {
+      return useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
     }
 
     function storedIds(key: string): unknown {
@@ -708,6 +841,107 @@ describe("useLandingDraftStore", () => {
       expect(
         collectUnadoptedLandingDrafts().map((draft) => draft.id),
       ).not.toContain("both");
+    });
+
+    it("a draft saved as a New factory comes back after a reload as a New task, its environment and the rest kept", async () => {
+      const saved = { ...INTRO, kind: "factory", badgeColor: "green" };
+      const row = {
+        id: "old-factory",
+        content: TYPED,
+        selection: null,
+        lastTouchedAt: 1,
+        settings: HAIKU_SETTINGS,
+        composerMode: "chat",
+      };
+      window.localStorage.setItem(
+        LANDING_DRAFT_PERSIST_KEY,
+        JSON.stringify({
+          state: { drafts: [{ ...row, intro: saved }], activeDraftId: null },
+          version: 1,
+        }),
+      );
+
+      await useLandingDraftStore.persist.rehydrate();
+
+      expect(introOf("old-factory")).toEqual(INTRO);
+      expect(draftOf("old-factory")).toMatchObject({
+        content: TYPED,
+        settings: HAIKU_SETTINGS,
+      });
+    });
+
+    it("a draft saved as a New factory in its own key comes back as a New task", async () => {
+      const saved = { ...INTRO, kind: "factory", badgeColor: "green" };
+      const row = {
+        id: "old-factory",
+        content: TYPED,
+        selection: null,
+        lastTouchedAt: 1,
+        settings: HAIKU_SETTINGS,
+        composerMode: "chat",
+      };
+      window.localStorage.setItem(
+        DEVICE_ONLY_KEY,
+        JSON.stringify([{ ...row, intro: saved }]),
+      );
+
+      await useLandingDraftStore.persist.rehydrate();
+
+      expect(introOf("old-factory")).toEqual(INTRO);
+      expect(draftOf("old-factory")).toMatchObject({
+        content: TYPED,
+        settings: HAIKU_SETTINGS,
+      });
+    });
+
+    it("a New factory marker in another window's projection comes back as a New task", () => {
+      const saved: DesktopJsonValue = {
+        kind: "factory",
+        environment: {
+          id: INTRO.environment.id,
+          bucket: INTRO.environment.bucket,
+          ownerId: INTRO.environment.ownerId,
+          hostId: INTRO.environment.hostId,
+        },
+        badgeColor: "green",
+        openedAt: INTRO.openedAt,
+        accountId: INTRO.accountId,
+        hostId: INTRO.hostId,
+      };
+      const row: DesktopPerWindowLandingDraft = {
+        id: "projected-factory",
+        content: null,
+        selection: null,
+        lastTouchedAt: 1,
+        settings: {
+          ultracode: false,
+          harnessId: "claude",
+          model: "haiku",
+          permissionMode: "supervised",
+          reasoningEffort: null,
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        },
+        workspace: null,
+        closed: null,
+        deviceOnly: { content: desktopTextContent("Hello"), intro: saved },
+      };
+      setLandingDraftDesktopProjectionBridge(null);
+
+      applyLandingDraftDesktopProjection({
+        epicTabs: [],
+        activeTabId: null,
+        canvasByTabId: {},
+        landingDrafts: [row],
+        activeLandingDraftId: null,
+      });
+
+      expect(introOf("projected-factory")).toEqual(INTRO);
+      expect(draftOf("projected-factory")).toMatchObject({
+        content: TYPED,
+        settings: HAIKU_SETTINGS,
+      });
     });
 
     it("comes back after a reload with its marker; a marker that does not read as one is dropped and its draft kept", async () => {

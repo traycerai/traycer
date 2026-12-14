@@ -143,19 +143,6 @@ test.describe("phone", () => {
   });
 });
 
-// A new factory's greeting card on the first screen: its choices end with
-// "Something else". On a phone the greeting takes every row above the
-// composer, as it does from md up, and the composer keeps its own height at
-// the bottom. Before, a phone gave the composer's row 1.4fr of the free
-// height: the card was cut after its first choice in a short inner scroll box
-// while the space under the composer stayed empty. A new task opens on the start
-// page instead (see "a new task" below), so the fixture marks its first page as a factory.
-const LAST_CHOICE = "Something else";
-const GREETING = "Hey Row, a factory keeps doing";
-const QUESTION = "What should this factory keep doing?";
-const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
-const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
-
 interface Rect {
   readonly top: number;
   readonly bottom: number;
@@ -168,91 +155,7 @@ async function rectOfLocator(target: Locator): Promise<Rect> {
   return { top: box.y, bottom: box.y + box.height, height: box.height };
 }
 
-function expectNear(actual: number, expected: number): void {
-  expect(Math.abs(actual - expected)).toBeLessThanOrEqual(2);
-}
-
-async function openGreeting(page: Page): Promise<void> {
-  await page.goto(`${fixture("landing-draft-surface-cap")}?intro=factory`);
-  await expect(page.locator(VISIBLE).getByText(LAST_CHOICE)).toBeAttached();
-  await expect(page.locator(EDITOR)).toBeVisible();
-  await nextFrames(page, 4);
-}
-
-async function shot(page: Page, name: string): Promise<void> {
-  if (SHOTS_DIR === undefined) return;
-  await page.screenshot({ path: `${SHOTS_DIR}/${name}.png` });
-}
-
-for (const width of [360, 390] as const) {
-  const height = width === 360 ? 640 : 844;
-  test.describe(`phone ${String(width)} wide`, () => {
-    test.use({
-      viewport: { width, height },
-      isMobile: true,
-      hasTouch: true,
-      deviceScaleFactor: 1,
-    });
-
-    test("a new factory's greeting card's last choice is reachable above the composer", async ({
-      page,
-    }) => {
-      await openGreeting(page);
-      await shot(page, `fix1-${SIDE}-${String(width)}`);
-      const choice = page.locator(VISIBLE).getByText(LAST_CHOICE);
-      // The card's question is in view at the start, on the short phone too:
-      // the old grid left it a sliver above the composer.
-      await expect(page.locator(VISIBLE).getByText(QUESTION)).toBeInViewport({
-        ratio: 1,
-      });
-      // 390x844 shows the whole card; 360x640 is short, and reaches the last
-      // choice by scrolling the card.
-      if (width === 360) await choice.scrollIntoViewIfNeeded();
-
-      await expect(choice).toBeInViewport({ ratio: 1 });
-      const composer = await rectOfLocator(page.locator(COMPOSER));
-      expect((await rectOfLocator(choice)).bottom).toBeLessThanOrEqual(
-        composer.top,
-      );
-    });
-
-    test("a new factory's composer sits at the bottom with no empty band under it", async ({
-      page,
-    }) => {
-      await openGreeting(page);
-
-      const composer = await readComposerBox(page);
-      // What is under the composer is its own picker row: well short of the
-      // 200-330px band the old grid left empty.
-      expect(height - composer.bottom).toBeLessThanOrEqual(100);
-    });
-  });
-}
-
-test.describe("desktop", () => {
-  test.use({ viewport: DESKTOP });
-
-  test("a new factory's greeting and the composer keep their places", async ({
-    page,
-  }) => {
-    await openGreeting(page);
-    const greeting = await rectOfLocator(
-      page.locator(VISIBLE).getByText(GREETING),
-    );
-    const choice = await rectOfLocator(
-      page.locator(VISIBLE).getByText(LAST_CHOICE),
-    );
-    const composer = await rectOfLocator(page.locator(COMPOSER));
-    expectNear(greeting.top, 133);
-    expectNear(greeting.height, 48);
-    expectNear(choice.top, 439);
-    expectNear(choice.bottom, 463);
-    expectNear(composer.top, 632);
-    expectNear(composer.bottom, 800);
-  });
-});
-
-// A new task (any draft not marked as a factory) opens on the start page: the
+// A new task opens on the start page: the
 // time-of-day hero above the box. From md up the grid gives the hero row and
 // the composer row one equal share (`1fr` each) of the page below the top
 // notices, so the composer's row starts at the middle of that area. The
@@ -301,9 +204,6 @@ async function openStartPage(page: Page): Promise<void> {
   await expect(page.locator(EDITOR)).toBeVisible();
   await expect(page.locator(`${VISIBLE} ${HERO}`)).toBeVisible();
   await nextFrames(page, 4);
-  await expect(
-    page.locator(VISIBLE).getByTestId("intro-draft-hero"),
-  ).toHaveCount(0);
   await expect(page.locator(COMPOSER)).toHaveAttribute(
     "data-composer-placement",
     "top",
@@ -451,17 +351,6 @@ for (const [label, size, mobile] of [
       // Typing continues from the end of the words.
       await page.keyboard.type("X");
       await expect(editor).toHaveText(`${FACTORY_IDEA_TEXT}X`);
-    });
-
-    test("is not offered on a new factory", async ({ page }) => {
-      await page.goto(`${fixture("landing-draft-surface-cap")}?intro=factory`);
-      await expect(page.locator(EDITOR)).toBeVisible();
-      await expect(
-        page.locator(VISIBLE).getByTestId("intro-draft-hero"),
-      ).toBeVisible();
-      await nextFrames(page, 4);
-
-      await expect(page.locator(IDEAS)).toHaveCount(0);
     });
   });
 }

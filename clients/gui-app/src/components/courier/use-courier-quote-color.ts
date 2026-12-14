@@ -74,14 +74,17 @@ function inSrgbGamut([r, g, b]: readonly [number, number, number]): boolean {
   return r >= 0 && r <= 1 && g >= 0 && g <= 1 && b >= 0 && b <= 1;
 }
 
-function clampLightnessToHex(
-  normalizedHex: string,
-  L0: number,
-  C0: number,
-  cosH: number,
-  sinH: number,
-  targetL: number,
-): string {
+/** A mascot colour as its lowercase hex and its OKLCH lightness, chroma and hue. */
+interface OklchSource {
+  readonly normalizedHex: string;
+  readonly L0: number;
+  readonly C0: number;
+  readonly cosH: number;
+  readonly sinH: number;
+}
+
+function clampLightnessToHex(source: OklchSource, targetL: number): string {
+  const { normalizedHex, L0, C0, cosH, sinH } = source;
   if (targetL === L0) return normalizedHex;
   if (C0 === 0) {
     const rgb = oklabToLinearSrgb(targetL, 0, 0);
@@ -120,23 +123,10 @@ export function courierQuoteColorPair(hex: string): CourierQuoteColorPair {
   const C0 = Math.hypot(a0, b0);
   const cosH = C0 === 0 ? 0 : a0 / C0;
   const sinH = C0 === 0 ? 0 : b0 / C0;
+  const source: OklchSource = { normalizedHex: key, L0, C0, cosH, sinH };
   const pair: CourierQuoteColorPair = {
-    light: clampLightnessToHex(
-      key,
-      L0,
-      C0,
-      cosH,
-      sinH,
-      Math.min(L0, LIGHT_MAX_L),
-    ),
-    dark: clampLightnessToHex(
-      key,
-      L0,
-      C0,
-      cosH,
-      sinH,
-      Math.max(L0, DARK_MIN_L),
-    ),
+    light: clampLightnessToHex(source, Math.min(L0, LIGHT_MAX_L)),
+    dark: clampLightnessToHex(source, Math.max(L0, DARK_MIN_L)),
   };
   PAIR_CACHE.set(key, pair);
   if (PAIR_CACHE.size > MAX_CACHE) {

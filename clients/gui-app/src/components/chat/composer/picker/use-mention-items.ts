@@ -433,6 +433,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicAttachedRoots,
       github: emptyGithubContext,
       recentPicks: EMPTY_RECENT_PICKS,
+      hostCount: 0,
     }),
     [currentEpicId, emptyGithubContext, epicAttachedRoots, mentionRoots, query],
   );
@@ -453,6 +454,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicAttachedRoots,
       github: emptyGithubContext,
       recentPicks: EMPTY_RECENT_PICKS,
+      hostCount: 0,
     }),
     [
       currentEpicId,
@@ -568,6 +570,15 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     );
   }, [enrichedRemoteEpicEntries, localEpicSuggestions]);
 
+  const mentionHostDirectory = useHostDirectoryListQuery(active);
+  const mentionHosts = useMemo(
+    () =>
+      (mentionHostDirectory.data ?? [])
+        .filter((host) => host.kind !== "pool")
+        .map((host) => ({ hostId: host.hostId, label: host.label })),
+    [mentionHostDirectory.data],
+  );
+
   const resolvedContext = useMemo<ComposerMentionProviderContext>(
     () => ({
       roots: mentionRoots,
@@ -587,6 +598,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicAttachedRoots,
       github: github.context,
       recentPicks,
+      hostCount: mentionHosts.length,
     }),
     [
       currentEpicId,
@@ -598,6 +610,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicEntries,
       epicRequests.length,
       github.context,
+      mentionHosts.length,
       mentionRoots,
       query,
       recentPicks,
@@ -614,14 +627,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     [active, resolvedContext, step],
   );
 
-  const mentionHostDirectory = useHostDirectoryListQuery(active);
-  const mentionHosts = useMemo(
-    () =>
-      (mentionHostDirectory.data ?? [])
-        .filter((host) => host.kind !== "pool")
-        .map((host) => ({ hostId: host.hostId, label: host.label })),
-    [mentionHostDirectory.data],
-  );
   const stepEntries = useHostMentionEntries(step, query, liveStepEntries, {
     hosts: mentionHosts,
     answered: !mentionHostDirectory.isPending && !mentionHostDirectory.isError,

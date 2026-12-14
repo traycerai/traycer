@@ -900,15 +900,13 @@ in local component state and direct requests. Team query caches include the
 signed-in viewer's identity. Generic item mutations also retain environmentId
 in their variables so paused-save status belongs to the picked team.
 
-Live facts, native skills and file previews use `useTeamViewingHost()`: an
+Live facts, native MCP lists and file previews use `useTeamViewingHost()`: an
 explicit reachable host registered to that team, or no host. The window's own
 host (`useEffectiveHostId()`) counts as reachable whenever the team's list
 holds it, since the cloud's flag lapses for a desktop host that is not
 relay-attached. Picking it does
-not activate or wake it. Configuration Skills and the guide read the team's
-room through its serving tier without requiring a viewing host. Skill previews
-and file edits require the named viewing host; removal and provider switches
-use the configuration's serving tier. Writes capture the team id and check the
+not activate or wake it. The guide reads the team's room through its serving
+tier without requiring a viewing host. Writes capture the team id and check the
 required method capability at dispatch. Host-local writes refuse a host that
 no longer serves that team. The page refreshes the host list without reading
 native skills back from that host.
@@ -919,8 +917,8 @@ Host-source panels preserve their existing behavior.
 Providers, on cloud-backed Personal or a team, lists every provider in the
 rail from `lg` up. Below `lg` that rail is one full-width `SettingsMasterSelect`
 labelled **Provider**. The header does not link to Secrets, and the pane has
-no keys list. Tabs are **Plans & limits**, **Env**, **MCP**, **Skills**, and
-**Pack version** when the provider has pack ids. A rate-limit card with no
+no keys list. Tabs are **Plans & limits**, **Env**, **MCP**, and **Pack
+version** when the provider has pack ids. A rate-limit card with no
 linked plan shows no empty-state sentence. Profiles is one **Profile** picker
 under
 **Profiles**; the selected profile's account name stays under it, and Use is a
@@ -1084,42 +1082,31 @@ full name on hover; a provider tab's tool names still wrap. Reading never
 changes a toggle. Each provider keeps its existing cache and discovery polling.
 Add (`mcp-server-dialog.tsx`) writes `mcpServers.put@1.1`; a remote server's
 Secret is picked from the configuration's secrets or typed, and a command
-server is refused one. An h2 **Skills** sits on the skills list with **Check
-for updates** beside it, and is absent when the list is empty and there is
-nothing to check. Skill name, the skill folder archive, the archive-size
-sentence, and
-Add a skill sit under the list. Import from source sits with them and opens the
-existing import sheet. The page (`environment-skills.tsx`) lists the
-configuration's room through its serving tier
-(`environment.configuration.skills.list`), with the providers that use each
-("Built-in" before them for Traycer's own; the configuration's own carry no
-source word). A pool build uses the pool requester's readiness, cache and
-capabilities even with no selected or viewing host. Preview or Edit needs a
-viewing host; Remove and provider switches use the configuration's serving tier.
-A built-in is only switched off per provider. On a provider's Skills tab and in
-the skill's dialog, where sources mix, a configuration's own skill is named by
-the configuration ("Personal" or the team's name). Remove asks first, naming
-where the entry goes from; a server's confirm also says whether its secret stays
-on Secrets (picked) or is deleted with it (added with the server,
-`credential.owned`).
+server is refused one. Remove asks first, naming where the server goes from,
+and says whether its secret stays on Secrets (picked) or is deleted with it
+(added with the server, `credential.owned`).
 
-Each provider keeps its MCP and Skills tabs (`tabsForView` no longer drops
-them). On Personal or a team they switch the configuration's servers and
-skills for that provider (an MCP server's `offFor`, a skill's
-`skills.setProviders`, drawn disabled with a line until the serving host
-negotiates it) and list, under "On <host> only · not shared", what the
-provider holds on the viewing host by itself, at global scope and in each
-project and worktree this client opened there (`on-host-only-entries.tsx`),
-each with where it lives and "Add to <name>". A refused Add shows the host's
-own words beside the button, here and on a Local row; only a failed send
-toasts. On a
-Local row they are the computer's own tabs, whole. The page's words live in
+The Skills page (`skill-store/skills-settings-page.tsx`) has two tabs, Skills
+and Deleted, both read from the team's skill store through the shell's
+`skillsRequest`, so neither needs a computer.
+
+Each provider keeps its MCP tab. On Personal or a team it switches the
+configuration's servers for that provider (an MCP server's `offFor`) and lists,
+under "On <host> only · not shared", what the provider holds on the viewing
+host by itself, at global scope and in each project and worktree this client
+opened there (`on-host-only-entries.tsx`), each with where it lives and "Add to
+<name>". A refused Add shows the host's own words beside the button, here and
+on a Local row; only a failed send toasts. On a team, and on Personal read from
+the cloud, a provider has no Skills tab: the configuration's skills are on its
+Skills page. On Personal read through the window's computer that runs it, a
+provider's Skills tab is that computer's own list, as on a Local row, where the
+provider's tabs are the computer's own, whole. The page's words live in
 `mcp-skills-copy.ts`.
 
 On a Local row's host tabs, a Personal entry the host passes on only Remove and an MCP server's tool
-switches; everything else is changed in Settings ▸ Personal, so the MCP server switch
-and a skill's edit and update are held off with "Change this in Settings ▸ Personal."
-(`usePersonalEntryApplied`, `PERSONAL_ENTRY_LOCKED_TEXT`). Remove there is the
+switches. The MCP server switch is held off with "Change this in Settings ▸ Personal."
+(`usePersonalEntryApplied`, `PERSONAL_ENTRY_LOCKED_TEXT`); a skill applied from
+Personal's old settings has no Edit or Update and no note. Remove there is the
 item's delete, so its confirmation asks "Remove “<name>” from every provider on
 every host?" (`personalRemoveText`); a local entry's keeps its own config or disk
 text.
@@ -1154,10 +1141,9 @@ holds and one action: Variables and shells "Variables are plain values every
 computer and sandbox running Personal gets."; MCP servers "MCP servers give agents tools." with
 Add a server, and under it, while a provider holds servers on this computer
 that Personal does not, "1 server on this computer only, not in Personal ·
-See it on <Provider> ▸ MCP" (`OnHostOnlyServersLine`); Skills "Skills give agents instructions for a kind of task."
-with Add a skill (Secrets: see Personal ▸ Secrets below). A desktop server or skill
-added here stays on this host until Add to Personal, so neither empty state
-claims "on every host". Four words carry these pages: Personal, secret,
+See it on <Provider> ▸ MCP" (`OnHostOnlyServersLine`) (Secrets: see Personal ▸
+Secrets below). A desktop server added here stays on this host until Add to
+Personal, so its empty state does not claim "on every host". Four words carry these pages: Personal, secret,
 variable and host. "Environment", "binding" and "placeholder" appear in no
 desktop string a person reads; a value a shell provides is a "shell
 variable". The one exception is the auto-mode policy file's own

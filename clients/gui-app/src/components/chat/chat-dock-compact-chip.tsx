@@ -220,6 +220,11 @@ interface ChatDockCompactChipProps {
   readonly expanded: boolean;
   /** The attached panel's DOM id while this pill is open, else `null`. */
   readonly controls: string | null;
+  /**
+   * `segment` inside the dock's one joined pill, which draws the outline the
+   * segments share; `pill` standing on its own with an outline of its own.
+   */
+  readonly variant: "pill" | "segment";
   readonly testId: string;
   readonly onClick: () => void;
 }
@@ -243,6 +248,40 @@ function pulseAttribute(
 ): string | undefined {
   if (!pulsing) return undefined;
   return failure ? "failure" : "true";
+}
+
+/**
+ * A chip standing on its own: the artifact's `.dchip` (A13), spelled in the
+ * same vocabulary the composer toolbar's chips use (`toolbar-buttons.tsx`):
+ * one bordered material on the app's own background, `hover` and
+ * `focus-visible` landing on `accent`, a `scale-97` press that reduced motion
+ * cancels. It counts a thing rather than opening a menu, so it is round.
+ */
+function chipPillClass(
+  expanded: boolean,
+  tone: ChatDockCompactChipProps["tone"],
+): string {
+  return cn(
+    "h-6 rounded-full border border-border bg-background hover:bg-accent focus-visible:bg-accent active:scale-97 motion-reduce:active:scale-100",
+    // The pressed state has to read against a BORDER, not only against the
+    // page: on a bordered pill a fill alone reads as a hover that stuck.
+    expanded && "border-foreground/25 bg-accent text-foreground",
+    tone === "failure" && "border-destructive/40",
+    tone === "failure" && expanded && "border-destructive/60",
+  );
+}
+
+/**
+ * One segment of the joined pill, which owns the outline and the hairlines
+ * between segments: no border of its own, the pill's full height, and the
+ * pressed segment filled as the tab whose list is open below it. No press
+ * scale, which would pull the segment away from the hairlines either side.
+ */
+function chipSegmentClass(expanded: boolean): string {
+  return cn(
+    "h-7 hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-inset",
+    expanded && "bg-foreground/8 text-foreground hover:bg-foreground/8",
+  );
 }
 
 /**
@@ -300,27 +339,19 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
         aria-controls={props.controls ?? undefined}
         data-testid={props.testId}
         data-chat-dock-chip
+        data-chip-segment={props.variant === "segment" ? "" : undefined}
         data-pulse={pulseAttribute(pulse.pulsing, failurePulse)}
         onAnimationEnd={() => {
           setPulse((current) => ({ token: current.token, pulsing: false }));
         }}
         onClick={props.onClick}
         className={cn(
-          // The artifact's `.dchip` (A13), spelled in the same vocabulary the
-          // composer toolbar's chips now use (`toolbar-buttons.tsx`): one
-          // bordered material on the app's own background, `hover` and
-          // `focus-visible` landing on `accent`, a `scale-97` press that
-          // reduced motion cancels. A dock chip is the round one - it counts a
-          // thing rather than opening a menu - so it is a pill, not a square.
-          "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 text-ui-xs whitespace-nowrap outline-none transition-[background-color,border-color,color,transform] duration-120 ease-out",
-          "text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 active:scale-97",
-          "motion-reduce:transition-none motion-reduce:active:scale-100",
-          // The pressed state has to read against a BORDER, not only against
-          // the page: a fill alone is what made the borderless chip's toggle
-          // legible, and on a bordered pill it reads as a hover that stuck.
-          props.expanded && "border-foreground/25 bg-accent text-foreground",
-          props.tone === "failure" && "border-destructive/40",
-          props.tone === "failure" && props.expanded && "border-destructive/60",
+          "inline-flex shrink-0 items-center gap-1.5 px-2.5 text-ui-xs whitespace-nowrap outline-none transition-[background-color,border-color,color,transform] duration-120 ease-out",
+          "text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
+          "motion-reduce:transition-none",
+          props.variant === "pill"
+            ? chipPillClass(props.expanded, props.tone)
+            : chipSegmentClass(props.expanded),
         )}
       >
         {props.icon}

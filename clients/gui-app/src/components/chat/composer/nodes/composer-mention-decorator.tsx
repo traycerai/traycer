@@ -1,7 +1,5 @@
-import {
-  MentionOpenButton,
-  mentionTarget,
-} from "@/components/chat/mention-open-button";
+import { MentionOpenButton } from "@/components/chat/mention-open-button";
+import { mentionTarget } from "@/components/chat/mention-target";
 import {
   Bot,
   CircleDot,

@@ -210,4 +210,43 @@ describe("<FrameCommentPins />", () => {
       ).toBeNull();
     });
   });
+
+  // Pins step down only from a pin already on their spot: threads on two
+  // different elements keep their own corners.
+  it("leaves pins on different elements where their elements are", async () => {
+    const bridge = createBridge(ON_SCREEN_BOX);
+    const boxByTid = new Map<string, CanvasBox>([
+      ["open-tid", ON_SCREEN_BOX],
+      ["resolved-tid", { x: 300, y: 200, width: 40, height: 20 }],
+    ]);
+    vi.spyOn(bridge, "elementBox").mockImplementation((locator) =>
+      Promise.resolve(
+        "tid" in locator ? (boxByTid.get(locator.tid) ?? null) : null,
+      ),
+    );
+    render(
+      <FrameCommentPins
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifactType="html"
+        ordered={ordered}
+        threads={[openThread, resolvedThread]}
+        source={SOURCE}
+        bridge={bridge}
+        frame={document.createElement("iframe")}
+        onActivate={() => undefined}
+      />,
+    );
+    act(() => {
+      useCommentThreadsStore.getState().setActiveThread(EPIC_ID, "resolved");
+    });
+
+    const first = await screen.findByRole("button", { name: "Open comment 1" });
+    const second = await screen.findByRole("button", {
+      name: "Open comment 2",
+    });
+
+    expect(first.style.top).toBe("calc(50px + 0rem)");
+    expect(second.style.top).toBe("calc(200px + 0rem)");
+  });
 });

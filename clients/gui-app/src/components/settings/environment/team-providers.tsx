@@ -76,7 +76,6 @@ import {
   type AnsweredProfileRecords,
 } from "./account-profile-rows";
 import { ProviderRowDetails } from "@/components/settings/details/provider-row-details";
-import { EnvironmentProviderSkillsTab } from "./environment-skills";
 import {
   cloudProviderStanding,
   teamProviderStateWord,
@@ -422,7 +421,6 @@ function TeamProvidersView(props: {
                 <TabsTrigger value="plans">Plans & limits</TabsTrigger>
                 <TabsTrigger value="env">Env</TabsTrigger>
                 <TabsTrigger value="mcp">MCP</TabsTrigger>
-                <TabsTrigger value="skills">Skills</TabsTrigger>
                 {packIds.length > 0 ? (
                   <TabsTrigger value="pack">Pack version</TabsTrigger>
                 ) : null}
@@ -493,9 +491,6 @@ function TeamProvidersView(props: {
               </TabsContent>
               <TabsContent value="mcp">
                 <EnvironmentProviderMcpTab providerId={providerId} />
-              </TabsContent>
-              <TabsContent value="skills">
-                <EnvironmentProviderSkillsTab providerId={providerId} />
               </TabsContent>
               <TabsContent value="pack" className="flex flex-col gap-3">
                 {packIds.map((id) => (

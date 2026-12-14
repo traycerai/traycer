@@ -89,7 +89,7 @@ const TEAM_OWNER = { kind: "team", id: "org-acme", name: "acme" };
 const USER_OWNER = { kind: "user", id: "user-a" };
 
 function taskSpec(environment: IntroDraftEnvironment): IntroDraftSpec {
-  return { kind: "task", environment, badgeColor: null };
+  return { environment };
 }
 
 const unregisters: Array<() => void> = [];

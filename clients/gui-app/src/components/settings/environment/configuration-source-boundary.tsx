@@ -1,11 +1,4 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
@@ -226,9 +219,7 @@ export function ConfigurationSourceBoundary(props: {
           {lines.above}
         </p>
       )}
-      <PlacedReadOnlyLineContext.Provider value={lines.placed}>
-        {props.children}
-      </PlacedReadOnlyLineContext.Provider>
+      {props.children}
     </ConfigurationSourceContext.Provider>
   );
 }
@@ -237,14 +228,13 @@ export function ConfigurationSourceBoundary(props: {
  * What the boundary says about a configuration the person may not change.
  * `readFailed`: a failed re-read made a team role unknown, which is said with
  * its Retry, not as a claim that the person can only see; writes stay fenced
- * until the role is read again. Otherwise the read-only line, drawn `above`
- * the page, or `placed` for a page that draws it itself: Skills, under
- * Built-in alone ({@link BuiltInReadOnlyLine}).
+ * until the role is read again. Otherwise the read-only line is drawn above
+ * pages whose controls follow the configuration role. Skills uses the store's
+ * authority instead.
  */
 interface AuthorityLines {
   readonly readFailed: boolean;
   readonly above: string | null;
-  readonly placed: string | null;
 }
 
 function authorityLinesOf(
@@ -254,7 +244,7 @@ function authorityLinesOf(
   readFailed: boolean,
   label: string,
 ): AuthorityLines {
-  const none = { readFailed: false, above: null, placed: null };
+  const none = { readFailed: false, above: null };
   if (source.kind !== "pool") return none;
   if (section === "providers" && canManageTeamProviderAccounts(source))
     return none;
@@ -262,24 +252,8 @@ function authorityLinesOf(
     return none;
   if (readFailed && source.configuration === "team")
     return { ...none, readFailed: true };
-  const line = seeButNotChangeLine(label);
-  return section === "skills"
-    ? { ...none, placed: line }
-    : { ...none, above: line };
-}
-
-/** The boundary's read-only line for a page that places it, else null. */
-const PlacedReadOnlyLineContext = createContext<string | null>(null);
-
-/**
- * The Skills page's read-only line, in its Built-in tab. Only Built-in's
- * controls follow the configuration role; Skills and Deleted offer what the
- * skill store lets the person do, which a Viewer's role does not decide.
- */
-export function BuiltInReadOnlyLine(): ReactNode {
-  const line = useContext(PlacedReadOnlyLineContext);
-  if (line === null) return null;
-  return <p className="text-ui-sm text-muted-foreground">{line}</p>;
+  if (section === "skills") return none;
+  return { ...none, above: seeButNotChangeLine(label) };
 }
 
 /** The invitation a picked team has, where it is a team and has one. */

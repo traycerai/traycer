@@ -499,6 +499,34 @@ describe("the + of a section in the phone's drawer", () => {
     expect(useMobileNavStore.getState().open).toBe(false);
   });
 
+  it("opens a new task under the team whose + was pressed", async () => {
+    await renderListInDrawer();
+
+    fireEvent.click(screen.getByRole("button", { name: "New task in acme" }));
+
+    expect(useLandingDraftStore.getState().drafts.at(-1)?.intro).toMatchObject({
+      kind: "task",
+      environment: {
+        id: TEAM.environmentId,
+        bucket: "team",
+        ownerId: TEAM.ownerId,
+      },
+    });
+  });
+
+  it("opens a new task under the computer whose group's + was pressed", async () => {
+    await renderListInDrawer();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "New task in Ada's Mac" }),
+    );
+
+    expect(useLandingDraftStore.getState().drafts.at(-1)?.intro).toMatchObject({
+      kind: "task",
+      environment: { id: `local:${HOST_A}`, bucket: "local", hostId: HOST_A },
+    });
+  });
+
   it("closes it also when the draft opened is the one already shown", async () => {
     await renderListInDrawer();
     fireEvent.click(

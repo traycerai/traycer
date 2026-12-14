@@ -26,6 +26,7 @@ import {
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { OrganizationDot } from "./organization-metadata";
+import { useWideSubmenu } from "./use-wide-submenu";
 
 /**
  * A task's Labels, ticked in place: "Factory" first where the menu knows the
@@ -62,6 +63,7 @@ export function TaskLabelsSubmenu(props: {
   const Separator = props.dropdown
     ? DropdownMenuSeparator
     : ContextMenuSeparator;
+  const wideSubmenu = useWideSubmenu();
   const organization = useOrganization();
   const servedByCloud = useServedByCloud();
   const catalog = useOrganizationView((view) => view?.catalog, Object.is);
@@ -113,10 +115,7 @@ export function TaskLabelsSubmenu(props: {
         <Tag />
         Labels
       </SubTrigger>
-      {/* Kept to the room beside its menu, as the group submenu is, down to
-          less than a menu's usual least width: near a phone's edge its rows
-          wrap rather than run off the screen. */}
-      <SubContent className="max-w-(--radix-popper-available-width) min-w-0 wrap-anywhere">
+      <SubContent {...wideSubmenu}>
         {props.factoryLabel ? (
           <>
             <FactoryLabelItem

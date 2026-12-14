@@ -76,13 +76,10 @@ function preflightDesktopHandoff(
   source: PreparedDesktopLandingSource,
   input: PendingSandboxSendInput,
   ports: DesktopLandingPorts | null,
-  refused: () => void,
 ): DesktopPerWindowLandingDraft | null {
   const expected = preflightDesktopLandingSource(source, input);
   if (expected === null || ports?.bridgeCurrent() !== true) return null;
-  if (dropLeftMarkedSendsForDraft(source.source.draftId)) return expected;
-  refused();
-  return null;
+  return dropLeftMarkedSendsForDraft(source.source.draftId) ? expected : null;
 }
 
 function landingSourceFields(
@@ -159,12 +156,6 @@ function issuedLandingHandoff(
   };
 }
 
-/** Log a Send the hand refused, and refuse it. */
-function refuseHand(pendingId: string | null, check: number): null {
-  logLandingSendStop("hand-refused", { pendingId, check });
-  return null;
-}
-
 /** Landing setup returns its destination with the message if create or attach fails. */
 export function handLandingSandboxSend(
   input: Omit<
@@ -184,6 +175,11 @@ export function handLandingSandboxSend(
   },
 ): LandingSandboxSendHandoff | null {
   const { desktopSource, landingMode, refused, ...handoffInput } = input;
+  const refuseHand = (pendingId: string | null, check: number): null => {
+    logLandingSendStop("hand-refused", { pendingId, check });
+    if (landingMode === "desktop") refused();
+    return null;
+  };
   if ((landingMode === "desktop") !== (desktopSource !== null))
     return refuseHand(null, 1);
   const ports = landingMode === "desktop" ? captureDesktopLandingPorts() : null;
@@ -198,7 +194,7 @@ export function handLandingSandboxSend(
   const expected =
     desktopSource === null
       ? null
-      : preflightDesktopHandoff(desktopSource, pendingInput, ports, refused);
+      : preflightDesktopHandoff(desktopSource, pendingInput, ports);
   if (desktopSource !== null && expected === null) return refuseHand(null, 3);
   const detailedView = readNewBotsDetailedView();
   let unwind = (): boolean => false;
@@ -208,8 +204,6 @@ export function handLandingSandboxSend(
     revision: null,
   };
   let ownershipCurrent = (): boolean => false;
-  // Set once the hand has opened a pending send; a refusal before it changed nothing.
-  let opened = false;
   const unwindDesktop = (): void => {
     if (desktopSource === null) return;
     try {
@@ -217,7 +211,6 @@ export function handLandingSandboxSend(
     } catch {
       /* The exact handoff remains held on uncertainty. */
     }
-    if (opened) refused();
   };
   /** A browser Send rethrows; a desktop Send unwinds and is refused. */
   const refuseDesktop = (error: unknown): null => {
@@ -231,7 +224,6 @@ export function handLandingSandboxSend(
       ...pendingInput,
       ...sourceMirrorField(expected),
       captureIssueOwnership: (owns) => {
-        opened = true;
         ownershipCurrent = owns;
       },
       capturePreConsumeUnwind: (next, text, revision) => {

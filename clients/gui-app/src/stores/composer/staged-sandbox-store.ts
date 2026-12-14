@@ -949,6 +949,8 @@ export function handOverStagedSandbox(input: {
     restoreCurrent,
   } = input;
   const creates = stageCreates.get(stage);
+  const launch = stage.chatLaunch ?? null;
+  let launchToken: object | undefined;
   // Written inside the store update: a holder, so a check before the update
   // does not narrow what is read after it.
   const handover: {
@@ -991,6 +993,8 @@ export function handOverStagedSandbox(input: {
         // on it still holds it.
         if (handover.lineage !== undefined)
           stageLineages.set(stage, handover.lineage);
+        if (launch !== null && launchToken !== undefined)
+          launchTokens.set(launch, launchToken);
         next[fromSurfaceKey] = stage;
         result.restored = true;
       }
@@ -1012,6 +1016,7 @@ export function handOverStagedSandbox(input: {
       )
         return state;
       handover.lineage = stageLineages.get(stage);
+      if (launch !== null) launchToken = launchTokens.get(launch);
       forgetStageLineage(stage);
       stageCreates.delete(stage);
       handover.adopted = {

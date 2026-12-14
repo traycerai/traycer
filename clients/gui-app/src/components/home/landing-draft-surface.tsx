@@ -7,8 +7,6 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { landingDraftPresentation } from "@/lib/drafts/landing-draft-retirement";
 import { HomeHero } from "@/components/home/home-hero";
-import { NewFactoryHero } from "@/components/task-bots/intro-conversation";
-import { useNewFactoryDraft } from "@/components/task-bots/intro-drafts";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
@@ -69,12 +67,7 @@ export function LandingDraftSurface() {
     (state) => state.showRecentHistory,
   );
   const paneActivationFocusIntent = usePaneActivationFocusIntent();
-  // A new factory opens on its bot's greeting instead of the start page.
-  const factory = useNewFactoryDraft(draftId);
-  const layout =
-    factory === null
-      ? startPageLayout(showGreeting, showRecentHistory)
-      : NEW_FACTORY_LAYOUT;
+  const layout = startPageLayout(showGreeting, showRecentHistory);
 
   const pendingDraftId = usePendingDraftId(draftId);
   const composerMountId = draftId ?? pendingDraftId;
@@ -229,14 +222,7 @@ export function LandingDraftSurface() {
             layout.hero,
           )}
         >
-          {factory === null ? (
-            <HomeHero workspaceFolders={workspaceFolders} />
-          ) : (
-            <NewFactoryHero
-              draftId={factory.draftId}
-              openedAt={factory.openedAt}
-            />
-          )}
+          <HomeHero workspaceFolders={workspaceFolders} />
         </section>
 
         {/* Composer and Current tasks share this row, so adding a folder grows
@@ -296,8 +282,7 @@ export function LandingDraftSurface() {
             </div>
           ) : null}
         </div>
-        {/* Its settings are the start page's; a new factory has none. */}
-        {factory === null ? <CustomizeStartPageButton /> : null}
+        <CustomizeStartPageButton />
       </div>
       {draftId === null ? null : (
         <LandingTerminalPaneAnchor draftId={draftId} />
@@ -380,20 +365,6 @@ function startPageLayout(
         recentTasks: false,
       };
 }
-
-/**
- * A new factory's greeting takes every row above the composer, as a
- * conversation does, so its choices fit; the composer keeps its own height at
- * the bottom. The greeting starts at the top of its row; in short landscape it
- * keeps its full height and the page scrolls to its choices.
- */
-const NEW_FACTORY_LAYOUT: StartPageLayout = {
-  rows: "grid-rows-[auto_minmax(0,1fr)_auto] max-md:short-landscape:grid-rows-[auto_auto_auto]",
-  hero: "items-start pt-3 pb-6",
-  composer: "md:pb-6",
-  placement: "bottom",
-  recentTasks: false,
-};
 
 /**
  * Publishes the composer's centre, as percentages of the artwork surface, in

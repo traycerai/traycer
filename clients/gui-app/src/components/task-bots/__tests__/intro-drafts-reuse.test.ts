@@ -44,12 +44,7 @@ const TYPED: JsonContent = {
 };
 
 function pressNewTask(): void {
-  openIntroDraft(
-    navigate,
-    { kind: "task", environment: PERSONAL, badgeColor: null },
-    undefined,
-    false,
-  );
+  openIntroDraft(navigate, { environment: PERSONAL }, undefined, false);
 }
 
 beforeEach(() => {
@@ -111,12 +106,7 @@ describe("New task pressed again", () => {
 
 describe("New task asked for in another environment", () => {
   function pressNewTaskIn(environment: IntroDraftEnvironment): void {
-    openIntroDraft(
-      navigate,
-      { kind: "task", environment, badgeColor: null },
-      undefined,
-      false,
-    );
+    openIntroDraft(navigate, { environment }, undefined, false);
   }
 
   function openedDraft(withText: boolean): string {
@@ -171,12 +161,10 @@ describe("New task asked for in another environment", () => {
 });
 
 describe("A section's + while the draft's editor is still writing", () => {
-  const KINDS = ["task", "factory"] as const;
-
-  function markedDraft(kind: (typeof KINDS)[number]): string {
+  function markedDraft(): string {
     const draftId = useLandingDraftStore.getState().createDraft(null);
     useLandingDraftStore.getState().setDraftIntro(draftId, {
-      kind,
+      kind: "task",
       environment: PERSONAL,
       badgeColor: null,
       openedAt: 1,
@@ -186,16 +174,8 @@ describe("A section's + while the draft's editor is still writing", () => {
     return draftId;
   }
 
-  function pressIn(
-    kind: (typeof KINDS)[number],
-    environment: IntroDraftEnvironment,
-  ): void {
-    openIntroDraft(
-      navigate,
-      { kind, environment, badgeColor: null },
-      undefined,
-      false,
-    );
+  function pressIn(environment: IntroDraftEnvironment): void {
+    openIntroDraft(navigate, { environment }, undefined, false);
   }
 
   function row(draftId: string) {
@@ -212,64 +192,55 @@ describe("A section's + while the draft's editor is still writing", () => {
     vi.useRealTimers();
   });
 
-  it.each(KINDS)(
-    "keeps a %s draft's text and its environment when the text is typed before the editor has stored it",
-    (kind) => {
-      const draftId = markedDraft(kind);
-      const runtime = draftRuntimeRegistry.attach(draftId);
-      if (runtime === null) throw new Error("expected the draft's runtime");
-      runtime.setSnapshot(
-        {
-          type: "doc",
-          content: [
-            { type: "paragraph", content: [{ type: "text", text: "Hello" }] },
-          ],
-        },
-        null,
-      );
-      // The stored row is still empty for the 300 ms before the flush.
-      expect(JSON.stringify(row(draftId)?.content)).not.toContain("Hello");
+  it("keeps a task draft's text and its environment when the text is typed before the editor has stored it", () => {
+    const draftId = markedDraft();
+    const runtime = draftRuntimeRegistry.attach(draftId);
+    if (runtime === null) throw new Error("expected the draft's runtime");
+    runtime.setSnapshot(
+      {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Hello" }] },
+        ],
+      },
+      null,
+    );
+    // The stored row is still empty for the 300 ms before the flush.
+    expect(JSON.stringify(row(draftId)?.content)).not.toContain("Hello");
 
-      pressIn(kind, TEAM);
-      vi.advanceTimersByTime(300);
+    pressIn(TEAM);
+    vi.advanceTimersByTime(300);
 
-      expect(row(draftId)?.intro?.environment.id).toBe(PERSONAL.id);
-      expect(JSON.stringify(row(draftId)?.content)).toContain("Hello");
-      expect(navigateToTabIntent).toHaveBeenLastCalledWith(
-        navigate,
-        draftTabIntent(draftId),
-        undefined,
-      );
-      draftRuntimeRegistry.detach(draftId);
-    },
-  );
+    expect(row(draftId)?.intro?.environment.id).toBe(PERSONAL.id);
+    expect(JSON.stringify(row(draftId)?.content)).toContain("Hello");
+    expect(navigateToTabIntent).toHaveBeenLastCalledWith(
+      navigate,
+      draftTabIntent(draftId),
+      undefined,
+    );
+    draftRuntimeRegistry.detach(draftId);
+  });
 
-  it.each(KINDS)(
-    "keeps a %s draft where it is while an upload or a dictation holds it, though its document is empty",
-    (kind) => {
-      const draftId = markedDraft(kind);
-      const runtime = draftRuntimeRegistry.attach(draftId);
-      if (runtime === null) throw new Error("expected the draft's runtime");
-      const release = runtime.beginWork();
+  it("keeps a task draft where it is while an upload or a dictation holds it, though its document is empty", () => {
+    const draftId = markedDraft();
+    const runtime = draftRuntimeRegistry.attach(draftId);
+    if (runtime === null) throw new Error("expected the draft's runtime");
+    const release = runtime.beginWork();
 
-      pressIn(kind, TEAM);
+    pressIn(TEAM);
 
-      expect(row(draftId)?.intro?.environment.id).toBe(PERSONAL.id);
-      release();
-      draftRuntimeRegistry.detach(draftId);
-    },
-  );
+    expect(row(draftId)?.intro?.environment.id).toBe(PERSONAL.id);
+    release();
+    draftRuntimeRegistry.detach(draftId);
+  });
 
-  it.each(KINDS)(
-    "still moves a %s draft nothing has touched, with its editor attached",
-    (kind) => {
-      const draftId = markedDraft(kind);
-      draftRuntimeRegistry.attach(draftId);
+  it("still moves a task draft nothing has touched, with its editor attached", () => {
+    const draftId = markedDraft();
+    draftRuntimeRegistry.attach(draftId);
 
-      pressIn(kind, TEAM);
+    pressIn(TEAM);
 
-      expect(row(draftId)?.intro?.environment.id).toBe(TEAM.id);
-      draftRuntimeRegistry.detach(draftId);
-    },
-  );
+    expect(row(draftId)?.intro?.environment.id).toBe(TEAM.id);
+    draftRuntimeRegistry.detach(draftId);
+  });
 });

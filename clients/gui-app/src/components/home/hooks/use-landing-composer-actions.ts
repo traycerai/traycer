@@ -211,18 +211,14 @@ import {
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import {
   introDraftAdmission,
-  introDraftNames,
   introDraftPinsOwner,
   isIntroDraft,
   introDraftMarker,
   introDraftMarkedAs,
-  landIntroDraft,
-  landIntroDraftWithoutChat,
   type IntroAdmissionSandbox,
   type IntroHostOwner,
 } from "@/components/task-bots/intro-drafts";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   PermissionMode,
@@ -669,8 +665,8 @@ export function useLandingComposerActions(
         : ownerForCreate(target.resolvedHostId, owner),
     [ownerForCreate, target.resolvedHostId],
   );
-  // Who owns `hostId`, as a greeting's admission needs it: never guessed, so a
-  // read that has not answered is `unknown` rather than Personal.
+  // Who owns `hostId`, as a marked draft's admission needs it: never guessed,
+  // so a read that has not answered is `unknown` rather than Personal.
   const readHostOwner = useCallback(
     (hostId: string): IntroHostOwner | Promise<IntroHostOwner> => {
       const query = localOwnerQuery(hostId);
@@ -1047,20 +1043,14 @@ export function useLandingComposerActions(
               }
             : null;
 
-        // Read here, at the Send, before the owner below can wait: the draft
-        // can be marked again while its computer's owner is read, and what
-        // was sent stays what was typed. A new task or factory sent with one
-        // of its greeting's choices is named after it, and so is its first
-        // bot. Anything else is stored untitled; the displayed label is
-        // derived at render via `epicDisplayTitle`. The host generates a title
-        // only for an untitled epic or chat, so a name given here is never
-        // replaced.
-        const { task: epicTitle, bot: chatTitle } = introDraftNames(
-          attempt.draftId,
-          text,
-        );
-        // The marker this text is sent under: what the task lands as, however
-        // the draft is marked by the time the create answers.
+        // The task and its first chat are stored untitled; the displayed
+        // labels are derived at render via `epicDisplayTitle`, and the host
+        // generates their titles.
+        const epicTitle = "";
+        const chatTitle = "";
+        // The marker this text is sent under, read here, at the Send, before
+        // the owner below can wait: the draft can be marked again while its
+        // computer's owner is read.
         const introAtSend = introDraftMarker(attempt.draftId);
         const confirmedAccountId = confirmedLandingSendAccount(
           initialMessage !== null,
@@ -1195,7 +1185,7 @@ export function useLandingComposerActions(
           );
           // The draft goes with the epic only while it holds what was sent,
           // its text and its marker: one marked anew since is still a new
-          // task or factory, and stays a draft with its newer marker. A draft
+          // task, and stays a draft with its newer marker. A draft
           // that goes goes still marked, so it is never stored as a shared
           // draft.
           const asSent =
@@ -1212,12 +1202,6 @@ export function useLandingComposerActions(
               staging.releaseIntentForDispatch(key, revision);
             });
           }
-          landIntroDraft({
-            intro: introAtSend,
-            epicId,
-            chatId,
-            hostId: activeHostId,
-          });
           if (
             confirmedAccountId !== null &&
             (asSent || settlement.kind === "closed")
@@ -2523,10 +2507,6 @@ export function useLandingComposerActions(
                   hostId: placement.hostId,
                   owner,
                   isThisComputer: placement.hostId === localHostId,
-                  makesFactories: readHostMethodSupport(
-                    placement.hostId,
-                    "epic.setTaskKind",
-                  ),
                 },
           sandbox,
         });
@@ -2620,7 +2600,8 @@ export function useLandingComposerActions(
         placement.client.getActiveHostId() === hostId &&
         args.stagedIssueCurrent?.() === true;
       const tabId = uuidv4();
-      const epicTitle = introDraftNames(args.draftId, args.text).task;
+      // Stored untitled; the displayed label is derived at render.
+      const epicTitle = "";
       const intro = introDraftMarker(args.draftId);
       const environment = taskEnvironmentForCreate(
         dispatchUserId,
@@ -2857,13 +2838,11 @@ export function useLandingComposerActions(
       };
       const landDesktopCreate = (): void => {
         if (!currentDesktopIssue()) return;
-        landIntroDraftWithoutChat({ intro, epicId, hostId });
-        if (currentDesktopIssue()) args.onCreated?.(epicId);
+        args.onCreated?.(epicId);
       };
       const landBrowserCreate = (): void => {
         if (finishLaunch === null || !sameAccount() || !handed.isCurrent())
           return;
-        landIntroDraftWithoutChat({ intro, epicId, hostId });
         handed.confirm();
         finishLaunch();
         args.onCreated?.(epicId);

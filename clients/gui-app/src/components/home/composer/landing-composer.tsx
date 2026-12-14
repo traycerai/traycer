@@ -233,13 +233,11 @@ import {
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
 import { NewTaskIdeas } from "@/components/home/new-task-ideas";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
-import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import {
   introDraftMarker,
   introDraftOwnerNow,
   introDraftPinsOwner,
-  useNewFactoryDraft,
   useIntroDraftOwner,
 } from "@/components/task-bots/intro-drafts";
 import { newTaskSendHold } from "@/components/task-bots/new-conversation-actions";
@@ -272,19 +270,6 @@ function landingSubmissionInFlight(
   createPending: boolean,
 ): boolean {
   return runtime.isSubmitting || createPending;
-}
-
-/** Under a greeting the box reads as the chat's own message box does. */
-const GREETING_COMPOSER_PLACEHOLDER =
-  "Ask anything, @tag files/folder, or use / to show available commands";
-
-/** The greeting's own prompt, else the chat's words under a greeting. */
-function landingComposerPlaceholder(
-  greeting: boolean,
-  introPlaceholder: string | null,
-): string | null {
-  if (introPlaceholder !== null) return introPlaceholder;
-  return greeting ? GREETING_COMPOSER_PLACEHOLDER : null;
 }
 
 function landingDraftReadyToSend(args: {
@@ -775,8 +760,6 @@ function ComputerLandingComposer(
   // list belongs to the environment it was started under.
   const placementOwner = useLandingOwner(resolvedHostId);
   const owner = useIntroDraftOwner(props.draftId, placementOwner);
-  // Only a new factory opens on a greeting; a new task opens on the start page.
-  const greeting = useNewFactoryDraft(props.draftId) !== null;
   const hostClient = placementTarget.client;
   const activityEnabled = useSurfaceActivity();
   const runtime = draftRuntimeRegistry.getOrHydrate(props.draftId);
@@ -1302,15 +1285,11 @@ function ComputerLandingComposer(
     if (runtime === null || runtime.pendingHostProjection() === null)
       syncRecoveredContent();
   }, [runtime, syncRecoveredContent, runtimeState.recoveryRevision]);
-  // Counts editor-ready transitions, so a greeting's choice made before the
-  // editor was ready is taken once it is.
-  const [editorReadyTick, setEditorReadyTick] = useState(0);
   const handleEditorReady = useCallback((): void => {
     syncHostProjection();
     if (runtime === null || runtime.pendingHostProjection() === null)
       syncRecoveredContent();
     reingestPendingImages();
-    setEditorReadyTick((tick) => tick + 1);
   }, [
     runtime,
     syncRecoveredContent,
@@ -2554,14 +2533,6 @@ function ComputerLandingComposer(
     submitDraft,
   ]);
 
-  const introPlaceholder = useIntroChoiceSubmit({
-    key: props.draftId,
-    editorRef,
-    canSubmit,
-    editorReadyTick,
-    sendGate: null,
-    submit: handleSubmit,
-  });
   // A layout effect, so the staged handoff's effect (a passive one, declared
   // earlier) reads this render's submit, not the last one's. A send no host
   // here could take a task for is resubmitted on the sandbox; any other send
@@ -2649,10 +2620,9 @@ function ComputerLandingComposer(
         editorReadOnly={false}
         attachmentPending={attachmentPending}
         workspaceDisabledHint={submitBlockedHint}
-        placeholder={landingComposerPlaceholder(greeting, introPlaceholder)}
+        placeholder={null}
         header={
           <NewTaskIdeas
-            factory={greeting}
             boxHoldsAnything={boxHoldsAnything(runtimeState.content)}
             editorBusy={mutationsDisabled}
             sendHeld={sendHeld}

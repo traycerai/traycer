@@ -23,8 +23,9 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // under the bubble view's skin, bubbles ending in each kind of content and
 // followed by each kind of item). Off a phone the pill takes no room: no row
 // moves when it shows, and it stays clear of its own bubble's content and of
-// the content of what follows. On a phone the line opens in place under the
-// bubble and grows its row. Boxes and real input, so a real browser.
+// the content of what follows. On a phone a tap shows the actions over the
+// list, in a layer outside the rows, so no row moves for them either. Boxes
+// and real input, so a real browser.
 
 declare global {
   interface Window {
@@ -450,10 +451,6 @@ async function openFixture(page: Page): Promise<void> {
 /** The same conversation with a teammate writing in it: a group chat. */
 async function openGroupFixture(page: Page): Promise<void> {
   await openAt(page, "?group=1");
-}
-
-async function heightOf(locator: Locator): Promise<number> {
-  return locator.evaluate((el) => el.getBoundingClientRect().height);
 }
 
 /** The drawn rows of one message by key, with their heights. */
@@ -1011,8 +1008,15 @@ async function openLine(page: Page, subject: Subject): Promise<void> {
     await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
   ).toBe(true);
   await subject.bubble.tap({ position: { x: 30, y: 10 } });
-  await expectActionsShown(subject.actions);
+  await expectActionsShown(touchStrip(page));
   await nextFrames(page, 4);
+}
+
+/** The strip a tap shows: drawn over the list in the conversation's layer, not in a row. */
+function touchStrip(page: Page): Locator {
+  return page
+    .locator('[data-testid="courier-touch-layer"]')
+    .locator('[data-testid="courier-bubble-line"]');
 }
 
 /** A real touch at a point, which lands on whatever is there. */
@@ -1028,7 +1032,9 @@ async function touchAt(
       document.addEventListener(
         type,
         (event) => {
-          const t = event.target instanceof Element ? event.target : null;
+          const hit = event.target instanceof Element ? event.target : null;
+          // A press on a button's own text counts for the button.
+          const t = hit?.closest("button, a") ?? hit;
           window.__events?.push(
             `${type}:${t?.tagName ?? "?"}:${t?.getAttribute("aria-label") ?? t?.getAttribute("data-slot") ?? ""}`,
           );
@@ -1096,21 +1102,17 @@ test.describe("phone 390x844", () => {
     test(`tap: ${bubbleCase.name}`, async ({ page }) => {
       await openFixture(page);
       const subject = await subjectOf(page, bubbleCase);
-      const next = nextOf(subject);
-      const room = async (): Promise<number> =>
-        (await boxOf(next)).top - (await boxOf(subject.bubble)).bottom;
-      const roomBefore = await room();
+      const rowsBefore = await rowBoxes(page);
 
-      await subject.bubble.tap();
-      await expectActionsShown(subject.actions);
-      await nextFrames(page, 4);
+      await openLine(page, subject);
 
-      // The line opens in place under the bubble: it takes room, and what
-      // follows moves down for it instead of the line covering it.
-      expect((await boxOf(subject.pill)).bottom).toBeLessThanOrEqual(
-        (await boxOf(next)).top + 0.01,
-      );
-      expect(await room()).toBeGreaterThan(roomBefore);
+      // The actions are drawn over the list, not in the bubble's row, so no
+      // row moves for them.
+      await expect(touchStrip(page)).toHaveCount(1);
+      await expect(
+        subject.group.getByTestId("courier-bubble-line"),
+      ).toHaveCount(0);
+      expect(await rowBoxes(page)).toEqual(rowsBefore);
     });
   }
   test("a tap on the decided approval under an opened line opens the approval", async ({
@@ -1123,6 +1125,8 @@ test.describe("phone 390x844", () => {
 
     const box = await boxOf(trigger);
     const x = box.left + 30;
+    // Its top edge: the strip never stands over a control, so a tap there
+    // reaches the control.
     expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
     const events = await touchAt(page, x, box.top + 2, testInfo);
 
@@ -1137,6 +1141,49 @@ test.describe("phone 390x844", () => {
   });
 });
 
+test.describe("phone 390x844, a message with a card right under it", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test("with the bubble's upper edge clipped, a tap shows the docked strip, and a tap at the approval's top edge fires the approval", async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page);
+    const subject = await subjectOf(page, APPROVAL_CASE);
+    const trigger = nextOf(subject).getByRole("button").first();
+    const list = await boxOf(page.locator(SCROLLER));
+    const bubble = await boxOf(subject.bubble);
+    await page
+      .locator(SCROLLER)
+      .evaluate(
+        (el, by) => el.scrollBy({ top: by }),
+        bubble.top - (list.top - 16),
+      );
+    await nextFrames(page, 12);
+    const now = await boxOf(subject.bubble);
+
+    await page.touchscreen.tap(now.left + 24, list.top + 40);
+    await nextFrames(page, 12);
+
+    const strip = touchStrip(page);
+    await expect(strip).toHaveCount(1);
+    await expect(strip).toHaveAttribute("data-placement", "docked");
+    const box = await boxOf(trigger);
+    const x = box.left + 30;
+    expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
+    const events = await touchAt(page, x, box.top + 2, testInfo);
+    expect(events).toEqual([
+      "pointerdown:BUTTON:Approved 1 request",
+      "mousedown:BUTTON:Approved 1 request",
+      "mouseup:BUTTON:Approved 1 request",
+      "click:BUTTON:Approved 1 request",
+    ]);
+  });
+});
+
 test.describe("tablet 820x1180, touch", () => {
   // Wide enough for the pill, but a finger drives it: Chrome reports a coarse
   // pointer only while it emulates a mobile device, so the actions are the
@@ -1147,27 +1194,19 @@ test.describe("tablet 820x1180, touch", () => {
     isMobile: true,
   });
 
-  test("the actions are the line under the bubble: closed at rest, opened in place by a tap", async ({
+  test("the actions are drawn over the list: nothing at rest, and no row moves for a tap", async ({
     page,
   }) => {
     await openFixture(page);
     const subject = await subjectOf(page, ANSWERED_CASE);
-    const next = nextOf(subject);
-    await expect(subject.pill).not.toHaveCSS("position", "absolute");
-    expect(await heightOf(subject.pill)).toBeLessThan(1);
-    const roomBefore =
-      (await boxOf(next)).top - (await boxOf(subject.bubble)).bottom;
+    await expect(touchStrip(page)).toHaveCount(0);
+    const rowsBefore = await rowBoxes(page);
 
     await openLine(page, subject);
 
-    expect((await boxOf(subject.pill)).bottom).toBeLessThanOrEqual(
-      (await boxOf(next)).top + 0.01,
-    );
-    expect(
-      (await boxOf(next)).top - (await boxOf(subject.bubble)).bottom,
-    ).toBeGreaterThan(roomBefore);
+    await expect(touchStrip(page)).toHaveCSS("position", "absolute");
+    expect(await rowBoxes(page)).toEqual(rowsBefore);
   });
-
   test("a tap on the decided approval under an opened line opens the approval, not the details", async ({
     page,
   }, testInfo) => {
@@ -1177,16 +1216,8 @@ test.describe("tablet 820x1180, touch", () => {
     await openLine(page, subject);
     await picture(page, testInfo, "pill-review-tablet-open");
 
-    const line = await boxOf(subject.pill);
     const box = await boxOf(trigger);
     const x = box.left + 30;
-    // Seven px below where the line ends nothing of the line is left to hit.
-    expect(
-      await subject.pill.evaluate(
-        (el, point) => el.contains(document.elementFromPoint(point.x, point.y)),
-        { x, y: line.bottom + 7 },
-      ),
-    ).toBe(false);
     expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
 
     const events = await touchAt(page, x, box.top + 2, testInfo);
@@ -1268,71 +1299,7 @@ test.describe("tablet 820x1180, touch", () => {
     ["answered question", ANSWERED_CASE],
     ["decided approval", APPROVAL_CASE],
   ] as const) {
-    test(`closed, no point of the line's room belongs to it: ${label}`, async ({
-      page,
-    }) => {
-      await openFixture(page);
-      const subject = await subjectOf(page, bubbleCase);
-      await openLine(page, subject);
-      const open = await boxOf(subject.pill);
-      const buttons = await subject.pill
-        .getByRole("button")
-        .evaluateAll((els) =>
-          els.map((el) => {
-            const r = el.getBoundingClientRect();
-            return {
-              left: r.left,
-              right: r.right,
-              top: r.top,
-              bottom: r.bottom,
-            };
-          }),
-        );
-      await subject.bubble.evaluate(() => {
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
-      });
-      await expect.poll(() => heightOf(subject.pill)).toBeLessThan(1);
-      await nextFrames(page, 4);
-
-      // Everywhere the open line and its buttons' hit areas were.
-      const points: Array<{ x: number; y: number }> = [];
-      for (let x = open.left + 4; x < open.right; x += 12) {
-        for (const y of [
-          open.top - 6,
-          open.top + 2,
-          open.bottom - 2,
-          open.bottom + 6,
-        ]) {
-          points.push({ x, y });
-        }
-      }
-      for (const button of buttons) {
-        const x = (button.left + button.right) / 2;
-        for (const y of [
-          button.top - 6,
-          (button.top + button.bottom) / 2,
-          button.bottom + 6,
-        ]) {
-          points.push({ x, y });
-        }
-      }
-      const hits = await page.evaluate(
-        (probes) =>
-          probes.filter(
-            ({ x, y }) =>
-              (document
-                .elementFromPoint(x, y)
-                ?.closest('[data-testid="courier-bubble-line"]') ?? null) !==
-              null,
-          ),
-        points,
-      );
-      expect(hits).toEqual([]);
-    });
-
-    test(`opened, its buttons keep 44px of height and stop short of what follows: ${label}`, async ({
+    test(`opened, its buttons keep 44px of height and leave what follows its own: ${label}`, async ({
       page,
     }) => {
       await openFixture(page);
@@ -1343,9 +1310,9 @@ test.describe("tablet 820x1180, touch", () => {
       // Details is the trigger the touch scope once left without a hit area:
       // it must be there to be measured.
       await expect(
-        subject.pill.getByRole("button", { name: "Message details" }),
+        touchStrip(page).getByRole("button", { name: "Message details" }),
       ).toHaveCount(1);
-      const buttons = subject.pill.getByRole("button");
+      const buttons = touchStrip(page).getByRole("button");
       const count = await buttons.count();
       expect(count).toBeGreaterThan(0);
       for (let i = 0; i < count; i += 1) {
@@ -1353,91 +1320,20 @@ test.describe("tablet 820x1180, touch", () => {
         expect(await hitSpanOf(buttons.nth(i))).toBeGreaterThanOrEqual(44);
       }
 
-      // What follows keeps its own top: a point on its first text is its own.
-      const textTop = await next.evaluate((el) => {
-        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
-          if ((t.textContent ?? "").trim() === "") continue;
-          const range = document.createRange();
-          range.selectNodeContents(t);
-          const rect = range.getClientRects().item(0);
-          if (rect !== null) {
-            return { x: rect.left + rect.width / 2, y: rect.top + 1 };
-          }
-        }
-        throw new Error("the next item draws no text");
-      });
-      expect(await hitIsIn(next, textTop.x, textTop.y)).toBe(true);
-    });
-  }
-  for (const bubbleCase of GROUP_CASES) {
-    test(`group chat: the touch line opens under the bubble, clear of its author: ${bubbleCase.name}`, async ({
-      page,
-    }) => {
-      await openGroupFixture(page);
-      const subject = await subjectOf(page, bubbleCase);
-      const next = nextOf(subject);
-      await openLine(page, subject);
-
-      // Starts at the bubble's left edge, as the bubble does, in the content
-      // column, so the face column beside it is never reached.
-      const line = await boxOf(subject.pill);
-      const bubble = await boxOf(subject.bubble);
-      expect(line.left - bubble.left).toBeGreaterThanOrEqual(-1);
-      expect(line.left - bubble.left).toBeLessThanOrEqual(12);
-      const authors = await subject.group.evaluate((group, box) => {
-        const row = group.closest("[data-row-key]");
-        const rects: Array<{
-          left: number;
-          right: number;
-          top: number;
-          bottom: number;
-        }> = [];
-        for (const el of row?.querySelectorAll(
-          '[data-testid^="bot-mascot-"], [data-testid="person-avatar"], [data-courier-author] span.truncate',
-        ) ?? []) {
-          const r = el.getBoundingClientRect();
-          rects.push({
-            left: r.left,
-            right: r.right,
-            top: r.top,
-            bottom: r.bottom,
-          });
-        }
-        return {
-          count: rects.length,
-          hits: rects.filter(
-            (r) =>
-              r.right > box.left &&
-              r.left < box.right &&
-              r.bottom > box.top &&
-              r.top < box.bottom,
-          ).length,
-        };
-      }, line);
-      expect(authors.count).toBeGreaterThan(0);
-      expect(authors.hits).toBe(0);
-
-      // The line stays in its row, and what follows is still its own to tap.
-      const row = await boxOf(
-        subject.group.locator("xpath=ancestor::*[@data-row-key][1]"),
-      );
-      expect(line.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
-      expect(line.bottom).toBeLessThanOrEqual((await boxOf(next)).top + 0.01);
-      const textTop = await next.evaluate((el) => {
-        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
-          if ((t.textContent ?? "").trim() === "") continue;
-          const range = document.createRange();
-          range.selectNodeContents(t);
-          const rect = range.getClientRects().item(0);
-          if (rect !== null) {
-            return { x: rect.left + rect.width / 2, y: rect.top + 1 };
-          }
-        }
-        throw new Error("the next item draws no text");
-      });
-      expect(await hitIsIn(next, textTop.x, textTop.y)).toBe(true);
+      // What follows keeps its own controls: the strip covers none of them.
+      const controls = next.getByRole("button");
+      const controlCount = await controls.count();
+      for (let i = 0; i < controlCount; i += 1) {
+        const control = controls.nth(i);
+        const at = await boxOf(control);
+        expect(
+          await hitIsIn(
+            control,
+            (at.left + at.right) / 2,
+            (at.top + at.bottom) / 2,
+          ),
+        ).toBe(true);
+      }
     });
   }
 });

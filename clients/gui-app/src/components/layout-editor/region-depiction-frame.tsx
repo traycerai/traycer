@@ -70,10 +70,12 @@ const HOST_CONTEXT_CLASS: Readonly<Record<HostContextId, string>> = {
   // behind is the tuck itself (`-mb-px`), which needs a composer below to mean
   // anything.
   dock: "relative isolate flex w-full flex-col items-stretch rounded-t-lg border border-b-0 border-border bg-canvas before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3",
-  // `chat/chat-dock-compact-strip.tsx`: the pills share one row above the
-  // composer. The strip wraps onto a second line and a picture never does, so
-  // `flex-wrap` is deliberately not copied - see `CLIP_FADE`.
-  "chip-strip": "flex items-center gap-1.5",
+  // `chat/chat-dock-compact-strip.tsx`'s one pill (`chatDockPillClass`), as
+  // it stands on the composer's corner: its segments share one outline, a
+  // hairline between each two. What stays behind is the tuck (`-mb-px`) and
+  // the outline's tone while the box holds focus, which need a composer below.
+  "chip-strip":
+    "flex items-stretch divide-x divide-border/70 overflow-hidden rounded-t-lg border border-b-0 border-border bg-canvas",
   // `epic-canvas/sidebar/epic-sidebar-rail.tsx`, vertical orientation.
   rail: "flex w-12 flex-col items-center gap-1 py-2",
   // The transcript edge the minimap's ticks are positioned against.

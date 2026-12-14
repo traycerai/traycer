@@ -1,0 +1,541 @@
+import type { FocusedRowClass } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import {
+  anchorErrorCopy,
+  artifactOperationCopy,
+  assistantEnvelopeCopy,
+  autonomousResumeCopy,
+  decidedApprovalCopy,
+  fileEditCopy,
+  focusedEncodedBytes,
+  focusedEventCopy,
+  interviewCopy,
+  neutralToolCallCopy,
+  noticeCopy,
+  openApprovalCopy,
+  personRecordCopy,
+  pullRequestCommandStandIn,
+  steerSenderCopy,
+  toolCallCopy,
+} from "@traycer/protocol/persistence/chat-transcript/focused-copies";
+import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import type { FocusedSegment } from "@traycer/protocol/persistence/chat-transcript/focused-segments";
+import type {
+  FocusedSliceModel,
+  FocusedTurnSlice,
+} from "@traycer/protocol/persistence/chat-transcript/focused-turn";
+import {
+  finishContentFingerprint,
+  pushContentFingerprint,
+  startContentFingerprint,
+} from "@traycer/protocol/utils/text/digest";
+import type {
+  OpenChatEvent,
+  OpenContentBlock,
+  OpenMessage,
+} from "@traycer/protocol/persistence/epic/open-harness-records";
+
+/**
+ * # What the focused view is sent of a turn
+ *
+ * A turn's rows are sent as one shared REDUCED copy of the turn's records and
+ * an explicit layout per row. The decisions are the turn model's
+ * (`focused-turn.ts`), made on the original turn; this builds what they say:
+ *
+ * - every block a row draws, waits on or reads as a mark, copied by the kind
+ *   of card it is (`focused-copies.ts`);
+ * - the cards those blocks nest under, as stubs with a constant name, so the
+ *   app nests and lifts as on the full turn;
+ * - every steer: a person's with its text, Traycer's request answer with its
+ *   identity; another agent's message is sent whole (`personRecordCopy`);
+ * - an empty text block in place of each slice whose blocks were all left
+ *   out, so every slice keeps its chunk index and row id;
+ * - the decorating events, copied by type.
+ *
+ * Each row's `partIds` are the ids it shows, in the renderer's display order
+ * (the artifact-card placement included), so the app draws exactly those, in
+ * that order, from the reduced records. Each row's `version` digests what it
+ * shows: its class, parts, their copies, and the turn's settled facts. The
+ * records' moving counters, stub timestamps and private blocks are not in
+ * it, so the agent's private work moves no version; nor are the steered
+ * records, which their own steer rows show, so a steer moves no slice. The
+ * facts every slice shares are digested once, keeping a turn of many steers
+ * linear.
+ */
+
+type AssistantRecord = Extract<OpenMessage, { readonly role: "assistant" }>;
+type UserRecord = Extract<OpenMessage, { readonly role: "user" }>;
+type SteerBlock = Extract<OpenContentBlock, { readonly type: "steer" }>;
+
+export interface FocusedTurnInput {
+  readonly turnKey: string;
+  readonly slices: readonly FocusedTurnSlice[];
+  /** The turn's assistant records, in walk order. */
+  readonly records: readonly AssistantRecord[];
+  /** The turn's steered user records, by message id. */
+  readonly steeredUsers: ReadonlyMap<string, UserRecord>;
+  /** The turn's decorating events. */
+  readonly events: readonly OpenChatEvent[];
+  /** The turn model's slices (`focusedTurnSlices`). */
+  readonly models: ReadonlyMap<number, FocusedSliceModel>;
+  /**
+   * Whether this is the chat's running turn: the chat's state, as the app
+   * reads it (its active turn), not a guess from the turn's events.
+   */
+  readonly live: boolean;
+}
+
+export interface FocusedSliceLayout {
+  readonly focusedClass: FocusedRowClass;
+  /** The ids the row shows, in display order. */
+  readonly partIds: readonly string[];
+  readonly version: string;
+}
+
+/**
+ * Why the focused view sends a turn's rows whole rather than a reduced body:
+ * a shape whose reduction would not draw exactly what the app draws.
+ *
+ * - `missing-input`: a block a row selects, or a slice's model, is missing;
+ * - `envelope`: a record's envelope cannot be copied
+ *   (`assistantEnvelopeCopy`);
+ * - `uncopyable-steer`: a steered record the body cannot copy
+ *   (`personRecordCopy`: another agent's message), which a steer row draws;
+ * - `folded-edits`: a request card that lists other edits of its approval;
+ * - `nested-reaction`: the bot's reaction, or its clear, on a call nested
+ *   under a card, which the app pairs as it does a top-level one;
+ * - `unkept-request`: a settled request raised by a block the body does not
+ *   keep, which an answer bubble anywhere in the chat looks up.
+ */
+export type FocusedTurnDeclineReason =
+  | "missing-input"
+  | "envelope"
+  | "uncopyable-steer"
+  | "folded-edits"
+  | "nested-reaction"
+  | "unkept-request";
+
+export interface FocusedTurnDeclined {
+  readonly declined: FocusedTurnDeclineReason;
+}
+
+export interface FocusedTurnBody {
+  readonly turnKey: string;
+  /** The reduced records: assistant records, then steered user records. */
+  readonly records: readonly OpenMessage[];
+  readonly events: readonly OpenChatEvent[];
+  readonly slices: ReadonlyMap<number, FocusedSliceLayout>;
+  /** The UTF-8 size of `records` and `events`. */
+  readonly bytes: number;
+}
+
+/**
+ * The focused view's copy of a turn (see the module doc), or the reason it
+ * sends the turn's rows whole (`FocusedTurnDeclined`).
+ */
+export function focusedTurnBody(
+  input: FocusedTurnInput,
+): FocusedTurnBody | FocusedTurnDeclined {
+  const blocks = input.records.flatMap((record) => record.blocks);
+  const byId = new Map(blocks.map((block) => [block.blockId, block] as const));
+  const turnEnded = !input.live;
+  const turnStart =
+    input.records.find((record) => record.startedAt !== null)?.startedAt ??
+    input.records[0]?.timestamp ??
+    0;
+
+  // What rides, and as what.
+  const parts = new Map<string, OpenContentBlock>();
+  const stubs = new Set<string>();
+  for (const model of input.models.values()) {
+    for (const id of [
+      ...model.drawnIds,
+      ...model.pendingInterviewIds,
+      ...model.pendingApprovalIds,
+      ...model.decorationIds,
+    ]) {
+      const block = byId.get(id);
+      if (block === undefined) return { declined: "missing-input" };
+      parts.set(id, partCopy(block, model));
+    }
+    for (const id of cardAncestorIds(model.segments, model.drawnIds)) {
+      if (!byId.has(id)) return { declined: "missing-input" };
+      stubs.add(id);
+    }
+  }
+  if (input.slices.some((slice) => !input.models.has(slice.chunkIndex))) {
+    return { declined: "missing-input" };
+  }
+  const shape = declinedShape(blocks, parts);
+  if (shape !== null) return { declined: shape };
+  const emptied = firstBlocksOfEmptiedRuns(blocks, parts, stubs);
+  const leadingResume = leadingAutonomousResumeId(blocks);
+
+  const envelopes = input.records.map((record) =>
+    assistantEnvelopeCopy(
+      record,
+      record.blocks.flatMap((block): OpenContentBlock[] => {
+        const part = parts.get(block.blockId);
+        if (part !== undefined) return [part];
+        if (block.type === "steer") {
+          return [steerCopy(block, input.steeredUsers)];
+        }
+        if (stubs.has(block.blockId)) return [cardStub(block, turnStart)];
+        if (
+          block.blockId === leadingResume &&
+          block.type === "autonomous_resume"
+        ) {
+          return [autonomousResumeCopy(block)];
+        }
+        if (emptied.has(block.blockId)) return [emptyStub(block, turnStart)];
+        return [];
+      }),
+      null,
+      !turnEnded,
+    ),
+  );
+  const records = envelopes.flatMap((record) =>
+    record === null ? [] : [record],
+  );
+  if (records.length !== envelopes.length) return { declined: "envelope" };
+  const users: OpenMessage[] = [];
+  for (const record of input.steeredUsers.values()) {
+    const copy = personRecordCopy(record);
+    if (copy === null) return { declined: "uncopyable-steer" };
+    users.push(copy);
+  }
+  const events = input.events.flatMap((event) => {
+    const copy = focusedEventCopy(event);
+    return copy === null ? [] : [copy];
+  });
+
+  // What every slice of the turn shows alike, digested once: the reduced
+  // records whole (each part, its card chain, its record, the turn's times
+  // and its resume divider) and the events.
+  const turnFacts = versionOf([canonicalEmptied(records, emptied), events]);
+  const slices = new Map<number, FocusedSliceLayout>();
+  for (const slice of input.slices) {
+    const model = input.models.get(slice.chunkIndex);
+    // A row sent whole has no layout here, so none can be reused for it.
+    if (model === undefined || model.focusedClass === "full") continue;
+    const partIds = displayOrder(model);
+    slices.set(slice.chunkIndex, {
+      focusedClass: model.focusedClass,
+      partIds,
+      version: versionOf([model.focusedClass, partIds, turnFacts]),
+    });
+  }
+  const reduced: OpenMessage[] = [...records, ...users];
+  return {
+    turnKey: input.turnKey,
+    records: reduced,
+    events,
+    slices,
+    bytes: focusedEncodedBytes(reduced) + focusedEncodedBytes(events),
+  };
+}
+
+const FILE_EDIT_BLOCK_MARKER = ":file-change:";
+
+function fileEditApprovalPrefix(blockId: string): string | null {
+  const at = blockId.lastIndexOf(FILE_EDIT_BLOCK_MARKER);
+  return at < 0 ? null : blockId.slice(0, at + FILE_EDIT_BLOCK_MARKER.length);
+}
+
+/**
+ * A shape of the turn the body does not reduce (`FocusedTurnDeclineReason`),
+ * or `null`.
+ */
+function declinedShape(
+  blocks: readonly OpenContentBlock[],
+  parts: ReadonlyMap<string, OpenContentBlock>,
+): FocusedTurnDeclineReason | null {
+  const askedEdits = new Set<string>();
+  for (const block of blocks) {
+    if (block.type !== "file_change" || (block.request ?? null) === null) {
+      continue;
+    }
+    const prefix = fileEditApprovalPrefix(block.blockId);
+    if (prefix !== null) askedEdits.add(prefix);
+  }
+  for (const block of blocks) {
+    if (block.type === "file_change" && (block.request ?? null) === null) {
+      const prefix = fileEditApprovalPrefix(block.blockId);
+      if (prefix !== null && askedEdits.has(prefix)) return "folded-edits";
+    }
+    if (
+      block.type === "tool_call" &&
+      block.personReaction !== undefined &&
+      (block.parentBlockId ?? null) !== null
+    ) {
+      return "nested-reaction";
+    }
+    const request = requestStampOf(block);
+    if (request !== null && request.settlement !== null) {
+      // The copy must keep the settlement itself, not only the block.
+      const copied = parts.get(block.blockId);
+      const kept = copied === undefined ? null : requestStampOf(copied);
+      if (
+        kept === null ||
+        kept.requestId !== request.requestId ||
+        kept.settlement === null
+      ) {
+        return "unkept-request";
+      }
+    }
+  }
+  return null;
+}
+
+type RequestStamp = NonNullable<
+  Extract<OpenContentBlock, { readonly type: "tool_call" }>["request"]
+>;
+
+/** The request a block raised, if it raised one. */
+function requestStampOf(block: OpenContentBlock): RequestStamp | null {
+  switch (block.type) {
+    case "tool_call":
+    case "file_change":
+    case "approval":
+      return block.request ?? null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * The reduced records as a version reads them: each empty stub for an
+ * emptied run named by its place among them, not by the private block it
+ * stands in for, so private work inside a run moves no version.
+ */
+function canonicalEmptied(
+  records: readonly AssistantRecord[],
+  emptied: ReadonlySet<string>,
+): unknown {
+  let place = 0;
+  return records.map((record) => ({
+    ...record,
+    blocks: record.blocks.map((block) => {
+      if (!emptied.has(block.blockId)) return block;
+      place += 1;
+      return { ...block, blockId: `empty:${place}` };
+    }),
+  }));
+}
+
+/** A block the turn model kept, copied by the card it draws. */
+function partCopy(
+  block: OpenContentBlock,
+  model: FocusedSliceModel,
+): OpenContentBlock {
+  switch (block.type) {
+    case "tool_call":
+      return toolCallCopy(block);
+    case "command":
+      return (
+        pullRequestCommandStandIn(block) ?? emptyStub(block, block.timestamp)
+      );
+    case "artifact_operation":
+      return artifactOperationCopy(block);
+    case "interview":
+      return interviewCopy(block);
+    case "approval":
+      return block.decision === null
+        ? openApprovalCopy(block)
+        : decidedApprovalCopy(block);
+    case "file_change":
+      return fileEditCopy(block);
+    case "error":
+      // The anchor's error is absorbed into the settled routing card when
+      // the turn's settled notice is on the same row.
+      return anchorErrorCopy(block, model.routingSettledNoticeId !== null);
+    case "text":
+      // The settled routing card wins over the unchecked-command line.
+      return (
+        noticeCopy(
+          block,
+          block.blockId === model.routingSettledNoticeId
+            ? "settled"
+            : "unchecked",
+        ) ?? emptyStub(block, block.timestamp)
+      );
+    case "reasoning":
+    case "subagent":
+    case "steer":
+    case "todo":
+    case "plan":
+    case "compaction":
+    case "autonomous_resume":
+      return emptyStub(block, block.timestamp);
+  }
+}
+
+/** The cards a slice's lifted parts nest under, at any depth. */
+function cardAncestorIds(
+  segments: readonly FocusedSegment[],
+  drawnIds: readonly string[],
+): readonly string[] {
+  const drawn = new Set(drawnIds);
+  const out: string[] = [];
+  const visit = (segment: FocusedSegment, path: readonly string[]): void => {
+    if (segment.kind !== "card") {
+      if (drawn.has(segment.id)) out.push(...path);
+      return;
+    }
+    for (const child of segment.children) visit(child, [...path, segment.id]);
+  };
+  for (const segment of segments) visit(segment, []);
+  return [...new Set(out)];
+}
+
+/**
+ * The first block of each run between steers (a slice in the app's plan)
+ * that keeps nothing: it becomes an empty text block, so the run still plans
+ * as a slice.
+ */
+function firstBlocksOfEmptiedRuns(
+  blocks: readonly OpenContentBlock[],
+  parts: ReadonlyMap<string, OpenContentBlock>,
+  stubs: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const emptied = new Set<string>();
+  let first: string | null = null;
+  let keeps = false;
+  const close = (): void => {
+    if (first !== null && !keeps) emptied.add(first);
+    first = null;
+    keeps = false;
+  };
+  for (const block of blocks) {
+    if (block.type === "steer") {
+      close();
+      continue;
+    }
+    first ??= block.blockId;
+    if (parts.has(block.blockId) || stubs.has(block.blockId)) keeps = true;
+  }
+  close();
+  return emptied;
+}
+
+/**
+ * A turn that opens on an autonomous resume: the renderer reads that block to
+ * place the turn's lifecycle window and elapsed time, so it rides, without
+ * what triggered it.
+ */
+function leadingAutonomousResumeId(
+  blocks: readonly OpenContentBlock[],
+): string | null {
+  const first = blocks.find((block) => block.type !== "steer");
+  return first !== undefined && first.type === "autonomous_resume"
+    ? first.blockId
+    : null;
+}
+
+/** A card a lifted part nests under: enough to nest and lift, nothing of the card. */
+function cardStub(
+  block: OpenContentBlock,
+  turnStart: number,
+): OpenContentBlock {
+  if (block.type === "tool_call") {
+    return {
+      ...neutralToolCallCopy(block),
+      toolName: "card",
+      timestamp: turnStart,
+      status: "completed",
+      startedAt: null,
+      endedAt: null,
+    };
+  }
+  if (block.type === "subagent") {
+    return {
+      blockId: block.blockId,
+      status: "completed",
+      timestamp: turnStart,
+      parentBlockId: block.parentBlockId,
+      type: "subagent",
+      name: "subagent",
+      agentType: null,
+      // Non-empty so the app draws it as a card and lifts its children.
+      task: "…",
+      progressUpdates: [],
+      result: null,
+      startedAt: turnStart,
+      spawnToolCallId: null,
+      stopped: false,
+      workflowMeta: null,
+    };
+  }
+  return emptyStub(block, turnStart);
+}
+
+function emptyStub(
+  block: OpenContentBlock,
+  timestamp: number,
+): OpenContentBlock {
+  return {
+    blockId: block.blockId,
+    status: "completed",
+    timestamp,
+    parentBlockId: null,
+    type: "text",
+    text: "",
+    providerNotice: null,
+  };
+}
+
+/**
+ * A steer block, its text only when a person wrote it. Who wrote it comes
+ * from its steered record when one survives, else from the block.
+ */
+function steerCopy(
+  block: SteerBlock,
+  steeredUsers: ReadonlyMap<string, UserRecord>,
+): SteerBlock {
+  const steered = steeredUsers.get(block.messageId);
+  const byPerson =
+    steered !== undefined
+      ? steered.sender.type !== "agent"
+      : block.sender !== null && block.sender.type !== "agent";
+  return {
+    blockId: block.blockId,
+    status: block.status,
+    timestamp: block.timestamp,
+    parentBlockId: block.parentBlockId,
+    type: "steer",
+    queueItemId: block.queueItemId,
+    messageId: block.messageId,
+    content: byPerson ? richTextCopy(block.content) : { type: "doc" },
+    mode: block.mode,
+    sender: steerSenderCopy(block.sender),
+  };
+}
+
+/**
+ * A row's part ids in the renderer's display order: its segments' order (the
+ * artifact cards already placed, `focused-placement.ts`), a card's lifted
+ * parts at the card's place.
+ */
+function displayOrder(model: FocusedSliceModel): readonly string[] {
+  const shown = new Set([
+    ...model.drawnIds,
+    ...model.pendingInterviewIds,
+    ...model.pendingApprovalIds,
+    ...model.decorationIds,
+  ]);
+  const out: string[] = [];
+  const visit = (segment: FocusedSegment): void => {
+    if (segment.kind === "card") {
+      for (const child of segment.children) visit(child);
+      return;
+    }
+    if (shown.has(segment.id)) out.push(segment.id);
+  };
+  for (const segment of model.segments) visit(segment);
+  return out;
+}
+
+function versionOf(value: unknown): string {
+  const digest = startContentFingerprint();
+  pushContentFingerprint(digest, JSON.stringify(value));
+  return finishContentFingerprint(digest);
+}

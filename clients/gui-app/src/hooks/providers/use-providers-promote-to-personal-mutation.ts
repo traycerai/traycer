@@ -253,8 +253,8 @@ export function useProvidersPromoteToPersonal(
       onMutate,
       onSuccess: (outcome, variables) => {
         if (outcome.kind === "refused" && !outcome.refreshLists) return;
-        // The entry joins the configuration, so the MCP servers and Skills
-        // pages' lists move too, on every host that read them.
+        // The entry joins the configuration, so the MCP servers page's list
+        // moves too, on every host that read it.
         if (variables.expectedEnvironmentId !== null) {
           invalidateConfigurationReads(
             queries,
@@ -262,7 +262,6 @@ export function useProvidersPromoteToPersonal(
             [
               "environment.configuration.mcpServers.list",
               "environment.configuration.items",
-              "environment.configuration.skills.list",
             ],
           );
         }

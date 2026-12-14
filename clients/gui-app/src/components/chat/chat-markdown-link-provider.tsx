@@ -111,8 +111,14 @@ export function ChatMarkdownLinkProvider({
       // a pure, hookless function while the cancel handle + disposed flag stay
       // owned by this component's refs and unmount effect.
       openFileLink: (link) => {
+        const reportFailure = (): void => {
+          if (!link.mustExist) toast("Couldn't open link");
+          else if (computerOutOfReach)
+            toast("Can't reach the computer this file is on");
+          else toast("This file is unavailable");
+        };
         if (runChatLink === null) {
-          toast("Couldn't open link");
+          reportFailure();
           return true;
         }
         return runChatLink(link, {
@@ -124,16 +130,12 @@ export function ChatMarkdownLinkProvider({
           },
           beginClick: supersedePendingFileLink,
           isCurrent: (token) => token === clickTokenRef.current,
-          onAsyncFailure: () =>
-            toast(
-              link.mustExist
-                ? "This file isn't there anymore"
-                : "Couldn't open link",
-            ),
+          onAsyncFailure: reportFailure,
+          onFileMissing: () => toast("This file isn't there anymore"),
         });
       },
     }),
-    [runChatLink, supersedePendingFileLink],
+    [computerOutOfReach, runChatLink, supersedePendingFileLink],
   );
 
   return (

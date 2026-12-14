@@ -162,24 +162,7 @@ function seedCollapsedPanelWithActiveTab(): void {
   useLandingPanelStore.getState().openPlaceholder(PLACEHOLDER_INSTANCE_ID, 0);
 }
 
-const draftId = seedStartPage();
-// `?intro=factory` marks the Start Page as a new factory, the one draft
-// that opens on a greeting; unmarked, it opens on the start page.
-if (new URLSearchParams(window.location.search).get("intro") === "factory") {
-  useLandingDraftStore.getState().setDraftIntro(draftId, {
-    kind: "factory",
-    environment: {
-      id: "personal",
-      bucket: "personal",
-      ownerId: null,
-      hostId: null,
-    },
-    badgeColor: "green",
-    openedAt: Date.now(),
-    accountId: null,
-    hostId: null,
-  });
-}
+seedStartPage();
 seedCollapsedPanelWithActiveTab();
 // 16px keeps 12.5rem at 200px and 15rem at 240px.
 useSettingsStore.setState({ uiFontSize: 16 });

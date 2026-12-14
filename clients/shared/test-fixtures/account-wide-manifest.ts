@@ -87,10 +87,6 @@ export const CURRENT_TEAM_COMPUTER_METHODS = new Set([
   "environment.configuration.guide.get",
   "environment.configuration.guide.reset",
   "environment.configuration.guide.set",
-  "environment.configuration.skills.list",
-  "environment.configuration.skills.remove",
-  "environment.configuration.skills.setPolicy",
-  "environment.configuration.skills.setProviders",
   "environment.configuration.skills.upload",
 ]);
 
@@ -113,10 +109,6 @@ export const CURRENT_ACCOUNT_WIDE_METHODS = [
   "environment.configuration.guide.get",
   "environment.configuration.guide.reset",
   "environment.configuration.guide.set",
-  "environment.configuration.skills.list",
-  "environment.configuration.skills.remove",
-  "environment.configuration.skills.setPolicy",
-  "environment.configuration.skills.setProviders",
   "environment.configuration.skills.upload",
 ] as const;
 

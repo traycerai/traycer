@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
-import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
+import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
@@ -197,14 +197,14 @@ describe("Environment page subtitles", () => {
 
   it("Skills says what skills are in a mark beside its title, and has no subtitle", async () => {
     const teamHarness = mountTeamPage(poolSource("editor"), handlers);
-    render(<EnvironmentSkillsPage environmentId="env-a" />, {
+    render(<SkillsSettingsPage environmentId="env-a" />, {
       wrapper: teamHarness.Wrapper,
     });
     await expectTitleMarkOnly();
     cleanup();
     resetTeamPageHarness();
     const harness = mountTeamPage(personalPoolSource(), handlers);
-    render(<EnvironmentSkillsPage environmentId="env-personal" />, {
+    render(<SkillsSettingsPage environmentId="env-personal" />, {
       wrapper: harness.Wrapper,
     });
     await expectTitleMarkOnly();
@@ -214,7 +214,7 @@ describe("Environment page subtitles", () => {
     {
       pageTitle: "Skills",
       section: "skills",
-      page: <EnvironmentSkillsPage key="skills" environmentId="env-a" />,
+      page: <SkillsSettingsPage key="skills" environmentId="env-a" />,
       source: poolSource("editor"),
       pick: { kind: "team", environmentId: "env-a" },
       environmentName: "Acme",
@@ -225,7 +225,7 @@ describe("Environment page subtitles", () => {
       pageTitle: "Skills",
       section: "skills",
       page: (
-        <EnvironmentSkillsPage
+        <SkillsSettingsPage
           key="skills-personal"
           environmentId="env-personal"
         />

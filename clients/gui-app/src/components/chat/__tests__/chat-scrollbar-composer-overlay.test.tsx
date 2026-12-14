@@ -484,6 +484,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
         ([, classes]) => classTokens(classes),
       );
       const overlay = [
+        "group/lower-surfaces",
         "pointer-events-none",
         "absolute",
         "inset-x-0",

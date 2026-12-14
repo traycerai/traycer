@@ -26,12 +26,11 @@ function press(): WritePress {
 }
 
 function intro(
-  kind: "task" | "factory",
   environment: LandingDraftIntro["environment"],
   provisional: boolean,
 ): LandingDraftIntro {
   return {
-    kind,
+    kind: "task",
     environment,
     badgeColor: null,
     openedAt: 1,
@@ -94,7 +93,6 @@ const teamHost = {
   hostId: "h-team",
   owner: { kind: "team" as const, id: TEAM.teamId, name: "acme" },
   isThisComputer: true,
-  makesFactories: true,
 };
 
 afterEach(() => {
@@ -104,23 +102,20 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-describe("Undo of a deleted new task or factory keeps its environment", () => {
+describe("Undo of a deleted new task keeps its environment", () => {
   const cases = [
-    ["Personal task", "task", PERSONAL, false],
-    ["Personal factory", "factory", PERSONAL, false],
-    ["team task", "task", TEAM_ENV, false],
-    ["team factory", "factory", TEAM_ENV, false],
-    ["computer-only task", "task", LOCAL, false],
-    ["computer-only factory", "factory", LOCAL, false],
-    ["provisional Personal task", "task", PERSONAL, true],
-    ["provisional team task", "task", TEAM_ENV, true],
+    ["Personal task", PERSONAL, false],
+    ["team task", TEAM_ENV, false],
+    ["computer-only task", LOCAL, false],
+    ["provisional Personal task", PERSONAL, true],
+    ["provisional team task", TEAM_ENV, true],
   ] as const;
 
   it.each(cases)(
     "%s comes back with the same marker, on this device only",
-    (_name, kind, environment, provisional) => {
+    (_name, environment, provisional) => {
       useAuthStore.setState({ shareableTeams: [TEAM] });
-      const marker = intro(kind, environment, provisional);
+      const marker = intro(environment, provisional);
       const { oldId, restored } = deleteAndUndo(marker);
 
       expect(restored.id).not.toBe(oldId);
@@ -134,7 +129,7 @@ describe("Undo of a deleted new task or factory keeps its environment", () => {
 
   it("a restored Personal draft still sends as Personal under a team composer", () => {
     useAuthStore.setState({ shareableTeams: [TEAM] });
-    const { restored } = deleteAndUndo(intro("task", PERSONAL, false));
+    const { restored } = deleteAndUndo(intro(PERSONAL, false));
 
     expect(introDraftOwnerNow(restored.id, TEAM_OWNER)).toBeNull();
     expect(
@@ -148,14 +143,14 @@ describe("Undo of a deleted new task or factory keeps its environment", () => {
 
   it("a restored team draft still sends to its team with no composer owner", () => {
     useAuthStore.setState({ shareableTeams: [TEAM] });
-    const { restored } = deleteAndUndo(intro("factory", TEAM_ENV, false));
+    const { restored } = deleteAndUndo(intro(TEAM_ENV, false));
 
     expect(introDraftOwnerNow(restored.id, null)).toEqual(TEAM_OWNER);
   });
 
   it("a restored computer-only draft sends with no owner and refuses another computer", () => {
     useAuthStore.setState({ shareableTeams: [TEAM] });
-    const { restored } = deleteAndUndo(intro("task", LOCAL, false));
+    const { restored } = deleteAndUndo(intro(LOCAL, false));
 
     expect(introDraftOwnerNow(restored.id, TEAM_OWNER)).toBeNull();
     expect(introDraftOwnerNow(restored.id, null)).toBeNull();

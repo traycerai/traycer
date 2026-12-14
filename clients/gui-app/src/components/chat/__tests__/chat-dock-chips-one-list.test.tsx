@@ -7,6 +7,7 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
+import { useId } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { domAnimation, LazyMotion } from "motion/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -26,8 +27,15 @@ import {
   ChatDockCompactStripProvider,
   type ChatDockCompactChipModel,
 } from "@/components/chat/chat-dock-compact-strip";
-import { ChatDockRowLeadContext } from "@/components/chat/chat-dock-compact-context";
-import { CourierWorkingLine } from "@/components/courier/courier-working-line";
+import {
+  ChatDockRowLeadContext,
+  type ChatDockRowLead,
+} from "@/components/chat/chat-dock-compact-context";
+import {
+  CourierWorkerList,
+  CourierWorkerSegments,
+  CourierWorkingStatus,
+} from "@/components/courier/courier-working-line";
 import { CourierWorkersProvider } from "@/components/courier/courier-workers";
 import {
   CourierBotDoingContext,
@@ -175,15 +183,38 @@ function UnifiedChipDockHarness(props: {
   const chatKey = chatDockKey(props.epicId, props.chatId);
   const openSection = useChatDockOpenSection(chatKey);
   const toggleSection = useChatDockOpenStore((state) => state.toggleSection);
-  const lead = (
-    <CourierWorkingLine
-      epicId={props.epicId}
-      chatId={props.chatId}
-      workers={WORKERS}
-      stopTargets={[]}
-      working={false}
-    />
-  );
+  const workerListId = useId();
+  const openWorkerList = useWorkerListOpen(props.epicId, props.chatId);
+  const shownWorkerList =
+    openWorkerList !== null && WORKERS[openWorkerList].length > 0
+      ? openWorkerList
+      : null;
+  const lead: ChatDockRowLead = {
+    status: (
+      <CourierWorkingStatus working={false} workers={WORKERS.working.length} />
+    ),
+    segments: (
+      <CourierWorkerSegments
+        epicId={props.epicId}
+        chatId={props.chatId}
+        workers={WORKERS}
+        shownList={shownWorkerList}
+        listId={workerListId}
+      />
+    ),
+    list:
+      shownWorkerList === null ? null : (
+        <CourierWorkerList
+          epicId={props.epicId}
+          chatId={props.chatId}
+          list={shownWorkerList}
+          listId={workerListId}
+          workers={WORKERS[shownWorkerList]}
+          stopTargets={[]}
+          placement="frame"
+        />
+      ),
+  };
   return (
     <LazyMotion features={domAnimation}>
       <TabHostProvider hostId={HOST_ID}>

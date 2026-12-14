@@ -2,15 +2,14 @@
  * A configuration's settings read and written through the server pool, for a
  * team configuration as for Personal: the caller names the environment, and
  * the host forwards to that environment's authn routes on the caller's
- * session.
+ * session. The built-in skills are read instead from the computer the caller
+ * targets.
  *
  * `environment.configuration.items` / `.items.put` / `.items.delete` - the
  * item rows, compare-and-set per address on each row's own revision.
  * `environment.configuration.mcpServers.list` / `.put` / `.delete` - the
  * environment's MCP server declarations, a server with its credential.
- * `environment.configuration.skills.upload` / `.list` / `.remove` /
- * `.setProviders` / `.setPolicy` / `.update` / `.restoreBundled` / `.state` /
- * `.import` - the environment's skills, on the host that serves it.
+ * `environment.builtInSkills.list` / `.read` - the skills Traycer ships.
  * `environment.configuration.policy.put` - the approval policy.
  * `environment.configuration.guide.get` / `.set` / `.reset` - the agent
  * selection guide. `environment.plans.list` / `.unlinkPreview` / `.unlink` -
@@ -33,6 +32,7 @@ import {
   environmentOsSchema,
 } from "@traycer/protocol/host/environment-schemas";
 import { providerSkillInspectCandidateSchema } from "@traycer/protocol/host/provider-native-schemas";
+import { artifactManifestPathSchema } from "@traycer/protocol/persistence/epic/artifacts";
 
 const environmentIdSchema = lazySchema(() => z.string().min(1));
 const itemKeySchema = lazySchema(() => z.string().min(1).max(3072));
@@ -1124,6 +1124,88 @@ export const environmentConfigurationSkillsSearchV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: environmentConfigurationSkillSearchRequestSchema,
   responseSchema: environmentConfigurationSkillSearchResponseSchema,
+});
+
+// ── builtInSkills.list / read ───────────────────────────────────────────────
+
+const builtInSkillNameSchema = lazySchema(() => z.string().min(1).max(128));
+const appReleaseSchema = lazySchema(() => z.string().min(1).max(256));
+
+/**
+ * `environment.builtInSkills.list@1.0`: each skill the app on the asked
+ * computer ships for the environment it serves, by name and the description
+ * its `SKILL.md` gives, with that app's release; `not_served` on a computer
+ * that does not serve that environment.
+ */
+const environmentBuiltInSkillsListRequestSchema = lazySchema(() =>
+  z.object({ environmentId: environmentIdSchema }),
+);
+const environmentBuiltInSkillsListResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("outcome", [
+    z.object({
+      outcome: z.literal("listed"),
+      release: appReleaseSchema,
+      skills: z.array(
+        z.object({ name: builtInSkillNameSchema, description: z.string() }),
+      ),
+    }),
+    z.object({ outcome: z.literal("not_served") }),
+  ]),
+);
+export type EnvironmentBuiltInSkillsListResponse = z.infer<
+  typeof environmentBuiltInSkillsListResponseSchema
+>;
+
+export const environmentBuiltInSkillsListV10 = defineRpcContract({
+  method: "environment.builtInSkills.list",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: environmentBuiltInSkillsListRequestSchema,
+  responseSchema: environmentBuiltInSkillsListResponseSchema,
+});
+
+/**
+ * `environment.builtInSkills.read@1.0`: one built-in's files as the app on the
+ * asked computer ships them, each path inside the skill's folder with its
+ * bytes in standard base64, `SKILL.md` among them, with that app's release;
+ * `not_found` when that app ships no built-in of that name, `not_served` on a
+ * computer that does not serve that environment.
+ *
+ * The release travels with the files because the store records the two as
+ * one pair: a release from an earlier `list` can belong to an app the
+ * computer has since updated, or to another computer.
+ */
+const environmentBuiltInSkillsReadRequestSchema = lazySchema(() =>
+  z.object({
+    environmentId: environmentIdSchema,
+    name: builtInSkillNameSchema,
+  }),
+);
+const environmentBuiltInSkillsReadResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("outcome", [
+    z.object({
+      outcome: z.literal("read"),
+      release: appReleaseSchema,
+      files: z
+        .array(
+          z.object({ path: artifactManifestPathSchema, content: z.base64() }),
+        )
+        .refine((files) => files.some((file) => file.path === "SKILL.md"), {
+          message: "no SKILL.md",
+        }),
+    }),
+    z.object({ outcome: z.literal("not_found") }),
+    z.object({ outcome: z.literal("not_served") }),
+  ]),
+);
+export type EnvironmentBuiltInSkillsReadResponse = z.infer<
+  typeof environmentBuiltInSkillsReadResponseSchema
+>;
+
+export const environmentBuiltInSkillsReadV10 = defineRpcContract({
+  method: "environment.builtInSkills.read",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: environmentBuiltInSkillsReadRequestSchema,
+  responseSchema: environmentBuiltInSkillsReadResponseSchema,
 });
 
 /** authn's cap on a team policy document, in bytes. */

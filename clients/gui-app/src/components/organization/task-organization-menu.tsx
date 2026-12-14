@@ -33,6 +33,7 @@ import {
   useOrganizationView,
 } from "@/hooks/organization/organization-context";
 import { OrganizationDot } from "./organization-metadata";
+import { useWideSubmenu } from "./use-wide-submenu";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useGroupEditorTarget } from "@/stores/tabs/group-editor-store";
 
@@ -88,6 +89,7 @@ export function TaskOrganizationMenu(props: {
   const groupId = useTaskGroupId(props.taskId);
   const editGroup = useEditGroupAction(groupId, props.onEditGroup);
   const groups = useOrganizationView((view) => view?.groups, Object.is);
+  const groupSubmenu = useWideSubmenu();
   if (organization === null) return null;
   // A host that has answered and does not have the RPC is the one case worth
   // saying out loud. Everything else - no handshake yet, a readiness flap, a
@@ -151,12 +153,7 @@ export function TaskOrganizationMenu(props: {
           <Group />
           {groupId ? "Move to group" : "Add to group"}
         </MenuSubTrigger>
-        {/* Kept to the room beside its menu, as the appearance panel is, down
-            to less than a menu's usual least width: a menu opened near a
-            phone's edge leaves little room on either side of it, and its rows
-            wrap there, breaking a word that is wider than the room, rather
-            than run off the screen. */}
-        <MenuSubContent className="max-w-(--radix-popper-available-width) min-w-0 wrap-anywhere">
+        <MenuSubContent {...groupSubmenu}>
           <MenuItem
             disabled={!canEditOrganization}
             onSelect={() =>

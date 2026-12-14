@@ -460,9 +460,7 @@ describe("TeamProviders items", () => {
       ...handlers(() => [envOverride("https://old.example", 7)]),
       "environment.host.list": () => ({ hosts: [reachableHost] }),
       "providers.list": () => ({
-        providers: [
-          providerState("claude-code", { mcp: false, skills: false }),
-        ],
+        providers: [providerState("claude-code", null)],
         native: null,
       }),
     });
@@ -560,10 +558,10 @@ describe("TeamProviders items", () => {
       "providers.list": () => ({
         providers: [
           {
-            ...providerState("claude-code", { mcp: false, skills: false }),
+            ...providerState("claude-code", null),
             packId: "claude-pack",
           },
-          providerState("codex", { mcp: false, skills: false }),
+          providerState("codex", null),
         ],
         native: null,
       }),
@@ -608,9 +606,7 @@ describe("TeamProviders items", () => {
           envOverride("https://old.example", 7),
         ]),
         "providers.list": () => ({
-          providers: [
-            providerState("claude-code", { mcp: false, skills: false }),
-          ],
+          providers: [providerState("claude-code", null)],
           native: null,
         }),
       });

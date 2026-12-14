@@ -4,7 +4,10 @@ import {
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
 import { requestPendingStageRetry } from "@/lib/sandboxes/pending-stage-storage";
-import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  PICKED_SETTINGS,
+  pendingSend,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -14,8 +17,10 @@ import {
   handOverStagedSandbox,
   readStagedSandbox,
   stagedCreateNeedsFreshKey,
+  stagedSandboxLaunchToken,
   stagedSandboxRested,
   useStagedSandboxStore,
+  type StagedChatLaunch,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 
@@ -361,6 +366,7 @@ describe("staged sandbox store", () => {
   it.each([
     "still owned",
     "authority ended",
+    "clear advanced",
     "new composer pick",
     "new pending pick",
     "publication threw",
@@ -369,11 +375,21 @@ describe("staged sandbox store", () => {
     (condition) => {
       const store = useStagedSandboxStore.getState();
       store.stage(SURFACE, NEW_TARGET);
+      const launch: StagedChatLaunch = {
+        settings: PICKED_SETTINGS,
+        accountChosen: true,
+        profileIdForHistory: null,
+      };
+      store.report(SURFACE, { chatLaunch: launch, sendTaken: true });
       const clientRequestId = store.begin(SURFACE, false, 1_000, false);
       expect(clientRequestId).not.toBeNull();
+      store.report(SURFACE, { failure: { kind: "settings", code: "setup" } });
       const key = pendingSendSurfaceKey("send-1");
       const source = stageOf(SURFACE);
+      const launchToken = stagedSandboxLaunchToken(launch);
+      const replacementLaunch = { ...launch };
       const owner = new AbortController();
+      let clearRevision = 1;
       const stop = useStagedSandboxStore.subscribe((state) => {
         if (
           condition === "publication threw" &&
@@ -394,7 +410,7 @@ describe("staged sandbox store", () => {
             sendTaken: true,
             openTerminal: false,
           },
-          restoreCurrent: () => !owner.signal.aborted,
+          restoreCurrent: () => !owner.signal.aborted && clearRevision === 1,
         });
         if (handoff === null) throw new Error("stage was not handed off");
         expect(handoff.uncertain).toBe(condition === "publication threw");
@@ -406,15 +422,23 @@ describe("staged sandbox store", () => {
           sendTaken: true,
         });
         if (condition === "authority ended") owner.abort();
-        if (condition === "new composer pick")
+        if (condition === "clear advanced") clearRevision += 1;
+        if (condition === "new composer pick") {
           store.stage(SURFACE, EXISTING_TARGET);
-        if (condition === "new pending pick") store.stage(key, EXISTING_TARGET);
+          store.report(SURFACE, { chatLaunch: replacementLaunch });
+        }
+        if (condition === "new pending pick") {
+          store.stage(key, EXISTING_TARGET);
+          store.report(key, { chatLaunch: replacementLaunch });
+        }
 
         const restored = handoff.restore();
         if (condition === "still owned" || condition === "publication threw") {
           expect(restored).toBe(true);
-          expect(readStagedSandbox(SURFACE)).toBe(source);
+          const returned = readStagedSandbox(SURFACE);
+          expect(returned).toBe(source);
           expect(readStagedSandbox(key)).toBeNull();
+          expect(stagedSandboxLaunchToken(launch)).toBe(launchToken);
           expect(store.begin(SURFACE, false, 2_000, false)).toBe(
             clientRequestId,
           );
@@ -422,12 +446,18 @@ describe("staged sandbox store", () => {
         }
 
         expect(restored).toBe(false);
-        if (condition === "new composer pick")
+        if (condition === "new composer pick") {
           expect(stageOf(SURFACE).target).toEqual(EXISTING_TARGET);
-        else expect(readStagedSandbox(SURFACE)).toBeNull();
-        if (condition === "new pending pick")
+          expect(stagedSandboxLaunchToken(replacementLaunch)).not.toBe(
+            launchToken,
+          );
+        } else expect(readStagedSandbox(SURFACE)).toBeNull();
+        if (condition === "new pending pick") {
           expect(stageOf(key).target).toEqual(EXISTING_TARGET);
-        else expect(readStagedSandbox(key)).toBe(pending);
+          expect(stagedSandboxLaunchToken(replacementLaunch)).not.toBe(
+            launchToken,
+          );
+        } else expect(readStagedSandbox(key)).toBe(pending);
       } finally {
         stop();
       }

@@ -144,11 +144,10 @@ const COMPACT_VALUES: LayoutValues = {
     // nothing on screen shows and one a user would meet later, unexplained.
     pinnedFields: CONTEXT_USAGE_ROW_KEYS,
   },
-  // Reasoning is commentary on work the transcript already shows, and the
-  // time on each message is the last reading in it with no job to do while
-  // reading; activity rows stay, since approvals and failures ride them.
+  // Reasoning is commentary on work the transcript already shows; activity
+  // rows stay, since approvals and failures ride them, and so does the time
+  // on each message, which every density shows.
   thinking: { shown: "hidden", size: "chip" },
-  timestamps: { shown: "hidden" },
   runningAgents: { shown: "shown", size: "chip" },
   changedFiles: { shown: "shown", size: "chip" },
   background: { shown: "shown", size: "chip" },
