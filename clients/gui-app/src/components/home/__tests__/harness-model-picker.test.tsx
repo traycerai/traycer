@@ -151,6 +151,7 @@ import {
   PROVIDER_PROFILE_ACCENT_COLORS,
   type ProviderCliState,
   type ProviderProfile,
+  type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   useState,
@@ -191,7 +192,9 @@ function mockHostClientKey(client: MockHostClient): string {
   return client.id;
 }
 
-function providersListEnvelope(providers: readonly ProviderCliState[]) {
+type ProviderListRow = ProvidersListResponse["providers"][number];
+
+function providersListEnvelope(providers: ReadonlyArray<ProviderListRow>) {
   const removedProfiles = queryMock.removedProfiles;
   if (removedProfiles === undefined) {
     return { providers };
@@ -213,7 +216,7 @@ const queryMock = vi.hoisted(() => ({
   harnessesError: null as Error | null,
   catalogHarnessesLoading: false,
   modelsLoading: false,
-  providerStates: [] as ProviderCliState[],
+  providerStates: [] as ProviderListRow[],
   // `undefined` omits the key, as a 10.10 computer does; an array is the 10.11 key.
   removedProfiles: undefined as
     | ReadonlyArray<{
@@ -227,7 +230,7 @@ const queryMock = vi.hoisted(() => ({
   // else the raw host id). A test that never populates this map gets
   // `providerStates` for every target host, matching the pre-fix behavior
   // where the gate always read the default host's list.
-  providerStatesByClient: new Map<string, ProviderCliState[]>(),
+  providerStatesByClient: new Map<string, ProviderListRow[]>(),
   // Per-target-host overrides for the harness-catalog `…ForClient` hooks,
   // keyed by the same `useHostClientForHostId` sentinel as
   // `providerStatesByClient` above. Unpopulated (the common case): every
