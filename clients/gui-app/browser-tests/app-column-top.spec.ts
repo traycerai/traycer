@@ -1384,9 +1384,11 @@ for (const scheme of ["dark", "light"] as const) {
       await picture("mac-wide-400-text");
 
       await openMacList(page, SOME_TICKED, 3);
+      await setStripWidth(page, 192);
       await picture("mac-default-some");
 
       await openMacList(page, ONE_SECTION, 3);
+      await setStripWidth(page, 192);
       await picture("mac-default-one-split");
 
       await open(page, "placement=left&account=1&history=1");
@@ -1397,6 +1399,48 @@ for (const scheme of ["dark", "light"] as const) {
       await picture("nomac-240-text");
       await setStripWidth(page, 192);
       await picture("nomac-192-wrapped");
+
+      // One team with a long name: the label gives way, the name is in full
+      // in the tooltip.
+      const longName = "Platform Infrastructure and Reliability";
+      const teamQuery = `&host=1&listing=1&ticked=team&teamlabel=${encodeURIComponent(longName)}`;
+      const switcher = topControls(page).switcher;
+
+      await openMacList(page, teamQuery, 3);
+      await setStripWidth(page, 400);
+      await expect(switcher).toHaveAttribute("data-form", "text");
+      const label = switcher.locator("span").first();
+      expect(
+        await label.evaluate((node) => node.scrollWidth > node.clientWidth),
+      ).toBe(true);
+      const band = await boxOf(page.getByTestId("side-strip-title-row"));
+      const button = await boxOf(switcher);
+      expect(button.x + button.width).toBeLessThanOrEqual(
+        (await boxOf(topControls(page).back)).x,
+      );
+      expect(button.y).toBeGreaterThanOrEqual(band.y);
+      expect(button.y + button.height).toBeLessThanOrEqual(
+        band.y + band.height,
+      );
+      await switcher.focus();
+      await expect(page.getByRole("tooltip")).toHaveText(longName);
+      await picture("mac-wide-400-long-name");
+
+      await openMacList(page, teamQuery, 3);
+      await setStripWidth(page, 192);
+      await expect(switcher).toHaveAttribute("data-form", "icon");
+      await switcher.focus();
+      await expect(page.getByRole("tooltip")).toHaveText(longName);
+      await picture("mac-default-long-name");
+
+      await open(page, `placement=left&account=1&history=1${teamQuery}`);
+      await page.evaluate(() => window.__appColumnTopProbe?.openTabs(3));
+      await expect(
+        page.locator("[data-task-list-section]").first(),
+      ).toBeAttached();
+      await switcher.focus();
+      await expect(page.getByRole("tooltip")).toHaveText(longName);
+      await picture("nomac-240-long-name");
     });
   });
 }

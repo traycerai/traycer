@@ -82,6 +82,8 @@ export async function seedPersonalTasks(input: {
   readonly accountId: string;
   readonly hostIds: readonly string[];
   readonly tasks: readonly (readonly [id: string, title: string])[];
+  /** The team's name in the directory, or `null` for the fixture's "acme". */
+  readonly teamLabel: string | null;
 }): Promise<void> {
   input.queryClient.setQueryData(
     [
@@ -93,7 +95,12 @@ export async function seedPersonalTasks(input: {
       input.accountId,
       [],
     ],
-    { environments: [PERSONAL, TEAM] },
+    {
+      environments: [
+        PERSONAL,
+        input.teamLabel === null ? TEAM : { ...TEAM, label: input.teamLabel },
+      ],
+    },
   );
   const page: ListTasksResponse = {
     tasks: input.tasks.map(([id, title]) => listed(id, title)),

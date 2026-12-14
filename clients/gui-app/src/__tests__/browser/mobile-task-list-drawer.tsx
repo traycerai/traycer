@@ -391,6 +391,7 @@ if (params.get("listing") === "1") {
       taskId(index),
       title,
     ]),
+    teamLabel: null,
   });
 }
 if (params.get("drafts") === "1") seedDraftsAndSystemTabs();
