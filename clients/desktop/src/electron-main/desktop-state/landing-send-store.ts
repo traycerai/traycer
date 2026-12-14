@@ -113,6 +113,8 @@ export interface StagedLandingRetirement {
   readonly retryState: () => "ready" | "held" | "stale";
   /** Write the committed retirement's lineage; whether it is recorded now. */
   readonly onCommitted: () => Promise<boolean>;
+  /** Whether this process can still record that lineage. */
+  readonly owesLineage: () => boolean;
 }
 
 interface PendingRetirement {
@@ -318,7 +320,8 @@ export class LandingSendStore {
   /**
    * Committed staged retirements whose lineage is not recorded yet. Each
    * stays owed until its write lands: the driver proves a retired source
-   * only by that lineage, and nothing else can retire it again.
+   * only by that lineage, and nothing else can retire it again. One this
+   * process can no longer record is dropped at the next retry.
    */
   private readonly owedStagedLineage = new Map<
     string,
@@ -604,8 +607,10 @@ export class LandingSendStore {
 
   /** Write again every staged lineage still owed, under the current bindings. */
   retryStagedLineage(): void {
-    for (const [draftId, staged] of this.owedStagedLineage)
-      void this.saveStagedLineage(draftId, staged);
+    for (const [draftId, staged] of this.owedStagedLineage) {
+      if (staged.owesLineage()) void this.saveStagedLineage(draftId, staged);
+      else this.owedStagedLineage.delete(draftId);
+    }
   }
 
   /**
