@@ -289,4 +289,38 @@ describe("Settings behind the host readiness gate on a wide window", () => {
     expect(useTabsStore.getState().systemTabs.settings).toBeNull();
     expect(screen.queryByTestId("host-ready-gate")).toBeNull();
   });
+
+  it.each([
+    { overlay: "historyOverlay", body: "history-body-probe" },
+    { overlay: "settingsOverlay", body: "settings-body-probe" },
+  ] as const)(
+    "draws no $overlay modal over the routed Settings page while the gate is closed",
+    async ({ overlay, body }) => {
+      seedEpicTab();
+      const router = mount(`/settings/host?${overlay}=true`);
+
+      await screen.findByTestId("settings-page");
+      await waitFor(() => {
+        expect(useTabsStore.getState().systemTabs.settings).not.toBeNull();
+      });
+      expect(router.state.location.pathname).toBe("/settings/host");
+      expect(screen.queryByTestId(body)).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it("turns the routed Settings page into its modal once the gate opens, whatever overlay the URL carried", async () => {
+    seedEpicTab();
+    mount("/settings/host?historyOverlay=true");
+    await screen.findByTestId("settings-page");
+    expect(screen.queryByTestId("history-body-probe")).toBeNull();
+
+    act(() => {
+      readinessControl.setReady(true);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy();
+    });
+  });
 });
