@@ -271,7 +271,7 @@ describe("<ChatLowerDock />", () => {
     render(
       <CourierSkinContext value>
         <ChatDockRowLeadContext
-          value={{ status: <span>Thinking</span>, segments: null, list: null }}
+          value={{ status: <span>Thinking</span>, workerSections: [], list: null }}
         >
           {dockElement({
             ...emptyDock(),
