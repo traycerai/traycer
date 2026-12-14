@@ -205,20 +205,6 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
   }
 
   for (const dx of [100, edgePressX(phone)]) {
-    test(`a row's Labels submenu, opened from a press at x=${String(dx)}, is wholly on screen`, async ({
-      page,
-    }) => {
-      await openDrawer(page, mode, null);
-      const point = await titlePoint(page, OTHER_TASK, dx);
-      await page.mouse.click(point.x, point.y, { button: "right" });
-      await expect(page.getByRole("menu").first()).toBeVisible();
-
-      await page.getByRole("menuitem", { name: "Labels" }).hover();
-      await expectLabelsSubmenuOnScreen(page, phone);
-    });
-  }
-
-  for (const dx of [100, edgePressX(phone)]) {
     test(`a row's Labels submenu, at a press at x=${String(dx)}, keeps its rows readable and stays open under the pointer`, async ({
       page,
     }, testInfo) => {
@@ -240,6 +226,39 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
         testInfo,
         name: "labels-submenu-360-hover.png",
       });
+    });
+  }
+
+  if (phone.width === 360) {
+    test("the keyboard moving to another row closes a Labels submenu a resting pointer held open, leaving one submenu", async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, null);
+      const point = await titlePoint(page, OTHER_TASK, edgePressX(phone));
+      await page.mouse.click(point.x, point.y, { button: "right" });
+      const menu = page.getByRole("menu").first();
+      await expect(menu).toBeVisible();
+      const labels = page.getByRole("menuitem", {
+        name: "Labels",
+        exact: true,
+      });
+      await labels.hover();
+      await expect(page.getByRole("menu")).toHaveCount(2);
+      await nextFrames(page, 10);
+
+      // The mouse stays where it is: only the keyboard moves from here.
+      await page.keyboard.press("ArrowDown");
+      await nextFrames(page, 4);
+      await page.keyboard.press("ArrowDown");
+      await nextFrames(page, 4);
+      await page.keyboard.press("ArrowRight");
+      await nextFrames(page, 10);
+
+      await expect(labels).not.toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByRole("menu")).toHaveCount(2);
+      await expect(
+        menu.locator('[role="menuitem"][aria-expanded="true"]'),
+      ).toHaveCount(1);
     });
   }
 
@@ -276,18 +295,6 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
       await expectSubmenuOnScreen(page, phone);
     });
 
-    test("a menu held open near the left edge keeps its Labels submenu on screen", async ({
-      page,
-    }) => {
-      await openDrawer(page, mode, null);
-      const point = await titlePoint(page, OTHER_TASK, edgePressX(phone));
-      const finger = await holdFinger(page, point, 900);
-      await expect(page.getByRole("menu").first()).toBeVisible();
-      await finger.lift();
-      await nextFrames(page, 10);
-      await page.getByRole("menuitem", { name: "Labels" }).tap();
-      await expectLabelsSubmenuOnScreen(page, phone);
-    });
     for (const dx of [100, edgePressX(phone)]) {
       test(`a Labels submenu opened by a long press at x=${String(dx)} and a tap keeps its rows readable`, async ({
         page,
