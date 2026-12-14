@@ -35,9 +35,9 @@ const BUTTON_CLASS_NAME =
 
 /**
  * Invisible hit slop taking the 32px control to the 44px touch-target
- * guideline, the same `::after` shape `chat-message-user-body` uses. Visual
- * size and layout are untouched - `Button` renders no `::after` of its own, so
- * nothing merges with it.
+ * guideline. Visual size and layout are untouched - `Button` renders no
+ * `::after` of its own, so nothing merges with it. 7px, not 6: the inset is
+ * measured from inside `Button`'s 1px border.
  *
  * Applied ONLY to the phone's button while a turn runs, inside
  * {@link TOUCH_SLOP_CLEARANCE_CLASS_NAME}. A 44px box is wider than the
@@ -46,11 +46,11 @@ const BUTTON_CLASS_NAME =
  * vertical-only.
  */
 const TOUCH_SLOP_CLASS_NAME =
-  "relative after:absolute after:-inset-1.5 after:content-['']";
+  "relative after:absolute after:-inset-1.75 after:content-['']";
 
 /**
  * Widens the toolbar's gap-1 to the mic on the left to 12px, so the slop's
- * 6px never reaches it. The right needs nothing: the button is last, inside
+ * 6px past the border never reaches it. The right needs nothing: the button is last, inside
  * the row's padding.
  */
 const TOUCH_SLOP_CLEARANCE_CLASS_NAME = "ml-2 inline-flex";
