@@ -23,6 +23,7 @@ import {
   type UndeliveredSendWriteOutcome,
   type UndeliveredSendsRequest,
   type UndeliveredSendsResponse,
+  UNDELIVERED_SEND_TOMBSTONE,
 } from "@traycer-clients/shared/undelivered-sends-operations";
 import type {
   PendingLandingConfirmExistingRequest,
@@ -504,12 +505,14 @@ class FakeMain {
             ? (slot) => slot.state === "unclaimed" && slot.unissued
             : (slot) => slot.state === "claimed" && !slot.unissued,
           (raw) => this.returned(raw, request.returnedRaw),
+          (raw) => this.returned(raw, request.returnedRaw),
         );
       case "stop-driver":
         return this.writeProof(
           request,
           (slot) => slot.state === "unclaimed" && slot.unissued,
           (raw, stage) => stopped(raw, stage),
+          null,
         );
       case "presence-driver":
         return this.writeProof(
@@ -519,6 +522,7 @@ class FakeMain {
             (slot.state === "unclaimed" && slot.unissued),
           (raw, stage) =>
             presence(raw, stage, request.sandboxId, request.rowSeen),
+          null,
         );
     }
   }
@@ -736,6 +740,7 @@ class FakeMain {
       target,
       (slot) => slot.state === "claimed" && !slot.unissued,
       next,
+      null,
     );
   }
 
@@ -767,11 +772,19 @@ class FakeMain {
       raw: Record<string, unknown>,
       stage: Record<string, unknown>,
     ) => DriverWrite | null,
+    stageless: ((raw: Record<string, unknown>) => DriverWrite | null) | null,
   ): DriverOutcome {
     const slot = this.live(pendingId, token);
     if (slot === null || !accept(slot)) return "held";
+    // As main: on a record whose stage is gone only an unissued return is written.
+    const gone = slot.stageRaw === UNDELIVERED_SEND_TOMBSTONE;
+    if (gone && (stageless === null || !slot.unissued)) return "held";
     this.slots.delete(pendingId);
-    const planned = next(recordOf(slot.pendingRaw), recordOf(slot.stageRaw));
+    const raw = recordOf(slot.pendingRaw);
+    const planned =
+      gone && stageless !== null
+        ? stageless(raw)
+        : next(raw, recordOf(slot.stageRaw));
     if (planned === null) return "held";
     const scripted = this.scripted.get(kind)?.shift() ?? {
       answer: "recorded",
@@ -1171,6 +1184,33 @@ export async function seedUnconfirmedMarkedAt(
     dispatch: null,
   });
   main.setRaw(row.pendingKey, sendStore.pendingSandboxSendRecordText(send));
+  await usePendingSandboxSendStore.persist.rehydrate();
+  await useStagedSandboxStore.persist.rehydrate();
+  main.clearCalls();
+  return row;
+}
+
+/** A confirmed, unclaimed marked row whose stage main no longer serves. */
+export async function seedStagelessConfirmedMarked(): Promise<MarkedRow> {
+  sequence += 1;
+  const id = `marked-send-${sequence}`;
+  const row: MarkedRow = {
+    id,
+    chatId: `marked-chat-${sequence}`,
+    messageId: `marked-message-${sequence}`,
+    clientActionId: `marked-action-${sequence}`,
+    pendingKey: pendingKeyOf(id),
+    stageKey: stageKeyOf(id),
+    retryKey: retryKeyOf(id),
+  };
+  const send = sendFixtures.pendingSend({
+    id,
+    landingSource: LANDING_SOURCE,
+    taskHostId: "task-host",
+    dispatch: null,
+  });
+  main.setRaw(row.pendingKey, sendStore.pendingSandboxSendRecordText(send));
+  main.setRaw(row.stageKey, "null");
   await usePendingSandboxSendStore.persist.rehydrate();
   await useStagedSandboxStore.persist.rehydrate();
   main.clearCalls();
