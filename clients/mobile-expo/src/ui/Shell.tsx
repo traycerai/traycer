@@ -19,7 +19,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import type { Chat, ComputerClient, Task } from "../client";
 import { common, Loading, useAppearance } from "./appearance";
 import { BotSwitcher } from "./chat/BotSwitcher";
-import { ChatBar, nativeActions } from "./chat/Chrome";
+import { ChatBar } from "./chat/Chrome";
 import { ChatScreen } from "./ChatScreen";
 import { CreatePage } from "./create";
 import type { Drafts } from "./drafts";
@@ -62,7 +62,7 @@ export function Shell({
   switchHost: () => void;
   signOut: () => void;
 }) {
-  const { colors, dark } = useAppearance();
+  const { colors } = useAppearance();
   const sample = computer.remote === null;
   const [trail, navigate] = useState<Trail>({
     pages: [initial.page],
@@ -71,6 +71,7 @@ export function Shell({
   const page = trail.pages[trail.index];
   const [dialog, show] = useState<Dialog>(null);
   const [tabs, setTabs] = useState(initial.tabs);
+  const [excluded, exclude] = useState<string[]>([]);
   const focus = trail.pages
     .slice(0, trail.index + 1)
     .reverse()
@@ -275,17 +276,6 @@ export function Shell({
       action: signOut,
     },
   ];
-  if (task)
-    menu.unshift(
-      { title: "New bot", icon: "plus", action: () => create("bot") },
-      { title: "Close task", icon: "x", action: () => close(task) },
-    );
-  if (chat)
-    menu.unshift({
-      title: chat.kind === "bot" ? "Bot settings" : "Rename",
-      icon: "edit-2",
-      action: () => edit(chat),
-    });
   const tabChoices: Choice[] = task
     ? [
         ...(opened.get(task.id) ?? []).map((c) => ({
@@ -382,6 +372,8 @@ export function Shell({
           <Sidebar
             computer={computer}
             tabs={tabs}
+            excluded={excluded}
+            exclude={exclude}
             current={task?.id ?? null}
             needs={needs}
             back={trail.index ? () => move(-1) : null}
@@ -578,11 +570,7 @@ export function Shell({
           create={create}
           last={chat ?? last}
           choose={choose}
-          menu={() =>
-            Platform.OS === "ios"
-              ? nativeActions(task.title, menu, dark)
-              : show("menu")
-          }
+          closeTask={() => close(task)}
           expand={() => display(task, null, panel)}
         />
       )}

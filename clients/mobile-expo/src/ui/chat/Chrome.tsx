@@ -165,6 +165,7 @@ export function ChatBar({
     <View
       pointerEvents="box-none"
       style={styles.layer}
+      accessibilityViewIsModal={!!children}
       onAccessibilityEscape={children ? tabs : undefined}
     >
       {children ? (

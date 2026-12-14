@@ -23,7 +23,13 @@ interface Worktree {
   uncommittedCount: number;
 }
 
-function Worktrees({ remote }: { remote: Remote | null }) {
+export function Worktrees({
+  remote,
+  taskId,
+}: {
+  remote: Remote | null;
+  taskId?: string;
+}) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("All");
   const [sort, setSort] = useState("Repository");
@@ -32,7 +38,11 @@ function Worktrees({ remote }: { remote: Remote | null }) {
     <>
       {remote === null ? (
         <Group>
-          <Preference label="Automatic cleanup" />
+          {taskId ? (
+            <Row label="Automatic cleanup on this host" detail="Off" />
+          ) : (
+            <Preference label="Automatic cleanup" />
+          )}
         </Group>
       ) : (
         <Read
@@ -42,7 +52,11 @@ function Worktrees({ remote }: { remote: Remote | null }) {
           {(policy) => (
             <Group>
               <Row
-                label="Automatic cleanup"
+                label={
+                  taskId
+                    ? "Automatic cleanup on this host"
+                    : "Automatic cleanup"
+                }
                 detail={
                   policy.enabled
                     ? `After ${policy.inactivityDays} days of inactivity`
@@ -92,6 +106,21 @@ function Worktrees({ remote }: { remote: Remote | null }) {
                 uncommittedCount: 0,
               },
             ];
+          const paths = taskId
+            ? new Set(
+                (
+                  await rpc(remote, "worktree.listBindingsForEpic", {
+                    epicId: taskId,
+                    purpose: "directory",
+                  })
+                ).rows
+                  .filter(
+                    (row) => row.hostId === remote.hostId && row.worktreePath,
+                  )
+                  .map((row) => row.worktreePath),
+              )
+            : null;
+          if (paths?.size === 0) return [];
           const entries: Worktree[] = [];
           let cursor: string | null = null;
           do {
@@ -106,7 +135,11 @@ function Worktrees({ remote }: { remote: Remote | null }) {
                 forceRefresh: false,
               },
             );
-            entries.push(...page.worktrees);
+            entries.push(
+              ...page.worktrees.filter(
+                (row) => !paths || paths.has(row.worktreePath),
+              ),
+            );
             cursor = page.nextCursor;
           } while (cursor !== null && !remote.signal.aborted);
           return entries;

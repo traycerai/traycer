@@ -5,6 +5,10 @@ export default defineConfig({
   resolve: {
     alias: [
       {
+        find: "@",
+        replacement: resolve(import.meta.dirname, "../gui-app/src"),
+      },
+      {
         find: "@traycer-clients/shared",
         replacement: resolve(import.meta.dirname, "../shared"),
       },

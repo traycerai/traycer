@@ -4,7 +4,13 @@ import type { ComputerClient } from "../../client";
 import { useAppearance } from "../appearance";
 import { Group, Note, Picker, Read, Row, rpc } from "./controls";
 
-function Usage({ computer }: { computer: ComputerClient }) {
+export function Usage({
+  computer,
+  taskId,
+}: {
+  computer: ComputerClient;
+  taskId?: string;
+}) {
   const { remote } = computer;
   const [period, setPeriod] = useState("7 days");
   const [host, setHost] = useState("All hosts");
@@ -41,7 +47,7 @@ function Usage({ computer }: { computer: ComputerClient }) {
           if (remote === null)
             return {
               local: false,
-              tasks: Math.min(days * 2, 12),
+              tasks: taskId ? 1 : Math.min(days * 2, 12),
               agents: days * 3,
               unpriced: 0,
               rows: [
@@ -56,7 +62,7 @@ function Usage({ computer }: { computer: ComputerClient }) {
               windowDays: days,
               timezone:
                 Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-              epicId: null,
+              epicId: taskId ?? null,
               owner: { kind: "mine" },
               hostId: host === "All hosts" ? null : remote.hostId,
             },
@@ -108,7 +114,7 @@ function Usage({ computer }: { computer: ComputerClient }) {
                     {format(total)}
                   </Text>
                   <Note>
-                    {tasks} tasks · {agents} agents
+                    {tasks} {tasks === 1 ? "task" : "tasks"} · {agents} agents
                   </Note>
                   {unpriced > 0 && (
                     <Note>

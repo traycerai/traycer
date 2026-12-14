@@ -1,3 +1,8 @@
+import { chatSubscribeHostHandlesPersonReaction } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import {
+  personReactionContent,
+  type PersonReactionWrite,
+} from "@traycer/protocol/host/courier/person-reaction";
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -196,6 +201,15 @@ export function openThread(
   const requestApprovals = new Map<string, string>();
   const deciding = new Map<string, string>();
   let pending: PendingSend | null = null;
+  let windowId = 0;
+  function reactionsAvailable() {
+    return (
+      !!hostSettings &&
+      chatSubscribeHostHandlesPersonReaction(
+        streamClient.getMethodSchemaVersion("chat.subscribe"),
+      )
+    );
+  }
   function publish(patch: Partial<Conversation>): void {
     if (closed) return;
     state = { ...state, ...patch };
@@ -454,6 +468,7 @@ export function openThread(
           epoch !== snapshot.transcriptEpoch
         ) {
           resetSync();
+          windowId++;
           hasLiveWrite = false;
         }
         epoch = snapshot.transcriptEpoch;
@@ -505,6 +520,8 @@ export function openThread(
         }
         publish({
           status: "ready",
+          windowId,
+          reactions: !blocked && reactionsAvailable(),
           messages: transcript.messages(),
           earlier: page ? "loading" : transcript.earlier() ? "available" : null,
           settings,
@@ -723,6 +740,72 @@ export function openThread(
     },
   });
 
+  async function submit(text: string, reaction: PersonReactionWrite | null) {
+    if (closed || state.status !== "ready")
+      throw new Error("Wait for the chat to reconnect.");
+    if (state.readOnly) throw new Error(readOnly);
+    const currentSettings = reaction ? hostSettings : state.settings;
+    if (!currentSettings) throw new Error("Choose a model before sending.");
+    if (pending) throw new Error("Wait for the last message to send.");
+    if (!reaction && !text.trim()) throw new Error("Enter a message.");
+
+    const actionId = globalThis.crypto.randomUUID();
+    const messageId = globalThis.crypto.randomUUID();
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => finish(new Error(uncertain)), 30_000);
+      function finish(error: Error | null): void {
+        if (pending?.actionId !== actionId) return;
+        clearTimeout(timer);
+        pending = null;
+        if (error) reject(error);
+        else resolve();
+      }
+      pending = { actionId, messageId, finish };
+      try {
+        const frame: ChatSubscribeClientFrame = {
+          kind: "send",
+          epicId,
+          chatId,
+          hasBinaryPayload: false,
+          clientActionId: actionId,
+          messageId,
+          sender: { type: "user", userId },
+          settings: currentSettings,
+          accountContext: { type: "PERSONAL" },
+          sentFromHostId: null,
+          deliveryPolicy:
+            reaction && activeTurnId ? "after_safe_point" : "auto",
+          browserAnnotations: [],
+          worktreeIntent: null,
+          content: reaction
+            ? personReactionContent(reaction)
+            : {
+                type: "doc",
+                content: text.split(/\r?\n/).map((line) => ({
+                  type: "paragraph",
+                  content: line ? [{ type: "text", text: line }] : [],
+                })),
+              },
+        };
+        stream.sendAction(
+          reaction
+            ? guardHostDispatch(
+                frame,
+                () =>
+                  !closed &&
+                  pending?.actionId === actionId &&
+                  !state.readOnly &&
+                  state.status === "ready" &&
+                  reactionsAvailable(),
+              )
+            : frame,
+        );
+      } catch {
+        finish(new Error(uncertain));
+      }
+    });
+  }
+
   const thread: Thread = {
     loadEarlier,
     refresh,
@@ -789,52 +872,22 @@ export function openThread(
         publish({ error: "Couldn’t stop the reply. Check the chat." });
       }
     },
-    async send(text) {
-      if (closed || state.status !== "ready")
-        throw new Error("Wait for the chat to reconnect.");
-      if (state.readOnly) throw new Error(readOnly);
-      if (!state.settings) throw new Error("Choose a model before sending.");
-      if (pending) throw new Error("Wait for the last message to send.");
-      if (!text.trim()) throw new Error("Enter a message.");
-      const currentSettings = state.settings;
-      const actionId = globalThis.crypto.randomUUID();
-      const messageId = globalThis.crypto.randomUUID();
-      return new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => finish(new Error(uncertain)), 30_000);
-        function finish(error: Error | null): void {
-          if (pending?.actionId !== actionId) return;
-          clearTimeout(timer);
-          pending = null;
-          if (error) reject(error);
-          else resolve();
-        }
-        pending = { actionId, messageId, finish };
-        try {
-          stream.sendAction({
-            kind: "send",
-            epicId,
-            chatId,
-            hasBinaryPayload: false,
-            clientActionId: actionId,
-            messageId,
-            sender: { type: "user", userId },
-            settings: currentSettings,
-            accountContext: { type: "PERSONAL" },
-            sentFromHostId: null,
-            deliveryPolicy: "auto",
-            browserAnnotations: [],
-            worktreeIntent: null,
-            content: {
-              type: "doc",
-              content: text.split(/\r?\n/).map((line) => ({
-                type: "paragraph",
-                content: line ? [{ type: "text", text: line }] : [],
-              })),
-            },
-          });
-        } catch {
-          finish(new Error(uncertain));
-        }
+    send(text) {
+      return submit(text, null);
+    },
+    async react(messageId, emoji) {
+      const row = state.messages.find((m) => m.id === messageId);
+      if (
+        !reactionsAvailable() ||
+        !row?.recordId ||
+        !row.replyBlockId ||
+        row.role !== "assistant"
+      )
+        throw new Error("Reactions aren’t available for this message.");
+      await submit("", {
+        onMessageId: row.recordId,
+        onBlockId: row.replyBlockId,
+        emoji,
       });
     },
     close() {

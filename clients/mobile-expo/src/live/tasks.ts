@@ -1,3 +1,4 @@
+import { groupInputFromTask } from "../../../gui-app/src/components/layout/tabs/side-strip/task-list-grouping";
 import {
   CURRENT_EPIC_VERSION,
   CURRENT_PHASE_VERSION,
@@ -37,10 +38,14 @@ function taskTitleFromPrompt(prompt: string): string {
   return summary.length > 72 ? summary.slice(0, 69) + "..." : summary;
 }
 
-function taskFromRow(row: ListTaskLight): Task | null {
+export function taskFromRow(row: ListTaskLight, hostId: string): Task | null {
   const light = row.epic?.light;
-  if (!light) return null;
+  const placement = groupInputFromTask(row);
+  if (!light || !placement) return null;
   return {
+    placement: placement.homeLocal
+      ? { ...placement, localHostId: hostId }
+      : placement,
     id: light.id,
     title: light.title.trim() || taskTitleFromPrompt(light.initialUserPrompt),
     kind: row.kind,
@@ -84,7 +89,7 @@ export async function listHistory(
   const seen = new Set<string>();
   const tasks: Task[] = [];
   for (const row of page.tasks) {
-    const task = taskFromRow(row);
+    const task = taskFromRow(row, remote.hostId);
     if (!task || seen.has(task.id)) continue;
     seen.add(task.id);
     tasks.push(task);

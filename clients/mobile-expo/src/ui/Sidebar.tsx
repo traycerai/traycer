@@ -11,7 +11,15 @@ import {
 } from "react-native";
 import type { Chat, ComputerClient, Task } from "../client";
 import { Action, common, Loading, useAppearance } from "./appearance";
-import { groupByDay, mergeRows } from "./navigation";
+import {
+  environmentSwitchLabel,
+  groupInputInEnvironment,
+  groupTaskList,
+  taskListEnvironments,
+  tickedEnvironmentIds,
+} from "../../../gui-app/src/components/layout/tabs/side-strip/task-list-grouping";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import { request } from "./create/creation";
 import { listHistory } from "../live/tasks";
 import { Button, Choices, layout } from "./parts";
 import {
@@ -26,6 +34,8 @@ import { Mascot } from "./Mascot";
 interface Props {
   computer: ComputerClient;
   tabs: readonly Task[];
+  excluded: string[];
+  exclude: (ids: string[]) => void;
   current: string | null;
   needs: ReadonlyMap<string, number>;
   back: (() => void) | null;
@@ -122,16 +132,17 @@ export function Sidebar(props: Props) {
   const { colors, dark } = useAppearance();
   const { computer, tabs, current, needs, history, create } = props;
 
-  const [recent, setRecent] = useState<readonly Task[]>([]);
+  const [listed, setListed] = useState<readonly Task[]>([]);
+  const [directory, setDirectory] = useState<
+    readonly EnvironmentDescriptorV11[]
+  >([]);
   const [loading, setLoading] = useState(true);
   const [failedList, setFailedList] = useState(false);
   const [refresh, retry] = useState(0);
-  const [now, setNow] = useState(Date.now);
+
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [choice, setChoice] = useState<"account" | "scope" | "more" | null>(
-    null,
-  );
-  const [scope, setScope] = useState(computer.remote ? "All" : "Sample");
+  const [choice, setChoice] = useState<"account" | "scope" | null>(null);
+
   const [name, setName] = useState(
     computer.remote ? "My account" : "Sample workspace",
   );
@@ -147,68 +158,95 @@ export function Sidebar(props: Props) {
       active = false;
     };
   }, [computer]);
-  const environment = computer.remote ? "Personal" : "Sample";
+  const { remote } = computer;
   useEffect(() => {
     let active = true;
-    const remote = computer.remote;
     async function load() {
       setLoading(true);
       setFailedList(false);
-      try {
-        const rows = remote
-          ? (
-              await listHistory(remote, {
-                filters:
-                  scope === "All"
-                    ? null
-                    : {
-                        chatHostIds: [remote.hostId],
-                        chatHostMatchMode: "any",
-                      },
-              })
-            ).tasks
-          : await computer.tasks();
-        if (active) {
-          setRecent(rows);
-          setNow(Date.now());
-        }
-      } catch {
-        if (active) setFailedList(true);
-      } finally {
-        if (active) setLoading(false);
+      if (!remote) {
+        setLoading(false);
+        return;
       }
+      const [environments, history] = await Promise.allSettled([
+        request(remote, "environment.list", {}),
+        listHistory(remote, {}),
+      ]);
+      if (!active) return;
+      if (environments.status === "fulfilled")
+        setDirectory(environments.value.environments);
+      if (history.status === "fulfilled") setListed(history.value.tasks);
+      setFailedList(
+        history.status === "rejected" || environments.status === "rejected",
+      );
+      setLoading(false);
     }
     void load();
     return () => {
       active = false;
     };
-  }, [computer, scope, refresh]);
-  const openIds = new Set(tabs.map((row) => row.id));
-  const open = mergeRows(
-    tabs,
-    recent.filter((row) => openIds.has(row.id)),
-  );
-  const groups = [
-    { title: "Factories", data: open.filter((row) => row.kind === "factory") },
-    { title: "Open tasks", data: open.filter((row) => row.kind !== "factory") },
-    ...groupByDay(
-      recent.filter((row) => !openIds.has(row.id)),
-      now,
-    ),
-  ].filter((group) => group.data.length);
+  }, [remote, refresh]);
+  const viewerId = remote?.userId ?? "sample";
+  const environments = taskListEnvironments(directory, [
+    { hostId: remote?.hostId ?? "sample", label: computer.name },
+  ]);
+  const ticked = tickedEnvironmentIds(environments, props.excluded);
+  const scope = environmentSwitchLabel(environments, ticked);
+  const source = new Map(listed.map((t) => [t.id, t]));
+  const rows = tabs.map((item) => {
+    const task = source.get(item.id) ?? item;
+    const placement =
+      task.placement ??
+      groupInputInEnvironment({
+        id: task.id,
+        title: task.title,
+        kind: task.kind ?? null,
+        environment:
+          !remote && task.kind === "factory"
+            ? environments[environments.length - 1]
+            : environments[0],
+        viewerId,
+      });
+    return { ...placement, task };
+  });
+  const groups = groupTaskList({
+    rows,
+    environments,
+    viewerId,
+    tickedIds: ticked,
+    openTaskId: current,
+  }).sections;
   const menus = {
     scope: {
-      title: "Show tasks from",
-      options: ["All", environment].map((value) => ({
-        title: value === "All" ? "All computers" : computer.name,
-        icon: scope === value ? ("check" as const) : ("monitor" as const),
-        action: () => {
-          if (scope !== value) {
-            setRecent([]);
-            setScope(value);
-          }
+      title: "Environments",
+      options: [
+        {
+          title: "All environments",
+          icon:
+            ticked.size === environments.length
+              ? ("check" as const)
+              : ("layers" as const),
+          action: () => props.exclude([]),
         },
-      })),
+        ...environments.map(({ id, label, bucket }) => ({
+          title: label,
+          icon: ticked.has(id)
+            ? ("check" as const)
+            : bucket === "local"
+              ? ("monitor" as const)
+              : ("circle" as const),
+          action: () => {
+            const next = new Set(ticked);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            props.exclude(
+              next.size === 0
+                ? []
+                : environments.filter((e) => !next.has(e.id)).map((e) => e.id),
+            );
+          },
+        })),
+      ],
     },
     account: {
       title: name,
@@ -227,26 +265,6 @@ export function Sidebar(props: Props) {
           title: computer.remote ? "Sign out" : "Exit sample",
           icon: "log-out" as const,
           action: props.signOut,
-        },
-      ],
-    },
-    more: {
-      title: "Tasks",
-      options: [
-        {
-          title: "New factory",
-          icon: "box" as const,
-          action: () => create("factory"),
-        },
-        {
-          title: "Switch computer",
-          icon: "monitor" as const,
-          action: props.switchHost,
-        },
-        {
-          title: "Settings",
-          icon: "settings" as const,
-          action: props.settings,
         },
       ],
     },
@@ -270,10 +288,7 @@ export function Sidebar(props: Props) {
       <View style={styles.header}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={
-            "Filter tasks, " +
-            (scope === "All" ? "All computers" : computer.name)
-          }
+          accessibilityLabel={"Environments, " + scope}
           onPress={() => present("scope")}
           style={styles.filter}
         >
@@ -281,7 +296,7 @@ export function Sidebar(props: Props) {
             numberOfLines={1}
             style={[styles.title, { color: colors.text }]}
           >
-            {scope === "All" || !computer.remote ? "Tasks" : computer.name}
+            {scope === "All" ? "All environments" : scope}
           </Text>
           <Glyph
             name="chevron.down"
@@ -347,26 +362,38 @@ export function Sidebar(props: Props) {
         <Pressable
           style={styles.shortcut}
           accessibilityRole="button"
-          accessibilityLabel="More"
-          onPress={() => present("more")}
+          accessibilityLabel="New factory"
+          onPress={() => create("factory")}
         >
           <Glyph
-            name="ellipsis"
-            fallback="more-horizontal"
+            name="shippingbox"
+            fallback="box"
             size={19}
             color={colors.text}
           />
-          <Text style={[styles.text, { color: colors.text }]}>More</Text>
+          <Text style={[styles.text, { color: colors.text }]}>New factory</Text>
         </Pressable>
         {groups.map((group) => (
-          <View key={group.title} style={{ marginTop: 14 }}>
+          <View key={group.key} style={{ marginTop: 18 }}>
             <Text
               accessibilityRole="header"
               style={[styles.heading, { color: colors.muted }]}
             >
-              {group.title}
+              {group.heading}
             </Text>
-            {group.data.map((task) => {
+            {!group.factories.length && !group.tasks.length && !loading && (
+              <Text
+                style={{
+                  marginHorizontal: 12,
+                  marginTop: 6,
+                  fontSize: 14,
+                  color: colors.muted,
+                }}
+              >
+                No open tasks
+              </Text>
+            )}
+            {[...group.factories, ...group.tasks].map(({ task }) => {
               const count = needs.get(task.id) ?? 0;
               const selected = task.id === current;
               const toggle = () => {
@@ -395,6 +422,14 @@ export function Sidebar(props: Props) {
                       },
                     ]}
                   >
+                    {task.kind === "factory" && (
+                      <Glyph
+                        name="shippingbox"
+                        fallback="box"
+                        size={17}
+                        color={colors.muted}
+                      />
+                    )}
                     <Text
                       numberOfLines={1}
                       style={[
@@ -430,10 +465,10 @@ export function Sidebar(props: Props) {
             })}
           </View>
         ))}
-        {loading && !recent.length && <Loading label="Loading recent tasks…" />}
+        {loading && !tabs.length && <Loading label="Loading environments…" />}
         {failedList && (
           <Action
-            label="Retry recent tasks"
+            label="Refresh environments"
             onPress={() => retry((v) => v + 1)}
           />
         )}

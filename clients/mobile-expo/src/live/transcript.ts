@@ -245,6 +245,12 @@ function assistantMessages(
         id: key,
         timestamp: block.startedAt ?? block.timestamp,
         role: "assistant",
+        ...(id.startsWith("assistant:")
+          ? {
+              recordId: id.slice("assistant:".length),
+              replyBlockId: block.blockId,
+            }
+          : {}),
         text: block.agentMessageSend.message,
         ...(block.quotedPersonMessage
           ? {
@@ -381,17 +387,28 @@ export class Transcript {
 
   prepend(fromOrdinal: number, records: readonly OpenMessage[]) {
     const older = new Transcript(this.userId);
+    // A large active turn can be absent from the initial tail. Fold any
+    // blocks already streamed into its hydrated record before the next delta.
+    const active = this.active;
+    const hydrate =
+      active && active.id === "live:" + active.turnId
+        ? records.findLast(
+            (row) => row.role === "assistant" && row.turnId === active.turnId,
+          )
+        : undefined;
     for (const record of records) {
       const id = record.role + ":" + record.messageId;
-      if (
-        !this.rows.has(id) &&
-        !(
-          record.role === "assistant" &&
-          record.turnId &&
-          this.rows.has("live:" + record.turnId)
-        )
-      )
-        older.accept(record);
+      if (this.rows.has(id)) continue;
+      if (active && record === hydrate && record.role === "assistant") {
+        const byId = new Map(
+          record.blocks.map((block) => [block.blockId, block]),
+        );
+        for (const block of active.blocks) byId.set(block.blockId, block);
+        const blocks = [...byId.values()];
+        this.rows.delete(active.id);
+        this.active = { turnId: active.turnId, id, blocks };
+        older.accept({ ...record, blocks });
+      } else older.accept(record);
     }
     // Adjacent pages may reuse a whole turn. The current live copy wins.
     this.rows = new Map([...older.rows, ...this.rows]);
@@ -474,6 +491,7 @@ export class Transcript {
         {
           id,
           timestamp: record.timestamp,
+          recordId: record.messageId,
           role: worker ? "activity" : mine ? "user" : "participant",
           ...(system && worker ? { card: "info" as const } : {}),
           ...(mine

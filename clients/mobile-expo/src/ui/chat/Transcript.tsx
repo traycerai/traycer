@@ -18,7 +18,7 @@ import { Mascot } from "../Mascot";
 import type { Chat, ChatAttachment, Message } from "../../client";
 import { useAppearance } from "../appearance";
 import { Markdown } from "./Markdown";
-import { selection, nativeActions, Glyph } from "./Chrome";
+import { Glyph } from "./Chrome";
 import { splitReply } from "./reply";
 
 export function Introduction({
@@ -135,6 +135,7 @@ interface RowProps {
   focused: boolean;
   expanded: boolean;
   onToggle: (id: string) => void;
+  onHold: (message: Message, y: number) => void;
   onReply: ((message: Message) => void) | null;
   openArtifact: (id: string) => void;
   openImage: (image: ChatAttachment) => void;
@@ -152,6 +153,7 @@ export const MessageRow = memo(function MessageRow({
   focused,
   expanded,
   onToggle,
+  onHold,
   onReply,
   onDetails,
   openArtifact,
@@ -209,7 +211,7 @@ export const MessageRow = memo(function MessageRow({
         )}
         <Pressable
           accessibilityRole={artifactId ? "button" : undefined}
-          onLongPress={details}
+          onLongPress={(e) => onHold(message, e.nativeEvent.pageY)}
           onPress={artifactId ? () => openArtifact(artifactId) : undefined}
           style={{
             borderWidth: StyleSheet.hairlineWidth,
@@ -260,6 +262,7 @@ export const MessageRow = memo(function MessageRow({
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded: reportOpen }}
+          onLongPress={(e) => onHold(message, e.nativeEvent.pageY)}
           onPress={() => setReportOpen((value) => !value)}
           style={styles.reportHead}
         >
@@ -303,26 +306,6 @@ export const MessageRow = memo(function MessageRow({
   }
   const grouped = focused && !showDay && sameGroup(previous, message, now);
   const continued = focused && sameGroup(message, next, now);
-  function actions() {
-    if (Platform.OS !== "ios") return details();
-    selection();
-    nativeActions(
-      [author, timestamp == null ? "" : new Date(timestamp).toLocaleString()]
-        .filter(Boolean)
-        .join(" · "),
-      [
-        ...(onReply
-          ? [{ title: "Reply", action: () => onReply(message) }]
-          : []),
-        { title: "Copy text", action: copy },
-        ...(focused
-          ? [{ title: "Open in Detailed view", action: onDetails }]
-          : []),
-        { title: "Message details", action: details },
-      ],
-      dark,
-    );
-  }
   const plain =
     sent ||
     (parts.length === 1 &&
@@ -364,7 +347,7 @@ export const MessageRow = memo(function MessageRow({
             setCopied(false);
             onToggle(message.id);
           }}
-          onLongPress={actions}
+          onLongPress={(e) => onHold(message, e.nativeEvent.pageY)}
           style={[
             sent
               ? [styles.sent, { backgroundColor: dark ? "#57575b" : "#3d3d42" }]

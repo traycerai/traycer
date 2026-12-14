@@ -1,3 +1,5 @@
+import type { PersonReactionEmoji } from "@traycer/protocol/host/courier/person-reaction";
+import type { TaskListGroupInput } from "../../gui-app/src/components/layout/tabs/side-strip/task-list-grouping";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { AccountReads } from "./ui/settings/accountReads";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -13,6 +15,7 @@ export interface Computer {
   name: string;
 }
 export interface Task {
+  placement?: TaskListGroupInput;
   kind?: "task" | "factory";
   createdAt?: number;
   recentAt?: number;
@@ -48,12 +51,16 @@ export interface Message {
   author?: string;
   queued?: boolean;
   quoted?: { author: string; quote: string };
-  reaction?: string;
+  reaction?: PersonReactionEmoji;
+  recordId?: string;
+  replyBlockId?: string;
   card?: "info" | "file" | "check-circle" | "alert-circle" | "help-circle";
   artifactId?: string;
   text: string;
 }
 export interface Conversation {
+  reactions?: boolean;
+  windowId?: number;
   earlier?: "available" | "loading" | "failed" | null;
   settings?: ChatRunSettings | null;
   approvals?: readonly {
@@ -69,6 +76,10 @@ export interface Conversation {
   error: string | null;
 }
 export interface Thread {
+  react?: (
+    messageId: string,
+    emoji: PersonReactionEmoji | null,
+  ) => Promise<void>;
   refresh?: () => void;
   loadEarlier?: () => void;
   selectSettings?: (settings: ChatRunSettings) => void;

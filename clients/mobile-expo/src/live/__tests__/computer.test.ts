@@ -1,3 +1,14 @@
+import {
+  groupTaskList,
+  taskListEnvironments,
+  tickedEnvironmentIds,
+} from "../../../../gui-app/src/components/layout/tabs/side-strip/task-list-grouping";
+import {
+  assistantTurn,
+  sendToPerson,
+  userMessage,
+} from "@traycer/protocol/persistence/chat-transcript/__tests__/support/focused-records";
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
@@ -8,6 +19,7 @@ import {
   chatSubscribeClientFrameSchema,
   chatSubscribeWindowedClientFrameSchema,
   chatSubscribeV154,
+  chatSubscribeV156,
   type ChatRunSettings,
   openChatWindowedSnapshotSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -73,7 +85,16 @@ function openChat(initialSettings: ChatRunSettings | null) {
     assert(cards && cards.length === 1);
     return cards[0];
   }
-  return { computer, session, thread, stream, states, approval, snapshot };
+  return {
+    computer,
+    session,
+    streamClient,
+    thread,
+    stream,
+    states,
+    approval,
+    snapshot,
+  };
 }
 
 it("defaults to recent account-wide epics and keeps factory metadata and pin order", async () => {
@@ -1034,5 +1055,183 @@ it("restores missed notices after foregrounding and keeps the live notification 
   expect(visibleMessages(state.messages, false).map((m) => m.text)).toEqual([
     "Send failed",
     "Paused",
+  ]);
+});
+
+it("reacts to a persisted bot reply on a capable host and refuses an older host", async () => {
+  const { thread, stream, streamClient, states, snapshot } = openChat(settings);
+  stream.negotiatedSchemaVersion = chatSubscribeV156.schemaVersion;
+  const negotiated = vi
+    .spyOn(streamClient, "getMethodSchemaVersion")
+    .mockReturnValue(chatSubscribeV156.schemaVersion);
+  const turn = assistantTurn([sendToPerson({ blockId: "target" })], "turn");
+  stream.emit(
+    {
+      ...address,
+      kind: "snapshot",
+      snapshot: {
+        ...snapshot,
+        rowCount: 1,
+        tail: { fromOrdinal: 0, messages: [turn], events: [] },
+      },
+    },
+    null,
+  );
+  const first = states.at(-1);
+  assert(first?.reactions && thread.react);
+  const reply = first.messages[0];
+  thread.selectSettings?.({ ...settings, model: "other" });
+  const sent = thread.react(reply.id, "🎉");
+  const frame = chatSubscribeClientFrameSchema.parse(stream.sentFrames.at(-1));
+  assert(frame.kind === "send");
+  expect(frame.settings).toEqual(settings);
+  expect(personReactionOfContent(frame.content)).toEqual({
+    onMessageId: turn.messageId,
+    onBlockId: "target",
+    emoji: "🎉",
+  });
+  stream.emit(
+    {
+      ...address,
+      kind: "messageAccepted",
+      message: userMessage(frame.messageId, sender, frame.content),
+    },
+    null,
+  );
+  await sent;
+  expect(states.at(-1)?.messages).toMatchObject([
+    { text: "done", reaction: "🎉" },
+  ]);
+  negotiated.mockReturnValue(chatSubscribeV154.schemaVersion);
+  await expect(thread.react(reply.id, null)).rejects.toThrow(/available/);
+  expect(stream.sentFrames).toHaveLength(1);
+});
+
+it("hydrates an oversized active turn alongside newer streamed blocks and keeps both after another delta", () => {
+  const { thread, stream, states, snapshot } = openChat(settings);
+  stream.emit(
+    {
+      ...address,
+      kind: "snapshot",
+      snapshot: {
+        ...snapshot,
+        transcriptEpoch: 4,
+        rowCount: 1,
+        tail: { fromOrdinal: 1, messages: [], events: [] },
+      },
+    },
+    null,
+  );
+  thread.loadEarlier?.();
+  const page = chatSubscribeWindowedClientFrameSchema.parse(
+    stream.sentFrames.at(-1),
+  );
+  assert(page.kind === "loadRange");
+  function emit(event: object) {
+    stream.emit(
+      {
+        ...address,
+        kind: "blockDelta",
+        event: { blockId: "new", timestamp: 4, ...event },
+      },
+      null,
+    );
+  }
+  emit({ type: "turn.started", turnId: "large" });
+  emit({ type: "text.delta", delta: "later" });
+  const turn = assistantTurn([sendToPerson({ blockId: "old" })], "large");
+  stream.emit(
+    {
+      ...address,
+      kind: "range",
+      range: {
+        requestId: page.request.requestId,
+        epoch: 4,
+        fromOrdinal: 0,
+        rowIds: ["large"],
+        messages: [turn],
+        events: [],
+        reachedStart: true,
+        reachedEnd: true,
+      },
+    },
+    null,
+  );
+  emit({ type: "text.delta", delta: " still" });
+  expect(states.at(-1)?.messages.map((m) => m.text)).toEqual([
+    "done",
+    "later still",
+  ]);
+});
+
+it("preserves team, local and shared placement through the host listing and desktop filter", async () => {
+  const { remote, session } = connect();
+  function row(id: string, createdBy: string) {
+    return {
+      epic: {
+        light: {
+          id,
+          title: id,
+          initialUserPrompt: "",
+          status: "active",
+          createdAt: 1,
+          updatedAt: 10,
+          createdBy,
+        },
+      },
+    };
+  }
+  session.sendUnary.mockResolvedValueOnce({
+    tasks: [
+      row("personal", sender.userId),
+      {
+        ...row("factory", sender.userId),
+        kind: "factory",
+        ownerEnvironmentId: "team",
+      },
+      { ...row("local", sender.userId), home: "local" },
+      row("shared", "other"),
+      { ...row("filtered", sender.userId), ownerEnvironmentId: "team" },
+    ],
+  });
+  const { tasks } = await listHistory(remote, {});
+  const environments = taskListEnvironments(
+    [
+      {
+        environmentId: "team",
+        kind: "team",
+        ownerId: "group",
+        ownerKind: "organization",
+        roomId: "room",
+        label: "Team",
+        hostCount: 0,
+        providerHandle: null,
+        effectiveRole: "viewer",
+      },
+    ],
+    [{ hostId: remote.hostId, label: "Laptop" }],
+  );
+  const rows = tasks.map((t) => {
+    assert(t.placement);
+    return t.placement;
+  });
+  const { sections } = groupTaskList({
+    rows,
+    environments,
+    viewerId: sender.userId,
+    tickedIds: tickedEnvironmentIds(environments, ["team"]),
+    openTaskId: "factory",
+  });
+  expect(
+    sections.map((group) => [
+      group.heading,
+      group.factories.map((t) => t.id),
+      group.tasks.map((t) => t.id),
+    ]),
+  ).toEqual([
+    ["Personal", [], ["personal"]],
+    ["Team", ["factory"], []],
+    ["Laptop", [], ["local"]],
+    ["Shared with me", [], ["shared"]],
   ]);
 });

@@ -1,4 +1,5 @@
-import { Glyph, Surface } from "./chat/Chrome";
+import { MessageActions } from "./chat/MessageActions";
+import { Glyph, Surface, selection } from "./chat/Chrome";
 import {
   type ComponentRef,
   useCallback,
@@ -12,6 +13,7 @@ import {
   AppState,
   Alert,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   type NativeScrollEvent,
@@ -83,6 +85,14 @@ function ConversationView({
   const [detailed, setDetailed] = useState(false);
   const [attachment, openImage] = useState<ChatAttachment | null>(null);
   const [artifact, openArtifact] = useState<string | null>(null);
+  const [held, setHeld] = useState<{ message: Message; y: number } | null>(
+    null,
+  );
+  const hold = useCallback((message: Message, y: number) => {
+    selection();
+    Keyboard.dismiss();
+    setHeld({ message, y });
+  }, []);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [away, setAway] = useState<{
     lastId: string | undefined;
@@ -107,6 +117,11 @@ function ConversationView({
   const requestedFirst = useRef<string | undefined | null>(null);
   const loadingEarlier = useRef(false);
   const consecutiveLoads = useRef(0);
+  useEffect(() => {
+    requestedFirst.current = null;
+    loadingEarlier.current = false;
+    consecutiveLoads.current = 0;
+  }, [state.windowId]);
   const requestEarlier = useCallback(() => {
     if (
       state.status !== "ready" ||
@@ -298,6 +313,7 @@ function ConversationView({
                 focused={focused}
                 expanded={expanded === item.id}
                 onToggle={toggle}
+                onHold={hold}
                 onReply={focused && !state.readOnly ? reply : null}
                 onDetails={details}
                 openArtifact={openArtifact}
@@ -453,6 +469,43 @@ function ConversationView({
           </View>
         </View>
       </KeyboardAvoidingView>
+      {held && (
+        <MessageActions
+          message={held.message}
+          anchor={held.y}
+          author={
+            held.message.role === "user"
+              ? "You"
+              : (held.message.author ?? chat.title)
+          }
+          close={() => setHeld(null)}
+          reply={
+            focused && !state.readOnly && !held.message.card
+              ? () => reply(held.message)
+              : null
+          }
+          detailed={focused ? details : null}
+          react={
+            state.status === "ready" &&
+            !state.readOnly &&
+            state.reactions &&
+            held.message.role === "assistant" &&
+            (computer.remote === null
+              ? !state.working
+              : !!held.message.replyBlockId)
+              ? (emoji) => {
+                  const stream = thread.current;
+                  void stream
+                    ?.react?.(held.message.id, emoji)
+                    .catch((err: Error) => {
+                      if (thread.current === stream)
+                        Alert.alert("Reaction unavailable", err.message);
+                    });
+                }
+              : null
+          }
+        />
+      )}
       {attachment && (
         <AttachmentViewer
           attachment={attachment}

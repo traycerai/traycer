@@ -207,11 +207,12 @@ export const demo: Client = {
               });
             listeners.set(id, notify);
             const publish = (state: Conversation) => {
+              state = { ...state, reactions: true };
               sessions.set(id, state);
               listeners.get(id)?.(state);
             };
             const initial = sessions.get(id);
-            if (initial) notify(initial);
+            if (initial) notify({ ...initial, reactions: true });
             return {
               stop() {
                 timers.get(id)?.();
@@ -221,6 +222,19 @@ export const demo: Client = {
               },
               close() {
                 if (listeners.get(id) === notify) listeners.delete(id);
+              },
+              async react(messageId, emoji) {
+                const state = sessions.get(id);
+                if (!state || state.working)
+                  throw new Error("Wait for the sample reply.");
+                publish({
+                  ...state,
+                  messages: state.messages.map((m) =>
+                    m.id === messageId && m.role === "assistant"
+                      ? { ...m, reaction: emoji ?? undefined }
+                      : m,
+                  ),
+                });
               },
               async send(text) {
                 const state = sessions.get(id);

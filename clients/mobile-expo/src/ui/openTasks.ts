@@ -1,3 +1,4 @@
+import { taskFromRow } from "../live/tasks";
 import * as SecureStore from "expo-secure-store";
 import type { ComputerClient, Task } from "../client";
 import type { Page } from "./navigation";
@@ -47,18 +48,17 @@ export async function restoreWorkspace(
   );
   const tabs = saved.ids.flatMap((id): Task[] => {
     const row = result.tasks[id];
-    const task = row?.status === "found" ? row.task.epic?.light : null;
-    if (!task || task.id !== id) return [];
-    return [
+    if (row?.status !== "found" || row.task.epic?.light?.id !== id) return [];
+    const task = taskFromRow(
       {
-        id,
-        title: task.title.trim() || "Untitled task",
-        kind: result.taskKindByTaskId?.[id]?.kind,
-        createdAt: task.createdAt,
-        updatedAt: task.updatedAt,
+        ...row.task,
+        ...result.taskKindByTaskId?.[id],
+        home: result.localHomedTaskIds?.includes(id) ? "local" : undefined,
         recentAt: result.recentAtByTaskId?.[id],
       },
-    ];
+      remote.hostId,
+    );
+    return task ? [task] : [];
   });
   const focus = saved.focus;
   const chats =
