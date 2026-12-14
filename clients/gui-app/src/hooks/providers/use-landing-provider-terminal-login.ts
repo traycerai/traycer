@@ -107,6 +107,7 @@ export function useLandingProviderStartTerminalLogin(args: {
     // One dequeue per request. `null` only if `mutate` was reached without
     // `start`, which nothing does; the open then skips rather than guessing.
     (): string | null => queuedLandingPageIdsRef.current.shift() ?? null,
+    undefined,
   );
 
   const start = useCallback(

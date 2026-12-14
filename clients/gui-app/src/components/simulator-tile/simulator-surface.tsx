@@ -1,3 +1,4 @@
+import { noteSurfaceFrame } from "@/lib/perf/task-open-paint";
 import {
   useCallback,
   useEffect,
@@ -28,6 +29,20 @@ import type {
 import type { AttachableFrameSink } from "@/components/simulator-tile/simulator-frame-sink";
 import { cn } from "@/lib/utils";
 
+function canInteract(
+  state: SimulatorStreamState,
+  enabled: boolean | undefined,
+) {
+  return (
+    enabled === undefined ||
+    (enabled &&
+      state.lifecycle === "streaming" &&
+      state.input.connected &&
+      state.config?.inputAvailable === true &&
+      !state.stalled)
+  );
+}
+
 /**
  * The pixels of a simulator and the input that goes back: a `<canvas>` the
  * decoder paints into, an `<img>` sibling for MJPEG, pointer capture
@@ -38,6 +53,7 @@ import { cn } from "@/lib/utils";
  * its portrait framebuffer.
  */
 export function SimulatorSurface(props: {
+  readonly enabled?: boolean | undefined;
   readonly platform: SimulatorPlatform;
   readonly simulatorName: string;
   readonly controller: SimulatorStreamController | null;
@@ -88,7 +104,11 @@ export function SimulatorSurface(props: {
     [sink],
   );
 
-  const pointerActive = useRef(false);
+  const pointerActive = useRef<number | null>(null);
+  const interactive = canInteract(state, props.enabled);
+  useEffect(() => {
+    if (!interactive) pointerActive.current = null;
+  }, [interactive]);
   const sendTouch = (
     phase: SimulatorTouchPhase,
     event: ReactPointerEvent<HTMLElement>,
@@ -102,8 +122,8 @@ export function SimulatorSurface(props: {
     controller?.sendTouch(phase, point);
   };
   const endTouch = (event: ReactPointerEvent<HTMLElement>): void => {
-    if (!pointerActive.current) return;
-    pointerActive.current = false;
+    if (pointerActive.current !== event.pointerId) return;
+    pointerActive.current = null;
     sendTouch("end", event);
   };
 
@@ -111,7 +131,12 @@ export function SimulatorSurface(props: {
     event: ReactKeyboardEvent<HTMLButtonElement>,
     phase: "down" | "up",
   ): void => {
-    if (!shouldForwardKey(event, isMac())) return;
+    if (
+      !interactive ||
+      (props.enabled !== undefined && event.repeat) ||
+      !shouldForwardKey(event, isMac())
+    )
+      return;
     // A button fires `click` on Space and Enter; the device gets the key
     // instead, and nothing else here listens for a click.
     event.preventDefault();
@@ -126,7 +151,10 @@ export function SimulatorSurface(props: {
   return (
     <div
       ref={hostRef}
-      className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden bg-canvas"
+      className={cn(
+        "relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden",
+        props.enabled === undefined && "bg-canvas",
+      )}
       data-testid="simulator-surface"
       data-lifecycle={state.lifecycle}
     >
@@ -144,16 +172,18 @@ export function SimulatorSurface(props: {
         )}
         style={frameStyle}
         data-testid="simulator-frame"
+        disabled={!interactive}
         onKeyDown={(event) => onKey(event, "down")}
         onKeyUp={(event) => onKey(event, "up")}
         onPointerDown={(event) => {
+          if (!interactive || pointerActive.current !== null) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           event.currentTarget.focus();
-          pointerActive.current = true;
+          pointerActive.current = event.pointerId;
           sendTouch("begin", event);
         }}
         onPointerMove={(event) => {
-          if (!pointerActive.current) return;
+          if (!interactive || pointerActive.current !== event.pointerId) return;
           sendTouch("move", event);
         }}
         onPointerUp={endTouch}
@@ -181,6 +211,7 @@ export function SimulatorSurface(props: {
           onLoad={(event) => {
             const image = event.currentTarget;
             if (image.naturalWidth === 0 || image.naturalHeight === 0) return;
+            noteSurfaceFrame(image, null);
             setImageSize((current) =>
               current !== null &&
               current.width === image.naturalWidth &&
@@ -216,7 +247,7 @@ export function SimulatorSurface(props: {
           </span>
         </div>
       ) : null}
-      {showOverlay ? (
+      {showOverlay && props.enabled === undefined ? (
         <SimulatorSurfaceOverlay
           state={state}
           onReconnect={props.onReconnect}

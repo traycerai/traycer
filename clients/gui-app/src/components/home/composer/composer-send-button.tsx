@@ -146,6 +146,7 @@ function SendButton(props: SendButtonProps) {
         <Button
           type="button"
           size="icon"
+          data-open-send=""
           onClick={hintActive ? undefined : onSubmit}
           disabled={hintActive ? false : !canSubmit}
           aria-disabled={hintActive || undefined}

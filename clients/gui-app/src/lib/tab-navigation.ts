@@ -1,3 +1,10 @@
+import {
+  bindOpeningInstance,
+  deferSelection,
+  selectRoute,
+  selectTask,
+  abandonTaskOpen,
+} from "@/lib/perf/task-open";
 import { noteNewDraftOpened } from "@/lib/drafts/new-draft-opened";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -409,6 +416,33 @@ export function settingsSectionFromPath(
   return match === undefined ? "general" : match.id;
 }
 
+function measureExternalLocation(
+  location: TabNavigationLocation,
+  input: "history" | "link" | "restore",
+): void {
+  const routed = routedTabTarget(location.pathname);
+  if (routed?.ref.kind !== "epic" || routed.epicId === null) {
+    if (input !== "restore") abandonTaskOpen();
+    return;
+  }
+  const search = normalizeEpicFocusSearch(location.search ?? {});
+  const instance = parseNestedFocusTargetFromSearch(
+    location.search ?? {},
+  )?.tileInstanceId;
+  const tab = useEpicCanvasStore.getState().tabsById[routed.ref.id];
+  selectRoute(
+    {
+      epicId: routed.epicId,
+      tabId: tab?.epicId === routed.epicId ? routed.ref.id : null,
+      resource: instance === undefined ? search.focusArtifactId : undefined,
+      publicId: instance === undefined ? search.focusAgentPublicId : undefined,
+      waiting: instance === undefined && search.focusArtifactId !== undefined,
+      instance,
+    },
+    input,
+  );
+}
+
 function routedTabTarget(pathname: string): RoutedTabTarget | null {
   if (pathname === "/sample-workspace")
     return {
@@ -627,8 +661,10 @@ export class TabNavigationController {
     intent: TabActivationIntent,
     options: TabNavigationOptions | undefined,
   ): boolean {
+    selectTask(intent);
     this.navigator = navigate;
     if (!this.hydrationReady) {
+      deferSelection(true);
       const superseded = this.queuedActivation;
       this.queuedActivation = { navigate, intent, options };
       superseded?.options?.onRejected?.(
@@ -676,6 +712,7 @@ export class TabNavigationController {
       );
       return false;
     }
+    selectTask(intent);
     const layoutBefore = currentLayout();
     const focusedRef = command.focusedRef;
     const canonical = this.canonicalIntent(intent, focusedRef);
@@ -746,6 +783,7 @@ export class TabNavigationController {
     this.lastObservedKey = key;
 
     if (!this.hydrationReady) {
+      measureExternalLocation(location, "link");
       this.establishExternalAuthority();
       this.queuedExternal = {
         location,
@@ -757,6 +795,7 @@ export class TabNavigationController {
     }
 
     if (action === "BACK" || action === "FORWARD" || action === "GO") {
+      measureExternalLocation(location, "history");
       this.establishExternalAuthority();
       // The one caller that is a STEP: the user moved through their own
       // history. Every other path into the resolver is the app arriving
@@ -778,6 +817,7 @@ export class TabNavigationController {
 
     const envelope = envelopeFromState(location.state);
     if (envelope === null || envelope.sessionId !== this.sessionId) {
+      measureExternalLocation(location, "link");
       this.establishExternalAuthority();
       this.resolveExternalLocation(location, false, false, navigate);
       return;
@@ -821,6 +861,7 @@ export class TabNavigationController {
     if (location === null || navigate === null) return;
     const key = locationKey(location.state);
     const previousKey = this.lastObservedKey;
+    if (previousKey === null) measureExternalLocation(location, "restore");
     const synchronizationOnly =
       previousKey !== null && key !== null && previousKey === key;
     const preserveStartupFocus = previousKey === null || synchronizationOnly;
@@ -874,6 +915,7 @@ export class TabNavigationController {
     const queuedActivation = this.queuedActivation;
     this.queuedActivation = null;
     if (queuedActivation !== null) {
+      deferSelection(false);
       const accepted = this.executeActivation(
         queuedActivation.navigate,
         queuedActivation.intent,
@@ -1092,6 +1134,11 @@ export class TabNavigationController {
     if (requested.kind === "open-epic") {
       if (ref.kind !== "epic") return null;
       const nestedFocus = this.prepareEpicTarget(ref.id, requested.preparation);
+      bindOpeningInstance(
+        requested.epicId,
+        ref.id,
+        nestedFocus?.tileInstanceId,
+      );
       return existingEpicTabIntentWithNestedFocus({
         epicId: requested.epicId,
         tabId: ref.id,

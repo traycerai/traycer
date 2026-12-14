@@ -38,6 +38,7 @@ import {
   terminalSubscribeV16,
   terminalSubscribeV17,
   terminalSubscribeV18,
+  terminalSubscribeV19,
 } from "@traycer/protocol/host/terminal/subscribe";
 
 // Terminal sessions live entirely in the host's memory; these contracts
@@ -433,4 +434,5 @@ export {
   terminalSubscribeV16,
   terminalSubscribeV17,
   terminalSubscribeV18,
+  terminalSubscribeV19,
 };

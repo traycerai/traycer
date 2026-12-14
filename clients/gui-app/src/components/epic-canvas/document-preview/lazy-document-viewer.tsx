@@ -42,6 +42,7 @@ export interface DocumentViewerProps {
    * flips the tile to the uniform fallback.
    */
   readonly onRenderFailure: () => void;
+  readonly onPaint?: (() => void) | undefined;
 }
 
 export interface LazyDocumentViewerProps extends DocumentViewerProps {

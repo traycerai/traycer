@@ -8,6 +8,7 @@ import type {
 import { BrowserTileComputerName } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import { logBrowserOpenSpan } from "@/lib/browser-view/sessions/browser-open-perf";
 import {
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -21,6 +22,7 @@ import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platfo
 import { isBrowserSessionsV1NoWindowBindingRefusal } from "@traycer-clients/shared/host-transport/browser-contracts-v1-bridge";
 import { ElectronTabSurface } from "./agent-browser-tile";
 import {
+  BrowserContinueHereButton,
   BrowserNativeElsewhereNote,
   BrowserNativeElsewhereSurface,
 } from "./browser-native-elsewhere-surface";
@@ -30,6 +32,7 @@ import {
   type BrowserCrashRecoveryChange,
   type BrowserPeekCompleteMeaning,
   type BrowserPeekNode,
+  type BrowserTileOpening,
 } from "./browser-peek-tile";
 import {
   browserTileHostOwnsClose,
@@ -38,6 +41,7 @@ import {
   type BrowserTilePlacement,
 } from "./browser-tile-placement";
 import { useBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { BrowserCrashRetryPendingContext } from "./browser-tile-placement-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -71,6 +75,8 @@ import { useRemoteBrowserComputerName } from "@/hooks/browser/use-remote-browser
  * either surface imports the canvas store or the tile-open routing.
  */
 export interface BrowserTabTileProps {
+  readonly opening?: BrowserTileOpening | undefined;
+  readonly setupOnly?: boolean;
   readonly placement: BrowserTilePlacement;
   readonly node: BrowserTileNode;
   /** Whether the tile body is actually on screen, not merely mounted. */
@@ -501,11 +507,35 @@ function retainedStreamOnLoss(
   props: BrowserTabTileSurfaceProps,
   loss: boolean,
 ): StreamedTabPresentation | null {
-  if (!loss || retained === null) return null;
+  if (!loss || retained === null || props.setupOnly || props.opening)
+    return null;
   if (retained.frameGeneration !== props.frameGeneration) return null;
   return retained.identity === browserPeekFrameKey(props.node)
     ? retained
     : null;
+}
+
+/** A dormant tab can request placement, but it cannot use a legacy
+ * subscription to wake and then drive the page. The live catalog row
+ * causes the selected route to bind the first real viewer. */
+function BrowserTabWake({ node, reopenTabHere }: BrowserTabTileSurfaceProps) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-2">
+      <span role="status">Reconnecting to the browser…</span>
+      {reopenTabHere ? (
+        <BrowserContinueHereButton
+          sessionId={node.sessionId}
+          tabId={node.tabId}
+          targetWindowId={null}
+          reopenTabHere={reopenTabHere}
+          size="sm"
+          onFailure={setError}
+        />
+      ) : null}
+      {error ? <span role="alert">{error}</span> : null}
+    </div>
+  );
 }
 
 function renderStreamedTab(
@@ -513,8 +543,17 @@ function renderStreamedTab(
   stream: StreamedTabPresentation,
   held: boolean,
 ) {
+  // Crash recovery already suppresses its media subscription until retry.
+  if (
+    props.setupOnly &&
+    !props.recoveryActive &&
+    props.tab?.status !== "crashed"
+  )
+    return <BrowserTabWake {...props} />;
   return (
     <BrowserPeekTile
+      opening={props.opening}
+      setupOnly={props.setupOnly === true}
       scope={browserTileScope(props.placement)}
       node={stream.node}
       visible={props.visible}
@@ -540,6 +579,13 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
     loss ? null : current,
   );
   if (!loss && !sameStreamedTab(current, retained)) setRetained(current);
+  const opening = props.opening;
+  // A bound tab may not fall through to a native placement, held image or a
+  // second viewer when the ordinary inventory changes under it.
+  useLayoutEffect(() => {
+    if (opening && (loss || !current)) opening.fail();
+  }, [opening, loss, current]);
+  if (opening && (loss || !current)) return null;
   const retainedOnLoss = retainedStreamOnLoss(retained, props, loss);
   if (retainedOnLoss !== null)
     return renderStreamedTab(props, retainedOnLoss, true);
@@ -551,6 +597,7 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
           props.frameGeneration,
         ])}
         node={props.node}
+        independent={props.placement.kind === "landing"}
         hostLabel={props.hostLabel}
       />
     );
@@ -865,35 +912,23 @@ function BrowserTabOtherWindowNote(props: {
  * reachable (`useHostReachability`/`isHostReachable`), and the live tile
  * keeps rendering as-is/connecting through that state.
  *
- * Greys out the last known frame if the tab ever streamed one
- * (`useLastBrowserPeekFrame`, which reads the cache once the placeholder is
- * committed - the peek tile's teardown writes its dormant video snapshot in
- * that same commit, after this render). There is deliberately no interactive
- * chrome and no clone/"open on
- * this device" affordance - the tile re-renders live on its own once the
+ * Only independent Start Page tabs use the legacy dormant cache. A task
+ * needs a new grant and producer proof. The tile reconnects once the
  * host's lease returns, through the same reactive `useHostReachability` read
  * that put it here.
  */
 function BrowserTabDormantPlaceholder(props: {
+  readonly independent: boolean;
   readonly node: BrowserTileNode;
   readonly hostLabel: string;
 }) {
-  const cached = useLastBrowserPeekFrame(browserPeekFrameKey(props.node));
-  // First non-null frame wins for this placeholder's life. The cache read is a
-  // post-commit re-check (the peek tile's teardown writes in the same commit
-  // that mounts this), but it keeps re-reading afterwards - and the cache is
-  // insertion-order evicted, so other tiles streaming can drop this key while
-  // the placeholder is still up. Latching here keeps the greyed frame from
-  // disappearing mid-dormancy. Set during render, the same sanctioned pattern
-  // `useRuntimeDemotionNote` uses below.
-  const [lastFrame, setLastFrame] = useState(cached);
-  if (lastFrame === null && cached !== null) setLastFrame(cached);
+  const lastFrame = useLastBrowserPeekFrame(browserPeekFrameKey(props.node));
   return (
     <div
       className="relative flex h-full w-full flex-col items-center justify-center gap-2 overflow-hidden bg-canvas px-4 text-center"
       data-testid="browser-session-dormant-placeholder"
     >
-      {lastFrame === null ? null : (
+      {!props.independent || lastFrame === null ? null : (
         <img
           src={lastFrame.src}
           alt=""
@@ -1350,6 +1385,8 @@ function useCrashRecovery(
   readonly active: boolean;
   readonly onChange: (change: BrowserCrashRecoveryChange) => void;
 } {
+  const notePending = use(BrowserCrashRetryPendingContext);
+  useLayoutEffect(() => () => notePending?.(false), [notePending]);
   const recoveryIdentity = JSON.stringify([
     browserPeekFrameKey(node),
     frameGeneration,
@@ -1367,6 +1404,7 @@ function useCrashRecovery(
   return {
     active,
     onChange: (change) => {
+      notePending?.(change === "pending");
       if (change === "pending") {
         setRecovery({ identity: recoveryIdentity, phase: change });
         return;
@@ -1377,6 +1415,13 @@ function useCrashRecovery(
       });
     },
   };
+}
+
+function canWakeBrowserTab(
+  opening: BrowserTileOpening | undefined,
+  recovering: boolean,
+) {
+  return opening === undefined && !recovering;
 }
 
 export function BrowserTabTile(props: BrowserTabTileProps) {
@@ -1564,13 +1609,14 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     binding === null && wakeRequestedAt !== null && !wakeWindowExpired;
   const wakeExpired =
     binding === null && wakeRequestedAt !== null && wakeWindowExpired;
+  const canWake = canWakeBrowserTab(props.opening, recoveryActive);
   const { suppressRemoteTabAttach, remoteWakeStatus } =
     useRemoteDormantSessionWake({
       sessions,
       session,
       tab,
       tabId: props.node.tabId,
-      visible: props.visible && !recoveryActive,
+      visible: canWake && props.visible,
       hostReachable: reachability.status !== "unreachable",
       binding,
       wakeActive,
@@ -1578,7 +1624,7 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     });
   const attachRequestedTabIdRef = useRef<string | null>(null);
   const shouldRequestAttach =
-    !recoveryActive &&
+    canWake &&
     shouldRequestTabAttach({
       canMaterializeElectron: sessions.canMaterializeElectron,
       inventoryReady: sessions.inventoryReady,

@@ -340,7 +340,11 @@ export interface RuntimeWorkerLogEntry {
 
 export type MainToWorkerEvent =
   | { readonly kind: "bootstrap"; readonly bootstrap: RuntimeWorkerBootstrap }
-  | { readonly kind: "stream/frame"; readonly frame: StreamProxyFrame }
+  | {
+      readonly kind: "stream/frame";
+      readonly frame: StreamProxyFrame;
+      readonly taskAttemptId?: string;
+    }
   | {
       /**
        * The per-session negotiated version, pushed BEFORE the status transition

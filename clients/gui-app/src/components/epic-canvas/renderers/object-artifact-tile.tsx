@@ -2,8 +2,12 @@ import {
   PresentationCommentContext,
   usePresentationCommentScope,
 } from "../pptx-preview/pptx-comment-context";
-import { FileArtifactViewer } from "./file-artifact-viewer";
+import {
+  FileArtifactViewer,
+  type FileOpeningSeed,
+} from "./file-artifact-viewer";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
+import type { CanvasLayoutStorePort } from "@/components/canvas-artifact/canvas-layout-store";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -45,6 +49,8 @@ const noop = (): void => undefined;
 export function ObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly openingFile?: FileOpeningSeed | undefined;
+  readonly openingLayout?: CanvasLayoutStorePort | undefined;
 }) {
   const runnerHost = useRunnerHostOrNull();
   const hostId = useTabHostId();
@@ -129,6 +135,7 @@ export function ObjectArtifactTile(props: {
           object={fileVersion.object}
           readSpan={readSpan}
           toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
+          openingSeed={props.openingFile}
         />
       </PresentationCommentContext>
     );
@@ -147,6 +154,7 @@ export function ObjectArtifactTile(props: {
         epicId={props.epicId}
         artifact={artifact}
         viewOnly={mobile}
+        openingLayout={props.openingLayout}
       />
     );
   }
@@ -236,11 +244,13 @@ function CanvasTileSurface({
   epicId,
   artifact,
   viewOnly,
+  openingLayout,
 }: {
   readonly epicId: string;
   readonly tileId: string;
   readonly artifact: ArtifactProjection;
   readonly viewOnly: boolean;
+  readonly openingLayout: CanvasLayoutStorePort | undefined;
 }) {
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
@@ -250,6 +260,7 @@ function CanvasTileSurface({
       artifactId={artifact.id}
       artifact={artifact}
       viewOnly={viewOnly}
+      openingLayout={openingLayout}
     />
   );
   if (viewTabId === null) return surface;

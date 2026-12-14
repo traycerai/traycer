@@ -34,6 +34,7 @@ const NARROW_STEER_HINT_PLACEHOLDER = `${modLabel()}+Enter to steer`;
 const NOOP = (): void => undefined;
 interface ChatComposerEditorSlotProps {
   readonly ref: Ref<ComposerPromptEditorHandle>;
+  readonly plainDraft?: boolean;
   readonly chatId: string;
   readonly pickerStore: ComposerPickerStore;
   readonly initialContent: JsonContent;
@@ -52,7 +53,7 @@ interface ChatComposerEditorSlotProps {
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { from: number; to: number },
-  ) => void;
+  ) => boolean | void;
   readonly onSelectionChange: (
     selection: { from: number; to: number },
     documentChanged: boolean,
@@ -136,7 +137,8 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
       ingestPastedComposerImages={ingestPastedComposerImages}
       isActive={isActive}
       disabled={disabled}
-      placeholder={placeholder}
+      plainDraft={props.plainDraft === true}
+      placeholder={props.plainDraft === true ? "Write a draft…" : placeholder}
       // Desktop keeps the chat editor compact; a phone lets it grow to the
       // same cap as the landing composer.
       editorClassName={cn(

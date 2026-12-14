@@ -1,3 +1,4 @@
+import { withTaskInput } from "@/lib/perf/task-open";
 import { useCallback } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
@@ -45,33 +46,35 @@ export function useHistoryOpenItem(
   const isEpicDeleteInFlight = useEpicDeleteInFlightReader();
   return useCallback(
     (item: HistoryItem) => {
-      if (isEpicDeleteInFlight(item.epicId)) return;
-      if (onOpenItem !== null) {
-        onOpenItem(item);
-        return;
-      }
-      onSelectEpic?.(item.epicId);
-      if (item.taskType === "phase") {
-        activateTabIntent(
-          navigate,
-          openPhaseMigrationIntent({
-            phaseId: item.epicId,
-            name: item.title,
-            focus: {
-              focusedAt: undefined,
-              focusArtifactId: undefined,
-              focusAgentPublicId: undefined,
-              focusThreadId: undefined,
-              migrationSource: "phase",
-            },
-          }),
-          undefined,
-        );
-        return;
-      }
-      openEpicFromCommand(navigate, item.epicId, pathname, {
-        title: item.title,
-        source: "direct_ui",
+      withTaskInput("selection", undefined, undefined, () => {
+        if (isEpicDeleteInFlight(item.epicId)) return;
+        if (onOpenItem !== null) {
+          onOpenItem(item);
+          return;
+        }
+        onSelectEpic?.(item.epicId);
+        if (item.taskType === "phase") {
+          activateTabIntent(
+            navigate,
+            openPhaseMigrationIntent({
+              phaseId: item.epicId,
+              name: item.title,
+              focus: {
+                focusedAt: undefined,
+                focusArtifactId: undefined,
+                focusAgentPublicId: undefined,
+                focusThreadId: undefined,
+                migrationSource: "phase",
+              },
+            }),
+            undefined,
+          );
+          return;
+        }
+        openEpicFromCommand(navigate, item.epicId, pathname, {
+          title: item.title,
+          source: "direct_ui",
+        });
       });
     },
     [isEpicDeleteInFlight, navigate, onOpenItem, onSelectEpic, pathname],

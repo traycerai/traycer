@@ -1,3 +1,4 @@
+import { noteSurfaceFrame } from "@/lib/perf/task-open-paint";
 import {
   createCanvasFrameSink,
   type CanvasFrameSink,
@@ -37,8 +38,16 @@ export function createAttachableFrameSink(): AttachableFrameSink {
       image = next;
       rebuild();
     },
+    clear() {
+      inner?.clear?.();
+    },
+    afterPaint(plane, painted) {
+      inner?.afterPaint?.(plane, painted);
+    },
     present(source, width, height) {
-      return inner?.present(source, width, height) ?? false;
+      const drawn = inner?.present(source, width, height) ?? false;
+      if (drawn && canvas) noteSurfaceFrame(canvas, null);
+      return drawn;
     },
     presentJpeg(bytes) {
       return inner?.presentJpeg(bytes) ?? false;

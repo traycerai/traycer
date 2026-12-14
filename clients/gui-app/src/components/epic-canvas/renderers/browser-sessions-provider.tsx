@@ -1,3 +1,5 @@
+import { use } from "react";
+import { TaskPresentationContext } from "@/lib/registries/task-presentation";
 import { useBrowserCatalogInventory } from "@/hooks/browser/use-browser-catalog-inventory";
 import { BrowserCatalogContext } from "./browser-catalog-context";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
@@ -40,7 +42,9 @@ export function BrowserSessionsProvider(props: {
   readonly epicId: string;
   readonly children: ReactNode;
 }) {
-  const hostId = useCanvasHostId();
+  const task = use(TaskPresentationContext);
+  const canvasHost = useCanvasHostId();
+  const hostId = task === undefined || task?.ready ? canvasHost : null;
   const hostClient = useEpicSessionHostClient();
   const catalog = useBrowserCatalogInventory({
     epicId: props.epicId,
@@ -87,7 +91,9 @@ export function BrowserOpenSessionsProvider(props: {
   readonly tabId: string;
   readonly children: ReactNode;
 }) {
-  const hostId = useBrowserOpenHost(props.tabId, null);
+  const task = use(TaskPresentationContext);
+  const candidate = useBrowserOpenHost(props.tabId, null);
+  const hostId = task === undefined || task?.ready ? candidate : null;
   const sessions = useBrowserSessionsForHost({
     hostId,
     scope: { kind: "epic", epicId: props.epicId },
