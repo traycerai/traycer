@@ -417,6 +417,34 @@ async function openDraftInNewWindow(
     )
       lifetime.abort();
   };
+  const afterDestinationClose =
+    async (): Promise<OpenDraftInNewWindowResult | null> => {
+      const transfer = move.transfer;
+      if (
+        transfer?.readAfterClose === undefined ||
+        bridge.windowRegistry
+          .records()
+          .some(({ windowId }) => windowId === transfer.destinationWindowId)
+      )
+        return null;
+      // A close can reject the window load while a deferred transfer is writing.
+      // Only an accepted transfer can be attested to its original document.
+      try {
+        await transfer.accepted;
+      } catch {
+        return null;
+      }
+      if (!attempt?.current()) return null;
+      const holder = transfer.readAfterClose();
+      if (holder === null) return null;
+      return holder.windowId === sourceWindowId
+        ? { result: "returned", ...holder }
+        : {
+            result: "moved",
+            windowId: holder.windowId,
+            landingDraftMove: holder.landingDraftMove,
+          };
+    };
   try {
     if (!current()) return notTransferred;
     bridge.windowRegistry.on("change", windowChanged);
@@ -470,7 +498,7 @@ async function openDraftInNewWindow(
       }
       await move.transfer.accepted;
     }
-    if (!current()) return refused;
+    if (!current()) return (await afterDestinationClose()) ?? refused;
     bridge.windowRegistry.focusById(destinationWindowId);
     const landingDraftMove = move.transfer?.readSourceMove?.(
       sourceWindowId,
@@ -493,6 +521,10 @@ async function openDraftInNewWindow(
     lifetime.abort();
     if (move.pending !== null && move.transfer === null)
       move.transfer = await move.pending;
+    if (forward === undefined && move.transfer !== null) {
+      const returned = await afterDestinationClose();
+      if (returned !== null) return returned;
+    }
     if (move.windowId !== null) {
       const state = bridge.perWindowState;
       const witnessed =

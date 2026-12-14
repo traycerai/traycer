@@ -324,8 +324,8 @@ export type DesktopOpenDraftInNewWindowResult =
       readonly landingDraftMove?: DesktopMarkedDraftMove;
     }
   | {
-      /** The original forward transfer was undone under a fresh source epoch. */
-      readonly result: "rolled-back";
+      /** Rollback assigns a fresh epoch. A closing destination returns the moved epoch. */
+      readonly result: "rolled-back" | "returned";
       readonly windowId: string;
       readonly landingDraftMove: DesktopMarkedDraftMove;
       readonly ownershipEpoch: string;
