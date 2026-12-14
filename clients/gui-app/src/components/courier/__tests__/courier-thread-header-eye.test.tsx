@@ -1,11 +1,12 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CourierFloatingEye,
   CourierViewEyeScope,
 } from "@/components/courier/courier-detailed-view-toggle";
+import { threadStartHost } from "@/components/courier/__tests__/thread-start-host-fixture";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
   hasThreadHeader,
@@ -35,6 +36,18 @@ vi.mock("@/components/layout/header/use-mobile-header-active", () => ({
   useMobileHeaderActive: () => true,
 }));
 
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useHostBinding: () => null,
+}));
+vi.mock("@/lib/host/binding-host-client", async (importOriginal) => {
+  const { threadStartHostClient } =
+    await import("@/components/courier/__tests__/thread-start-host-fixture");
+  return {
+    ...(await importOriginal<object>()),
+    resolveNamedHostClient: () => threadStartHostClient,
+  };
+});
 const EPIC_ID = "epic-thread-eye";
 const HOST = "host-a";
 const USER = "user-a";
@@ -42,6 +55,10 @@ const BOT = "thread-eye-bot";
 const THREAD = "thread-eye-thread";
 
 const OWNER: TileChatOwner = { hostId: HOST, userId: USER };
+
+beforeEach(() => {
+  threadStartHost.reset();
+});
 
 afterEach(() => {
   cleanup();
@@ -143,6 +160,43 @@ describe("a thread's header", () => {
     render(inSession(header({ hostId: HOST, userId: "user-b" }), undefined));
     expect(screen.queryByTestId("courier-thread-header")).toBeNull();
   });
+});
+
+describe("a thread's header, for a thread started from a message", () => {
+  const NOTE = "Started from a deleted message";
+
+  async function renderAnswered(
+    start: "present" | "removed" | "unknown",
+  ): Promise<void> {
+    threadStartHost.answer = { chatId: THREAD, ownerUserId: USER, start };
+    render(
+      <EpicSessionContext value={warm(undefined, "m-1")}>
+        {header(OWNER)}
+      </EpicSessionContext>,
+    );
+    await vi.waitFor(() => {
+      expect(threadStartHost.requests).toHaveLength(1);
+    });
+    await act(async () => {
+      await threadStartHost.replies[0];
+    });
+  }
+
+  it("says it started from a deleted message when the computer says removed", async () => {
+    await renderAnswered("removed");
+    expect(
+      within(screen.getByTestId("courier-thread-header")).getByText(NOTE),
+    ).toBeTruthy();
+  });
+
+  it.each(["present", "unknown"] as const)(
+    "says nothing of the message when the computer answers %s",
+    async (start) => {
+      await renderAnswered(start);
+      expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
+      expect(screen.queryByText(NOTE)).toBeNull();
+    },
+  );
 });
 
 describe("a thread's view eye", () => {
