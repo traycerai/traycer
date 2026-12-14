@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -1696,5 +1696,153 @@ test.describe("comment pin numbers", () => {
     await expect(commentPin(page, 3)).toBeVisible();
     expect(await boardNearestPin(page, 1)).toBe("B");
     expect(await boardNearestPin(page, 2)).toBe("A");
+  });
+});
+
+test.describe("revealing a pin while the comments sidebar opens", () => {
+  const stage = (page: Page) =>
+    page.getByRole("application", { name: "Canvas workspace" });
+
+  /**
+   * Waits for the viewport transform to move away from `before` and then stay
+   * unchanged across five consecutive animation frames, so a 200ms glide (and
+   * any refit that interrupts it) has genuinely finished before measuring.
+   */
+  async function waitForGlideSettled(
+    page: Page,
+    before: string,
+  ): Promise<void> {
+    await expect.poll(() => viewportTransform(page)).not.toBe(before);
+    await page.locator(".react-flow__viewport").evaluate(
+      (element) =>
+        new Promise<void>((resolve) => {
+          let previous = getComputedStyle(element).transform;
+          let steady = 0;
+          const step = (): void => {
+            const current = getComputedStyle(element).transform;
+            steady = current === previous ? steady + 1 : 0;
+            previous = current;
+            if (steady >= 5) {
+              resolve();
+              return;
+            }
+            requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        }),
+    );
+  }
+
+  async function boxOf(locator: Locator) {
+    const box = await locator.boundingBox();
+    if (box === null) throw new Error("expected element to be laid out");
+    return box;
+  }
+
+  test("clicking a board pin with the sidebar closed fits the whole board inside the narrowed stage", async ({
+    page,
+  }) => {
+    await open(page);
+    await expect(commentsSidebar(page)).toBeHidden();
+    const stageBefore = await boxOf(stage(page));
+    const before = await viewportTransform(page);
+
+    await commentPin(page, 2).click();
+    await expect(commentsSidebar(page)).toBeVisible();
+    await expect
+      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .toBeLessThan(stageBefore.width);
+    await waitForGlideSettled(page, before);
+
+    const stageBox = await boxOf(stage(page));
+    const boardBox = await boxOf(page.locator('iframe[title="B"]'));
+    expect(boardBox.x).toBeGreaterThanOrEqual(stageBox.x);
+    expect(boardBox.x + boardBox.width).toBeLessThanOrEqual(
+      stageBox.x + stageBox.width,
+    );
+    expect(boardBox.y).toBeGreaterThanOrEqual(stageBox.y);
+    expect(boardBox.y + boardBox.height).toBeLessThanOrEqual(
+      stageBox.y + stageBox.height,
+    );
+    // Fitted to the narrowed stage, not aborted mid-glide or fitted to the old width.
+    expect(
+      Math.abs(
+        boardBox.x + boardBox.width / 2 - (stageBox.x + stageBox.width / 2),
+      ),
+    ).toBeLessThan(8);
+  });
+
+  test("clicking a canvas-point pin with the sidebar closed centres the point in the narrowed stage", async ({
+    page,
+  }) => {
+    await open(page);
+    await expect(commentsSidebar(page)).toBeHidden();
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.addPointThread(),
+    );
+    await expect(commentPin(page, 3)).toBeVisible();
+    const stageBefore = await boxOf(stage(page));
+    const before = await viewportTransform(page);
+
+    await commentPin(page, 3).click();
+    await expect(commentsSidebar(page)).toBeVisible();
+    await expect
+      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .toBeLessThan(stageBefore.width);
+    await waitForGlideSettled(page, before);
+
+    const stageBox = await boxOf(stage(page));
+    const pinBox = await boxOf(commentPin(page, 3));
+    // A canvas-point pin translates `-translate-x-full` from `(left, top)`, so
+    // its top-right corner sits directly on the anchored flow point.
+    const anchorX = pinBox.x + pinBox.width;
+    const anchorY = pinBox.y;
+    const stageCentreX = stageBox.x + stageBox.width / 2;
+    const stageCentreY = stageBox.y + stageBox.height / 2;
+    expect(Math.abs(anchorX - stageCentreX)).toBeLessThan(4);
+    expect(Math.abs(anchorY - stageCentreY)).toBeLessThan(4);
+  });
+
+  test("after a reveal settles, a pan followed by a resize does not snap back to the board", async ({
+    page,
+  }) => {
+    await open(page);
+    const stageBefore = await boxOf(stage(page));
+    const before = await viewportTransform(page);
+
+    await commentPin(page, 2).click();
+    await expect(commentsSidebar(page)).toBeVisible();
+    await expect
+      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .toBeLessThan(stageBefore.width);
+    await waitForGlideSettled(page, before);
+
+    const stageAfterOpen = await boxOf(stage(page));
+    const revealedBoard = await boxOf(page.locator('iframe[title="B"]'));
+    // Wheel-pan on empty canvas below the board to move away from the fit.
+    await page.mouse.move(
+      stageAfterOpen.x + stageAfterOpen.width / 2,
+      stageAfterOpen.y + stageAfterOpen.height - 20,
+    );
+    await page.mouse.wheel(400, 0);
+    await expect
+      .poll(
+        async () =>
+          (await page.locator('iframe[title="B"]').boundingBox())?.x ?? 0,
+      )
+      .toBeLessThan(revealedBoard.x - 50);
+    await waitForSettle(page);
+    const pannedBoard = await boxOf(page.locator('iframe[title="B"]'));
+
+    // Resize the viewport: the sidebar stays 340px wide (`min(340px, 30vw)`),
+    // so the stage narrows on the right without moving the panned board.
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await expect
+      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .toBeLessThan(stageAfterOpen.width);
+    await nextFrames(page, 5);
+
+    const afterResizeBoard = await boxOf(page.locator('iframe[title="B"]'));
+    expect(Math.abs(afterResizeBoard.x - pannedBoard.x)).toBeLessThan(4);
   });
 });
