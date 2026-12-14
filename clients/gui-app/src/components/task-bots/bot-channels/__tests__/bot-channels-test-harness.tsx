@@ -44,7 +44,11 @@ function Harness(props: HarnessOptions): ReactNode {
   const read = readOf(form.channels);
   return (
     <>
-      <BotChannelsSection form={form} disabled={props.saving} />
+      <BotChannelsSection
+        form={form}
+        disabled={props.saving}
+        saveDisabled={form.saveBlocked}
+      />
       <span>{read}</span>
       <span>{`list ${form.channelList}`}</span>
       <output aria-label="Save result">{saved}</output>

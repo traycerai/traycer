@@ -9,7 +9,11 @@ export const BOT_CHANNELS_COPY = {
   notConnected: "Not connected",
   connect: "Connect",
   disconnect: "Disconnect",
-  connectors: "Connectors",
+  connectors: "Open Connectors",
+  setup: (service: string) =>
+    `In Connectors, select this bot’s environment and set up ${service}. Then return here to connect the bot.`,
+  connectHandle: "Select Connect to use this handle now.",
+  saveChanges: "Select Save to apply your changes to Channels.",
   handle: "Handle",
   channels: "Channels",
   remove: "Remove",
