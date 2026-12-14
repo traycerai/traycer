@@ -1,7 +1,7 @@
 import "./team-provider-profiles-test-support";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
@@ -283,7 +283,10 @@ describe("team Providers usage sign-in", () => {
         selector: "p",
       }),
     ).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Local sign-ins" })).toBeNull();
+    const profileMenu = screen.getByRole("menu");
+    expect(
+      within(profileMenu).queryByRole("group", { name: "Local sign-ins" }),
+    ).toBeNull();
     expect(hostIdsOf(harness, "providers.list")).toEqual(
       expect.arrayContaining([VIEWING_HOST_ID, "host-b"]),
     );
@@ -385,13 +388,13 @@ describe("team Providers usage sign-in", () => {
         name: "Antigravity profile: Team Antigravity",
       }),
     );
-    expect(await screen.findAllByText("local@example.com")).not.toHaveLength(0);
-    expect(screen.getByText("Not signed in")).toBeTruthy();
-    expect(screen.getByText("Sign in on Studio")).toBeTruthy();
-    const signInOnStudio = screen.getByRole("menuitem", {
+    const localSignIns = screen.getByRole("group", { name: "Local sign-ins" });
+    expect(within(localSignIns).getByText("local@example.com")).toBeTruthy();
+    expect(within(localSignIns).getByText("traycer")).toBeTruthy();
+    expect(within(localSignIns).getByText("Studio")).toBeTruthy();
+    const signInOnStudio = within(localSignIns).getByRole("menuitem", {
       name: /Not signed in.*Studio/,
     });
-    expect(signInOnStudio).toBeTruthy();
     await userEvent.click(signInOnStudio);
 
     expect(

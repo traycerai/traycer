@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
 
 type ProvidersListResponse = ResponseOfMethod<
   HostRpcRegistry,
@@ -16,26 +16,51 @@ type ProvidersListResponse = ResponseOfMethod<
 export async function commitAuthoritativeProvidersList(args: {
   readonly queryClient: QueryClient;
   readonly hostId: string;
-  readonly update: (
-    previous: ProvidersListResponse | undefined,
-  ) => ProvidersListResponse | undefined;
+  readonly update: () => ProvidersListResponse;
 }): Promise<void> {
-  const queryKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-    args.hostId,
-    "providers.list",
-    // The classic (non-native) poll is keyed `{ native: null }` - see
-    // `use-providers-list-query`. The authoritative commit must target that
-    // exact entry; native-targeted queries are separate cache entries and
-    // carry no classic rows.
-    { native: null },
-  );
+  const queryKey = providersListQueryKey(args.hostId);
   await args.queryClient.cancelQueries({ queryKey, exact: true });
-  args.queryClient.setQueryData<ProvidersListResponse>(queryKey, args.update);
+  args.queryClient.setQueryData(queryKey, args.update());
+  await invalidateProviderDependents(args.queryClient, args.hostId);
+}
+
+/** Apply a partial provider reply while the last complete list read succeeded. */
+export function patchSuccessfulProvidersList(
+  queryClient: QueryClient,
+  hostId: string,
+  update: (previous: ProvidersListResponse) => ProvidersListResponse,
+): ProvidersListResponse | undefined {
+  const queryKey = providersListQueryKey(hostId);
+  const current = queryClient.getQueryState<ProvidersListResponse>(queryKey);
+  if (current?.status !== "success" || current.data === undefined)
+    return undefined;
+  queryClient.setQueryData(queryKey, update(current.data));
+  return current.data;
+}
+
+export async function commitProvidersListPatch(args: {
+  readonly queryClient: QueryClient;
+  readonly hostId: string;
+  readonly update: (previous: ProvidersListResponse) => ProvidersListResponse;
+}): Promise<void> {
+  const { queryClient, hostId, update } = args;
+  const queryKey = providersListQueryKey(hostId);
+  if (queryClient.getQueryState(queryKey)?.status !== "error") {
+    await queryClient.cancelQueries({ queryKey, exact: true });
+    patchSuccessfulProvidersList(queryClient, hostId, update);
+  }
+  await invalidateProviderDependents(queryClient, hostId);
+}
+
+async function invalidateProviderDependents(
+  queryClient: QueryClient,
+  hostId: string,
+): Promise<void> {
   await Promise.all(
     PROVIDER_INVALIDATIONS.filter((method) => method !== "providers.list").map(
       (method) =>
-        args.queryClient.invalidateQueries({
-          queryKey: hostQueryKeys.methodScope(args.hostId, method),
+        queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(hostId, method),
         }),
     ),
   );

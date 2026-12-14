@@ -54,7 +54,7 @@ import {
   supportsAntigravityUsage,
 } from "@/lib/rate-limits/antigravity-usage-capability";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
-import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
+import { commitProvidersListPatch } from "@/hooks/providers/commit-authoritative-providers-list";
 import {
   selectMutationContext,
   useMutationStateOf,
@@ -646,11 +646,10 @@ function useProvidersAwaitLoginCore(
           });
           return;
         }
-        await commitAuthoritativeProvidersList({
+        await commitProvidersListPatch({
           queryClient,
           hostId: context.hostId,
           update: (prev) => {
-            if (prev === undefined) return prev;
             // Every envelope key the echo does not replace is kept as cached.
             return {
               ...prev,
@@ -703,12 +702,8 @@ function useProvidersAwaitLoginCore(
         // user is looking at would keep rendering pre-login values for every
         // field the echo does not model.
         //
-        // `commitAuthoritativeProvidersList` invalidates every
-        // `PROVIDER_INVALIDATIONS` entry EXCEPT `providers.list` (the one it
-        // just wrote), which is right for the force-refresh callers - their
-        // payload IS a full list response. It is wrong here, so this path adds
-        // the one invalidation the helper withholds: without it the stale
-        // fields stand for a full `staleTime` (15 minutes).
+        // The full list read settles fields the echo omits and can recover
+        // an errored list when the echo could not update it.
         //
         // Note what the refetch will NOT do: enable the provider. Signing in
         // never changes enablement - the row comes back with the same sticky
