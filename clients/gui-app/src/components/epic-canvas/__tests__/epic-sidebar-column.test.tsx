@@ -1018,6 +1018,220 @@ describe("<EpicSidebarColumn />", () => {
     expect(useSideTabStripStore.getState().collapsed).toBe(false);
   });
 
+  it("does not collapse when pointerup lands above the collapse point after a dimmed move with no intervening move", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 110,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("0.5");
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 140,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      MIN_SIDEBAR_WIDTH_PX,
+    );
+    expect(column.style.opacity).toBe("");
+  });
+
+  it("collapses when pointerup lands below the collapse point after an undimmed move with no intervening move", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 140,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("");
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 110,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
+    expect(column.dataset.collapsed).toBe("true");
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      DEFAULT_SIDEBAR_WIDTH_PX,
+    );
+    expect(column.style.opacity).toBe("");
+  });
+
+  it("cancels a dimmed drag on lostpointercapture for the same pointerId and releases the resize lock for a new drag", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("0.5");
+
+    fireEvent(
+      handle,
+      pointerEvent("lostpointercapture", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+
+    expect(column.style.opacity).toBe("");
+    expect(column.style.width).toBe(`${DEFAULT_SIDEBAR_WIDTH_PX}px`);
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+
+    // A later release for the ended pointerId does not collapse or commit.
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      DEFAULT_SIDEBAR_WIDTH_PX,
+    );
+
+    // A fresh drag commits, proving the global panel-resize lock was released.
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 8,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 8,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX + 60,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 8,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX + 60,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
+      DEFAULT_SIDEBAR_WIDTH_PX + 60,
+    );
+  });
+
+  it("ignores lostpointercapture for a different pointerId during a drag", () => {
+    const { handle, column } = setUpDragSurface();
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerdown", {
+        pointerId: 7,
+        clientX: DEFAULT_SIDEBAR_WIDTH_PX,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    fireEvent(
+      handle,
+      pointerEvent("pointermove", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("0.5");
+
+    fireEvent(
+      handle,
+      pointerEvent("lostpointercapture", {
+        pointerId: 99,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(column.style.opacity).toBe("0.5");
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
+
+    fireEvent(
+      handle,
+      pointerEvent("pointerup", {
+        pointerId: 7,
+        clientX: 80,
+        clientY: 10,
+        button: 0,
+      }),
+    );
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
+    expect(column.dataset.collapsed).toBe("true");
+  });
+
   it("restores the pre-drag inline width on pointer-cancel without committing", () => {
     const { handle, column } = setUpDragSurface();
 
