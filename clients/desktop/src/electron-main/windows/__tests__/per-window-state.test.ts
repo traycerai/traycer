@@ -732,8 +732,15 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     }
   }
 
-  /** A staged source the writer window removed, ready for its retirement. */
-  async function removeStagedSource(filePath: string, signal: AbortSignal) {
+  /**
+   * A staged source the writer window removed, ready for its retirement.
+   * With `movedFrom`, the draft was written there and moved to the writer.
+   */
+  async function removeStagedSource(
+    filePath: string,
+    signal: AbortSignal,
+    movedFrom: string | null,
+  ) {
     const opened = await openReturnWindows({ filePath, signal });
     const { accounts, bind, sends, session, store, windows } = opened;
     const draft = {
@@ -743,23 +750,32 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       mirrorHostId: "owed-host",
     };
     const pendingId = "pending-owed";
-    const source = {
-      draftId: draft.id,
-      windowId: "writer",
-      ownershipEpoch: null,
-      clearRevision: 0,
-    };
     sends.bindDraftAccountSession(session);
     sends.load();
     await bind("writer");
+    if (movedFrom !== null) await bind(movedFrom);
     const { admissionId } = accounts.current();
-    await windows.update("writer", {
+    await windows.update(movedFrom ?? "writer", {
       landingAdmissionId: admissionId,
       landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
       landingLineageEdits: [
         { kind: "link", draftId: draft.id, predecessor: "owed-key" },
       ],
     });
+    let ownershipEpoch: string | null = null;
+    if (movedFrom !== null) {
+      const move = windows.moveLandingDraft(movedFrom, "writer", draft.id);
+      if (move?.draft.ownershipEpoch === undefined)
+        throw new Error("missing source transfer");
+      ownershipEpoch = move.draft.ownershipEpoch;
+      await move.accepted;
+    }
+    const source = {
+      draftId: draft.id,
+      windowId: "writer",
+      ownershipEpoch,
+      clearRevision: 0,
+    };
     await store.flush();
     const expected = windows.get("writer").landingDrafts[0];
     if (expected === undefined) throw new Error("missing staged draft");
@@ -824,7 +840,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
   }) => {
     const filePath = join(tempDir, "desktop-windows.json");
     const run = async () => {
-      const owed = await removeStagedSource(filePath, signal);
+      const owed = await removeStagedSource(filePath, signal, null);
       try {
         // The window's binding ends as the ledger commits the retirement.
         const stop = owed.sends.onRetirementChange(() => {
@@ -855,7 +871,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
   }) => {
     const filePath = join(tempDir, "desktop-windows.json");
     const run = async () => {
-      const owed = await removeStagedSource(filePath, signal);
+      const owed = await removeStagedSource(filePath, signal, null);
       try {
         owed.refuseLineageOnce();
         expect(await owed.retire()).toBe(false);
@@ -878,7 +894,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
   }) => {
     const filePath = join(tempDir, "desktop-windows.json");
     const run = async () => {
-      const owed = await removeStagedSource(filePath, signal);
+      const owed = await removeStagedSource(filePath, signal, null);
       try {
         await owed.bind("reader");
         owed.refuseLineageOnce();
@@ -900,10 +916,32 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     await retirementRun;
   });
 
+  it("stops owing a moved staged lineage once its window closes", async ({
+    signal,
+  }) => {
+    const filePath = join(tempDir, "desktop-windows.json");
+    const run = async () => {
+      const owed = await removeStagedSource(filePath, signal, "origin");
+      try {
+        owed.refuseLineageOnce();
+        expect(await owed.retire()).toBe(false);
+        owed.windows.clear("writer");
+        owed.accounts.forgetWindow("writer");
+
+        expect(owed.retirementTimerRearms()).toBe(false);
+        expect(owed.proven(owed, "origin")).toBe(false);
+      } finally {
+        await owed.close();
+      }
+    };
+    retirementRun = run();
+    await retirementRun;
+  });
+
   it("stops owing a staged lineage after a Clear", async ({ signal }) => {
     const filePath = join(tempDir, "desktop-windows.json");
     const run = async () => {
-      const owed = await removeStagedSource(filePath, signal);
+      const owed = await removeStagedSource(filePath, signal, null);
       try {
         owed.refuseLineageOnce();
         expect(await owed.retire()).toBe(false);
@@ -924,7 +962,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
   }) => {
     const filePath = join(tempDir, "desktop-windows.json");
     const run = async () => {
-      const owed = await removeStagedSource(filePath, signal);
+      const owed = await removeStagedSource(filePath, signal, null);
       try {
         owed.refuseLineageOnce();
         expect(await owed.retire()).toBe(false);
@@ -965,7 +1003,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
   }) => {
     const filePath = join(tempDir, "desktop-windows.json");
     const run = async () => {
-      const owed = await removeStagedSource(filePath, signal);
+      const owed = await removeStagedSource(filePath, signal, null);
       try {
         owed.refuseLineageOnce();
         expect(await owed.retire()).toBe(false);

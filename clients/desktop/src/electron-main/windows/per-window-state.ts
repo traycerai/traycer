@@ -1534,7 +1534,11 @@ export class PerWindowState {
       // nothing to record; the ledger keeps it for the account's next bind.
       owesLineage: () =>
         this.accounts?.current().accountId === accountId &&
-        clearRevisions().every((revision) => revision <= clearRevision),
+        clearRevisions().every((revision) => revision <= clearRevision) &&
+        // A closed window's moved source stays unproven: no writer is left.
+        (ownershipEpoch === null ||
+          this.landingBindings.has(windowId) ||
+          this.snapshots.has(windowId)),
     };
   }
 
