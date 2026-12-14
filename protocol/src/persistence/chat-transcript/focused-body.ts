@@ -19,8 +19,11 @@ import {
   pullRequestCommandStandIn,
   steerSenderCopy,
   toolCallCopy,
+  type FocusedTurnDetails,
 } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
 import type { FocusedSegment } from "@traycer/protocol/persistence/chat-transcript/focused-segments";
 import type {
   FocusedSliceModel,
@@ -188,6 +191,7 @@ export function focusedTurnBody(
   if (shape !== null) return { declined: shape };
   const emptied = firstBlocksOfEmptiedRuns(blocks, parts, stubs);
   const leadingResume = leadingAutonomousResumeId(blocks);
+  const details = turnDetails(input, byId, turnEnded);
 
   const envelopes = input.records.map((record) =>
     assistantEnvelopeCopy(
@@ -208,7 +212,7 @@ export function focusedTurnBody(
         if (emptied.has(block.blockId)) return [emptyStub(block, turnStart)];
         return [];
       }),
-      null,
+      details,
       !turnEnded,
     ),
   );
@@ -567,6 +571,67 @@ function steerCopy(
     mode: block.mode,
     sender: steerSenderCopy(block.sender),
   };
+}
+
+type AssistantProfile = NonNullable<AssistantRecord["turnProfile"]>;
+
+/**
+ * The turn's details (`FocusedTurnDetails`), chosen from all its records as
+ * the app's turn accumulator chooses them, or `null` when none of its rows
+ * draws a bubble the person can open details on. Its cost rides once the turn
+ * has ended, as its records' does.
+ */
+function turnDetails(
+  input: FocusedTurnInput,
+  byId: ReadonlyMap<string, OpenContentBlock>,
+  turnEnded: boolean,
+): FocusedTurnDetails | null {
+  const first = input.records.at(0);
+  const showsBubble = [...input.models.values()].some(
+    (model) =>
+      !model.hidden &&
+      model.drawnIds.some((id) => {
+        const block = byId.get(id);
+        return block !== undefined && isPersonBubble(block);
+      }),
+  );
+  if (first === undefined || !showsBubble) return null;
+  let reasoningEffort: string | null = null;
+  let serviceTier: string | null = null;
+  let envCredentialVar: string | null = null;
+  let costUsd: number | null = null;
+  let recorded: AssistantProfile | null = null;
+  for (const record of input.records) {
+    reasoningEffort = reasoningEffort ?? record.reasoningEffort;
+    serviceTier = serviceTier ?? record.serviceTier;
+    envCredentialVar = envCredentialVar ?? record.envCredentialVar;
+    costUsd = record.usage?.costUsd ?? costUsd;
+    if (record.turnProfile !== undefined) recorded = record.turnProfile;
+  }
+  return {
+    agentId: first.sender.agentId,
+    displayName: first.sender.displayName,
+    reasoningEffort,
+    serviceTier,
+    envCredentialVar,
+    profileLabel: recorded === null ? null : profileLabelFromSnapshot(recorded),
+    costUsd: turnEnded ? costUsd : null,
+  };
+}
+
+/**
+ * A drawn call the bots view shows as a bubble the person can react to and
+ * open details on: a send to the person that is not drawn as a request
+ * instead (`projectToolSegment`'s precedence).
+ */
+export function isPersonBubble(block: OpenContentBlock): boolean {
+  if (block.type !== "tool_call") return false;
+  const request = block.request ?? null;
+  if (request !== null && (request.input !== null || request.secret !== null)) {
+    return false;
+  }
+  const send = block.agentMessageSend ?? null;
+  return send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT;
 }
 
 /**
