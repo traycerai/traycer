@@ -2244,7 +2244,7 @@ async function wakeMarkedClaim(
 ): Promise<"awake" | "settled"> {
   const { id, reservation, refetchRows } = claim;
   const boundary = await holdFreshMarkedWakeBoundary(id, reservation);
-  if (boundary === null) return "settled";
+  if (boundary === null || !reservation()) return "settled";
   const outcome = await claim.wake();
   if (outcome?.kind === "awake") {
     void refetchRows();
