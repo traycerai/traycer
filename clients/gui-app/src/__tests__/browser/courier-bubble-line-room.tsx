@@ -80,8 +80,8 @@ declare global {
       readonly replyText: () => string | null;
       /** Whether a person's messages offer Edit, as one the host may change does. */
       readonly setEditable: (editable: boolean) => void;
-      /** Completes the tall send of `?stream=1`, which draws its bubble. */
-      readonly finishStream: () => void;
+      /** Binds the bot's chat (`?scope=late` starts without it), which mounts the actions of every message drawn. */
+      readonly bindScope: () => void;
       /**
        * What the person's twelve-line message ("Own twelve") offers: only to
        * copy (the host has not stored it), the four actions, or those and Edit.
@@ -128,12 +128,18 @@ const PANE_WIDTH = Number.parseInt(
   10,
 );
 /**
- * `?stream=1`: the scene ends on an agent's turn whose one tall send is not
- * done: nothing of it is drawn until `finishStream()`, which draws its bubble
- * whole.
+ * `?scope=late`: the bot's chat is not known to the session until
+ * `bindScope()`, so the bubbles stand drawn with no actions and gain them
+ * all at once, as a conversation does when its chat is found.
  */
-const STREAM =
-  new URLSearchParams(window.location.search).get("stream") === "1";
+const LATE_SCOPE =
+  new URLSearchParams(window.location.search).get("scope") === "late";
+/**
+ * `?blank=1`: a person's message with no text that the host has not stored,
+ * which has nothing to copy and so no actions.
+ */
+const BLANK_UNSTORED =
+  new URLSearchParams(window.location.search).get("blank") === "1";
 /**
  * `?scope=none`: the list without a bot's conversation scope around it, as a
  * conversation whose messages draw no actions is.
@@ -146,8 +152,6 @@ const NO_SCOPE =
  */
 const TOOL_SWITCH =
   new URLSearchParams(window.location.search).get("toolswitch") === "1";
-const STREAM_ROW_INDEX = 40;
-const STREAM_ROW_ID = `message-${String(STREAM_ROW_INDEX)}`;
 const TEAMMATE_ID = "courier-bubble-line-room-teammate";
 const TEAMMATE_NAME = "Dana Okafor";
 const MINUTE_MS = 60_000;
@@ -385,24 +389,6 @@ function long(name: string): string {
   return `${name}: ${Array.from({ length: 6 }, () => say("again")).join(" ")}`;
 }
 
-/**
- * The agent's turn with one tall send: while it is not done the person sees
- * nothing of it, and when it completes the whole bubble is drawn at once.
- */
-function streamRow(at: number, done: boolean): ChatMessage {
-  const sent = bubble("stream-send", at, lines("Stream tall", 20));
-  const send: ToolSegment = done
-    ? sent
-    : { ...sent, status: "streaming", isStreaming: true };
-  return {
-    ...makeMessageAt(STREAM_ROW_INDEX, "assistant", at),
-    completedAt: null,
-    runState: "running",
-    persistentMessageId: `record-${String(STREAM_ROW_INDEX)}`,
-    segments: [send],
-  };
-}
-
 /** The person's two messages that mention a task, by the words each opens with. */
 function mentionRows(at: number): ChatMessage[] {
   const mention = mentionAttachmentFromAttrs({
@@ -476,7 +462,9 @@ function sideConversation(): ChatMessage[] {
         ]
       : []),
     ...(GROUP ? groupRows(at(8)) : []),
-    ...(STREAM ? [streamRow(at(30), false)] : []),
+    ...(BLANK_UNSTORED
+      ? [{ ...personRow(13, at(10), ""), statusLabel: "Sent" }]
+      : []),
   ];
 }
 
@@ -658,12 +646,15 @@ const BOT_CHATS = [
       ]
     : []),
 ];
-SESSION.store.setState({
-  chats: {
-    allIds: BOT_CHATS.map((chat) => chat.id),
-    byId: Object.fromEntries(BOT_CHATS.map((chat) => [chat.id, chat])),
-  },
-});
+function bindChats(): void {
+  SESSION.store.setState({
+    chats: {
+      allIds: BOT_CHATS.map((chat) => chat.id),
+      byId: Object.fromEntries(BOT_CHATS.map((chat) => [chat.id, chat])),
+    },
+  });
+}
+if (!LATE_SCOPE) bindChats();
 
 // The side scene's bot offers Create thread once its computer takes thread creation.
 if (SIDE_SCENE) {
@@ -699,15 +690,7 @@ function Conversation(): ReactNode {
       replyText: () =>
         readCourierReply({ hostId: HOST_ID, chatId: CHAT_ID })?.text ?? null,
       setEditable,
-      finishStream: () => {
-        setMessages((before) =>
-          before.map((message) =>
-            message.id === STREAM_ROW_ID
-              ? streamRow(message.createdAt, true)
-              : message,
-          ),
-        );
-      },
+      bindScope: bindChats,
       setOwnActions: (mode) => {
         setOwnActions(mode);
         setMessages((before) =>
@@ -738,7 +721,8 @@ function Conversation(): ReactNode {
   const getMessageActions = useCallback(
     (message: ChatMessage): ChatMessageActions | null =>
       (editable && message.role === "user") ||
-      (ownActions === "five" && message.persistentMessageId === OWN_TWELVE_RECORD)
+      (ownActions === "five" &&
+        message.persistentMessageId === OWN_TWELVE_RECORD)
         ? {
             type: "user",
             deliveryPhase: null,

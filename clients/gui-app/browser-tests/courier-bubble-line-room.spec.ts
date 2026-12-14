@@ -1141,47 +1141,6 @@ test.describe("phone 390x844", () => {
   });
 });
 
-test.describe("phone 390x844, a clipped tight stack", () => {
-  test.use({
-    viewport: { width: 390, height: 844 },
-    hasTouch: true,
-    isMobile: true,
-  });
-
-  test("with the bubble's upper edge under the list's top, a tap at the approval's top edge fires the approval, not Reply", async ({
-    page,
-  }, testInfo) => {
-    await openFixture(page);
-    const subject = await subjectOf(page, APPROVAL_CASE);
-    const trigger = nextOf(subject).getByRole("button").first();
-    // The bubble's top 16px are above the list's top edge.
-    const list = await boxOf(page.locator(SCROLLER));
-    const bubble = await boxOf(subject.bubble);
-    await page
-      .locator(SCROLLER)
-      .evaluate(
-        (el, by) => el.scrollBy({ top: by }),
-        bubble.top - (list.top - 16),
-      );
-    await nextFrames(page, 12);
-    const now = await boxOf(subject.bubble);
-    await page.touchscreen.tap(now.left + 24, list.top + 40);
-    await nextFrames(page, 12);
-
-    const box = await boxOf(trigger);
-    const x = box.left + 30;
-    expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
-    const events = await touchAt(page, x, box.top + 2, testInfo);
-
-    expect(events).toEqual([
-      "pointerdown:BUTTON:Approved 1 request",
-      "mousedown:BUTTON:Approved 1 request",
-      "mouseup:BUTTON:Approved 1 request",
-      "click:BUTTON:Approved 1 request",
-    ]);
-  });
-});
-
 test.describe("phone 390x844, a message with a card right under it", () => {
   test.use({
     viewport: { width: 390, height: 844 },

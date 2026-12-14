@@ -153,9 +153,9 @@ for (const layout of LAYOUTS) {
         teammateActions.getByRole("button", { name: "Edit" }),
       ).toHaveCount(0);
       // Beside a mouse the buttons stand off their bubble's side as the bot's
-      // do, and the viewer's mirror them. On a phone the strip is drawn over
-      // the list, placed by the room each bubble leaves, so only what each
-      // bubble offers is read there.
+      // do, and the viewer's mirror them. On a phone the strip is docked over
+      // the list's foot whichever message it is for, so only what each bubble
+      // offers is read there.
       if (!layout.touch) {
         const bot = page.locator(`${SCROLLER} [data-message-id="message-6"]`);
         await bot.locator(BOT_BUBBLE).hover();

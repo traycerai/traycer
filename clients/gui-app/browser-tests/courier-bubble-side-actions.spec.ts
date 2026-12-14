@@ -1,12 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
-  ANY_BUBBLE_IN_GROUP,
   SCROLLER,
   boxOf,
   contentUnder,
   expectActionsShown,
-  groupOf,
   layoutOf,
   settledBubble,
   tabUntilFocused,
@@ -1467,40 +1465,36 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     expect(moved.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
   });
 
-  test("guard: a tall bubble drawn under the pointer keeps its strip in view and follows a scroll", async ({
+  test("guard: actions that mount under a resting pointer keep the strip on the visible part and follow a scroll", async ({
     page,
   }) => {
-    await openSide(page, "&stream=1");
-    // At the foot of the list, with the pointer resting where the bubble will be.
-    await page.mouse.move(300, 150);
-    await page.mouse.wheel(0, 5000);
-    await nextFrames(page, 30);
-    const group = groupOf(page, "Stream tall line 1");
-    await expect(group).toHaveCount(0);
-
-    await page.evaluate(() => window.__courierBubbleLineRoom?.finishStream());
-    await expect(group).toHaveCount(1);
-    await nextFrames(page, 10);
-    // The pointer did not leave: it rests on the bubble that came under it.
-    await page.mouse.move(301, 151);
-    const subject: Subject = {
-      group,
-      bubble: group.locator(ANY_BUBBLE_IN_GROUP).first(),
-      line: group.locator(LINE),
-      actions: group.locator(LINE),
-    };
+    await openSide(page, "&scope=late");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
     const scroller = await view(page);
+    // Half the bubble above the list's top, and the pointer inside the part in view.
+    await scrollBubbleTo(page, subject, -150);
     const drawn = await boxOf(subject.bubble);
-    // Taller than the list, and its centre is out of view.
-    expect((drawn.top + drawn.bottom) / 2).toBeLessThan(scroller.top);
+    expect(drawn.top).toBeLessThan(scroller.top);
+    await page.mouse.move(drawn.left + 30, scroller.top + 40);
+    await nextFrames(page, 6);
+    // No actions yet: the bubble is drawn and hovered, and the pointer stays.
+    await expect(subject.line).toHaveCount(0);
+
+    await page.evaluate(() => window.__courierBubbleLineRoom?.bindScope());
+    await expect(subject.line).toHaveCount(1);
     await expectActionsShown(subject.actions);
     await nextFrames(page, 6);
     await expectStripOnVisiblePart(page, subject);
+    const before = await boxOf(subject.line);
 
-    await page.mouse.wheel(0, -60);
+    // The wheel moves the list, not the pointer.
+    await page.mouse.wheel(0, 120);
     await nextFrames(page, 20);
     await expectActionsShown(subject.actions);
     await expectStripOnVisiblePart(page, subject);
+    expect(
+      Math.abs((await boxOf(subject.line)).top - before.top),
+    ).toBeGreaterThan(20);
   });
 
   test("only the last 24px of the bubble in view: the strip stays inside the list", async ({
