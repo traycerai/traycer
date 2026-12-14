@@ -56,6 +56,7 @@ export function courierWorkerSections(input: {
       detail: `${working} working`,
       open: shownList === "working",
       controls: shownList === "working" ? listId : null,
+      pulseToken: null,
       toggle: () => {
         toggle("working");
       },
@@ -83,6 +84,7 @@ export function courierWorkerSections(input: {
       detail: `${failed} failed`,
       open: shownList === "failed",
       controls: shownList === "failed" ? listId : null,
+      pulseToken: null,
       toggle: () => {
         toggle("failed");
       },
