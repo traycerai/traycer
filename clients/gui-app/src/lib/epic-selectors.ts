@@ -1423,11 +1423,23 @@ export function useEpicChatIds(): ReadonlyArray<string> {
   const handle = useOpenEpicHandle();
   return useStore(
     handle.store,
-    useShallow((s): ReadonlyArray<string> => {
-      if (s.chats.allIds.length === 0) return EMPTY_TREE_ID_ARRAY;
-      return [...s.chats.allIds].sort();
-    }),
+    useShallow((s) => sortedChatIds(s.chats.allIds)),
   );
+}
+
+/** Each id list sorted once, so a read while it holds sorts nothing. */
+const sortedChatIdsByIds = new WeakMap<
+  ReadonlyArray<string>,
+  ReadonlyArray<string>
+>();
+
+function sortedChatIds(allIds: ReadonlyArray<string>): ReadonlyArray<string> {
+  if (allIds.length === 0) return EMPTY_TREE_ID_ARRAY;
+  const cached = sortedChatIdsByIds.get(allIds);
+  if (cached !== undefined) return cached;
+  const sorted = [...allIds].sort();
+  sortedChatIdsByIds.set(allIds, sorted);
+  return sorted;
 }
 
 /**
