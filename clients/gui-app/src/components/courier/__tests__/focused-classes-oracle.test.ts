@@ -856,7 +856,9 @@ const SEED_FACTS: readonly SeedFact[] = [
 describe("focusedRowClasses oracle against rendered-messages + projectCourierTranscript", () => {
   it(`agrees with the real renderer across ${TURN_COUNT} generated turns`, () => {
     const mismatches: string[] = [];
-    let fullCount = 0;
+    const unexplainedFull: string[] = [];
+    const hiddenFull: string[] = [];
+    let nestedReactionFullCount = 0;
     let totalAssistantSlices = 0;
     let drawnAssistantSlices = 0;
     let hiddenAssistantSlices = 0;
@@ -949,7 +951,65 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         ]),
       );
 
-      fullCount += classes.filter((cls) => cls === "full").length;
+      const rawById = new Map(
+        generated.rawBlocks.map((block) => [String(block["blockId"]), block]),
+      );
+      const hangsUnder = (
+        block: Record<string, unknown>,
+        ids: ReadonlySet<string>,
+      ) => {
+        const seen = new Set<string>();
+        let parent = block["parentBlockId"];
+        while (typeof parent === "string" && !seen.has(parent)) {
+          if (ids.has(parent)) return true;
+          seen.add(parent);
+          parent = rawById.get(parent)?.["parentBlockId"];
+        }
+        return false;
+      };
+      // Why a slice is sent whole: the bot's reaction or clear on a call
+      // under a card, or a recovery reply drawn from the agent's own text.
+      const fullReasonOf = (
+        descriptor: (typeof descriptors)[number],
+      ): "nested-reaction" | "recovery-reply" | null => {
+        if (descriptor.source.kind !== "assistant-slice") return null;
+        const own = new Set(descriptor.source.blockIds);
+        const members = generated.rawBlocks.filter(
+          (block) =>
+            own.has(String(block["blockId"])) || hangsUnder(block, own),
+        );
+        if (
+          members.some(
+            (block) =>
+              block["type"] === "tool_call" &&
+              block["personReaction"] !== undefined &&
+              typeof block["parentBlockId"] === "string" &&
+              rawById.has(block["parentBlockId"]),
+          )
+        ) {
+          return "nested-reaction";
+        }
+        return members.some(
+          (block) =>
+            block["type"] === "text" && block["externalReply"] !== undefined,
+        )
+          ? "recovery-reply"
+          : null;
+      };
+      for (const descriptor of descriptors) {
+        if (classByRowId.get(descriptor.rowId) !== "full") continue;
+        const reason = fullReasonOf(descriptor);
+        if (reason === null) {
+          unexplainedFull.push(`seed=${seed} row=${descriptor.rowId}`);
+          continue;
+        }
+        if (reason === "nested-reaction") nestedReactionFullCount += 1;
+        if (!drawnByApp.has(descriptor.rowId)) {
+          hiddenFull.push(
+            `seed=${seed} row=${descriptor.rowId} reason=${reason}`,
+          );
+        }
+      }
 
       const nestedSendIds = new Set(
         generated.rawBlocks
@@ -1145,7 +1205,9 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     }
 
     expect(mismatches).toEqual([]);
-    expect(fullCount).toBe(0);
+    expect(unexplainedFull).toEqual([]);
+    expect(hiddenFull).toEqual([]);
+    expect(nestedReactionFullCount).toBeGreaterThanOrEqual(1);
     expect(totalAssistantSlices).toBeGreaterThan(0);
     expect(drawnAssistantSlices / totalAssistantSlices).toBeGreaterThanOrEqual(
       0.2,
