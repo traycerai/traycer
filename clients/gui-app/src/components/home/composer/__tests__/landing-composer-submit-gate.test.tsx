@@ -786,7 +786,6 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
       // `useEpicCreateForClient` mock drives, so a create in flight still
       // reaches the composer.
       isPending: testState.createPending,
-      attachmentUpload: null,
     };
   },
 }));

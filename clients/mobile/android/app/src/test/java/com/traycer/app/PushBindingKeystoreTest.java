@@ -60,6 +60,8 @@ public class PushBindingKeystoreTest {
         final Set<String> answersNull = new HashSet<>();
         /** Keys whose next read alone answers null. */
         final Set<String> answersNullOnce = new HashSet<>();
+        /** Reads of a key that still answer null, counted down on each read. */
+        final Map<String, Integer> nullsRemaining = new HashMap<>();
         final Map<String, Exception> failures = new HashMap<>();
         final Set<String> deleted = new HashSet<>();
         /** One {instance, alias} per getKey, in order. */
@@ -86,6 +88,11 @@ public class PushBindingKeystoreTest {
             Exception failure = store.failures.get(alias);
             if (failure instanceof UnrecoverableKeyException) throw (UnrecoverableKeyException) failure;
             if (failure instanceof RuntimeException) throw (RuntimeException) failure;
+            Integer nulls = store.nullsRemaining.get(alias);
+            if (nulls != null && nulls > 0) {
+                store.nullsRemaining.put(alias, nulls - 1);
+                return null;
+            }
             if (store.answersNullOnce.remove(alias) || store.answersNull.contains(alias)) return null;
             return store.keys.get(alias);
         }
@@ -265,12 +272,39 @@ public class PushBindingKeystoreTest {
         PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
 
         assertFalse(replacement.confirmed);
-        assertFalse(Arrays.equals(original.secret, replacement.secret));
+        assertFalse(original.header().equals(replacement.header()));
         assertFalse(Arrays.equals(oldPointer, disks.pointerForIdentity(ORIGIN, INSTALLATION_ID).bytes));
         assertTrue(store.deleted.contains(oldAlias));
         assertNull(disks.byScope.get(disks.scope(ORIGIN, INSTALLATION_ID) + "-" + oldId));
         assertEquals(1, disks.itemFiles(ORIGIN, INSTALLATION_ID));
-        assertTrue(Arrays.equals(replacement.secret, secrets.read(ORIGIN, INSTALLATION_ID).secret));
+        assertTrue(replacement.header().equals(secrets.read(ORIGIN, INSTALLATION_ID).header()));
+    }
+
+    /**
+     * The accepted Android 8-11 limit: a readable control between two item-key
+     * nulls cannot tell a failed lookup from a gone key, so the item is replaced.
+     */
+    @Test
+    public void twoItemKeyNullsAroundAReadableControlReplaceTheItem() throws Exception {
+        PushInstallationSecret.Item original = confirmedItem();
+        holdTheSigningKey();
+        String oldAlias = itemAlias();
+        String oldId = itemId();
+        store.nullsRemaining.put(oldAlias, 2);
+        store.reads.clear();
+
+        PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
+
+        assertFalse(replacement.confirmed);
+        assertFalse(original.hash().equals(replacement.hash()));
+        assertTrue(store.deleted.contains(oldAlias));
+        assertNull(disks.byScope.get(disks.scope(ORIGIN, INSTALLATION_ID) + "-" + oldId));
+        assertEquals(1, disks.itemFiles(ORIGIN, INSTALLATION_ID));
+        assertEquals(replacement.hash(), secrets.read(ORIGIN, INSTALLATION_ID).hash());
+        assertEquals(Integer.valueOf(0), store.nullsRemaining.get(oldAlias));
+        List<String> touched = new ArrayList<>();
+        for (String[] read : store.reads) if (read[1].equals(oldAlias) || read[1].equals(controlAlias())) touched.add(read[1]);
+        assertEquals(Arrays.asList(oldAlias, controlAlias(), oldAlias), touched);
     }
 
     @Test
@@ -324,7 +358,7 @@ public class PushBindingKeystoreTest {
         store.answersNull.clear();
         store.failures.clear();
         PushInstallationSecret.Item later = secrets.read(ORIGIN, INSTALLATION_ID);
-        assertTrue(Arrays.equals(original.secret, later.secret));
+        assertTrue(original.header().equals(later.header()));
         assertTrue(later.confirmed);
     }
 
@@ -394,7 +428,7 @@ public class PushBindingKeystoreTest {
         PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
 
         assertFalse(replacement.confirmed);
-        assertFalse(Arrays.equals(original.secret, replacement.secret));
+        assertFalse(original.header().equals(replacement.header()));
         assertFalse(readControl());
     }
 
@@ -410,7 +444,7 @@ public class PushBindingKeystoreTest {
 
         PushInstallationSecret.Item kept = secrets.getOrCreate(ORIGIN, INSTALLATION_ID);
 
-        assertTrue(Arrays.equals(original.secret, kept.secret));
+        assertTrue(original.header().equals(kept.header()));
         assertTrue(kept.confirmed);
         assertTrue(store.deleted.isEmpty());
         assertTrue(Arrays.equals(pointerBefore, disks.pointerForIdentity(ORIGIN, INSTALLATION_ID).bytes));

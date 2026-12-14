@@ -6,6 +6,7 @@ import {
 import {
   focusedTurnSlices,
   type FocusedSliceModel,
+  type FocusedTurnSlice,
 } from "@traycer/protocol/persistence/chat-transcript/focused-turn";
 import {
   buildTranscriptRecordLookup,
@@ -32,6 +33,7 @@ type Lookup = TranscriptRecordLookup<OpenMessage, OpenChatEvent>;
 type SliceSource = Extract<TranscriptRowSource, { kind: "assistant-slice" }>;
 type SteerSource = Extract<TranscriptRowSource, { kind: "steer" }>;
 type UserRecord = Extract<OpenMessage, { readonly role: "user" }>;
+type AssistantRecord = Extract<OpenMessage, { readonly role: "assistant" }>;
 
 /** A turn's slice models, or `unknown` when its inputs are not all present. */
 export type FocusedTurnModels =
@@ -39,9 +41,16 @@ export type FocusedTurnModels =
   | "unknown";
 
 /** A turn as the records given make it (see {@link checkedTurn}). */
-interface CheckedTurn {
+export interface FocusedCheckedTurn {
+  /** The turn's assistant records, in the projection's order. */
+  readonly records: readonly AssistantRecord[];
+  /** Its slices as its records plan them (a stopped boundary where asked). */
+  readonly slices: readonly FocusedTurnSlice[];
   readonly blocksById: ReadonlyMap<string, OpenContentBlock>;
+  /** The steered user records given, by message id. */
   readonly steeredUsers: ReadonlyMap<string, UserRecord>;
+  /** The events given that decorate the turn. */
+  readonly events: readonly OpenChatEvent[];
   readonly models: ReadonlyMap<number, FocusedSliceModel>;
 }
 
@@ -66,6 +75,11 @@ export function focusedRowClasses(
 ): {
   readonly classes: readonly FocusedRowClass[];
   readonly turns: ReadonlyMap<string, FocusedTurnModels>;
+  /**
+   * Each turn as the records given made it, for what is sent of it: a
+   * snapshot that shares nothing with the records given.
+   */
+  readonly checked: ReadonlyMap<string, FocusedCheckedTurn | "unknown">;
 } {
   const lookup = buildTranscriptRecordLookup(messages, events);
   const repeated = repeatedRecordIds(messages, events);
@@ -84,7 +98,7 @@ export function focusedRowClasses(
     turnRows.push(row);
     rowsByTurn.set(source.turnKey, turnRows);
   }
-  const checked = new Map<string, CheckedTurn | "unknown">();
+  const checked = new Map<string, FocusedCheckedTurn | "unknown">();
   const turns = new Map<string, FocusedTurnModels>();
   for (const [turnKey, turnRows] of rowsByTurn) {
     const turn = checkedTurn(turnKey, turnRows, given);
@@ -94,6 +108,7 @@ export function focusedRowClasses(
   return {
     classes: rows.map((row) => rowClass(row, lookup, repeated, checked)),
     turns,
+    checked,
   };
 }
 
@@ -131,7 +146,7 @@ function checkedTurn(
   turnKey: string,
   turnRows: readonly TranscriptRowDescriptor[],
   given: GivenTurns,
-): CheckedTurn | "unknown" {
+): FocusedCheckedTurn | "unknown" {
   const turn = given.turns.get(turnKey);
   if (turn === undefined) return "unknown";
   const decoratingEventIds = given.decorating.get(turnKey) ?? [];
@@ -178,11 +193,14 @@ function checkedTurn(
     const event = given.lookup.eventsById.get(id);
     return event === undefined ? [] : [event];
   });
-  const firstRecord = given.lookup.messagesById.get(turn.messageIds[0] ?? "");
-  const models = focusedTurnSlices({
-    // The boundary is modelled only where a row asks for it: whether a
-    // stopped turn has one rests on its events, which the rows decide.
-    slices: expected.flatMap(({ rowId, source }) =>
+  const records = turn.messageIds.flatMap((id) => {
+    const record = given.lookup.messagesById.get(id);
+    return record !== undefined && record.role === "assistant" ? [record] : [];
+  });
+  // The boundary is modelled only where a row asks for it: whether a stopped
+  // turn has one rests on its events, which the rows decide.
+  const slices: readonly FocusedTurnSlice[] = expected.flatMap(
+    ({ rowId, source }) =>
       source.kind === "assistant-slice" &&
       (!source.synthesizedBoundary ||
         turnRows.some((row) => row.rowId === rowId))
@@ -194,16 +212,24 @@ function checkedTurn(
             },
           ]
         : [],
-    ),
+  );
+  const models = focusedTurnSlices({
+    slices,
     blocksById,
-    harnessId:
-      firstRecord !== undefined && firstRecord.role === "assistant"
-        ? firstRecord.sender.harnessId
-        : null,
+    harnessId: records[0]?.sender.harnessId ?? null,
     events,
   });
   if (models === "unknown") return "unknown";
-  return { blocksById, steeredUsers, models };
+  // One snapshot of it all, so nothing the caller is handed is shared with
+  // the records given, and the copies keep pointing at one another.
+  return structuredClone({
+    records,
+    slices,
+    blocksById,
+    steeredUsers,
+    events,
+    models,
+  });
 }
 
 /** Whether a row's stored source is the one a turn's records give it. */
@@ -243,7 +269,7 @@ function rowClass(
   row: TranscriptRowDescriptor,
   lookup: Lookup,
   repeated: ReadonlySet<string>,
-  checked: ReadonlyMap<string, CheckedTurn | "unknown">,
+  checked: ReadonlyMap<string, FocusedCheckedTurn | "unknown">,
 ): FocusedRowClass {
   const { source } = row;
   switch (source.kind) {
@@ -299,7 +325,7 @@ function rowClass(
 function steerRowClass(
   rowId: string,
   source: SteerSource,
-  turn: CheckedTurn,
+  turn: FocusedCheckedTurn,
 ): FocusedRowClass {
   if (source.steeredMessageId !== null) {
     const message = turn.steeredUsers.get(source.steeredMessageId);

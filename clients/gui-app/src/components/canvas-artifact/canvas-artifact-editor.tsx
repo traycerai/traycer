@@ -71,6 +71,7 @@ import { CanvasFullscreen } from "./canvas-fullscreen";
 import { useCanvasPresentation } from "./use-canvas-presentation";
 import { usePublishVisibleCanvasCounts } from "./use-publish-visible-canvas-counts";
 import { useCanvasWheelCamera } from "./use-canvas-wheel-camera";
+import type { CanvasWheelStep } from "./canvas-wheel";
 import {
   FrameFullscreenContext,
   FrameCommentPortalContext,
@@ -419,6 +420,9 @@ function CanvasFlowSize({ onSize }: { readonly onSize: () => void }) {
   }, [width, height]);
   return null;
 }
+
+/** How long after a reveal a pane resize still refits it. */
+const REVEAL_REFIT_WINDOW_MS = 1000;
 
 type RevealTarget =
   | {
@@ -969,7 +973,7 @@ function CanvasEditorSurface({
   );
   const activeRevealRef = useRef<RevealTarget | null>(null);
   const {
-    push: pushWheelStep,
+    push: pushWheel,
     follow: followPinch,
     cancel: cancelWheel,
     settling: wheelSettling,
@@ -991,27 +995,43 @@ function CanvasEditorSurface({
     activeRevealRef.current = null;
     cancelWheel();
   }, [cancelWheel]);
-  // A comment's board or point is revealed while the comments list may still
-  // be opening beside the canvas. Until the reveal's glide ends, a new pane
-  // size from React Flow re-runs it, so it fits the canvas the list leaves.
-  const startReveal = useCallback(
-    (target: RevealTarget): void => {
+  // A wheel step is the person moving the camera themselves, so it ends a
+  // reveal too: our own wheel handling never reaches React Flow's input
+  // move start, which calls the cancel above.
+  const pushWheelStep = useCallback(
+    (step: CanvasWheelStep): void => {
+      activeRevealRef.current = null;
+      pushWheel(step);
+    },
+    [pushWheel],
+  );
+  const moveToReveal = useCallback(
+    (reveal: RevealTarget): void => {
       if (flow === null) return;
-      // Its own copy, so the glide a refit interrupts cannot end the refit.
-      const reveal = { ...target };
-      activeRevealRef.current = reveal;
-      const moved =
-        reveal.kind === "board"
-          ? flow.fitBounds(reveal.bounds, { padding: 0.15, duration: 200 })
-          : flow.setCenter(reveal.x, reveal.y, {
-              zoom: reveal.zoom,
-              duration: 200,
-            });
-      void Promise.resolve(moved).finally(() => {
-        if (activeRevealRef.current === reveal) activeRevealRef.current = null;
-      });
+      if (reveal.kind === "board")
+        void flow.fitBounds(reveal.bounds, { padding: 0.15, duration: 200 });
+      else
+        void flow.setCenter(reveal.x, reveal.y, {
+          zoom: reveal.zoom,
+          duration: 200,
+        });
     },
     [flow],
+  );
+  // A comment's board or point is revealed while the comments list may still
+  // be opening beside the canvas. For a fixed second after, a new pane size
+  // from React Flow re-runs the move, so it fits the canvas the list leaves.
+  // A fixed time, not the reveal's own glide: a slow render can open the
+  // list after the glide has ended.
+  const startReveal = useCallback(
+    (reveal: RevealTarget): void => {
+      activeRevealRef.current = reveal;
+      moveToReveal(reveal);
+      window.setTimeout(() => {
+        if (activeRevealRef.current === reveal) activeRevealRef.current = null;
+      }, REVEAL_REFIT_WINDOW_MS);
+    },
+    [moveToReveal],
   );
   // A canvas often opens before its boards do. A layout effect, so a page
   // that lands on its first board is never drawn anywhere else first. React
@@ -1186,6 +1206,9 @@ function CanvasEditorSurface({
       frameEvents?.onBoardSelect?.(null);
       setSpaceHeld(false);
       rememberBoard(path);
+      // Otherwise the canvas's size changing as full view closes would refit
+      // a reveal from before it opened.
+      activeRevealRef.current = null;
       setFullscreen(path);
     },
     [clearNodeSelection, frameEvents, rememberBoard, setFullscreen],
@@ -1831,7 +1854,7 @@ function CanvasEditorSurface({
                       onSize={() => {
                         const active = activeRevealRef.current;
                         if (active !== null && activeFullscreen === null)
-                          startReveal(active);
+                          moveToReveal(active);
                       }}
                     />
                   </ReactFlow>

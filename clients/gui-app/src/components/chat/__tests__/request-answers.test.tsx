@@ -286,7 +286,7 @@ describe("the answer message Traycer sends the agent", () => {
                   { at: sentAt, label: courierClockLabel(sentAt) },
                 ],
               ]),
-              runEnd: new Set(),
+              afterRunEnd: new Set(),
               cardRunTime: new Map(),
               group: false,
               authorStart: new Set(),
