@@ -362,13 +362,9 @@ export const ChatTimeline = memo(function ChatTimeline({
   ...rest
 }: ChatTimelineProps) {
   const rows = useStableChatTimelineRows(listRef, inputRows);
-  // A bot's conversation adds no footer of its own: the room a new run has
-  // above it stands under its last run as part of the list's end inset
-  // instead, so no row changes as a run grows.
+  // A bot's conversation adds no footer of its own: what is docked under the
+  // transcript stands apart from its last row by itself.
   const courierSkin = useCourierSkin();
-  const phone = useIsMobileViewport();
-  const endInset =
-    contentInsetEndAdjustment + (courierSkin ? courierRunRoomPx(phone) : 0);
 
   const keySequenceChanged = useCommittedKeySequenceChanged(listRef, rows);
 
@@ -806,7 +802,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   // change accompanies a pure container resize.
   useLayoutEffect(() => {
     followLatch.followEndIfPermitted();
-  }, [rows, endInset, followLatch]);
+  }, [rows, contentInsetEndAdjustment, followLatch]);
 
   // Registers this mounted timeline as a panel-resize
   // participant so a divider drag's capture pass (see
@@ -858,7 +854,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           onEndReachedThreshold={CHAT_TIMELINE_NEAR_END_THRESHOLD}
           initialScrollAtEnd={initialScrollAtEnd || initialParkAtEnd}
           initialScrollIndex={initialScrollIndex ?? undefined}
-          contentInsetEndAdjustment={endInset}
+          contentInsetEndAdjustment={contentInsetEndAdjustment}
           // The library's own `maintainScrollAtEnd` is never passed - every
           // one of its internal call sites (data/item/footer/layout) no-ops
           // when this prop is falsy, so leaving it unset makes them
@@ -1209,9 +1205,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
  * its bottom edge hangs into those 8px, inside its own row, which paints
  * nothing outside its box. A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
- * every row already drawn as it was. The list's end inset keeps the same
- * room under the last run ({@link courierRunRoomPx}). A phone's runs stand
- * closer.
+ * every row already drawn as it was. A phone's runs stand closer.
  */
 function courierRowPaddingClassName(
   afterRunEnd: boolean,
@@ -1219,11 +1213,6 @@ function courierRowPaddingClassName(
 ): string {
   if (!afterRunEnd) return "pb-2";
   return phone ? "pt-1.75 pb-2" : "pt-2.5 pb-2";
-}
-
-/** The room a new run has above it: `pt-1.75` on a phone, `pt-2.5` off one. */
-function courierRunRoomPx(phone: boolean): number {
-  return phone ? 7 : 10;
 }
 
 /**
