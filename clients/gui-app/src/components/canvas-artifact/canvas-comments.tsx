@@ -122,6 +122,20 @@ function boardPinsShown(view: CanvasCommentView | null, path: string): boolean {
   return view.commenting || view.playedBoard !== path;
 }
 
+/**
+ * The board's text, or the text it last had while a newer one loads. A first
+ * comment on an element writes the element's id into the board's file, and
+ * the file is read again once the host reports it; until then the pins keep
+ * drawing from the text they had. They are measured on the live frame, which
+ * still has every element they mark, so they stay where they are instead of
+ * vanishing for the reload.
+ */
+function useLastBoardText(text: string | null): string | null {
+  const [last, setLast] = useState(text);
+  if (text !== null && text !== last) setLast(text);
+  return text ?? last;
+}
+
 export function CanvasCommentPins(props: {
   readonly scope: CanvasAnnotationScope;
   readonly boardPath: string;
@@ -148,6 +162,7 @@ export function CanvasCommentPins(props: {
     props.registry,
     threads.length > 0,
   );
+  const source = useLastBoardText(document.data?.text ?? null);
   const ordered = useOrderedFrameThreads(
     props.scope.epicId,
     props.scope.artifactId,
@@ -220,9 +235,7 @@ export function CanvasCommentPins(props: {
       artifactType={props.scope.artifactType}
       ordered={ordered ?? []}
       threads={threads}
-      source={
-        document.data?.sha256 === entry.sha256 ? document.data.text : null
-      }
+      source={source}
       bridge={entry.bridge}
       frame={entry.frame}
       onActivate={activate}
@@ -348,6 +361,15 @@ export function CanvasCommentIndex(props: {
           threads?.some((thread) => thread.data.artboard === path) === true,
         staleTime: Infinity,
         retry: false,
+        // A board being read again keeps its anchors in the list meanwhile,
+        // rather than showing them missing and moving them to the end. Only
+        // its own earlier text stands in: a slot the list gives to another
+        // board starts empty.
+        placeholderData: (previous, previousQuery) =>
+          previousQuery?.queryKey[1] === scope.artifactId &&
+          previousQuery.queryKey[2] === path
+            ? previous
+            : undefined,
         queryFn: ({ signal }: { signal: AbortSignal }) => {
           if (source === null) throw new Error("This artboard is unavailable.");
           return readCanvasBoardDocument(source, signal);
