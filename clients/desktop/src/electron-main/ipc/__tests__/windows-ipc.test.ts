@@ -1182,6 +1182,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
   it.each([
     "move",
     "rollback",
+    "rollback after failed write",
     "rollback after finish",
     "rollback then edit",
     "rollback then reload",
@@ -1265,6 +1266,11 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         if (outcome === "revoked admission") {
           windows.accounts.renewCurrentAccount();
           return;
+        }
+        // The next window-file write is the rollback's first write.
+        if (outcome === "rollback after failed write") {
+          windowRenameFault.path = join(directory, "desktop-windows.json");
+          windowRenameFault.failNext = true;
         }
         // Reload can reuse the frame. In-page navigation keeps the document.
         contents.emit(
@@ -1510,6 +1516,15 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             const epoch = restored?.ownershipEpoch;
             expect(epoch).toEqual(expect.any(String));
             expect(epoch).not.toBe(destination[0]?.landingDrafts[0]?.ownershipEpoch);
+            if (outcome === "rollback after failed write") {
+              expect(result).toEqual({
+                result: "rolled-back",
+                windowId: "window-a",
+                landingDraftMove: witness,
+                ownershipEpoch: epoch,
+              });
+              return;
+            }
             const rollback = ownershipMessages()[1];
             expect(rollback).toMatchObject({
               landingDrafts: [{ id: draftId, ...accepted, ownershipEpoch: epoch }],
@@ -1567,6 +1582,8 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         expect(file).not.toContain(request.attemptId);
         expect(file).not.toContain("landingDraftMove");
       } finally {
+        windowRenameFault.path = "";
+        windowRenameFault.failNext = false;
         stop();
         perWindowState.off("change", onTransfer);
         landing.dispose();

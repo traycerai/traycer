@@ -496,14 +496,16 @@ async function openDraftInNewWindow(
             ? state.rollbackLandingDraftMove(move.transfer)
             : witnessed?.accepted ?? null;
       if (rollback !== null) {
-        try {
-          await rollback;
-        } finally {
-          // Main has accepted the rollback even if its first write failed.
-          // Queue the removal with the owed snapshot and recheck the live
-          // destination, which could have received work during that write.
-          await closeWindowHoldingNoTabs(bridge, move.windowId);
-        }
+        // A witnessed rollback stays applied when its first write fails, and
+        // the store retries that write, so it still answers `rolled-back`.
+        const failure: { error: unknown } | null = await rollback.then(
+          () => null,
+          (rollbackError: unknown) => ({ error: rollbackError }),
+        );
+        // Main has accepted the rollback even if its first write failed.
+        // Queue the removal with the owed snapshot and recheck the live
+        // destination, which could have received work during that write.
+        await closeWindowHoldingNoTabs(bridge, move.windowId);
         if (
           witnessed !== null &&
           marked !== undefined &&
@@ -519,6 +521,7 @@ async function openDraftInNewWindow(
               ownershipEpoch,
             };
         }
+        if (failure !== null) throw failure.error;
       }
     }
     if (move.refusal !== null) return move.refusal;
