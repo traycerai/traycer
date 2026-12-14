@@ -1728,6 +1728,13 @@ function ComputerLandingComposer(
         accountPreferencesServedByMainProcess() ||
         desktopUndeliveredSends();
       const pressedSource = scope?.stagedSource ?? null;
+      // The press whose attempt runs owns the issue. One made while an earlier
+      // attempt held it could not claim its token then (`claimIssueToken`).
+      if (pressedSource !== null && pressedSource.token !== null)
+        stagedIssueOwners.current.set(
+          pressedSource.runtime,
+          pressedSource.token,
+        );
       const sourceAtPressCurrent = (): boolean =>
         pressedSource !== null &&
         editorRef.current?.getEditorIncarnation() === pressedSource.editor &&
