@@ -12,7 +12,6 @@ import {
   type ThreadStartTile,
 } from "@/components/courier/thread-start-tile-context";
 import { useThreadAnchorSeen } from "@/components/courier/use-thread-anchor-text";
-import { knownChatAuthorityMismatch } from "@/components/task-bots/chat-authority";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useHostQuery } from "@/hooks/host/use-host-query";
@@ -240,7 +239,7 @@ function threadStartInputs(
   const bot = Object.hasOwn(chats, anchored.botChatId)
     ? chats[anchored.botChatId]
     : null;
-  if (bot !== null && knownChatAuthorityMismatch(anchored, bot)) {
+  if (bot !== null && botIsAnothers(anchored, bot)) {
     return { ...NOT_ASKED, botChatId: anchored.botChatId };
   }
   return {
@@ -251,6 +250,21 @@ function threadStartInputs(
     botUserId: bot === null ? null : bot.userId,
     botUpdatedAt: bot === null ? null : bot.updatedAt,
   };
+}
+
+/**
+ * Whether the bot record is known to be another computer's or another
+ * person's. Each field it carries is compared on its own: one that differs
+ * from the thread's is a conflict, one it leaves out is not.
+ */
+function botIsAnothers(
+  thread: { readonly hostId: string; readonly userId: string },
+  bot: ChatProjection,
+): boolean {
+  return (
+    (bot.hostId !== null && bot.hostId !== thread.hostId) ||
+    (bot.userId !== null && bot.userId !== thread.userId)
+  );
 }
 
 /** The record's start, when it is the tile's thread and started from a message. */
