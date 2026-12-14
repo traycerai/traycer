@@ -413,7 +413,13 @@ describe("managed machine CLI authentication command handlers", () => {
         "--json",
       ]);
       const local = await runCli(["whoami", "--local", "--json"]);
-      expect(network).not.toHaveBeenCalled();
+      // A managed sign-in starts a Task on this machine as the door's
+      // account, so it asks the door (and only the door) who that is.
+      expect(
+        network.mock.calls.every(
+          ([, init]) => mode === "managed" && init?.method === "HEAD",
+        ),
+      ).toBe(true);
       const ordinary = mode === "absent" || mode === "malformed";
       expect(task.exitCode).toBe(ordinary ? 0 : 1);
       expect(
@@ -434,7 +440,11 @@ describe("managed machine CLI authentication command handlers", () => {
         expect(rpc).not.toHaveBeenCalled();
         expect(local.stdout).not.toContain(planted.user.email);
         if (mode === "managed") {
-          expect(task.stdout).toContain("Sign-in is managed for this machine.");
+          // The probed door is no managed door, so no account is confirmed
+          // and the Task is refused without a personal sign-in being read.
+          expect(task.stdout).toContain(
+            "Could not confirm this machine's Traycer account.",
+          );
           expect(local.exitCode).toBe(0);
           expect(local.stdout).toContain('"status":"stored-managed"');
           expect(local.stdout).toContain("machine-user");
