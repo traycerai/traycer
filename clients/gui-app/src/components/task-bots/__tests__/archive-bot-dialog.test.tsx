@@ -146,6 +146,7 @@ function mountDialog(working: ReadonlyArray<string>): void {
               onArchived={() => undefined}
               returnFocusTo={null}
               onFocusReturnComplete={undefined}
+              onPresent={undefined}
             />
           </EpicViewTabContext>
         </EpicSessionHostClientContext>

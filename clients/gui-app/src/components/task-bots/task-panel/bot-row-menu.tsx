@@ -5,18 +5,10 @@ import {
   openBotSettings,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import type { SidebarRowMenuEntry } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
-import {
-  useBotDeleteOffer,
-  useIsLastBot,
-} from "@/hooks/epic/use-bot-delete-refusal";
 import { useBotArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import { startFreshThread } from "@/lib/bots-in-tasks";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
-import { LAST_BOT_REASON } from "@/lib/task-bots/bot-delete-guard";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { chatRow } from "@/components/task-bots/chat-rows";
 import type { TaskChatRow } from "./task-bots-model";
 
 /** What a bot row's menu needs to act for the row it was opened from. */
@@ -36,30 +28,73 @@ export interface BotRowMenuTarget {
  * A bot row's menu entries, from its "…" and its context menu (a long press on
  * touch): Edit bot, New thread, Archive and Delete. Edit bot opens the bot's
  * settings, where its name, description, mascot and connectors are. Archive
- * and Delete open the confirms the settings open, offered where the settings
- * offer them (to the bot's owner, with an editor role) and off for the same
- * reasons, said on the entry.
+ * and Delete are offered where the settings offer them (to the bot's owner,
+ * with an editor role) and open the confirms the settings open, which say
+ * why one cannot run now and keep it from running. Nothing here reads the
+ * rest of the task, so a list of many bots pays nothing for its menus.
  */
 export function BotRowMenuContent(props: {
   readonly target: BotRowMenuTarget;
   readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
 }): ReactNode {
   const { target } = props;
+  const { epicId, bot } = target;
   const canEditTask = isEditableRole(useEpicPermissionRole());
-  const own = target.bot.ownedByViewer && canEditTask;
-  const chat = useEpicStore((state) =>
-    own ? chatRow(state.chats.byId, target.bot.id) : null,
+  const archiveSupported = useBotArchiveSupported(
+    bot.hostId ?? target.sessionHostId,
   );
   const leading = leadingEntries(target);
-  if (chat === null) return props.render(leading);
-  return (
-    <OwnBotRowMenuContent
-      target={target}
-      chat={chat}
-      leading={leading}
-      render={props.render}
-    />
-  );
+  if (!bot.ownedByViewer || !canEditTask) return props.render(leading);
+  const confirm = (view: "archive" | "delete"): void => {
+    openBotConfirm({
+      taskId: epicId,
+      botChatId: bot.id,
+      view,
+      opener: target.opener(),
+      releaseAnchor: target.holdAnchor?.() ?? null,
+    });
+  };
+  const archive: ReadonlyArray<SidebarRowMenuEntry> = archiveSupported
+    ? [
+        {
+          kind: "item",
+          id: "archive-bot",
+          label: "Archive",
+          icon: <Archive className="size-3.5" />,
+          disabled: false,
+          disabledTooltip: null,
+          variant: "default",
+          testIds: {
+            dropdown: `task-panel-bot-archive-${bot.id}`,
+            context: `task-panel-bot-context-archive-${bot.id}`,
+          },
+          onSelect: () => {
+            confirm("archive");
+          },
+        },
+      ]
+    : [];
+  return props.render([
+    ...leading,
+    ...archive,
+    { kind: "separator", id: "before-delete" },
+    {
+      kind: "item",
+      id: "delete-bot",
+      label: "Delete",
+      icon: <Trash2 className="size-3.5" />,
+      disabled: false,
+      disabledTooltip: null,
+      variant: "destructive",
+      testIds: {
+        dropdown: `task-panel-bot-delete-${bot.id}`,
+        context: `task-panel-bot-context-delete-${bot.id}`,
+      },
+      onSelect: () => {
+        confirm("delete");
+      },
+    },
+  ]);
 }
 
 /** Edit bot and, where the row offers it, New thread. */
@@ -108,72 +143,4 @@ function leadingEntries(
       },
     },
   ];
-}
-
-/**
- * The owner's entries: the leading ones, then Archive (where the bot's host
- * takes it) and Delete, each off with the reason its settings give.
- */
-function OwnBotRowMenuContent(props: {
-  readonly target: BotRowMenuTarget;
-  readonly chat: ChatProjection;
-  readonly leading: ReadonlyArray<SidebarRowMenuEntry>;
-  readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
-}): ReactNode {
-  const { target, chat } = props;
-  const { epicId } = target;
-  const hostId = chat.hostId ?? target.sessionHostId;
-  const archiveSupported = useBotArchiveSupported(hostId);
-  const last = useIsLastBot(epicId, chat.id);
-  const deleteRefusal = useBotDeleteOffer(epicId, chat).refusal;
-  const confirm = (view: "archive" | "delete"): void => {
-    openBotConfirm({
-      taskId: epicId,
-      botChatId: chat.id,
-      view,
-      opener: target.opener(),
-      releaseAnchor: target.holdAnchor?.() ?? null,
-    });
-  };
-  const archive: ReadonlyArray<SidebarRowMenuEntry> = archiveSupported
-    ? [
-        {
-          kind: "item",
-          id: "archive-bot",
-          label: "Archive",
-          icon: <Archive className="size-3.5" />,
-          disabled: last,
-          disabledTooltip: last ? LAST_BOT_REASON : null,
-          variant: "default",
-          testIds: {
-            dropdown: `task-panel-bot-archive-${chat.id}`,
-            context: `task-panel-bot-context-archive-${chat.id}`,
-          },
-          onSelect: () => {
-            confirm("archive");
-          },
-        },
-      ]
-    : [];
-  return props.render([
-    ...props.leading,
-    ...archive,
-    { kind: "separator", id: "before-delete" },
-    {
-      kind: "item",
-      id: "delete-bot",
-      label: "Delete",
-      icon: <Trash2 className="size-3.5" />,
-      disabled: deleteRefusal !== null,
-      disabledTooltip: deleteRefusal,
-      variant: "destructive",
-      testIds: {
-        dropdown: `task-panel-bot-delete-${chat.id}`,
-        context: `task-panel-bot-context-delete-${chat.id}`,
-      },
-      onSelect: () => {
-        confirm("delete");
-      },
-    },
-  ]);
 }

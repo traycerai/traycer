@@ -62,6 +62,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -178,7 +179,12 @@ function BotSettingsDialog(props: {
 /**
  * Archive bot's or Delete bot's confirm, opened from the bot's row: the same
  * confirm, with the same rules, its settings open, here without the settings.
- * It holds the row it was opened from until focus is back on its opener.
+ * It is drawn by the task's surface, so it outlives the row; it stays only
+ * while the bot is one the person may still archive or delete (it is there,
+ * not archived or set aside, theirs, and the task is theirs to edit), and
+ * otherwise ends this opening, so a bot that comes back does not reopen it.
+ * The surface that presents it holds the row it was opened from until focus
+ * is back on its opener.
  */
 function BotLeaveConfirm(props: {
   readonly epicId: string;
@@ -191,20 +197,33 @@ function BotLeaveConfirm(props: {
   const { epicId, botChatId, opening, anchor } = props;
   const sessionHostId = useEpicSessionHostId();
   const chat = useEpicStore((state) => chatRow(state.chats.byId, botChatId));
+  const canEditTask = isEditableRole(useEpicPermissionRole());
+  const powers = useChatRowPowers(botChatId, chat?.hostId ?? null);
   const last = useIsLastBot(epicId, botChatId);
-  const completion = useRef<(() => void) | null>(null);
+  const hostId = chat?.hostId ?? sessionHostId;
+  const eligible =
+    chat !== null &&
+    hostId !== null &&
+    chat.archivedAt === null &&
+    chat.ownedByViewer &&
+    canEditTask &&
+    powers !== "set-aside";
   useEffect(() => {
+    if (!eligible) closeSettingsOf(epicId, botChatId, opening);
+  }, [eligible, epicId, botChatId, opening]);
+  const completion = useRef<(() => void) | null>(null);
+  const present = (): void => {
     if (completion.current === null) completion.current = anchor.present();
-  }, [anchor]);
+  };
   const completeFocusReturn = (): void => {
     completion.current?.();
+    completion.current = null;
   };
   const close = (): void => {
     closeSettingsOf(epicId, botChatId, opening);
   };
-  if (chat === null) return null;
-  const hostId = chat.hostId ?? sessionHostId;
-  if (hostId === null) return null;
+  // `eligible` already says both; the checks narrow them for the confirms.
+  if (!eligible || chat === null || hostId === null) return null;
   const onOpenChange = (open: boolean): void => {
     if (!open) close();
   };
@@ -214,6 +233,7 @@ function BotLeaveConfirm(props: {
         epicId={epicId}
         bot={chat}
         returnFocusTo={props.opener}
+        onPresent={present}
         onFocusReturnComplete={completeFocusReturn}
         onOpenChange={onOpenChange}
         onDeleted={close}
@@ -227,6 +247,7 @@ function BotLeaveConfirm(props: {
       hostId={hostId}
       last={last}
       returnFocusTo={props.opener}
+      onPresent={present}
       onFocusReturnComplete={completeFocusReturn}
       onOpenChange={onOpenChange}
       onArchived={close}
@@ -681,6 +702,7 @@ function EditFooterActions(props: {
           bot={chat}
           returnFocusTo={deleteOpener}
           onFocusReturnComplete={undefined}
+          onPresent={undefined}
           onOpenChange={(open) => {
             if (!open) setDeleteOpener(null);
           }}
@@ -695,6 +717,7 @@ function EditFooterActions(props: {
           last={last}
           returnFocusTo={archiveOpener}
           onFocusReturnComplete={undefined}
+          onPresent={undefined}
           onOpenChange={(open) => {
             if (!open) setArchiveOpener(null);
           }}
