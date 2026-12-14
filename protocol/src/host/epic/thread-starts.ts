@@ -36,10 +36,33 @@ export type ThreadStartsReadThread = z.infer<
 >;
 
 /**
+ * Refuses a list naming one `(ownerUserId, chatId)` pair twice. The same
+ * chat id under two owners is two threads, and stays two entries.
+ */
+function refineDistinctThreads(
+  threads: readonly { readonly chatId: string; readonly ownerUserId: string }[],
+  context: z.RefinementCtx,
+): void {
+  const seen = new Set<string>();
+  threads.forEach((thread, index) => {
+    const key = `${thread.ownerUserId}\u0000${thread.chatId}`;
+    if (seen.has(key)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [index],
+        message: "each owner and chat pair appears at most once",
+      });
+    }
+    seen.add(key);
+  });
+}
+
+/**
  * `epic.readThreadStarts@1.0`: asks the host that owns the threads' bots
  * whether each thread's starting message is still there. The host reads each
  * thread's bot and starting message from its own saved thread; the request
- * names no message.
+ * names no message. Each `(ownerUserId, chatId)` pair appears at most once:
+ * a request naming one twice is refused, not merged.
  */
 export const readThreadStartsRequestSchema = lazySchema(() =>
   z.object({
@@ -47,7 +70,8 @@ export const readThreadStartsRequestSchema = lazySchema(() =>
     threads: z
       .array(threadStartsReadThreadSchema)
       .min(1)
-      .max(THREAD_STARTS_READ_MAX_THREADS),
+      .max(THREAD_STARTS_READ_MAX_THREADS)
+      .superRefine(refineDistinctThreads),
   }),
 );
 export type ReadThreadStartsRequest = z.infer<
@@ -55,11 +79,11 @@ export type ReadThreadStartsRequest = z.infer<
 >;
 
 /**
- * One answer per thread asked about, except a thread the caller may read
- * that started fresh (from no message), which is left out. A thread the host
- * does not hold, or the caller may not read, is answered `unknown`, the same
- * as one it cannot check: the answer carries nothing about a thread but its
- * start.
+ * One answer per thread asked about, under the pair the request named,
+ * except a thread the caller may read that started fresh (from no message),
+ * which is left out. A thread the host does not hold, or the caller may not
+ * read, is answered `unknown`, the same as one it cannot check: the answer
+ * carries nothing about a thread but its start.
  */
 export const threadStartsReadResultSchema = lazySchema(() =>
   z.object({
@@ -72,9 +96,17 @@ export type ThreadStartsReadResult = z.infer<
   typeof threadStartsReadResultSchema
 >;
 
+/**
+ * At most one result per `(ownerUserId, chatId)` pair, and never more than a
+ * request may ask about: a reply naming a pair twice is refused, so a caller
+ * never meets two answers for one thread.
+ */
 export const readThreadStartsResponseSchema = lazySchema(() =>
   z.object({
-    threads: z.array(threadStartsReadResultSchema),
+    threads: z
+      .array(threadStartsReadResultSchema)
+      .max(THREAD_STARTS_READ_MAX_THREADS)
+      .superRefine(refineDistinctThreads),
   }),
 );
 export type ReadThreadStartsResponse = z.infer<
