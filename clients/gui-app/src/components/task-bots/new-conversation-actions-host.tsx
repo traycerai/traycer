@@ -10,11 +10,14 @@ import { useTaskListEnvironmentsRead } from "@/components/layout/tabs/side-strip
 import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { useHostOwner } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { isMobileApp } from "@/lib/mobile-app";
 import {
-  newTaskSpecOnHost,
+  hostNewTaskSpec,
+  newTaskSpec,
   type NewConversationTargets,
 } from "./intro-draft-list";
 import {
+  registerNewTaskHostSpec,
   registerNewTaskTarget,
   registerTaskListActions,
 } from "./new-conversation-actions";
@@ -51,11 +54,12 @@ export function NewConversationActionsHost(props: {
  * computer the composer is on (a team's computer, that team; the person's
  * own, Personal), else the task list's first ticked environment, so a new
  * task opens the same way from every control, list on screen or not.
- * Mounted once, by the app shell.
+ * Mounted once, by the app shell. The installed mobile app, with its one
+ * draft, keeps the first ticked environment.
  *
  * A new task never waits for the environment directory: before it answers
- * the target says so (`answered`), and a task opened meanwhile takes the
- * answered environment once it does.
+ * the target says so (`answered`), and a task opened meanwhile on the first
+ * ticked environment takes the answered first ticked one once it does.
  */
 export function NewTaskActionHost(): ReactNode {
   const navigate = useNavigate();
@@ -66,16 +70,22 @@ export function NewTaskActionHost(): ReactNode {
   const { resolvedHostId } = useComposerSurfaceHostPin();
   const hostOwner = useHostOwner(resolvedHostId);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
-  const spec = useMemo(
-    () =>
-      newTaskSpecOnHost(
-        environments,
-        tickedEnvironmentIds(environments, excludedEnvironmentIds),
-        hostOwner,
-        userId,
-      ),
-    [environments, excludedEnvironmentIds, hostOwner, userId],
+  const tickedIds = useMemo(
+    () => tickedEnvironmentIds(environments, excludedEnvironmentIds),
+    [environments, excludedEnvironmentIds],
   );
+  const spec = useMemo(
+    () => newTaskSpec(environments, tickedIds),
+    [environments, tickedIds],
+  );
+  const hostSpec = useMemo(
+    () =>
+      isMobileApp()
+        ? null
+        : hostNewTaskSpec(environments, tickedIds, hostOwner, userId),
+    [environments, tickedIds, hostOwner, userId],
+  );
+  useEffect(() => registerNewTaskHostSpec(hostSpec), [hostSpec]);
   useEffect(
     () => registerNewTaskTarget({ spec, environments, navigate, answered }),
     [spec, environments, navigate, answered],

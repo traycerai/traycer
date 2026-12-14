@@ -57,6 +57,11 @@ export function registerTaskListActions(actions: TaskListActions): () => void {
  * environments and ticks whether or not the list is on screen.
  */
 interface NewTaskTarget {
+  /**
+   * The task list's first ticked environment: where a new task starts when
+   * the composer's computer does not say (`registerNewTaskHostSpec`), and
+   * what a provisional one is confirmed to once the directory answers.
+   */
   readonly spec: IntroDraftSpec;
   /** The task list's environments, where a new task can be asked to start. */
   readonly environments: readonly TaskListEnvironmentOption[];
@@ -72,6 +77,27 @@ interface NewTaskTarget {
 const useNewTaskTargetStore = create<{
   readonly current: NewTaskTarget | null;
 }>()(() => ({ current: null }));
+
+/**
+ * Where the composer's computer starts a new task, `null` when it does not
+ * say: published by `NewTaskActionHost`. Only a new task opened now takes
+ * it; a draft already open keeps the environment it was opened in, whatever
+ * computer the composer moves to.
+ */
+const useNewTaskHostSpecStore = create<{
+  readonly current: IntroDraftSpec | null;
+}>()(() => ({ current: null }));
+
+export function registerNewTaskHostSpec(
+  spec: IntroDraftSpec | null,
+): () => void {
+  useNewTaskHostSpecStore.setState({ current: spec });
+  return () => {
+    if (useNewTaskHostSpecStore.getState().current === spec) {
+      useNewTaskHostSpecStore.setState({ current: null });
+    }
+  };
+}
 
 /** A new task asked for before the shell published a target. */
 let newTaskRequested: NewTaskOptions | null = null;
@@ -110,7 +136,12 @@ export function registerNewTaskTarget(target: NewTaskTarget): () => void {
 }
 
 function markNewTask(draftId: string, target: NewTaskTarget): void {
-  markOpenedDraftAsNewTask(draftId, target.spec, !target.answered);
+  const hostSpec = useNewTaskHostSpecStore.getState().current;
+  markOpenedDraftAsNewTask(
+    draftId,
+    hostSpec ?? target.spec,
+    hostSpec === null && !target.answered,
+  );
 }
 
 /**
@@ -149,6 +180,7 @@ export function __resetNewTaskActionsForTesting(): void {
   draftsAwaitingNewTask.clear();
   heldSends.clear();
   useNewTaskTargetStore.setState({ current: null });
+  useNewTaskHostSpecStore.setState({ current: null });
 }
 
 /**
@@ -163,7 +195,8 @@ export interface NewTaskOptions {
 }
 
 function openNewTask(target: NewTaskTarget, options: NewTaskOptions): void {
-  let spec = target.spec;
+  const hostSpec = useNewTaskHostSpecStore.getState().current;
+  let spec = hostSpec ?? target.spec;
   if (options.environmentId !== null) {
     const named = target.environments.find(
       (environment) => environment.id === options.environmentId,
@@ -173,9 +206,10 @@ function openNewTask(target: NewTaskTarget, options: NewTaskOptions): void {
     if (named === undefined) return;
     spec = newTaskSpecIn(named);
   }
-  // Only the window's default is a guess before the directory answers; a
-  // place the person picked stays theirs.
-  const provisional = options.environmentId === null && !target.answered;
+  // Only the first ticked environment is a guess before the directory
+  // answers; a place the person or the composer's computer picked stays.
+  const provisional =
+    options.environmentId === null && hostSpec === null && !target.answered;
   openIntroDraft(
     target.navigate,
     spec,

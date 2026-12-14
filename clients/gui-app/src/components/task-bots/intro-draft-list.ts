@@ -55,19 +55,18 @@ export function newTaskSpec(
 }
 
 /**
- * Where a new task starts when nothing names a place: the environment of the
- * composer's computer, read from who owns it (`hostOwner`, `null` while not
- * known). A team's computer starts it under that team, its ticked
- * environment first; the person's own computer under Personal. Anything
- * else, a team the list does not have included, falls back to
- * {@link newTaskSpec}.
+ * Where the composer's computer would start a new task, read from who owns it
+ * (`hostOwner`, `null` while not known): a team's computer under that team,
+ * its ticked environment first; the person's own computer under Personal.
+ * `null` when the computer does not say: its owner is not known, it is
+ * someone else's, or the list has no environment for its team.
  */
-export function newTaskSpecOnHost(
+export function hostNewTaskSpec(
   environments: readonly TaskListEnvironmentOption[],
   tickedIds: ReadonlySet<string>,
   hostOwner: HostOwnerRead | null,
   userId: string | null,
-): IntroDraftSpec {
+): IntroDraftSpec | null {
   if (hostOwner?.kind === "user" && hostOwner.id === userId) {
     return newTaskSpecIn(
       environments.find(
@@ -75,16 +74,14 @@ export function newTaskSpecOnHost(
       ) ?? null,
     );
   }
-  if (hostOwner?.kind === "team") {
-    const teams = environments.filter(
-      (environment) =>
-        environment.bucket === "team" && environment.ownerId === hostOwner.id,
-    );
-    const team =
-      teams.find((environment) => tickedIds.has(environment.id)) ?? teams.at(0);
-    if (team !== undefined) return newTaskSpecIn(team);
-  }
-  return newTaskSpec(environments, tickedIds);
+  if (hostOwner?.kind !== "team") return null;
+  const teams = environments.filter(
+    (environment) =>
+      environment.bucket === "team" && environment.ownerId === hostOwner.id,
+  );
+  const team =
+    teams.find((environment) => tickedIds.has(environment.id)) ?? teams.at(0);
+  return team === undefined ? null : newTaskSpecIn(team);
 }
 
 /** A new task under `taskEnvironment`, or under Personal for `null`. */
