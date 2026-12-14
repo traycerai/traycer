@@ -42,9 +42,9 @@ For a large feature, a typical order is brief, core flows, tech plan, tickets, e
 | `traycer-epic-brief`          | Frames a new initiative: what it is, who it affects, why it matters now, and what's in scope. Writes a short brief. |
 | `traycer-core-flows`          | Maps the user journeys, states, and UX decisions at product level, after clarifying them with you.                  |
 | `traycer-tech-plan`           | Works through the architecture and load-bearing technical decisions with you, then writes plan artifacts.           |
-| `traycer-ticket-breakdown`    | Turns the plan into ticket artifacts with their dependencies, and iterates until you approve the set.               |
+| `traycer-ticket-breakdown`    | Turns the plan into ticket artifacts with their dependencies.                                                       |
 | `traycer-revise-requirements` | Carries a significant requirement change through the product, technical, and ticket artifacts, in that order.       |
-| `traycer-artifact-critique`   | Pressure-tests a plan or other artifact for gaps, contradictions, and risks. Writes a review artifact.              |
+| `traycer-artifact-critique`   | Pressure-tests a plan or other artifact for gaps, contradictions, and risks.                                        |
 
 ### Build
 
@@ -58,8 +58,8 @@ For a large feature, a typical order is brief, core flows, tech plan, tickets, e
 
 | Skill                           | What it does                                                                                                         |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `traycer-review`                | Reviews a code change for correctness and quality. Writes a review artifact with prioritized findings.               |
-| `traycer-changeset-walkthrough` | Writes a guide to reviewing completed work: what changed, why, the review order, and what still needs verifying. The agent offers one after substantial work and writes it once you agree. |
+| `traycer-review`                | Reviews a code change for correctness and quality, and reports prioritized findings.                                 |
+| `traycer-changeset-walkthrough` | Writes a guide to reviewing completed work. The agent offers one after substantial work and writes it once you agree. |
 
 ### Decide and Maintain
 
@@ -72,9 +72,8 @@ For a large feature, a typical order is brief, core flows, tech plan, tickets, e
 
 | Skill                                          | Output                                                              |
 | ---------------------------------------------- | ------------------------------------------------------------------- |
-| `traycer-review`, `traycer-artifact-critique`  | A **review** artifact.                                              |
 | `traycer-ticket-breakdown`                     | One **ticket** per piece of work, under a `tickets` folder.         |
-| `traycer-changeset-walkthrough`                | A **spec** under a `changeset-walkthroughs` folder.                 |
+| `traycer-changeset-walkthrough`                | A page under a `changeset-walkthroughs` folder.                     |
 | `traycer-debate`                               | Artifacts under `debates/<topic>/`: one per round and perspective, and a final synthesis. |
 | `traycer-autobuild`                            | Artifacts under `autobuild/<build>/`: the spec, the rubric, and one per sprint. |
 
