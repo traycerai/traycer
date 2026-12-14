@@ -997,15 +997,8 @@ export interface MarkedPendingReturn {
 }
 
 /** Return a create proven unissued without replacing a newer composer choice. */
-export function returnUnissuedLandingSandboxSend(
-  id: string,
-  epicId: string,
-  accountId: string | null,
-  originalText: string,
-  originalRevision: number,
-  current: () => boolean,
-): Promise<boolean> {
-  return returnLandingSandboxSend({ id, epicId, accountId, originalText, originalRevision, current, marked: null });
+export function returnUnissuedLandingSandboxSend(request: UnissuedLandingReturn): Promise<boolean> {
+  return returnLandingSandboxSend({ ...request, marked: null });
 }
 
 /**
@@ -1036,6 +1029,9 @@ interface LandingReturnRequest {
   readonly current: () => boolean;
   readonly marked: MarkedPendingReturn | null;
 }
+
+/** An unissued create's give-back: never marked. */
+export type UnissuedLandingReturn = Omit<LandingReturnRequest, "marked">;
 
 function returnLandingSandboxSend(request: LandingReturnRequest): Promise<boolean> {
   const { id } = request;
