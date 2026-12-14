@@ -26,6 +26,7 @@ export function commGraphOpenerItem(ctx: CommandContext): CommandItem {
       "comms",
       "worker",
       "workers",
+      "agent",
       "agents",
       "messages",
       "a2a",
