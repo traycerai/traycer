@@ -210,7 +210,8 @@ export function AnchoredDraftPopover(
   const keyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     event.preventDefault();
-    dismiss();
+    const anchor = props.anchorElement;
+    if (dismiss() && anchor?.isConnected) anchor.focus({ preventScroll: true });
   });
   // The Send to chat picker is a Radix menu portalled to the body, so a click
   // in it lands outside the dialog element. It belongs to the box when its
