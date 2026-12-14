@@ -189,7 +189,7 @@ test.describe("desktop 1280", () => {
   }) => {
     await openStrip(page, "wco=mac", 0);
     await page.evaluate(() => {
-      window.__appColumnTopProbe?.setStripWidth(312);
+      window.__appColumnTopProbe?.setStripWidth(314);
     });
     await nextFrames(page, 4);
     await expectOneSection(page);

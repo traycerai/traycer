@@ -379,7 +379,7 @@ test("side tabs in a browser window start the content at the top, and nothing co
 // too narrow. The switcher is an icon like the bell's, with a count beside it
 // when some environments are ticked, and boxed only on the row the end group
 // wrapped away from. Under a macOS title band the band keeps its height and is never
-// narrower than 312px, where the icon (with a count) always fits beside the end
+// narrower than 314px, where the icon (with a count) always fits beside the end
 // group with 24px left to drag by. A list of one section also has that
 // section's "+": where it does not fit beside the icon, it is alone in the row
 // below the band, at its end (the switcher is then "split" from it).
@@ -393,7 +393,7 @@ const TOP_SHOTS_DIR = process.env.TASK_LIST_TOP_SHOTS_DIR;
 const TITLE_BAND_MIN_DRAG_PX = 24;
 
 /** The narrowest strip a title band draws, at the fixture's 82px inset. */
-const TITLE_BAND_MIN_STRIP_PX = 312;
+const TITLE_BAND_MIN_STRIP_PX = 314;
 
 async function pictureTop(
   page: Page,
@@ -611,7 +611,7 @@ interface TopCase {
 }
 
 // The strip's default width and its minimum expanded width, with the macOS
-// title band and without it. Under the band a stored 192 reads as 312.
+// title band and without it. Under the band a stored 192 reads as 314.
 const TOP_CASES: ReadonlyArray<TopCase> = [
   {
     name: "band-default",
@@ -887,7 +887,7 @@ for (const topCase of TOP_CASES) {
   });
 }
 
-test("a strip stored at 192 under the title band draws 312 wide, and at its default width too; without a band 192 and 240 stand", async ({
+test("a strip stored at 192 under the title band draws 314 wide, and at its default width too; without a band 192 and 240 stand", async ({
   page,
 }) => {
   await open(page, "placement=left&wco=mac&account=1&history=1");
@@ -1099,7 +1099,7 @@ async function isTagged(locator: Locator, name: string): Promise<boolean> {
 
 // Each crossing: where the list is, the sections it has, a width where the
 // roomier arrangement is drawn, the width of the narrower one, and the two
-// arrangements either side. Where the title band cannot be narrower than 312px
+// arrangements either side. Where the title band cannot be narrower than 314px
 // the switcher is the band's icon and, with one section, the "+" leaves it for
 // the row below; with no band the icon gives way to the boxed switcher on the
 // first line of a wrapped row.
@@ -1108,7 +1108,7 @@ const CROSSINGS = [
     name: "the icon and the section's + split from it",
     layout: "band",
     query: ONE_SECTION,
-    from: 340,
+    from: 360,
     narrowWidth: TITLE_BAND_MIN_STRIP_PX,
     wide: "icon",
     narrow: "split",
@@ -1257,13 +1257,13 @@ test.describe("crossing the switcher's widths", () => {
 // window's no-drag area wherever it is, and keep the keyboard focus across the
 // crossing, up or down, with no tooltip drawn by the move.
 test.describe("the lone section's + across the split crossing", () => {
-  // In full screen the strip's floor is 8px of inset and 230px at 16px.
-  const FULL_SCREEN_FLOOR_16_PX = 238;
+  // In full screen the strip's floor is 8px of inset and 232px at 16px.
+  const FULL_SCREEN_FLOOR_16_PX = 240;
 
   const plusOf = (page: Page): Locator =>
     page.getByTestId("task-list-switcher-row-new").getByRole("button");
 
-  test("is no-drag in the row below at the floor, and again after widening to 340 and back", async ({
+  test("is no-drag in the row below at the floor, and again after widening to 360 and back", async ({
     page,
   }) => {
     await openLayout(page, "band", ONE_SECTION, 3);
@@ -1271,7 +1271,7 @@ test.describe("the lone section's + across the split crossing", () => {
     expect(await topArrangements(page, 4)).toEqual(steady(4, "split"));
     expect(await appRegionOf(plusOf(page))).toBe("no-drag");
 
-    await setStripWidth(page, 340);
+    await setStripWidth(page, 360);
     expect(await topArrangements(page, 4)).toEqual(steady(4, "icon"));
     expect(await appRegionOf(plusOf(page))).toBe("no-drag");
 
@@ -1308,7 +1308,11 @@ test.describe("the lone section's + across the split crossing", () => {
         steady(8, direction === "up" ? "icon" : "split"),
       );
       await expect(plus).toBeFocused();
-      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      // The "+" shows its own tooltip while it holds the keyboard focus; the
+      // switcher's must not be drawn.
+      await expect(
+        page.getByRole("tooltip").filter({ hasText: /environment/i }),
+      ).toHaveCount(0);
     });
   }
 });
@@ -1327,7 +1331,7 @@ async function setRootFontSize(page: Page, sizePx: number): Promise<void> {
 }
 
 // The title band's floor follows the interface size: the leading inset plus
-// the controls' rem-derived width, and never under 230px.
+// the controls' rem-derived width, and never under 232px.
 for (const fontPx of [15, 16, 20]) {
   for (const stored of [192, null]) {
     test(`under the title band at a ${String(fontPx)}px root font the strip keeps its floor (stored ${stored === null ? "default" : String(stored)}), 24px or more to drag, and the bell, History and toggle in the band`, async ({
@@ -1341,14 +1345,14 @@ for (const fontPx of [15, 16, 20]) {
         (node) => Number.parseFloat(getComputedStyle(node).paddingLeft) || 0,
       );
       const strip = page.getByTestId("side-tab-strip");
-      // The fixture's inset is 82px: 312 at 15 and 16px, 82 + 257.5 + 24
-      // at 20px, where the controls' rem-derived width outgrows 230.
+      // The fixture's inset is 82px: 314 at 15 and 16px, 82 + 257.5 + 26
+      // at 20px, where the controls' rem-derived width outgrows 232.
       const expected =
-        fontPx === 20 ? inset + 12.875 * fontPx + 24 : inset + 230;
+        fontPx === 20 ? inset + 12.875 * fontPx + 26 : inset + 232;
       await expect
         .poll(async () => (await boxOf(strip)).width)
         .toBeGreaterThanOrEqual(Math.floor(expected));
-      expect((await boxOf(strip)).width).toBeGreaterThanOrEqual(inset + 230);
+      expect((await boxOf(strip)).width).toBeGreaterThanOrEqual(inset + 232);
       if (stored === 192) {
         expect(Math.abs((await boxOf(strip)).width - expected)).toBeLessThan(
           1.5,
@@ -1407,7 +1411,7 @@ for (const fontPx of [16, 20] as const) {
     await openLayout(page, "fullscreen", SEVERAL_SECTIONS, 3);
     await setRootFontSize(page, fontPx);
     await setStripWidth(page, 192);
-    const floor = 8 + Math.max(230, 12.875 * fontPx + 24);
+    const floor = 8 + Math.max(232, 12.875 * fontPx + 26);
     const strip = page.getByTestId("side-tab-strip");
     await expect
       .poll(async () => (await boxOf(strip)).width)
@@ -1460,7 +1464,7 @@ test("a hovered then left, or focused then blurred, icon draws no tooltip after 
 
   await switcher.hover();
   await expect(page.getByRole("tooltip")).toHaveText("2 environments");
-  await page.mouse.move(700, 400);
+  await page.mouse.move(900, 600, { steps: 10 });
   await expect(page.getByRole("tooltip")).toHaveCount(0);
 
   await switcher.focus();

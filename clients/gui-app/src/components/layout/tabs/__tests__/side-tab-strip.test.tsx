@@ -2089,8 +2089,8 @@ describe("<SideTabStrip />", () => {
     // The traffic lights' inset while the window shows them, the row's own
     // 0.5rem in full screen.
     const titleRowFloors = [
-      "min-w-[calc(0.5rem_+_max(230px,_12.875rem_+_24px))]",
-      "wco:min-w-[calc(var(--window-leading-inset)_+_max(230px,_12.875rem_+_24px))]",
+      "min-w-[calc(0.5rem_+_max(232px,_12.875rem_+_26px))]",
+      "wco:min-w-[calc(var(--window-leading-inset)_+_max(232px,_12.875rem_+_26px))]",
     ];
     const owning = await renderStrip("/", {
       ...LEFT_STRIP,
