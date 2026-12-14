@@ -119,10 +119,10 @@ import {
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import {
   CourierWorkerList,
-  CourierWorkerSegments,
   CourierWorkingLine,
   CourierWorkingStatus,
 } from "@/components/courier/courier-working-line";
+import { courierWorkerSections } from "@/components/courier/courier-worker-sections";
 import {
   useWorkerListOpen,
   type WorkerList,
@@ -1137,7 +1137,8 @@ function drawnDockLine(input: {
     };
   }
   const lead = input.courier === null ? null : input.courier.lead;
-  const pill = input.chips > 0 || (lead !== null && lead.segments !== null);
+  const pill =
+    input.chips > 0 || (lead !== null && lead.workerSections.length > 0);
   const frameFilled =
     input.belowDock === "connected" || (lead !== null && lead.list !== null);
   const drawn = pill || lead !== null;
@@ -1298,7 +1299,6 @@ function courierLineParts(input: {
 }): CourierLine {
   const { epicId, chatId, workers, open, listId } = input;
   const shownList = open !== null && workers[open].length > 0 ? open : null;
-  const counted = workers.working.length > 0 || workers.failed.length > 0;
   return {
     lead: {
       status: (
@@ -1307,15 +1307,13 @@ function courierLineParts(input: {
           workers={workers.working.length}
         />
       ),
-      segments: counted ? (
-        <CourierWorkerSegments
-          epicId={epicId}
-          chatId={chatId}
-          workers={workers}
-          shownList={shownList}
-          listId={listId}
-        />
-      ) : null,
+      workerSections: courierWorkerSections({
+        epicId,
+        chatId,
+        workers,
+        shownList,
+        listId,
+      }),
       list:
         shownList === null ? null : (
           <CourierWorkerList

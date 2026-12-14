@@ -37,7 +37,9 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   ChatDockCompactStrip,
   ChatDockCompactStripProvider,
+  ChatDockPhoneSwitcher,
 } from "@/components/chat/chat-dock-compact-strip";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   ChatDockAttachedPanelSlot,
   ChatDockPillActionsHostProvider,
@@ -46,6 +48,7 @@ import {
   ChatDockRowLeadContext,
   useChatDockCompactStrip,
   type ChatDockCompactStripValue,
+  type ChatDockLineSection,
   type ChatDockPillJoin,
   type ChatDockRowLead,
 } from "@/components/chat/chat-dock-compact-context";
@@ -233,6 +236,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   // visible) takes the narrower gutter, and the frame standing on it takes
   // the same, so the two keep one width.
   const oneRowBelow = use(ComposerFocusLayoutContext);
+  const phone = useIsMobileViewport();
   const dockRef = useRef<HTMLDivElement | null>(null);
   const workerListOpen = useChatDockWorkerListOpen(props.epicId, props.chatId);
   // The node an open pill's actions are portalled into. State rather than a
@@ -290,9 +294,11 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
     if (strip === null || openSection === null) return;
     const closingSection = openSection;
     strip.onToggle(closingSection);
+    // Its own segment, or the phone's one chip, which stands for every
+    // section.
     dockRef.current
       ?.querySelector<HTMLButtonElement>(
-        `[data-testid="chat-dock-chip-${closingSection}"]`,
+        `[data-testid="chat-dock-chip-${closingSection}"], [data-dock-phone-chip] button`,
       )
       ?.focus();
   }, [strip, openSection]);
@@ -367,6 +373,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
               it says. */}
             <ChatDockLine
               lead={lead}
+              phone={phone}
               passThrough={courierSkin}
               join={dockPillJoin(attachedSlot, lead, separatedBelow)}
               snapshotLoaded={props.snapshotLoaded}
@@ -404,6 +411,10 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
                   dock->closed collapses as before), while a cross-group swap
                   to or from a worker list unmounts/mounts synchronously in the
                   same commit with no exit overlap. */}
+                <ChatDockPhoneSwitcher
+                  phone={phone}
+                  workerSections={dockWorkerSections(lead)}
+                />
                 <AnimatePresence
                   key={workerListOpen ? "worker" : "dock"}
                   initial={false}
@@ -443,13 +454,20 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   );
 }
 
+/** The bots view's worker lists as sections of the line; none elsewhere. */
+function dockWorkerSections(
+  lead: ChatDockRowLead | null,
+): ReadonlyArray<ChatDockLineSection> {
+  return lead === null ? [] : lead.workerSections;
+}
+
 /** Whether the dock draws its pill: a section's segment or a worker's. */
 function dockPillShown(
   strip: ChatDockCompactStripValue | null,
   lead: ChatDockRowLead | null,
 ): boolean {
   if (strip !== null && strip.chips.length > 0) return true;
-  return lead !== null && lead.segments !== null;
+  return dockWorkerSections(lead).length > 0;
 }
 
 /**
@@ -574,6 +592,7 @@ function useLineSwallowsPresses(
  */
 function ChatDockLine(props: {
   readonly lead: ChatDockRowLead | null;
+  readonly phone: boolean;
   readonly join: ChatDockPillJoin;
   /** The bots view, where the line lets the pointer through. */
   readonly passThrough: boolean;
@@ -598,8 +617,9 @@ function ChatDockLine(props: {
         </div>
       )}
       <ChatDockCompactStrip
-        leadSegments={lead === null ? null : lead.segments}
+        workerSections={dockWorkerSections(lead)}
         join={props.join}
+        phone={props.phone}
         snapshotLoaded={props.snapshotLoaded}
         onSettled={props.onSettled}
       />
