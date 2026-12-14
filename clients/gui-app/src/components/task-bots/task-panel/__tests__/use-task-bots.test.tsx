@@ -24,6 +24,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 import {
   __resetHostNotificationsStoreForTests,
@@ -275,7 +276,8 @@ function bot(id: string, hostId: string) {
 
 function renderTask(chats: Parameters<typeof warmEpic>[1]): {
   readonly bots: () => ReadonlyArray<TaskBotSummary>;
-  readonly anotherBots: () => ReadonlyArray<TaskBotSummary>;
+  readonly handle: OpenEpicStoreHandle;
+  readonly mountAnotherBots: () => () => ReadonlyArray<TaskBotSummary>;
   readonly stateOf: (chatId: string) => TaskBotState;
 } {
   warmEpic(EPIC_ID, chats);
@@ -295,11 +297,12 @@ function renderTask(chats: Parameters<typeof warmEpic>[1]): {
   });
   return {
     bots: () => result.current,
-    anotherBots: () => {
+    handle,
+    mountAnotherBots: () => {
       const { result: other } = renderHook(() => useOpenTaskBots(EPIC_ID), {
         wrapper: Session,
       });
-      return other.current;
+      return () => other.current;
     },
     stateOf: (chatId) => {
       const found = result.current.find(
@@ -664,7 +667,38 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     const task = renderTask([bot(CHAT_ID, HOST_A)]);
     const first = task.bots();
 
-    expect(task.anotherBots()).toBe(first);
+    const lateBots = task.mountAnotherBots();
+    expect(lateBots()).toBe(first);
+  });
+
+  it("shares bot summaries as chats arrive and an approval appears and clears", () => {
+    const task = renderTask([]);
+    const secondBots = task.mountAnotherBots();
+    expect(task.bots()).toEqual([]);
+    expect(secondBots()).toEqual([]);
+
+    const liveBot = bot(CHAT_ID, HOST_A);
+    act(() => {
+      task.handle.store.setState({
+        chats: { allIds: [liveBot.id], byId: { [liveBot.id]: liveBot } },
+      });
+    });
+
+    const populated = task.bots();
+    expect(task.stateOf(CHAT_ID).needsYou).toBeNull();
+    expect(secondBots()).toBe(populated);
+
+    seedFeed([approvalEntry("approval-1")]);
+    const withPrompt = task.bots();
+    expect(task.stateOf(CHAT_ID).needsYou).toBe("approval");
+    expect(withPrompt).not.toBe(populated);
+    expect(secondBots()).toBe(withPrompt);
+
+    seedFeed([]);
+    const cleared = task.bots();
+    expect(task.stateOf(CHAT_ID).needsYou).toBeNull();
+    expect(cleared).not.toBe(withPrompt);
+    expect(secondBots()).toBe(cleared);
   });
 
   it("does not, once that failure is read", () => {
