@@ -25,7 +25,7 @@ import {
   type ProfileRowAdmission,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
-import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
+import { computerNameFromLabel } from "@/lib/host/host-name";
 
 const EMPTY_PROFILES: ReadonlyArray<ProviderProfile> = [];
 const NO_REMOVED_PROFILES: readonly RemovedProviderProfile[] = [];
@@ -205,9 +205,7 @@ function useRunTargetComputerName(
   const runTargetClient = useHostClientForHostId(runTargetHostId);
   const hostId = runTargetClient?.getActiveHostId() ?? runTargetHostId;
   const label = useHostDirectoryEntryForHostId(hostId)?.label ?? null;
-  if (hostId === null) return null;
-  const name = hostNameFromLabel(label, hostId);
-  return name === UNNAMED_HOST_LABEL ? null : name;
+  return hostId === null ? null : computerNameFromLabel(label, hostId);
 }
 
 interface PickerProfileDropdownViewInput {
