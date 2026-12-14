@@ -135,6 +135,10 @@ export function History({
         keyboardDismissMode="on-drag"
         refreshing={busy && rows.length > 0 && !cursor}
         onRefresh={() => setRevision((v) => v + 1)}
+        onEndReachedThreshold={0.4}
+        onEndReached={() => {
+          if (!busy && !failed && cursor) void load(cursor);
+        }}
         renderSectionHeader={({ section }) => (
           <Text
             accessibilityRole="header"

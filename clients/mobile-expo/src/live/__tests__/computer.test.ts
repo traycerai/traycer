@@ -6,6 +6,7 @@ import {
 } from "@traycer-clients/shared/host-transport/__tests__/chat-stream-client-test-support";
 import {
   chatSubscribeClientFrameSchema,
+  chatSubscribeWindowedClientFrameSchema,
   chatSubscribeV154,
   type ChatRunSettings,
   openChatWindowedSnapshotSchema,
@@ -14,6 +15,7 @@ import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch
 import type { Conversation } from "../../client";
 import { restoreWorkspace } from "../../ui/openTasks";
 import type { Saved } from "../../ui/startup";
+import { visibleMessages } from "../transcript";
 import { createComputer } from "../computer";
 import { listChats, listHistory } from "../tasks";
 
@@ -345,10 +347,243 @@ it("renders an accepted prompt and accumulates only top-level assistant text", (
   }
   expect(states.at(-1)?.messages).toMatchObject([
     { role: "user", text: "Hello", timestamp: 1 },
-    { role: "assistant", text: "Hi there" },
+    { role: "activity", text: "Hi there" },
   ]);
 });
 
+it("keeps image-only posts and files alongside their captions in Focused", () => {
+  const { stream, states } = openChat(settings);
+  const hash = "a".repeat(64);
+  const image = {
+    type: "imageAttachment",
+    attrs: { hash, fileName: "result.png" },
+  };
+  const file = { type: "fileAttachment", attrs: { fileName: "report.pdf" } };
+  const posts = [
+    { type: "attachmentGroup", content: [image] },
+    { type: "paragraph", content: [{ type: "text", text: "Report" }, file] },
+  ];
+  posts.forEach((node, index) =>
+    stream.emit(
+      {
+        ...address,
+        kind: "messageAccepted",
+        message: {
+          role: "user",
+          messageId: "attachment-" + index,
+          sender,
+          timestamp: 25 + index,
+          sessionAnchor: null,
+          message: { kind: "user", content: { type: "doc", content: [node] } },
+        },
+      },
+      null,
+    ),
+  );
+  const current = states.at(-1);
+  assert(current);
+  expect(visibleMessages(current.messages, true)).toMatchObject([
+    {
+      role: "user",
+      text: "",
+      attachments: [{ name: "result.png", image: true, hash }],
+    },
+    {
+      role: "user",
+      text: "Report",
+      attachments: [{ name: "report.pdf", image: false }],
+    },
+  ]);
+});
+
+it("shows completed replies to the person exactly once, keeping work in Detailed", () => {
+  const { stream, states } = openChat(settings);
+  function emit(event: object) {
+    stream.emit(
+      {
+        ...address,
+        kind: "blockDelta",
+        event: { timestamp: 13, toolName: "reply", blockId: "out", ...event },
+      },
+      null,
+    );
+  }
+  const send = {
+    receiverAgentId: "person",
+    message: "Ready",
+    expectReply: false,
+    responseId: null,
+  };
+  emit({ type: "turn.started", turnId: "session" });
+  emit({ type: "text.delta", blockId: "work", delta: "Looking up the result" });
+  emit({ type: "tool_call.started", agentMessageSend: send, startedAt: 10 });
+  function read(focused: boolean) {
+    const latest = states.at(-1);
+    assert(latest);
+    return visibleMessages(latest.messages, focused);
+  }
+  expect(read(true)).toEqual([]);
+  emit({ type: "tool_call.completed", agentMessageSend: null });
+  emit({ type: "tool_call.completed", agentMessageSend: send });
+  emit({
+    type: "tool_call.completed",
+    blockId: "other",
+    agentMessageSend: { ...send, receiverAgentId: "worker" },
+  });
+  emit({
+    type: "tool_call.errored",
+    blockId: "failed",
+    agentMessageSend: send,
+    error: "Delivery failed",
+  });
+  emit({
+    type: "tool_call.completed",
+    blockId: "second",
+    parentBlockId: "child",
+    agentMessageSend: { ...send, message: "Update" },
+  });
+  expect(read(true)).toMatchObject([
+    { role: "assistant", text: "Ready", timestamp: 10 },
+    { text: "Update" },
+  ]);
+  expect(read(false).map((m) => m.text)).toEqual([
+    "Looking up the result",
+    "Ready",
+    "Update",
+  ]);
+});
+
+it("keeps worker reports out of Focused and attributes them in Detailed", () => {
+  const { stream, states } = openChat(settings);
+  const reply = { expectsReply: false };
+  stream.emit(
+    {
+      ...address,
+      kind: "messageAccepted",
+      message: {
+        role: "user",
+        messageId: "note",
+        timestamp: 25,
+        sessionAnchor: null,
+        sender: {
+          type: "agent",
+          agentId: "test",
+          displayName: "Tester",
+          harnessId: "codex",
+          reply,
+        },
+        message: {
+          kind: "agent",
+          fromAgentId: "test",
+          senderTitle: "Review",
+          senderHarnessId: null,
+          reply,
+          content: { type: "doc", content: [paragraph("Review complete")] },
+        },
+      },
+    },
+    null,
+  );
+  const state = states.at(-1);
+  assert(state);
+  expect(visibleMessages(state.messages, false)).toMatchObject([
+    { role: "activity", author: "Review", text: "Review complete" },
+  ]);
+  expect(visibleMessages(state.messages, true)).toEqual([]);
+});
+
+it("requests preceding rows, joins truncated ranges and keeps a newer live message at the seam", () => {
+  const { stream, thread, states, snapshot } = openChat(settings);
+  function prompt(id: string, text: string) {
+    return {
+      role: "user",
+      messageId: id,
+      sender,
+      timestamp: 1,
+      sessionAnchor: null,
+      message: {
+        kind: "user",
+        content: { type: "doc", content: [paragraph(text)] },
+      },
+    };
+  }
+  stream.emit(
+    {
+      ...address,
+      kind: "snapshot",
+      snapshot: {
+        ...snapshot,
+        transcriptEpoch: 2,
+        indexRevision: null,
+        rowCount: 4,
+        tail: {
+          fromOrdinal: 3,
+          messages: [prompt("four", "Last")],
+          events: [],
+        },
+      },
+    },
+    null,
+  );
+  thread.loadEarlier?.();
+  const first = chatSubscribeWindowedClientFrameSchema.parse(
+    stream.sentFrames.at(-1),
+  );
+  assert(first.kind === "loadRange");
+  expect(first.request).toMatchObject({
+    epoch: 2,
+    fromOrdinal: 0,
+    toOrdinal: 2,
+  });
+  function frame(
+    requestId: string,
+    fromOrdinal: number,
+    rowIds: string[],
+    messages: object[],
+  ) {
+    stream.emit(
+      {
+        ...address,
+        kind: "range",
+        range: {
+          requestId,
+          epoch: 2,
+          fromOrdinal,
+          rowIds,
+          messages,
+          events: [],
+          reachedStart: fromOrdinal === 0,
+          reachedEnd: false,
+        },
+      },
+      null,
+    );
+  }
+  frame(first.request.requestId, 0, ["one"], [prompt("one", "First")]);
+  const second = chatSubscribeWindowedClientFrameSchema.parse(
+    stream.sentFrames.at(-1),
+  );
+  assert(second.kind === "loadRange");
+  expect(second.request).toMatchObject({ fromOrdinal: 1, toOrdinal: 2 });
+  frame(first.request.requestId, 0, ["one"], [prompt("one", "Stale")]);
+  frame(
+    second.request.requestId,
+    1,
+    ["two", "three"],
+    [
+      prompt("two", "Second"),
+      prompt("three", "Third"),
+      prompt("four", "Outdated"),
+    ],
+  );
+  expect(states.at(-1)?.messages.map((m) => m.text)).toEqual([
+    "First",
+    "Second",
+    "Third",
+    "Last",
+  ]);
+  expect(states.at(-1)?.earlier).toBeNull();
+});
 const sendAck = {
   ...address,
   kind: "actionAck",

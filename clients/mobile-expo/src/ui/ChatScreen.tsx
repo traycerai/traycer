@@ -1,16 +1,18 @@
-import Feather from "@expo/vector-icons/Feather";
+import { Glyph, Surface } from "./chat/Chrome";
 import {
   type ComponentRef,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
-  Keyboard,
   KeyboardAvoidingView,
+  Modal,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   Platform,
@@ -24,12 +26,17 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import type {
   Chat,
+  ChatAttachment,
   ComputerClient,
   Conversation,
   Message,
   Thread,
 } from "../client";
 import { common, useAppearance } from "./appearance";
+import { visibleMessages } from "../live/transcript";
+import { Artifacts } from "./resources/artifacts";
+import { Button } from "./parts";
+import { AttachmentViewer } from "./chat/AttachmentViewer";
 import { Composer } from "./chat/Composer";
 import { quote, splitReply } from "./chat/reply";
 import { Introduction, MessageRow } from "./chat/Transcript";
@@ -65,25 +72,74 @@ function ConversationView({
 }: Props & { draftKey: string }) {
   const { colors, dark } = useAppearance();
   const { height } = useWindowDimensions();
+  const [dockHeight, measureDock] = useState(0);
   const [viewport, setViewport] = useState(height);
   const [now] = useState(Date.now);
   const [state, setState] = useState(connecting);
   const [attempt, setAttempt] = useState(0);
   const [detailed, setDetailed] = useState(false);
+  const [attachment, openImage] = useState<ChatAttachment | null>(null);
+  const [artifact, openArtifact] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [away, setAway] = useState<{
     lastId: string | undefined;
-    working: boolean;
   } | null>(null);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const thread = useRef<Thread | null>(null);
   const list = useRef<FlatList<Message>>(null);
   const following = useRef(true);
   const dragging = useRef(false);
-  const measurements = useRef({ content: 0, viewport: 0 });
+
   const canSwitch = chat.kind === "bot" || chat.kind === "thread";
   const focused = canSwitch && !detailed;
-  const lastId = state.messages.at(-1)?.id;
+  const messages = useMemo(
+    () => visibleMessages(state.messages, focused),
+    [state.messages, focused],
+  );
+  // Put the newest bubble at native offset zero. Older pages extend the
+  // far end without changing the offsets of any rows already on screen.
+  const newestFirst = useMemo(() => [...messages].reverse(), [messages]);
+  const lastId = messages.at(-1)?.id;
+  const firstId = messages[0]?.id;
+  const requestedFirst = useRef<string | undefined | null>(null);
+  const loadingEarlier = useRef(false);
+  const consecutiveLoads = useRef(0);
+  const requestEarlier = useCallback(() => {
+    if (
+      state.status !== "ready" ||
+      !state.earlier ||
+      state.earlier === "loading" ||
+      loadingEarlier.current
+    )
+      return;
+    consecutiveLoads.current++;
+    requestedFirst.current = firstId;
+    loadingEarlier.current = true;
+    thread.current?.loadEarlier?.();
+  }, [firstId, state.status, state.earlier]);
+  useEffect(() => {
+    if (state.earlier === "loading") return;
+    loadingEarlier.current = false;
+    if (state.status !== "ready" || state.earlier !== "available") {
+      requestedFirst.current = null;
+      return;
+    }
+    // A whole page of activity can project to zero bubbles. Keep going
+    // until the reader sees an earlier message or reaches the beginning.
+    const stillAtSeam = requestedFirst.current === firstId;
+    requestedFirst.current = null;
+    // Bound automatic reads when the host has a long run of activity.
+    // Another gesture or an explicit tap can always continue.
+    if (consecutiveLoads.current < 4 && (stillAtSeam || messages.length < 5))
+      requestEarlier();
+  }, [
+    firstId,
+    messages.length,
+    state.status,
+    state.earlier,
+    requestEarlier,
+    state.messages,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -102,34 +158,14 @@ function ConversationView({
     };
   }, [computer, taskId, chat.id, attempt]);
 
-  // FlatList estimates the last row and can retain the pre-keyboard
-  // viewport. Use both native measurements, whichever arrives last.
-  const followLatest = useCallback(() => {
-    const { content, viewport } = measurements.current;
-    if (!following.current || !viewport || !content) return;
-    list.current?.scrollToOffset({
-      offset: Math.max(0, content - viewport),
-      animated: false,
-    });
-  }, []);
   const showLatest = useCallback(() => {
     dragging.current = false;
     following.current = true;
     setAway(null);
-    followLatest();
-  }, [followLatest]);
-  useEffect(() => {
-    let frame: number | undefined;
-    const subscription = Keyboard.addListener("keyboardDidShow", () => {
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(followLatest);
-    });
-    return () => {
-      subscription.remove();
-      if (frame !== undefined) cancelAnimationFrame(frame);
-    };
-  }, [followLatest]);
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+  }, []);
   function beginScroll() {
+    consecutiveLoads.current = 0;
     dragging.current = true;
     following.current = false;
     setExpanded(null);
@@ -140,13 +176,11 @@ function ConversationView({
     // UIKit also emits momentum-end when a programmatic scroll is
     // interrupted by a resize. Only a reader gesture can turn follow off.
     if (!dragging.current) return;
-    const { contentSize, contentOffset, layoutMeasurement } = nativeEvent;
-    following.current =
-      contentSize.height - contentOffset.y - layoutMeasurement.height < 56;
+    following.current = nativeEvent.contentOffset.y < 56;
     if (following.current) {
       dragging.current = false;
       setAway(null);
-    } else setAway((current) => current ?? { lastId, working: state.working });
+    } else setAway((current) => current ?? { lastId });
   }
   const toggle = useCallback(
     (id: string) => setExpanded((prev) => (prev === id ? null : id)),
@@ -161,8 +195,12 @@ function ConversationView({
     (message: Message) => {
       const draft = drafts.read(draftKey);
       if (draft.sending) return;
-      const author = message.role === "user" ? "You" : chat.title;
-      const content = splitReply(message.text)?.body ?? message.text;
+      const author =
+        message.role === "user" ? "You" : (message.author ?? chat.title);
+      const content =
+        (splitReply(message.text)?.body ?? message.text) ||
+        message.attachments?.map((a) => a.name).join(", ") ||
+        "";
       drafts.edit(
         draftKey,
         quote(author, content) + (splitReply(draft.text)?.body ?? draft.text),
@@ -200,10 +238,10 @@ function ConversationView({
     !stepSending &&
     !state.working &&
     (computer.remote === null || !!state.settings);
-  const empty = state.messages.length === 0;
+  const empty = messages.length === 0;
   return (
     <SafeAreaView
-      edges={["bottom"]}
+      edges={[]}
       style={[
         common.fill,
         { backgroundColor: dark ? colors.background : colors.card },
@@ -218,15 +256,22 @@ function ConversationView({
         <View style={common.fill}>
           <FlatList
             ref={list}
-            data={state.messages}
+            inverted
+            data={newestFirst}
+            maintainVisibleContentPosition={
+              away ? { minIndexForVisible: 0 } : undefined
+            }
             contentContainerStyle={[
               styles.feed,
               {
+                // The list is inverted. Reserve room for the measured input
+                // only at rest, so scrolling can pass behind the controls.
+                paddingTop: dockHeight + 8,
                 justifyContent: empty
                   ? "center"
                   : focused
-                    ? "flex-end"
-                    : "flex-start",
+                    ? "flex-start"
+                    : "flex-end",
               },
             ]}
             keyExtractor={(item) => item.id}
@@ -234,114 +279,246 @@ function ConversationView({
               <MessageRow
                 now={now}
                 message={item}
-                previous={state.messages[index - 1]}
+                previous={newestFirst[index + 1]}
+                next={newestFirst[index - 1]}
                 chat={chat}
                 focused={focused}
                 expanded={expanded === item.id}
                 onToggle={toggle}
                 onReply={focused && !state.readOnly ? reply : null}
                 onDetails={details}
+                openArtifact={openArtifact}
+                openImage={openImage}
                 onStep={canStep ? sendStep : null}
                 streaming={state.working && item.id === lastId}
               />
             )}
             ListHeaderComponent={
+              state.working &&
+              !state.approvals?.length &&
+              state.status === "ready" &&
+              !state.readOnly ? (
+                <View style={styles.activity} accessibilityLiveRegion="polite">
+                  <ActivityIndicator size="small" color={colors.muted} />
+                  <Text style={{ fontSize: 13, color: colors.muted }}>
+                    Working…
+                  </Text>
+                </View>
+              ) : undefined
+            }
+            ListFooterComponent={
               state.status === "ready" ? (
-                <Introduction now={now} chat={chat} empty={empty} />
+                <>
+                  {state.earlier && (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={state.earlier === "loading"}
+                      onPress={() => {
+                        consecutiveLoads.current = 0;
+                        following.current = false;
+                        requestEarlier();
+                      }}
+                      style={{
+                        alignSelf: "center",
+                        paddingVertical: 12,
+                        paddingHorizontal: 14,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 14,
+                          fontWeight: "500",
+                          color: colors.muted,
+                        }}
+                      >
+                        {state.earlier === "loading"
+                          ? "Loading earlier messages…"
+                          : state.earlier === "failed"
+                            ? "Try loading earlier messages again"
+                            : "Load earlier messages"}
+                      </Text>
+                    </Pressable>
+                  )}
+                  {(!empty || !state.earlier) && (
+                    <Introduction now={now} chat={chat} empty={empty} />
+                  )}
+                </>
               ) : undefined
             }
             keyboardDismissMode={
               Platform.OS === "ios" ? "interactive" : "on-drag"
             }
             keyboardShouldPersistTaps="handled"
-            onContentSizeChange={(_, content) => {
-              measurements.current.content = content;
-              followLatest();
-            }}
-            onLayout={(event) => {
-              measurements.current.viewport = event.nativeEvent.layout.height;
-              followLatest();
+            scrollEventThrottle={48}
+            onScroll={({ nativeEvent }) => {
+              const { contentSize, contentOffset, layoutMeasurement } =
+                nativeEvent;
+              if (
+                !following.current &&
+                contentSize.height -
+                  contentOffset.y -
+                  layoutMeasurement.height <
+                  180 &&
+                state.earlier === "available" &&
+                consecutiveLoads.current < 4
+              )
+                requestEarlier();
             }}
             onScrollBeginDrag={beginScroll}
-            onScrollEndDrag={finishScroll}
-            onMomentumScrollEnd={finishScroll}
-            onScrollToTop={(event) => {
-              beginScroll();
-              finishScroll(event);
+            onScrollEndDrag={(event) => {
+              const velocity = event.nativeEvent.velocity?.y;
+              if (!velocity || Math.abs(velocity) < 0.05) finishScroll(event);
+              else if (event.nativeEvent.contentOffset.y >= 56)
+                setAway((current) => current ?? { lastId });
             }}
+            onMomentumScrollEnd={finishScroll}
+            onScrollToTop={showLatest}
           />
-          {away && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Scroll to end"
-              onPress={showLatest}
-              hitSlop={6}
-              style={[
-                styles.pill,
-                { backgroundColor: colors.card, borderColor: colors.border },
-              ]}
+          <View
+            style={styles.overlay}
+            pointerEvents="box-none"
+            onLayout={({ nativeEvent }) =>
+              measureDock(nativeEvent.layout.height)
+            }
+          >
+            {away && (
+              <Surface style={styles.pill} interactive>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Jump to latest"
+                  onPress={showLatest}
+                  hitSlop={5}
+                  style={styles.jump}
+                >
+                  <Glyph
+                    name="arrow.down"
+                    fallback="arrow-down"
+                    color={colors.text}
+                    size={15}
+                  />
+                  {away.lastId !== lastId && (
+                    <Text
+                      style={{
+                        color: colors.text,
+                        fontSize: 13,
+                        fontWeight: "500",
+                      }}
+                    >
+                      New reply
+                    </Text>
+                  )}
+                </Pressable>
+              </Surface>
+            )}
+            <Composer
+              stepSending={stepSending}
+              computer={computer}
+              taskId={taskId}
+              chat={chat}
+              drafts={drafts}
+              draftKey={draftKey}
+              thread={thread}
+              input={input}
+              state={state}
+              showLatest={showLatest}
+              clearActions={clear}
+              showDetails={detailed}
+              toggleDetails={
+                canSwitch
+                  ? () => {
+                      clear();
+                      showLatest();
+                      setDetailed((value) => !value);
+                    }
+                  : null
+              }
+              reconnect={() => {
+                setState({ ...connecting, messages: state.messages });
+                setAttempt((count) => count + 1);
+              }}
+            />
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+      {attachment && (
+        <AttachmentViewer
+          attachment={attachment}
+          remote={computer.remote}
+          taskId={taskId}
+          chatId={chat.id}
+          close={() => openImage(null)}
+        />
+      )}
+      {artifact && (
+        <Modal
+          visible
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => openArtifact(null)}
+        >
+          <SafeAreaView
+            edges={["bottom"]}
+            style={[common.fill, { backgroundColor: colors.background }]}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                paddingHorizontal: 12,
+              }}
             >
               <Text
-                style={{ color: colors.text, fontSize: 14, fontWeight: "500" }}
+                style={{
+                  fontSize: 16,
+                  fontWeight: "600",
+                  color: colors.text,
+                  flex: 1,
+                }}
               >
-                {state.working
-                  ? "Working…"
-                  : away.lastId !== lastId || away.working
-                    ? "New reply"
-                    : "Jump to latest"}
+                Artifacts
               </Text>
-              <Feather name="chevron-down" color={colors.muted} size={16} />
-            </Pressable>
-          )}
-        </View>
-        <Composer
-          stepSending={stepSending}
-          computer={computer}
-          taskId={taskId}
-          chat={chat}
-          drafts={drafts}
-          draftKey={draftKey}
-          thread={thread}
-          input={input}
-          state={state}
-          showLatest={showLatest}
-          clearActions={clear}
-          showDetails={detailed}
-          toggleDetails={
-            canSwitch
-              ? () => {
-                  clear();
-                  setDetailed((value) => !value);
-                }
-              : null
-          }
-          reconnect={() => {
-            setState({ ...connecting, messages: state.messages });
-            setAttempt((count) => count + 1);
-          }}
-        />
-      </KeyboardAvoidingView>
+              <Button
+                icon="x"
+                label="Close artifact"
+                onPress={() => openArtifact(null)}
+              />
+            </View>
+            <Artifacts
+              remote={computer.remote}
+              task={{ id: taskId, title: chat.title }}
+              initialId={artifact}
+              comments={false}
+            />
+          </SafeAreaView>
+        </Modal>
+      )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   feed: {
-    paddingHorizontal: 18,
-    paddingTop: 6,
-    paddingBottom: 16,
+    paddingHorizontal: 14,
+
+    paddingBottom: 6,
     flexGrow: 1,
   },
-  pill: {
-    position: "absolute",
-    bottom: 8,
-    alignSelf: "center",
-    minHeight: 32,
+  activity: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 7,
+    marginTop: 9,
+    marginLeft: 4,
+  },
+  overlay: { position: "absolute", left: 0, right: 0, bottom: 0 },
+  pill: { alignSelf: "center", borderRadius: 21, marginVertical: 3 },
+  jump: {
+    minHeight: 36,
+    flexDirection: "row",
+    alignItems: "center",
+    minWidth: 36,
+    justifyContent: "center",
+    paddingHorizontal: 10,
     gap: 6,
-    borderRadius: 20,
-    borderWidth: 1,
-    paddingHorizontal: 12,
   },
 });

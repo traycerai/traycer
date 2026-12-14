@@ -1,8 +1,8 @@
-import Feather from "@expo/vector-icons/Feather";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { ComputerClient } from "../../client";
 import { useAppearance } from "../appearance";
+import { Glyph, selection, Surface } from "./Chrome";
 import { request } from "../create/creation";
 import { Field, Row, Section, Sheet } from "../create/sheet";
 
@@ -80,19 +80,16 @@ export function WorkspaceRow({
   folders,
   failed,
   retry,
+  children,
   detailed,
   toggle,
-}: WorkspaceProps & { detailed: boolean; toggle: (() => void) | null }) {
+}: WorkspaceProps & {
+  children: ReactNode;
+  detailed: boolean;
+  toggle: (() => void) | null;
+}) {
   const { colors } = useAppearance();
   const [open, setOpen] = useState(false);
-  const [showText, setShowText] = useState(false);
-  const timer = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
   const folder = folders?.[0];
   const label = failed
     ? "Workspace unavailable"
@@ -103,66 +100,54 @@ export function WorkspaceRow({
         : [folder.name, folder.branch].filter(Boolean).join("  ·  ");
   return (
     <>
-      <View style={styles.footer}>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => setOpen(true)}
-          style={[styles.trigger, { maxWidth: "40%" }]}
-        >
-          <Text
-            style={[styles.label, { color: colors.muted }]}
-            numberOfLines={1}
-          >
-            {computer.name}
-          </Text>
-          <Feather name="chevron-down" size={13} color={colors.muted} />
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => setOpen(true)}
-          style={[styles.trigger, { flex: 1 }]}
-        >
-          <Feather name="monitor" size={13} color={colors.muted} />
-          <Text
-            style={[
-              styles.label,
-              { color: folder?.missing ? colors.error : colors.muted },
-            ]}
-            numberOfLines={1}
-          >
-            {label}
-          </Text>
-          <Feather name="chevron-down" size={13} color={colors.muted} />
-        </Pressable>
-        {toggle && (
+      <View style={styles.footer} pointerEvents="box-none">
+        <Surface style={styles.host} interactive>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={
-              detailed ? "Leave detailed view" : "Detailed view"
-            }
-            accessibilityState={{ selected: detailed }}
-            hitSlop={8}
-            style={[
-              styles.eye,
-              {
-                borderColor: colors.border,
-                backgroundColor: detailed ? colors.selected : colors.surface,
-              },
-            ]}
-            onPress={() => {
-              toggle();
-              setShowText(true);
-              if (timer.current) clearTimeout(timer.current);
-              timer.current = setTimeout(() => setShowText(false), 2000);
-            }}
+            accessibilityLabel={computer.name + ", " + label}
+            onPress={() => setOpen(true)}
+            style={styles.trigger}
           >
-            <Feather name="eye" size={14} color={colors.text} />
-            {showText && (
-              <Text style={{ fontSize: 12, color: colors.text }}>
-                {detailed ? "Detailed view" : "Focused view"}
-              </Text>
-            )}
+            <Glyph
+              name={folder ? "folder" : "desktopcomputer"}
+              fallback={folder ? "folder" : "monitor"}
+              size={14}
+              color={colors.muted}
+            />
+            <Text
+              style={[
+                styles.label,
+                { color: folder?.missing ? colors.error : colors.muted },
+              ]}
+              numberOfLines={1}
+            >
+              {folder?.name ?? (failed ? label : computer.name.split(".")[0])}
+            </Text>
           </Pressable>
+        </Surface>
+        {!!children && <Surface style={styles.models}>{children}</Surface>}
+        {toggle && (
+          <Surface style={styles.eye} interactive>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                detailed ? "Show Focused view" : "Show Detailed view"
+              }
+              accessibilityState={{ selected: detailed }}
+              style={styles.eye}
+              onPress={() => {
+                selection();
+                toggle();
+              }}
+            >
+              <Glyph
+                name={detailed ? "eye.fill" : "eye"}
+                fallback="eye"
+                size={19}
+                color={detailed ? colors.text : colors.muted}
+              />
+            </Pressable>
+          </Surface>
         )}
       </View>
       {open && (
@@ -343,22 +328,30 @@ export function FilePicker({
 }
 
 const styles = StyleSheet.create({
-  footer: {
-    height: 44,
+  footer: { minHeight: 36, flexDirection: "row", alignItems: "center", gap: 7 },
+  trigger: {
+    minHeight: 36,
     flexDirection: "row",
+    gap: 6,
     alignItems: "center",
-    gap: 14,
-    paddingHorizontal: 6,
+    paddingHorizontal: 11,
+    flexShrink: 1,
   },
-  trigger: { height: 44, flexDirection: "row", gap: 6, alignItems: "center" },
+  host: { maxWidth: "37%", borderRadius: 20 },
+  models: {
+    flex: 1,
+    borderRadius: 20,
+    paddingHorizontal: 5,
+    minHeight: 36,
+    justifyContent: "center",
+  },
   label: { fontSize: 13, flexShrink: 1 },
   eye: {
-    borderWidth: 1,
-    borderRadius: 16,
-    minHeight: 24,
-    flexDirection: "row",
-    gap: 4,
+    minHeight: 36,
+    minWidth: 36,
+    borderRadius: 20,
     alignItems: "center",
-    paddingHorizontal: 6,
+    justifyContent: "center",
+    marginLeft: "auto",
   },
 });

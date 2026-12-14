@@ -3,6 +3,7 @@ import { memo, useState } from "react";
 import {
   Alert,
   Clipboard,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -14,9 +15,10 @@ import {
 } from "../../../../gui-app/src/components/courier/courier-time-label";
 import { parseTraycerNextStepsMarkdown } from "../../../../gui-app/src/markdown/traycer-next-steps";
 import { Mascot } from "../Mascot";
-import type { Chat, Message } from "../../client";
+import type { Chat, ChatAttachment, Message } from "../../client";
 import { useAppearance } from "../appearance";
 import { Markdown } from "./Markdown";
+import { selection, nativeActions, Glyph } from "./Chrome";
 import { splitReply } from "./reply";
 
 export function Introduction({
@@ -128,11 +130,14 @@ interface RowProps {
   now: number;
   message: Message;
   previous: Message | undefined;
+  next: Message | undefined;
   chat: Chat;
   focused: boolean;
   expanded: boolean;
   onToggle: (id: string) => void;
   onReply: ((message: Message) => void) | null;
+  openArtifact: (id: string) => void;
+  openImage: (image: ChatAttachment) => void;
   onDetails: () => void;
   onStep: ((prompt: string) => boolean) | null;
   streaming: boolean;
@@ -142,19 +147,22 @@ export const MessageRow = memo(function MessageRow({
   now,
   message,
   previous,
+  next,
   chat,
   focused,
   expanded,
   onToggle,
   onReply,
   onDetails,
+  openArtifact,
+  openImage,
   onStep,
   streaming,
 }: RowProps) {
-  const { colors } = useAppearance();
+  const { colors, dark } = useAppearance();
   const [copied, setCopied] = useState(false);
   const sent = message.role === "user";
-  const author = sent ? "You" : chat.title;
+  const author = sent ? "You" : (message.author ?? chat.title);
   const timestamp = message.timestamp;
   const clock = timestamp == null ? "" : courierClockLabel(timestamp);
   const day = timestamp == null ? "" : courierDayLabel(timestamp, now);
@@ -164,11 +172,18 @@ export const MessageRow = memo(function MessageRow({
     (previous?.timestamp == null ||
       courierDayLabel(previous.timestamp, now) !== day);
   const quote = sent ? splitReply(message.text) : null;
+  const quoted = quote ?? message.quoted;
   const body = quote?.body ?? message.text;
-  const parts = sent ? [] : parseTraycerNextStepsMarkdown(body, streaming);
+  const parts = sent
+    ? []
+    : message.role === "assistant"
+      ? parseTraycerNextStepsMarkdown(body, streaming)
+      : [{ kind: "markdown" as const, id: message.id, markdown: body }];
   const [locked, setLocked] = useState<readonly string[]>([]);
   const copy = () => {
-    Clipboard.setString(message.text);
+    Clipboard.setString(
+      message.text || message.attachments?.map((a) => a.name).join(", ") || "",
+    );
     setCopied(true);
   };
   const details = () => {
@@ -180,11 +195,129 @@ export const MessageRow = memo(function MessageRow({
       { text: "Done", style: "cancel" },
     ]);
   };
-  if (message.role === "system") {
+  const isReport = message.role === "activity" && !!message.author;
+  const [reportOpen, setReportOpen] = useState(false);
+  if (message.card) {
+    const artifactId = message.artifactId;
     return (
-      <Text selectable style={[styles.system, { color: colors.muted }]}>
-        {message.text}
-      </Text>
+      <View style={{ marginTop: 10 }}>
+        {showDay && (
+          <Text style={[styles.day, { color: colors.muted }]}>{day}</Text>
+        )}
+        <Pressable
+          accessibilityRole={artifactId ? "button" : undefined}
+          onLongPress={details}
+          onPress={artifactId ? () => openArtifact(artifactId) : undefined}
+          style={{
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: colors.border,
+            borderRadius: 16,
+            paddingHorizontal: 14,
+            paddingVertical: 12,
+            backgroundColor: colors.surface,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+          }}
+        >
+          <Feather
+            name={message.card}
+            size={17}
+            color={
+              message.card === "alert-circle" ? colors.error : colors.muted
+            }
+          />
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={{ fontSize: 12, color: colors.muted }}>
+              {author}
+              {clock ? " · " + clock : ""}
+            </Text>
+            <Text
+              selectable={!artifactId}
+              style={{
+                fontSize: 15,
+                lineHeight: 21,
+                fontWeight: artifactId ? "500" : "400",
+                color: colors.text,
+              }}
+            >
+              {body}
+            </Text>
+          </View>
+          {artifactId && (
+            <Feather name="chevron-right" size={15} color={colors.muted} />
+          )}
+        </Pressable>
+      </View>
+    );
+  }
+  if (isReport) {
+    return (
+      <View style={[styles.report, { backgroundColor: colors.surface }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: reportOpen }}
+          onPress={() => setReportOpen((value) => !value)}
+          style={styles.reportHead}
+        >
+          <Feather name="cpu" size={15} color={colors.muted} />
+          <Text
+            style={{
+              fontSize: 14,
+              fontWeight: "600",
+              color: colors.text,
+              flex: 1,
+            }}
+            numberOfLines={1}
+          >
+            {author}
+          </Text>
+          <Text style={{ fontSize: 12, color: colors.muted }}>{clock}</Text>
+          <Feather
+            name={reportOpen ? "chevron-up" : "chevron-down"}
+            color={colors.muted}
+            size={16}
+          />
+        </Pressable>
+        {reportOpen ? (
+          <Markdown text={body} />
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Read full update"
+            onPress={() => setReportOpen(true)}
+          >
+            <Text
+              style={{ fontSize: 15, lineHeight: 21, color: colors.text }}
+              numberOfLines={2}
+            >
+              {body.trim().replace(/\s+/g, " ")}
+            </Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  }
+  const grouped = focused && !showDay && sameGroup(previous, message, now);
+  const continued = focused && sameGroup(message, next, now);
+  function actions() {
+    if (Platform.OS !== "ios") return details();
+    selection();
+    nativeActions(
+      [author, timestamp == null ? "" : new Date(timestamp).toLocaleString()]
+        .filter(Boolean)
+        .join(" · "),
+      [
+        ...(onReply
+          ? [{ title: "Reply", action: () => onReply(message) }]
+          : []),
+        { title: "Copy text", action: copy },
+        ...(focused
+          ? [{ title: "Open in Detailed view", action: onDetails }]
+          : []),
+        { title: "Message details", action: details },
+      ],
+      dark,
     );
   }
   const plain =
@@ -195,15 +328,27 @@ export const MessageRow = memo(function MessageRow({
   return (
     <View
       style={{
-        marginTop: previous?.role === message.role ? 8 : sent ? 24 : 16,
+        marginTop: grouped ? 3 : focused ? 10 : 12,
       }}
     >
       {showDay && (
         <Text style={[styles.day, { color: colors.muted }]}>{day}</Text>
       )}
+      {!!message.author && !grouped && (
+        <Text
+          style={{
+            color: colors.muted,
+            fontSize: 13,
+            fontWeight: "600",
+            marginBottom: 5,
+          }}
+        >
+          {author}
+        </Text>
+      )}
       <View style={{ alignItems: sent ? "flex-end" : "flex-start" }}>
         <Pressable
-          accessible={plain}
+          accessible={plain && !message.attachments?.length}
           accessibilityRole="button"
           accessibilityLabel={
             author + ", " + message.text + (clock ? ", " + clock : "")
@@ -214,33 +359,109 @@ export const MessageRow = memo(function MessageRow({
             setCopied(false);
             onToggle(message.id);
           }}
-          onLongPress={() => details()}
+          onLongPress={actions}
           style={[
             sent
-              ? [styles.sent, { backgroundColor: colors.sent }]
+              ? [styles.sent, { backgroundColor: dark ? "#086ad9" : "#0565d4" }]
               : focused
-                ? styles.received
+                ? [
+                    styles.received,
+                    {
+                      backgroundColor: dark ? "#242426" : "#efeff1",
+                    },
+                  ]
                 : styles.detailed,
+            grouped &&
+              (sent ? { borderTopRightRadius: 6 } : { borderTopLeftRadius: 6 }),
+            focused &&
+              (sent
+                ? { borderBottomRightRadius: continued ? 6 : 14 }
+                : { borderBottomLeftRadius: continued ? 6 : 14 }),
+            focused &&
+              expanded && {
+                borderColor: dark ? "#91bcfa" : "#386ead",
+                borderWidth: 1,
+              },
           ]}
         >
-          {quote && (
+          {quoted && (
             <QuoteStrip
-              author={quote.author}
-              text={quote.quote}
+              author={quoted.author}
+              text={quoted.quote}
               onRemove={null}
             />
           )}
-          {plain ? (
-            <Text selectable style={[styles.body, { color: colors.text }]}>
+          {message.attachments?.map((item, index) => {
+            const canOpen = !!(item.image && (item.uri || item.hash));
+            const color = sent ? "#fff" : colors.text;
+            return (
+              <Pressable
+                key={index}
+                accessibilityRole={canOpen ? "button" : "text"}
+                accessibilityLabel={item.name}
+                disabled={!canOpen}
+                onPress={() => openImage(item)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  minHeight: 36,
+                  marginBottom: body ? 4 : 0,
+                }}
+              >
+                <Glyph
+                  name={item.image ? "photo" : "doc"}
+                  fallback={item.image ? "image" : "file"}
+                  color={color}
+                  size={18}
+                />
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    color,
+                    fontWeight: "500",
+                    fontSize: 15,
+                    flexShrink: 1,
+                  }}
+                >
+                  {item.name}
+                </Text>
+                {canOpen && (
+                  <Glyph
+                    name="chevron.right"
+                    fallback="chevron-right"
+                    size={11}
+                    color={color}
+                  />
+                )}
+              </Pressable>
+            );
+          })}
+          {!body ? null : plain ? (
+            <Text
+              selectable={Platform.OS !== "ios"}
+              style={[styles.body, { color: sent ? "#ffffff" : colors.text }]}
+            >
               {body}
             </Text>
           ) : (
             parts.map((part) => {
               if (part.kind === "markdown")
-                return <Markdown key={part.id} text={part.markdown} />;
+                return (
+                  <Markdown
+                    selectable={Platform.OS !== "ios"}
+                    key={part.id}
+                    text={part.markdown}
+                  />
+                );
               return (
                 <View key={part.id} style={{ gap: 8, marginTop: 8 }}>
-                  {!!part.prose && <Markdown text={part.prose} />}
+                  {!!part.prose && (
+                    <Markdown
+                      selectable={Platform.OS !== "ios"}
+                      text={part.prose}
+                    />
+                  )}
                   {part.options.map((option) => {
                     const key = part.id + ":" + option.id;
                     const disabled =
@@ -296,10 +517,28 @@ export const MessageRow = memo(function MessageRow({
             })
           )}
         </Pressable>
-        {!!clock && (
-          <Text style={[styles.clock, { color: colors.muted }]}>{clock}</Text>
+        {!!clock && (expanded || message.queued || !focused || !continued) && (
+          <Text style={[styles.clock, { color: colors.muted }]}>
+            {message.queued ? "Queued · " : ""}
+            {clock}
+          </Text>
         )}
-        {(expanded || (!focused && !sent)) && (
+        {!!message.reaction && (
+          <Text
+            style={{
+              fontSize: 15,
+              borderRadius: 14,
+              overflow: "hidden",
+              backgroundColor: colors.sent,
+              paddingVertical: 3,
+              paddingHorizontal: 8,
+              marginTop: -4,
+            }}
+          >
+            {message.reaction}
+          </Text>
+        )}
+        {(expanded || (!focused && message.role === "assistant")) && (
           <View style={styles.buttons}>
             {expanded && onReply && (
               <Pressable
@@ -340,6 +579,27 @@ export const MessageRow = memo(function MessageRow({
   );
 });
 
+function sameGroup(
+  a: Message | undefined,
+  b: Message | undefined,
+  now: number,
+) {
+  if (
+    !a ||
+    !b ||
+    a.card ||
+    b.card ||
+    a.role !== b.role ||
+    a.author !== b.author
+  )
+    return false;
+  if (a.timestamp == null || b.timestamp == null) return false;
+  return (
+    Math.abs(b.timestamp - a.timestamp) < 5 * 60 * 1000 &&
+    courierDayLabel(a.timestamp, now) === courierDayLabel(b.timestamp, now)
+  );
+}
+
 const styles = StyleSheet.create({
   empty: {
     alignItems: "center",
@@ -357,28 +617,40 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   day: { fontSize: 12, textAlign: "center", marginVertical: 14 },
-  system: {
-    textAlign: "center",
-    fontSize: 14,
-    lineHeight: 20,
-    paddingVertical: 6,
+  report: {
+    marginTop: 12,
+    paddingHorizontal: 14,
+    paddingBottom: 12,
+    borderRadius: 16,
+    gap: 4,
+  },
+  reportHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: 42,
   },
   sent: {
     borderRadius: 21,
-    paddingVertical: 10,
-    paddingHorizontal: 15,
-    maxWidth: "87%",
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+    maxWidth: "80%",
   },
-  received: { width: "100%" },
+  received: {
+    maxWidth: "86%",
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+    borderRadius: 21,
+  },
   detailed: { width: "100%", paddingVertical: 4 },
   clock: {
     fontSize: 11,
     lineHeight: 15,
     fontVariant: ["tabular-nums"],
-    marginTop: 5,
-    marginHorizontal: 3,
+    marginTop: 3,
+    marginHorizontal: 8,
   },
-  body: { fontSize: 16.5, lineHeight: 23, letterSpacing: -0.15 },
+  body: { fontSize: 17, lineHeight: 22, letterSpacing: -0.32 },
   step: {
     borderWidth: 1,
     borderRadius: 8,

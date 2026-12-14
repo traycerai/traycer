@@ -54,7 +54,8 @@ export function Artifacts({
   task,
   remote,
   comments,
-}: Source & { comments: boolean }) {
+  initialId,
+}: Source & { comments: boolean; initialId?: string }) {
   return (
     <Feed<Records>
       remote={remote}
@@ -89,6 +90,7 @@ export function Artifacts({
       {(data, refresh) => (
         <Catalog
           key={data.epoch}
+          initialId={initialId}
           remote={remote}
           task={task}
           data={data}
@@ -101,12 +103,20 @@ export function Artifacts({
 }
 
 type CatalogProps = Source & {
+  initialId?: string;
   comments: boolean;
   data: Records;
   refresh: () => void;
 };
-function Catalog({ task, remote, data, comments, refresh }: CatalogProps) {
-  const [selected, select] = useState<string | null>(null);
+function Catalog({
+  initialId,
+  task,
+  remote,
+  data,
+  comments,
+  refresh,
+}: CatalogProps) {
+  const [selected, select] = useState<string | null>(initialId ?? null);
   const [deleted, setDeleted] = useState(false);
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");

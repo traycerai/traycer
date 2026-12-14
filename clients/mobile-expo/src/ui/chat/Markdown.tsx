@@ -59,7 +59,13 @@ function open(url: string) {
   ]);
 }
 
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({
+  text,
+  selectable,
+}: {
+  text: string;
+  selectable?: boolean;
+}) {
   const { colors, dark } = useAppearance();
   function rich(line: string) {
     return renderRuns(inline(line));
@@ -155,7 +161,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
                 </View>
                 <ScrollView horizontal nestedScrollEnabled>
                   <Text
-                    selectable
+                    selectable={selectable ?? true}
                     style={{
                       fontFamily: mono,
                       fontSize: 13,
@@ -189,7 +195,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
                     >
                       {row.map((cell, k) => (
                         <Text
-                          selectable
+                          selectable={selectable ?? true}
                           key={k}
                           style={[
                             styles.cell,
@@ -231,7 +237,10 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
                 >
                   {block.prefix}
                 </Text>
-                <Text selectable style={[...body, { flexShrink: 1 }]}>
+                <Text
+                  selectable={selectable ?? true}
+                  style={[...body, { flexShrink: 1 }]}
+                >
                   {rich(block.text)}
                 </Text>
               </View>
@@ -240,7 +249,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
             return (
               <Text
                 key={i}
-                selectable
+                selectable={selectable ?? true}
                 accessibilityRole="header"
                 style={[
                   ...body,
@@ -262,14 +271,17 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
                 key={i}
                 style={[edge, { borderLeftWidth: 2, paddingLeft: 12 }]}
               >
-                <Text selectable style={[...body, { fontStyle: "italic" }]}>
+                <Text
+                  selectable={selectable ?? true}
+                  style={[...body, { fontStyle: "italic" }]}
+                >
                   {rich(block.text)}
                 </Text>
               </View>
             );
           case "paragraph":
             return (
-              <Text key={i} selectable style={body}>
+              <Text key={i} selectable={selectable ?? true} style={body}>
                 {rich(block.text)}
               </Text>
             );
@@ -280,8 +292,8 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
 });
 
 const styles = StyleSheet.create({
-  content: { gap: 12, width: "100%", flexShrink: 1 },
-  body: { fontSize: 16.5, lineHeight: 24, letterSpacing: -0.15 },
+  content: { gap: 10, maxWidth: "100%", flexShrink: 1 },
+  body: { fontSize: 17, lineHeight: 22, letterSpacing: -0.32 },
   frame: {
     maxWidth: "100%",
     borderRadius: 14,

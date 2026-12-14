@@ -21,11 +21,13 @@ import {
   View,
 } from "react-native";
 import type { Chat, ComputerClient, Conversation, Thread } from "../../client";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Action, common, useAppearance } from "../appearance";
 import { Button } from "../parts";
 import { ModelControls } from "../create/models";
 import type { Drafts } from "../drafts";
 import { splitReply } from "./reply";
+import { Glyph, selection, Surface } from "./Chrome";
 import { QuoteStrip } from "./Transcript";
 import { FilePicker, useFolders, WorkspaceRow } from "./WorkspaceRow";
 
@@ -60,8 +62,9 @@ export function Composer({
   reconnect: () => void;
   clearActions: () => void;
 }) {
-  const { colors } = useAppearance();
+  const { colors, dark } = useAppearance();
   const { height, width } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const [keyboard, setKeyboard] = useState(() => Keyboard.isVisible());
   useEffect(() => {
     const shown = Keyboard.addListener(
@@ -108,14 +111,7 @@ export function Composer({
     (local && state.working) ||
     draft.sending ||
     !body.trim();
-  const placeholder =
-    chat.kind === "thread"
-      ? "Reply in this thread…"
-      : chat.kind === "bot"
-        ? chat.title
-          ? "Message " + chat.title + "…"
-          : "Message this bot…"
-        : "Message…";
+  const placeholder = chat.kind === "thread" ? "Reply in thread…" : "Message…";
   const [selectedRequest, selectRequest] = useState<string | null>(null);
   const requests = state.approvals ?? [];
   const index = Math.max(
@@ -130,27 +126,29 @@ export function Composer({
         ? "Reconnecting…"
         : draft.sending || stepSending
           ? "Sending…"
-          : state.working
-            ? state.messages.at(-1)?.id.startsWith("live:") ||
-              (local && state.messages.at(-1)?.role === "assistant")
-              ? "Writing to you…"
-              : "Working…"
-            : null;
+          : null;
   function edit(next: string) {
     drafts.edit(draftKey, (reply?.prefix ?? "") + next);
   }
   function send() {
     if (disabled || !thread.current) return;
     clearActions();
+    selection();
     showLatest();
     void drafts.send(draftKey, thread.current);
   }
   return (
-    <View style={[styles.dock, { paddingBottom: compact ? 6 : 0 }]}>
+    <View
+      pointerEvents="box-none"
+      style={[styles.dock, { paddingBottom: compact ? 6 : bottom }]}
+    >
       {status && !approval && (
         <Text
           accessibilityLiveRegion="polite"
-          style={[styles.status, { color: colors.muted }]}
+          style={[
+            styles.status,
+            { color: colors.muted, backgroundColor: colors.surface },
+          ]}
         >
           {status}
         </Text>
@@ -158,7 +156,10 @@ export function Composer({
       {state.error && (!state.readOnly || state.status === "closed") ? (
         <Text
           accessibilityRole="alert"
-          style={[styles.warning, { color: colors.error }]}
+          style={[
+            styles.warning,
+            { color: colors.error, backgroundColor: colors.surface },
+          ]}
         >
           {state.error}
         </Text>
@@ -166,13 +167,21 @@ export function Composer({
       {draft.failed && (
         <Text
           accessibilityRole="alert"
-          style={[styles.warning, { color: colors.error }]}
+          style={[
+            styles.warning,
+            { color: colors.error, backgroundColor: colors.surface },
+          ]}
         >
           Delivery unconfirmed. Check the chat before sending again.
         </Text>
       )}
       {state.status === "closed" ? (
-        <View style={styles.notice}>
+        <View
+          style={[
+            styles.notice,
+            { backgroundColor: colors.surface, borderRadius: 19 },
+          ]}
+        >
           {!state.error && (
             <Text style={{ color: colors.muted }}>Chat disconnected.</Text>
           )}
@@ -185,7 +194,11 @@ export function Composer({
           contentContainerStyle={{ gap: 10, padding: 14 }}
           style={[
             styles.frame,
-            { borderColor: colors.border, maxHeight: height * 0.45 },
+            {
+              backgroundColor: colors.card,
+              borderColor: colors.border,
+              maxHeight: height * 0.45,
+            },
           ]}
         >
           {requests.length > 1 && (
@@ -232,7 +245,11 @@ export function Composer({
         </ScrollView>
       ) : state.readOnly ? (
         <View
-          style={[styles.frame, styles.lock, { borderColor: colors.border }]}
+          style={[
+            styles.frame,
+            styles.lock,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
         >
           <Feather name="lock" size={16} color={colors.muted} />
           <Text style={{ color: colors.muted, flexShrink: 1 }}>
@@ -248,107 +265,127 @@ export function Composer({
               onRemove={() => drafts.edit(draftKey, body)}
             />
           )}
-          <View
-            style={[
-              styles.frame,
-              { borderColor: colors.border, backgroundColor: colors.surface },
-              compact && styles.compact,
-            ]}
-          >
-            <TextInput
-              ref={input}
-              multiline
-              editable={!draft.sending}
-              accessibilityLabel="Message"
-              placeholder={placeholder}
-              placeholderTextColor={colors.muted}
-              style={[
-                styles.input,
-                {
-                  color: colors.text,
-                  maxHeight: Math.max(52, Math.min(144, height * 0.22)),
-                },
-                compact && styles.shortInput,
-              ]}
-              value={body}
-              onChangeText={edit}
-              onFocus={clearActions}
-            />
-            <View style={[styles.toolbar, compact && styles.shortBar]}>
-              <View style={[styles.tools, compact && styles.hidden]}>
-                <Pressable
-                  accessibilityLabel="Attach"
-                  accessibilityRole="button"
-                  disabled={!ready || draft.sending}
-                  hitSlop={4}
-                  style={styles.button}
-                  onPress={() => setPicking(true)}
-                >
-                  <Feather name="paperclip" size={18} color={colors.muted} />
-                </Pressable>
-                {ready && (workspace.folders !== null || workspace.failed) && (
-                  <ModelControls
-                    computer={computer}
-                    settings={settings}
-                    directory={workspace.folders?.[0]?.root ?? null}
-                    onChange={select}
-                    disabled={draft.sending}
-                  />
-                )}
-              </View>
+          <View pointerEvents="box-none" style={styles.entry}>
+            <Surface style={styles.add} interactive>
+              <Pressable
+                accessibilityLabel="Attach"
+                accessibilityRole="button"
+                disabled={!ready || draft.sending}
+                style={styles.add}
+                onPress={() => {
+                  selection();
+                  setPicking(true);
+                }}
+              >
+                <Glyph
+                  name="plus"
+                  fallback="plus"
+                  size={21}
+                  color={colors.text}
+                />
+              </Pressable>
+            </Surface>
+            <Surface style={styles.field}>
+              <TextInput
+                ref={input}
+                multiline
+                editable={!draft.sending}
+                accessibilityLabel="Message"
+                placeholder={placeholder}
+                placeholderTextColor={colors.muted}
+                keyboardAppearance={dark ? "dark" : "light"}
+                style={[
+                  styles.input,
+                  {
+                    color: colors.text,
+                    maxHeight: Math.max(52, Math.min(144, height * 0.22)),
+                  },
+                ]}
+                value={body}
+                onChangeText={edit}
+                onFocus={clearActions}
+              />
               {state.working && ready && (
                 <Pressable
                   accessibilityLabel="Stop"
                   accessibilityRole="button"
-                  style={[styles.button, { backgroundColor: colors.sent }]}
+                  style={[styles.button, { backgroundColor: colors.text }]}
                   hitSlop={4}
-                  onPress={() => thread.current?.stop?.()}
+                  onPress={() => {
+                    selection();
+                    thread.current?.stop?.();
+                  }}
                 >
-                  <View
-                    style={{
-                      height: 11,
-                      width: 11,
-                      borderRadius: 2,
-                      backgroundColor: colors.text,
-                    }}
+                  <Glyph
+                    name="stop.fill"
+                    fallback="square"
+                    size={14}
+                    color={colors.background}
                   />
                 </Pressable>
               )}
-              <Pressable
-                accessibilityLabel={draft.sending ? "Sending" : "Send message"}
-                accessibilityRole="button"
-                disabled={disabled}
-                accessibilityState={{ disabled, busy: draft.sending }}
-                onPress={send}
-                hitSlop={5}
-                style={({ pressed }) => [
-                  styles.button,
-                  { backgroundColor: disabled ? colors.selected : colors.text },
-                  pressed && common.pressed,
-                ]}
-              >
-                {draft.sending ? (
-                  <ActivityIndicator color={colors.muted} />
-                ) : (
-                  <Feather
-                    name="arrow-up"
-                    size={18}
-                    color={disabled ? colors.muted : colors.background}
-                  />
-                )}
-              </Pressable>
-            </View>
+              {(!state.working || !!body.trim() || draft.sending) && (
+                <Pressable
+                  accessibilityLabel={
+                    draft.sending ? "Sending" : "Send message"
+                  }
+                  accessibilityRole="button"
+                  disabled={disabled}
+                  accessibilityState={{ disabled, busy: draft.sending }}
+                  onPress={send}
+                  hitSlop={4}
+                  style={({ pressed }) => [
+                    styles.button,
+                    {
+                      backgroundColor: disabled
+                        ? dark
+                          ? "#464649"
+                          : "#d1d1d6"
+                        : "#0879ec",
+                    },
+                    pressed && common.pressed,
+                  ]}
+                >
+                  {draft.sending ? (
+                    <ActivityIndicator color={colors.muted} />
+                  ) : (
+                    <Glyph
+                      name="arrow.up"
+                      fallback="arrow-up"
+                      size={20}
+                      color="#ffffff"
+                    />
+                  )}
+                </Pressable>
+              )}
+            </Surface>
           </View>
         </>
       )}
-      {!compact && (
+      <View
+        pointerEvents="box-none"
+        style={[styles.toolbar, compact && styles.hidden]}
+      >
         <WorkspaceRow
           computer={computer}
           {...workspace}
           detailed={showDetails}
           toggle={ready ? toggleDetails : null}
-        />
-      )}
+        >
+          {ready &&
+            !state.readOnly &&
+            (workspace.folders !== null || workspace.failed) && (
+              <ModelControls
+                chat
+                computer={computer}
+                settings={settings}
+                directory={workspace.folders?.[0]?.root ?? null}
+                onChange={select}
+                disabled={draft.sending}
+              />
+            )}
+        </WorkspaceRow>
+      </View>
       {picking && ready && !state.readOnly && !approval && (
         <FilePicker
           computer={computer}
@@ -367,9 +404,25 @@ export function Composer({
 }
 
 const styles = StyleSheet.create({
-  dock: { paddingHorizontal: 15, paddingTop: 7 },
-  status: { fontSize: 13, marginBottom: 8, marginLeft: 6 },
-  warning: { paddingVertical: 8, fontSize: 14, lineHeight: 20 },
+  dock: { paddingHorizontal: 12, paddingTop: 5 },
+  status: {
+    alignSelf: "flex-start",
+    borderRadius: 14,
+    overflow: "hidden",
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    fontSize: 13,
+    marginBottom: 6,
+  },
+  warning: {
+    borderRadius: 16,
+    overflow: "hidden",
+    paddingHorizontal: 14,
+    marginBottom: 6,
+    paddingVertical: 8,
+    fontSize: 14,
+    lineHeight: 20,
+  },
   notice: {
     alignItems: "center",
     justifyContent: "center",
@@ -378,38 +431,40 @@ const styles = StyleSheet.create({
   },
   lock: { padding: 14, gap: 10, alignItems: "center", flexDirection: "row" },
   frame: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 23 },
-  input: {
-    paddingHorizontal: 17,
-    paddingTop: 13,
-    paddingBottom: 8,
-    fontSize: 16,
-    lineHeight: 23,
-    minHeight: 46,
-  },
-  toolbar: {
-    flexDirection: "row",
+  entry: { flexDirection: "row", alignItems: "flex-end", gap: 9 },
+  add: {
+    height: 44,
+    width: 44,
+    borderRadius: 22,
     alignItems: "center",
-    gap: 7,
-    paddingHorizontal: 9,
-    paddingBottom: 9,
-    paddingTop: 3,
+    justifyContent: "center",
   },
-  tools: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
+  field: {
     flex: 1,
-    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 8,
+    minHeight: 44,
+    borderRadius: 23,
+    paddingRight: 6,
+    paddingLeft: 16,
   },
+  input: {
+    flex: 1,
+    paddingVertical: 11,
+    fontSize: 17,
+    lineHeight: 22,
+    minHeight: 44,
+    letterSpacing: -0.3,
+  },
+  toolbar: { paddingTop: 7, paddingBottom: 3 },
   button: {
-    width: 31,
-    height: 31,
+    width: 32,
+    height: 32,
     borderRadius: 16,
+    marginBottom: 6,
     alignItems: "center",
     justifyContent: "center",
   },
   hidden: { display: "none" },
-  compact: { flexDirection: "row", alignItems: "flex-end" },
-  shortInput: { flex: 1, paddingVertical: 11, paddingRight: 6 },
-  shortBar: { paddingBottom: 7, paddingRight: 7, paddingLeft: 0 },
 });

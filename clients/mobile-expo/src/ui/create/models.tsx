@@ -17,6 +17,7 @@ import {
   selectModel,
   type Provider,
 } from "./catalog";
+import { Glyph } from "../chat/Chrome";
 import { Field, Row, Section, Sheet } from "./sheet";
 
 const permissions = [
@@ -35,12 +36,14 @@ const permissions = [
 ] as const;
 
 export function ModelControls({
+  chat,
   computer,
   settings,
   onChange,
   disabled,
   directory,
 }: {
+  chat?: boolean;
   computer: ComputerClient;
   settings: ChatRunSettings | null;
   onChange: (settings: ChatRunSettings) => void;
@@ -156,11 +159,20 @@ export function ModelControls({
           (pressed || disabled) && common.pressed,
         ]}
       >
-        <Feather
-          name={permission?.icon ?? "shield"}
-          size={16}
-          color={colors.text}
-        />
+        {chat ? (
+          <Glyph
+            name={permission?.icon === "shield-off" ? "shield.slash" : "shield"}
+            fallback={permission?.icon ?? "shield"}
+            size={16}
+            color={colors.muted}
+          />
+        ) : (
+          <Feather
+            name={permission?.icon ?? "shield"}
+            size={16}
+            color={colors.text}
+          />
+        )}
       </Pressable>
       <Pressable
         accessibilityRole="button"
@@ -182,15 +194,24 @@ export function ModelControls({
             numberOfLines={1}
             style={{
               flexShrink: 1,
-              color: colors.text,
-              fontFamily: "Figtree_500Medium",
-              fontSize: 12,
+              color: chat ? colors.muted : colors.text,
+              fontFamily: chat ? undefined : "Figtree_500Medium",
+              fontSize: chat ? 13 : 12,
             }}
           >
             {label}
           </Text>
         )}
-        <Feather name="chevron-down" size={14} color={colors.muted} />
+        {chat ? (
+          <Glyph
+            name="chevron.down"
+            fallback="chevron-down"
+            size={10}
+            color={colors.muted}
+          />
+        ) : (
+          <Feather name="chevron-down" size={14} color={colors.muted} />
+        )}
       </Pressable>
       {sheet === "permissions" && settings && (
         <Sheet title="Permissions" close={close}>

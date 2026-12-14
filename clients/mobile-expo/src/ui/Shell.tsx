@@ -7,6 +7,7 @@ import {
   Alert,
   AppState,
   BackHandler,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -15,6 +16,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { Chat, ComputerClient, Task } from "../client";
 import { common, Loading, useAppearance } from "./appearance";
+import { ChatBar, nativeActions } from "./chat/Chrome";
 import { ChatScreen } from "./ChatScreen";
 import { CreatePage } from "./create";
 import type { Drafts } from "./drafts";
@@ -42,7 +44,6 @@ import {
 } from "./parts";
 import { SettingsPage } from "./settings";
 import { Sidebar } from "./Sidebar";
-import { Mascot } from "./Mascot";
 import { PanelContent, TaskDrawer } from "./TaskViews";
 
 type Choice = { title: string; icon: Icon; action: () => void };
@@ -66,7 +67,7 @@ export function Shell({
   switchHost: () => void;
   signOut: () => void;
 }) {
-  const { colors } = useAppearance();
+  const { colors, dark } = useAppearance();
   const sample = computer.remote === null;
   const [trail, navigate] = useState<Trail>({
     pages: [initial.page],
@@ -284,6 +285,17 @@ export function Shell({
       icon: "edit-2",
       action: () => edit(chat),
     });
+  const tabChoices: Choice[] = task
+    ? [
+        ...(opened.get(task.id) ?? []).map((c) => ({
+          title: c.title,
+          icon: icons[sectionFor(c)],
+          action: () => openChat(task, c),
+        })),
+        { title: "In this task", icon: "list", action: () => show("task") },
+        { title: "New bot", icon: "plus", action: () => create("bot") },
+      ]
+    : [];
   const content =
     page.type === "settings" ? (
       <SettingsPage
@@ -365,109 +377,129 @@ export function Shell({
         style={[common.fill, { backgroundColor: colors.background }]}
       >
         <View style={common.fill} {...(isSettings ? {} : swipe.handlers)}>
-          {!isSettings && (
-            <View
-              style={[
-                layout.row,
-                {
-                  backgroundColor: colors.background,
-                  borderBottomWidth: StyleSheet.hairlineWidth,
-                  borderColor: colors.border,
-                  paddingHorizontal: 4,
-                  gap: 0,
-                  minHeight: 48,
-                },
-              ]}
-            >
-              <Button
-                icon="menu"
-                label="Tasks and factories"
-                onPress={() => show("sidebar")}
-              />
-              {!home && !task ? (
-                <Button icon="chevron-left" label="Back" onPress={back} />
-              ) : null}
-              {home ? (
-                <>
-                  <View style={common.fill} />
-                  <Button
-                    icon="pie-chart"
-                    label="Usage"
-                    onPress={() => go({ type: "settings", section: "Usage" })}
-                  />
-                  <Button
-                    icon="cpu"
-                    label="Host resources"
-                    onPress={() =>
-                      go({ type: "settings", section: "Overview" })
-                    }
-                  />
-                </>
-              ) : page.type === "task" ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Open tabs"
-                  onLongPress={chat ? () => edit(chat) : undefined}
-                  onPress={() => show("tabs")}
-                  style={[
-                    layout.row,
-                    { flex: 1, minHeight: 44, paddingLeft: 4 },
-                  ]}
-                >
-                  {chat ? (
-                    <Mascot chat={chat} />
-                  ) : (
+          {chat && task ? (
+            <ChatBar
+              chat={chat}
+              sidebar={() => show("sidebar")}
+              notifications={notifications}
+              badge={needs.size > 0}
+              panels={() => show("task")}
+              more={() =>
+                Platform.OS === "ios"
+                  ? nativeActions(task.title, menu, dark)
+                  : show("menu")
+              }
+              tabs={() =>
+                Platform.OS === "ios"
+                  ? nativeActions(task.title, tabChoices, dark)
+                  : show("tabs")
+              }
+              edit={() => edit(chat)}
+            />
+          ) : (
+            !isSettings && (
+              <View
+                style={[
+                  layout.row,
+                  {
+                    backgroundColor: colors.background,
+                    borderBottomWidth: StyleSheet.hairlineWidth,
+                    borderColor: colors.border,
+                    paddingHorizontal: 4,
+                    gap: 0,
+                    minHeight: 48,
+                  },
+                ]}
+              >
+                <Button
+                  icon="menu"
+                  label="Tasks and factories"
+                  onPress={() => show("sidebar")}
+                />
+                {!home && !task ? (
+                  <Button icon="chevron-left" label="Back" onPress={back} />
+                ) : null}
+                {home ? (
+                  <>
+                    <View style={common.fill} />
+                    <Button
+                      icon="pie-chart"
+                      label="Usage"
+                      onPress={() => go({ type: "settings", section: "Usage" })}
+                    />
+                    <Button
+                      icon="cpu"
+                      label="Host resources"
+                      onPress={() =>
+                        go({ type: "settings", section: "Overview" })
+                      }
+                    />
+                  </>
+                ) : page.type === "task" ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Open tabs"
+                    onPress={() => show("tabs")}
+                    style={[
+                      layout.row,
+                      { flex: 1, minHeight: 44, paddingLeft: 4 },
+                    ]}
+                  >
                     <Feather
                       name={icons[page.panel]}
                       size={16}
                       color={colors.muted}
                     />
-                  )}
+                    <Text
+                      numberOfLines={1}
+                      style={[layout.title, { color: colors.text }]}
+                    >
+                      {title}
+                    </Text>
+                    <Feather
+                      name="chevron-down"
+                      color={colors.muted}
+                      size={14}
+                    />
+                  </Pressable>
+                ) : (
                   <Text
                     numberOfLines={1}
-                    style={[layout.title, { color: colors.text }]}
+                    style={[layout.title, { flex: 1, color: colors.text }]}
                   >
                     {title}
                   </Text>
-                  <Feather name="chevron-down" color={colors.muted} size={14} />
-                </Pressable>
-              ) : (
-                <Text
-                  numberOfLines={1}
-                  style={[layout.title, { flex: 1, color: colors.text }]}
-                >
-                  {title}
-                </Text>
-              )}
-              {page.type !== "notifications" && (
-                <Button
-                  icon="bell"
-                  label="Notifications"
-                  badge={needs.size > 0}
-                  onPress={notifications}
-                />
-              )}
-              {task ? (
-                <Button
-                  icon="list"
-                  label="Show what is in this task"
-                  onPress={() => show("task")}
-                />
-              ) : page.type === "history" ? (
-                <Button
-                  icon="plus"
-                  label="New task"
-                  onPress={() => create("task")}
-                />
-              ) : null}
-              {!home && (
-                <Button
-                  icon="more-horizontal"
-                  label="More"
-                  onPress={() => show("menu")}
-                />
-              )}
-            </View>
+                )}
+                {page.type !== "notifications" && (
+                  <Button
+                    icon="bell"
+                    label="Notifications"
+                    badge={needs.size > 0}
+                    onPress={notifications}
+                  />
+                )}
+                {task ? (
+                  <Button
+                    icon="list"
+                    label="Show what is in this task"
+                    onPress={() => show("task")}
+                  />
+                ) : page.type === "history" ? (
+                  <Button
+                    icon="plus"
+                    label="New task"
+                    onPress={() => create("task")}
+                  />
+                ) : null}
+                {!home && (
+                  <Button
+                    icon="more-horizontal"
+                    label="More"
+                    onPress={() => show("menu")}
+                  />
+                )}
+              </View>
+            )
           )}
           {content}
           {pending && (
@@ -568,19 +600,7 @@ export function Shell({
         />
       )}
       {dialog === "tabs" && task && (
-        <Choices
-          title={task.title}
-          close={dismiss}
-          options={[
-            ...(opened.get(task.id) ?? []).map((c) => ({
-              title: c.title,
-              icon: icons[sectionFor(c)],
-              action: () => openChat(task, c),
-            })),
-            { title: "In this task", icon: "list", action: () => show("task") },
-            { title: "New bot", icon: "plus", action: () => create("bot") },
-          ]}
-        />
+        <Choices title={task.title} close={dismiss} options={tabChoices} />
       )}
     </View>
   );

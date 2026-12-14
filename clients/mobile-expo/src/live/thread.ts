@@ -12,6 +12,8 @@ import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-inp
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { chatRunSettingsStrictSchema } from "@traycer/protocol/persistence/epic/foundation";
 import type { Conversation, Thread } from "../client";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { Transcript } from "./transcript";
 
 interface Address {
@@ -197,6 +199,45 @@ export function openThread(
     if (state.status !== "ready" || state.readOnly) state.approvals = [];
     onChange(state);
   }
+  interface Page {
+    epoch: number;
+    fromOrdinal: number;
+    toOrdinal: number;
+    next: number;
+    records: OpenMessage[];
+    requestId: string;
+  }
+  let page: Page | null = null;
+  let pageSequence = 0;
+  let pageTimer: number | null = null;
+  function cancelPage() {
+    page = null;
+    if (pageTimer !== null) clearTimeout(pageTimer);
+    pageTimer = null;
+  }
+  function sendRange(current: Page) {
+    current.requestId = "history-" + ++pageSequence;
+    if (pageTimer !== null) clearTimeout(pageTimer);
+    pageTimer = setTimeout(() => {
+      cancelPage();
+      publish({ earlier: "failed" });
+    }, 15000);
+    stream.requestTranscriptRange({
+      requestId: current.requestId,
+      epoch: current.epoch,
+      fromOrdinal: current.next,
+      toOrdinal: current.toOrdinal,
+      maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+    });
+  }
+  function loadEarlier() {
+    if (closed || !hasSnapshot || state.status !== "ready" || page) return;
+    const bounds = transcript.earlier();
+    if (!bounds) return;
+    page = { ...bounds, requestId: "", next: bounds.fromOrdinal, records: [] };
+    publish({ earlier: "loading" });
+    sendRange(page);
+  }
   function approvals(): Approval[] {
     return Array.from(cards)
       .flatMap(([key, card]) => (deciding.has(key) ? [] : [card.view]))
@@ -278,6 +319,7 @@ export function openThread(
       onConnectionStatus(status, _reason, _retryCause, continuity) {
         if (closed || state.status === "closed") return;
         if (status === "closed") {
+          cancelPage();
           pending?.finish(new Error(uncertain));
           publish({
             status,
@@ -293,6 +335,7 @@ export function openThread(
             publish({ status: "ready", approvals: approvals() });
           return;
         }
+        cancelPage();
         if (continuity !== "held") {
           hasSnapshot = false;
           cards.clear();
@@ -300,7 +343,7 @@ export function openThread(
           deciding.clear();
           pending?.finish(new Error(uncertain));
         }
-        publish({ status });
+        publish({ status, earlier: transcript.earlier() ? "available" : null });
       },
       onWindowedSnapshot(frame) {
         if (!matches(frame)) return;
@@ -321,6 +364,13 @@ export function openThread(
           return;
         }
         if (!transcript.snapshot(snapshot)) return;
+        if (
+          page &&
+          (page.epoch !== snapshot.transcriptEpoch ||
+            snapshot.indexRevision === null ||
+            page.toOrdinal !== transcript.earlier()?.toOrdinal)
+        )
+          cancelPage();
         canAct = access.canAct && access.role === "owner";
         const blocked =
           !canAct ||
@@ -361,6 +411,7 @@ export function openThread(
         publish({
           status: "ready",
           messages: transcript.messages(),
+          earlier: page ? "loading" : transcript.earlier() ? "available" : null,
           settings,
           working: snapshot.runStatus !== "idle",
           approvals: approvals(),
@@ -435,6 +486,7 @@ export function openThread(
           matches(frame) &&
           frame.changes.some((change) => change.type === "reindexed")
         ) {
+          cancelPage();
           stream.requestResnapshot();
         }
       },
@@ -449,7 +501,40 @@ export function openThread(
         thread.close();
       },
       onSkeletonChunk: ignore,
-      onRange: ignore,
+      onRange(frame) {
+        const { range } = frame;
+        if (
+          !matches(frame) ||
+          !hasSnapshot ||
+          !page ||
+          range.requestId !== page.requestId ||
+          range.epoch !== page.epoch
+        )
+          return;
+        const next = range.fromOrdinal + range.rowIds.length;
+        if (
+          range.fromOrdinal !== page.next ||
+          next <= page.next ||
+          next > page.toOrdinal + 1 ||
+          range.incompleteRowIds?.length
+        ) {
+          cancelPage();
+          publish({ earlier: "failed" });
+          return;
+        }
+        page.records.push(...range.messages);
+        if (next <= page.toOrdinal) {
+          page.next = next;
+          sendRange(page);
+          return;
+        }
+        transcript.prepend(page.fromOrdinal, page.records);
+        cancelPage();
+        publish({
+          messages: transcript.messages(),
+          earlier: transcript.earlier() ? "available" : null,
+        });
+      },
       onAccumulatedChanges: ignore,
       onMessageDeliveryChanged: ignore,
       onApprovalRequested: approvalRequested,
@@ -480,6 +565,7 @@ export function openThread(
   });
 
   const thread: Thread = {
+    loadEarlier,
     selectSettings(next) {
       if (closed || state.status !== "ready" || state.readOnly) return;
       const parsed = chatRunSettingsStrictSchema.safeParse(next);
@@ -594,6 +680,7 @@ export function openThread(
     close() {
       if (closed) return;
       closed = true;
+      cancelPage();
       threads.delete(thread);
       pending?.finish(new Error(uncertain));
       stream.close();

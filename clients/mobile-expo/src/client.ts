@@ -32,13 +32,27 @@ export interface Chat {
   id: string;
   title: string;
 }
+export interface ChatAttachment {
+  name: string;
+  image: boolean;
+  hash?: string;
+  uri?: string;
+}
 export interface Message {
+  attachments?: readonly ChatAttachment[];
   timestamp?: number;
   id: string;
-  role: "user" | "assistant" | "system";
+  role: "user" | "assistant" | "participant" | "activity";
+  author?: string;
+  queued?: boolean;
+  quoted?: { author: string; quote: string };
+  reaction?: string;
+  card?: "file" | "check-circle" | "alert-circle" | "help-circle";
+  artifactId?: string;
   text: string;
 }
 export interface Conversation {
+  earlier?: "available" | "loading" | "failed" | null;
   settings?: ChatRunSettings | null;
   approvals?: readonly {
     id: string;
@@ -53,6 +67,7 @@ export interface Conversation {
   error: string | null;
 }
 export interface Thread {
+  loadEarlier?: () => void;
   selectSettings?: (settings: ChatRunSettings) => void;
   answerApproval?: (id: string, optionId: string) => void;
   stop?: () => void;

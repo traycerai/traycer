@@ -222,7 +222,7 @@ export function Choices({
     </Modal>
   );
 }
-const sidebarRatio = 0.82;
+const sidebarRatio = 0.87;
 function settle(progress: Animated.Value, opened: boolean, close: () => void) {
   Animated.spring(progress, {
     toValue: opened ? 1 : 0,
@@ -279,7 +279,7 @@ export function Drawer({
   close: () => void;
   progress?: Animated.Value;
 }) {
-  const { colors } = useAppearance();
+  const { colors, dark } = useAppearance();
   // The navigation rail opens from the left. The task inspector occupies
   // the opposite edge and must also dismiss in the opposite direction.
   const side = external ? -1 : 1;
@@ -328,7 +328,10 @@ export function Drawer({
           accessibilityRole="button"
           accessibilityLabel="Close drawer"
           onPress={dismiss}
-          style={StyleSheet.absoluteFill}
+          style={[
+            StyleSheet.absoluteFill,
+            external ? { left: width } : { right: width },
+          ]}
         />
       </Animated.View>
       <Animated.View
@@ -344,10 +347,13 @@ export function Drawer({
             },
           ],
           alignSelf: external ? "flex-start" : "flex-end",
-          borderRightWidth: external ? StyleSheet.hairlineWidth : 0,
-          borderLeftWidth: external ? 0 : StyleSheet.hairlineWidth,
-          borderColor: colors.border,
-          backgroundColor: colors.background,
+          borderTopRightRadius: external ? 32 : 0,
+          borderBottomRightRadius: external ? 32 : 0,
+          borderTopLeftRadius: external ? 0 : 32,
+          borderBottomLeftRadius: external ? 0 : 32,
+          borderCurve: "continuous",
+          overflow: "hidden",
+          backgroundColor: dark ? colors.background : "#f2f2f7",
         }}
       >
         <SafeAreaView style={common.fill}>{children}</SafeAreaView>
