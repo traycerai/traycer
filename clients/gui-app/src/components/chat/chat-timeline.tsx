@@ -362,9 +362,13 @@ export const ChatTimeline = memo(function ChatTimeline({
   ...rest
 }: ChatTimelineProps) {
   const rows = useStableChatTimelineRows(listRef, inputRows);
-  // A bot's last group keeps its own spacing above what is docked under the
-  // transcript, so the list adds no footer of its own.
+  // A bot's conversation adds no footer of its own: the room a new run has
+  // above it stands under its last run as part of the list's end inset
+  // instead, so no row changes as a run grows.
   const courierSkin = useCourierSkin();
+  const phone = useIsMobileViewport();
+  const endInset =
+    contentInsetEndAdjustment + (courierSkin ? courierRunRoomPx(phone) : 0);
 
   const keySequenceChanged = useCommittedKeySequenceChanged(listRef, rows);
 
@@ -491,7 +495,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         )}
         {/* While every row is a placeholder no row carries the cards. */}
         <CourierStandalonePullRequestCards />
-        {courierSkin ? <CourierListFoot /> : CHAT_TIMELINE_LIST_FOOTER}
+        {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
       </>
     ),
     [courierSkin, setupRows],
@@ -802,7 +806,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   // change accompanies a pure container resize.
   useLayoutEffect(() => {
     followLatch.followEndIfPermitted();
-  }, [rows, contentInsetEndAdjustment, followLatch]);
+  }, [rows, endInset, followLatch]);
 
   // Registers this mounted timeline as a panel-resize
   // participant so a divider drag's capture pass (see
@@ -854,7 +858,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           onEndReachedThreshold={CHAT_TIMELINE_NEAR_END_THRESHOLD}
           initialScrollAtEnd={initialScrollAtEnd || initialParkAtEnd}
           initialScrollIndex={initialScrollIndex ?? undefined}
-          contentInsetEndAdjustment={contentInsetEndAdjustment}
+          contentInsetEndAdjustment={endInset}
           // The library's own `maintainScrollAtEnd` is never passed - every
           // one of its internal call sites (data/item/footer/layout) no-ops
           // when this prop is falsy, so leaving it unset makes them
@@ -1205,8 +1209,9 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
  * its bottom edge hangs into those 8px, inside its own row, which paints
  * nothing outside its box. A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
- * every row already drawn as it was. The list's foot keeps the same room
- * under the last run ({@link CourierListFoot}). A phone's runs stand closer.
+ * every row already drawn as it was. The list's end inset keeps the same
+ * room under the last run ({@link courierRunRoomPx}). A phone's runs stand
+ * closer.
  */
 function courierRowPaddingClassName(
   afterRunEnd: boolean,
@@ -1216,10 +1221,9 @@ function courierRowPaddingClassName(
   return phone ? "pt-1.75 pb-2" : "pt-2.5 pb-2";
 }
 
-/** The room under a bot conversation's last run, as a new run has above it. */
-function CourierListFoot() {
-  const phone = useIsMobileViewport();
-  return <div aria-hidden="true" className={phone ? "h-1.75" : "h-2.5"} />;
+/** The room a new run has above it: `pt-1.75` on a phone, `pt-2.5` off one. */
+function courierRunRoomPx(phone: boolean): number {
+  return phone ? 7 : 10;
 }
 
 /**
