@@ -7,6 +7,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
+import {
+  restoreElementSizeProps,
+  stubElementSizeProp,
+} from "@/__tests__/stub-element-size";
 import { NewBotsDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import { ViewEyeSlot } from "@/components/courier/view-eye-slot";
 import {
@@ -22,41 +26,13 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
  * outside any slot), or in a tooltip when the slot does not.
  */
 
-const propertyRestores: Array<() => void> = [];
-
-function stubElementProp(
-  element: HTMLElement,
-  prop: "clientWidth" | "offsetWidth" | "scrollWidth",
-  value: number,
-): void {
-  const previous = Object.getOwnPropertyDescriptor(element, prop);
-  Object.defineProperty(element, prop, {
-    configurable: true,
-    get: () => value,
-  });
-  propertyRestores.push(() => {
-    if (previous === undefined) {
-      Reflect.deleteProperty(element, prop);
-    } else {
-      Object.defineProperty(element, prop, previous);
-    }
-  });
-}
-
-function restoreElementProps(): void {
-  while (propertyRestores.length > 0) {
-    const restore = propertyRestores.pop();
-    restore?.();
-  }
-}
-
 beforeEach(() => {
   setNewBotsDetailedView(false);
 });
 
 afterEach(() => {
   cleanup();
-  restoreElementProps();
+  restoreElementSizeProps();
   DeliverableResizeObserver.instances.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -126,10 +102,10 @@ function mountInSlot(dims: {
   if (slot === null || slot === undefined) {
     throw new Error("no ViewEyeSlot element");
   }
-  stubElementProp(slot, "clientWidth", dims.slotWidth);
-  stubElementProp(button, "offsetWidth", dims.eyeWidth);
-  stubElementProp(opening, "offsetWidth", dims.wordsOpenWidth);
-  stubElementProp(opening, "scrollWidth", dims.wordsFullWidth);
+  stubElementSizeProp(slot, "clientWidth", dims.slotWidth);
+  stubElementSizeProp(button, "offsetWidth", dims.eyeWidth);
+  stubElementSizeProp(opening, "offsetWidth", dims.wordsOpenWidth);
+  stubElementSizeProp(opening, "scrollWidth", dims.wordsFullWidth);
   act(() => {
     DeliverableResizeObserver.deliver();
   });

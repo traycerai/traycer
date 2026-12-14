@@ -85,6 +85,10 @@ import { ChatStateLineContext } from "@/components/epic-canvas/renderers/chat-st
 import type { SubagentDockView } from "@/components/chat/segments/subagent-open-as-chat";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
+import {
+  restoreElementSizeProps,
+  stubElementSizeProp,
+} from "@/__tests__/stub-element-size";
 import { CourierViewEyeScope } from "@/components/courier/courier-detailed-view-toggle";
 import {
   RestoredChatComposerOwner,
@@ -164,33 +168,9 @@ beforeEach(() => {
   keyboard.focusLayout = false;
 });
 
-const propertyRestores: Array<() => void> = [];
-
-function stubElementProp(
-  element: HTMLElement,
-  prop: "clientWidth" | "offsetWidth" | "scrollWidth",
-  value: number,
-): void {
-  const previous = Object.getOwnPropertyDescriptor(element, prop);
-  Object.defineProperty(element, prop, {
-    configurable: true,
-    get: () => value,
-  });
-  propertyRestores.push(() => {
-    if (previous === undefined) {
-      Reflect.deleteProperty(element, prop);
-    } else {
-      Object.defineProperty(element, prop, previous);
-    }
-  });
-}
-
 afterEach(() => {
   cleanup();
-  while (propertyRestores.length > 0) {
-    const restore = propertyRestores.pop();
-    restore?.();
-  }
+  restoreElementSizeProps();
   DeliverableResizeObserver.instances.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -744,10 +724,10 @@ describe("the view eye in a chat's lower surface", () => {
       if (slot === null || slot === undefined) {
         throw new Error("no ViewEyeSlot inside bare eye row");
       }
-      stubElementProp(slot, "clientWidth", slotWidth);
-      stubElementProp(eye, "offsetWidth", 24);
-      stubElementProp(words, "offsetWidth", 0);
-      stubElementProp(words, "scrollWidth", 90);
+      stubElementSizeProp(slot, "clientWidth", slotWidth);
+      stubElementSizeProp(eye, "offsetWidth", 24);
+      stubElementSizeProp(words, "offsetWidth", 0);
+      stubElementSizeProp(words, "scrollWidth", 90);
       act(() => {
         DeliverableResizeObserver.deliver();
       });
