@@ -87,6 +87,13 @@ declare global {
     __mobileTaskListDrawerProbe?: {
       readonly ready: boolean;
       readonly setTheme: (mode: "light" | "dark", preset: ThemePreset) => void;
+      /** The open draft's marker: its kind, and the environment it was started under. */
+      readonly activeDraftIntro: () => {
+        readonly kind: string;
+        readonly environmentId: string;
+        readonly bucket: string;
+        readonly ownerId: string | null;
+      } | null;
     };
   }
 }
@@ -398,6 +405,22 @@ window.__mobileTaskListDrawerProbe = {
   setTheme: (mode, preset) => {
     useSettingsStore.getState().setTheme(mode);
     useSettingsStore.getState().setThemePreset(preset);
+  },
+  activeDraftIntro: () => {
+    const draftId = useTabsStore
+      .getState()
+      .activeItemId?.replace(/^tab:draft:/, "");
+    const intro = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId)?.intro;
+    return intro === undefined
+      ? null
+      : {
+          kind: intro.kind,
+          environmentId: intro.environment.id,
+          bucket: intro.environment.bucket,
+          ownerId: intro.environment.ownerId,
+        };
   },
 };
 

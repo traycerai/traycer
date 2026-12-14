@@ -827,6 +827,11 @@ class LocalCredentialRemoval implements LocalCredentialRemovalFact {
     );
   }
 
+  /** A confirmed deletion changes the outcome to removed but keeps the revocation. */
+  revokedWithoutFamily(): boolean {
+    return this.session.familyId === null && this.session.revoked;
+  }
+
   sameKnownSession(accountId: string, bearer: string): boolean {
     const familyId = readAccessTokenFamilyId(bearer);
     return (
@@ -1294,6 +1299,8 @@ export class AuthService
   // Advances at the one commit site whenever the live account changes, local,
   // projected or reconciled, signed out included; a token rotation leaves it.
   private accountGeneration = 0;
+  // Only sign-out cleanup can follow this owner across an unreadable store.
+  private stagedCreateOwner: { readonly userId: string } | null = null;
   // Replaced only with a different committed account/sign-in session.
   private localCredentialRemoval: LocalCredentialRemoval | null = null;
   // The single in-flight sign-in attempt, or null when no attempt is live. Holds
@@ -3769,6 +3776,7 @@ export class AuthService
     if (this.mainVerifiedSession?.token === rejectedToken)
       this.mainVerifiedSession = null;
     if (this.currentBearer !== rejectedToken) return;
+    if (revocation === "user-epoch") this.localCredentialRemoval?.markRevoked();
     if (!this.hasVerifiedSession()) return;
     this.suppressCloudAuthorizationRevokedFanOut = true;
     try {
@@ -4942,6 +4950,16 @@ export class AuthService
     return this.accountGeneration;
   }
 
+  /** Identity for retiring an observed create, never for issuing work. */
+  getStagedCreateCleanupOwner(userId: string | null): object | null {
+    return userId !== null &&
+      this.stagedCreateOwner?.userId === userId &&
+      this.currentProfile?.userId === userId &&
+      this.hasVerifiedSession()
+      ? this.stagedCreateOwner
+      : null;
+  }
+
   async createSandbox(
     request: SandboxCreateRequest,
   ): Promise<SandboxCreateFetchResult> {
@@ -5847,8 +5865,8 @@ export class AuthService
    */
   private projectStoreUnavailable(context: string): void {
     this.setLastError(AUTH_ERROR_STORE_UNAVAILABLE);
-    // An unreadable store shows nothing about the identity.
-    this.clearUiSession();
+    // An unreadable store hides the identity without ending its staged work.
+    this.applySignedOut("store-unavailable", false);
     // Every store fault is transient from the session's point of view, so the
     // signed-out projection must never latch: arm the recovery loop here, at
     // the one seam every fault path passes through (the loop's own store read
@@ -7187,7 +7205,7 @@ export class AuthService
    * the attempt failed. Only a named retirement retires account caches.
    */
   private applySignedOut(
-    cause: Exclude<SignedOutCause, "no-credentials">,
+    cause: Exclude<SignedOutCause, "no-credentials"> | "store-unavailable",
     nameRetirement: boolean,
   ): void {
     if (this.disposed) {
@@ -7203,6 +7221,7 @@ export class AuthService
     this.refreshScheduler.stop();
     if (cause === "retired") outgoingFact?.record("unknown");
     if (cause === "retired" && nameRetirement) this.retireLocalAuthCache(null);
+    if (cause !== "store-unavailable") this.retireOutgoingStagedCreates();
     // COMMIT BEFORE EMIT (see `applySignedIn`). `signOut()` announces the
     // null context synchronously and the runtime refreshes the directory
     // inside that announcement; a bearer still readable here would be sent on
@@ -7219,6 +7238,7 @@ export class AuthService
       case "attempt-failed":
         useAuthStore.getState().setInteractiveAttemptFailed();
         break;
+      case "store-unavailable":
       case "unclassified":
         useAuthStore.getState().setSignedOutUnclassified();
         break;
@@ -7314,8 +7334,9 @@ export class AuthService
     const outgoingUserId = this.currentProfile?.userId ?? null;
     if (!this.disposed && profile !== null)
       this.retireLocalAuthCache(profile.userId);
-    if ((profile?.userId ?? null) !== outgoingUserId)
-      this.advanceAccountGeneration(outgoingUserId);
+    const incomingUserId = profile?.userId ?? null;
+    if (incomingUserId !== outgoingUserId)
+      this.advanceAccountGeneration(incomingUserId);
     const sameSession =
       bearer !== null &&
       profile !== null &&
@@ -7338,8 +7359,20 @@ export class AuthService
     this.currentProfile = profile;
   }
 
-  /** The account changes: the outgoing one's staged creates retire first. */
-  private advanceAccountGeneration(outgoingUserId: string | null): void {
+  /** Even a transient gap fences all work issued in the old generation. */
+  private advanceAccountGeneration(incomingUserId: string | null): void {
+    if (
+      incomingUserId !== null &&
+      this.stagedCreateOwner?.userId !== incomingUserId
+    ) {
+      this.retireOutgoingStagedCreates();
+      this.stagedCreateOwner = { userId: incomingUserId };
+    }
+    this.accountGeneration += 1;
+  }
+
+  private retireOutgoingStagedCreates(): void {
+    const outgoingUserId = this.currentProfile?.userId ?? null;
     if (
       !this.disposed &&
       this.currentBearer !== null &&
@@ -7348,7 +7381,7 @@ export class AuthService
     ) {
       retireStagedCreatesBeforeSignOut();
     }
-    this.accountGeneration += 1;
+    this.stagedCreateOwner = null;
   }
 
   /** The removal fact a newly committed session (not the live one) carries. */
@@ -7364,10 +7397,17 @@ export class AuthService
       return previous.uncertainSessionInterval();
     }
     if (previous !== null && previous.mayBeSameSession(userId, bearer)) {
-      // Opaque credentials cannot establish a replacement. Retain the session's
-      // pending/removal veto but not an older handoff's clean evidence.
-      previous.noteKnownFamily(bearer);
-      return previous.uncertainSessionInterval();
+      // A verified interactive replacement starts fresh. The revoked
+      // session and every Retry captured from it stay terminal.
+      const replacesRevokedSession =
+        previous.revokedWithoutFamily() &&
+        cleanContinuation?.fact === previous &&
+        this.isIdentityCurrent(cleanContinuation.generation) &&
+        readAccessTokenFamilyId(bearer) !== null;
+      if (!replacesRevokedSession) {
+        previous.noteKnownFamily(bearer);
+        return previous.uncertainSessionInterval();
+      }
     }
     const continued = this.cleanContinuationFact(
       cleanContinuation,
@@ -7408,6 +7448,12 @@ export class AuthService
    * retires them even when this window shows no session for it.
    */
   private retireDepartedCacheOwner(accountId: string): void {
+    // A named retirement can arrive while a store fault hides the account.
+    if (
+      this.currentProfile === null &&
+      this.stagedCreateOwner?.userId === accountId
+    )
+      this.stagedCreateOwner = null;
     if (this.localCacheOwnerId === accountId) this.retireLocalAuthCache(null);
   }
 

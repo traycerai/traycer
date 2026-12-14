@@ -1068,20 +1068,29 @@ function applyLandingDraftProjectionDelta(
   snapshot: LandingDraftProjection,
 ): boolean {
   if (snapshot.landingAccountChanged === true) return false;
-  if (applyLandingDraftsRemoved(snapshot)) return true;
+  const {
+    landingDraftsRemoved: removed,
+    landingDraftsRestored: restored,
+    landingRecoveryUpgrades: upgrades,
+  } = snapshot;
   if (
-    (snapshot.landingDraftsRestored !== undefined ||
-      snapshot.landingRecoveryUpgrades !== undefined) &&
-    hasAppliedDesktopProjection
+    removed !== undefined ||
+    (hasAppliedDesktopProjection &&
+      (restored !== undefined || upgrades !== undefined))
   ) {
-    applyRestoredLandingDrafts(
-      snapshot,
-      [
-        ...(snapshot.landingDraftsRestored ?? []),
-        ...Object.keys(snapshot.landingRecoveryUpgrades ?? {}),
-      ],
-      snapshot.landingDraftsRestoredIfMissing === true,
-    );
+    // A delivery notice may be the only projection carrying another draft's upgrade.
+    for (const draftId of removed ?? [])
+      removeProjectedLandingDraftCopy(draftId);
+    const ids = new Set(restored);
+    if (hasAppliedDesktopProjection && upgrades !== undefined) {
+      for (const draftId of Object.keys(upgrades)) ids.add(draftId);
+    }
+    if (ids.size > 0)
+      applyRestoredLandingDrafts(
+        snapshot,
+        ids,
+        snapshot.landingDraftsRestoredIfMissing === true,
+      );
     return true;
   }
   if (snapshot.landingDraftOwnershipChange !== undefined) {
@@ -1314,10 +1323,9 @@ function deferClosedDraftRestore(
 
 function applyRestoredLandingDrafts(
   snapshot: LandingDraftProjection,
-  draftIds: readonly string[],
+  ids: ReadonlySet<string>,
   onlyIfMissing: boolean,
 ): void {
-  const ids = new Set(draftIds);
   const rows = snapshot.landingDrafts.filter(({ id }) => ids.has(id));
   const edits = new Set(
     rows
@@ -1384,22 +1392,6 @@ function applyRestoredLandingDrafts(
   }
   for (const draft of handed) adoptProjectedLandingImages(draft);
   for (const id of acceptedEdits) notifyDraftLocalEdit(id);
-}
-
-/** Whether `snapshot` is main's notice of delivered drafts, now applied. */
-function applyLandingDraftsRemoved(
-  snapshot: DesktopPerWindowSnapshot,
-): boolean {
-  const removed = snapshot.landingDraftsRemoved;
-  if (removed === undefined) return false;
-  for (const draftId of removed) removeProjectedLandingDraftCopy(draftId);
-  if (snapshot.landingDraftsRestored !== undefined)
-    applyRestoredLandingDrafts(
-      snapshot,
-      snapshot.landingDraftsRestored,
-      snapshot.landingDraftsRestoredIfMissing === true,
-    );
-  return true;
 }
 
 function removeProjectedLandingDraftCopy(id: string): void {

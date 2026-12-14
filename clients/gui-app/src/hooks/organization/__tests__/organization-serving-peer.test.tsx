@@ -224,7 +224,7 @@ describe("OrganizationProvider uses the pool for a team serving peer", () => {
   it("keeps organization refresh and commands on the pool despite the team handshake", async () => {
     const plan = settleProcessHostRpcTierPlan(poolEntry);
     const currentManifest = accountWideManifestFixtures().current;
-    expect(currentManifest.size).toBe(23);
+    expect(currentManifest.size).toBe(19);
     recordNegotiatedHostMethods(teamComputer.hostId, [...currentManifest]);
     recordNegotiatedHostMethods(poolEntry.hostId, [
       "organization.command",

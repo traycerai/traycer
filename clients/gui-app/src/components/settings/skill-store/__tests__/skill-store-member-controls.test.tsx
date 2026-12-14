@@ -122,10 +122,7 @@ function mountThroughSkillsBoundary(
         section="skills"
         target={{ kind: "team", environmentId: ENVIRONMENT_ID }}
       >
-        <SkillsSettingsPage
-          environmentId={ENVIRONMENT_ID}
-          builtIn={<p>Built-in list</p>}
-        />
+        <SkillsSettingsPage environmentId={ENVIRONMENT_ID} />
       </ConfigurationSourceBoundary>
       <Toaster />
     </harness.Wrapper>,
@@ -404,42 +401,36 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
   });
 });
 
-describe("a viewer's read-only line on the Skills page", () => {
-  it("stands on Built-in alone", async () => {
+describe("the Skills page follows the configuration read boundary", () => {
+  it("shows a viewer Skills and Deleted without a Built-in tab or placed-role line", async () => {
     const shell = new SkillStoreShell();
     mountThroughSkillsBoundary(shell, "viewer", { current: false });
     const user = userEvent.setup();
 
     expect(await screen.findByText("No skills yet.")).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Built-in" })).toBeNull();
     expect(screen.queryByText(SEE_LINE)).toBeNull();
 
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
     expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
     expect(screen.queryByText(SEE_LINE)).toBeNull();
-
-    await user.click(screen.getByRole("tab", { name: "Built-in" }));
-    expect(await screen.findByText("Built-in list")).toBeTruthy();
-    expect(screen.getByText(SEE_LINE)).toBeTruthy();
   });
 
-  it("says nothing to an editor, who can change Built-in", async () => {
+  it("shows an editor no Built-in tab or placed-role line", async () => {
     const shell = new SkillStoreShell();
     mountThroughSkillsBoundary(shell, "editor", { current: false });
-    const user = userEvent.setup();
 
-    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
-
-    expect(await screen.findByText("Built-in list")).toBeTruthy();
+    expect(await screen.findByText("No skills yet.")).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Built-in" })).toBeNull();
     expect(screen.queryByText(SEE_LINE)).toBeNull();
   });
 
-  it("says the team could not be read again, above the page, and not that the viewer can only see", async () => {
+  it("keeps the role-read failure and Retry above Skills without a placed-role line", async () => {
     const failed = { current: false };
     const shell = new SkillStoreShell();
     const harness = mountThroughSkillsBoundary(shell, "viewer", failed);
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
-    expect(await screen.findByText(SEE_LINE)).toBeTruthy();
+    expect(await screen.findByText("No skills yet.")).toBeTruthy();
+    expect(screen.queryByText(SEE_LINE)).toBeNull();
     const listQuery = harness.queryClient
       .getQueryCache()
       .getAll()
@@ -459,9 +450,8 @@ describe("a viewer's read-only line on the Skills page", () => {
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByText(SEE_LINE)).toBeNull();
-    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
-    expect(screen.getByText("Couldn't read these settings.")).toBeTruthy();
-    expect(screen.queryByText(SEE_LINE)).toBeNull();
+    expect(screen.getByRole("tab", { name: /^Skills/ })).toBeTruthy();
+    expect(screen.getByText("No skills yet.")).toBeTruthy();
   });
 });
 

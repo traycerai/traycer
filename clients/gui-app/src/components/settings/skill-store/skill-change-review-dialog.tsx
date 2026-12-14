@@ -171,7 +171,10 @@ function DecisionNotes(props: {
   const { compared } = props;
   return (
     <>
-      {props.skill.frozen || compared === null || movesOnly(compared) ? null : (
+      {props.skill.frozen ||
+      props.change.by.traycer ||
+      compared === null ||
+      movesOnly(compared) ? null : (
         <p className="text-muted-foreground">
           {props.change.gone
             ? alreadyRemovedLine(props.change.environment)

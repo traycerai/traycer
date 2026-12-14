@@ -123,7 +123,8 @@ export interface StagedSandboxRunDeps {
     | "getTeamEnvironment"
     | "listSandboxes"
     | "runSandboxVerb"
-  >;
+  > &
+    Partial<Pick<AuthService, "getStagedCreateCleanupOwner">>;
   readonly directory: HostDirectoryService;
   /** Tells the shell this account's host fleet changed (`requestFleetRefresh`). */
   readonly refreshFleet: () => void;
@@ -839,6 +840,14 @@ function retainCreateForCleanup(
   request: SandboxCreateRequest,
   deps: StagedSandboxRunDeps,
 ): Promise<SandboxCreateFetchResult> {
+  const cleanupOwner =
+    deps.auth.getStagedCreateCleanupOwner?.(session.userId) ?? null;
+  const currentForCleanup = (signingOut: boolean): boolean =>
+    sandboxSessionCurrent(session, deps.auth) ||
+    (signingOut &&
+      cleanupOwner !== null &&
+      settledForStartingAccount(session) &&
+      deps.auth.getStagedCreateCleanupOwner?.(session.userId) === cleanupOwner);
   const observe = trackStagedCreate(
     surfaceKey,
     clientRequestId,
@@ -848,7 +857,7 @@ function retainCreateForCleanup(
         return;
       const { sandboxId, hostId, state } = created;
       const orphaned = () =>
-        sandboxSessionCurrent(session, deps.auth) &&
+        currentForCleanup(signingOut) &&
         !sandboxPickedForUse(sandboxId, hostId);
       if (!orphaned()) return;
       if (signingOut) {

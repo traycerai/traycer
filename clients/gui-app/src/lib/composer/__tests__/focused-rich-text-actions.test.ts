@@ -84,6 +84,79 @@ function submitAndRenderPrompt(content: JsonContent): {
   };
 }
 
+function pastedText(type: string, html: string, plain: string): string {
+  if (type === "text/html") return html;
+  if (type === "text/plain") return plain;
+  return "";
+}
+
+/**
+ * Every attribute name the prompt box's schema declares or a focused check
+ * names, plus `generatedKey`, each set to `marker`.
+ */
+function stuffedAttrs(
+  marker: string,
+  generatedKey: string,
+): Record<string, unknown> {
+  const schema = getSchema(
+    buildComposerExtensions({
+      pickerStore: createComposerPickerStore(),
+      getPlaceholder: () => "test",
+      onSubmit: { current: () => undefined },
+      slashProviderId: "claude",
+      getHasPastedImageBytes: () => null,
+      getIngestPastedComposerImages: () => null,
+    }),
+  );
+
+  const allAttrNames = new Set<string>();
+  for (const nodeType of Object.values(schema.nodes)) {
+    for (const name of Object.keys(nodeType.spec.attrs ?? {})) {
+      allAttrNames.add(name);
+    }
+  }
+  for (const markType of Object.values(schema.marks)) {
+    for (const name of Object.keys(markType.spec.attrs ?? {})) {
+      allAttrNames.add(name);
+    }
+  }
+  for (const attrs of Object.values(FOCUSED_NODE_ATTRIBUTES)) {
+    for (const name of Object.keys(attrs)) allAttrNames.add(name);
+  }
+  for (const attrs of Object.values(FOCUSED_MENTION_ATTRIBUTES)) {
+    for (const name of Object.keys(attrs)) allAttrNames.add(name);
+  }
+  allAttrNames.add(generatedKey);
+
+  const stuffed: Record<string, unknown> = {};
+  for (const name of allAttrNames) {
+    stuffed[name] = marker;
+  }
+  return stuffed;
+}
+
+interface DeclaredAttrsCase {
+  readonly copiedAttrs: Readonly<Record<string, unknown>>;
+  readonly checks: Readonly<Record<string, (value: unknown) => boolean>>;
+  readonly label: string;
+  readonly marker: string;
+  readonly generatedKey: string;
+}
+
+/** The copy kept only attributes its kind declares, each passing its check. */
+function expectOnlyDeclaredAttrs(c: DeclaredAttrsCase): void {
+  for (const [key, value] of Object.entries(c.copiedAttrs)) {
+    expect(Object.hasOwn(c.checks, key), `${c.label}.${key}`).toBe(true);
+    if (value === c.marker) {
+      expect(c.checks[key]?.(c.marker), `${c.label}.${key} check`).toBe(true);
+    }
+  }
+  expect(
+    c.copiedAttrs[c.generatedKey],
+    `${c.label} generated key`,
+  ).toBeUndefined();
+}
+
 function chipNodes(): readonly JsonContent[] {
   return [
     {
@@ -362,19 +435,16 @@ describe("focused-rich-text app actions parity", () => {
       const { "data-junk": _dropped, ...origHtmlAttrs } =
         composerChipHtmlAttributes(origChip);
       const copyHtmlAttrs = composerChipHtmlAttributes(copiedChip);
-      expect(
-        copyHtmlAttrs,
-        String(baseChip.attrs?.["contextType"] ?? baseChip.type),
-      ).toEqual(origHtmlAttrs);
+      const contextType = baseChip.attrs?.["contextType"];
+      const label =
+        typeof contextType === "string" ? contextType : baseChip.type;
+      expect(copyHtmlAttrs, label).toEqual(origHtmlAttrs);
 
       const origEditor = createTestEditor();
       origEditor.commands.setContent(chipHtmlFromAttrs(origHtmlAttrs));
       const copyEditor = createTestEditor();
       copyEditor.commands.setContent(chipHtmlFromAttrs(copyHtmlAttrs));
-      expect(
-        copyEditor.getJSON(),
-        String(baseChip.attrs?.["contextType"] ?? baseChip.type),
-      ).toEqual(origEditor.getJSON());
+      expect(copyEditor.getJSON(), label).toEqual(origEditor.getJSON());
     }
   });
 
@@ -476,8 +546,7 @@ describe("focused-rich-text app actions parity", () => {
         files: [],
         types: ["text/html", "text/plain"],
         items: [],
-        getData: (type: string) =>
-          type === "text/html" ? html : type === "text/plain" ? plain : "",
+        getData: (type: string) => pastedText(type, html, plain),
       };
       const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
       expect(notCancelled).toBe(false);
@@ -510,42 +579,9 @@ describe("focused-rich-text app actions parity", () => {
     expect(FOCUSED_NODE_ATTRIBUTES).toBeDefined();
     expect(FOCUSED_MENTION_ATTRIBUTES).toBeDefined();
 
-    const schema = getSchema(
-      buildComposerExtensions({
-        pickerStore: createComposerPickerStore(),
-        getPlaceholder: () => "test",
-        onSubmit: { current: () => undefined },
-        slashProviderId: "claude",
-        getHasPastedImageBytes: () => null,
-        getIngestPastedComposerImages: () => null,
-      }),
-    );
-
-    const allAttrNames = new Set<string>();
-    for (const nodeType of Object.values(schema.nodes)) {
-      for (const name of Object.keys(nodeType.spec.attrs ?? {})) {
-        allAttrNames.add(name);
-      }
-    }
-    for (const markType of Object.values(schema.marks)) {
-      for (const name of Object.keys(markType.spec.attrs ?? {})) {
-        allAttrNames.add(name);
-      }
-    }
-    for (const attrs of Object.values(FOCUSED_NODE_ATTRIBUTES)) {
-      for (const name of Object.keys(attrs)) allAttrNames.add(name);
-    }
-    for (const attrs of Object.values(FOCUSED_MENTION_ATTRIBUTES)) {
-      for (const name of Object.keys(attrs)) allAttrNames.add(name);
-    }
     const generatedKey = `x${crypto.randomUUID()}`;
-    allAttrNames.add(generatedKey);
-
     const MARKER = "PRIVATE-STUFF";
-    const stuffedBase: Record<string, unknown> = {};
-    for (const name of allAttrNames) {
-      stuffedBase[name] = MARKER;
-    }
+    const stuffedBase = stuffedAttrs(MARKER, generatedKey);
 
     const structuralKinds = [
       "paragraph",
@@ -571,17 +607,13 @@ describe("focused-rich-text app actions parity", () => {
         type: "doc",
         content: [{ type: kind, attrs: { ...stuffedBase } }],
       });
-      const copiedAttrs = copied.content?.[0]?.attrs ?? {};
-      for (const [key, value] of Object.entries(copiedAttrs)) {
-        expect(Object.hasOwn(checks, key), `${kind}.${key}`).toBe(true);
-        if (value === MARKER) {
-          expect(checks[key]?.(MARKER), `${kind}.${key} check`).toBe(true);
-        }
-      }
-      expect(
-        copiedAttrs[generatedKey],
-        `${kind} generated key`,
-      ).toBeUndefined();
+      expectOnlyDeclaredAttrs({
+        copiedAttrs: copied.content?.[0]?.attrs ?? {},
+        checks,
+        label: kind,
+        marker: MARKER,
+        generatedKey,
+      });
     }
 
     for (const [contextType, checks] of Object.entries(
@@ -596,24 +628,15 @@ describe("focused-rich-text app actions parity", () => {
           },
         ],
       });
-      const copiedAttrs = copied.content?.[0]?.attrs ?? {};
-      for (const [key, value] of Object.entries(copiedAttrs)) {
-        if (key === "contextType") continue;
-        expect(
-          Object.hasOwn(checks, key),
-          `mention:${contextType}.${key}`,
-        ).toBe(true);
-        if (value === MARKER) {
-          expect(
-            checks[key]?.(MARKER),
-            `mention:${contextType}.${key} check`,
-          ).toBe(true);
-        }
-      }
-      expect(
-        copiedAttrs[generatedKey],
-        `mention:${contextType} generated key`,
-      ).toBeUndefined();
+      const { contextType: _kept, ...copiedAttrs } =
+        copied.content?.[0]?.attrs ?? {};
+      expectOnlyDeclaredAttrs({
+        copiedAttrs,
+        checks,
+        label: `mention:${contextType}`,
+        marker: MARKER,
+        generatedKey,
+      });
     }
   });
 
@@ -697,7 +720,7 @@ describe("focused-rich-text app actions parity", () => {
       '<ol type="A" start="3"><li><p>Alpha third</p></li></ol>',
     );
     const listDoc = seedEditor.getJSON();
-    expect(listDoc.content?.[0]?.attrs).toMatchObject({
+    expect(listDoc.content[0].attrs).toMatchObject({
       start: 3,
       type: "A",
     });
@@ -712,8 +735,7 @@ describe("focused-rich-text app actions parity", () => {
         files: [],
         types: ["text/html", "text/plain"],
         items: [],
-        getData: (type: string) =>
-          type === "text/html" ? html : type === "text/plain" ? plain : "",
+        getData: (type: string) => pastedText(type, html, plain),
       };
       const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
       expect(notCancelled).toBe(false);
@@ -817,8 +839,7 @@ describe("focused-rich-text app actions parity", () => {
         files: [],
         types: ["text/html", "text/plain"],
         items: [],
-        getData: (type: string) =>
-          type === "text/html" ? html : type === "text/plain" ? plain : "",
+        getData: (type: string) => pastedText(type, html, plain),
       };
       const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
       expect(notCancelled).toBe(false);
@@ -945,8 +966,7 @@ describe("focused-rich-text app actions parity", () => {
         files: [],
         types: ["text/html", "text/plain"],
         items: [],
-        getData: (type: string) =>
-          type === "text/html" ? html : type === "text/plain" ? plain : "",
+        getData: (type: string) => pastedText(type, html, plain),
       };
       const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
       expect(notCancelled).toBe(false);

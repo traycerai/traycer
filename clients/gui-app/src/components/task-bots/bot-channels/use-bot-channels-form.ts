@@ -811,9 +811,8 @@ async function writeAudience(
 }
 
 /**
- * One binding call under the sign-in Save started with. Once the server
- * holds its change, the answer goes into the read and the change leaves the
- * draft, so nothing that landed is sent again.
+ * One binding call under the sign-in Save started with. Retire an acknowledged
+ * edit even when the binding list needs a fresh read, so Save never replays it.
  */
 interface ChannelCall {
   readonly send: (origin: BotConnectorSignIn) => Promise<void>;
@@ -882,7 +881,7 @@ async function landed(
   }
 }
 
-/** Writes a landed answer into the bot's binding list as it is held. */
+/** Patching a failed or invalidated list would let Triggers write against it. */
 function holdAnswer(
   context: WriteContext,
   change: (
@@ -890,8 +889,11 @@ function holdAnswer(
   ) => ReadonlyArray<ConnectorBindingRead>,
 ): void {
   const { viewer, queryClient, bot } = context;
+  const key = botConnectorQueryKeys.bindings(viewer, bot);
+  const state = queryClient.getQueryState(key);
+  if (state?.status !== "success" || state.isInvalidated) return;
   queryClient.setQueryData<ReadonlyArray<ConnectorBindingRead>>(
-    botConnectorQueryKeys.bindings(viewer, bot),
+    key,
     (current) => (current === undefined ? current : change(current)),
   );
 }

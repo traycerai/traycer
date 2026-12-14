@@ -21,6 +21,7 @@ import {
   artifactOperation,
   commandBlock,
   errorBlock,
+  eventOf,
   FAILURE_DETAIL,
   fileChange,
   INPUT_REQUEST_STAMP,
@@ -247,6 +248,70 @@ describe("focusedTurnSlices", () => {
       expect(model.hidden).toBe(false);
       expect(model.focusedClass).toBe("none");
       expect(model.drawnIds).toEqual([]);
+    });
+  });
+
+  describe("artifact placement with retries and recovery replies", () => {
+    it("filters a hidden Codex retry before placing a legacy sweep card in a finished turn", () => {
+      const model = singleSlice(
+        [
+          sendToPerson({ blockId: "A", startedAt: 1, timestamp: 1 }),
+          errorBlock({ blockId: "E", timestamp: 7 }),
+          errorBlock({
+            blockId: "retry-hidden",
+            code: RETRY_IN_PROGRESS_ERROR_CODE,
+            message: "Reconnecting 1/3",
+            timestamp: 18,
+          }),
+          artifactOperation({
+            blockId: "artifact-create-sweep:1",
+            kind: "html",
+            operation: "create",
+            timestamp: 14,
+          }),
+        ],
+        "codex",
+        [eventOf("turn.completed", { turnId: "t-1", timestamp: 20 })],
+      );
+      expect(model.segments.map((segment) => segment.id)).toEqual([
+        "A",
+        "artifact-create-sweep:1",
+        "E",
+      ]);
+    });
+
+    it("keeps an empty text carrying an external reply stamp, in placed order and classed full", () => {
+      const reply = text({
+        blockId: "X",
+        text: "",
+        timestamp: 10,
+        externalReply: { sendId: "rec", status: "refused" },
+      });
+      const model = singleSlice(
+        [
+          sendToPerson({ blockId: "A", startedAt: 1, timestamp: 1 }),
+          reply,
+          artifactOperation({
+            blockId: "card",
+            kind: "html",
+            operation: "create",
+            timestamp: 4,
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(model.segments.map((segment) => segment.id)).toEqual([
+        "A",
+        "card",
+        "X",
+      ]);
+      expect(model.focusedClass).toBe("full");
+      expect(singleSlice([reply], "claude", []).focusedClass).toBe("full");
+      expect(
+        singleSlice([text({ blockId: "empty", text: "" })], "claude", [])
+          .focusedClass,
+      ).toBe("none");
     });
   });
 
@@ -655,6 +720,37 @@ describe("focusedTurnSlices", () => {
           events: [],
         }),
       ).toBe("unknown");
+    });
+  });
+
+  describe("recovery replies", () => {
+    const stamped = (blockId: string): Block =>
+      text({
+        blockId,
+        text: "![chart](chart.png)",
+        externalReply: { sendId: "send-1", status: "posted" },
+      });
+
+    it("classifies a slice holding a stamped text as full, alone or with a drawn send, and ordinary text with a send as drawn", () => {
+      const stampedOnly = singleSlice([stamped("reply-1")], "claude", []);
+      expect(stampedOnly.focusedClass).toBe("full");
+
+      const mixed = singleSlice(
+        [sendToPerson({ blockId: "send-1" }), stamped("reply-2")],
+        "claude",
+        [],
+      );
+      expect(mixed.focusedClass).toBe("full");
+
+      const control = singleSlice(
+        [
+          text({ blockId: "prose-1", text: "ordinary" }),
+          sendToPerson({ blockId: "send-2" }),
+        ],
+        "claude",
+        [],
+      );
+      expect(control.focusedClass).toBe("drawn");
     });
   });
 });

@@ -15,8 +15,13 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 interface PlayProbe {
   readonly ready: boolean;
   readonly addPointThread: () => void;
+  readonly addSecondThreadOnBoardA: () => void;
   readonly makeBoardBThreadOlder: () => void;
   readonly rewriteBoardA: () => void;
+  readonly holdBoardReloadRead: () => void;
+  readonly isBoardReloadReadHeld: () => boolean;
+  readonly releaseBoardReloadRead: () => void;
+  readonly publishStampedBoardA: () => boolean;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -25,6 +30,13 @@ interface PlayProbe {
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
+}
+interface PinWatchResult {
+  readonly frames: number;
+  readonly missingFrames: number;
+}
+interface PinWatcherWindow extends Window {
+  __stopPinWatcher?: () => PinWatchResult;
 }
 
 function board(page: Page, title: string) {
@@ -1358,6 +1370,126 @@ test.describe("the comment draft composer", () => {
   });
 });
 
+test.describe("existing pins while a board's text reloads", () => {
+  test("existing pins on a board stay visible throughout a first comment's in-place adoption and text reload", async ({
+    page,
+  }) => {
+    await open(page);
+    const tokenBefore = await tokenOf(page, "A");
+    const existingPin = page.locator('[data-comment-pin="thread-a"]');
+    await expect(existingPin).toBeVisible();
+
+    await commentsToggle(page).click();
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+
+    const frame = page.locator('iframe[title="A"]');
+    const frameBox = await frame.boundingBox();
+    if (frameBox === null) throw new Error("board A has no box");
+    const unmarked = await board(page, "A")
+      .locator("#unmarked")
+      .evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return {
+          x: rect.x + rect.width / 2,
+          y: rect.y + rect.height / 2,
+          viewportWidth: innerWidth,
+        };
+      });
+    const scale = frameBox.width / unmarked.viewportWidth;
+    await page.mouse.click(
+      frameBox.x + unmarked.x * scale,
+      frameBox.y + unmarked.y * scale,
+    );
+
+    const dialog = page.getByRole("dialog", { name: "New comment" });
+    await expect(dialog).toBeVisible();
+    await dialog
+      .locator('[contenteditable="true"]')
+      .fill("First comment on an unmarked element");
+
+    // Watch every painted frame from before submit until the reloaded text is
+    // in: both the gap after `adoptInsertedTid` advances the served hash and
+    // the read of the new bytes must keep board A's existing pin on screen.
+    await page.evaluate(() => {
+      let running = true;
+      let frames = 0;
+      let missingFrames = 0;
+      (window as PinWatcherWindow).__stopPinWatcher = () => {
+        running = false;
+        return { frames, missingFrames };
+      };
+      const sample = () => {
+        const pin = document.querySelector('[data-comment-pin="thread-a"]');
+        const rect = pin?.getBoundingClientRect();
+        const visible = rect !== undefined && rect.width > 0 && rect.height > 0;
+        frames += 1;
+        if (!visible) missingFrames += 1;
+        if (running) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+
+    let watched: PinWatchResult | undefined;
+    try {
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.holdBoardReloadRead(),
+      );
+      await dialog
+        .getByRole("button", { name: "Comment", exact: true })
+        .click();
+      await expect(dialog).toHaveCount(0);
+
+      // Phase 1: `adoptInsertedTid` stamped the id into the live page and moved
+      // the served hash ahead, while the host has not reported the new file yet.
+      await expect(board(page, "A").locator("#unmarked")).toHaveAttribute(
+        "data-tid",
+        /.+/,
+      );
+      await nextFrames(page, 6);
+
+      // Phase 2: the host reports the new file and the board's text read runs
+      // while held open so the loading window spans several frames.
+      const published = await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.publishStampedBoardA(),
+      );
+      expect(published).toBe(true);
+      await page.waitForFunction(
+        () =>
+          (window as ProbeWindow).__playProbe?.isBoardReloadReadHeld() === true,
+      );
+      await nextFrames(page, 6);
+
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.releaseBoardReloadRead(),
+      );
+      // Positive completion: the newly posted comment's pin only renders once
+      // the reloaded text carrying its inserted `data-tid` has landed.
+      await expect(
+        page.locator('[data-comment-pin="thread-posted"]'),
+      ).toBeVisible();
+      await nextFrames(page, 2);
+
+      watched = await page.evaluate(() =>
+        (window as PinWatcherWindow).__stopPinWatcher?.(),
+      );
+    } finally {
+      await page.evaluate(() => {
+        (window as ProbeWindow).__playProbe?.releaseBoardReloadRead();
+        (window as PinWatcherWindow).__stopPinWatcher?.();
+      });
+    }
+
+    if (watched === undefined) throw new Error("pin watcher did not report");
+    expect(watched.frames).toBeGreaterThanOrEqual(12);
+    expect(
+      watched.missingFrames,
+      "existing board A pin disappeared while board text reloaded",
+    ).toBe(0);
+    await expect(existingPin).toBeVisible();
+    expect(await tokenOf(page, "A")).toBe(tokenBefore);
+  });
+});
+
 test.describe("the C keyboard shortcut toggles comment mode", () => {
   test("a second C exits comment mode, and another tool key cannot steal it first", async ({
     page,
@@ -1478,12 +1610,16 @@ test.describe("the sidebar's draft across a fullscreen exit and reenter", () => 
   });
 });
 
-// A board being tried out hears Escape before the board does: a popup or
-// dialog in it closes on the press, and only an Escape the mock did nothing
-// with goes on to the board. The mock's controls are opened by a click in the
-// page, never open at load.
+// A board being tried out hears Escape before the board does: a handler that
+// cancels the key or a native control (such as a dialog) keeps the press, and
+// any other Escape goes on to the board. The mock's controls are opened by a
+// click in the page, never open at load.
 test.describe("the mock hears Escape first while a board is tried out", () => {
   const popup = (page: Page) => board(page, "A").locator('[data-tid="popup"]');
+  const uncancelledPopup = (page: Page) =>
+    board(page, "A").locator('[data-tid="uncancelled-popup"]');
+  const animated = (page: Page) =>
+    board(page, "A").locator('[data-tid="animated"]');
   const dialog = (page: Page) =>
     board(page, "A").locator('[data-tid="dialog"]');
   const fullscreenAttribute = "data-canvas-fullscreen";
@@ -1514,6 +1650,17 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
       .dispatchEvent("click");
   }
 
+  async function startAnimation(page: Page): Promise<void> {
+    await startMock(page, "start-animation");
+    const readOpacity = () =>
+      animated(page).evaluate((element) =>
+        element instanceof HTMLElement ? element.style.opacity : "",
+      );
+    await expect.poll(readOpacity).not.toBe("");
+    const firstOpacity = await readOpacity();
+    await expect.poll(readOpacity).not.toBe(firstOpacity);
+  }
+
   async function playFullscreen(page: Page): Promise<void> {
     await open(page);
     await page.getByRole("button", { name: "Play A fullscreen" }).click();
@@ -1537,7 +1684,7 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
       );
   }
 
-  test("in full view the first Escape closes a popup and the second leaves", async ({
+  test("in full view the first Escape closes a cancelling popup and the second leaves", async ({
     page,
   }) => {
     await playFullscreen(page);
@@ -1546,10 +1693,54 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
 
     await page.keyboard.press("Escape");
     await expect(popup(page)).not.toHaveClass(/open/);
+    await nextFrames(page, 5);
     await expectFullscreen(page, true);
 
     await page.keyboard.press("Escape");
     await expectFullscreen(page, false);
+  });
+
+  test("in full view a popup that hides without cancelling closes and leaves on one Escape", async ({
+    page,
+  }) => {
+    await playFullscreen(page);
+    await startMock(page, "open-uncancelled-popup");
+    await expect(uncancelledPopup(page)).toHaveClass(/open/);
+
+    await page.keyboard.press("Escape");
+    await expect(uncancelledPopup(page)).not.toHaveClass(/open/);
+    await expectFullscreen(page, false);
+  });
+
+  test("in full view a script-animated mock leaves on the first Escape", async ({
+    page,
+  }) => {
+    await playFullscreen(page);
+    await startAnimation(page);
+
+    await page.keyboard.press("Escape");
+    await expectFullscreen(page, false);
+  });
+
+  test("playing in place, a script-animated mock stops Play on the first Escape", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect(
+      page.getByRole("button", { name: "Stop A (Escape)" }),
+    ).toBeVisible();
+    await focusBoard(page);
+    // Playing selects the board, and the app's own first Escape deselects it;
+    // that step is spent before the animation starts.
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".react-flow__node.selected")).toHaveCount(0);
+    await startAnimation(page);
+
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("button", { name: "Play A on canvas" }),
+    ).toBeVisible();
   });
 
   test("in full view the first Escape closes a native dialog and the second leaves", async ({
@@ -1561,6 +1752,7 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
 
     await page.keyboard.press("Escape");
     await expect(dialog(page)).toHaveJSProperty("open", false);
+    await nextFrames(page, 5);
     await expectFullscreen(page, true);
 
     await page.keyboard.press("Escape");
@@ -1660,6 +1852,43 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
     await nextFrames(page, 5);
 
     await expect(popup(page)).toHaveClass(/open/);
+  });
+});
+
+test.describe("pins for comments on one element", () => {
+  // Threads on one element measure the same box; their pins must still be two
+  // separate buttons, one under the other, each opening its own thread.
+  test("two threads on one element get two pins, one below the other, each opening its own thread", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.addSecondThreadOnBoardA(),
+    );
+    const first = page.locator('[data-comment-pin="thread-a"]');
+    const second = page.locator('[data-comment-pin="thread-a-second"]');
+    await expect(first).toBeVisible();
+    await expect(second).toBeVisible();
+
+    const firstBox = await first.boundingBox();
+    const secondBox = await second.boundingBox();
+    if (!firstBox || !secondBox) throw new Error("a pin is not laid out");
+    // The older thread has the lower number and stays at the element's corner.
+    expect(firstBox.y).toBeLessThan(secondBox.y);
+    expect(secondBox.x).toBeCloseTo(firstBox.x, 0);
+    // Directly below, clear of the first: a pin's height plus a 0.25rem gap
+    // (the pin is 1.5rem), measured in whatever scale the canvas is at.
+    expect(secondBox.y - firstBox.y).toBeCloseTo(
+      firstBox.height * (1.75 / 1.5),
+      0,
+    );
+
+    await second.click();
+    await expect(second).toHaveClass(/ring-2/);
+    await expect(first).not.toHaveClass(/ring-2/);
+    await first.click();
+    await expect(first).toHaveClass(/ring-2/);
+    await expect(second).not.toHaveClass(/ring-2/);
   });
 });
 

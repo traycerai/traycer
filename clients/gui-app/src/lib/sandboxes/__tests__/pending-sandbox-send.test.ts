@@ -828,14 +828,14 @@ describe("returnPendingSandboxSend", () => {
     try {
       signInAsPendingSendOwner();
       const intro = {
-        kind: "factory" as const,
+        kind: "task" as const,
         environment: {
           id: "personal",
           bucket: "personal" as const,
           ownerId: null,
           hostId: null,
         },
-        badgeColor: "green" as const,
+        badgeColor: null,
         openedAt: 7,
         accountId: "user-1",
         hostId: "host-a",
@@ -860,6 +860,65 @@ describe("returnPendingSandboxSend", () => {
       expect(returned.kind).toBe("landing-draft");
       expect(useLandingDraftStore.getState().drafts).toMatchObject([
         { content: MESSAGE_CONTENT, closed: true, intro },
+      ]);
+    } finally {
+      usePendingSandboxSendStore.setState({ sends: {} });
+      useStagedSandboxStore.setState({ bySurface: {} });
+      if (originalLocks === undefined) {
+        Reflect.deleteProperty(navigator, "locks");
+      } else {
+        Object.defineProperty(navigator, "locks", originalLocks);
+      }
+    }
+  });
+
+  it("gives a New factory's message back as a New task under the same environment", () => {
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Reflect.deleteProperty(navigator, "locks");
+    try {
+      signInAsPendingSendOwner();
+      const environment = {
+        id: "personal",
+        bucket: "personal" as const,
+        ownerId: null,
+        hostId: null,
+      };
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+      const id = handPendingSandboxSend({
+        fromSurfaceKey: SURFACE,
+        epicId: "epic-1",
+        request: { kind: "chat", parentId: null, placement: null },
+        content: MESSAGE_CONTENT,
+        intro: {
+          kind: "factory",
+          environment,
+          badgeColor: "green",
+          openedAt: 7,
+          accountId: "user-1",
+          hostId: "host-a",
+        },
+        text: "fix the login bug",
+        settings: PICKED_SETTINGS,
+        epicConfirmed: false,
+        now: 5_000,
+      });
+      if (id === null) throw new Error("expected the message handed");
+
+      const returned = returnPendingSandboxSendToDraft(id);
+
+      expect(returned.kind).toBe("landing-draft");
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        {
+          content: MESSAGE_CONTENT,
+          intro: {
+            kind: "task",
+            environment,
+            badgeColor: null,
+            openedAt: 7,
+            accountId: "user-1",
+            hostId: "host-a",
+          },
+        },
       ]);
     } finally {
       usePendingSandboxSendStore.setState({ sends: {} });

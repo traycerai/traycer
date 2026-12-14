@@ -21,7 +21,9 @@ import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contract
 import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/plain-schemas";
+import { ChatMarkdownLinkProvider } from "@/components/chat/chat-markdown-link-provider";
 import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
+import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer/composer-content-renderer";
 import { ComposerMentionDecorator } from "@/components/chat/composer/nodes/composer-mention-decorator";
 import {
@@ -34,6 +36,7 @@ import {
   titleWarmEpic,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -62,8 +65,10 @@ import {
   EpicSessionHostClientContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { EpicRouteFocus } from "@/lib/tab-navigation/intents";
 import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   recordTaskLoss,
   useTaskLossRegister,
@@ -83,8 +88,12 @@ const authority = vi.hoisted(
   } => ({ capability: "capable", collection: undefined }),
 );
 const harness = vi.hoisted(
-  (): { windowClient: HostClient<HostRpcRegistry> | null } => ({
+  (): {
+    windowClient: HostClient<HostRpcRegistry> | null;
+    terminalReachable: boolean;
+  } => ({
     windowClient: null,
+    terminalReachable: true,
   }),
 );
 const spies = vi.hoisted(() => ({
@@ -97,6 +106,7 @@ const spies = vi.hoisted(() => ({
   openFileLink: vi.fn(),
   openLink: vi.fn(),
   openTile: vi.fn(),
+  toast: vi.fn(),
   toastError: vi.fn(),
 }));
 
@@ -169,13 +179,17 @@ vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmTerminals: () => [],
 }));
 vi.mock("@/lib/terminals/resolve-plain-terminal-owner-client", () => ({
-  useResolvePlainTerminalOwnerHostClient: () => () => ({ request: vi.fn() }),
+  useResolvePlainTerminalOwnerHostClient: () => () =>
+    harness.terminalReachable ? { request: vi.fn() } : null,
+}));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => harness.windowClient,
 }));
 vi.mock("sonner", async (importOriginal) => {
   const original = await importOriginal<typeof import("sonner")>();
   return {
     ...original,
-    toast: Object.assign(original.toast, { error: spies.toastError }),
+    toast: Object.assign(spies.toast, { error: spies.toastError }),
   };
 });
 
@@ -195,10 +209,13 @@ let messenger: MockHostMessenger<HostRpcRegistry>;
 let sessionClient: HostClient<HostRpcRegistry>;
 /** Whether the open task's `terminal.list` has been answered yet. */
 let terminalListAnswers: boolean;
+let fileRead: PromiseWithResolvers<void>;
 const releasers: Array<() => void> = [];
 
 beforeEach(() => {
   terminalListAnswers = true;
+  fileRead = Promise.withResolvers<void>();
+  harness.terminalReachable = true;
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -212,6 +229,16 @@ beforeEach(() => {
         terminalListAnswers
           ? EMPTY_TERMINAL_LIST
           : new Promise<typeof EMPTY_TERMINAL_LIST>(() => undefined),
+      "workspace.readFile": async ({ workspacePath, filePath }) => {
+        await fileRead.promise;
+        return {
+          workspacePath,
+          filePath,
+          content: "x",
+          truncated: false,
+          error: null,
+        };
+      },
     },
   });
   const directory = new Map<string, HostDirectoryEntry>(
@@ -252,6 +279,7 @@ beforeEach(() => {
   recordNegotiatedHostMethods(HOST_A, [
     "epic.getTaskContexts",
     "terminal.list",
+    "workspace.readFile",
   ]);
   sessionClient = spine.createRequesterForHostId(HOST_A);
   harness.windowClient = sessionClient;
@@ -525,7 +553,9 @@ describe.each(RENDERERS)("a sent mention, %s", (_name, draw) => {
         kind: "open-epic",
         epicId: OTHER_TASK,
         name: OTHER_TITLE,
-        focus: expect.objectContaining({ focusArtifactId: "art-7" }),
+        focus: expect.objectContaining({
+          focusArtifactId: "art-7",
+        }) as EpicRouteFocus,
       }),
       undefined,
     );
@@ -628,7 +658,7 @@ describe.each(RENDERERS)("a sent mention of a terminal, %s", (_name, draw) => {
           type: "terminal",
           id: "term-1",
           hostId: HOST_B,
-        }),
+        }) as EpicCanvasTileRef,
         target: { tabId: VIEW_TAB },
         gesture: "explicit",
       }),
@@ -809,7 +839,7 @@ describe.each(RENDERERS)(
             hostId: HOST_B,
             sessionId: "session-1",
             tabId: "tab-1",
-          }),
+          }) as EpicCanvasTileRef,
           target: { tabId: VIEW_TAB },
         }),
         "user",
@@ -990,7 +1020,10 @@ describe("the prompt box's live browser-tab chip once it is sent", () => {
 
     expect(spies.openTile).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        node: expect.objectContaining({ hostId: HOST_B, tabId: "tab-1" }),
+        node: expect.objectContaining({
+          hostId: HOST_B,
+          tabId: "tab-1",
+        }) as EpicCanvasTileRef,
       }),
       "user",
     );
@@ -1015,4 +1048,104 @@ describe("the prompt box's live browser-tab chip once it is sent", () => {
       "This browser tab is no longer open",
     );
   });
+});
+
+describe("a mention chosen during a markdown file lookup", () => {
+  async function choose(
+    attrs: Record<string, unknown>,
+    read: string | null,
+  ): Promise<void> {
+    if (read === "terminal.list") {
+      authority.collection = listing("complete-fleet", [
+        terminalOn(HOST_B, "term-1"),
+      ]);
+    }
+    if (attrs.contextType === "browser-tab") {
+      openCoordinator(OPEN_TASK, HOST_B).lists([
+        sessionWithTab(HOST_B, OPEN_TASK, "tab-1"),
+      ]);
+    }
+    if (attrs.contextType === "chat" && attrs.epicId === OPEN_TASK) {
+      const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+      if (handle === null) throw new Error("the task is not warm");
+      handle.store.getState().markChatRecordListAuthoritative();
+    }
+    render(
+      <Surroundings links={false}>
+        <TabHostContext value={HOST_A}>
+          <ChatMarkdownLinkProvider tabId={VIEW_TAB} workspaceRoots={["/repo"]}>
+            <AgentReferenceMarkdown
+              isStreaming={false}
+              markdown="[Open app](src/app.tsx)"
+              proseSize="compact"
+              quotable={false}
+              components={null}
+            />
+            {PLAIN(attrs)}
+          </ChatMarkdownLinkProvider>
+        </TabHostContext>
+      </Surroundings>,
+    );
+    if (read !== null) await readsAnswered(read);
+    await userEvent.click(screen.getByRole("link", { name: "Open app" }));
+    await waitFor(() => {
+      expect(
+        messenger.calls.some((call) => call.method === "workspace.readFile"),
+      ).toBe(true);
+    });
+    expect(spies.openTile).not.toHaveBeenCalled();
+    await userEvent.click(chip());
+  }
+
+  it.each([
+    ["artifact", artifact(OPEN_TASK, "art-1"), null, spies.openTaskArtifact],
+    ["terminal", terminal(OPEN_TASK), "terminal.list", spies.openTile],
+    ["browser tab", TAB, null, spies.openTile],
+    [
+      "other task",
+      chat(OTHER_TASK, "chat-9"),
+      "epic.getTaskContexts",
+      spies.openEpicFromList,
+    ],
+    ["chat", chat(OPEN_TASK, "bot"), null, spies.openTaskChat],
+  ] as const)(
+    "keeps the selected %s open when the earlier file is found",
+    async (_kind, attrs, read, open) => {
+      spies.openTaskChat.mockReturnValue(true);
+      await choose(attrs, read);
+      expect(open).toHaveBeenCalledTimes(1);
+      spies.openTile.mockClear();
+
+      fileRead.resolve();
+      await readsAnswered("workspace.readFile");
+
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).not.toHaveBeenCalled();
+      expect(spies.toastError).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["chat", chat(OPEN_TASK, "bot"), null, spies.toastError],
+    ["terminal", terminal(OPEN_TASK), "terminal.list", spies.toast],
+    ["artifact", artifact(OPEN_TASK, "gone"), null, spies.toastError],
+  ] as const)(
+    "keeps the file lookup when the %s refuses to open",
+    async (_kind, attrs, read, notice) => {
+      harness.terminalReachable = false;
+      spies.openTaskChat.mockReturnValue(false);
+      await choose(attrs, read);
+      if (attrs.contextType === "chat")
+        expect(spies.openTaskChat).toHaveBeenCalledTimes(1);
+      expect(notice).toHaveBeenCalledTimes(1);
+      expect(spies.openTile).not.toHaveBeenCalled();
+
+      fileRead.resolve();
+      await readsAnswered("workspace.readFile");
+
+      expect(spies.openTile.mock.calls).toMatchObject([
+        [{ node: { filePath: "src/app.tsx" } }, "user"],
+      ]);
+    },
+  );
 });

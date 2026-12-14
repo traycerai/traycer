@@ -973,7 +973,6 @@ describe("a task the list reads by id", () => {
 
   it("takes the colour its environment's list gives a new factory over the global next one", async () => {
     const unregister = registerTaskListActions({
-      startNewFactory: () => undefined,
       openTask: () => undefined,
       factoryBadgeColor: () => "pink",
       taskEnvironmentId: () => "environment-1",

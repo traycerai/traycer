@@ -721,6 +721,7 @@ export class UndeliveredSendsStore {
         (name) =>
           name.startsWith(HELD_JOURNAL_PREFIX) &&
           name.endsWith(".json") &&
+          !this.options.ledger.clearOwes(name) &&
           this.readJournal(name).kind !== "unreadable",
       );
     try {

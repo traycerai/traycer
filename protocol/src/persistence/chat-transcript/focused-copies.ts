@@ -48,6 +48,7 @@ import { sandboxRefusalCopyFor } from "@traycer/protocol/host/agent/gui/sandbox-
 import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 
 /**
@@ -79,6 +80,8 @@ import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focu
 type Every<T> = { readonly [K in keyof Required<T>]: T[K] };
 
 type UserRecord = Extract<OpenMessage, { readonly role: "user" }>;
+
+type AssistantRecord = Extract<OpenMessage, { readonly role: "assistant" }>;
 
 type ArtifactOperationBlock = Extract<
   OpenContentBlock,
@@ -1616,6 +1619,142 @@ function canvasElementCopy(
     sourceRange: null,
     tid: null,
     textRange,
+  };
+  return copy;
+}
+
+/**
+ * A turn's details, as the bubble's details show them (model, provider,
+ * effort, speed, credential variable, profile and cost), chosen once from
+ * the whole turn the way the app's turn accumulator chooses them
+ * (`addAssistantMessageToAccumulator`): the first record's model, the first
+ * effort, speed and variable any record carries, the turn's profile label as
+ * the app resolves it, and the latest cost. `null` for a turn whose rows show
+ * no details.
+ */
+export interface FocusedTurnDetails {
+  /** The first record's sender: its model id and display name. */
+  readonly agentId: string;
+  readonly displayName: string | null;
+  readonly reasoningEffort: string | null;
+  readonly serviceTier: string | null;
+  readonly envCredentialVar: string | null;
+  /** The account the turn ran on, as its footer names it. */
+  readonly profileLabel: string | null;
+  readonly costUsd: number | null;
+}
+
+/**
+ * A variable name: what `envCredentialVar` is defined to hold, of any length
+ * the record's schema accepts.
+ */
+const ENV_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * An assistant record around the blocks the focused view is sent, or `null`
+ * for one the focused view sends whole:
+ *
+ * - its identity, its turn and its harness (which decides how its errors
+ *   show), always;
+ * - its times: a running turn's record carries its start as its time, which
+ *   a private streaming update moves on the original; a record of no turn
+ *   keeps its own, which names its turn (`ts:`);
+ * - the turn's details only as handed in: every record of a turn carries the
+ *   same, so a change the details do not show leaves its bytes as they were;
+ *   a cost only above zero, as the details show one;
+ * - its blocks as handed in, copied, never shared;
+ * - `null` when its credential variable is not a variable name: the details
+ *   disclose that the sign-in was bypassed by naming it, which only the whole
+ *   row can.
+ *
+ * Its image resolutions are not copied: they serve the recovery replies a
+ * row is sent whole for (`focused-turn.ts`).
+ */
+export function assistantEnvelopeCopy(
+  record: AssistantRecord,
+  blocks: readonly OpenContentBlock[],
+  details: FocusedTurnDetails | null,
+  live: boolean,
+): AssistantRecord | null {
+  const env = details?.envCredentialVar ?? null;
+  if (env !== null && !ENV_VARIABLE_NAME.test(env)) return null;
+  const cost = details?.costUsd ?? null;
+  const label = details?.profileLabel ?? null;
+  const copy: Every<AssistantRecord> = {
+    role: "assistant",
+    messageId: record.messageId,
+    sender: assistantSenderCopy(record.sender, details),
+    blocks: structuredClone([...blocks]),
+    startedAt: record.startedAt,
+    blocksVersion: undefined,
+    timestamp:
+      live && record.turnId !== null && record.startedAt !== null
+        ? record.startedAt
+        : record.timestamp,
+    turnId: record.turnId,
+    usage: cost !== null && cost > 0 ? costUsage(cost) : null,
+    reasoningEffort: details?.reasoningEffort ?? null,
+    serviceTier: details?.serviceTier ?? null,
+    envCredentialVar: env,
+    imageResolutions: [],
+    turnProfile: label === null ? undefined : labelledProfile(label),
+    announcement: undefined,
+    options: undefined,
+    repliesTo: undefined,
+    question: undefined,
+    surface: undefined,
+    feedbackDraft: undefined,
+  };
+  return copy;
+}
+
+type AssistantSender = AssistantRecord["sender"];
+
+/**
+ * An assistant's sender: its harness always, and the turn's model only with
+ * its details. Never its reply routing or the message it answers.
+ */
+function assistantSenderCopy(
+  sender: AssistantSender,
+  details: FocusedTurnDetails | null,
+): AssistantSender {
+  const copy: Every<AssistantSender> = {
+    type: "agent",
+    harnessId: sender.harnessId,
+    agentId: details?.agentId ?? NEUTRAL_ID,
+    displayName: details?.displayName ?? null,
+    reply: noReply(),
+    inReplyTo: null,
+  };
+  return copy;
+}
+
+/** A turn's cost, the one use figure its details show. */
+function costUsage(costUsd: number): TokenUsage {
+  const copy: Every<TokenUsage> = {
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    cacheReadInputTokens: undefined,
+    cacheCreationInputTokens: undefined,
+    contextTokens: undefined,
+    contextWindow: undefined,
+    contextBaselineTokens: undefined,
+    costUsd,
+  };
+  return copy;
+}
+
+type TurnProfile = NonNullable<AssistantRecord["turnProfile"]>;
+
+/**
+ * The profile a turn ran on, as its label alone: the app names a recorded
+ * profile by its label, so the profile's id is never needed.
+ */
+function labelledProfile(label: string): TurnProfile {
+  const copy: Every<TurnProfile> = {
+    profileId: NEUTRAL_ID,
+    labelSnapshot: label,
   };
   return copy;
 }

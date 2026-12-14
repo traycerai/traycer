@@ -91,6 +91,8 @@ async function scrollToMiddleRow(page: Page): Promise<Locator> {
   return page.locator(`${SCROLLER} [data-message-id="${id}"]`);
 }
 
+const TOUCH_LAYER = '[data-testid="courier-touch-layer"]';
+
 /**
  * Presses the bubble's Edit as a person does: on a wide screen the line shows
  * while the pointer is over the bubble, and on a phone a tap on the bubble
@@ -110,7 +112,11 @@ async function pressEdit(page: Page, row: Locator): Promise<void> {
   } else {
     await bubble.hover();
   }
-  await row.getByRole("button", { name: "Edit" }).click();
+  // On a phone the strip is drawn over the list, not inside the row.
+  const edit = touch
+    ? page.locator(TOUCH_LAYER).getByRole("button", { name: "Edit" })
+    : row.getByRole("button", { name: "Edit" });
+  await edit.click();
 }
 
 async function openEditor(page: Page): Promise<Locator> {

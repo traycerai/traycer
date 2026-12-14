@@ -136,6 +136,8 @@ export interface ChatLinkLifecycle {
   readonly isCurrent: (token: number) => boolean;
   /** Reports an async artifact resolve/fallback that produced no open. */
   readonly onAsyncFailure: () => void;
+  /** A required file was absent from every candidate, with no read errors. */
+  readonly onFileMissing?: () => void;
 }
 
 /** Synchronous boolean handler markdown anchors call for a file-shaped link. */
@@ -603,6 +605,32 @@ export function firstEagerlyTrueIndex(
   });
 }
 
+/** Only a complete set of error-free misses can establish absence. A read
+ * error in one root must neither report a failure nor prevent another winning. */
+async function probeWorkspaceFiles(
+  queryClient: QueryClient,
+  client: HostClient<HostRpcRegistry>,
+  hostId: string,
+  candidates: ReadonlyArray<WorkspaceFileRef>,
+): Promise<WorkspaceFileRef | "missing" | "unavailable"> {
+  const lookup = { readFailed: false };
+  const probes = candidates.map((ref) =>
+    fetchWorkspaceFileExists({
+      queryClient,
+      client,
+      hostId,
+      workspacePath: ref.workspacePath,
+      filePath: ref.filePath,
+      onReadError: () => {
+        lookup.readFailed = true;
+      },
+    }),
+  );
+  const index = await firstEagerlyTrueIndex(probes);
+  if (index !== -1) return candidates[index];
+  return lookup.readFailed ? "unavailable" : "missing";
+}
+
 /**
  * Resolves a RELATIVE plain-file link against every one of the chat's bound
  * roots and opens the first one that actually exists. Roots may be unrelated
@@ -642,24 +670,22 @@ function resolveAndOpenRelativeWorkspaceFile(
     lifecycle.onAsyncFailure();
     return Promise.resolve();
   }
-  const probes = candidates.map((ref) =>
-    fetchWorkspaceFileExists({
-      queryClient: deps.queryClient,
-      client: workspaceClient,
-      hostId,
-      workspacePath: ref.workspacePath,
-      filePath: ref.filePath,
-    }),
-  );
-  return firstEagerlyTrueIndex(probes).then((winningIndex) => {
+  return probeWorkspaceFiles(
+    deps.queryClient,
+    workspaceClient,
+    hostId,
+    candidates,
+  ).then((result) => {
     if (lifecycle.isDisposed()) return;
     if (!lifecycle.isCurrent(target.clickToken)) return;
-    if (winningIndex === -1) {
-      lifecycle.onAsyncFailure();
+    if (typeof result === "string") {
+      if (link.mustExist && result === "missing" && lifecycle.onFileMissing)
+        lifecycle.onFileMissing();
+      else lifecycle.onAsyncFailure();
       return;
     }
     openResolvedWorkspaceTarget(deps, lifecycle, link, {
-      ref: candidates[winningIndex],
+      ref: result,
       clickToken: target.clickToken,
     });
   });
@@ -779,23 +805,28 @@ function resolveAndOpenAbsoluteWorkspaceFile(
     openDirectFallback();
     return Promise.resolve();
   }
-  const probes = candidates.map((ref) =>
-    fetchWorkspaceFileExists({
-      queryClient: deps.queryClient,
-      client: workspaceClient,
-      hostId,
-      workspacePath: ref.workspacePath,
-      filePath: ref.filePath,
-    }),
-  );
-  return firstEagerlyTrueIndex(probes).then((winningIndex) => {
+  return probeWorkspaceFiles(
+    deps.queryClient,
+    workspaceClient,
+    hostId,
+    candidates,
+  ).then((result) => {
     if (lifecycle.isDisposed()) return;
     if (!lifecycle.isCurrent(target.clickToken)) return;
-    if (winningIndex !== -1) {
+    if (typeof result !== "string") {
       openResolvedWorkspaceTarget(deps, lifecycle, link, {
-        ref: candidates[winningIndex],
+        ref: result,
         clickToken: target.clickToken,
       });
+      return;
+    }
+    if (
+      link.mustExist &&
+      result === "missing" &&
+      lifecycle.onFileMissing &&
+      artifactEpicIdFromLinkPath(directoryIndexPath) === null
+    ) {
+      lifecycle.onFileMissing();
       return;
     }
     resolveArtifactShapedFallback(deps, lifecycle, {

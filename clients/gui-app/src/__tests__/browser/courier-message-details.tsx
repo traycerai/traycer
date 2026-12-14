@@ -8,6 +8,7 @@ import {
   CourierChatScopeContext,
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
+import { CourierTouchLayer } from "@/components/courier/courier-touch-actions";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { A2AOpenStoreProvider } from "@/stores/chats/a2a-open-store";
 import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
@@ -223,10 +224,12 @@ export function DetailsFixture(): ReactNode {
                     <ChatFindForceStoreProvider
                       tileInstanceId={TILE_INSTANCE_ID}
                     >
-                      <div className="flex h-safe-dvh w-full flex-col justify-center bg-background p-4 text-foreground">
-                        <TabHostProvider hostId={HOST_ID}>
-                          <Bubble />
-                        </TabHostProvider>
+                      <div className="relative flex h-safe-dvh w-full flex-col justify-center bg-background p-4 text-foreground">
+                        <CourierTouchLayer>
+                          <TabHostProvider hostId={HOST_ID}>
+                            <Bubble />
+                          </TabHostProvider>
+                        </CourierTouchLayer>
                       </div>
                     </ChatFindForceStoreProvider>
                   </A2AOpenStoreProvider>
