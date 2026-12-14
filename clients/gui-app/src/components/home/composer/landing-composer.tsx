@@ -197,7 +197,11 @@ import type { PreparedDesktopLandingSource } from "@/components/home/hooks/deskt
 import type { GuardedDraftSnapshotLease } from "@/lib/drafts/guarded-draft-snapshot-lease";
 import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { pendingSendLosesDisplayText, pendingSendLosesInlineImage, stagedChatAgentReadiness } from "@/lib/sandboxes/pending-sandbox-send";
-import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
+import {
+  captureDesktopStagedLandingRemovalCapability,
+  desktopPendingLandingReturn,
+  desktopUndeliveredSends,
+} from "@/lib/persist/undelivered-sends-port";
 import {
   buildChatRunSettings,
   permissionFromChatRunSettings,
@@ -1637,6 +1641,13 @@ function ComputerLandingComposer(
             if (sourceId === null || account === null || scope === null || pressedSource === null ||
                 pressedSource.token === null || pressedSource.draftId !== sourceId || !sourceAtPressCurrent() ||
                 stagedIssueOwners.current.get(pressedSource.runtime) !== pressedSource.token) return false;
+            // Without main's source removal the handoff cannot take the
+            // message; say so rather than leave the press with no answer.
+            if (captureDesktopStagedLandingRemovalCapability()?.() !== true || desktopPendingLandingReturn() === null) {
+              if (stillCurrent())
+                raiseHostNotice({ kind: "refused", message: "Message not sent. Try again.", action: null });
+              return false;
+            }
             const sourceRuntime = pressedSource.runtime;
             desktopSource = prepareDesktopLandingSource({
               draftId: sourceId, runtime: sourceRuntime, accountId: account, command,
