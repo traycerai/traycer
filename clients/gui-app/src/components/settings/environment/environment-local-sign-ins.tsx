@@ -171,11 +171,14 @@ function EnvironmentLocalSignInRow(props: {
     if (signIn) {
       return (
         <DropdownMenuItem
+          className="flex-wrap"
           disabled={computer.offline}
           onSelect={() => props.onSignIn(computer.hostId)}
         >
           {label}
-          <span className="shrink-0 text-ui-xs">{title}</span>
+          <span className="max-w-full shrink-0 wrap-anywhere text-ui-xs">
+            {title}
+          </span>
         </DropdownMenuItem>
       );
     }
@@ -196,10 +199,11 @@ function EnvironmentLocalSignInRow(props: {
           type="button"
           variant="outline"
           size="sm"
+          className="h-auto min-h-7 max-w-full whitespace-normal"
           disabled={computer.offline}
           onClick={() => props.onSignIn(computer.hostId)}
         >
-          {title}
+          <span className="min-w-0 py-0.5 wrap-anywhere">{title}</span>
         </Button>
       ) : null}
     </div>
@@ -213,7 +217,7 @@ function LocalSignInLabel(props: {
   const { row, enabled } = props;
   const { computer, profile } = row;
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-2">
+    <span className="flex min-w-0 flex-auto items-center gap-2">
       {profile === null ? null : (
         <AccentDot
           profileId={profile.profileId}
@@ -226,7 +230,7 @@ function LocalSignInLabel(props: {
       )}
       <span className="flex min-w-0 flex-1 flex-col text-left">
         <span className="wrap-anywhere">{localSignInName(row)}</span>
-        <span className="text-ui-xs text-muted-foreground">
+        <span className="wrap-anywhere text-ui-xs text-muted-foreground">
           {computer.name}
           {computer.offline ? " · Offline" : ""}
           {enabled ? "" : " · Off"}
