@@ -105,6 +105,7 @@ interface MountedDocument extends ShadowRenderedDocument {
 
 export interface ShadowDocumentViewerProps extends DocumentViewerProps {
   readonly renderer: ShadowDocumentRenderer;
+  readonly onWrapper?: (wrapper: HTMLElement | null) => void;
 }
 
 function resolveSlideTargetPage(
@@ -130,7 +131,7 @@ export function ShadowDocumentViewer(
 
 /** One document owns its controls, DOM and renderer resources. */
 function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
-  const { renderer } = props;
+  const { renderer, onWrapper } = props;
   const openLink = useOpenLink();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -325,6 +326,7 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
       });
       resizeObserver.observe(container);
       setDocumentReady(true);
+      onWrapper?.(rendered.wrapper);
     };
 
     open().catch((error: unknown) => {
@@ -345,8 +347,9 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
       renderedRef.current?.find.dispose();
       renderedRef.current?.dispose?.();
       renderedRef.current = null;
+      onWrapper?.(null);
     };
-  }, [props.url, renderer, applyFitWidth]);
+  }, [props.url, renderer, applyFitWidth, onWrapper]);
 
   const zoomBy = useCallback(
     (factor: number) => {

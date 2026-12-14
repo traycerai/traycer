@@ -4,10 +4,18 @@
  * built node by node inside a shadow root, deck text can never become markup,
  * embedded images (SVG included) only ever appear as `<img src="blob:...">`,
  * links route through the app's link policy or the slide navigator, and every
- * blob URL is revoked on unmount. Only `fetch`, `ResizeObserver`, the blob URL
- * functions and the CSS Custom Highlight API are faked - jsdom has none.
+ * blob URL is revoked on unmount. Comment submission runs through the real
+ * composer and a fake host transport.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -16,7 +24,28 @@ import {
   screen,
   type RenderResult,
   waitFor,
+  within,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { epicCreateCommentThreadV12 } from "@traycer/protocol/host/epic/contracts";
+import type { HostRpcRegistry } from "@/lib/host";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  composerEditorAt,
+  typeIntoEditor,
+} from "@/components/comments/__tests__/comment-submit-test-support";
 import { strToU8, zipSync } from "fflate";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import type { OpenLink } from "@/lib/links/open-link";
@@ -43,6 +72,41 @@ vi.mock("@/lib/links/open-link", () => ({
 }));
 
 import PptxPreview from "../pptx-preview";
+import { PresentationCommentContext } from "../pptx-comment-context";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
+
+const comments = vi.hoisted(() => ({
+  client: null as HostClient<HostRpcRegistry> | null,
+  scope: {
+    epicId: "epic",
+    artifactId: "deck",
+    tileId: "tile",
+    viewTabId: "tab",
+    sha256: "a".repeat(64),
+  },
+  threads: [
+    {
+      threadId: "saved",
+      resolved: false,
+      data: {
+        anchorKind: "element",
+        artboard: "Slide 1",
+        elementId: "a".repeat(64) + ":2",
+        label: "Title",
+      },
+    },
+  ],
+}));
+vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
+  useFrameCommentThreads: () => comments.threads,
+}));
+vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
+  useFrameCommentsEnabled: () => true,
+}));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => comments.client,
+}));
 import {
   BASE_DECK,
   BASE_SLIDE,
@@ -227,6 +291,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAnchoredDraftStore.getState().clearDrafts();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -300,6 +365,126 @@ describe("<PptxPreview />", () => {
 
     // "ne" + "edle ..." on slide 2 spans two runs; slide 3 has it in one.
     expect(screen.getByText("1 / 2")).toBeTruthy();
+  });
+
+  it("posts on linked text, restores keyboard focus on Escape, and opens a pinned thread", async () => {
+    stubFetchWith(buildPptx(DECK));
+    const scope = comments.scope;
+    const createThread = vi.fn(() => ({ threadId: "posted" }));
+    const host = createKeyedLostAnswerHost("pool", () => ({
+      "epic.createCommentThread": createThread,
+      "epic.listCollaborators": () => ({
+        collaborators: [],
+        collaboratorsAvailable: true,
+      }),
+    }));
+    const queryClient = new QueryClient();
+    const session = openStoreForTest({
+      epicId: scope.epicId,
+      userId: "viewer",
+      factories: {
+        laneSelection: null,
+        streamClientFactory: () => ({
+          applyUpdate: () => undefined,
+          awareness: () => undefined,
+          applyArtifactRoomUpdate: () => undefined,
+          artifactRoomAwareness: () => undefined,
+          retryMigration: () => undefined,
+          close: () => undefined,
+        }),
+      },
+      writeCommand: null,
+    });
+    mountTestSelectionAuthority({ hosts: [], pool: "ready" });
+    recordNegotiatedHostManifest(POOL_HOST_ID, {
+      "epic.createCommentThread": epicCreateCommentThreadV12.schemaVersion,
+    });
+    const previousAuth = useAuthStore.getState();
+    const previousThreads = useCommentThreadsStore.getState();
+    const previousPanels = useLeftPanelStore.getState();
+    onTestFinished(() => {
+      cleanup();
+      comments.client = null;
+      session.dispose();
+      host.dispose();
+      queryClient.clear();
+      resetNegotiatedManifests();
+      useAuthStore.setState(previousAuth);
+      useCommentThreadsStore.setState(previousThreads);
+      useLeftPanelStore.setState(previousPanels);
+    });
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "viewer", userName: "Viewer", email: "viewer@example.test" },
+        { userId: "viewer", username: "viewer" },
+        [],
+      );
+    comments.client = host.requester;
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext value={session}>
+          <PresentationCommentContext value={scope}>
+            <PptxPreview {...baseProps({})} />
+          </PresentationCommentContext>
+        </EpicSessionContext>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Comments, 1 open" }),
+    );
+    const link = shadowRootOf().querySelector("a[href]");
+    const node = link?.closest<HTMLElement>(".pptx-el");
+    if (!link || !node) throw new Error("Expected linked shape");
+    act(() => node.focus());
+    fireEvent.keyDown(node, { key: "Enter" });
+    const draft = screen.getByRole("dialog", { name: "New comment" });
+    act(() => composerEditorAt(0).view.dom.focus());
+    fireEvent.keyDown(draft, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "New comment" })).toBeNull();
+    expect(shadowRootOf().activeElement).toBe(node);
+
+    fireEvent.click(link);
+    expect(state.openLink).not.toHaveBeenCalled();
+    const reopened = screen.getByRole("dialog", { name: "New comment" });
+    expect(
+      within(reopened).getByText("Slide 1 · Open the report"),
+    ).toBeTruthy();
+    typeIntoEditor(composerEditorAt(0), "Please review the report");
+    fireEvent.click(within(reopened).getByRole("button", { name: /^Comment/ }));
+    await waitFor(() => {
+      expect(
+        useCommentThreadsStore.getState().activeByEpicId[scope.epicId],
+      ).toBe("posted");
+    });
+    expect(createThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        artifactId: "deck",
+        artifactType: "file",
+        anchor: {
+          kind: "element",
+          artboard: "Slide 1",
+          elementId: scope.sha256 + ":2",
+          label: "Slide 1 · Open the report",
+        },
+      }),
+    );
+    const pin = node.querySelector("button");
+    if (pin === null) throw new Error("Expected a comment pin");
+    const scroll = vi.fn();
+    node.scrollIntoView = scroll;
+    fireEvent.click(pin);
+    expect(useCommentThreadsStore.getState().activeByEpicId[scope.epicId]).toBe(
+      "saved",
+    );
+    expect(useLeftPanelStore.getState().getActivePanelId(scope.viewTabId)).toBe(
+      "comments",
+    );
+    scroll.mockClear();
+    act(() => {
+      revealCommentThreadAnchor(scope.epicId, scope.artifactId, "saved");
+    });
+    expect(scroll).toHaveBeenCalled();
   });
 
   it("opens an external hyperlink through the markdown link policy", async () => {
