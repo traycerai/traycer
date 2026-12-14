@@ -1,22 +1,12 @@
 import type { ReactNode } from "react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
-import type {
-  ProviderNativeScope,
-  ProviderSkill,
-} from "@traycer/protocol/host/provider-native-schemas";
+import type { ProviderNativeScope } from "@traycer/protocol/host/provider-native-schemas";
 import { useHostQueriesWithResponseMap } from "@/hooks/host/use-host-queries";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
-import { useProvidersSkillsList } from "@/hooks/providers/use-providers-skills-list-query";
-import {
-  mapProvidersListToMcpServers,
-  mapProvidersListToSkills,
-} from "@/hooks/providers/native-response-map";
+import { mapProvidersListToMcpServers } from "@/hooks/providers/native-response-map";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
-import {
-  nativeMcpListParams,
-  nativeSkillsListParams,
-} from "@/lib/query-keys/providers-native-query-keys";
+import { nativeMcpListParams } from "@/lib/query-keys/providers-native-query-keys";
 import type { McpScopeTarget } from "@/components/settings/panels/provider-mcp-scope-picker";
 import { useProviderNativeScope } from "@/components/settings/panels/use-provider-native-scope";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
@@ -52,12 +42,9 @@ interface HostEntry {
 
 /**
  * The provider's global settings, then each project and worktree this client
- * opened on the viewing host, as far as the provider lists `kind` there.
+ * opened on the viewing host, as far as the provider lists MCP servers there.
  */
-function useHostPlaces(
-  kind: "mcp" | "skills",
-  providerId: ProviderId,
-): readonly HostPlace[] {
+function useHostPlaces(providerId: ProviderId): readonly HostPlace[] {
   const scope = useTeamViewingHost();
   const catalog = useProvidersListForClient(scope.client, {
     enabled: scope.client !== null,
@@ -66,9 +53,8 @@ function useHostPlaces(
   const capabilities = catalog.data?.providers.find(
     (state) => state.providerId === providerId,
   )?.nativeCapabilities;
-  const listScopes: readonly ProviderNativeScope[] = (kind === "mcp"
-    ? capabilities?.mcp?.actionScopes.list
-    : capabilities?.skills?.actionScopes.list) ?? ["global"];
+  const listScopes: readonly ProviderNativeScope[] = capabilities?.mcp
+    ?.actionScopes.list ?? ["global"];
   const { targets } = useProviderNativeScope(listScopes);
   if (providerId === "antigravity") return [];
   const global: readonly HostPlace[] = listScopes.includes("global")
@@ -85,12 +71,11 @@ function placeKey(place: HostPlace): string {
 }
 
 /**
- * The card under a provider's MCP or Skills tab: what the provider holds on
- * the viewing host by itself, with its location and an Add action for MCP.
- * Drawn only when there is something.
+ * The card under a provider's MCP tab: what the provider holds on the viewing
+ * host by itself, with its location and an Add action. Drawn only when there
+ * is something.
  */
 function OnHostOnlyCard(props: {
-  readonly entryKind: "mcp" | "skills";
   readonly providerId: ProviderId;
   readonly entries: readonly HostEntry[];
 }): ReactNode {
@@ -116,24 +101,17 @@ function OnHostOnlyCard(props: {
             <div className="min-w-0">
               <div className="truncate text-ui-sm">{entry.name}</div>
               <div className="truncate text-ui-xs text-muted-foreground">
-                {props.entryKind === "skills"
-                  ? "folder on this computer"
-                  : onHostScopePhrase(entry.place.target)}
-                {props.entryKind === "skills" && entry.place.target !== null
-                  ? ` · ${onHostScopePhrase(entry.place.target)}`
-                  : null}
+                {onHostScopePhrase(entry.place.target)}
               </div>
             </div>
-            {props.entryKind === "mcp" ? (
-              <AddToConfigurationButton
-                entryKind="mcp"
-                providerId={props.providerId}
-                scope={entry.place.scope}
-                workspaceRoot={entry.place.target?.path ?? null}
-                name={entry.name}
-                configurationName={name}
-              />
-            ) : null}
+            <AddToConfigurationButton
+              entryKind="mcp"
+              providerId={props.providerId}
+              scope={entry.place.scope}
+              workspaceRoot={entry.place.target?.path ?? null}
+              name={entry.name}
+              configurationName={name}
+            />
           </li>
         ))}
       </ul>
@@ -150,7 +128,7 @@ export function OnHostOnlyServers(props: {
   readonly providerId: ProviderId;
   readonly environmentNames: readonly string[];
 }): ReactNode {
-  const places = useHostPlaces("mcp", props.providerId);
+  const places = useHostPlaces(props.providerId);
   const entries = useHostQueriesWithResponseMap<
     HostRpcRegistry,
     "providers.list",
@@ -184,13 +162,7 @@ export function OnHostOnlyServers(props: {
           .map((serverName) => ({ name: serverName, place }));
       }),
   });
-  return (
-    <OnHostOnlyCard
-      entryKind="mcp"
-      providerId={props.providerId}
-      entries={entries}
-    />
-  );
+  return <OnHostOnlyCard providerId={props.providerId} entries={entries} />;
 }
 
 /** The servers the providers hold by themselves, and the first that holds one. */
@@ -276,83 +248,5 @@ export function OnHostOnlyServersLine(props: {
         {onHostOnlyServersLink(found.count, providerDisplayName(providerId))}
       </Button>
     </p>
-  );
-}
-
-/** A skills list's on-host names: a name in both folders is one entry. */
-function onHostSkillNames(skills: readonly ProviderSkill[]): readonly string[] {
-  return [
-    ...new Set(
-      skills
-        .filter(
-          (skill) => skill.source === "provider" || skill.source === "shared",
-        )
-        .map((skill) => skill.name),
-    ),
-  ];
-}
-
-/**
- * The skills this provider holds in its own and the shared folders on the
- * viewing host. One whose name the configuration holds is not listed: the
- * configuration's copy is the one above. The global read refreshes itself, so
- * a skill a tool adds there shows; the projects' reads do not.
- */
-export function OnHostOnlySkills(props: {
-  readonly providerId: ProviderId;
-  readonly environmentNames: readonly string[];
-}): ReactNode {
-  const places = useHostPlaces("skills", props.providerId);
-  const globalPlace = places.find((place) => place.target === null) ?? null;
-  const projectPlaces = places.filter((place) => place.target !== null);
-  const global = useProvidersSkillsList({
-    providerId: props.providerId,
-    scope: "global",
-    workspaceRoot: null,
-    enabled: globalPlace !== null,
-  });
-  const projectEntries = useHostQueriesWithResponseMap<
-    HostRpcRegistry,
-    "providers.list",
-    readonly string[],
-    readonly HostEntry[]
-  >({
-    client: useHostClient(),
-    cacheKeyIdentity: "on-host-skills",
-    requests: projectPlaces.map((place) => ({
-      method: "providers.list",
-      params: nativeSkillsListParams({
-        providerId: props.providerId,
-        scope: place.scope,
-        workspaceRoot: place.target?.path ?? null,
-      }),
-    })),
-    options: { staleTime: 30_000, poll: false },
-    mapResponse: ({ response }) =>
-      onHostSkillNames(mapProvidersListToSkills({ response }).skills),
-    combine: (results) =>
-      results.flatMap((result, index) => {
-        const place = projectPlaces[index];
-        return (result.data ?? []).map((skillName) => ({
-          name: skillName,
-          place,
-        }));
-      }),
-  });
-  const globalEntries: readonly HostEntry[] =
-    globalPlace === null
-      ? []
-      : onHostSkillNames(global.data?.skills ?? []).map((skillName) => ({
-          name: skillName,
-          place: globalPlace,
-        }));
-  return (
-    <OnHostOnlyCard
-      entryKind="skills"
-      providerId={props.providerId}
-      entries={[...globalEntries, ...projectEntries].filter(
-        (entry) => !props.environmentNames.includes(entry.name),
-      )}
-    />
   );
 }

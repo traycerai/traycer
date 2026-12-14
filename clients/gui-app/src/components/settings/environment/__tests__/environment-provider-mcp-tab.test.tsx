@@ -22,7 +22,6 @@ import {
   hostMcpServer,
   hostPlaceKey,
   nativeScopeTargets,
-  projectScopedProviderState,
   negotiateMethods,
   providerState,
   reachableHost,
@@ -110,9 +109,7 @@ function handlers(options: {
     "providers.list": (request) =>
       request.native === null
         ? {
-            providers: [
-              providerState("claude-code", { mcp: true, skills: false }),
-            ],
+            providers: [providerState("claude-code", ["global"])],
             native: null,
           }
         : {
@@ -445,7 +442,7 @@ describe("A provider's MCP tab on Personal or a team", () => {
       "providers.list": (request) =>
         request.native === null
           ? {
-              providers: [projectScopedProviderState("claude-code")],
+              providers: [providerState("claude-code", ["global", "project"])],
               native: null,
             }
           : {

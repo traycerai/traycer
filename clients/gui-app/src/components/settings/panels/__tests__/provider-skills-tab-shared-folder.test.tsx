@@ -1,7 +1,4 @@
-import type {
-  ProviderNativeScope,
-  ProviderSkill,
-} from "@traycer/protocol/host/provider-native-schemas";
+import type { ProviderSkill } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import {
   cleanup,
@@ -12,41 +9,24 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 const shared = vi.hoisted(() => ({
   hostRunsEnvironments: true as boolean | null,
   skills: [] as ProviderSkill[],
-  scope: "global" as ProviderNativeScope,
-  promotions: [] as Array<{ scope: string; name: string }>,
-  importTargets: [] as unknown[],
-  served: { environmentId: "env_me", name: "Personal", team: false } as {
-    environmentId: string;
-    name: string;
-    team: boolean;
-  } | null,
 }));
 
 vi.mock("../use-skill-environment-route", () => ({
   useSkillEnvironmentRoute: () => ({
     hostRunsEnvironments: shared.hostRunsEnvironments,
-    served: shared.served,
-    hostClient: null,
-    writing: false,
-    write: () => Promise.resolve(null),
   }),
-}));
-vi.mock("@/hooks/environment/use-served-environment-row", () => ({
-  useMayChangeServedEnvironment: () => true,
 }));
 
 vi.mock("@/components/settings/panels/use-provider-native-scope", async () => {
   const { GLOBAL_ONLY_NATIVE_SCOPE } =
     await import("@/components/settings/panels/__tests__/provider-native-scope-test-mocks");
   return {
-    useProviderNativeScope: () => ({
-      ...GLOBAL_ONLY_NATIVE_SCOPE,
-      effectiveScope: shared.scope,
-    }),
+    useProviderNativeScope: () => GLOBAL_ONLY_NATIVE_SCOPE,
   };
 });
 vi.mock("@/hooks/providers/use-providers-skills-list-query", () => ({
@@ -81,30 +61,6 @@ vi.mock("@/hooks/workspace/use-read-file-query", () => ({
     error: null,
   }),
 }));
-vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
-  useHostNegotiatedMethodVersion: () => ({ major: 1, minor: 3 }),
-}));
-vi.mock("@/hooks/providers/use-providers-promote-to-personal-mutation", () => ({
-  useProvidersPromoteToPersonal: () => ({
-    isPending: false,
-    mutate: (request: { scope: string; name: string }) => {
-      shared.promotions.push({ scope: request.scope, name: request.name });
-    },
-  }),
-}));
-vi.mock(
-  "@/components/settings/environment/configuration-source-boundary",
-  () => ({
-    ConfigurationSourceBoundary: (props: {
-      target: unknown;
-      children: React.ReactNode;
-    }) => {
-      shared.importTargets.push(props.target);
-      return props.children;
-    },
-  }),
-);
-
 const HAND_PLACED: ProviderSkill = {
   name: "hand-placed",
   description: null,
@@ -131,14 +87,14 @@ function state(): ProviderCliState {
       plugins: null,
       skills: {
         actionScopes: {
-          list: ["global", "project"],
-          add: ["global", "project"],
-          create: ["global", "project"],
-          import: ["global", "project"],
-          remove: ["global", "project"],
-          inspect: ["global", "project"],
-          edit: ["global", "project"],
-          update: ["global", "project"],
+          list: ["global"],
+          add: ["global"],
+          create: ["global"],
+          import: ["global"],
+          remove: ["global"],
+          inspect: ["global"],
+          edit: ["global"],
+          update: ["global"],
         },
       },
       modelProviders: null,
@@ -159,14 +115,13 @@ function state(): ProviderCliState {
 
 beforeEach(() => {
   shared.hostRunsEnvironments = true;
-  shared.importTargets = [];
-  shared.served = { environmentId: "env_me", name: "Personal", team: false };
   shared.skills = [HAND_PLACED, OWN];
-  shared.scope = "global";
-  shared.promotions = [];
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useSettingsEnvironmentPickStore.setState({ pick: null });
+});
 
 function openRow(name: string): HTMLElement {
   fireEvent.click(screen.getByRole("button", { name }));
@@ -174,36 +129,6 @@ function openRow(name: string): HTMLElement {
 }
 
 describe("a shared folder's skill on a host that runs environments", () => {
-  it("keeps the Shared badge without an add action", () => {
-    render(<ProviderSkillsTab state={state()} />);
-    expect(
-      screen.getByRole("button", { name: "Open hand-placed (Shared)" }),
-    ).toBeDefined();
-    expect(
-      screen.queryByRole("button", { name: "Add to Personal" }),
-    ).toBeNull();
-  });
-
-  it("offers no promote at project scope, which the host refuses", () => {
-    shared.scope = "project";
-
-    render(<ProviderSkillsTab state={state()} />);
-
-    expect(
-      screen.queryByRole("button", { name: "Add to Personal" }),
-    ).toBeNull();
-  });
-
-  it("names no destination in the reason at project scope, where there is no promote", () => {
-    shared.scope = "project";
-
-    render(<ProviderSkillsTab state={state()} />);
-
-    const dialog = within(openRow("Open hand-placed (Shared)"));
-    expect(dialog.getByText(/whatever put it there\.$/)).toBeDefined();
-    expect(dialog.queryByText(/or add it to/)).toBeNull();
-  });
-
   it("offers no edit, update or remove, and says what to do instead", () => {
     render(<ProviderSkillsTab state={state()} />);
 
@@ -217,17 +142,27 @@ describe("a shared folder's skill on a host that runs environments", () => {
     expect(dialog.getByText(/Traycer reads this folder/)).toBeDefined();
   });
 
-  it("leaves a provider's own skill its edit and remove, and no promote", () => {
+  it("leaves a provider's own skill its edit and remove", () => {
     shared.skills = [OWN];
 
     render(<ProviderSkillsTab state={state()} />);
 
-    expect(
-      screen.queryByRole("button", { name: "Add to Personal" }),
-    ).toBeNull();
-    const dialog = within(openRow("Open own (Cursor only)"));
+    const dialog = within(openRow("Open own (Cursor)"));
+    expect(dialog.getByText("Cursor")).toBeDefined();
     expect(dialog.getByRole("button", { name: "Edit" })).toBeDefined();
     expect(dialog.getByRole("button", { name: "Remove" })).toBeDefined();
+  });
+});
+
+describe("a shared folder's skill under Personal", () => {
+  it("shows its path and no sentence about managing it elsewhere", () => {
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    render(<ProviderSkillsTab state={state()} />);
+
+    const dialog = within(openRow("Open hand-placed (Shared)"));
+
+    expect(dialog.getByText(HAND_PLACED.path)).toBeDefined();
+    expect(dialog.queryByText(/Traycer reads this folder/)).toBeNull();
   });
 });
 
@@ -239,9 +174,6 @@ describe("a shared folder's skill on a host from before environments", () => {
   it("keeps its edit and remove, and the composer offers today's Every provider", () => {
     render(<ProviderSkillsTab state={state()} />);
 
-    expect(
-      screen.queryByRole("button", { name: "Add to Personal" }),
-    ).toBeNull();
     const dialog = within(openRow("Open hand-placed (Shared)"));
     expect(dialog.getByRole("button", { name: "Edit" })).toBeDefined();
     expect(dialog.getByRole("button", { name: "Remove" })).toBeDefined();
@@ -257,15 +189,11 @@ describe("a shared folder's skill on a host from before environments", () => {
 describe("a shared folder's skill on a host not yet known", () => {
   beforeEach(() => {
     shared.hostRunsEnvironments = null;
-    shared.served = null;
   });
 
-  it("offers no promote, and the composer offers a single audience: no Every provider and no environment", () => {
+  it("offers a composer with a single audience: no Every provider and no environment", () => {
     render(<ProviderSkillsTab state={state()} />);
 
-    expect(
-      screen.queryByRole("button", { name: "Add to Personal" }),
-    ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Add skill" }));
 
     expect(screen.getByRole("dialog")).toBeDefined();

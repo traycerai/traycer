@@ -623,7 +623,6 @@ describe("<AllowedTab />", () => {
       fireEvent.click(button);
       expect(page.removes).toEqual([]);
     });
-
     it("shows no removed note, and re-reads the list, when the host says nothing was removed", async () => {
       const page = renderPage({
         negotiated: BOTH_METHODS,
