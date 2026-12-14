@@ -2086,23 +2086,33 @@ describe("<SideTabStrip />", () => {
   });
 
   it("keeps the expanded strip wide enough for the title row only when it owns the title bar", async () => {
-    const titleRowFloor =
-      "wco:min-w-[calc(var(--window-leading-inset)_+_max(230px,_12.875rem_+_24px))]";
+    // The traffic lights' inset while the window shows them, the row's own
+    // 0.5rem in full screen.
+    const titleRowFloors = [
+      "min-w-[calc(0.5rem_+_max(230px,_12.875rem_+_24px))]",
+      "wco:min-w-[calc(var(--window-leading-inset)_+_max(230px,_12.875rem_+_24px))]",
+    ];
     const owning = await renderStrip("/", {
       ...LEFT_STRIP,
       ownsTitleBar: true,
     });
-    expect(owning.className).toContain(titleRowFloor);
+    for (const floor of titleRowFloors) {
+      expect(owning.className).toContain(floor);
+    }
     expect(owning.className).toContain("max-w-[40vw]");
     cleanup();
 
     const notOwning = await renderStrip("/", LEFT_STRIP);
-    expect(notOwning.className).not.toContain(titleRowFloor);
+    for (const floor of titleRowFloors) {
+      expect(notOwning.className).not.toContain(floor);
+    }
     cleanup();
 
     useSideTabStripStore.setState({ collapsed: true });
     const rail = await renderStrip("/", { ...LEFT_STRIP, ownsTitleBar: true });
-    expect(rail.className).not.toContain(titleRowFloor);
+    for (const floor of titleRowFloors) {
+      expect(rail.className).not.toContain(floor);
+    }
     expect(rail.className).not.toContain("max-w-[40vw]");
   });
 

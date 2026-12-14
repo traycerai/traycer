@@ -376,8 +376,9 @@ test("side tabs in a browser window start the content at the top, and nothing co
 // The task list's controls: the environment switcher alone at the start, then
 // back, forward, the bell, History and "Hide the task list" last at the end,
 // in one row, the end group wrapping onto a row of its own when the list is
-// too narrow. The switcher is a quiet label where that fits, else an icon like
-// the bell's. Under a macOS title band the band keeps its height and is never
+// too narrow. The switcher is an icon like the bell's, with a count beside it
+// when some environments are ticked, and boxed only on the row the end group
+// wrapped away from. Under a macOS title band the band keeps its height and is never
 // narrower than 312px, where the icon (with a count) always fits beside the end
 // group with 24px left to drag by. A list of one section also has that
 // section's "+": where it does not fit beside the icon, it is alone in the row
@@ -486,10 +487,11 @@ function intersects(a: Box, b: Box): boolean {
 }
 
 /**
- * What the switcher is on each of the next `frames` frames: its form ("text"
- * or "icon") in the title band, "split" when it is the band's icon and the
- * lone section's "+" is alone in the row below, "below" when it is boxed in
- * the row below the band, anything else when it is in neither place or both.
+ * What the switcher is on each of the next `frames` frames: "icon" in the title
+ * band or the plain row, "split" when it is the band's icon and the lone
+ * section's "+" is alone in the row below, "boxed" in the plain row's wrapped
+ * first line, "below" when it is boxed in the row below the band, "both" when
+ * it is in the band and the row below.
  */
 function topArrangements(page: Page, frames: number): Promise<string[]> {
   return page.evaluate(async (count) => {
@@ -512,9 +514,9 @@ function topArrangements(page: Page, frames: number): Promise<string[]> {
           '[data-testid="side-strip-list-controls-below-band"] [data-testid="task-list-switcher-row-new"]',
         ) !== null;
       const form = switcher?.getAttribute("data-form") ?? "none";
-      if (inBand === below) seen.push("neither or both");
-      else if (below) seen.push(form === "boxed" ? "below" : `${form} below`);
-      else if (form === "icon" && plusBelow) seen.push("split");
+      if (inBand && below) seen.push("both");
+      else if (below) seen.push("below");
+      else if (inBand && form === "icon" && plusBelow) seen.push("split");
       else seen.push(form);
     }
     return seen;
@@ -526,13 +528,25 @@ function steady(count: number, arrangement: string): string[] {
   return Array.from({ length: count }, () => arrangement);
 }
 
-/** Opens a macOS-banded list and its open tasks, `tabs` of them. */
-async function openMacList(
+/** Where the list is: under a macOS title band, in full screen, or with no band. */
+type Layout = "band" | "fullscreen" | "plain";
+
+/**
+ * Opens the list and its open tasks, `tabs` of them, in `layout`. Full
+ * screen is the band's list with the window's controls hidden: the `wco`
+ * class leaves <html>, as it does when they hide.
+ */
+async function openLayout(
   page: Page,
+  layout: Layout,
   query: string,
   tabs: number,
 ): Promise<void> {
-  await open(page, `placement=left&wco=mac&account=1&history=1${query}`);
+  const base =
+    layout === "plain"
+      ? "placement=left&account=1&history=1"
+      : "placement=left&wco=mac&account=1&history=1";
+  await open(page, `${base}${query}`);
   if (tabs > 0) {
     await page.evaluate((count) => {
       window.__appColumnTopProbe?.openTabs(count);
@@ -542,6 +556,24 @@ async function openMacList(
     ).toBeAttached();
   }
   await expect(topControls(page).toggle).toBeVisible();
+  if (layout === "fullscreen") {
+    await page.evaluate(() => {
+      document.documentElement.classList.remove("wco");
+    });
+    await nextFrames(page, 2);
+  }
+}
+
+function openMacList(page: Page, query: string, tabs: number): Promise<void> {
+  return openLayout(page, "band", query, tabs);
+}
+
+function nextFrames(page: Page, count: number): Promise<void> {
+  return page.evaluate(async (frames) => {
+    for (let frame = 0; frame < frames; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+  }, count);
 }
 
 const SEVERAL_SECTIONS = "";
@@ -549,16 +581,25 @@ const ONE_SECTION = "&host=1&listing=1&ticked=personal";
 const SOME_TICKED = "&host=1&listing=1&ticked=pair";
 
 /**
- * The width at which the band's switcher stops taking `form`, found from the
- * gap, which shrinks pixel for pixel with the list while the form is drawn:
- * the form holds down to the width that leaves exactly the room to drag.
- * Starts from `from`, a width where the form is drawn.
+ * The lowest strip width, from `from` down to `floor`, at which the
+ * arrangement is still `wide`: the strip is stepped down a pixel at a time
+ * until it changes.
  */
-async function lowestWidthHolding(page: Page, from: number): Promise<number> {
-  await setStripWidth(page, from);
-  const gap = (await boxOf(page.getByTestId("side-strip-title-band-gap")))
-    .width;
-  return Math.ceil(from - (gap - TITLE_BAND_MIN_DRAG_PX));
+async function lowestWidthHolding(
+  page: Page,
+  wide: string,
+  from: number,
+  floor: number,
+): Promise<number> {
+  for (let width = from; width >= floor; width -= 1) {
+    await setStripWidth(page, width);
+    const seen = await topArrangements(page, 2);
+    if (seen[1] !== wide) {
+      if (width === from) throw new Error(`not ${wide} at ${String(from)}`);
+      return width + 1;
+    }
+  }
+  throw new Error(`still ${wide} at ${String(floor)}`);
 }
 
 interface TopCase {
@@ -935,15 +976,13 @@ test("at the narrowest width without a band the end group wraps onto its own row
   await pictureTop(page, testInfo, "task-list-top-narrow");
 });
 
-test("without a band at the default width, with several sections, the switcher is the text label and shares the first row with the end group", async ({
+test("without a band at the default width, with several sections, the switcher is the icon and shares the first row with the end group", async ({
   page,
 }) => {
-  await open(page, "placement=left&account=1&history=1");
-  await page.evaluate(() => window.__appColumnTopProbe?.openTabs(3));
-  await expect(page.locator("[data-task-list-section]").first()).toBeAttached();
+  await openLayout(page, "plain", SEVERAL_SECTIONS, 3);
   const { switcher, back, toggle } = await listControlBoxes(page);
-  await expect(topControls(page).switcher).toHaveAttribute("data-form", "text");
-  await expect(topControls(page).switcher).toHaveText("All");
+  await expect(topControls(page).switcher).toHaveAttribute("data-form", "icon");
+  await expect(topControls(page).switcher).toHaveText("");
   expect(overlapVertically(switcher, toggle)).toBe(true);
   expect(switcher.x + switcher.width).toBeLessThanOrEqual(back.x);
 });
@@ -1018,7 +1057,7 @@ test("at the title band's floor, with one section, the switcher is the band's ic
   await pictureTop(page, testInfo, "task-list-top-title-band-split");
 });
 
-test("under a wide macOS title band the switcher is the quiet text label in the band with room to drag, Hide the task list last", async ({
+test("under a wide macOS title band the switcher is the icon in the band with room to drag, Hide the task list last", async ({
   page,
 }, testInfo) => {
   await openMacList(page, SEVERAL_SECTIONS, 3);
@@ -1026,9 +1065,8 @@ test("under a wide macOS title band the switcher is the quiet text label in the 
   const band = await boxOf(page.getByTestId("side-strip-title-row"));
   const { switcher, back, forward, bell, history, toggle } =
     await listControlBoxes(page);
-  await expect(topControls(page).switcher).toHaveAttribute("data-form", "text");
-  await expect(topControls(page).switcher).toHaveText("All");
-  expect(await topArrangements(page, 2)).toEqual(["text", "text"]);
+  await expect(topControls(page).switcher).toHaveAttribute("data-form", "icon");
+  expect(await topArrangements(page, 2)).toEqual(steady(2, "icon"));
   for (const box of [switcher, back, forward, bell, history, toggle]) {
     expect(overlapVertically(box, band)).toBe(true);
   }
@@ -1048,52 +1086,6 @@ test("under a wide macOS title band the switcher is the quiet text label in the 
   await pictureTop(page, testInfo, "task-list-top-title-band-wide");
 });
 
-// Each crossing: the sections the list has, the width where the wider form is
-// drawn and a floor-side form, and the two arrangements either side.
-const CROSSINGS = [
-  {
-    name: "the text and the icon",
-    query: SEVERAL_SECTIONS,
-    from: 400,
-    wide: "text",
-    narrow: "icon",
-  },
-  {
-    name: "the icon and the section's + split from it",
-    query: ONE_SECTION,
-    from: 340,
-    wide: "icon",
-    narrow: "split",
-  },
-] as const;
-
-for (const crossing of CROSSINGS) {
-  test(`at the width where the title band's switcher changes between ${crossing.name}, a pixel either way gives one steady arrangement, resizing up or down`, async ({
-    page,
-  }) => {
-    await openMacList(page, crossing.query, 3);
-    await setStripWidth(page, crossing.from);
-    expect(await topArrangements(page, 2)).toEqual(steady(2, crossing.wide));
-    const holds = await lowestWidthHolding(page, crossing.from);
-    expect(holds - 2).toBeGreaterThanOrEqual(TITLE_BAND_MIN_STRIP_PX);
-    const steps: ReadonlyArray<readonly [number, string]> = [
-      [holds, crossing.wide],
-      [holds - 1, crossing.narrow],
-      [holds, crossing.wide],
-      [holds - 1, crossing.narrow],
-      [holds - 2, crossing.narrow],
-      [holds + 1, crossing.wide],
-    ];
-    for (const [width, expected] of steps) {
-      await setStripWidth(page, width);
-      expect({ width, seen: await topArrangements(page, 8) }).toEqual({
-        width,
-        seen: Array.from({ length: 8 }, () => expected),
-      });
-    }
-  });
-}
-
 /** Marks a node with a property only that node has, so a copy would not. */
 async function tag(locator: Locator, name: string): Promise<void> {
   await locator.evaluate((node, key) => {
@@ -1105,16 +1097,84 @@ async function isTagged(locator: Locator, name: string): Promise<boolean> {
   return locator.evaluate((node, key) => Reflect.get(node, key) === true, name);
 }
 
+// Each crossing: where the list is, the sections it has, a width where the
+// roomier arrangement is drawn, the width of the narrower one, and the two
+// arrangements either side. Where the title band cannot be narrower than 312px
+// the switcher is the band's icon and, with one section, the "+" leaves it for
+// the row below; with no band the icon gives way to the boxed switcher on the
+// first line of a wrapped row.
+const CROSSINGS = [
+  {
+    name: "the icon and the section's + split from it",
+    layout: "band",
+    query: ONE_SECTION,
+    from: 340,
+    narrowWidth: TITLE_BAND_MIN_STRIP_PX,
+    wide: "icon",
+    narrow: "split",
+  },
+  {
+    name: "the icon and the boxed switcher below it",
+    layout: "plain",
+    query: SEVERAL_SECTIONS,
+    from: 260,
+    narrowWidth: 192,
+    wide: "icon",
+    narrow: "boxed",
+  },
+] as const;
+
+for (const crossing of CROSSINGS) {
+  test(`at the width where the switcher changes between ${crossing.name}, a pixel either way gives one steady arrangement, resizing up or down`, async ({
+    page,
+  }) => {
+    await openLayout(page, crossing.layout, crossing.query, 3);
+    await setStripWidth(page, crossing.from);
+    expect(await topArrangements(page, 2)).toEqual(steady(2, crossing.wide));
+    const holds = await lowestWidthHolding(
+      page,
+      crossing.wide,
+      crossing.from,
+      crossing.narrowWidth,
+    );
+    expect(holds - 2).toBeGreaterThanOrEqual(crossing.narrowWidth);
+    // Moving to the roomier arrangement takes a couple of pixels more than
+    // staying in it, so the pixels at the crossing may be either, but each one
+    // holds one arrangement, however it is reached.
+    const steps: ReadonlyArray<readonly [number, readonly string[]]> = [
+      [holds + 3, [crossing.wide]],
+      [holds - 1, [crossing.narrow]],
+      [holds + 1, [crossing.wide, crossing.narrow]],
+      [holds - 1, [crossing.narrow]],
+      [holds - 2, [crossing.narrow]],
+      [holds + 3, [crossing.wide]],
+      [holds, [crossing.wide, crossing.narrow]],
+    ];
+    for (const [width, allowed] of steps) {
+      await setStripWidth(page, width);
+      const seen = await topArrangements(page, 8);
+      expect({ width, steady: new Set(seen).size }).toEqual({
+        width,
+        steady: 1,
+      });
+      expect({ width, allowed: allowed.includes(seen[0]) }).toEqual({
+        width,
+        allowed: true,
+      });
+    }
+  });
+}
+
 // Crossing a width changes the switcher's form, and with one section moves the
 // section's "+" to the row below the band, and back; the switcher, back,
 // forward, the bell, History and the toggle stay where they are: none of them
 // is created again, so the focus a control had and the open menu survive.
-test.describe("crossing the title band's widths", () => {
+test.describe("crossing the switcher's widths", () => {
   for (const crossing of CROSSINGS) {
     test(`between ${crossing.name} keeps each control as it was, a focused switcher focused${crossing.narrow === "split" ? ", and a focused +" : ""}`, async ({
       page,
     }) => {
-      await openMacList(page, crossing.query, 3);
+      await openLayout(page, crossing.layout, crossing.query, 3);
       await setStripWidth(page, crossing.from);
       expect(await topArrangements(page, 2)).toEqual(steady(2, crossing.wide));
 
@@ -1150,7 +1210,7 @@ test.describe("crossing the title band's widths", () => {
         await focused.focus();
         await expect(focused).toBeFocused();
 
-        await setStripWidth(page, TITLE_BAND_MIN_STRIP_PX);
+        await setStripWidth(page, crossing.narrowWidth);
         expect(await topArrangements(page, 8)).toEqual(
           steady(8, crossing.narrow),
         );
@@ -1169,7 +1229,7 @@ test.describe("crossing the title band's widths", () => {
     test(`between ${crossing.name} leaves the environment filter's menu open`, async ({
       page,
     }) => {
-      await openMacList(page, crossing.query, 3);
+      await openLayout(page, crossing.layout, crossing.query, 3);
       await setStripWidth(page, crossing.from);
       const start = page
         .getByTestId("side-strip-top-block")
@@ -1178,7 +1238,7 @@ test.describe("crossing the title band's widths", () => {
       await page.getByTestId("task-list-environment-switcher").click();
       await expect(page.getByRole("menu")).toBeVisible();
 
-      await setStripWidth(page, TITLE_BAND_MIN_STRIP_PX);
+      await setStripWidth(page, crossing.narrowWidth);
       expect(await topArrangements(page, 8)).toEqual(
         steady(8, crossing.narrow),
       );
@@ -1189,6 +1249,66 @@ test.describe("crossing the title band's widths", () => {
       expect(await topArrangements(page, 8)).toEqual(steady(8, crossing.wide));
       await expect(page.getByRole("menu")).toBeVisible();
       expect(await isTagged(start, "__kept_start")).toBe(true);
+    });
+  }
+});
+
+// With one section the "+" is the control that moves, and it must stay the
+// window's no-drag area wherever it is, and keep the keyboard focus across the
+// crossing, up or down, with no tooltip drawn by the move.
+test.describe("the lone section's + across the split crossing", () => {
+  // In full screen the strip's floor is 8px of inset and 230px at 16px.
+  const FULL_SCREEN_FLOOR_16_PX = 238;
+
+  const plusOf = (page: Page): Locator =>
+    page.getByTestId("task-list-switcher-row-new").getByRole("button");
+
+  test("is no-drag in the row below at the floor, and again after widening to 340 and back", async ({
+    page,
+  }) => {
+    await openLayout(page, "band", ONE_SECTION, 3);
+    await setStripWidth(page, TITLE_BAND_MIN_STRIP_PX);
+    expect(await topArrangements(page, 4)).toEqual(steady(4, "split"));
+    expect(await appRegionOf(plusOf(page))).toBe("no-drag");
+
+    await setStripWidth(page, 340);
+    expect(await topArrangements(page, 4)).toEqual(steady(4, "icon"));
+    expect(await appRegionOf(plusOf(page))).toBe("no-drag");
+
+    await setStripWidth(page, TITLE_BAND_MIN_STRIP_PX);
+    expect(await topArrangements(page, 4)).toEqual(steady(4, "split"));
+    expect(await appRegionOf(plusOf(page))).toBe("no-drag");
+  });
+
+  for (const direction of ["up", "down"] as const) {
+    test(`keeps its focus, with no tooltip shown, stepping a pixel ${direction} across the crossing in full screen at 16px`, async ({
+      page,
+    }) => {
+      await openLayout(page, "fullscreen", ONE_SECTION, 3);
+      await setRootFontSize(page, 16);
+      const holds = await lowestWidthHolding(
+        page,
+        "icon",
+        300,
+        FULL_SCREEN_FLOOR_16_PX,
+      );
+      // A couple of pixels past `holds` keep the icon however it is reached.
+      const from = direction === "up" ? holds - 1 : holds + 3;
+      const to = direction === "up" ? holds + 3 : holds - 1;
+      await setStripWidth(page, from);
+      const plus = plusOf(page);
+      await plus.focus();
+      await expect(plus).toBeFocused();
+
+      const step = direction === "up" ? 1 : -1;
+      for (let width = from + step; width !== to + step; width += step) {
+        await setStripWidth(page, width);
+      }
+      expect(await topArrangements(page, 8)).toEqual(
+        steady(8, direction === "up" ? "icon" : "split"),
+      );
+      await expect(plus).toBeFocused();
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
     });
   }
 });
@@ -1248,6 +1368,110 @@ for (const fontPx of [15, 16, 20]) {
     });
   }
 }
+
+// The type sizes the interface allows run from 10 to 20px; 15 is the default.
+const TYPE_SIZES = [15, 16, 20] as const;
+
+// At the default width the switcher is the icon at every type size, under the
+// band and in full screen, whatever is ticked: with several sections or
+// some ticked it is the icon with a count; with one section the "+" is alone
+// in the row below.
+for (const layout of ["band", "fullscreen"] as const) {
+  for (const fontPx of TYPE_SIZES) {
+    for (const [name, query, expected, count] of [
+      ["several sections", SEVERAL_SECTIONS, "icon", ""],
+      ["2 ticked", SOME_TICKED, "icon", "2"],
+      ["one section", ONE_SECTION, "split", ""],
+    ] as const) {
+      test(`at its default width ${layout === "band" ? "under the title band" : "in full screen"} at a ${String(fontPx)}px root font, with ${name}, the switcher is ${expected === "icon" ? "the icon" : "the icon with the + alone below"}`, async ({
+        page,
+      }) => {
+        await openLayout(page, layout, query, 3);
+        await setRootFontSize(page, fontPx);
+        expect(await topArrangements(page, 8)).toEqual(steady(8, expected));
+        await expect(topControls(page).switcher).toHaveText(count);
+        expect(
+          (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
+        ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX - 0.5);
+      });
+    }
+  }
+}
+
+// In full screen the window's controls are hidden, so the strip's floor is the
+// row's own 0.5rem inset and the controls, not the traffic lights' inset.
+for (const fontPx of [16, 20] as const) {
+  test(`in full screen at a ${String(fontPx)}px root font a stored 192 draws at least the floor, with 24px or more to drag by and no control past the strip's right edge`, async ({
+    page,
+  }) => {
+    await openLayout(page, "fullscreen", SEVERAL_SECTIONS, 3);
+    await setRootFontSize(page, fontPx);
+    await setStripWidth(page, 192);
+    const floor = 8 + Math.max(230, 12.875 * fontPx + 24);
+    const strip = page.getByTestId("side-tab-strip");
+    await expect
+      .poll(async () => (await boxOf(strip)).width)
+      .toBeGreaterThanOrEqual(Math.floor(floor));
+    const stripBox = await boxOf(strip);
+    expect(
+      (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
+    ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX - 0.5);
+    const rights = await page
+      .getByTestId("side-strip-top-block")
+      .locator("button, a")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => node.getBoundingClientRect().right),
+      );
+    for (const right of rights) {
+      expect(right).toBeLessThanOrEqual(stripBox.x + stripBox.width + 0.5);
+    }
+  });
+}
+
+// A type size change, or the window leaving full screen, changes the room each
+// control takes while the strip's width is held: the switcher then settles on
+// one arrangement and stays on it, never flipping between two.
+for (const [name, layout, query, width] of [
+  ["full screen, several sections", "fullscreen", SEVERAL_SECTIONS, 276],
+  ["full screen, one section", "fullscreen", ONE_SECTION, 276],
+  ["the plain row, one section", "plain", ONE_SECTION, 287],
+] as const) {
+  test(`changing the type size from 16px to 20px with the strip held at ${String(width)}px leaves the switcher on one arrangement, ${name}`, async ({
+    page,
+  }) => {
+    await openLayout(page, layout, query, 3);
+    await setRootFontSize(page, 16);
+    await setStripWidth(page, width);
+    await setRootFontSize(page, 20);
+    const seen = await topArrangements(page, 16);
+    expect({ seen: [...new Set(seen)].length }).toEqual({ seen: 1 });
+  });
+}
+
+// The icon's tooltip is for a hover or a focus that shows. Neither survives the
+// strip shrinking to the floor: no tooltip is drawn once the pointer has left,
+// or the focus has gone.
+test("a hovered then left, or focused then blurred, icon draws no tooltip after the strip shrinks to the floor", async ({
+  page,
+}) => {
+  await openMacList(page, SOME_TICKED, 3);
+  await setStripWidth(page, 370);
+  const switcher = topControls(page).switcher;
+
+  await switcher.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("2 environments");
+  await page.mouse.move(700, 400);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+  await switcher.focus();
+  await expect(page.getByRole("tooltip")).toHaveText("2 environments");
+  await switcher.blur();
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+  await setStripWidth(page, TITLE_BAND_MIN_STRIP_PX);
+  await nextFrames(page, 4);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+});
 
 // With no band, at the largest interface size and the narrowest strip, the
 // five end controls may not fit one line: the arrows take one line and the
@@ -1360,7 +1584,8 @@ test.describe("task list top, dark theme", () => {
   });
 });
 
-// Pictures of the switcher's forms in the task list's top, in each theme.
+// Pictures of the switcher in the task list's top, in each theme, at the
+// default type size of 15px.
 for (const scheme of ["dark", "light"] as const) {
   test.describe(`task list top, switcher pictures, ${scheme} theme`, () => {
     test.use({ colorScheme: scheme });
@@ -1368,48 +1593,49 @@ for (const scheme of ["dark", "light"] as const) {
     test("pictures", async ({ page }, testInfo) => {
       const picture = (name: string): Promise<void> =>
         pictureTop(page, testInfo, `${name}-${scheme}`);
+      const show = async (
+        layout: Layout,
+        query: string,
+        widthPx: number | null,
+      ): Promise<void> => {
+        await openLayout(page, layout, query, 3);
+        await setRootFontSize(page, 15);
+        if (widthPx !== null) await setStripWidth(page, widthPx);
+      };
 
-      await openMacList(page, SEVERAL_SECTIONS, 3);
+      await show("band", SEVERAL_SECTIONS, null);
       await expect(page.locator("html")).toHaveClass(
         scheme === "dark" ? /\bdark\b/ : /^(?!.*\bdark\b)/,
       );
       await picture("mac-default-all");
-      // Just below the width where the text label appears, and at it.
-      const holds = await lowestWidthHolding(page, 400);
-      await setStripWidth(page, holds - 1);
-      await picture("mac-below-text");
-      await setStripWidth(page, holds);
-      await picture("mac-at-text");
       await setStripWidth(page, 400);
-      await picture("mac-wide-400-text");
+      await picture("mac-wide-400-all");
 
-      await openMacList(page, SOME_TICKED, 3);
-      await setStripWidth(page, 192);
+      await show("band", SOME_TICKED, null);
       await picture("mac-default-some");
 
-      await openMacList(page, ONE_SECTION, 3);
-      await setStripWidth(page, 192);
+      await show("band", ONE_SECTION, null);
       await picture("mac-default-one-split");
 
-      await open(page, "placement=left&account=1&history=1");
-      await page.evaluate(() => window.__appColumnTopProbe?.openTabs(3));
-      await expect(
-        page.locator("[data-task-list-section]").first(),
-      ).toBeAttached();
-      await picture("nomac-240-text");
+      await show("plain", SEVERAL_SECTIONS, null);
+      await picture("nomac-240-all");
       await setStripWidth(page, 192);
       await picture("nomac-192-wrapped");
 
-      // One team with a long name: the label gives way, the name is in full
-      // in the tooltip.
+      await show("plain", ONE_SECTION, null);
+      await picture("nomac-240-one");
+
+      // One team with a long name: the icon is all the row holds, and the name
+      // is in full in the tooltip.
       const longName = "Platform Infrastructure and Reliability";
       const teamQuery = `&host=1&listing=1&ticked=team&teamlabel=${encodeURIComponent(longName)}`;
       const switcher = topControls(page).switcher;
+      const expectNameInTooltip = async (): Promise<void> => {
+        await switcher.focus();
+        await expect(page.getByRole("tooltip")).toHaveText(longName);
+      };
 
-      await openMacList(page, teamQuery, 3);
-      await setStripWidth(page, 400);
-      // One section, so its "+" is beside the switcher: the capped label and
-      // the "+" do not fit the band's room, and the icon is drawn.
+      await show("band", teamQuery, 400);
       await expect(switcher).toHaveAttribute("data-form", "icon");
       const band = await boxOf(page.getByTestId("side-strip-title-row"));
       const button = await boxOf(switcher);
@@ -1420,39 +1646,16 @@ for (const scheme of ["dark", "light"] as const) {
       expect(button.y + button.height).toBeLessThanOrEqual(
         band.y + band.height,
       );
-      await switcher.focus();
-      await expect(page.getByRole("tooltip")).toHaveText(longName);
+      await expectNameInTooltip();
       await picture("mac-wide-400-long-name");
 
-      await open(page, `placement=left&account=1&history=1${teamQuery}`);
-      await page.evaluate(() => window.__appColumnTopProbe?.openTabs(3));
-      await expect(
-        page.locator("[data-task-list-section]").first(),
-      ).toBeAttached();
-      await setStripWidth(page, 400);
-      await expect(switcher).toHaveAttribute("data-form", "text");
-      const label = switcher.locator("span").first();
-      expect(
-        await label.evaluate((node) => node.scrollWidth > node.clientWidth),
-      ).toBe(true);
-      await switcher.focus();
-      await expect(page.getByRole("tooltip")).toHaveText(longName);
-      await picture("nomac-400-long-name");
-
-      await openMacList(page, teamQuery, 3);
-      await setStripWidth(page, 192);
+      await show("band", teamQuery, null);
       await expect(switcher).toHaveAttribute("data-form", "icon");
-      await switcher.focus();
-      await expect(page.getByRole("tooltip")).toHaveText(longName);
+      await expectNameInTooltip();
       await picture("mac-default-long-name");
 
-      await open(page, `placement=left&account=1&history=1${teamQuery}`);
-      await page.evaluate(() => window.__appColumnTopProbe?.openTabs(3));
-      await expect(
-        page.locator("[data-task-list-section]").first(),
-      ).toBeAttached();
-      await switcher.focus();
-      await expect(page.getByRole("tooltip")).toHaveText(longName);
+      await show("plain", teamQuery, null);
+      await expectNameInTooltip();
       await picture("nomac-240-long-name");
     });
   });

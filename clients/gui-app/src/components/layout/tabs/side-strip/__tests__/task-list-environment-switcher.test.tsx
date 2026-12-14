@@ -63,20 +63,16 @@ afterEach(() => {
 });
 
 describe("the environment switcher's forms", () => {
-  it("draws the boxed form with the layers icon and the label", () => {
+  it("draws the boxed form with the layers icon, the label and a chevron, and no tooltip", () => {
+    tickSome();
     render(<Switcher form="boxed" />);
 
     expect(switcher().getAttribute("data-form")).toBe("boxed");
-    expect(switcher().textContent).toBe("All");
-    expect(switcher().querySelectorAll("svg")).toHaveLength(2);
-  });
-
-  it("draws the text form as the label and a chevron, with no layers icon", () => {
-    tickSome();
-    render(<Switcher form="text" />);
-
     expect(switcher().textContent).toBe("3");
-    expect(switcher().querySelectorAll("svg")).toHaveLength(1);
+    expect(switcher().querySelectorAll("svg")).toHaveLength(2);
+
+    fireEvent.focus(switcher());
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("draws the icon form with no label for All or one, and the bare count for some", () => {
@@ -113,24 +109,45 @@ describe("the environment switcher's forms", () => {
     },
   );
 
-  it("says the count in full in its tooltip", async () => {
+  it("shows the count in full in the icon's tooltip once it is focused, and not before", async () => {
     tickSome();
-    render(<Switcher form="text" />);
+    render(<Switcher form="icon" />);
+    expect(screen.queryByRole("tooltip")).toBeNull();
 
     fireEvent.focus(switcher());
 
-    expect(await screen.findAllByText("3 environments")).not.toHaveLength(0);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "3 environments",
+    );
+  });
+
+  it("drops a tooltip request when the form changes to boxed and back", async () => {
+    tickSome();
+    const { rerender } = render(<Switcher form="icon" />);
+    fireEvent.focus(switcher());
+    await screen.findByRole("tooltip");
+
+    rerender(<Switcher form="boxed" />);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    rerender(<Switcher form="icon" />);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("keeps the same button, and its focus, when the form changes", () => {
-    const { rerender } = render(<Switcher form="text" />);
+    const { rerender } = render(<Switcher form="icon" />);
     const button = switcher();
     button.focus();
+
+    rerender(<Switcher form="boxed" />);
+
+    expect(switcher()).toBe(button);
+    expect(button.getAttribute("data-form")).toBe("boxed");
+    expect(document.activeElement).toBe(button);
 
     rerender(<Switcher form="icon" />);
 
     expect(switcher()).toBe(button);
-    expect(button.getAttribute("data-form")).toBe("icon");
     expect(document.activeElement).toBe(button);
   });
 });
