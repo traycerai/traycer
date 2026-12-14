@@ -6,6 +6,7 @@ import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import { pendingLandingDisplayMatches } from "@/lib/composer/composer-display-plain-text";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import { ownValue } from "@/lib/own-value";
+import { appLogger } from "@/lib/logger";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
@@ -1098,10 +1099,8 @@ async function finishUnissuedLandingSandboxSend(
   request: LandingReturnRequest,
   settlement: { reload: boolean },
 ): Promise<"committed" | "held" | PendingReturnHandoff> {
-  const { id, accountId, originalText, originalRevision, current, marked } = request;
+  const { id, accountId, current } = request;
   if (!desktopUndeliveredSends() || accountId === null || !current()) return "held";
-  let intentWritten = false;
-  let locallyPublished = false;
   try {
     const reservationCurrent = await waitPendingSandboxSendReservation(id);
     if (reservationCurrent === null || !current()) return "held";
@@ -1111,59 +1110,134 @@ async function finishUnissuedLandingSandboxSend(
         !pendingLandingIntroAdmitted(send.intro, accountId)) return "held";
     if (send.epicConfirmed)
       return await finishConfirmedMarkedReturn({ send, stage, accountId, request, reservationCurrent, settlement });
-    if (stage === null) return "held";
-    // The landing unwind keeps the stage's own destination; a marked action
-    // before confirmation (Change shape, Choose another host, a Stop) names its own.
-    const destination = marked !== null && marked.destination !== undefined
-      ? marked.destination
-      : stagedSandboxDestination(stage);
-    const requested = { saveInDrafts: true, destination };
-    const next: PendingSandboxSend = { ...send, returnRequested: requested };
-    const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
-    const before = readUndeliveredSendAt(key);
-    const expected = JSON.stringify(pendingSandboxSendStorageRecord(send));
-    if (before.revision !== originalRevision || before.value !== expected || before.value !== originalText || !current() ||
-        !reservationCurrent() ||
-        usePendingSandboxSendStore.getState().sends[id] !== send ||
-        readStagedSandbox(pendingSendSurfaceKey(id)) !== stage) return "held";
-    const guarded = Object.hasOwn(send, "landingSource");
-    const facts = pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS);
-    if (guarded && pendingLandingIssueRecord(expected, id, accountId, originalRevision) === null) return "held";
-    // The marked record is withheld from generic transitions. Only this
-    // original, proven-unissued operation may record its return intent.
-    if (!transitionPendingSend(pendingSendState(send, "none"), "return",
-        guarded ? { ...facts, current: true } : facts).effects.includes("remove") ||
-        !current() || !reservationCurrent() ||
-        usePendingSandboxSendStore.getState().sends[id] !== send ||
-        readStagedSandbox(pendingSendSurfaceKey(id)) !== stage) return "held";
-    const nextRaw = JSON.stringify(pendingSandboxSendStorageRecord(next));
-    if (pendingLandingReturnRecord(nextRaw, id, accountId) === null) return "held";
-    const written = writeUndeliveredSends([{ kind: "put", key, expected, value: nextRaw }], before.revision);
-    if (written.kind !== "written" || written.revision !== before.revision || written.outcomes[0] !== "written")
+    return await recordUnissuedReturn(request, { send, stage, accountId, reservationCurrent }, settlement);
+  } catch {
+    return "held";
+  }
+}
+
+/** An unconfirmed send a give-back holds, with its stage and reservation. */
+interface UnissuedReturnScope {
+  readonly send: PendingSandboxSend;
+  readonly stage: StagedSandbox | null;
+  readonly accountId: string;
+  readonly reservationCurrent: () => boolean;
+}
+
+/** The intent an unconfirmed send's give-back writes over the record it read. */
+interface PreparedUnissuedReturn {
+  readonly key: string;
+  readonly revision: number;
+  readonly expected: string;
+  readonly next: PendingSandboxSend;
+  readonly nextRaw: string;
+  readonly unchanged: () => boolean;
+}
+
+/** Check the record main serves is the one read, and build the return intent main admits. */
+function prepareUnissuedReturn(
+  request: LandingReturnRequest,
+  scope: UnissuedReturnScope,
+): PreparedUnissuedReturn | null {
+  const { id, current, originalRevision } = request;
+  const { send, stage, accountId, reservationCurrent } = scope;
+  const guarded = Object.hasOwn(send, "landingSource");
+  // A marked send's stage may be gone: its message goes back with no sandbox.
+  if (stage === null && !guarded) return null;
+  const unchanged = (): boolean => current() && reservationCurrent() &&
+    usePendingSandboxSendStore.getState().sends[id] === send &&
+    readStagedSandbox(pendingSendSurfaceKey(id)) === stage;
+  const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
+  const before = readUndeliveredSendAt(key);
+  const expected = JSON.stringify(pendingSandboxSendStorageRecord(send));
+  if (before.revision !== originalRevision || before.value !== expected || before.value !== request.originalText ||
+      !unchanged()) return null;
+  if (guarded && pendingLandingIssueRecord(expected, id, accountId, originalRevision) === null) {
+    appLogger.errorWithFields("[pending-send] unconfirmed marked record is not an issue record", { pendingId: id });
+    return null;
+  }
+  // The marked record is withheld from generic transitions. Only this
+  // original, proven-unissued operation may record its return intent.
+  const facts = pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS);
+  if (!transitionPendingSend(pendingSendState(send, "none"), "return",
+      guarded ? { ...facts, current: true } : facts).effects.includes("remove") || !unchanged()) return null;
+  const intent = unissuedReturnIntent(send, stage, request.marked, accountId);
+  return intent === null
+    ? null
+    : { key, revision: before.revision, expected, next: intent.next, nextRaw: intent.raw, unchanged };
+}
+
+/** Show the written intent in this window, while the give-back still holds the send. */
+function publishUnissuedIntent(
+  request: LandingReturnRequest,
+  scope: UnissuedReturnScope,
+  next: PendingSandboxSend,
+): boolean {
+  const { id, current } = request;
+  const { send, stage, reservationCurrent } = scope;
+  usePendingSandboxSendStore.setState((state) =>
+    state.sends[id] === send ? { sends: { ...state.sends, [id]: next } } : state,
+  );
+  const returnFacts = pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS);
+  return usePendingSandboxSendStore.getState().sends[id] === next && reservationCurrent() && current() &&
+    (Object.hasOwn(send, "landingSource") ? returnFacts.accountActive && returnFacts.owns : boundReturnCurrent(next)) &&
+    readStagedSandbox(pendingSendSurfaceKey(id)) === stage;
+}
+
+/** Record an unconfirmed send's return intent in main, then finish it there. */
+async function recordUnissuedReturn(
+  request: LandingReturnRequest,
+  scope: UnissuedReturnScope,
+  settlement: { reload: boolean },
+): Promise<"committed" | "held" | PendingReturnHandoff> {
+  const prepared = prepareUnissuedReturn(request, scope);
+  if (prepared === null) return "held";
+  const { id, current } = request;
+  const { accountId, reservationCurrent } = scope;
+  const { key, revision, expected, next, nextRaw, unchanged } = prepared;
+  let intentWritten = false;
+  let locallyPublished = false;
+  try {
+    const written = writeUndeliveredSends([{ kind: "put", key, expected, value: nextRaw }], revision);
+    if (written.kind !== "written" || written.revision !== revision || written.outcomes[0] !== "written")
       return "held";
     intentWritten = true;
     const after = readUndeliveredSendAt(key);
-    if (after.revision !== before.revision || after.value !== nextRaw || !current() || !reservationCurrent() ||
-        usePendingSandboxSendStore.getState().sends[id] !== send ||
-        readStagedSandbox(pendingSendSurfaceKey(id)) !== stage) return "held";
-    usePendingSandboxSendStore.setState((state) =>
-      state.sends[id] === send ? { sends: { ...state.sends, [id]: next } } : state,
-    );
-    const returnFacts = pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS);
-    if (usePendingSandboxSendStore.getState().sends[id] !== next || !reservationCurrent() || !current() ||
-        !(guarded ? returnFacts.accountActive && returnFacts.owns : boundReturnCurrent(next)) ||
-        readStagedSandbox(pendingSendSurfaceKey(id)) !== stage) return "held";
+    if (after.revision !== revision || after.value !== nextRaw || !unchanged()) return "held";
+    if (!publishUnissuedIntent(request, scope, next)) return "held";
     locallyPublished = true;
     const result = await finishRecordedPendingLandingReturn({ id, reservationCurrent, priorCurrent: current,
-      expectedRaw: nextRaw, expectedRevision: before.revision, expectedSend: next });
+      expectedRaw: nextRaw, expectedRevision: revision, expectedSend: next });
     return result === "initiator-ended"
-      ? { raw: nextRaw, revision: before.revision, accountId, claimed: false }
+      ? { raw: nextRaw, revision, accountId, claimed: false }
       : result;
-  } catch {
-    return "held";
   } finally {
     if (intentWritten && !locallyPublished) settlement.reload = true;
   }
+}
+
+/**
+ * The return intent main admits: the destination the action names, else the
+ * stage's. A marked send whose destination main refuses goes back with none.
+ */
+function unissuedReturnIntent(
+  send: PendingSandboxSend,
+  stage: StagedSandbox | null,
+  marked: MarkedPendingReturn | null,
+  accountId: string,
+): { readonly next: PendingSandboxSend; readonly raw: string } | null {
+  // The landing unwind keeps the stage's own destination; a marked action
+  // before confirmation (Change shape, Choose another host, a Stop) names its own.
+  let named: ReturnedSandbox | null = stage === null ? null : stagedSandboxDestination(stage);
+  if (marked !== null && marked.destination !== undefined) named = marked.destination;
+  const destinations = Object.hasOwn(send, "landingSource") && named !== null ? [named, null] : [named];
+  for (const destination of destinations) {
+    const next: PendingSandboxSend = { ...send, returnRequested: { saveInDrafts: true, destination } };
+    const raw = JSON.stringify(pendingSandboxSendStorageRecord(next));
+    if (pendingLandingReturnRecord(raw, send.id, accountId) !== null) return { next, raw };
+  }
+  appLogger.errorWithFields("[pending-send] unconfirmed send has no admissible return", { pendingId: send.id });
+  return null;
 }
 
 /**
@@ -1186,7 +1260,8 @@ function landingReturnClaimAdmitted(
   stage: StagedSandbox | null,
   marked: MarkedPendingReturn | null,
 ): boolean {
-  if (!send.epicConfirmed) return stage !== null && send.dispatch === null;
+  if (!send.epicConfirmed)
+    return (stage !== null || Object.hasOwn(send, "landingSource")) && send.dispatch === null;
   if (!Object.hasOwn(send, "landingSource") || (stage === null && marked?.destination !== null)) return false;
   return send.dispatch === null || (marked !== null && (marked.ended !== null || marked.reason === "task-deleted"));
 }
