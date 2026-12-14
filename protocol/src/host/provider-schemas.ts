@@ -6391,6 +6391,9 @@ export type DowngradableToV10ProviderState = (
   antigravityCliPicker?: ProviderCliState["antigravityCliPicker"];
   // (v10.18) the observed Antigravity CLI, absent from earlier rows.
   antigravityCli?: ProviderCliState["antigravityCli"];
+  // List-only fields with no representation on v1.0.
+  usageReporting?: boolean;
+  localSignIn?: ProviderLocalSignIn;
   // `V70` is named explicitly rather than left to ride the `V10` arm on the
   // strength of structural width: the v7.0 and v8.0 list lines are pinned to
   // `providerLoginCapabilitySchemaV70`, so that is the concrete shape those
@@ -6484,6 +6487,8 @@ export function downgradeProviderCliStateToV10(
     antigravityCliPicker: _antigravityCliPicker,
     // (v10.18) the observed Antigravity CLI.
     antigravityCli: _antigravityCli,
+    usageReporting: _usageReporting,
+    localSignIn: _localSignIn,
     ...rest
   } = state;
   const parsed = providerCliStateSchemaV10.safeParse({

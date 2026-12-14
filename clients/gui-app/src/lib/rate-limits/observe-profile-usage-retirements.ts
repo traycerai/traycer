@@ -73,6 +73,32 @@ function credentialChanged(
   );
 }
 
+function localSignInUsageOwner(
+  profiles: readonly ProviderProfile[],
+): ProviderProfile | undefined {
+  return (
+    profiles.find((profile) => profile.kind === "ambient") ??
+    profiles.find((profile) => profile.terminalOnThisComputer === true)
+  );
+}
+
+function foldedLocalSignInChanged(
+  previous: readonly ProviderProfile[],
+  current: readonly ProviderProfile[],
+): boolean {
+  const before = localSignInUsageOwner(previous);
+  const after = localSignInUsageOwner(current);
+  if (
+    before === undefined ||
+    (before.kind !== "managed" && after?.kind !== "managed")
+  )
+    return false;
+  if (after === undefined) return true;
+  return before.profileId === after.profileId
+    ? credentialChanged(before, after)
+    : identityRelation(before, after) !== "same";
+}
+
 function homeWasRetired(
   before: ProviderProfile,
   after: ProviderProfile,
@@ -168,6 +194,12 @@ function retireChangedProfiles(
   }
   for (const provider of old.providers) {
     const current = currentProviders.get(provider.providerId);
+    // A folded card can display the ambient cache under a managed row's ID.
+    if (
+      current !== undefined &&
+      foldedLocalSignInChanged(provider.profiles, current.profiles)
+    )
+      retireProfileUsage(queryClient, hostId, provider.providerId, "ambient");
     const profiles = new Map(
       current?.profiles.map((profile) => [profile.profileId, profile]) ?? [],
     );
