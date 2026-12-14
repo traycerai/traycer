@@ -54,6 +54,7 @@ interface Start {
   readonly doing?: string;
   readonly question?: boolean;
   readonly queue?: boolean;
+  readonly reconnecting?: boolean;
 }
 
 const START_DEFAULTS = {
@@ -80,6 +81,7 @@ async function open(page: Page, given: Start): Promise<void> {
     doing: start.doing,
     question: start.question === true ? "1" : "0",
     queue: start.queue === true ? "1" : "0",
+    reconnecting: start.reconnecting === true ? "1" : "0",
   });
   await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
   await page.waitForFunction(() => window.__lowerDock?.ready === true);
@@ -929,5 +931,110 @@ test.describe("an open chip list's actions bar", () => {
     const buttonBox = await boxOf(actionButton);
     expect(right(buttonBox)).toBeGreaterThan(slotBox.x + slotBox.width / 2);
     expect(bottom(actionsBox)).toBeLessThanOrEqual(firstRowBox.y + 0.5);
+  });
+});
+
+for (const viewport of [
+  { width: 667, height: 375 },
+  { width: 720, height: 360 },
+] as const) {
+  test.describe(`short landscape dock frame join at ${String(viewport.width)}x${String(viewport.height)}`, () => {
+    test.use({ viewport, deviceScaleFactor: 1 });
+
+    test("matches the message box width, meets its top with no gap, and squares its top corners", async ({
+      page,
+    }) => {
+      await open(page, {
+        working: "none",
+        chips: "none",
+        view: "detailed",
+        agents: 0,
+        queue: true,
+      });
+
+      const shell = composer(page);
+      const dock = page.getByTestId("chat-lower-dock");
+      const dockWrapper = dock.locator("..");
+      const dockFrame = dock
+        .locator("[data-layout-cluster]")
+        .filter({ has: page.getByTestId("queued-message-rows") });
+      await expect(dockFrame).toBeVisible();
+
+      const shellBox = await boxOf(shell);
+      const frameBox = await boxOf(dockFrame);
+      const wrapperBox = await boxOf(dockWrapper);
+
+      expect(
+        Math.abs(frameBox.x - shellBox.x),
+        `frame left ${String(frameBox.x)} vs shell left ${String(shellBox.x)}`,
+      ).toBeLessThanOrEqual(0.5);
+      expect(
+        Math.abs(right(frameBox) - right(shellBox)),
+        `frame right ${String(right(frameBox))} vs shell right ${String(right(shellBox))}`,
+      ).toBeLessThanOrEqual(0.5);
+
+      const visibleBottom = Math.min(bottom(frameBox), bottom(wrapperBox));
+      expect(
+        shellBox.y - visibleBottom,
+        `visible dock bottom ${String(visibleBottom)} vs shell top ${String(shellBox.y)}`,
+      ).toBeLessThanOrEqual(0.5);
+      expect(
+        visibleBottom - shellBox.y,
+        `visible dock bottom ${String(visibleBottom)} vs shell top ${String(shellBox.y)}`,
+      ).toBeLessThanOrEqual(1.5);
+
+      const radii = await shell.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          left: style.borderTopLeftRadius,
+          right: style.borderTopRightRadius,
+        };
+      });
+      expect(radii).toEqual({ left: "0px", right: "0px" });
+    });
+  });
+}
+
+test.describe("a notice inside the composer above the box", () => {
+  test("keeps the message box top corners rounded while reconnecting, and squares them when clear", async ({
+    page,
+  }) => {
+    await open(page, {
+      working: "none",
+      chips: "none",
+      view: "detailed",
+      agents: 0,
+      queue: true,
+      reconnecting: true,
+    });
+
+    await expect(page.getByTestId("chat-composer-reconnecting")).toBeVisible();
+    const withNotice = await composer(page).evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        left: style.borderTopLeftRadius,
+        right: style.borderTopRightRadius,
+      };
+    });
+    expect(withNotice.left).not.toBe("0px");
+    expect(withNotice.right).not.toBe("0px");
+
+    await open(page, {
+      working: "none",
+      chips: "none",
+      view: "detailed",
+      agents: 0,
+      queue: true,
+      reconnecting: false,
+    });
+    await expect(page.getByTestId("chat-composer-reconnecting")).toHaveCount(0);
+    const withoutNotice = await composer(page).evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        left: style.borderTopLeftRadius,
+        right: style.borderTopRightRadius,
+      };
+    });
+    expect(withoutNotice).toEqual({ left: "0px", right: "0px" });
   });
 });

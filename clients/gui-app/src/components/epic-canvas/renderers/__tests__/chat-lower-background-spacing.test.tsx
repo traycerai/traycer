@@ -5,7 +5,6 @@ import type {
   HeldManagedCommandUpdate,
   ManagedCommand,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
-import type { ChatQueuedPromptItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLowerSurfaceTopSpacing } from "@/components/chat/chat-pinned-stack";
 
 /**
@@ -132,6 +131,13 @@ import {
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import {
+  RestoredChatComposerOwner,
+  RestoredChatComposerSnapshot,
+} from "@/components/chat/composer/restored-chat-composer";
+import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
+import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import { SAMPLE_QUEUE } from "@/components/sample-workspace/sample-workspace-scene";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const EPIC_ID = "epic-1";
@@ -465,42 +471,6 @@ describe("the dock and the composer on a short viewport under the keyboard", () 
   });
 });
 
-const QUEUED_ITEM: ChatQueuedPromptItem = {
-  kind: "prompt",
-  queueItemId: "q-1",
-  messageId: "msg-q-1",
-  message: {
-    kind: "user",
-    content: {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "Next step" }] },
-      ],
-    },
-    browserAnnotations: [],
-  },
-  sender: { type: "user", userId: "user-1" },
-  settings: {
-    ultracode: false,
-    harnessId: "claude",
-    model: "claude-sonnet-4-5",
-    permissionMode: "supervised",
-    reasoningEffort: null,
-    serviceTier: null,
-    agentMode: "regular",
-    profileId: null,
-  },
-  accountContext: { type: "PERSONAL" },
-  sentFromHostId: null,
-  delivery: "next_turn",
-  status: "pending",
-  targetTurnId: null,
-  steerRequest: null,
-  fallbackReason: null,
-  createdAt: 100,
-  updatedAt: 100,
-};
-
 function composerShellClasses(): ReadonlyArray<string> {
   const el = document.querySelector("[data-composer-shell]");
   if (!(el instanceof HTMLElement)) {
@@ -517,7 +487,7 @@ describe("composer top-corner join under the dock frame", () => {
         {...base}
         queue={{
           ...base.queue,
-          value: { status: "running", items: [QUEUED_ITEM] },
+          value: SAMPLE_QUEUE,
         }}
       />,
     );
@@ -538,7 +508,7 @@ describe("composer top-corner join under the dock frame", () => {
         {...base}
         queue={{
           ...base.queue,
-          value: { status: "running", items: [QUEUED_ITEM] },
+          value: SAMPLE_QUEUE,
         }}
         interview={{
           ...base.interview,
@@ -548,5 +518,47 @@ describe("composer top-corner join under the dock frame", () => {
     );
 
     expect(composerShellClasses()).not.toContain("rounded-t-none");
+  });
+
+  it("squares the restored-draft composer shell top corners when the dock frame holds a queued message", () => {
+    const base = surfacesProps();
+    const tile = {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      viewTabId: TAB_ID,
+      tileInstanceId: "tile-1",
+    };
+    const binding: BoundRestoredChatDraft = {
+      tile,
+      hostId: HOST_ID,
+      canRetain: () => true,
+      mayConfirm: () => true,
+      mayEdit: () => true,
+    };
+
+    renderInChatTile(
+      <RestoredChatComposerOwner
+        binding={binding}
+        showPending
+        liveRouteMatches
+        livePresented
+        maySettle
+        liveReadOnly={false}
+        composing={false}
+      >
+        <ComposerStartupTileContext value={tile}>
+          <RestoredChatComposerSnapshot tile={tile} verdict="writable" />
+          <ChatLowerInteractionSurfaces
+            {...base}
+            queue={{
+              ...base.queue,
+              value: SAMPLE_QUEUE,
+            }}
+          />
+        </ComposerStartupTileContext>
+      </RestoredChatComposerOwner>,
+    );
+
+    expect(composerShellClasses()).toContain("rounded-t-none");
   });
 });
