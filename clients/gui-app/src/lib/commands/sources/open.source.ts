@@ -211,18 +211,11 @@ export const openSource: CommandSource = {
   id: "open",
   getItems: (ctx) => {
     if (ctx.targetGroupId === null) return [];
-    const commGraph = commGraphOpenerItem(ctx);
-    const items: CommandItem[] = [];
-    for (const group of OPENER_ROOT_GROUPS) {
-      for (const id of group.itemIds) {
-        if (id === commGraph.id) {
-          items.push(commGraph);
-          continue;
-        }
-        const entry = CATEGORY_ENTRY_BY_ID.get(id);
-        if (entry !== undefined) items.push(entry);
-      }
-    }
-    return items;
+    // The whole catalog in the layout's reading order: a category without a
+    // slot yet still shows, after the slotted ones.
+    return orderOpenerRootItems([
+      ...CATEGORY_ENTRY_BY_ID.values(),
+      commGraphOpenerItem(ctx),
+    ]);
   },
 };

@@ -185,6 +185,8 @@ function chatRowAccessibleName(
   if (meta.parentBot !== null) parts.push(meta.parentBot.label);
   if (meta.kind === "legacy-chat") parts.push("Chat");
   if (showArchivedQualifier && meta.archived) parts.push("Archived");
+  if (meta.activity === "turn") parts.push("Working");
+  if (meta.activity === "background") parts.push("Working in background");
   return parts.join(" · ");
 }
 
@@ -356,7 +358,7 @@ function OpenerChatRowContent(props: {
       <span className="flex min-w-0 flex-1 flex-col">
         {deepPath !== null ? (
           <span className="flex min-w-0 items-baseline gap-1">
-            <span className="shrink-0 text-muted-foreground">
+            <span className="max-w-[50%] min-w-0 shrink-0 truncate text-muted-foreground">
               {deepPath.join(" → ")} →
             </span>
             <TooltipWrapper
@@ -424,6 +426,20 @@ function OpenerEmptyStatusMessage(props: { readonly label: string }) {
       {props.label}
     </p>
   );
+}
+
+/**
+ * A filtered chat page with no matching row. A read that is still loading or
+ * has failed keeps its notice: "No matches" waits for the read to settle.
+ */
+function FilteredEmptyState(props: {
+  readonly statusItem: CommandItemShape | undefined;
+}) {
+  const { statusItem } = props;
+  if (statusItem !== undefined && statusItem.statusNotice !== "empty") {
+    return <OpenerEmptyStatusMessage label={statusItem.label} />;
+  }
+  return <CommandEmpty>No matches</CommandEmpty>;
 }
 
 /**
@@ -544,12 +560,12 @@ function OpenerChatSubpageView(props: {
     );
     return (
       <>
-        <CommandEmpty>No matches</CommandEmpty>
         {results.length > 0 ? (
           <CommandGroup>
             {results.map((item) => renderRow(item, true))}
           </CommandGroup>
         ) : null}
+        <FilteredEmptyState statusItem={statusItem} />
       </>
     );
   }
@@ -655,7 +671,6 @@ function AgentSubpageView(props: {
   );
   const openerRows = useOpenerRows();
   const filtering = useFlatResults(openerRows);
-  const selectedValue = useCommandState((state) => state.value);
   const ownerMarkerRef = useRef<HTMLSpanElement>(null);
   const statusItem = props.items.find(
     (item) => item.statusNotice !== undefined,
@@ -701,6 +716,11 @@ function AgentSubpageView(props: {
       ) {
         return;
       }
+      // Read at the key press rather than subscribed: a subscription would
+      // re-render every row of this page on each selection move.
+      const selectedValue = ownerRoot
+        .querySelector('[cmdk-item=""][aria-selected="true"]')
+        ?.getAttribute("data-value");
       const item = selectable.find(
         (candidate) => rowValue(openerRows, candidate) === selectedValue,
       );
@@ -797,10 +817,10 @@ function AgentSubpageView(props: {
     return (
       <>
         <span ref={ownerMarkerRef} className="hidden" />
-        <CommandEmpty>No matches</CommandEmpty>
         {results.length > 0 ? (
           <CommandGroup>{renderRows(results, true)}</CommandGroup>
         ) : null}
+        <FilteredEmptyState statusItem={statusItem} />
       </>
     );
   }

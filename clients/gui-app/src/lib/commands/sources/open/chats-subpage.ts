@@ -225,33 +225,34 @@ function cloudOnlyChatNodeId(chat: CloudChatSummary): string {
   return `cloud:${chat.identity.ownerUserId}:${chat.identity.chatId}`;
 }
 
+const STATUS_NOTICE_LABELS: Readonly<
+  Record<
+    "loading" | "error" | "empty",
+    Readonly<Record<"bots" | "threads" | "workers", string>>
+  >
+> = {
+  loading: {
+    bots: "Loading bots…",
+    threads: "Loading threads…",
+    workers: "Loading workers…",
+  },
+  error: {
+    bots: "Couldn’t load bots.",
+    threads: "Couldn’t load threads.",
+    workers: "Couldn’t load workers.",
+  },
+  empty: {
+    bots: "No bots yet.",
+    threads: "No threads yet.",
+    workers: "No workers yet.",
+  },
+};
+
 function makeStatusNoticeItem(args: {
   readonly page: "bots" | "threads" | "workers";
   readonly status: "loading" | "error" | "empty";
 }): CommandItem {
-  let label: string;
-  if (args.status === "loading") {
-    label =
-      args.page === "bots"
-        ? "Loading bots…"
-        : args.page === "threads"
-          ? "Loading threads…"
-          : "Loading workers…";
-  } else if (args.status === "error") {
-    label =
-      args.page === "bots"
-        ? "Couldn’t load bots."
-        : args.page === "threads"
-          ? "Couldn’t load threads."
-          : "Couldn’t load workers.";
-  } else {
-    label =
-      args.page === "bots"
-        ? "No bots yet."
-        : args.page === "threads"
-          ? "No threads yet."
-          : "No workers yet.";
-  }
+  const label = STATUS_NOTICE_LABELS[args.status][args.page];
   return {
     ...openerActionLeaf({
       id: `open:${args.page}:status:${args.status}`,
@@ -342,7 +343,75 @@ function compareCloudWorkers(
   return compareStrings(left.key, right.key);
 }
 
-function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
+/** Classifies the task's own chats, as the open task snapshot lists them. */
+function classifyLocalChats(
+  inputs: PartitionInputs,
+  badgeFor: (hostId: string | null) => string | null,
+): ReadonlyArray<ClassifiedChat> {
+  const { ctx, projection, collaboratorRows, defaultHostId, activity } = inputs;
+  if (projection === null) return [];
+  const classified: ClassifiedChat[] = [];
+  const census = taskChatCensus(projection);
+  for (const id of projection.chats.allIds) {
+    const chat = projection.chats.byId[id];
+    const role = settledTaskChatRole(classifiableChat(chat), census);
+    const kind = roleToOpenerKind(role);
+    const refName = displayTitle(chat.title, chatTitleKind(chat, census));
+    const displayLabel = pickerDisplayLabel(chat.title, kind);
+    const hostBadge = badgeFor(chat.hostId);
+    const sandboxOwner = teamSandboxOwnerIdentity(chat.hostId, chat.userId);
+    const baseItem = openerExistingLeaf(
+      "chats",
+      ctx,
+      {
+        id: chat.id,
+        instanceId: uuidv4(),
+        type: "chat",
+        // Preserve existing tile ref name contract regardless of picker display fallback.
+        name: refName,
+        hostId: chat.hostId ?? defaultHostId,
+        ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
+      },
+      hostBadge,
+    );
+    classified.push({
+      key: `local:${chat.id}`,
+      source: "local",
+      kind,
+      chatId: chat.id,
+      nodeId: chat.id,
+      cloudTaskId: ctx.activeEpicId ?? "",
+      ownerUserId: chat.userId,
+      ownerKey: chat.ownedByViewer ? "local" : `local:${chat.userId ?? ""}`,
+      ownedByViewer: chat.ownedByViewer,
+      rawTitle: chat.title,
+      displayLabel,
+      appearance: chat.appearance ?? null,
+      ownerLabel: ownerLabelFor(
+        chat.ownedByViewer,
+        chat.userId,
+        collaboratorRows,
+      ),
+      hostBadge,
+      archived: chat.archivedAt !== null,
+      activity: activity.get(chat.id) ?? "idle",
+      threadOf: nonEmptyString(chat.threadOf),
+      createdAt: chat.createdAt,
+      cloudLastActiveAt: chat.updatedAt,
+      baseItem,
+    });
+  }
+  return classified;
+}
+
+/**
+ * Classifies the cloud rows no local chat already shows: teammates' chats and
+ * this viewer's chats from other hosts.
+ */
+function classifyCloudChats(
+  inputs: PartitionInputs,
+  badgeFor: (hostId: string | null) => string | null,
+): ReadonlyArray<ClassifiedChat> {
   const {
     ctx,
     projection,
@@ -350,100 +419,16 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
     statesKinds,
     publicationChatIdByChatId,
     collaboratorRows,
-    activeHostId,
     defaultHostId,
-    hostLabelById,
     servingWitnessPresent,
     directory,
-    activity,
-    readLoading,
-    readFailed,
   } = inputs;
-
-  const newBot = openerActionLeaf({
-    id: "open:chats:new",
-    label: "New bot",
-    keywords: ["new", "bot", "chat", "agent", "worker", "create"],
-    run: () => {
-      if (ctx.activeEpicId === null || ctx.activeTabId === null) return;
-      if (ctx.targetGroupId === null) return;
-      useNewConversationModalOpenStore.getState().open({
-        epicId: ctx.activeEpicId,
-        tabId: ctx.activeTabId,
-        placement: { kind: "tab", paneId: ctx.targetGroupId, index: null },
-        parentId: null,
-        hostId: null,
-      });
-    },
-  });
-
-  // A chat with no recorded hostId falls back to (and thus matches) the
-  // epic's host, so only a real, differing hostId ever earns a badge.
-  const badgeFor = (hostId: string | null): string | null =>
-    activeHostId !== null && hostId !== null && hostId !== activeHostId
-      ? chatHostBadgeLabel(hostLabelById, hostId)
-      : null;
-
-  const classified: ClassifiedChat[] = [];
   const localChatIds = projection?.chats.allIds ?? EMPTY_IDS;
-
-  if (projection !== null) {
-    const census = taskChatCensus(projection);
-    for (const id of projection.chats.allIds) {
-      const chat = projection.chats.byId[id];
-      const role = settledTaskChatRole(classifiableChat(chat), census);
-      const kind = roleToOpenerKind(role);
-      const refName = displayTitle(chat.title, chatTitleKind(chat, census));
-      const displayLabel = pickerDisplayLabel(chat.title, kind);
-      const hostBadge = badgeFor(chat.hostId);
-      const sandboxOwner = teamSandboxOwnerIdentity(chat.hostId, chat.userId);
-      const baseItem = openerExistingLeaf(
-        "chats",
-        ctx,
-        {
-          id: chat.id,
-          instanceId: uuidv4(),
-          type: "chat",
-          // Preserve existing tile ref name contract regardless of picker display fallback.
-          name: refName,
-          hostId: chat.hostId ?? defaultHostId,
-          ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
-        },
-        hostBadge,
-      );
-      classified.push({
-        key: `local:${chat.id}`,
-        source: "local",
-        kind,
-        chatId: chat.id,
-        nodeId: chat.id,
-        cloudTaskId: ctx.activeEpicId ?? "",
-        ownerUserId: chat.userId,
-        ownerKey: chat.ownedByViewer ? "local" : `local:${chat.userId ?? ""}`,
-        ownedByViewer: chat.ownedByViewer,
-        rawTitle: chat.title,
-        displayLabel,
-        appearance: chat.appearance ?? null,
-        ownerLabel: ownerLabelFor(
-          chat.ownedByViewer,
-          chat.userId,
-          collaboratorRows,
-        ),
-        hostBadge,
-        archived: chat.archivedAt !== null,
-        activity: activity.get(chat.id) ?? "idle",
-        threadOf: nonEmptyString(chat.threadOf),
-        createdAt: chat.createdAt,
-        cloudLastActiveAt: chat.updatedAt,
-        baseItem,
-      });
-    }
-  }
-
+  const classified: ClassifiedChat[] = [];
   // Classify cloud rows BEFORE unfolding folded viewer copies, using the full
   // authorized cloud response and live + deleted artifact ids (null before snapshot).
   const artifactIds =
-    projection === null || projection.snapshotLoaded === false
+    projection === null || !projection.snapshotLoaded
       ? null
       : taskArtifactIds(projection);
   const cloudRoles = cloudChatRoles({
@@ -532,6 +517,48 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
       baseItem,
     });
   }
+  return classified;
+}
+
+function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
+  const {
+    ctx,
+    projection,
+    publicationChatIdByChatId,
+    activeHostId,
+    hostLabelById,
+    readLoading,
+    readFailed,
+  } = inputs;
+
+  const newBot = openerActionLeaf({
+    id: "open:chats:new",
+    label: "New bot",
+    keywords: ["new", "bot", "chat", "agent", "worker", "create"],
+    run: () => {
+      if (ctx.activeEpicId === null || ctx.activeTabId === null) return;
+      if (ctx.targetGroupId === null) return;
+      useNewConversationModalOpenStore.getState().open({
+        epicId: ctx.activeEpicId,
+        tabId: ctx.activeTabId,
+        placement: { kind: "tab", paneId: ctx.targetGroupId, index: null },
+        parentId: null,
+        hostId: null,
+      });
+    },
+  });
+
+  // A chat with no recorded hostId falls back to (and thus matches) the
+  // epic's host, so only a real, differing hostId ever earns a badge.
+  const badgeFor = (hostId: string | null): string | null =>
+    activeHostId !== null && hostId !== null && hostId !== activeHostId
+      ? chatHostBadgeLabel(hostLabelById, hostId)
+      : null;
+
+  const classified = [
+    ...classifyLocalChats(inputs, badgeFor),
+    ...classifyCloudChats(inputs, badgeFor),
+  ];
 
   // ── Bots ────────────────────────────────────────────────────────────────
   const allBots = classified.filter((row) => row.kind === "bot");
@@ -814,13 +841,17 @@ function openerReadFlags(
     readonly error: { readonly code: RpcErrorCode } | null;
   },
 ): { readonly readLoading: boolean; readonly readFailed: boolean } {
+  // A loaded snapshot is not yet the chat list: until `epic.listChatRecords`
+  // answers (or exhausts its retries), an empty page is still loading.
   const projectionLoading =
-    projection === null || projection.snapshotLoaded === false;
-  const cloudQueryPending =
-    cloudChats.isEnabled === true && cloudChats.isPending === true;
+    projection === null ||
+    !projection.snapshotLoaded ||
+    (!projection.chatRecordListAuthoritative &&
+      !projection.chatRecordListFailed);
+  const cloudQueryPending = cloudChats.isEnabled && cloudChats.isPending;
   const cloudQueryError =
-    cloudChats.isEnabled === true &&
-    cloudChats.isError === true &&
+    cloudChats.isEnabled &&
+    cloudChats.isError &&
     (cloudChats.error === null || !isUnservedMethodCode(cloudChats.error.code));
   return {
     readLoading: projectionLoading || cloudQueryPending,

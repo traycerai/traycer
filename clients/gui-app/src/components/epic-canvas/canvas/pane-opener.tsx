@@ -211,25 +211,32 @@ type ListMove =
   | "next-group"
   | "previous-group";
 
-/** The move cmdk's own keyboard handling binds to a key, if any. */
-function listMoveForKey(event: KeyboardEvent<HTMLDivElement>): ListMove | null {
-  switch (event.key) {
+/**
+ * The move cmdk's own keyboard handling binds to a key, if any. The arrows,
+ * Home and End name the same key on every layout; Ctrl+N/J/P/K follow the
+ * letters' labels, as cmdk's list keys do.
+ */
+function listMoveForKey(
+  key: string,
+  modifiers: Pick<KeyboardEvent, "altKey" | "ctrlKey" | "metaKey">,
+): ListMove | null {
+  switch (key) {
     case "ArrowDown":
-      if (event.metaKey) return "last";
-      return event.altKey ? "next-group" : "next";
+      if (modifiers.metaKey) return "last";
+      return modifiers.altKey ? "next-group" : "next";
     case "ArrowUp":
-      if (event.metaKey) return "first";
-      return event.altKey ? "previous-group" : "previous";
+      if (modifiers.metaKey) return "first";
+      return modifiers.altKey ? "previous-group" : "previous";
     case "Home":
       return "first";
     case "End":
       return "last";
     case "n":
     case "j":
-      return event.ctrlKey ? "next" : null;
+      return modifiers.ctrlKey ? "next" : null;
     case "p":
     case "k":
-      return event.ctrlKey ? "previous" : null;
+      return modifiers.ctrlKey ? "previous" : null;
     default:
       return null;
   }
@@ -463,20 +470,21 @@ interface OpenerCommandProps {
   readonly onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
 }
 
+type RootGridArrow = "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown";
+
 function isRootGridArrow(
+  key: string,
   event: KeyboardEvent<HTMLDivElement>,
-): event is KeyboardEvent<HTMLDivElement> & {
-  readonly key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown";
-} {
+): key is RootGridArrow {
   return (
     !event.altKey &&
     !event.ctrlKey &&
     !event.metaKey &&
     !event.shiftKey &&
-    (event.key === "ArrowLeft" ||
-      event.key === "ArrowRight" ||
-      event.key === "ArrowUp" ||
-      event.key === "ArrowDown") &&
+    (key === "ArrowLeft" ||
+      key === "ArrowRight" ||
+      key === "ArrowUp" ||
+      key === "ArrowDown") &&
     !(
       event.target instanceof Element && event.target.closest("button") !== null
     )
@@ -547,26 +555,28 @@ function OpenerCommand(props: OpenerCommandProps) {
     ) {
       return;
     }
-    if (rootGridActive && isRootGridArrow(event)) {
-      const target = rootGridTarget(event.key, list, columnRef.current);
+    // Arrow, Home, End and Page keys name the same key on every layout.
+    const { key } = event;
+    if (rootGridActive && isRootGridArrow(key, event)) {
+      const target = rootGridTarget(key, list, columnRef.current);
       if (target !== undefined) {
         event.preventDefault();
         choose(target, true);
         return;
       }
     }
-    if (event.key === "PageDown" || event.key === "PageUp") {
+    if (key === "PageDown" || key === "PageUp") {
       event.preventDefault();
       const target = paletteRowOnePageAway(
         list,
-        event.key === "PageDown" ? "down" : "up",
+        key === "PageDown" ? "down" : "up",
       );
       if (target !== null && target.getAttribute("aria-disabled") !== "true") {
         choose(target, true);
       }
       return;
     }
-    const move = listMoveForKey(event);
+    const move = listMoveForKey(key, event);
     if (move === null) return;
     event.preventDefault();
     choose(optionAfterMove(list, selected, move), true);
@@ -849,11 +859,12 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
                       data-own-hit-area=""
                       onClick={handleBack}
                       onKeyDown={(event) => {
-                        if (event.key === "Enter") {
+                        const { key } = event;
+                        if (key === "Enter") {
                           event.preventDefault();
                           event.stopPropagation();
                           handleBack();
-                        } else if (event.key === " ") {
+                        } else if (key === " ") {
                           event.stopPropagation();
                         }
                       }}
