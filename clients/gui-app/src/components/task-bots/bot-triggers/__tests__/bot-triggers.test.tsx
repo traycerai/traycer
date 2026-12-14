@@ -126,6 +126,19 @@ const SENTRY: BotTriggerServiceAdvertisement = {
   connected: true,
   descriptor: PUSH_DESCRIPTOR,
 };
+const SENTRY_PROJECT_DESCRIPTOR: ConnectorBindingSchema = {
+  scopeKinds: ["project", "all"],
+  triggers: [
+    {
+      kind: "issue.resolved",
+      label: "Issue resolved",
+      sender: "system",
+      requiresExistingConversation: false,
+      addressesBot: false,
+      parameters: [],
+    },
+  ],
+};
 const JIRA: BotTriggerServiceAdvertisement = {
   provider: "jira",
   installKey: "J1",
@@ -212,8 +225,9 @@ const SLACK_ROW = stored({
 interface ServerState {
   bindings: ConnectorBindingRead[];
   options: Array<{ key: string; label: string }>;
+  laterOptions: Array<{ key: string; label: string }>;
   optionsFailure: BotConnectorSettingsFailure | null;
-  /** Providers or installs whose options.list answers not_connected. */
+  /** Install keys whose options.list answers not_connected. */
   optionsClosed: readonly string[];
   /** First-page nextCursor. Null means the list is complete. */
   optionsCursor: string | null;
@@ -344,6 +358,7 @@ function createServer(init: Partial<ServerState>): Server {
       { key: "repo:1", label: "Repo One" },
       { key: "repo:2", label: "Repo Two" },
     ],
+    laterOptions: [],
     optionsFailure: null,
     optionsClosed: [],
     optionsCursor: null,
@@ -378,13 +393,7 @@ function createServer(init: Partial<ServerState>): Server {
       case "options.list": {
         if (state.optionsFailure !== null) return state.optionsFailure;
         const provider = request.query.provider;
-        if (
-          optionsClosedForInstall(
-            state.optionsClosed,
-            provider,
-            request.query.installKey,
-          )
-        ) {
+        if (state.optionsClosed.includes(request.query.installKey)) {
           return { kind: "not_connected" };
         }
         const cursor = request.query.cursor;
@@ -396,7 +405,7 @@ function createServer(init: Partial<ServerState>): Server {
           answer: {
             op: "options.list",
             page: {
-              options: state.options,
+              options: optionsForPage(state, cursor),
               nextCursor: cursor === undefined ? state.optionsCursor : null,
             },
           },
@@ -468,14 +477,14 @@ function createServer(init: Partial<ServerState>): Server {
   };
 }
 
-function optionsClosedForInstall(
-  closed: readonly string[],
-  provider: string,
-  installKey: string,
-): boolean {
-  return (
-    closed.includes(provider) || closed.includes(`${provider}:${installKey}`)
-  );
+function optionsForPage(
+  state: Pick<ServerState, "options" | "laterOptions">,
+  cursor: string | undefined,
+): ServerState["options"] {
+  if (cursor === undefined || state.laterOptions.length === 0) {
+    return state.options;
+  }
+  return state.laterOptions;
 }
 
 function readScope(client: FakeClient) {
@@ -853,6 +862,57 @@ describe("Triggers reads", () => {
     expect(github[0].query).toMatchObject({ installKey: "G1" });
   });
 
+  it.each([
+    { label: "All projects", key: "all", later: false },
+    { label: "Inbox", key: "project:123", later: false },
+    { label: "Project 456", key: "project:456", later: true },
+  ])(
+    "Sentry saves $label with its advertised scope key",
+    async ({ label, key, later }) => {
+      const server = createServer({
+        options: [
+          { key: "all", label: "All projects" },
+          { key: "project:123", label: "Inbox" },
+        ],
+        optionsCursor: "next",
+        laterOptions: [{ key: "project:456", label: "Project 456" }],
+      });
+      const user = userEvent.setup();
+      mount(server, {
+        ...BASE,
+        services: [{ ...SENTRY, descriptor: SENTRY_PROJECT_DESCRIPTOR }],
+      });
+      await scopeLoaded();
+
+      expect(screen.queryByRole("combobox", { name: "Scope kind" })).toBeNull();
+      expect(single(only(server, "options.list")).query).toMatchObject({
+        provider: "sentry",
+        scopeKind: "project",
+      });
+      if (later) {
+        await user.click(screen.getByTestId("bot-trigger-more-sentry"));
+        await waitFor(() => {
+          expect(screen.queryByTestId("bot-trigger-more-sentry")).toBeNull();
+        });
+      }
+      openCombobox("Scope");
+      chooseOption(label);
+      await user.click(
+        screen.getByRole("checkbox", { name: "Issue resolved" }),
+      );
+      await user.click(saveButton());
+
+      await waitFor(() => {
+        expect(only(server, "bindings.create")).toHaveLength(1);
+      });
+      expect(single(only(server, "bindings.create")).binding).toMatchObject({
+        provider: "sentry",
+        scopeKey: key,
+        triggers: [{ kind: "issue.resolved", parameters: {} }],
+      });
+    },
+  );
+
   it("names each GitHub install and draws only its own stored binding", async () => {
     const g1Row = stored({
       id: "g1-binding",
@@ -886,7 +946,7 @@ describe("Triggers reads", () => {
     fireEvent.change(branchG1, {
       target: { value: "held-from-g1" },
     });
-    server.state.optionsClosed = ["github:G1"];
+    server.state.optionsClosed = ["G1"];
     await act(async () => {
       await invalidateOptions(queryClient, server);
     });
@@ -1192,6 +1252,9 @@ describe("Triggers reconnect", () => {
     await scopeLoaded();
     openCombobox("Scope");
     chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(true);
+    await user.click(screen.getByRole("checkbox", { name: "Push" }));
+    fireEvent.change(branchInput(), { target: { value: "main" } });
     expect(saveButton().disabled).toBe(false);
 
     rerender({ ...BASE, services: [LINEAR_L2] });
@@ -1200,6 +1263,9 @@ describe("Triggers reconnect", () => {
     expect(saveButton().disabled).toBe(true);
     openCombobox("Scope");
     chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(true);
+    await user.click(screen.getByRole("checkbox", { name: "Push" }));
+    fireEvent.change(branchInput(), { target: { value: "main" } });
     expect(saveButton().disabled).toBe(false);
     await user.click(saveButton());
     await waitFor(() => {
@@ -1245,10 +1311,11 @@ describe("Triggers create", () => {
 
     openCombobox("Scope");
     chooseOption("Repo One");
-    expect(saveButton().disabled).toBe(false);
-    await user.click(screen.getByRole("checkbox", { name: "Push" }));
-    expect(branchInput().value).toBe("");
+    expect(saveGateText()).toBe("blocked");
     expect(saveButton().disabled).toBe(true);
+    await user.click(screen.getByRole("checkbox", { name: "Push" }));
+    expect(saveButton().disabled).toBe(true);
+    expect(branchInput().value).toBe("");
     fireEvent.change(branchInput(), { target: { value: "main" } });
     expect(saveButton().disabled).toBe(false);
     await user.click(saveButton());
@@ -1304,7 +1371,7 @@ describe("Triggers create", () => {
       if (closure === "removed") {
         rerender({ ...BASE, services: [GITHUB_G2] });
       } else {
-        server.state.optionsClosed = ["github:G1"];
+        server.state.optionsClosed = ["G1"];
         await act(async () => {
           await invalidateOptions(queryClient, server);
         });
@@ -1395,6 +1462,28 @@ describe("Triggers update", () => {
     ]);
     expect(update.binding.updatedAt).toBe(STAMP);
     expect(Object.hasOwn(update.binding, "environmentId")).toBe(false);
+  });
+
+  it("blocks an edit after its last event is unchecked until the row is explicitly removed", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+
+    await user.click(screen.getByTestId("bot-trigger-kind-b1-push"));
+
+    expect(saveGateText()).toBe("blocked");
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(0);
+
+    await user.click(screen.getByTestId("bot-trigger-remove-b1"));
+    expect(saveButton().disabled).toBe(false);
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.remove")).toHaveLength(1);
+    });
+    expect(only(server, "bindings.update")).toHaveLength(0);
   });
 
   it("sends the stamp the last read gave on the next write", async () => {
@@ -1709,10 +1798,13 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
       release = resolve;
     });
     const server = createServer({});
+    const user = userEvent.setup();
     const { queryClient, rerender } = renderTriggers(server, BASE);
     await scopeLoaded();
     openCombobox("Scope");
     chooseOption("Repo One");
+    await user.click(screen.getByRole("checkbox", { name: "Push" }));
+    fireEvent.change(branchInput(), { target: { value: "main" } });
     expect(saveButton().disabled).toBe(false);
     expect(saveGateText()).toBe("open");
 
@@ -1782,10 +1874,13 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
 
   it("clears a held new draft once a settled read no longer shows its card", async () => {
     const server = createServer({});
+    const user = userEvent.setup();
     const { rerender } = renderTriggers(server, BASE);
     await scopeLoaded();
     openCombobox("Scope");
     chooseOption("Repo One");
+    await user.click(screen.getByRole("checkbox", { name: "Push" }));
+    fireEvent.change(branchInput(), { target: { value: "main" } });
     expect(saveButton().disabled).toBe(false);
 
     rerender({ ...BASE, services: [WEBHOOK] });
@@ -1817,7 +1912,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
       "bot-trigger-param-j1-push-branch",
     );
     fireEvent.change(linearBranch, { target: { value: "topic" } });
-    server.state.optionsClosed = ["linear"];
+    server.state.optionsClosed = ["L1"];
     await act(async () => {
       await invalidateOptions(queryClient, server);
     });

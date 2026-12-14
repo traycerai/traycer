@@ -109,6 +109,7 @@ export type BotTriggersController = {
   readonly writes: readonly BotSettingsFieldWrite[];
   readonly setScopeKind: (serviceKey: string, scopeKind: string) => void;
   readonly setNewScopeKey: (serviceKey: string, scopeKey: string) => void;
+  readonly clearNewDraft: (serviceKey: string) => void;
   readonly setNewTriggers: (
     serviceKey: string,
     triggers: readonly TriggerDraft[],
@@ -331,6 +332,12 @@ export function useBotTriggers(input: {
       update((current) => ({
         ...current,
         newDrafts: withNewScopeKey(current.newDrafts, serviceKey, scopeKey),
+      }));
+    },
+    clearNewDraft: (serviceKey) => {
+      update((current) => ({
+        ...current,
+        newDrafts: withoutId(current.newDrafts, serviceKey),
       }));
     },
     setNewTriggers: (serviceKey, triggers) => {
@@ -709,12 +716,14 @@ function shownDrafts(
   );
 }
 
-function heldWhileUnread(
+/** A disconnect can hide a touched binding without confirming its deletion. */
+function hasUnlistedTouch(
   touches: Readonly<Record<string, BindingTouch>>,
-  newDrafts: Readonly<Record<string, NewTriggerDraft>>,
+  bindings: readonly ConnectorBindingRead[],
 ): boolean {
-  if (Object.keys(touches).length > 0) return true;
-  return Object.values(newDrafts).some((draft) => draft.scopeKey !== null);
+  return Object.keys(touches).some(
+    (id) => !bindings.some((binding) => binding.id === id),
+  );
 }
 
 function hasHeldEdit(input: {
@@ -727,13 +736,20 @@ function hasHeldEdit(input: {
   readonly services: readonly BotTriggerServiceAdvertisement[];
 }): boolean {
   if (input.phase !== "ready" || !input.settled) {
-    return heldWhileUnread(input.touches, input.newDrafts);
+    return (
+      Object.keys(input.touches).length > 0 ||
+      Object.values(input.newDrafts).some(hasNewDraftEdit)
+    );
   }
+  if (hasUnlistedTouch(input.touches, input.owned)) return true;
+  // A scoped draft survives a temporary options failure. An unscoped
+  // selection needs attention only while its card is editable.
   if (
     Object.values(input.newDrafts).some(
       (draft) =>
-        hasNewDraftEdit(draft) &&
-        newDraftService(input.services, draft) !== undefined,
+        draft.scopeKey !== null ||
+        (draft.triggers.length > 0 &&
+          newDraftService(input.services, draft) !== undefined),
     )
   ) {
     return true;
@@ -918,7 +934,7 @@ function rememberProviderClosed(
   return { ...current, [key]: true };
 }
 
-function hasNewDraftEdit(draft: NewTriggerDraft): boolean {
+export function hasNewDraftEdit(draft: NewTriggerDraft): boolean {
   return draft.scopeKey !== null || draft.triggers.length > 0;
 }
 
@@ -1175,6 +1191,7 @@ async function writeDrafts(input: {
   const planned = planDraftWrites({
     drafts: shownDrafts(listed, input.touches, input.pruned),
     owned: listed,
+    touches: input.touches,
     services: input.services,
   });
   if (planned === "unavailable") return "unavailable";
@@ -1194,6 +1211,7 @@ async function writeDrafts(input: {
 function planDraftWrites(input: {
   readonly drafts: readonly ExistingBindingDraft[];
   readonly owned: readonly ConnectorBindingRead[];
+  readonly touches: Readonly<Record<string, BindingTouch>>;
   readonly services: readonly BotTriggerServiceAdvertisement[];
 }):
   | {
@@ -1204,17 +1222,22 @@ function planDraftWrites(input: {
   | "unavailable" {
   const removals: ExistingBindingDraft[] = [];
   const updates: ConnectorBindingWrite[] = [];
-  let heldBack = false;
+  let heldBack = hasUnlistedTouch(input.touches, input.owned);
   for (const draft of input.drafts) {
     const binding = input.owned.find((item) => item.id === draft.bindingId);
     if (binding === undefined || !bindingDirty(draft, binding)) continue;
-    if (connectedService(input.services, binding) === undefined) {
+    const service = connectedService(input.services, binding);
+    if (service === undefined) {
       heldBack = true;
       continue;
     }
     if (draft.removed) {
       removals.push(draft);
       continue;
+    }
+    // The list used for planning may be newer than the one that enabled Save.
+    if (!selectionComplete(draft.triggers, service.descriptor)) {
+      return "unavailable";
     }
     const write = bindingWrite(binding, draft.scopeKey, draft.triggers);
     if (write === null) return "unavailable";

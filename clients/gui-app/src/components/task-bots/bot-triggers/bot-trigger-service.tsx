@@ -34,6 +34,7 @@ import {
   type BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import {
+  hasNewDraftEdit,
   serviceDraftKey,
   type BotTriggersController,
   type NewTriggerDraft,
@@ -207,7 +208,11 @@ function NewTrigger(props: {
   readonly listKey: string;
   readonly controller: BotTriggersController;
 }) {
-  const kinds = uniqueStrings(props.descriptor.scopeKinds);
+  // Sentry returns "All projects" and individual projects in one list.
+  const kinds =
+    props.draft.provider === "sentry"
+      ? []
+      : uniqueStrings(props.descriptor.scopeKinds);
   return (
     <div className="flex flex-col gap-3">
       {kinds.length > 1 ? (
@@ -235,15 +240,30 @@ function NewTrigger(props: {
           </SelectContent>
         </Select>
       ) : null}
-      <ScopePicker
-        provider={props.draft.provider}
-        scopeKey={props.draft.scopeKey}
-        scope={props.scope}
-        disabled={props.disabled}
-        onScopeKey={(scopeKey) =>
-          props.controller.setNewScopeKey(props.draftKey, scopeKey)
-        }
-      />
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <ScopePicker
+            provider={props.draft.provider}
+            scopeKey={props.draft.scopeKey}
+            scope={props.scope}
+            disabled={props.disabled}
+            onScopeKey={(scopeKey) =>
+              props.controller.setNewScopeKey(props.draftKey, scopeKey)
+            }
+          />
+        </div>
+        {hasNewDraftEdit(props.draft) ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={props.disabled}
+            onClick={() => props.controller.clearNewDraft(props.draftKey)}
+          >
+            Clear
+          </Button>
+        ) : null}
+      </div>
       <TriggerEditor
         descriptor={props.descriptor}
         triggers={props.draft.triggers}

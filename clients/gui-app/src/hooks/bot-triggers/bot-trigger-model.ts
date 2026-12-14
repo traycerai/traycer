@@ -183,6 +183,7 @@ export function selectionComplete(
   triggers: readonly TriggerDraft[],
   descriptor: ConnectorBindingSchema,
 ): boolean {
+  if (triggers.length === 0) return false;
   return triggers.every((trigger) => {
     const definition = descriptor.triggers.find(
       (candidate) => candidate.kind === trigger.kind,
