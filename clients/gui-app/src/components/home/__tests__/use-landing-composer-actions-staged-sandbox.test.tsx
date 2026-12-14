@@ -772,6 +772,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     return handLandingSandboxSend({
       landingMode: "browser",
       desktopSource: null,
+      refused: () => undefined,
       fromSurfaceKey: SURFACE,
       epicId,
       content: MESSAGE_CONTENT,
@@ -1232,6 +1233,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
             handLandingSandboxSend({
               landingMode: "browser",
               desktopSource: null,
+              refused: () => undefined,
               fromSurfaceKey: SURFACE,
               epicId,
               content: returnedDraft.content,

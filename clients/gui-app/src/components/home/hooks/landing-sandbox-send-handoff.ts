@@ -154,9 +154,11 @@ export function handLandingSandboxSend(
   > & {
     readonly landingMode: "desktop" | "browser";
     readonly desktopSource: PreparedDesktopLandingSource | null;
+    /** Told when a desktop Send that began is refused; the draft keeps its message. */
+    readonly refused: () => void;
   },
 ): LandingSandboxSendHandoff | null {
-  const { desktopSource, landingMode, ...handoffInput } = input;
+  const { desktopSource, landingMode, refused, ...handoffInput } = input;
   if ((landingMode === "desktop") !== (desktopSource !== null)) return null;
   const ports = landingMode === "desktop" ? captureDesktopLandingPorts() : null;
   if (landingMode === "desktop" && ports === null) return null;
@@ -180,6 +182,8 @@ export function handLandingSandboxSend(
     revision: null,
   };
   let ownershipCurrent = (): boolean => false;
+  // Set once the hand has opened a pending send; a refusal before it changed nothing.
+  let opened = false;
   const unwindDesktop = (): void => {
     if (desktopSource === null) return;
     try {
@@ -187,6 +191,7 @@ export function handLandingSandboxSend(
     } catch {
       /* The exact handoff remains held on uncertainty. */
     }
+    if (opened) refused();
   };
   /** A browser Send rethrows; a desktop Send unwinds and is refused. */
   const refuseDesktop = (error: unknown): null => {
@@ -199,6 +204,7 @@ export function handLandingSandboxSend(
     id = handPendingSandboxSend({
       ...pendingInput,
       captureIssueOwnership: (owns) => {
+        opened = true;
         ownershipCurrent = owns;
       },
       capturePreConsumeUnwind: (next, text, revision) => {

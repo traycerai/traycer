@@ -497,7 +497,7 @@ function restoreGuardedStage(context: HandContext, transfer: StageTransferClaim)
     input.unwindCurrent() && context.sourceStillCurrent() && ownership.isCurrent();
 }
 
-function releaseGuardedHand(context: HandContext): boolean {
+function releaseGuardedHand(context: HandContext, notify: boolean): boolean {
   const { record, transfer } = context.claim;
   // A publication may have progressed or persisted even when its write
   // threw. It is withdrawn only while main holds exactly this record, under
@@ -507,6 +507,9 @@ function releaseGuardedHand(context: HandContext): boolean {
     if (!withdrawn) {
       forgetPendingSandboxSendHanded(context.id);
       context.ownership.release();
+      // A composer whose stage did not come back cannot say so.
+      if (notify && readStagedSandbox(context.input.fromSurfaceKey) !== context.stage)
+        notifyHandFailure(context.input.request.kind);
     }
     return false;
   }
@@ -548,10 +551,10 @@ function notifyHandFailure(kind: PendingSandboxSendRequest["kind"]): void {
 
 // On the desktop a send main did not save stays the surface's: its stage
 // goes back, nothing is created, and the caller keeps the draft. A desktop
-// landing's own composer says the message was not sent.
+// landing's composer says the message was not sent once its stage is back.
 function abandonHand(context: HandContext, notify: boolean): null {
   if (context.guarded) {
-    if (!releaseGuardedHand(context)) return null;
+    if (!releaseGuardedHand(context, notify)) return null;
   } else {
     withdrawUnguardedHand(context);
   }
