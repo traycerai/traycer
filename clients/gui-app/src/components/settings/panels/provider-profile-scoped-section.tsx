@@ -1,5 +1,5 @@
 import { localSignInOnComputer } from "@traycer/protocol/host/agent/gui/profile-label";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { AlertTriangle, Eye, EyeOff, LogIn, Plus } from "lucide-react";
 import {
@@ -79,6 +79,7 @@ interface ProviderProfileScopedSectionProps {
   readonly canAddProfile: boolean;
   readonly onOpenCliSettings: () => void;
   readonly startInReauth: boolean;
+  readonly onInitialSignInOpened?: () => void;
   readonly failedAttempt: FailedProviderProfileAttempt | null;
   readonly onAddProfile: () => void;
   readonly onDismissFailedAttempt: () => void;
@@ -128,6 +129,37 @@ interface ProfileEditSession {
   readonly intent: "manage" | "sign-in";
   readonly open: boolean;
   readonly opened: ProviderProfile;
+}
+
+function useProfileEditSession(input: {
+  readonly startInReauth: boolean;
+  readonly profiles: readonly ProviderProfile[];
+  readonly removedProfiles: readonly RemovedProviderProfile[];
+  readonly selectedProfileId: string | null;
+  readonly onInitialSignInOpened: (() => void) | undefined;
+}) {
+  const {
+    startInReauth,
+    profiles,
+    removedProfiles,
+    selectedProfileId,
+    onInitialSignInOpened,
+  } = input;
+  const [edit, setEdit] = useState<ProfileEditSession | null>(null);
+  if (startInReauth && edit === null) {
+    const { pin } = settingsProfileSelection(
+      profiles,
+      removedProfiles,
+      selectedProfileId,
+    );
+    if (pin.kind === "row")
+      setEdit({ id: 0, intent: "sign-in", open: true, opened: pin.profile });
+  }
+  const openedFromFocus = edit?.id === 0;
+  useEffect(() => {
+    if (openedFromFocus) onInitialSignInOpened?.();
+  }, [openedFromFocus, onInitialSignInOpened]);
+  return { edit, setEdit };
 }
 
 /**
@@ -273,6 +305,7 @@ export function ProviderProfileScopedSection(
     canAddProfile,
     onOpenCliSettings,
     startInReauth,
+    onInitialSignInOpened,
     failedAttempt,
     onAddProfile,
     onDismissFailedAttempt,
@@ -297,16 +330,12 @@ export function ProviderProfileScopedSection(
     providersList,
     state.providerId,
   );
-  const [edit, setEdit] = useState<ProfileEditSession | null>(() => {
-    if (!startInReauth) return null;
-    const { pin } = settingsProfileSelection(
-      profileInventory,
-      removedProfiles,
-      selectedProfileId,
-    );
-    return pin.kind === "row"
-      ? { id: 0, intent: "sign-in", open: true, opened: pin.profile }
-      : null;
+  const { edit, setEdit } = useProfileEditSession({
+    startInReauth,
+    profiles: profileInventory,
+    removedProfiles,
+    selectedProfileId,
+    onInitialSignInOpened,
   });
   const offersSignIns = listOffersSignIns(providersList);
 
