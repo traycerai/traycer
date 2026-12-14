@@ -15,10 +15,10 @@ const systemTabModalMock = vi.hoisted(() => ({
 }));
 const reachabilityMock = vi.hoisted(() => ({ hostId: null as string | null }));
 const providersQueryMock = vi.hoisted(() => ({
-  providers: [] as ReadonlyArray<ProviderCliState>,
+  providers: [] as ProvidersListResponse["providers"],
   reads: [] as Array<string | null>,
   read: null as
-    | ((hostId: string | null) => Promise<{ providers: ReadonlyArray<ProviderCliState> }>)
+    | ((hostId: string | null) => Promise<ProvidersListResponse>)
     | null,
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
@@ -108,8 +108,8 @@ vi.mock("@/hooks/providers/use-providers-list-query", async () => {
     ) {
       return null;
     }
-    const getActiveHostId = client.getActiveHostId;
-    return { getActiveHostId: () => getActiveHostId.call(client) };
+    const hostId: unknown = Reflect.apply(client.getActiveHostId, client, []);
+    return typeof hostId === "string" ? { getActiveHostId: () => hostId } : null;
   }
 
   function useList(client: unknown, activity: QueryActivity) {
@@ -342,6 +342,7 @@ import { providerSignedOutMessage } from "@traycer/protocol/host/provider-displa
 import type {
   ProviderCliState,
   ProviderProfile,
+  ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -679,7 +680,7 @@ function commandProfiles(
 function renderPickerWithFixture(
   fixture: PickerRpcFixture,
   selection: HarnessModelSelection,
-  runTargetHostId: string | null = null,
+  runTargetHostId: string | null,
 ): ComposerToolbarStore {
   return renderPickerWithActivity(fixture, selection, true, runTargetHostId).store;
 }
@@ -694,7 +695,7 @@ function renderPickerWithActivity(
   fixture: PickerRpcFixture,
   selection: HarnessModelSelection,
   surfaceActive: boolean,
-  runTargetHostId: string | null = null,
+  runTargetHostId: string | null,
 ): ActivityPickerHandle {
   const store = createComposerToolbarStore({
     purpose: "run",
@@ -819,7 +820,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       [harnessEntry("codex", true), harnessEntry("opencode", false)],
       {},
     );
-    renderPickerWithFixture(fixture, defaultSelection("codex"));
+    renderPickerWithFixture(fixture, defaultSelection("codex"), null);
 
     // Let the harnesses fetch resolve, `selectedHarnessAvailable` flip true,
     // and `selectedModelsQuery`'s own `enabled` gate transition - this is a
@@ -840,7 +841,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       [harnessEntry("codex", true), harnessEntry("opencode", false)],
       {},
     );
-    renderPickerWithFixture(fixture, defaultSelection("codex"));
+    renderPickerWithFixture(fixture, defaultSelection("codex"), null);
     await screen.findByText("codex Model 1");
     const modelsBeforeOpen = countFor(fixture.calls.listModels, "codex");
     expect(countFor(fixture.calls.listCommands, "codex")).toBe(0);
@@ -869,7 +870,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       ],
       {},
     );
-    renderPickerWithFixture(fixture, defaultSelection("codex"));
+    renderPickerWithFixture(fixture, defaultSelection("codex"), null);
     await screen.findByText("codex Model 1");
 
     await openPickerByTriggerName(/^codex Model 1/);
@@ -899,7 +900,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       ],
       {},
     );
-    renderPickerWithFixture(fixture, defaultSelection("codex"));
+    renderPickerWithFixture(fixture, defaultSelection("codex"), null);
     await screen.findByText("codex Model 1");
     await openPickerByTriggerName(/^codex Model 1/);
 
@@ -922,7 +923,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       [harnessEntry("codex", true), harnessEntry("claude", true)],
       {},
     );
-    renderPickerWithFixture(fixture, defaultSelection("codex"));
+    renderPickerWithFixture(fixture, defaultSelection("codex"), null);
     await screen.findByText("codex Model 1");
 
     await openPickerByTriggerName(/^codex Model 1/);
@@ -957,7 +958,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       [harnessEntry("codex", true), harnessEntry("claude", true)],
       {},
     );
-    renderPickerWithFixture(fixture, defaultSelection("codex"));
+    renderPickerWithFixture(fixture, defaultSelection("codex"), null);
     await screen.findByText("codex Model 1");
 
     await openPickerByTriggerName(/^codex Model 1/);
@@ -982,7 +983,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       [harnessEntry("codex", true), harnessEntry("claude", true)],
       {},
     );
-    renderPickerWithFixture(fixture, defaultSelection("codex"));
+    renderPickerWithFixture(fixture, defaultSelection("codex"), null);
     await screen.findByText("codex Model 1");
 
     await openPickerByTriggerName(/^codex Model 1/);
@@ -1017,6 +1018,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     const store = renderPickerWithFixture(
       fixture,
       profileSelection("codex", "profile-a"),
+      null,
     );
     await screen.findByText("codex Model 1");
     await openPickerByTriggerName(/^codex Model 1/);
@@ -1064,6 +1066,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       fixture,
       profileSelection("codex", "profile-a"),
       true,
+      null,
     );
     // Availability is established through the real harnesses query while the
     // surface is active (the models row proves the selected harness resolved
@@ -1096,6 +1099,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     const store = renderPickerWithFixture(
       fixture,
       profileSelection("opencode", "profile-a"),
+      null,
     );
     await screen.findByRole("button", { name: "Select model" });
     await openPickerByTriggerName("Select model");
@@ -1114,7 +1118,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       [harnessEntry("codex", true), harnessEntry("opencode", false)],
       {},
     );
-    renderPickerWithFixture(fixture, defaultSelection("opencode"));
+    renderPickerWithFixture(fixture, defaultSelection("opencode"), null);
     await screen.findByRole("button", { name: "Select model" });
 
     await openPickerByTriggerName("Select model");
@@ -1127,17 +1131,14 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     const targetHostId = mockLocalHostEntry.hostId;
     reachabilityMock.hostId = targetHostId;
     vi.setSystemTime(new Date(1_000));
-    let releaseInitial: ((response: { providers: ReadonlyArray<ProviderCliState> }) => void) | null = null;
     let firstReadSettled = false;
-    const initialRead = new Promise<{ providers: ReadonlyArray<ProviderCliState> }>((resolve) => {
-      releaseInitial = resolve;
-    });
-    void initialRead.then(() => {
+    const initialRead = Promise.withResolvers<ProvidersListResponse>();
+    void initialRead.promise.then(() => {
       firstReadSettled = true;
     });
     providersQueryMock.providers = [];
     providersQueryMock.read = async () => {
-      if (providersQueryMock.reads.length === 1) return initialRead;
+      if (providersQueryMock.reads.length === 1) return initialRead.promise;
       return {
         providers: [
           {
@@ -1202,8 +1203,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     });
 
     await openPickerByTriggerName(/^Select model/);
-    if (releaseInitial === null) throw new Error("the held providers.list read was not created");
-    releaseInitial({ providers: [] });
+    initialRead.resolve({ providers: [] });
     await waitFor(() => {
       expect(fixture.queryClient.getQueryData(providersListQueryKey(targetHostId))).toMatchObject({
         providers: [{ localSignIn: { status: "signed-out", needsSignIn: true } }],
@@ -1218,7 +1218,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     const fixture = createPickerRpcFixture([harnessEntry("codex", true)], {
       refuseProfileModels: true,
     });
-    renderPickerWithFixture(fixture, profileSelection("codex", "profile-work"));
+    renderPickerWithFixture(fixture, profileSelection("codex", "profile-work"), null);
     await screen.findByRole("button", { name: /^Select model/ });
 
     await openPickerByTriggerName(/^Select model/);
@@ -1263,6 +1263,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
         renderPickerWithFixture(
           fixture,
           profileSelection("codex", "profile-work"),
+          null,
         );
         await screen.findByRole("button", { name: /^Select model/ });
 
@@ -1329,7 +1330,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       [harnessEntry("codex", true), harnessEntry("opencode", false)],
       {},
     );
-    const store = renderPickerWithFixture(fixture, defaultSelection("codex"));
+    const store = renderPickerWithFixture(fixture, defaultSelection("codex"), null);
     await screen.findByText("codex Model 1");
     await openPickerByTriggerName(/^codex Model 1/);
 
@@ -1350,7 +1351,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     providersQueryMock.providers = [codexProviderWithProfiles()];
     const fixture = createPickerRpcFixture([harnessEntry("codex", true)], {});
     fixture.modelCountAnswer.current = ({ nth }) => (nth === 1 ? 0 : 10);
-    renderPickerWithFixture(fixture, profileSelection("codex", "profile-work"));
+    renderPickerWithFixture(fixture, profileSelection("codex", "profile-work"), null);
     await waitFor(() => {
       expect(fixture.calls.listModels).toHaveLength(1);
       expect(fixture.queryClient.isFetching()).toBe(0);
@@ -1383,7 +1384,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     const fixture = createPickerRpcFixture([harnessEntry("codex", true)], {});
     fixture.modelCountAnswer.current = ({ profileId, nth }) =>
       profileId === "profile-other" && nth === 1 ? 0 : 10;
-    renderPickerWithFixture(fixture, profileSelection("codex", "profile-work"));
+    renderPickerWithFixture(fixture, profileSelection("codex", "profile-work"), null);
     await screen.findByText("codex Model 1");
     await openPickerByTriggerName(/^codex Model 1/);
 
