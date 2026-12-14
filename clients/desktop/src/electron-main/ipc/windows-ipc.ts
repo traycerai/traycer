@@ -391,11 +391,15 @@ async function openDraftInNewWindow(
   };
   const move: {
     windowId: string | null;
+    // Set before main is asked to transfer. Until then no exit can have
+    // moved the draft, so a marked attempt can attest that it did not.
+    started: boolean;
     transfer: LandingDraftTransfer | null;
     pending: Promise<LandingDraftTransfer | null> | null;
     refusal: OpenDraftInNewWindowResult | null;
   } = {
     windowId: null,
+    started: false,
     transfer: null,
     pending: null,
     refusal: null,
@@ -429,6 +433,7 @@ async function openDraftInNewWindow(
             draftId,
           ) === "unknown"
         ) {
+          move.started = true;
           move.pending = bridge.perWindowState.waitForLandingDraftMove(
             sourceWindowId,
             windowId,
@@ -437,6 +442,7 @@ async function openDraftInNewWindow(
           );
           return;
         }
+        move.started = true;
         const transfer = bridge.perWindowState.moveLandingDraft(
           sourceWindowId,
           windowId,
@@ -526,6 +532,7 @@ async function openDraftInNewWindow(
       }
     }
     if (move.refusal !== null) return move.refusal;
+    if (marked !== undefined && !move.started) return notTransferred;
     throw error;
   } finally {
     lifetime.abort();
