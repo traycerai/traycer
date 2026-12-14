@@ -9,9 +9,11 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
@@ -534,5 +536,72 @@ describe("the task column header icons", () => {
     );
     expect(screen.queryByTestId("task-column-status-popover")).toBeNull();
     expect(screen.getByTestId("write-commands-dialog")).not.toBeNull();
+  });
+
+  it("draws the grey dot for settled (abandoned or committed) writes when calm, and no dot for merely pending writes", async () => {
+    const makeWrite = (
+      commandId: string,
+      commandState: "pending" | "abandoned" | "committed",
+    ): CommandRecord<EpicWriteCommandIntent> => {
+      let resolution: CommandRecord<EpicWriteCommandIntent>["resolution"] =
+        null;
+      if (commandState === "abandoned") {
+        resolution = { kind: "abandoned" };
+      } else if (commandState === "committed") {
+        resolution = {
+          kind: "committed",
+          hostId: "host-test",
+          entityVersion: 1,
+        };
+      }
+      return {
+        commandId,
+        intent: {
+          kind: "rename-artifact",
+          artifactId: "spec-1",
+          title: "Updated spec",
+        },
+        state: commandState,
+        delivery: commandState === "pending" ? "queued" : "settled",
+        issuedAtMs: 1000,
+        attempts: 1,
+        expectedEntityVersion: null,
+        resolution,
+      };
+    };
+
+    const handle = ensureSessionHandle();
+    const pending = makeWrite("write-pending", "pending");
+    state.commands = [{ id: pending.commandId }];
+    handle.store.setState({ writeCommands: [pending] });
+    const view = renderMenu(false);
+    expect(screen.queryByTestId("task-column-status-dot")).toBeNull();
+
+    const user = userEvent.setup();
+    for (const settledState of ["abandoned", "committed"] as const) {
+      const record = makeWrite(`write-${settledState}`, settledState);
+      state.commands = [{ id: record.commandId }];
+      act(() => {
+        handle.store.setState({ writeCommands: [record] });
+      });
+      view.rerender(
+        <TooltipProvider>
+          <EpicSessionContext value={handle}>
+            <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" inColumnHeader />
+          </EpicSessionContext>
+        </TooltipProvider>,
+      );
+
+      const dot = screen.getByTestId("task-column-status-dot");
+      expect(dot.getAttribute("data-severity")).toBe("activity");
+      await user.click(dot);
+      const popover = await screen.findByTestId("task-column-status-popover");
+      expect(
+        within(popover).getByTestId("epic-write-commands-labelled-button")
+          .textContent,
+      ).toContain("1 pending change");
+      await user.keyboard("{Escape}");
+      expect(screen.queryByTestId("task-column-status-popover")).toBeNull();
+    }
   });
 });

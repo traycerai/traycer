@@ -5,7 +5,12 @@ import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mo
 import type { HostRpcRegistry } from "@/lib/host";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  LIST_CLOUD_TASKS_REQUEST,
+  cloudEpicTasksQueryKey,
+} from "@/lib/cloud-epic-tasks-query";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
@@ -75,6 +80,7 @@ interface TaskColumnProbe {
   readonly setPendingChange: (present: boolean) => void;
   readonly setReparentFailure: (present: boolean) => void;
   readonly setMusicControls: (enabled: boolean) => void;
+  readonly setTeamSlug: (slug: string | null) => void;
 }
 
 declare global {
@@ -91,6 +97,9 @@ const NOW = Date.now();
 const PAGE_PARAMS = new URLSearchParams(window.location.search);
 if (PAGE_PARAMS.get("theme") === "dark") {
   useSettingsStore.getState().setTheme("dark");
+}
+if (PAGE_PARAMS.get("dir") === "rtl") {
+  document.documentElement.dir = "rtl";
 }
 useAuthStore.setState({
   status: "signed-in",
@@ -444,6 +453,58 @@ export function Column(): ReactNode {
           soundtrackEnabled: enabled,
           soundtrackPlaybackControls: enabled,
         });
+      },
+      setTeamSlug: (slug) => {
+        if (slug === null) {
+          useAuthStore.setState({ shareableTeams: [] });
+          queryClient.setQueryData<ListTasksResponse>(
+            cloudEpicTasksQueryKey(HOST_ID, OWNER_ID, LIST_CLOUD_TASKS_REQUEST),
+            { tasks: [], hasMore: false },
+          );
+          return;
+        }
+        const teamId = `team-${slug}`;
+        useAuthStore.setState({
+          shareableTeams: [{ teamId, slug, avatarUrl: null }],
+        });
+        queryClient.setQueryData<ListTasksResponse>(
+          cloudEpicTasksQueryKey(HOST_ID, OWNER_ID, LIST_CLOUD_TASKS_REQUEST),
+          {
+            tasks: [
+              {
+                epic: {
+                  light: {
+                    id: EPIC_ID,
+                    title: "Task",
+                    initialUserPrompt: "",
+                    ticketCount: 0,
+                    specCount: 0,
+                    storyCount: 0,
+                    reviewCount: 0,
+                    status: "open",
+                    createdAt: 0,
+                    updatedAt: 0,
+                    createdBy: OWNER_ID,
+                    version: "1",
+                  },
+                  permission: {
+                    accessType: "organization",
+                    organizationId: teamId,
+                    role: "owner",
+                    grantedBy: OWNER_ID,
+                    grantedAt: 1,
+                  },
+                  repos: [],
+                  workspaces: [],
+                  roomInfo: null,
+                },
+                phase: null,
+                pinned: false,
+              },
+            ],
+            hasMore: false,
+          },
+        );
       },
     };
     return () => {

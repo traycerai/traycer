@@ -3,6 +3,7 @@
  * through the real component, settings and soundtrack stores, actions and
  * session behind a fake audio device.
  */
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -196,12 +197,25 @@ describe("what the controls name as the music moves on", () => {
   });
 });
 
+function ControlledSoundtrackMenuButton() {
+  const [open, setOpen] = useState(false);
+  return (
+    <SoundtrackMenuButton
+      side="bottom"
+      align="end"
+      open={open}
+      onOpenChange={setOpen}
+      onCloseAutoFocus={() => undefined}
+    />
+  );
+}
+
 describe("SoundtrackMenuButton", () => {
   it("draws nothing while playback controls are off or page controls are hidden", () => {
     const view = render(
       <TooltipProvider>
         <SoundtrackPageControlsContext value={false}>
-          <SoundtrackMenuButton side="bottom" align="end" />
+          <ControlledSoundtrackMenuButton />
         </SoundtrackPageControlsContext>
       </TooltipProvider>,
     );
@@ -213,7 +227,7 @@ describe("SoundtrackMenuButton", () => {
     view.rerender(
       <TooltipProvider>
         <SoundtrackPageControlsContext value>
-          <SoundtrackMenuButton side="bottom" align="end" />
+          <ControlledSoundtrackMenuButton />
         </SoundtrackPageControlsContext>
       </TooltipProvider>,
     );
@@ -225,7 +239,7 @@ describe("SoundtrackMenuButton", () => {
     render(
       <TooltipProvider>
         <SoundtrackPageControlsContext value>
-          <SoundtrackMenuButton side="bottom" align="end" />
+          <ControlledSoundtrackMenuButton />
         </SoundtrackPageControlsContext>
       </TooltipProvider>,
     );
