@@ -13,6 +13,8 @@ declare global {
   interface Window {
     __eyeProbe?: {
       readonly ready: boolean;
+      readonly hostRecordsSend: (text: string) => void;
+      readonly chooseView: (detailed: boolean) => void;
       readonly beginLayoutSession: () => void;
       readonly endLayoutSession: () => void;
       readonly setTileHidden: (hidden: boolean) => void;
