@@ -7,6 +7,10 @@ import {
   leadingReplyQuote,
   type CourierReplyQuote,
 } from "@traycer/protocol/host/courier/reply-quote";
+import {
+  BLOCK_SEPARATOR,
+  markdownToPlainText,
+} from "@/lib/markdown/markdown-to-plain-text";
 import type { CourierReply } from "@/stores/courier/courier-reply-store";
 
 export type { CourierReplyQuote };
@@ -33,6 +37,31 @@ export function courierPersonName(
   return name.length === 0 || name === userId
     ? COURIER_TEAMMATE_REPLY_AUTHOR
     : name;
+}
+
+/**
+ * The answered message as a reply's quote shows it: the text a reader sees
+ * of its markdown, on one line. The stored quote and the reply's draft keep
+ * the message as written; this is for display only.
+ */
+export function courierReplyExcerpt(markdown: string): string {
+  return oneLine(markdownToPlainText(markdown));
+}
+
+/**
+ * The first paragraph, heading, list item or other block of the message a
+ * reply's quote holds, as a reader sees it. The quote's own lines stay as
+ * written, for finding the message it answers.
+ */
+export function courierReplyQuoteFirstBlock(quote: CourierReplyQuote): string {
+  const [first] = markdownToPlainText(quote.lines.join("\n")).split(
+    BLOCK_SEPARATOR,
+  );
+  return oneLine(first);
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 /**
