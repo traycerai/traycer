@@ -24,6 +24,10 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import {
+  EMPTY_COMPOSER_DRAFT,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import {
   usePoolDraftEditableHere,
   usePoolDrafts,
   useSavePoolDraft,
@@ -31,10 +35,11 @@ import {
 import {
   composerDocument,
   landingDocument,
+  newChatDocument,
   OWNER_HOST_ID,
   typed,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
-import type { DraftWrite } from "@traycer/protocol/host";
+import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import { isPoolDraftRow, type PoolDraft } from "@/lib/drafts/pool-drafts";
 import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
 import { useDraftInventoryActions } from "@/hooks/drafts/use-draft-inventory-actions";
@@ -52,6 +57,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
 import { toast } from "sonner";
+import {
+  applyNewChatHostDocument,
+  useNewConversationModalStore,
+  type NewConversationModalDraftPatch,
+} from "@/stores/epics/new-conversation-modal-store";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const surface = vi.hoisted(() => ({ client: null as object | null }));
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -107,6 +118,47 @@ function installSurface(activeHostId: string | null) {
     }),
   };
   return { surfaceRequest, poolRequest, headRequest, answers, requestUser };
+}
+
+function newChatPoolDraft(
+  draftId: string,
+): Extract<DraftDocument, { kind: "new-chat" }> {
+  const draft = newChatDocument(draftId, 1, "epic-1");
+  if (draft.kind !== "new-chat") throw new Error("Expected a new-chat draft");
+  return draft;
+}
+
+function seedCleanNewChatMirror(
+  draft: Extract<DraftDocument, { kind: "new-chat" }>,
+): void {
+  seedNewChatMirror(draft, {});
+}
+
+function seedNewChatMirror(
+  draft: Extract<DraftDocument, { kind: "new-chat" }>,
+  overrides: Partial<NewConversationModalDraftPatch>,
+): void {
+  const epicId = draft.target.epicId;
+  if (epicId === null) throw new Error("Expected a new-chat epic");
+  useNewConversationModalStore.setState({
+    draftPatchesByEpicId: {
+      [epicId]: {
+        content: draft.portable.content,
+        selection: null,
+        settings: null,
+        workspace: null,
+        revision: 1,
+        draftId: draft.draftId,
+        hostRevision: draft.revision,
+        lastTouchedAt: draft.lastTouchedAt,
+        generation: 1,
+        syncedGeneration: 1,
+        epicTitle: null,
+        ownerHostId: draft.ownerHostId,
+        ...overrides,
+      },
+    },
+  });
 }
 
 function withPool(present: boolean): void {
@@ -174,6 +226,11 @@ afterEach(() => {
   cleanup();
   queryClient.clear();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
+  useNewConversationModalStore.getState().resetForTests();
   vi.restoreAllMocks();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   useReopenedLandingDraftsStore.setState(
@@ -370,6 +427,338 @@ describe("pool drafts hooks", () => {
       "drafts.delete",
       "drafts.list",
     ]);
+  });
+
+  it("removes a clean local new-chat mirror after the pool confirms delete", async () => {
+    withPool(true);
+    const { poolRequest, answers } = installSurface(null);
+    const cloudDraft = newChatPoolDraft("new-chat-pool");
+    answers["drafts.list"] = {
+      drafts: [cloudDraft],
+      scopeId: "scp_test",
+    };
+    seedCleanNewChatMirror(cloudDraft);
+    useNewConversationModalStore
+      .getState()
+      .setSelection("epic-1", { from: 1, to: 1 });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: cloudDraft.draftId,
+      content: cloudDraft.portable.content,
+      ownerHostId: cloudDraft.ownerHostId,
+      generation: 1,
+      syncedGeneration: 1,
+    });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.lastTouchedAt,
+    ).toBeGreaterThan(cloudDraft.lastTouchedAt);
+    const row = await listedRow();
+    if (!isPoolDraftRow(row) || row.kind !== "new-chat")
+      throw new Error("Expected the published new-chat row");
+    const { result } = renderHook(
+      () => useDraftInventoryActions(null, "avatar_menu"),
+      { wrapper },
+    );
+    answers["drafts.list"] = { drafts: [], scopeId: "scp_test" };
+
+    act(() => result.current.deleteRow(row, "pointer"));
+    await waitFor(() => expect(poolRequest).toHaveBeenCalledTimes(3));
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toBeUndefined();
+  });
+
+  it("keeps a dirty new-chat mirror older than the pool row after delete", async () => {
+    withPool(true);
+    const { poolRequest, answers } = installSurface(null);
+    const cloudDraft = newChatPoolDraft("new-chat-pool-dirty");
+    const dirtyContent = typed("edit made before the cloud row changed");
+    answers["drafts.list"] = {
+      drafts: [cloudDraft],
+      scopeId: "scp_test",
+    };
+    seedNewChatMirror(cloudDraft, {
+      content: dirtyContent,
+      generation: 2,
+      syncedGeneration: 1,
+      lastTouchedAt: cloudDraft.lastTouchedAt - 1,
+    });
+    const row = await listedRow();
+    if (!isPoolDraftRow(row) || row.kind !== "new-chat")
+      throw new Error("Expected the published new-chat row");
+    const { result } = renderHook(
+      () => useDraftInventoryActions(null, "avatar_menu"),
+      { wrapper },
+    );
+    answers["drafts.list"] = { drafts: [], scopeId: "scp_test" };
+
+    act(() => result.current.deleteRow(row, "pointer"));
+    await waitFor(() => expect(poolRequest).toHaveBeenCalledTimes(3));
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: cloudDraft.draftId,
+      content: dirtyContent,
+      ownerHostId: cloudDraft.ownerHostId,
+      lastTouchedAt: cloudDraft.lastTouchedAt - 1,
+      generation: 2,
+      syncedGeneration: 1,
+    });
+  });
+
+  it.each(["published head", "caret move"] as const)(
+    "clears the matching clean mirror when a %s lands during delete",
+    async (race) => {
+      withPool(true);
+      const { poolRequest, answers } = installSurface(null);
+      const bodyA = typed("clean local body A");
+      const bodyB = typed("newer published body B");
+      const cloudDraft = newChatPoolDraft("new-chat-pool-head-race");
+      const listedDraft = {
+        ...cloudDraft,
+        portable: { ...cloudDraft.portable, content: bodyB },
+      };
+      answers["drafts.list"] = {
+        drafts: [listedDraft],
+        scopeId: "scp_test",
+      };
+      seedNewChatMirror(listedDraft, {
+        content: bodyA,
+        lastTouchedAt: 0,
+      });
+      const row = await listedRow();
+      if (!isPoolDraftRow(row) || row.kind !== "new-chat")
+        throw new Error("Expected the published new-chat row");
+      const deletion = Promise.withResolvers<{ deleted: boolean }>();
+      poolRequest.mockImplementation((method) => {
+        if (method === "drafts.delete") return deletion.promise;
+        return Promise.resolve(answers[method] ?? {});
+      });
+      const { result } = renderHook(
+        () => useDraftInventoryActions(null, "avatar_menu"),
+        { wrapper },
+      );
+      answers["drafts.list"] = { drafts: [], scopeId: "scp_test" };
+
+      act(() => result.current.deleteRow(row, "pointer"));
+      await waitFor(() =>
+        expect(poolRequest.mock.calls[1]?.[0]).toBe("drafts.delete"),
+      );
+      if (race === "published head") {
+        const arrivingHead: DraftDocument = {
+          ...listedDraft,
+          revision: 0,
+          origin: "replica",
+        };
+        act(() => {
+          expect(applyNewChatHostDocument(arrivingHead)).toBe(true);
+        });
+        expect(
+          useNewConversationModalStore.getState().draftPatchesByEpicId[
+            "epic-1"
+          ],
+        ).toMatchObject({
+          draftId: listedDraft.draftId,
+          content: bodyB,
+          ownerHostId: listedDraft.ownerHostId,
+          generation: 1,
+          syncedGeneration: 1,
+        });
+      } else {
+        act(() => {
+          useNewConversationModalStore
+            .getState()
+            .setSelection("epic-1", { from: 1, to: 1 });
+        });
+        expect(
+          useNewConversationModalStore.getState().draftPatchesByEpicId[
+            "epic-1"
+          ],
+        ).toMatchObject({
+          draftId: listedDraft.draftId,
+          content: bodyA,
+          ownerHostId: listedDraft.ownerHostId,
+          generation: 1,
+          syncedGeneration: 1,
+        });
+        expect(
+          useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+            ?.lastTouchedAt,
+        ).toBeGreaterThan(listedDraft.lastTouchedAt);
+      }
+
+      deletion.resolve({ deleted: true });
+      await waitFor(() => expect(poolRequest).toHaveBeenCalledTimes(3));
+
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toBeUndefined();
+    },
+  );
+
+  it("keeps a newer owner mirror and rejects the deleted id's delayed head", async () => {
+    withPool(true);
+    const { poolRequest, answers } = installSurface(null);
+    const cloudDraft = newChatPoolDraft("new-chat-pool-late-head");
+    answers["drafts.list"] = {
+      drafts: [cloudDraft],
+      scopeId: "scp_test",
+    };
+    const row = await listedRow();
+    if (!isPoolDraftRow(row) || row.kind !== "new-chat")
+      throw new Error("Expected the published new-chat row");
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toBeUndefined();
+    const deletion = Promise.withResolvers<{ deleted: boolean }>();
+    poolRequest.mockImplementation((method) => {
+      if (method === "drafts.delete") return deletion.promise;
+      return Promise.resolve(answers[method] ?? {});
+    });
+    const { result } = renderHook(
+      () => useDraftInventoryActions(null, "avatar_menu"),
+      { wrapper },
+    );
+    answers["drafts.list"] = { drafts: [], scopeId: "scp_test" };
+
+    act(() => result.current.deleteRow(row, "pointer"));
+    await waitFor(() =>
+      expect(poolRequest.mock.calls[1]?.[0]).toBe("drafts.delete"),
+    );
+    const newerOwnerDraft = newChatPoolDraft("new-chat-owner-after-delete");
+    expect(applyNewChatHostDocument(newerOwnerDraft)).toBe(true);
+    deletion.resolve({ deleted: true });
+    await waitFor(() => expect(poolRequest).toHaveBeenCalledTimes(3));
+
+    const lateHead = {
+      ...cloudDraft,
+      revision: cloudDraft.revision + 1,
+      lastTouchedAt: cloudDraft.lastTouchedAt + 1,
+    };
+    expect(applyNewChatHostDocument(lateHead)).toBe(false);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.draftId,
+    ).toBe(newerOwnerDraft.draftId);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.draftId,
+    ).not.toBe(cloudDraft.draftId);
+  });
+
+  it("clears the targeted clean chat mirror when another dirty chat holds its id", async () => {
+    withPool(true);
+    const { poolRequest, answers } = installSurface(null);
+    const address = { epicId: "epic-1", chatId: "target-chat" };
+    const firstHolderAddress = { epicId: "epic-1", chatId: "first-holder" };
+    const cloudDraft = composerDocument("shared-chat-draft", 1, address);
+    if (cloudDraft.kind !== "chat-composer")
+      throw new Error("Expected a published chat draft");
+    answers["drafts.list"] = {
+      drafts: [cloudDraft],
+      scopeId: "scp_test",
+    };
+    const firstContent = typed("unrelated dirty chat");
+    const firstKey = chatDraftKey(firstHolderAddress);
+    const targetKey = chatDraftKey(address);
+    const sharedMirror = {
+      ...EMPTY_COMPOSER_DRAFT,
+      draftId: cloudDraft.draftId,
+      hostRevision: cloudDraft.revision,
+      lastTouchedAt: cloudDraft.lastTouchedAt,
+      ownerHostId: cloudDraft.ownerHostId,
+      origin: cloudDraft.origin,
+    };
+    useComposerDraftStore.setState({
+      drafts: {
+        [firstKey]: {
+          ...sharedMirror,
+          content: firstContent,
+          lastTouchedAt: cloudDraft.lastTouchedAt + 1,
+          generation: 2,
+          syncedGeneration: 1,
+        },
+        [targetKey]: {
+          ...sharedMirror,
+          content: cloudDraft.portable.content,
+          generation: 1,
+          syncedGeneration: 1,
+        },
+      },
+    });
+    const row = await listedRow();
+    if (!isPoolDraftRow(row) || row.kind !== "chat")
+      throw new Error("Expected the published chat row");
+    const { result } = renderHook(
+      () => useDraftInventoryActions(null, "avatar_menu"),
+      { wrapper },
+    );
+    answers["drafts.list"] = { drafts: [], scopeId: "scp_test" };
+
+    act(() => result.current.deleteRow(row, "pointer"));
+    await waitFor(() => expect(poolRequest).toHaveBeenCalledTimes(3));
+
+    const drafts = useComposerDraftStore.getState().drafts;
+    expect(drafts[targetKey]).toMatchObject({
+      draftId: null,
+      content: EMPTY_COMPOSER_DRAFT.content,
+    });
+    expect(drafts[firstKey]).toMatchObject({
+      draftId: cloudDraft.draftId,
+      content: firstContent,
+      generation: 2,
+      syncedGeneration: 1,
+    });
+  });
+
+  it("preserves a new-chat edit made while the pool delete is in flight", async () => {
+    withPool(true);
+    const { poolRequest, answers } = installSurface(null);
+    const cloudDraft = newChatPoolDraft("new-chat-pool-race");
+    answers["drafts.list"] = {
+      drafts: [cloudDraft],
+      scopeId: "scp_test",
+    };
+    seedCleanNewChatMirror(cloudDraft);
+    const row = await listedRow();
+    if (!isPoolDraftRow(row) || row.kind !== "new-chat")
+      throw new Error("Expected the published new-chat row");
+    const deletion = Promise.withResolvers<{ deleted: boolean }>();
+    poolRequest.mockImplementation((method) => {
+      if (method === "drafts.delete") return deletion.promise;
+      return Promise.resolve(answers[method] ?? {});
+    });
+    const { result } = renderHook(
+      () => useDraftInventoryActions(null, "avatar_menu"),
+      { wrapper },
+    );
+    answers["drafts.list"] = { drafts: [], scopeId: "scp_test" };
+
+    act(() => result.current.deleteRow(row, "pointer"));
+    await waitFor(() =>
+      expect(poolRequest.mock.calls[1]?.[0]).toBe("drafts.delete"),
+    );
+    act(() => {
+      useNewConversationModalStore
+        .getState()
+        .setContent("epic-1", typed("newer edit"));
+    });
+    deletion.resolve({ deleted: true });
+    await waitFor(() => expect(poolRequest).toHaveBeenCalledTimes(3));
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: cloudDraft.draftId,
+      content: typed("newer edit"),
+      ownerHostId: cloudDraft.ownerHostId,
+      generation: 2,
+      syncedGeneration: 1,
+    });
   });
 
   it("does not send a pending save on the next viewer's ready client", async () => {
