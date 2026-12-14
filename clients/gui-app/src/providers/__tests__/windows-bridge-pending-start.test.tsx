@@ -839,14 +839,12 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
     if (options.seedNeutralSettingsBeforeBootstrap === true)
       tabCommandCoordinator.restoreHydratedLayout(neutralSettingsLayout(false));
     const spec: IntroDraftSpec = {
-      kind: "task",
       environment: {
         id: "synthetic-unanswered-environment",
         bucket: "personal",
         ownerId: null,
         hostId: null,
       },
-      badgeColor: null,
     };
     stopTarget = registerNewTaskTarget({
       spec,
