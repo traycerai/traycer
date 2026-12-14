@@ -312,6 +312,7 @@ export function TeamProviders(): ReactNode {
       (computer) => computer.hostId === scope.viewingHost?.hostId,
     ) ?? null;
   const { packs, packIds } = providerPacks(items, viewingComputer, providerId);
+  if (activeTab === "pack" && packIds.length === 0) setActiveTab("plans");
   return (
     <TeamProviderRecordsContext.Provider value={records}>
       <TeamProvidersView
@@ -438,13 +439,11 @@ function providerPacks(
 } {
   const packId =
     computerProviderState(viewingComputer, providerId)?.packId ?? null;
+  if (packId === null) return { packs: [], packIds: [] };
   const packs = items.filter(
-    (item) =>
-      item.kind === "pack_policy" && (packId === null || item.key === packId),
+    (item) => item.kind === "pack_policy" && item.key === packId,
   );
-  const packIds = new Set(packs.map((item) => item.key));
-  if (packId !== null) packIds.add(packId);
-  return { packs, packIds: [...packIds] };
+  return { packs, packIds: [packId] };
 }
 
 /**
