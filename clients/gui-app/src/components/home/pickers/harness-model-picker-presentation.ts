@@ -23,6 +23,7 @@ import {
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import { unlistedProfilePinText } from "@/components/providers/profile-sync-copy";
 import { isClaudeDefaultModel } from "@/lib/model-label";
 
 export function modelPickerLabel(
@@ -52,7 +53,7 @@ interface HarnessModelPickerPresentationInput {
    *  provider. */
   readonly selectedHarnessProfiles: ReadonlyArray<ProviderProfile>;
   readonly selectedHarnessRemovedProfiles: readonly RemovedProviderProfile[];
-  readonly signedOutLocalPinLabel?: string | null;
+  readonly localPinLabel?: string | null;
 }
 
 /**
@@ -171,13 +172,13 @@ function pickerProfilePresentation({
   selection,
   selectedHarnessProfiles,
   selectedHarnessRemovedProfiles,
-  signedOutLocalPinLabel = null,
+  localPinLabel = null,
 }: HarnessModelPickerPresentationInput): Pick<
   HarnessModelPickerPresentation,
   "profileLabel" | "profileAccentDot"
 > {
   const pin =
-    signedOutLocalPinLabel !== null ||
+    localPinLabel !== null ||
     profileDropdownShown(
       guiHarnessIdToProviderId(selection.harnessId),
       selectedHarnessProfiles,
@@ -188,13 +189,14 @@ function pickerProfilePresentation({
           selectedHarnessProfiles,
           selectedHarnessRemovedProfiles,
           selection.profileId,
-          signedOutLocalPinLabel,
+          localPinLabel,
         )
       : null;
   const activeProfile = pin?.kind === "row" ? pin.profile : null;
   let profileLabel =
     activeProfile === null ? null : profileDisplayLabel(activeProfile);
-  if (pin?.kind === "terminal") profileLabel = pin.label ?? "Local sign-in";
+  if (pin?.kind === "terminal")
+    profileLabel = pin.label ?? unlistedProfilePinText(pin.kind);
   const profileAccentDot: ProfileAccentDotInput | null =
     activeProfile === null ? null : profileAccentDotInput(activeProfile);
   return { profileLabel, profileAccentDot };

@@ -127,7 +127,7 @@ import type { ModelStyle, UltracodeStyle } from "@/lib/layout/layout-values";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
+import { computerNameFromLabel } from "@/lib/host/host-name";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   hostLabelAtSentenceStart,
@@ -148,7 +148,6 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type {
   ProviderCliState,
   ProviderProfile,
-  ProviderLocalSignInStatus,
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import {
@@ -837,14 +836,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const runTargetReachability = useHostReachability(
     targetHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
-  const computerName = hostNameFromLabel(
+  const computerName = computerNameFromLabel(
     runTargetReachability.hostLabel,
     targetHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
-  const signedOutLocalLabel =
-    computerName === UNNAMED_HOST_LABEL
-      ? "Local sign-in · signed out on this computer"
-      : `Local sign-in · signed out on ${computerName}`;
+  const signedOutLocalLabel = `Local sign-in · signed out on ${computerName}`;
   const hostUnavailableLabel = modelPickerHostUnavailableLabel({
     hostId: runTargetHostId,
     hasRpcEndpoint: runTargetReadiness.hasRpcEndpoint,
@@ -881,9 +877,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     (provider) =>
       providerIdToGuiHarnessId(provider.providerId) === selection.harnessId,
   );
-  const selectedSignedOutLocalPin = labelForSignedOutLocalPin({
+  const selectedLocalPinLabel = labelForLocalPin({
     profileId: selection.profileId,
-    status: selectedProviderState?.localSignIn?.status,
+    provider: selectedProviderState,
     pinned:
       !defaultsAccount ||
       accountChosen ||
@@ -905,7 +901,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         selectedHarnessAvailable: selected.available,
         selectedHarnessProfiles:
           profilesByHarnessId.get(selection.harnessId) ?? [],
-        signedOutLocalPinLabel: selectedSignedOutLocalPin,
+        localPinLabel: selectedLocalPinLabel,
         selectedHarnessRemovedProfiles: removedProfilesForHarness(
           removedProfilesByHarnessId,
           selection.harnessId,
@@ -924,7 +920,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       serviceTierFooter,
       stagedModelName,
       maxModeContext,
-      selectedSignedOutLocalPin,
+      selectedLocalPinLabel,
     ],
   );
   const trimmedQuery = query.trim();
@@ -1474,7 +1470,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       ultracodeRequested={ultracodeControls.requested}
       maxModeLabel={maxModeLabel(presentation.maxModeRequired)}
       profileLabel={
-        selectedSignedOutLocalPin ??
+        selectedLocalPinLabel ??
         profileTooltipLabel(
           selection.harnessId,
           profilesByHarnessId.get(selection.harnessId),
@@ -1545,15 +1541,13 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         activeProviderProfiles={activeProviderProfiles}
         profileEnablementPending={activeProviderProfileEnablementPending}
         activeProviderState={activeProviderState}
-        runTargetComputerName={
-          computerName === UNNAMED_HOST_LABEL ? null : computerName
-        }
-        signedOutLocalPinLabel={
+        runTargetComputerName={computerName}
+        localPinLabel={
           resolvedActiveProviderId === selection.harnessId
-            ? selectedSignedOutLocalPin
-            : labelForSignedOutLocalPin({
+            ? selectedLocalPinLabel
+            : labelForLocalPin({
                 profileId: activePanelProfileId,
-                status: activeProviderState?.localSignIn?.status,
+                provider: activeProviderState,
                 pinned:
                   explicitProfileByHarness[resolvedActiveProviderId] === null,
                 label: signedOutLocalLabel,
@@ -1947,15 +1941,23 @@ function serviceTierTooltip(
   };
 }
 
-function labelForSignedOutLocalPin(input: {
+function labelForLocalPin(input: {
   readonly profileId: string | null;
-  readonly status: ProviderLocalSignInStatus | undefined;
+  readonly provider:
+    | ProvidersListResponse["providers"][number]
+    | null
+    | undefined;
   readonly pinned: boolean;
   readonly label: string;
 }): string | null {
-  return input.profileId === null &&
-    input.pinned &&
-    input.status === "signed-out"
+  if (input.profileId !== null) return null;
+  const { provider } = input;
+  if (
+    provider?.localSignIn?.status === "disabled" &&
+    provider.profiles.length > 0
+  )
+    return "Choose an account";
+  return input.pinned && provider?.localSignIn?.status === "signed-out"
     ? input.label
     : null;
 }

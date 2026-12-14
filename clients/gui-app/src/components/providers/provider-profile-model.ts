@@ -96,11 +96,11 @@ export function resolvePickerProfilePin(
   profiles: readonly ProviderProfile[],
   removedProfiles: readonly RemovedProviderProfile[],
   pinnedId: string | null,
-  signedOutLabel: string | null,
+  localPinLabel: string | null,
 ): ProfilePinResolution {
   const pin = resolveProfilePin(profiles, removedProfiles, pinnedId);
   if (pin.kind !== "terminal") return pin;
-  if (signedOutLabel !== null) return { ...pin, label: signedOutLabel };
+  if (localPinLabel !== null) return { ...pin, label: localPinLabel };
   const match = profiles.find(
     (profile) => profile.terminalOnThisComputer === true,
   );

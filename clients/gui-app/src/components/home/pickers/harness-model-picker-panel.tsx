@@ -92,7 +92,7 @@ export interface HarnessModelPickerPanelBodyProps {
   >;
   readonly resolvedActiveProviderId: ProviderId;
   readonly activeProfileId: string | null;
-  readonly signedOutLocalPinLabel?: string | null;
+  readonly localPinLabel?: string | null;
   readonly runTargetComputerName?: string | null;
   readonly activeProfileIdByHarnessId: ReadonlyMap<GuiHarnessId, string | null>;
   readonly activeProviderProfiles: ReadonlyArray<ProviderProfile>;
@@ -300,7 +300,7 @@ export function HarnessModelPickerPanelBody(
     removedProfilesByHarnessId,
     resolvedActiveProviderId,
     activeProfileId,
-    signedOutLocalPinLabel = null,
+    localPinLabel = null,
     runTargetComputerName,
     activeProfileIdByHarnessId,
     activeProviderProfiles,
@@ -362,7 +362,7 @@ export function HarnessModelPickerPanelBody(
   );
   const profileDropdown = useRef<ProfileDropdownOpenHandle>(null);
   const showsProfileDropdown =
-    signedOutLocalPinLabel !== null ||
+    localPinLabel !== null ||
     profileDropdownShown(
       guiHarnessIdToProviderId(resolvedActiveProviderId),
       profilesByHarnessId.get(resolvedActiveProviderId),
@@ -425,7 +425,7 @@ export function HarnessModelPickerPanelBody(
                   providerLabel={activeProviderLabel}
                   profiles={activeProviderProfiles}
                   activeProfileId={activeProfileId}
-                  signedOutLocalPinLabel={signedOutLocalPinLabel}
+                  localPinLabel={localPinLabel}
                   computerName={runTargetComputerName}
                   onSelectProfile={(profileId) =>
                     onProfileChange(resolvedActiveProviderId, profileId)
