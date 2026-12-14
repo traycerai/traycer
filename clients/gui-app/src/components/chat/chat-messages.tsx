@@ -949,7 +949,8 @@ function currentRestoreOwner(
     window.skeletonStreamCoveredThrough < window.rowCount ||
     window.carriedSkeleton.length > 0 ||
     window.skeleton[ordinal]?.rowId !== row.key ||
-    window.passiveFollowBodyFences.get(ordinal) === row.key
+    window.passiveFollowBodyFences.get(ordinal) === row.key ||
+    window.untrackedRetainedSiblingRows.has(row.key)
   )
     return false;
   return window.spans.some(
@@ -3683,8 +3684,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   // Read through the mirrored ref, never render state: the latch consults it
   // from scroll and layout callbacks that no render accompanies.
+  const pendingTranscriptJumpRef = useRef(transcriptJumpPending === true);
+  useInsertionEffect(() => {
+    pendingTranscriptJumpRef.current = transcriptJumpPending === true;
+  }, [transcriptJumpPending]);
   const isReattachSuppressed = useCallback(
-    (): boolean => isTranscriptWindowRecovering(transcriptWindowRef.current),
+    (): boolean =>
+      pendingTranscriptJumpRef.current ||
+      isTranscriptWindowRecovering(transcriptWindowRef.current),
     [],
   );
   const isTailOutsideList = useCallback(
@@ -7271,6 +7278,50 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       retireGoneAnchor(true, current);
     },
   );
+  const settleAbsentRestore = useEffectEvent(
+    (
+      row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
+    ): void => {
+      const store = readerSession?.store;
+      const window = transcriptWindowRef.current;
+      if (store === undefined || window === null) return;
+      const ownerIsCurrent = (): boolean => {
+        const state = store.getState();
+        return (
+          restoreAuthorityRef.current.store === store &&
+          restoreAuthorityRef.current.baselineEpoch === baselineEpoch &&
+          transcriptWindowRef.current === window &&
+          state.transcriptWindow === window &&
+          hasCurrentFollowBaseline(state, baselineEpoch) &&
+          window.skeleton[row.ordinal]?.rowId === row.key &&
+          hasCurrentUnavailableDeclaration(window, row.ordinal, row.key)
+        );
+      };
+      if (!ownerIsCurrent()) return;
+      if (!currentRestoreDestination(window, chatRowsRef.current)) {
+        requestRestoreProof(window.rowCount - 1);
+        return;
+      }
+      retireGoneAnchor(
+        true,
+        () =>
+          ownerIsCurrent() &&
+          currentRestoreDestination(window, chatRowsRef.current),
+      );
+    },
+  );
+  const finishUnavailableRestore = useEffectEvent(
+    (
+      row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
+      ownsEnd: boolean,
+    ): void => {
+      if (ownsEnd) settleAbsentRestore(row);
+      else {
+        retireGoneAnchor(false, undefined);
+        releaseParkedRow();
+      }
+    },
+  );
   const resolveServedOwner = useEffectEvent(
     (
       row: Exclude<TranscriptListRow, { readonly kind: "placeholder" }>,
@@ -7345,8 +7396,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const parkedRestoreOwnsEnd =
         parkedRestoreHasCurrentAbsence(window, row, parked) ||
         ((initialParkAtEnd || isSavedTurnPart) && exactCurrentAbsence);
-      retireGoneAnchor(parkedRestoreOwnsEnd, undefined);
-      releaseParkedRow();
+      finishUnavailableRestore(row, parkedRestoreOwnsEnd);
       return true;
     };
     // The saved row or the owner of a saved part must load before restoring.

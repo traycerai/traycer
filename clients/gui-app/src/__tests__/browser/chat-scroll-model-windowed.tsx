@@ -45,7 +45,11 @@ import {
   type TranscriptRowDescriptor,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import { ChatMessages } from "@/components/chat/chat-messages";
+import {
+  ChatMessages,
+  type ChatMessageScrollRequest,
+  type ChatScrollRequestOutcome,
+} from "@/components/chat/chat-messages";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
@@ -1942,6 +1946,22 @@ function WindowedFixtureBody(): ReactElement {
   const [instance, setInstance] = useState({ id: "tile-1", mount: 1 });
   const [blank, setBlank] = useState(MOUNT_LATER);
   const [draftLines, setDraftLines] = useState(1);
+  const [reviewRequest, setReviewRequest] =
+    useState<ChatMessageScrollRequest | null>(null);
+  const [reviewConsumed, setReviewConsumed] = useState(false);
+  const reviewResults = useRef<
+    {
+      requestId: number;
+      outcome: ChatScrollRequestOutcome;
+      heldOrdinal: number | null;
+    }[]
+  >([]);
+  const reviewPlacement = useRef<{
+    native: (options: ScrollToOptions) => void;
+    node: HTMLElement;
+    pending: ScrollToOptions | null;
+  } | null>(null);
+
   const [view, setView] = useState<FixtureView>(INITIAL_VIEW);
   const streamTimer = useRef<number | null>(null);
   const subagentDrillIn = useSubagentDrillIn(state.snapshotLoaded);
@@ -2077,6 +2097,62 @@ function WindowedFixtureBody(): ReactElement {
         ),
       };
     };
+    Reflect.set(window, "__jumpLandingReview", {
+      canIssue: (messageId: string) =>
+        handle.store
+          .getState()
+          .messages.some((record) => record.messageId === messageId),
+      issue: (messageId: string): void => {
+        const node = scrollNode();
+        if (node === null) throw new Error("Missing transcript scroll node");
+        const placement = {
+          node,
+          native: node.scrollTo.bind(node),
+          pending: null as ScrollToOptions | null,
+        };
+        reviewPlacement.current = placement;
+        Object.defineProperty(node, "scrollTo", {
+          configurable: true,
+          value: (options: ScrollToOptions): void => {
+            if (
+              options.top !== undefined &&
+              node.scrollTop - options.top > 10_000
+            ) {
+              placement.pending = options;
+            } else {
+              placement.native(options);
+            }
+          },
+        });
+        setReviewConsumed(true);
+        queueMicrotask(() =>
+          setReviewRequest({
+            kind: "message",
+            messageId,
+            blockId: null,
+            requestId: 701,
+          }),
+        );
+      },
+      finishPlacement: (apply: boolean): void => {
+        const placement = reviewPlacement.current;
+        if (placement === null) throw new Error("No placement to release");
+        Reflect.deleteProperty(placement.node, "scrollTo");
+        reviewPlacement.current = null;
+        if (apply && placement.pending !== null)
+          placement.native(placement.pending);
+      },
+      follow: (): void => {
+        setReviewRequest({ kind: "end", animated: false, requestId: 702 });
+      },
+      state: () => ({
+        issued: reviewPlacement.current?.pending?.top ?? null,
+        reports: reviewResults.current.slice(),
+        heldOrdinal: handle.store.getState().jumpTargetOrdinal,
+        readerMoves: readerMovedReports,
+        geometry: readGeometry(),
+      }),
+    });
     window.__chatScrollProbe = {
       line: () => "windowed",
       watchSliceIntegrity,
@@ -2392,7 +2468,9 @@ function WindowedFixtureBody(): ReactElement {
                     messages={messages}
                     transcriptWindow={transcriptWindow}
                     holdTranscriptOrdinal={state.holdTranscriptOrdinal}
-                    transcriptJumpPending={state.jumpTargetOrdinal !== null}
+                    transcriptJumpPending={
+                      state.jumpTargetOrdinal !== null && !reviewConsumed
+                    }
                     onVisibleOrdinalRangeChange={reportVisibleRange}
                     onFindReadOrdinalChange={reportFindReadOrdinal}
                     baselineEpoch={state.transcriptBaselineEpoch}
@@ -2404,8 +2482,19 @@ function WindowedFixtureBody(): ReactElement {
                     instanceId={instance.id}
                     visible={!hidden}
                     systemOverlayActive={false}
-                    scrollRequest={null}
-                    onScrollRequestSettled={null}
+                    scrollRequest={reviewRequest}
+                    onScrollRequestSettled={(requestId, outcome) => {
+                      const reader = handle.store.getState();
+                      reviewResults.current.push({
+                        requestId,
+                        outcome,
+                        heldOrdinal: reader.jumpTargetOrdinal,
+                      });
+                      reader.requestTranscriptOrdinal(null);
+                      setReviewRequest((request) =>
+                        request?.requestId === requestId ? null : request,
+                      );
+                    }}
                     layoutHandleRef={null}
                     composerOverlayHeight={
                       NO_DOCK ? 0 : dockHeightFor(draftLines)

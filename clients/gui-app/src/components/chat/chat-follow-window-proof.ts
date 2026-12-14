@@ -39,7 +39,11 @@ function freshSpanNamesRow(
   ordinal: number,
   rowId: string,
 ): boolean {
-  if (window.passiveFollowBodyFences.get(ordinal) === rowId) return false;
+  if (
+    window.passiveFollowBodyFences.get(ordinal) === rowId ||
+    window.untrackedRetainedSiblingRows.has(rowId)
+  )
+    return false;
   let low = 0;
   let high = window.spans.length - 1;
   while (low <= high) {
@@ -64,6 +68,7 @@ export function hasCurrentUnavailableDeclaration(
   rowId: string,
 ): boolean {
   return (
+    !window.untrackedRetainedSiblingRows.has(rowId) &&
     window.unavailableRowProofWithheld.get(ordinal) !== rowId &&
     window.unavailableRowOrdinals.some(
       (unavailable, index) =>
@@ -81,6 +86,7 @@ function indexedTailIsAccountedFor(
   const entry = window.skeleton[ordinal];
   return (
     entry !== undefined &&
+    !window.untrackedRetainedSiblingRows.has(entry.rowId) &&
     (hidesIndexedRow?.(entry) === true ||
       freshSpanNamesRow(window, ordinal, entry.rowId) ||
       hasCurrentUnavailableDeclaration(window, ordinal, entry.rowId))
@@ -127,7 +133,11 @@ export function currentFollowIndexGapCanBeOmitted(
 ): boolean {
   if (window.invalidated || !window.skeletonComplete) return false;
   const entry = window.skeleton[ordinal];
-  if (entry === undefined) return false;
+  if (
+    entry === undefined ||
+    window.untrackedRetainedSiblingRows.has(entry.rowId)
+  )
+    return false;
   if (hidesIndexedRow?.(entry) === true) return true;
   requestBody(ordinal);
   return false;

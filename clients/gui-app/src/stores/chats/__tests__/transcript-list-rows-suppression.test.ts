@@ -111,6 +111,8 @@ function windowOf(
     unavailableRowProofWithheld: new Map(),
     retainedBodyRestream: null,
     passiveFollowBodyFences: new Map(),
+    retainedAssistantSiblings: new Map(),
+    untrackedRetainedSiblingRows: new Set(),
     hydratedBytes: 0,
     evictionTerminal: "none",
     unsettledByteMessageIds: [],

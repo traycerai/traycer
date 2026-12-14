@@ -9,6 +9,7 @@ import type {
   OpenChatTranscriptWindow,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
+  fingerprintRecord,
   recordByteLength,
   RecordFingerprintMemo,
 } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
@@ -229,6 +230,22 @@ interface RetainedBodyRestream {
   /** Dependencies from a complete seat that served a single setup card. */
 }
 
+export const MAX_RETAINED_ASSISTANT_SIBLING_PREFIXES = 128;
+
+type AssistantTextBlock = Extract<OpenContentBlock, { type: "text" }>;
+
+interface RetainedSiblingPrefix {
+  readonly blockId: string;
+  readonly length: number;
+  readonly fingerprint: string;
+  readonly rows: ReadonlyMap<number, string>;
+}
+
+interface RetainedAssistantSiblings {
+  readonly turnId: string;
+  readonly prefixes: readonly RetainedSiblingPrefix[];
+}
+
 export interface TranscriptWindow {
   readonly epoch: number;
   readonly rowCount: number;
@@ -280,6 +297,13 @@ export interface TranscriptWindow {
     | undefined;
   /** Bodies that need a serve taken after their replacement index entry arrived. */
   readonly passiveFollowBodyFences: ReadonlyMap<number, string>;
+  /** Locally extended text awaiting confirmation, keyed by durable record ID. */
+  readonly retainedAssistantSiblings: ReadonlyMap<
+    string,
+    RetainedAssistantSiblings
+  >;
+  /** Rows whose detailed prefix evidence exceeded the capacity of this epoch. */
+  readonly untrackedRetainedSiblingRows: ReadonlySet<string>;
   /**
    * The host index revision this window's skeleton reflects, within its epoch.
    *
@@ -650,6 +674,8 @@ export function emptyTranscriptWindow(): TranscriptWindow {
     skeletonStreamCoveredThrough: 0,
     retainedBodyRestream: null,
     passiveFollowBodyFences: new Map(),
+    retainedAssistantSiblings: new Map(),
+    untrackedRetainedSiblingRows: new Set(),
     indexRevision: 0,
     // ARMED, not clear. A window with no counter behind it must adopt the first
     // concrete revision it is given rather than compare against a zero it never
@@ -1619,7 +1645,9 @@ function withUnavailableRows(
     if (unavailableRowIds.has(rowId))
       declarations.set(fromOrdinal + offset, { rowId, proofWithheld: false });
   }
-  return withUnavailableDeclarations(window, declarations);
+  return fenceRetainedAssistantSiblings(
+    withUnavailableDeclarations(window, declarations),
+  );
 }
 
 interface UnavailableDeclaration {
@@ -3638,6 +3666,7 @@ export function applyWindowedSnapshot(
         ? serve
         : { ...serve, retained: true, unavailable: new Map() },
     ),
+    ...retainSiblingAuthorityAt(window, input),
     positionalIndexUpdates:
       input.indexRevision === null ? undefined : base.positionalIndexUpdates,
     snapshotProvisionalMessageIds: [...snapshotProvisionalMessageIds].filter(
@@ -4296,7 +4325,12 @@ export function applySkeletonChunk(
     undefined,
   );
   return retireCarriedSkeleton(
-    retireUnnamedStaleSpans(finishIndexedBodySeats(identified)),
+    retireUnnamedStaleSpans(
+      finishIndexedBodySeats(
+        identified,
+        namesNewRow || !window.skeletonComplete,
+      ),
+    ),
   );
 }
 
@@ -4397,8 +4431,15 @@ function notePositionalIndexUpdates(
 }
 
 /** Both index publications finish body authority after naming the last seat. */
-function finishIndexedBodySeats(window: TranscriptWindow): TranscriptWindow {
-  const settled = finishRetainedBodyRestream(settlePositionalSeats(window));
+function finishIndexedBodySeats(
+  window: TranscriptWindow,
+  indexNamesChanged: boolean,
+): TranscriptWindow {
+  const decided = finishRetainedBodyRestream(settlePositionalSeats(window));
+  const scoped = indexNamesChanged
+    ? reconcileRetainedSiblingRows(decided)
+    : decided;
+  const settled = fenceRetainedAssistantSiblings(scoped);
   return (settled.skeletonComplete || settled.invalidated) &&
     settled.positionalIndexUpdates !== undefined
     ? { ...settled, positionalIndexUpdates: undefined }
@@ -4782,18 +4823,22 @@ function substitutedBodyProof(
       )
       .map(({ rowId }) => rowId),
   );
-  const rows = projectRangeRecordRows(installed, serve.events).map((row) => ({
-    ...row,
-    context: serve.rowContext[row.rowId] ?? EMPTY_ROW_CONTEXT,
-  }));
   return {
     affected,
     turns,
-    digests: transcriptRowBodyDigests(rows, {
-      messages: installed,
-      events: serve.events,
-    }),
+    digests: servedBodyDigests(serve, installed),
   };
+}
+
+function servedBodyDigests(
+  serve: BodyProofServe,
+  messages: readonly OpenMessage[],
+): ReadonlyMap<string, string> {
+  const rows = projectRangeRecordRows(messages, serve.events).map((row) => ({
+    ...row,
+    context: serve.rowContext[row.rowId] ?? EMPTY_ROW_CONTEXT,
+  }));
+  return transcriptRowBodyDigests(rows, { messages, events: serve.events });
 }
 
 function confirmPassiveFollowBodies(
@@ -6168,6 +6213,24 @@ function reconcileServedTurnMembership(
   };
 }
 
+function retainSiblingAuthorityAt(
+  window: TranscriptWindow,
+  input: { readonly epoch: number; readonly rowCount: number },
+): Pick<
+  TranscriptWindow,
+  "retainedAssistantSiblings" | "untrackedRetainedSiblingRows"
+> {
+  const sameIndexEpoch = input.epoch === window.epoch && input.rowCount > 0;
+  return {
+    retainedAssistantSiblings: sameIndexEpoch
+      ? window.retainedAssistantSiblings
+      : new Map(),
+    untrackedRetainedSiblingRows: sameIndexEpoch
+      ? window.untrackedRetainedSiblingRows
+      : new Set(),
+  };
+}
+
 /**
  * The window a frame has just proved unusable: void, at the frame's own
  * coordinates.
@@ -6236,6 +6299,7 @@ function voidedTranscriptWindow(
     // The row identities stay displayable the same way - see the field.
     ...displayCarryAcrossVoid(window, input.rowCount, records),
     records,
+    ...retainSiblingAuthorityAt(previous, input),
     unsettledByteMessageIds: window.unsettledByteMessageIds.filter((id) =>
       records.messages.has(id),
     ),
@@ -6597,6 +6661,7 @@ export function applyIndexChange(
       : fenced;
   return finishIndexedBodySeats(
     reconcileUpdatedBodies(reconciled, input, invalidated),
+    namesNewRow || !window.skeletonComplete,
   );
 }
 
@@ -8098,12 +8163,13 @@ function confirmInterviewBodyServe(input: {
     witnesses,
   } = input;
   if (reconciled === null)
-    return {
-      window: confirmsBodyProof
-        ? confirmPassiveFollowBodies(window, serve, selected)
-        : window,
-      messages: selected,
-    };
+    return settleRetainedAssistantSiblings({
+      window,
+      serve,
+      selected,
+      confirmsBodyProof,
+      witnesses,
+    });
   const siblings = reconcileServedInterviewSiblings({
     window,
     serve,
@@ -8131,11 +8197,21 @@ function confirmInterviewBodyServe(input: {
     seated.changedTransferTurns,
     null,
   );
-  const proved = confirmsBodyProof
-    ? confirmPassiveFollowBodies(bodyWindow, serve, seated.messages)
-    : bodyWindow;
+  const remembered = rememberRetainedAssistantSiblings(
+    bodyWindow,
+    serve,
+    seated.messages,
+    siblings.extendedBlocks,
+  );
+  const settled = settleRetainedAssistantSiblings({
+    window: remembered,
+    serve,
+    selected: seated.messages,
+    confirmsBodyProof,
+    witnesses,
+  });
   const fenced = fenceRangeInterviewBodies(
-    proved,
+    settled.window,
     serve,
     seated.ambiguousTurns,
     {
@@ -8144,7 +8220,7 @@ function confirmInterviewBodyServe(input: {
     },
   );
   if (authority !== null) retainServedInterviewFences(fenced, serve, authority);
-  return { window: fenced, messages: seated.messages };
+  return { window: fenced, messages: settled.messages };
 }
 
 function rememberSnapshotInterviewTransfers(
@@ -8215,17 +8291,41 @@ function snapshotSiblingCovers(
 
 function siblingInImageContext(
   sibling: OpenContentBlock | null | undefined,
-  imagesMatch: boolean,
+  message: Extract<OpenMessage, { role: "assistant" }>,
+  other: Extract<OpenMessage, { role: "assistant" }> | null,
 ): OpenContentBlock | undefined {
-  // Only text with image syntax uses the record's resolution list. An image
-  // elsewhere in the record cannot distinguish two copies of plain prose.
+  if (sibling === null || sibling === undefined) return undefined;
   if (
-    sibling?.type === "text" &&
-    !imagesMatch &&
-    (sibling.text.includes("![") || /<img\b/iu.test(sibling.text))
+    sibling.type !== "text" ||
+    (!sibling.text.includes("![") && !/<img\b/iu.test(sibling.text))
   )
+    return sibling;
+  if (other === null) return undefined;
+  if (jsonValuesEqual(message.imageResolutions, other.imageResolutions))
+    return sibling;
+  // Only compare simple inline image syntax. Anything ambiguous stays separate.
+  const sources: string[] = [];
+  const rest = sibling.text.replace(
+    /!\[[^\]\\]*\]\(([A-Za-z0-9._~:/?#@!$'*,;=+-]+)\)/gu,
+    (_whole, source: string) => {
+      sources.push(source);
+      return "";
+    },
+  );
+  if (sources.length === 0 || rest.includes("![") || /<img\b/iu.test(rest))
     return undefined;
-  return sibling ?? undefined;
+  const resolution = (
+    record: Extract<OpenMessage, { role: "assistant" }>,
+    source: string,
+  ) =>
+    record.imageResolutions.find(
+      (entry) => entry.source === source || entry.canonicalSource === source,
+    ) ?? null;
+  return sources.every((source) =>
+    jsonValuesEqual(resolution(message, source), resolution(other, source)),
+  )
+    ? sibling
+    : undefined;
 }
 
 function mergeSnapshotSiblingBlocks(input: {
@@ -8237,10 +8337,6 @@ function mergeSnapshotSiblingBlocks(input: {
 }): Extract<OpenMessage, { role: "assistant" }> {
   const { message, turnBlocks, live, held, retired } = input;
   const liveBlocks = uniqueSnapshotBlocks(live.blocks);
-  const liveImagesMatch = jsonValuesEqual(
-    message.imageResolutions,
-    live.imageResolutions,
-  );
   const heldAssistant =
     held?.role === "assistant" &&
     assistantTurnKey(held) === assistantTurnKey(message)
@@ -8248,20 +8344,21 @@ function mergeSnapshotSiblingBlocks(input: {
       : null;
   const heldBlocks =
     heldAssistant === null ? null : uniqueSnapshotBlocks(heldAssistant.blocks);
-  const heldImagesMatch = jsonValuesEqual(
-    message.imageResolutions,
-    heldAssistant?.imageResolutions,
-  );
   const blocks = message.blocks.map((block) => {
     if (block.type === "interview" || turnBlocks.get(block.blockId) !== block)
       return block;
     const retained = newerSnapshotSibling(
       block,
-      siblingInImageContext(heldBlocks?.get(block.blockId), heldImagesMatch),
+      siblingInImageContext(
+        heldBlocks?.get(block.blockId),
+        message,
+        heldAssistant,
+      ),
     );
     const local = siblingInImageContext(
       liveBlocks.get(block.blockId),
-      liveImagesMatch,
+      message,
+      live,
     );
     const chosen = newerSnapshotSibling(retained, local);
     if (
@@ -8285,14 +8382,17 @@ function reconcileServedInterviewSiblings(input: {
 }): {
   readonly reconciled: ReconciledRangeInterviews;
   readonly liveMessages: readonly OpenMessage[];
+  readonly extendedBlocks: ReadonlyMap<string, readonly AssistantTextBlock[]>;
 } {
   const { window, serve, reconciled } = input;
   const liveMessages = retireTransferredInterviews(
     window.liveMessages,
     reconciled.transferred,
   );
-  const retainedIds = liveInterviewMessageIds(liveMessages);
-  if (retainedIds === undefined) return { reconciled, liveMessages };
+  const retainedIds = liveInterviewMessageIds(window.liveMessages);
+  if (retainedIds === undefined)
+    return { reconciled, liveMessages, extendedBlocks: new Map() };
+  const unresolvedIds = liveInterviewMessageIds(liveMessages);
 
   const complete = completeServedRowIds(serve.rowIds, serve.incompleteRowIds);
   const namedTurns = new Set(complete.map(assistantRowTurnKey));
@@ -8305,18 +8405,21 @@ function reconcileServedInterviewSiblings(input: {
     string,
     Extract<OpenMessage, { role: "assistant" }>
   >();
-  for (const message of liveMessages) {
+  for (const message of window.liveMessages) {
     if (message.role !== "assistant" || !retainedIds.has(message.messageId))
       continue;
     const turn = assistantTurnKey(message);
     if (namedTurns.has(turn) && served.has(turn)) pending.set(turn, message);
   }
-  if (pending.size === 0) return { reconciled, liveMessages };
+  if (pending.size === 0)
+    return { reconciled, liveMessages, extendedBlocks: new Map() };
 
   const retired = new Set<OpenContentBlock>();
   const ambiguousTurns = new Set([
     ...reconciled.ambiguousTurns,
-    ...pending.keys(),
+    ...[...pending].flatMap(([turn, message]) =>
+      unresolvedIds?.has(message.messageId) === true ? [turn] : [],
+    ),
   ]);
   const turnBlocks = new Map(
     [...served].map(([turn, message]) => [
@@ -8325,6 +8428,7 @@ function reconcileServedInterviewSiblings(input: {
     ]),
   );
   const rewrites = [...reconciled.rewrites];
+  const extendedBlocks = new Map<string, readonly AssistantTextBlock[]>();
   const messages = reconciled.messages.map((message) => {
     if (message.role !== "assistant") return message;
     const turn = assistantTurnKey(message);
@@ -8338,11 +8442,20 @@ function reconcileServedInterviewSiblings(input: {
       held: heldMessageCopy(window, message.messageId),
       retired,
     });
-    if (installed !== message)
+    if (installed !== message) {
+      extendedBlocks.set(
+        message.messageId,
+        installed.blocks.filter(
+          (block, index): block is AssistantTextBlock =>
+            block.type === "text" && block !== message.blocks[index],
+        ),
+      );
       rewrites.push({ source: message, message: installed });
+    }
     return installed;
   });
   return {
+    extendedBlocks,
     reconciled: {
       ...reconciled,
       messages,
@@ -8355,7 +8468,8 @@ function reconcileServedInterviewSiblings(input: {
         : liveMessages.map((message) => {
             if (
               message.role !== "assistant" ||
-              pending.get(assistantTurnKey(message)) !== message
+              pending.get(assistantTurnKey(message))?.messageId !==
+                message.messageId
             )
               return message;
             const blocks = message.blocks.filter(
@@ -8365,6 +8479,380 @@ function reconcileServedInterviewSiblings(input: {
               ? message
               : { ...message, blocks };
           }),
+  };
+}
+
+function siblingPrefixFingerprint(
+  block: AssistantTextBlock,
+  length: number,
+): string {
+  return fingerprintRecord({
+    type: "text",
+    blockId: block.blockId,
+    parentBlockId: block.parentBlockId ?? null,
+    timestamp: 0,
+    status: "completed",
+    text: block.text.slice(0, length),
+    providerNotice: block.providerNotice ?? null,
+    browserSession: block.browserSession,
+    externalReply: block.externalReply,
+  }).digest;
+}
+
+function carriesSiblingPrefix(
+  block: OpenContentBlock | null | undefined,
+  prefix: RetainedSiblingPrefix,
+): boolean {
+  return (
+    block?.type === "text" &&
+    block.text.length >= prefix.length &&
+    siblingPrefixFingerprint(block, prefix.length) === prefix.fingerprint
+  );
+}
+
+function rememberRetainedAssistantSiblings(
+  window: TranscriptWindow,
+  serve: BodyProofServe,
+  installed: readonly OpenMessage[],
+  extended: ReadonlyMap<string, readonly AssistantTextBlock[]>,
+): TranscriptWindow {
+  if (extended.size === 0) return window;
+  const rows = projectRangeRecordRows(installed, serve.events);
+  const ordinals = new Map(skeletonOrdinalByRowId(window.skeleton));
+  for (const [offset, rowId] of serve.rowIds.entries()) {
+    if (rowId.length > 0) ordinals.set(rowId, serve.fromOrdinal + offset);
+  }
+  const retained = new Map(window.retainedAssistantSiblings);
+  const overflow = window.untrackedRetainedSiblingRows;
+  for (const message of installed) {
+    if (message.role !== "assistant") continue;
+    const blocks = extended.get(message.messageId);
+    if (blocks === undefined) continue;
+    const turnId = assistantTurnKey(message);
+    const prefixes = new Map(
+      retained
+        .get(message.messageId)
+        ?.prefixes.map((prefix) => [prefix.blockId, prefix]),
+    );
+    for (const block of blocks) {
+      const scope = siblingBlockRows(
+        rows,
+        ordinals,
+        message.messageId,
+        block.blockId,
+      );
+      if (
+        scope.size === 0 ||
+        [...scope.values()].some((rowId) => overflow.has(rowId))
+      )
+        continue;
+      const previous = prefixes.get(block.blockId);
+      if (previous !== undefined && !carriesSiblingPrefix(block, previous))
+        continue;
+      prefixes.set(block.blockId, {
+        blockId: block.blockId,
+        length: block.text.length,
+        fingerprint: siblingPrefixFingerprint(block, block.text.length),
+        rows: scope,
+      });
+    }
+    if (prefixes.size > 0) {
+      retained.delete(message.messageId);
+      retained.set(message.messageId, {
+        turnId,
+        prefixes: [...prefixes.values()],
+      });
+    }
+  }
+  return limitRetainedSiblingPrefixes(window, retained);
+}
+
+function limitRetainedSiblingPrefixes(
+  window: TranscriptWindow,
+  retained: Map<string, RetainedAssistantSiblings>,
+): TranscriptWindow {
+  let count = 0;
+  for (const record of retained.values()) count += record.prefixes.length;
+  if (count <= MAX_RETAINED_ASSISTANT_SIBLING_PREFIXES)
+    return { ...window, retainedAssistantSiblings: retained };
+
+  const untracked = new Set(window.untrackedRetainedSiblingRows);
+  for (const record of retained.values()) {
+    for (const prefix of record.prefixes) {
+      if (count <= MAX_RETAINED_ASSISTANT_SIBLING_PREFIXES) break;
+      for (const rowId of prefix.rows.values()) untracked.add(rowId);
+      count -= 1;
+    }
+  }
+  for (const [messageId, record] of retained) {
+    const prefixes = record.prefixes.filter(
+      ({ rows }) => ![...rows.values()].some((rowId) => untracked.has(rowId)),
+    );
+    if (prefixes.length === 0) retained.delete(messageId);
+    else if (prefixes.length !== record.prefixes.length)
+      retained.set(messageId, { ...record, prefixes });
+  }
+  return {
+    ...window,
+    retainedAssistantSiblings: retained,
+    untrackedRetainedSiblingRows: untracked,
+  };
+}
+
+function siblingBlockRows(
+  rows: readonly TranscriptRowDescriptor[],
+  ordinals: ReadonlyMap<string, number>,
+  messageId: string,
+  blockId: string,
+): ReadonlyMap<number, string> {
+  const scope = new Map<number, string>();
+  for (const { rowId, source } of rows) {
+    if (
+      source.kind !== "assistant-slice" ||
+      !source.messageIds.includes(messageId) ||
+      !source.blockIds.includes(blockId)
+    )
+      continue;
+    const ordinal = ordinals.get(rowId);
+    if (ordinal !== undefined) scope.set(ordinal, rowId);
+  }
+  return scope;
+}
+
+function applySiblingPrefixes(
+  window: TranscriptWindow,
+  wire: Extract<OpenMessage, { role: "assistant" }>,
+  installed: Extract<OpenMessage, { role: "assistant" }>,
+  record: RetainedAssistantSiblings,
+): {
+  readonly message: typeof installed;
+  readonly remaining: readonly RetainedSiblingPrefix[];
+} {
+  const raw = uniqueSnapshotBlocks(wire.blocks);
+  const body = uniqueSnapshotBlocks(installed.blocks);
+  const held = heldMessageCopy(window, installed.messageId);
+  const heldAssistant =
+    held?.role === "assistant" && assistantTurnKey(held) === record.turnId
+      ? held
+      : null;
+  const heldBlocks =
+    heldAssistant === null ? null : uniqueSnapshotBlocks(heldAssistant.blocks);
+  const replacements = new Map<OpenContentBlock, OpenContentBlock>();
+  const remaining = record.prefixes.filter((prefix) => {
+    const servedBlock = raw.get(prefix.blockId);
+    const currentBlock = body.get(prefix.blockId);
+    if (
+      currentBlock?.type === "text" &&
+      carriesSiblingPrefix(servedBlock, prefix) &&
+      carriesSiblingPrefix(currentBlock, prefix) &&
+      siblingInImageContext(
+        { ...currentBlock, text: currentBlock.text.slice(0, prefix.length) },
+        wire,
+        installed,
+      ) !== undefined
+    )
+      return false;
+    const kept = siblingInImageContext(
+      heldBlocks?.get(prefix.blockId),
+      installed,
+      heldAssistant,
+    );
+    if (currentBlock?.type === "text" && carriesSiblingPrefix(kept, prefix)) {
+      const replacement = newerSnapshotSibling(currentBlock, kept);
+      if (replacement !== currentBlock)
+        replacements.set(currentBlock, replacement);
+    }
+    return true;
+  });
+  const message =
+    replacements.size === 0
+      ? installed
+      : {
+          ...installed,
+          blocks: installed.blocks.map(
+            (block) => replacements.get(block) ?? block,
+          ),
+        };
+  return { message, remaining };
+}
+
+function settleRetainedAssistantSiblings(input: {
+  readonly window: TranscriptWindow;
+  readonly serve: BodyProofServe;
+  readonly selected: readonly OpenMessage[];
+  readonly confirmsBodyProof: boolean;
+  readonly witnesses: ImageWitnessStore | null;
+}): {
+  readonly window: TranscriptWindow;
+  readonly messages: readonly OpenMessage[];
+} {
+  const { window, serve, selected, confirmsBodyProof, witnesses } = input;
+  if (window.retainedAssistantSiblings.size === 0)
+    return {
+      window: confirmsBodyProof
+        ? confirmPassiveFollowBodies(window, serve, selected)
+        : window,
+      messages: selected,
+    };
+
+  const retained = new Map(window.retainedAssistantSiblings);
+  const messages = selected.map((message, index) => {
+    const wire = serve.messages[index];
+    const record = retained.get(message.messageId);
+    if (
+      message.role !== "assistant" ||
+      wire.role !== "assistant" ||
+      record?.turnId !== assistantTurnKey(message)
+    )
+      return message;
+    const { message: installed, remaining } = applySiblingPrefixes(
+      window,
+      wire,
+      message,
+      record,
+    );
+    if (installed !== message)
+      witnesses?.carryRewrittenCopy(message, installed);
+    if (remaining.length === 0) retained.delete(message.messageId);
+    else if (remaining.length !== record.prefixes.length)
+      retained.set(message.messageId, { ...record, prefixes: remaining });
+    return installed;
+  });
+  if (confirmsBodyProof)
+    retireReplacedSiblingOwners(window, serve, messages, retained);
+  const withRetained = { ...window, retainedAssistantSiblings: retained };
+  const proved = confirmsBodyProof
+    ? confirmPassiveFollowBodies(withRetained, serve, messages)
+    : withRetained;
+  return { window: fenceRetainedAssistantSiblings(proved), messages };
+}
+
+function retireReplacedSiblingOwners(
+  window: TranscriptWindow,
+  serve: BodyProofServe,
+  installed: readonly OpenMessage[],
+  retained: Map<string, RetainedAssistantSiblings>,
+): void {
+  if (window.invalidated || !window.skeletonComplete || retained.size === 0)
+    return;
+
+  const present = new Set(serve.messages.map(({ messageId }) => messageId));
+  const replaced = [...retained].filter(
+    ([messageId]) => !present.has(messageId),
+  );
+  if (replaced.length === 0) return;
+
+  const completeRows = new Set(
+    completeServedRowIds(serve.rowIds, serve.incompleteRowIds),
+  );
+  const wireDigests = servedBodyDigests(serve, serve.messages);
+  const installedDigests = servedBodyDigests(serve, installed);
+  const confirmed = new Set<number>();
+  for (const [offset, rowId] of serve.rowIds.entries()) {
+    const ordinal = serve.fromOrdinal + offset;
+    const entry = window.skeleton[ordinal];
+    if (
+      entry?.rowId === rowId &&
+      completeRows.has(rowId) &&
+      wireDigests.get(rowId) === entry.bodyDigest &&
+      installedDigests.get(rowId) === entry.bodyDigest
+    )
+      confirmed.add(ordinal);
+  }
+  if (confirmed.size === 0) return;
+
+  for (const [messageId, record] of replaced) {
+    const prefixes = record.prefixes
+      .map((prefix) => ({
+        ...prefix,
+        rows: new Map(
+          [...prefix.rows].filter(
+            ([ordinal, rowId]) =>
+              !confirmed.has(ordinal) ||
+              window.skeleton[ordinal]?.rowId !== rowId,
+          ),
+        ),
+      }))
+      .filter(({ rows }) => rows.size > 0);
+    if (prefixes.length === 0) retained.delete(messageId);
+    else retained.set(messageId, { ...record, prefixes });
+  }
+}
+
+function rebindSiblingRows(
+  rows: ReadonlyMap<number, string>,
+  indexed: ReadonlyMap<string, readonly number[]>,
+): ReadonlyMap<number, string> {
+  const exact = new Map<number, string>();
+  for (const rowId of new Set(rows.values())) {
+    for (const ordinal of indexed.get(rowId) ?? []) exact.set(ordinal, rowId);
+  }
+  return exact;
+}
+
+function reconcileRetainedSiblingRows(
+  window: TranscriptWindow,
+): TranscriptWindow {
+  if (
+    (window.retainedAssistantSiblings.size === 0 &&
+      window.untrackedRetainedSiblingRows.size === 0) ||
+    !window.skeletonComplete ||
+    window.invalidated
+  )
+    return window;
+
+  const watched = new Set(window.untrackedRetainedSiblingRows.values());
+  for (const record of window.retainedAssistantSiblings.values()) {
+    for (const { rows } of record.prefixes)
+      for (const rowId of rows.values()) watched.add(rowId);
+  }
+  const indexed = new Map<string, number[]>();
+  for (const [ordinal, entry] of window.skeleton.entries()) {
+    if (entry === undefined || !watched.has(entry.rowId)) continue;
+    const ordinals = indexed.get(entry.rowId);
+    if (ordinals === undefined) indexed.set(entry.rowId, [ordinal]);
+    else ordinals.push(ordinal);
+  }
+
+  const retained = new Map<string, RetainedAssistantSiblings>();
+  for (const [messageId, record] of window.retainedAssistantSiblings) {
+    const prefixes = record.prefixes
+      .map((prefix) => ({
+        ...prefix,
+        rows: rebindSiblingRows(prefix.rows, indexed),
+      }))
+      .filter(({ rows }) => rows.size > 0);
+    if (prefixes.length > 0) retained.set(messageId, { ...record, prefixes });
+  }
+  return {
+    ...window,
+    retainedAssistantSiblings: retained,
+    untrackedRetainedSiblingRows: new Set(
+      [...window.untrackedRetainedSiblingRows].filter((id) => indexed.has(id)),
+    ),
+  };
+}
+
+function fenceRetainedAssistantSiblings(
+  window: TranscriptWindow,
+): TranscriptWindow {
+  if (window.retainedAssistantSiblings.size === 0) return window;
+  const fences = new Map(window.passiveFollowBodyFences);
+  const withheld = new Map(window.unavailableRowProofWithheld);
+  const unavailable = new Set(window.unavailableRowIds);
+  for (const record of window.retainedAssistantSiblings.values()) {
+    for (const { rows } of record.prefixes) {
+      for (const [ordinal, rowId] of rows) {
+        if (window.skeleton[ordinal]?.rowId !== rowId) continue;
+        fences.set(ordinal, rowId);
+        if (unavailable.has(rowId)) withheld.set(ordinal, rowId);
+      }
+    }
+  }
+  return {
+    ...window,
+    passiveFollowBodyFences: fences,
+    unavailableRowProofWithheld: withheld,
   };
 }
 
@@ -9382,6 +9870,18 @@ export function planPassiveFollowBodyRefresh(
     covered.fromOrdinal >= covered.toOrdinal
   )
     return null;
+  if (window.untrackedRetainedSiblingRows.size > 0) {
+    // A body read cannot confirm evidence that did not fit in the ledger.
+    for (
+      let at = covered.fromOrdinal;
+      at < Math.min(covered.toOrdinal, window.rowCount);
+      at += 1
+    ) {
+      const rowId = window.skeleton[at]?.rowId;
+      if (rowId !== undefined && window.untrackedRetainedSiblingRows.has(rowId))
+        return null;
+    }
+  }
   const ordinal = covered.fromOrdinal;
   const withheld = window.unavailableRowProofWithheld.get(ordinal);
   // A reader can explicitly challenge withheld absence evidence without

@@ -62,6 +62,21 @@ export function chatSessionChargeBytes(
 export const CHAT_STORE_FIXED_HEAP_ESTIMATE_BYTES = 48 * 1024;
 export const CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES = 600;
 
+/** Compact evidence is protected independently of the bodies it describes. */
+function siblingAuthorityEstimatedBytes(window: TranscriptWindow): number {
+  let bytes = window.untrackedRetainedSiblingRows.size * 48;
+  for (const siblings of window.retainedAssistantSiblings.values()) {
+    bytes += 96;
+    for (const prefix of siblings.prefixes) {
+      bytes +=
+        160 +
+        prefix.rows.size * 48 +
+        2 * (prefix.blockId.length + prefix.fingerprint.length);
+    }
+  }
+  return bytes;
+}
+
 export function estimatedTranscriptWindowBytes(
   window: TranscriptWindow,
 ): number {
@@ -73,7 +88,8 @@ export function estimatedTranscriptWindowBytes(
   return (
     transcriptWindowChargedBytes(window) +
     transcriptWindowStaleTierBytes(window) +
-    retainedRecords * CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES
+    retainedRecords * CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES +
+    siblingAuthorityEstimatedBytes(window)
   );
 }
 
@@ -307,13 +323,19 @@ export function evictChatWindowForAccountant(
   required: readonly number[],
 ): { readonly window: TranscriptWindow; readonly outcome: EvictionOutcome } {
   const before = estimatedTranscriptWindowBytes(window);
-  const next = evictTranscriptWindowToEstimatedBudget(window, maxBytes, {
-    visible,
-    required,
-    recordOverheadBytes: CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES,
-  });
+  const evidenceBytes = siblingAuthorityEstimatedBytes(window);
+  const next = evictTranscriptWindowToEstimatedBudget(
+    window,
+    Math.max(0, maxBytes - evidenceBytes),
+    {
+      visible,
+      required,
+      recordOverheadBytes: CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES,
+    },
+  );
   const after = estimatedTranscriptWindowBytes(next);
-  const staleProtectedBytes = staleTranscriptProtectedHeapBytes(next);
+  const staleProtectedBytes =
+    staleTranscriptProtectedHeapBytes(next) + evidenceBytes;
   return {
     window: next,
     outcome: {

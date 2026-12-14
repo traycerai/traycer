@@ -165,6 +165,8 @@ export function windowOf(input: {
     unavailableRowProofWithheld: new Map(),
     retainedBodyRestream: null,
     passiveFollowBodyFences: new Map(),
+    retainedAssistantSiblings: new Map(),
+    untrackedRetainedSiblingRows: new Set(),
     hydratedBytes,
     evictionTerminal: "none",
     unsettledByteMessageIds: [],

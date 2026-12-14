@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { settle } from "./support/chat-scroll-oracle";
+import { expect, test, type Page } from "@playwright/test";
+import { PICK_OFFSET_PX, settle } from "./support/chat-scroll-oracle";
 import { fixture } from "./support/fixtures";
 
 interface ParkedIndexProbe {
@@ -16,6 +16,181 @@ interface ParkedIndexProbe {
   };
 }
 
+interface JumpLandingState {
+  readonly issued: number | null;
+  readonly reports: readonly {
+    requestId: number;
+    outcome: string;
+    heldOrdinal: number | null;
+  }[];
+  readonly heldOrdinal: number | null;
+  readonly readerMoves: number;
+  readonly geometry: {
+    scrollTop: number;
+    scrollHeight: number;
+    clientHeight: number;
+  } | null;
+}
+
+interface JumpLandingReview {
+  readonly canIssue: (messageId: string) => boolean;
+  readonly issue: (messageId: string) => void;
+  readonly finishPlacement: (apply: boolean) => void;
+  readonly follow: () => void;
+  readonly state: () => JumpLandingState;
+}
+
+declare global {
+  interface Window {
+    __jumpLandingReview: JumpLandingReview;
+  }
+}
+
+type IssuedJumpAction = "land" | "cancel-issued" | "explicit-end";
+
+function isIssuedJump(action: string): action is IssuedJumpAction {
+  return (
+    action === "land" || action === "cancel-issued" || action === "explicit-end"
+  );
+}
+
+async function jumpState(page: Page): Promise<JumpLandingState> {
+  return page.evaluate(() => window.__jumpLandingReview.state());
+}
+
+async function issueHeldJump(
+  page: Page,
+  target: string,
+  priorOffset: number,
+): Promise<number> {
+  const targetOrdinal = await page.evaluate((target) => {
+    const probe = window.__chatScrollProbe;
+    const ordinal = probe.ordinalOf(target);
+    if (ordinal === null) throw new Error("Jump target was not indexed");
+    probe.holdOrdinal(ordinal);
+    return ordinal;
+  }, target);
+  await page.waitForFunction((target) => {
+    const jump = window.__jumpLandingReview;
+    return (
+      jump.canIssue(target) &&
+      window.__chatScrollProbe.pendingRestore() === null
+    );
+  }, target);
+  await page.evaluate((target) => {
+    const jump = window.__jumpLandingReview;
+    jump.issue(target);
+  }, target);
+  await page.waitForFunction(() => {
+    const jump = window.__jumpLandingReview;
+    return jump.state().issued !== null;
+  });
+  const issued = await jumpState(page);
+  expect(issued.reports).toEqual([]);
+  expect(issued.heldOrdinal).toBe(targetOrdinal);
+  expect(issued.geometry?.scrollTop).toBe(priorOffset);
+  return targetOrdinal;
+}
+
+interface IssuedJumpControl {
+  readonly target: string;
+  readonly targetOrdinal: number;
+  readonly navigations: readonly string[];
+  readonly passiveGrants: readonly string[];
+  readonly explicitEnd: readonly string[];
+}
+
+async function checkJumpLanding(
+  page: Page,
+  action: IssuedJumpAction,
+  {
+    target,
+    targetOrdinal,
+    navigations,
+    passiveGrants,
+    explicitEnd,
+  }: IssuedJumpControl,
+): Promise<void> {
+  // An index completion can change the absolute offset of every row.
+  // Reproduce a strict-bottom geometry report while the jump is issued
+  // and its physical command has yet to run.
+  const readerMoves = await page.evaluate(() => {
+    const node = document.querySelector('[data-testid="chat-messages-scroll"]');
+    if (!(node instanceof HTMLElement)) throw new Error("Missing viewport");
+    node.scrollTop = node.scrollHeight - node.clientHeight;
+    return window.__jumpLandingReview.state().readerMoves;
+  });
+  await page.waitForFunction(() => {
+    const geometry = window.__chatScrollProbe.geometry();
+    return (
+      geometry !== null &&
+      geometry.scrollHeight - geometry.clientHeight - geometry.scrollTop <= 1
+    );
+  });
+  const beforeLanding = await jumpState(page);
+  expect(beforeLanding.reports).toEqual([]);
+  expect(beforeLanding.heldOrdinal).toBe(targetOrdinal);
+  expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
+    "free-scrolling",
+  );
+  if (action === "cancel-issued") {
+    await page.mouse.move(200, 300);
+    await page.mouse.wheel(0, -700);
+  } else if (action === "explicit-end") {
+    await page.evaluate(() => {
+      const jump = window.__jumpLandingReview;
+      jump.follow();
+    });
+  }
+  await page.evaluate((apply) => {
+    const jump = window.__jumpLandingReview;
+    jump.finishPlacement(apply);
+  }, action === "land");
+  await page.waitForFunction(() => {
+    const jump = window.__jumpLandingReview;
+    return jump.state().reports.length > 0;
+  });
+  const result = await jumpState(page);
+  expect(result.reports).toEqual([
+    {
+      requestId: 701,
+      outcome: action === "land" ? "landed" : "cancelled",
+      heldOrdinal: targetOrdinal,
+    },
+  ]);
+  expect(result.heldOrdinal).toBeNull();
+  const after = await settle(page, 20);
+  expect(navigations).toHaveLength(0);
+  expect(passiveGrants).toHaveLength(0);
+  if (action === "explicit-end") {
+    expect(explicitEnd).toHaveLength(1);
+    expect(after.mode).toBe("following-end");
+    expect(after.fromEnd).toBeLessThanOrEqual(1);
+  } else {
+    expect(explicitEnd).toHaveLength(0);
+    expect(after.mode).toBe("free-scrolling");
+    expect(after.fromEnd).toBeGreaterThan(100);
+    const targetAt = await page.evaluate((target) => {
+      const probe = window.__chatScrollProbe;
+      return {
+        top: probe.rowTop(target),
+        placeholder: probe.isPlaceholder(target),
+      };
+    }, target);
+    if (action === "land") {
+      expect(targetAt.placeholder).toBe(false);
+      expect(targetAt.top).toBeCloseTo(PICK_OFFSET_PX, 0);
+    } else {
+      expect(
+        await page.evaluate(
+          () => window.__jumpLandingReview.state().readerMoves,
+        ),
+      ).toBeGreaterThan(readerMoves);
+      expect(targetAt.top).toBeNull();
+    }
+  }
+}
+
 const saved = {
   mode: "free-scrolling",
   anchorMessageId: "assistant:turn-202",
@@ -24,13 +199,37 @@ const saved = {
   offset: -400,
 } as const;
 
-for (const action of ["complete", "wheel", "jump", "missing-record"] as const) {
+for (const action of [
+  "complete",
+  "wheel",
+  "jump",
+  "missing-record",
+  "land",
+  "cancel-issued",
+  "explicit-end",
+] as const) {
   test(`early unavailable saved row preserves restore ownership (${action})`, async ({
     page,
   }) => {
     const navigations: string[] = [];
+    const passiveGrants: string[] = [];
+    const explicitEnd: string[] = [];
+    const target = "message-488";
+
     page.on("console", (message) => {
       const log = message.text();
+      if (
+        log.includes("[transcript] follow granted") &&
+        log.includes('"cause":"strict-bottom')
+      ) {
+        passiveGrants.push(log);
+      }
+      if (
+        log.includes("[transcript] end navigation") &&
+        log.includes('"cause":"end-request"')
+      ) {
+        explicitEnd.push(log);
+      }
       if (
         log.includes("[transcript] end navigation") &&
         log.includes('"cause":"saved-anchor-gone"')
@@ -40,7 +239,7 @@ for (const action of ["complete", "wheel", "jump", "missing-record"] as const) {
     });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(
-      `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&parkedBeforeIndex=1` +
+      `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&proofSession=1&parkedBeforeIndex=1` +
         `&turns=400&splitTurn=200&skeletonChunkMs=150&tailBytes=65536&appendSnapshot=none` +
         (action === "missing-record"
           ? "&missingRecordId=message-405"
@@ -142,6 +341,9 @@ for (const action of ["complete", "wheel", "jump", "missing-record"] as const) {
         () => window.__chatScrollProbe.pendingRestore() === null,
       );
     }
+    const targetOrdinal = isIssuedJump(action)
+      ? await issueHeldJump(page, target, afterAbsence.scrollTop)
+      : null;
     await page.evaluate(() => {
       const index: ParkedIndexProbe = Reflect.get(
         window,
@@ -152,6 +354,16 @@ for (const action of ["complete", "wheel", "jump", "missing-record"] as const) {
     await page.waitForFunction(
       () => window.__chatScrollProbe.windowState()?.skeletonComplete === true,
     );
+    if (isIssuedJump(action) && targetOrdinal !== null) {
+      await checkJumpLanding(page, action, {
+        target,
+        targetOrdinal,
+        navigations,
+        passiveGrants,
+        explicitEnd,
+      });
+      return;
+    }
     const after = await settle(page, 20);
     if (action === "complete" || action === "missing-record") {
       expect(after.mode).toBe("following-end");
@@ -178,7 +390,7 @@ test("a saved row already declared unavailable waits for the index before restor
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(
-    `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&parkedBeforeIndex=1&turns=400&splitTurn=200&skeletonChunkMs=150&tailBytes=65536&appendSnapshot=none&incompleteRow=${encodeURIComponent(saved.anchorRowKey)}`,
+    `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&proofSession=1&parkedBeforeIndex=1&turns=400&splitTurn=200&skeletonChunkMs=150&tailBytes=65536&appendSnapshot=none&incompleteRow=${encodeURIComponent(saved.anchorRowKey)}`,
   );
   await page.waitForFunction(
     (key) =>

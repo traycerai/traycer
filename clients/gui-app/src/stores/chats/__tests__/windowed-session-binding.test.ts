@@ -1,3 +1,4 @@
+import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { openChatRangeResponseSchema } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { openAssistantMessageSchema } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
@@ -46,11 +47,17 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { appLogger } from "@/lib/logger";
+import { transientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
+import { estimatedTranscriptWindowBytes } from "@/stores/replica-memory/chat-window-budget";
 import {
   IMMEDIATE_STREAM_FLUSH_COORDINATOR,
   type StreamFlushCoordinator,
 } from "@/stores/chats/stream-flush-coordinator";
 import {
+  applyIndexChange,
+  MAX_RETAINED_ASSISTANT_SIBLING_PREFIXES,
+  planPassiveFollowBodyRefresh,
+  evictTranscriptWindowToEstimatedBudget,
   isTailHydrated,
   planTranscriptHydration,
   spanMessages,
@@ -9777,6 +9784,946 @@ describe("indexed positional turn repair", () => {
   }
 
   it.each([
+    { serve: "named", evicted: false },
+    { serve: "range", evicted: false },
+    { serve: "named", evicted: true },
+    { serve: "range", evicted: true },
+  ] as const)(
+    "withholds proof when a matching decision serves an older sibling ($serve, evicted=$evicted)",
+    ({ serve, evicted }) => {
+      const harness = createWindowedHarness();
+      try {
+        const continuation = "Continued answer from the live turn";
+        const {
+          afterIdle,
+          callbacks,
+          messageId,
+          older,
+          reader,
+          rowId,
+          store,
+          view,
+        } = provisionalInterviewFixture(harness, continuation);
+        const witnessText = "Matching packet seated";
+        const witness = textBlock("direct-handoff-witness", witnessText);
+        const short = {
+          ...afterIdle,
+          messageId,
+          blocksVersion: 20,
+          blocks: [
+            ...afterIdle.blocks.map((block) =>
+              block.type === "text" &&
+              block.blockId === "provisional-continuation"
+                ? {
+                    ...block,
+                    text: "Continued",
+                    timestamp: block.timestamp - 1,
+                  }
+                : block,
+            ),
+            witness,
+          ],
+        };
+        let suffix: readonly OpenMessage[] = [];
+        const publishIndex = (body: OpenMessage, indexRevision: number) => {
+          const published = transcript([reader, body, ...suffix], null);
+          const entry = published.entries[1];
+          callbacks.onIndexChanged({
+            kind: "indexChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            epoch: 1,
+            rowCount: published.entries.length,
+            indexRevision,
+            changes: [
+              {
+                type: "updated",
+                entries: [{ ordinal: 1, entry }],
+              },
+            ],
+          });
+          return published;
+        };
+        const direct = publishIndex(short, 2);
+        if (serve === "range") {
+          answer(callbacks, view, older);
+          store.getState().requestFindReadOrdinal(1);
+          const admitted = latestRequest(harness);
+          expect(admitted.requestId).not.toBe(older.requestId);
+          expect(admitted.toOrdinal).toBe(1);
+          expect(
+            store.getState().transcriptWindow.passiveFollowBodyFences.has(1),
+          ).toBe(false);
+          answer(callbacks, direct, admitted);
+          store.getState().requestFindReadOrdinal(null);
+        } else {
+          expect(
+            store.getState().transcriptWindow.passiveFollowBodyFences.has(1),
+          ).toBe(false);
+          publishTail(harness, direct, 2, true);
+        }
+        const installed = measuredAssistantSuffix(
+          store.getState(),
+          reader.messageId,
+          rowId,
+        );
+        expect(installed.text).toContain(witnessText);
+        expect(installed.interviews).toEqual([
+          { outcome: "answered", status: "completed" },
+        ]);
+        expect
+          .soft(installed.text)
+          .toEqual(["Sibling text", continuation, witnessText]);
+        expect.soft(installed.proof).toBe(false);
+
+        expect(
+          store.getState().transcriptWindow.passiveFollowBodyFences.get(1),
+        ).toBe(rowId);
+
+        const nextRevision = evicted ? 4 : 3;
+        if (evicted) {
+          suffix = [
+            userMessage("prefix-gap", 200),
+            userMessage("prefix-tail", 201),
+          ];
+          const extended = transcript([reader, short, ...suffix], null);
+          callbacks.onIndexChanged({
+            kind: "indexChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            epoch: 1,
+            rowCount: extended.entries.length,
+            indexRevision: 3,
+            changes: [{ type: "appended", entries: extended.entries.slice(2) }],
+          });
+          store.getState().requestFindReadOrdinal(3);
+          const messagesById = new Map(extended.lookup.messagesById);
+          messagesById.delete("prefix-gap");
+          const tail = answer(
+            callbacks,
+            { ...extended, lookup: { ...extended.lookup, messagesById } },
+            latestRequest(harness),
+          );
+          expect(tail.rowIds).toContain(extended.entries[3].rowId);
+          store.getState().requestFindReadOrdinal(null);
+          const resident = store.getState().transcriptWindow;
+          expect(resident.records.messages.has(messageId)).toBe(true);
+          const cold = evictTranscriptWindowToEstimatedBudget(resident, 0, {
+            visible: null,
+            required: [],
+            recordOverheadBytes: 0,
+          });
+          expect(cold.records.messages.has(messageId)).toBe(false);
+          expect(
+            cold.liveMessages.some(
+              (message) => message.messageId === messageId,
+            ),
+          ).toBe(false);
+          store.setState({ transcriptWindow: cold });
+        }
+        const nextWitness = "Another admitted short body";
+        const repeated = {
+          ...short,
+          blocksVersion: 21,
+          blocks: [
+            ...short.blocks,
+            textBlock("repeated-handoff-witness", nextWitness),
+          ],
+        };
+        const firstRequestId = latestRequest(harness).requestId;
+        const repeatedView = publishIndex(repeated, nextRevision);
+        if (serve === "range") {
+          if (evicted)
+            store
+              .getState()
+              .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 4 });
+          else store.getState().requestFindReadOrdinal(1);
+          const retry = latestRequest(harness);
+          expect(retry.requestId).not.toBe(firstRequestId);
+          expect(retry.fromOrdinal).toBeLessThanOrEqual(1);
+          expect(retry.toOrdinal).toBeGreaterThanOrEqual(1);
+          answer(callbacks, repeatedView, retry);
+          store.getState().requestFindReadOrdinal(null);
+        } else {
+          publishTail(harness, repeatedView, nextRevision, true);
+        }
+        const reseated = measuredAssistantSuffix(
+          store.getState(),
+          reader.messageId,
+          rowId,
+        );
+        expect(reseated.text).toContain(nextWitness);
+        expect(reseated.interviews).toEqual([
+          { outcome: "answered", status: "completed" },
+        ]);
+        expect
+          .soft(reseated.text)
+          .toEqual([
+            "Sibling text",
+            evicted ? "Continued" : continuation,
+            witnessText,
+            nextWitness,
+          ]);
+        expect.soft(reseated.proof).toBe(false);
+        expect
+          .soft(
+            store.getState().transcriptWindow.passiveFollowBodyFences.get(1),
+          )
+          .toBe(rowId);
+
+        const caughtUp = {
+          ...repeated,
+          blocksVersion: 22,
+          blocks: [
+            ...afterIdle.blocks,
+            witness,
+            textBlock("repeated-handoff-witness", nextWitness),
+          ],
+        };
+        const currentRevision = nextRevision + 1;
+        publishTail(
+          harness,
+          publishIndex(caughtUp, currentRevision),
+          currentRevision,
+          true,
+        );
+        const final = measuredAssistantSuffix(
+          store.getState(),
+          reader.messageId,
+          rowId,
+        );
+        expect(final.text).toEqual([
+          "Sibling text",
+          continuation,
+          witnessText,
+          nextWitness,
+        ]);
+        expect(final.proof).toBe(true);
+        expect(
+          store.getState().transcriptWindow.retainedAssistantSiblings.size,
+        ).toBe(0);
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
+  it.each(["moved", "duplicated", "removed", "record replaced"] as const)(
+    "keeps retained sibling proof tied to current ownership (%s)",
+    (identity) => {
+      const harness = createWindowedHarness();
+      try {
+        const continuation = "Continued answer before index recovery";
+        const { afterIdle, callbacks, messageId, reader, rowId, store } =
+          provisionalInterviewFixture(harness, continuation);
+        const short = {
+          ...afterIdle,
+          messageId,
+          blocksVersion: 20,
+          blocks: afterIdle.blocks.map((block) =>
+            block.type === "text" &&
+            block.blockId === "provisional-continuation"
+              ? { ...block, text: "Continued", timestamp: block.timestamp - 1 }
+              : block,
+          ),
+        };
+        const held = transcript([reader, short], null);
+        callbacks.onIndexChanged({
+          kind: "indexChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          epoch: 1,
+          rowCount: 2,
+          indexRevision: 2,
+          changes: [
+            {
+              type: "updated",
+              entries: [{ ordinal: 1, entry: held.entries[1] }],
+            },
+          ],
+        });
+        publishTail(harness, held, 2, true);
+        expect(
+          store.getState().transcriptWindow.passiveFollowBodyFences.get(1),
+        ).toBe(rowId);
+
+        if (identity === "record replaced") {
+          const replacementText = "Current text from the replacement record";
+          const replacement = {
+            ...short,
+            messageId: "replacement-durable-assistant",
+            blocksVersion: 21,
+            blocks: [textBlock("replacement-body", replacementText)],
+          };
+          const current = transcript([reader, replacement], null);
+          expect(current.entries[1].rowId).toBe(rowId);
+          callbacks.onIndexChanged({
+            kind: "indexChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            epoch: 1,
+            rowCount: 2,
+            indexRevision: 3,
+            changes: [
+              {
+                type: "updated",
+                entries: [{ ordinal: 1, entry: current.entries[1] }],
+              },
+            ],
+          });
+          publishTail(harness, current, 3, true);
+          const installed = measuredAssistantSuffix(
+            store.getState(),
+            reader.messageId,
+            rowId,
+          );
+          expect(installed.text).toEqual([replacementText]);
+          expect
+            .soft(
+              store
+                .getState()
+                .transcriptWindow.retainedAssistantSiblings.has(messageId),
+            )
+            .toBe(false);
+          expect.soft(installed.proof).toBe(true);
+          return;
+        }
+
+        const inserted = userMessage("inserted-ahead-of-sibling", 2);
+        const final =
+          identity === "removed"
+            ? userMessage("replacement-of-sibling", 3)
+            : short;
+        const replacement = transcript([reader, inserted, final], null);
+        const entries = replacement.entries.slice();
+        if (identity === "duplicated") entries[1] = entries[2];
+        callbacks.onIndexChanged({
+          kind: "indexChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          epoch: 1,
+          rowCount: entries.length,
+          indexRevision: 3,
+          changes: [{ type: "reindexed" }],
+        });
+        expect(store.getState().transcriptWindow.invalidated).toBe(true);
+        expect(
+          store
+            .getState()
+            .transcriptWindow.retainedAssistantSiblings.has(messageId),
+        ).toBe(true);
+        publishTail(harness, replacement, null, true);
+        deliverChunk(callbacks, 0, entries.slice(0, 2), false);
+        expect(
+          store
+            .getState()
+            .transcriptWindow.retainedAssistantSiblings.has(messageId),
+        ).toBe(true);
+        deliverChunk(callbacks, 2, entries.slice(2), true);
+        const settled = store.getState().transcriptWindow;
+        expect(settled.skeletonComplete).toBe(true);
+        const scoped =
+          settled.retainedAssistantSiblings.get(messageId)?.prefixes[0]?.rows;
+        if (identity === "removed") {
+          expect(scoped).toBeUndefined();
+          publishTail(harness, replacement, 3, true);
+          const current = store.getState().transcriptWindow;
+          expect(
+            currentWindowCanProveRow(current, current, {
+              key: entries[2].rowId,
+              ordinal: 2,
+              model: { id: entries[2].rowId },
+            }),
+          ).toBe(true);
+        } else {
+          expect([...(scoped ?? [])]).toEqual(
+            identity === "duplicated"
+              ? [
+                  [1, rowId],
+                  [2, rowId],
+                ]
+              : [[2, rowId]],
+          );
+          expect(
+            currentWindowCanProveRow(settled, settled, {
+              key: rowId,
+              ordinal: 2,
+              model: { id: rowId },
+            }),
+          ).toBe(false);
+        }
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
+  it("bounds pending sibling evidence and fails closed only across overflowed rows", () => {
+    const harness = createWindowedHarness();
+    try {
+      const continuation = "Continued answer";
+      const { afterIdle, callbacks, messageId, reader, rowId, store } =
+        provisionalInterviewFixture(harness, continuation);
+      const live = Array.from(
+        { length: MAX_RETAINED_ASSISTANT_SIBLING_PREFIXES + 1 },
+        (_, index) => {
+          const turnId =
+            index === 0
+              ? assistantTurnKey(afterIdle)
+              : `capacity-turn-${index}`;
+          return {
+            ...afterIdle,
+            messageId: transientLiveAssistantMessageId(turnId),
+            turnId,
+            startedAt: index + 3,
+            timestamp: index + 3,
+          };
+        },
+      );
+      const full = live.map((message, index) => ({
+        ...message,
+        messageId: index === 0 ? messageId : `capacity-record-${index}`,
+        blocksVersion: 20,
+      }));
+      const short = full.map((message) => ({
+        ...message,
+        blocks: message.blocks.map((block) =>
+          block.type === "text" && block.blockId === "provisional-continuation"
+            ? { ...block, text: "Continued", timestamp: block.timestamp - 1 }
+            : block,
+        ),
+      }));
+      const first = transcript([reader, ...short], null);
+      store.setState({
+        transcriptWindow: {
+          ...store.getState().transcriptWindow,
+          liveMessages: live,
+        },
+      });
+      callbacks.onIndexChanged({
+        kind: "indexChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        epoch: 1,
+        rowCount: first.entries.length,
+        indexRevision: 2,
+        changes: [
+          {
+            type: "updated",
+            entries: [{ ordinal: 1, entry: first.entries[1] }],
+          },
+          { type: "appended", entries: first.entries.slice(2) },
+        ],
+      });
+      publishTail(harness, first, 2, true);
+
+      const window = () => store.getState().transcriptWindow;
+      const count = [...window().retainedAssistantSiblings.values()].reduce(
+        (sum, { prefixes }) => sum + prefixes.length,
+        0,
+      );
+      expect(count).toBe(MAX_RETAINED_ASSISTANT_SIBLING_PREFIXES);
+      expect(window().untrackedRetainedSiblingRows).toEqual(new Set([rowId]));
+
+      const caughtUp = transcript([reader, ...full], null);
+      callbacks.onIndexChanged({
+        kind: "indexChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        epoch: 1,
+        rowCount: caughtUp.entries.length,
+        indexRevision: 3,
+        changes: [
+          {
+            type: "updated",
+            entries: caughtUp.entries
+              .slice(1)
+              .map((entry, index) => ({ ordinal: index + 1, entry })),
+          },
+        ],
+      });
+      publishTail(harness, caughtUp, 3, true);
+      const current = window();
+      expect(current.retainedAssistantSiblings.size).toBe(0);
+      expect(current.untrackedRetainedSiblingRows).toEqual(new Set([rowId]));
+      const terminal = caughtUp.entries.length - 1;
+      const terminalRow = caughtUp.entries[terminal].rowId;
+      expect(
+        currentWindowCanProveRow(current, current, {
+          key: terminalRow,
+          ordinal: terminal,
+          model: { id: terminalRow },
+        }),
+      ).toBe(true);
+      expect(
+        currentWindowCanProveRow(current, current, {
+          key: rowId,
+          ordinal: 1,
+          model: { id: rowId },
+        }),
+      ).toBe(false);
+      expect(
+        planPassiveFollowBodyRefresh(current, {
+          fromOrdinal: 1,
+          toOrdinal: current.rowCount,
+        }),
+      ).toBeNull();
+      const sent = harness.rangeRequests.length;
+      store
+        .getState()
+        .requestPassiveFollowBodyProof(1, "capacity-older-reader");
+      store
+        .getState()
+        .requestPassiveFollowBodyProof(1, "capacity-older-reader");
+      expect(harness.rangeRequests).toHaveLength(sent);
+      expect(estimatedTranscriptWindowBytes(current)).toBeGreaterThan(
+        estimatedTranscriptWindowBytes({
+          ...current,
+          untrackedRetainedSiblingRows: new Set(),
+        }),
+      );
+
+      const reindexed = applyIndexChange(current, {
+        epoch: 2,
+        rowCount: current.rowCount,
+        indexRevision: 1,
+        changes: [{ type: "reindexed" }],
+        activeTurnId: null,
+      });
+      expect(reindexed.untrackedRetainedSiblingRows.size).toBe(0);
+
+      callbacks.onIndexChanged({
+        kind: "indexChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        epoch: 1,
+        rowCount: caughtUp.entries.length,
+        indexRevision: 4,
+        changes: [{ type: "reindexed" }],
+      });
+      expect(window().untrackedRetainedSiblingRows.has(rowId)).toBe(true);
+      const shifted = [...caughtUp.entries];
+      [shifted[1], shifted[2]] = [shifted[2], shifted[1]];
+      publishTail(harness, caughtUp, null, true);
+      deliverChunk(callbacks, 0, shifted, true);
+      expect(window().skeleton[2]?.rowId).toBe(rowId);
+      expect(window().untrackedRetainedSiblingRows.has(rowId)).toBe(true);
+      expect(
+        planPassiveFollowBodyRefresh(window(), {
+          fromOrdinal: 2,
+          toOrdinal: current.rowCount,
+        }),
+      ).toBeNull();
+
+      const trimmed = transcript([reader, ...full.slice(1)], null);
+      publishTail(harness, trimmed, null, true);
+      deliverChunk(callbacks, 0, trimmed.entries, true);
+      expect(window().untrackedRetainedSiblingRows.size).toBe(0);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it.each(["named", "range"] as const)(
+    "keeps a newer sibling until the corrected %s body catches up",
+    (serve) => {
+      const harness = createWindowedHarness();
+      try {
+        const continuation = "Continued answer from a newer live delta";
+        const {
+          afterIdle,
+          blockId,
+          callbacks,
+          durable,
+          messageId,
+          older,
+          reader,
+          rowId,
+          store,
+        } = provisionalInterviewFixture(harness, continuation);
+        if (durable.role !== "assistant")
+          throw new Error("Expected the durable assistant");
+        const opening = durable.blocks.find(
+          (block) => block.blockId === blockId,
+        );
+        if (opening?.type !== "interview")
+          throw new Error("Expected the opening interview");
+        const settled = afterIdle.blocks.find(
+          (block) => block.blockId === blockId,
+        );
+        if (settled?.type !== "interview")
+          throw new Error("Expected the settled interview");
+        const waiting = {
+          ...afterIdle,
+          messageId,
+          blocksVersion: 20,
+          blocks: afterIdle.blocks.map((block) => {
+            if (
+              block.type === "text" &&
+              block.blockId === "provisional-continuation"
+            )
+              return {
+                ...block,
+                text: "Continued",
+                timestamp: block.timestamp - 1,
+              };
+            if (block.type === "interview" && block.blockId === blockId)
+              return { ...opening, blockId: "unrelated-interview" };
+            return block;
+          }),
+        };
+        const publishIndex = (body: OpenMessage, indexRevision: number) => {
+          const published = transcript([reader, body], null);
+          callbacks.onIndexChanged({
+            kind: "indexChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            epoch: 1,
+            rowCount: 2,
+            indexRevision,
+            changes: [
+              {
+                type: "updated",
+                entries: [{ ordinal: 1, entry: published.entries[1] }],
+              },
+            ],
+          });
+          return published;
+        };
+        const first = publishIndex(waiting, 2);
+        publishTail(harness, first, 2, true);
+        const before = measuredAssistantSuffix(
+          store.getState(),
+          reader.messageId,
+          rowId,
+        );
+        expect(before.text).toEqual(["Sibling text", continuation]);
+        expect(before.proof).toBe(false);
+        expect(before.interviews).toEqual([
+          { outcome: null, status: "streaming" },
+          { outcome: "answered", status: "completed" },
+        ]);
+        expect(
+          store
+            .getState()
+            .transcriptWindow.liveMessages.some(
+              (message) =>
+                blockOf(message, "provisional-continuation") !== undefined,
+            ),
+        ).toBe(false);
+
+        const witness = "The corrected owner packet landed";
+        const corrected = {
+          ...waiting,
+          blocksVersion: 21,
+          blocks: [
+            ...waiting.blocks.map((block) =>
+              block.type === "interview" &&
+              block.blockId === "unrelated-interview"
+                ? settled
+                : block,
+            ),
+            textBlock("owner-witness", witness),
+          ],
+        };
+        const second = publishIndex(corrected, 3);
+        answer(callbacks, first, older);
+        if (serve === "range") {
+          store
+            .getState()
+            .requestPassiveFollowBodyProof(1, "handoff-after-named");
+          const admitted = latestRequest(harness);
+          expect(admitted.requestId).not.toBe(older.requestId);
+          expect(admitted.toOrdinal).toBe(1);
+          answer(callbacks, second, admitted);
+        } else {
+          publishTail(harness, second, 3, true);
+        }
+        const seated = measuredAssistantSuffix(
+          store.getState(),
+          reader.messageId,
+          rowId,
+        );
+        expect(seated.text).toContain(witness);
+        expect(seated.interviews).toEqual([
+          { outcome: "answered", status: "completed" },
+        ]);
+        expect
+          .soft(seated.text)
+          .toEqual(["Sibling text", continuation, witness]);
+        expect.soft(seated.proof).toBe(false);
+
+        const caughtUp = {
+          ...corrected,
+          blocksVersion: 22,
+          blocks: [...afterIdle.blocks, textBlock("owner-witness", witness)],
+        };
+        publishTail(harness, publishIndex(caughtUp, 4), 4, true);
+        const final = measuredAssistantSuffix(
+          store.getState(),
+          reader.messageId,
+          rowId,
+        );
+        expect(final.text).toEqual(["Sibling text", continuation, witness]);
+        expect(final.proof).toBe(true);
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
+  it("waits for matching referenced image resolution before confirming a sibling prefix", () => {
+    const harness = createWindowedHarness();
+    try {
+      const continuation = "Continued answer with ![Diagram](diagram.png)";
+      const {
+        afterIdle,
+        callbacks,
+        messageId,
+        older,
+        reader,
+        rowId,
+        store,
+        view,
+      } = provisionalInterviewFixture(harness, continuation);
+      const short = {
+        ...afterIdle,
+        messageId,
+        blocksVersion: 20,
+        blocks: afterIdle.blocks.map((block) =>
+          block.type === "text" && block.blockId === "provisional-continuation"
+            ? { ...block, text: "Continued", timestamp: block.timestamp - 1 }
+            : block,
+        ),
+      };
+      const publishIndex = (body: OpenMessage, indexRevision: number) => {
+        const projected = transcript([reader, body], null);
+        callbacks.onIndexChanged({
+          kind: "indexChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          epoch: 1,
+          rowCount: 2,
+          indexRevision,
+          changes: [
+            {
+              type: "updated",
+              entries: [{ ordinal: 1, entry: projected.entries[1] }],
+            },
+          ],
+        });
+        return projected;
+      };
+      publishTail(harness, publishIndex(short, 2), 2, true);
+      expect(
+        store
+          .getState()
+          .transcriptWindow.retainedAssistantSiblings.has(messageId),
+      ).toBe(true);
+
+      const resolution = {
+        source: "./diagram.png",
+        canonicalSource: "diagram.png",
+        state: "resolved" as const,
+        attachmentHash: "b".repeat(64),
+        mediaType: "image/png" as const,
+        width: null,
+        height: null,
+      };
+      callbacks.onBlockDelta(
+        createImageResolutionUpdatedFrame({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "image_resolution.updated",
+            blockId: messageId,
+            messageId,
+            turnId: assistantTurnKey(afterIdle),
+            timestamp: 200,
+            entry: resolution,
+          },
+        }),
+      );
+      const olderImageBody = {
+        ...short,
+        blocksVersion: 19,
+        blocks: afterIdle.blocks,
+        imageResolutions: [{ ...resolution, attachmentHash: "a".repeat(64) }],
+      };
+      const olderImage = publishIndex(olderImageBody, 3);
+      answer(callbacks, view, older);
+      store.getState().requestFindReadOrdinal(1);
+      const currentRead = latestRequest(harness);
+      expect(currentRead.requestId).not.toBe(older.requestId);
+      answer(callbacks, olderImage, currentRead);
+      store.getState().requestFindReadOrdinal(null);
+      const waiting = store.getState().transcriptWindow;
+      expect(waiting.records.messages.get(messageId)?.record).toMatchObject({
+        imageResolutions: [resolution],
+      });
+      const seated = measuredAssistantSuffix(
+        store.getState(),
+        reader.messageId,
+        rowId,
+      );
+      expect(seated.text).toEqual(["Sibling text", continuation]);
+      expect(seated.proof).toBe(false);
+      expect(waiting.retainedAssistantSiblings.has(messageId)).toBe(true);
+
+      const currentBody = {
+        ...olderImageBody,
+        blocksVersion: 21,
+        imageResolutions: [resolution],
+      };
+      publishTail(harness, publishIndex(currentBody, 4), 4, true);
+      expect(
+        store.getState().transcriptWindow.retainedAssistantSiblings.size,
+      ).toBe(0);
+      const confirmed = measuredAssistantSuffix(
+        store.getState(),
+        reader.messageId,
+        rowId,
+      );
+      expect(confirmed.text).toEqual(["Sibling text", continuation]);
+      expect(confirmed.interviews).toEqual([
+        { outcome: "answered", status: "completed" },
+      ]);
+      expect(confirmed.proof).toBe(true);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it.each(["named", "range"] as const)(
+    "keeps a locally extended image sibling when an unrelated image arrives in a %s serve",
+    (serve) => {
+      const harness = createWindowedHarness();
+      try {
+        const continuation =
+          "Continued answer with a diagram\n\n![Diagram](diagram.png)";
+        const {
+          afterIdle,
+          blockId,
+          callbacks,
+          durable,
+          messageId,
+          older,
+          reader,
+          rowId,
+          store,
+        } = provisionalInterviewFixture(harness, continuation);
+        if (durable.role !== "assistant")
+          throw new Error("Expected the durable assistant");
+        const opening = durable.blocks.find(
+          (block) => block.blockId === blockId,
+        );
+        if (opening?.type !== "interview")
+          throw new Error("Expected the opening interview");
+        const short = {
+          ...afterIdle,
+          messageId,
+          blocks: afterIdle.blocks.map((block) => {
+            if (
+              block.type === "text" &&
+              block.blockId === "provisional-continuation"
+            )
+              return {
+                ...block,
+                text: "Continued",
+                timestamp: block.timestamp - 1,
+              };
+            if (block.type === "interview" && block.blockId === blockId)
+              return { ...opening, blockId: "unrelated-interview" };
+            return block;
+          }),
+        };
+        const publishIndex = (body: OpenMessage, indexRevision: number) => {
+          const published = transcript([reader, body], null);
+          callbacks.onIndexChanged({
+            kind: "indexChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            epoch: 1,
+            rowCount: 2,
+            indexRevision,
+            changes: [
+              {
+                type: "updated",
+                entries: [{ ordinal: 1, entry: published.entries[1] }],
+              },
+            ],
+          });
+          return published;
+        };
+        const first = publishIndex(short, 2);
+        publishTail(harness, first, 2, true);
+        const before = measuredAssistantSuffix(
+          store.getState(),
+          reader.messageId,
+          rowId,
+        );
+        expect(before.text).toEqual(["Sibling text", continuation]);
+        expect(before.proof).toBe(false);
+
+        const unrelated = "A second image\n\n![Graph](other.png)";
+        const secondBody = {
+          ...short,
+          imageResolutions: [
+            {
+              source: "other.png",
+              canonicalSource: "other.png",
+              width: 160,
+              height: 90,
+              state: "resolved" as const,
+              attachmentHash: "b".repeat(64),
+              mediaType: "image/png" as const,
+            },
+          ],
+          blocks: [...short.blocks, textBlock("second-image", unrelated)],
+        };
+        const second = publishIndex(secondBody, 3);
+        answer(callbacks, first, older);
+        if (serve === "range") {
+          store
+            .getState()
+            .requestPassiveFollowBodyProof(1, "image-after-named");
+          const admitted = latestRequest(harness);
+          expect(admitted.requestId).not.toBe(older.requestId);
+          expect(admitted.toOrdinal).toBe(1);
+          answer(callbacks, second, admitted);
+        } else {
+          publishTail(harness, second, 3, true);
+        }
+        const seated = measuredAssistantSuffix(
+          store.getState(),
+          reader.messageId,
+          rowId,
+        );
+        expect(seated.text?.join("\n")).toContain(unrelated);
+        expect(seated.interviews).toEqual([
+          { outcome: null, status: "streaming" },
+          { outcome: "answered", status: "completed" },
+        ]);
+        expect(seated.proof).toBe(false);
+        expect(seated.text?.join("\n")).toContain(continuation);
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
+  it.each([
     "range pending at turn end",
     "fresh authority before old range",
   ] as const)(
@@ -9853,6 +10800,26 @@ describe("indexed positional turn repair", () => {
     },
   );
 
+  const relatedImageFixture = (state: string) => {
+    if (state === "unmatched with normalized unicode image")
+      return {
+        text: "![Output](https://example.com/図.png)",
+        canonical: "https://example.com/%E5%9B%B3.png",
+        source: "https://example.com/%E5%9B%B3.png",
+      };
+    if (state === "unmatched with related alias image")
+      return {
+        text: "![Output](agent-output.png)",
+        canonical: "agent-output.png",
+        source: "./agent-output.png",
+      };
+    return {
+      text: "![Output](agent-output.png)",
+      canonical: "agent-output.png",
+      source: "agent-output.png",
+    };
+  };
+
   it.each([
     "pending",
     "current",
@@ -9861,6 +10828,8 @@ describe("indexed positional turn repair", () => {
     "unmatched with later wire text",
     "unmatched with unrelated resolved image",
     "unmatched with related resolved image",
+    "unmatched with related alias image",
+    "unmatched with normalized unicode image",
     "unmatched through a verified range read",
     "unmatched with earlier wire text through a verified range read",
   ] as const)(
@@ -9868,9 +10837,16 @@ describe("indexed positional turn repair", () => {
     (bodyState) => {
       const harness = createWindowedHarness();
       try {
-        const relatedImage =
-          bodyState === "unmatched with related resolved image";
-        const imageText = "![Output](agent-output.png)";
+        const relatedImage = [
+          "unmatched with related resolved image",
+          "unmatched with related alias image",
+          "unmatched with normalized unicode image",
+        ].includes(bodyState);
+        const {
+          text: imageText,
+          canonical: imageSource,
+          source: wireImageSource,
+        } = relatedImageFixture(bodyState);
         const continuation = relatedImage
           ? `Continued answer
 
@@ -9923,8 +10899,8 @@ ${imageText}`
           imageResolutions: imageResolutionChanges
             ? [
                 {
-                  source: "agent-output.png",
-                  canonicalSource: "agent-output.png",
+                  source: wireImageSource,
+                  canonicalSource: imageSource,
                   width: 160,
                   height: 90,
                   state: "resolved" as const,
@@ -10044,7 +11020,10 @@ ${imageText}`
             }
             expect(placed).toMatchObject({
               imageResolutions: [
-                { source: "agent-output.png", state: "resolved" },
+                {
+                  source: wireImageSource,
+                  state: "resolved",
+                },
               ],
             });
           };

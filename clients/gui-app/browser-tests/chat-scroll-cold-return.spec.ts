@@ -724,7 +724,7 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
   async function openPhone(
     page: Page,
     seed: Seed,
-    incomplete: boolean,
+    incomplete: boolean | "proofSession",
     heightCap: number | null,
   ): Promise<void> {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -732,10 +732,11 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
     const suffix = incomplete
       ? `&incompleteRow=${encodeURIComponent(seed.anchorRowKey)}`
       : "";
+    const session = incomplete === "proofSession" ? "&proofSession=1" : "";
     await page.goto(
       `${fixture("chat-scroll-model")}?line=windowed&mountLater=1` +
         `&turns=${String(TURNS)}&splitTurn=${String(SPLIT_TURN)}` +
-        `&skeletonChunkMs=300&tailBytes=65536&appendSnapshot=none${suffix}${cap}`,
+        `&skeletonChunkMs=300&tailBytes=65536&appendSnapshot=none${suffix}${cap}${session}`,
     );
     await page.waitForFunction(() => "__chatScrollProbe" in window);
     await waitForSkeletonComplete(page);
@@ -907,7 +908,7 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
   test("an incomplete saved row ends the restore and follows latest", async ({
     page,
   }) => {
-    await openPhone(page, LONG_ROW_ANCHOR, true, null);
+    await openPhone(page, LONG_ROW_ANCHOR, "proofSession", null);
     await expectHeldAndCold(page, LONG_ROW);
     await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
     await page.waitForFunction(

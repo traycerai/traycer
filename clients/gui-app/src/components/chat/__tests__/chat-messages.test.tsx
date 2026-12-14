@@ -7520,6 +7520,42 @@ describe("ChatMessages scroll policy", () => {
   });
 
   describe("review-corrections: restoration-state regressions", () => {
+    function openRestoreProofSession(
+      identity: ChatTabPersistenceIdentity,
+      transcriptWindow: TranscriptWindow,
+      requestTranscriptRange: (request: ChatLoadRangeRequest) => void,
+    ): ChatSessionStoreHandle {
+      if (typeof identity.hostId !== "string")
+        throw new Error("Expected a named restore host");
+      const handle = createChatSessionStore({
+        environment: CHAT_STORE_TEST_ENVIRONMENT,
+        hostId: identity.hostId,
+        epicId: identity.epicId,
+        chatId: identity.chatId,
+        userId: "proof-reader",
+        onAuthError: null,
+        onProviderAuthError: null,
+        wakeTransport: null,
+        streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+        streamClientFactory: () => ({
+          sendAction: () => undefined,
+          sameTurnSteeringProtocolSupported: () => true,
+          draftBlobBridgeSupported: () => true,
+          requestTranscriptRange,
+          requestResnapshot: () => undefined,
+          close: () => undefined,
+        }),
+      });
+      handle.store.setState({
+        transcriptWindow,
+        connectionStatus: "open",
+        snapshotLoaded: true,
+        connectionEpoch: 0,
+        transcriptBaselineEpoch: 0,
+      });
+      return handle;
+    }
+
     it("strict-bottom pointerdown does not persist free-reading; reopen follows newest after growth", async () => {
       // cancelTimelineLiveFollowForUserNavigation used to force
       // free-scrolling even when geometry stayed at end. Persistence reads
@@ -8289,7 +8325,8 @@ describe("ChatMessages scroll policy", () => {
           const ownerKey = owner.id;
           const part = `${ownerKey}#missing-segment`;
           const instanceId = `cold-final-part-${stage}`;
-          const identity = makeDefaultTestIdentity(instanceId);
+          const hostId = "parked-proof-host";
+          const identity = { ...makeDefaultTestIdentity(instanceId), hostId };
           saveChatTabState({
             identity,
             mode: "free-scrolling",
@@ -8310,17 +8347,33 @@ describe("ChatMessages scroll policy", () => {
           const withheld = stage === "withheld absence";
           const release = vi.fn();
           const hold = vi.fn((_ordinal: number) => release);
+          const pending = {
+            ...current,
+            skeletonComplete: withheld,
+            unavailableRowProofWithheld: withheld
+              ? new Map([[ordinal, ownerKey]])
+              : new Map(),
+          };
+          const hostClient = vi
+            .spyOn(namedHostHooks, "useHostClientForHostId")
+            .mockReturnValue(null);
+          const handle = openRestoreProofSession(
+            identity,
+            pending,
+            () => undefined,
+          );
+          onTestFinished(() => {
+            handle.dispose();
+            hostClient.mockRestore();
+          });
           const view = renderChatMessages({
             messages: [],
             instanceId,
+            hostId,
+            readerSession: handle,
+            baselineEpoch: 0,
             holdTranscriptOrdinal: hold,
-            transcriptWindow: {
-              ...current,
-              skeletonComplete: withheld,
-              unavailableRowProofWithheld: withheld
-                ? new Map([[ordinal, ownerKey]])
-                : new Map(),
-            },
+            transcriptWindow: pending,
           });
           await waitForNavigationSettle();
           expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
@@ -8329,6 +8382,7 @@ describe("ChatMessages scroll policy", () => {
           expect(release).not.toHaveBeenCalled();
 
           const end = vi.spyOn(requireList(), "scrollToEnd");
+          act(() => handle.store.setState({ transcriptWindow: current }));
           view.rerenderWith({ transcriptWindow: current });
           await waitForNavigationSettle();
           expect(getScrollNode().dataset.scrollMode).toBe("following-end");
@@ -9455,6 +9509,150 @@ describe("ChatMessages scroll policy", () => {
       }
     });
 
+    it.each(["confirmation", "wheel before confirmation"] as const)(
+      "waits for the displayed terminal after the saved owner is declared unavailable (%s)",
+      async (action) => {
+        const rows = makeCompletedTranscript(80);
+        const owner = rows[1];
+        const last = rows.length - 1;
+        const tail = rows[last];
+        const displayed = {
+          ...makeMessage(rows.length, "user"),
+          id: "accepted-but-unindexed-after-cold-owner",
+          createdAt: tail.createdAt + 100_000,
+        };
+        const instanceId = `absent-owner-then-provisional-destination-${action}`;
+        const hostId = "proof-cold-owner";
+        const identity = { ...makeDefaultTestIdentity(instanceId), hostId };
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: `${owner.id}#missing-part`,
+          anchorRowKey: owner.id,
+          anchorIndex: 1,
+          offset: -24,
+        });
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+        );
+        tileLiveness.live = true;
+        const hostClient = vi
+          .spyOn(namedHostHooks, "useHostClientForHostId")
+          .mockReturnValue(null);
+        const base = {
+          ...completeWindow(rows),
+          spans: [
+            {
+              fromOrdinal: last,
+              rowIds: [tail.id],
+              rowContext: {},
+              messageIds: [],
+              eventIds: [],
+              contextBytes: 0,
+            },
+          ],
+          unavailableRowIds: [owner.id],
+          unavailableRowOrdinals: [1],
+          liveMessages: [
+            {
+              role: "user" as const,
+              messageId: displayed.id,
+              sender: { type: "user" as const, userId: "proof-reader" },
+              message: {
+                kind: "user" as const,
+                content: { type: "doc", content: [] },
+                browserAnnotations: [],
+              },
+              timestamp: displayed.createdAt,
+              sessionAnchor: null,
+            },
+          ],
+          snapshotProvisionalMessageIds: [displayed.id],
+        };
+        const withheld = {
+          ...base,
+          unavailableRowProofWithheld: new Map([[1, owner.id]]),
+        };
+        const handle = openRestoreProofSession(
+          identity,
+          withheld,
+          () => undefined,
+        );
+        onTestFinished(() => {
+          handle.dispose();
+          hostClient.mockRestore();
+        });
+        const view = renderChatMessages({
+          messages: [tail, displayed],
+          instanceId,
+          hostId,
+          readerSession: handle,
+          holdTranscriptOrdinal: handle.store.getState().holdTranscriptOrdinal,
+          heightCap: 2000,
+          transcriptWindow: withheld,
+          baselineEpoch: 0,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect(pendingHydrationRestore(identity)?.anchorRowKey).toBe(owner.id);
+        expect(handle.store.getState().heldReadOrdinals).toEqual([1]);
+        const list = legendListRefHolder.current;
+        if (list === null) throw new Error("Expected the list");
+        const end = vi.spyOn(list, "scrollToEnd");
+        onTestFinished(() => end.mockRestore());
+        act(() => handle.store.setState({ transcriptWindow: base }));
+        view.rerenderWith({ transcriptWindow: base });
+        await waitForNavigationSettle();
+        expect(
+          currentWindowCanProveRow(base, base, {
+            key: displayed.id,
+            ordinal: null,
+            model: { id: displayed.id },
+          }),
+        ).toBe(false);
+        if (end.mock.calls.length > 0) {
+          expect(list.getState().data.at(-1)).toMatchObject({
+            key: displayed.id,
+            kind: "hydrated",
+            ordinal: null,
+          });
+        }
+        expect.soft(end).not.toHaveBeenCalled();
+        expect.soft(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        expect
+          .soft(pendingHydrationRestore(identity)?.anchorRowKey)
+          .toBe(owner.id);
+        expect.soft(handle.store.getState().heldReadOrdinals).toEqual([1]);
+        const cancelled = action === "wheel before confirmation";
+        if (cancelled) {
+          const scroller = getScrollNode();
+          const deltaY = scroller.scrollTop >= 120 ? -120 : 120;
+          const nextTop = scroller.scrollTop + deltaY;
+          expect(nextTop).toBeGreaterThanOrEqual(0);
+          expect(nextTop).toBeLessThan(
+            scroller.scrollHeight - scroller.clientHeight,
+          );
+          fireEvent.wheel(scroller, { deltaY });
+          scroller.scrollTop = nextTop;
+          fireEvent.scroll(scroller);
+          await waitForNavigationSettle();
+          expect(pendingHydrationRestore(identity)).toBeNull();
+          expect(handle.store.getState().heldReadOrdinals).not.toContain(1);
+        }
+        const confirmed = { ...base, snapshotProvisionalMessageIds: [] };
+        act(() => handle.store.setState({ transcriptWindow: confirmed }));
+        view.rerenderWith({ transcriptWindow: confirmed });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe(
+          cancelled ? "free-scrolling" : "following-end",
+        );
+        if (cancelled) expect.soft(end).not.toHaveBeenCalled();
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(handle.store.getState().heldReadOrdinals).not.toContain(1);
+        view.unmount();
+      },
+    );
+
     it("follows a missing saved part when the destination is already current", async () => {
       const rows = makeCompletedTranscript(24);
       const owner = rows[1];
@@ -10103,7 +10301,8 @@ describe("ChatMessages scroll policy", () => {
         const ownerKey = rows[ordinal].id;
         const instanceId = `unheld-saved-part-${finish}`;
         const parkedReader = `${instanceId}:parked-restore`;
-        const identity = makeDefaultTestIdentity(instanceId);
+        const hostId = "proof-host";
+        const identity = { ...makeDefaultTestIdentity(instanceId), hostId };
         saveChatTabState({
           identity,
           mode: "free-scrolling",
@@ -10121,48 +10320,32 @@ describe("ChatMessages scroll policy", () => {
           .spyOn(performance, "now")
           .mockImplementation(() => Date.now() - timeOrigin);
         const requests: ChatLoadRangeRequest[] = [];
-        const handle = createChatSessionStore({
-          environment: CHAT_STORE_TEST_ENVIRONMENT,
-          hostId: "proof-host",
-          epicId: "epic-1",
-          chatId: "task-1",
-          userId: "proof-reader",
-          onAuthError: null,
-          onProviderAuthError: null,
-          wakeTransport: null,
-          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-          streamClientFactory: () => ({
-            sendAction: () => undefined,
-            sameTurnSteeringProtocolSupported: () => true,
-            draftBlobBridgeSupported: () => true,
-            requestTranscriptRange: (request) => {
-              requests.push(request);
-            },
-            requestResnapshot: () => undefined,
-            close: () => undefined,
-          }),
-        });
-        const registry = vi
-          .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
-          .mockReturnValue(handle);
+        const current = {
+          ...completeWindow(rows),
+          unavailableRowOrdinals: [ordinal],
+          unavailableRowIds: [ownerKey],
+        };
+        const withheld = {
+          ...current,
+          unavailableRowProofWithheld: new Map([[ordinal, ownerKey]]),
+        };
+        const hostClient = vi
+          .spyOn(namedHostHooks, "useHostClientForHostId")
+          .mockReturnValue(null);
+        const handle = openRestoreProofSession(identity, withheld, (request) =>
+          requests.push(request),
+        );
         const complete = vi.spyOn(
           handle.store.getState(),
           "completePassiveFollowBodyProof",
         );
         try {
-          const current = {
-            ...completeWindow(rows),
-            unavailableRowOrdinals: [ordinal],
-            unavailableRowIds: [ownerKey],
-          };
-          const withheld = {
-            ...current,
-            unavailableRowProofWithheld: new Map([[ordinal, ownerKey]]),
-          };
-          handle.store.setState({ transcriptWindow: withheld });
           const view = renderChatMessages({
             messages: [],
             instanceId,
+            hostId,
+            readerSession: handle,
+            baselineEpoch: 0,
             transcriptWindow: withheld,
           });
           await waitForNavigationSettle();
@@ -10194,7 +10377,7 @@ describe("ChatMessages scroll policy", () => {
           if (finish === "current absence") view.unmount();
         } finally {
           complete.mockRestore();
-          registry.mockRestore();
+          hostClient.mockRestore();
           handle.dispose();
           clock.mockRestore();
         }
