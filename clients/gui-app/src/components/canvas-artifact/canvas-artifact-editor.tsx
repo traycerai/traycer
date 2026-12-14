@@ -530,6 +530,22 @@ function focusBoardFrame(iframe: HTMLIFrameElement): void {
   iframe.contentWindow?.focus();
 }
 
+/**
+ * Whether the keyboard is on no control of its own: on the page's body, on the
+ * canvas surface itself, or in one of its board frames. Play moves the
+ * keyboard only then, so it never takes it from a field, a board being
+ * renamed or another pane.
+ */
+function keyboardIsFree(surface: HTMLElement | null): boolean {
+  const focused = document.activeElement;
+  return (
+    focused === document.body ||
+    (surface !== null &&
+      (focused === surface ||
+        (focused instanceof HTMLIFrameElement && surface.contains(focused))))
+  );
+}
+
 function buildBoardFlowNode(input: {
   readonly path: string;
   readonly board: CanvasBoard;
@@ -823,7 +839,7 @@ function CanvasEditorSurface({
     const iframe = boardFramesRef.current.get(playingBoard);
     if (iframe !== undefined && readyBoardsRef.current.has(playingBoard)) {
       awaitingPlayFocusRef.current = null;
-      focusBoardFrame(iframe);
+      if (keyboardIsFree(surfaceRef.current)) focusBoardFrame(iframe);
     } else {
       awaitingPlayFocusRef.current = playingBoard;
       // The Play button just unmounted; keep Escape working while the board loads.
@@ -832,16 +848,10 @@ function CanvasEditorSurface({
     }
     return () => {
       awaitingPlayFocusRef.current = null;
-      const surface = surfaceRef.current;
-      const focused = document.activeElement;
       // Only the keyboard Play gave a board comes back to the canvas: full
       // view opened over a playing board has already focused its exit button.
-      if (
-        surface !== null &&
-        (focused === document.body ||
-          (focused instanceof HTMLIFrameElement && surface.contains(focused)))
-      )
-        surface.focus({ preventScroll: true });
+      if (keyboardIsFree(surfaceRef.current))
+        surfaceRef.current?.focus({ preventScroll: true });
     };
   }, [playingBoard, activeFullscreen]);
   const [drawnInCanvasPage, setDrawnInCanvasPage] = useState(false);
@@ -1295,11 +1305,7 @@ function CanvasEditorSurface({
         ) {
           awaitingPlayFocusRef.current = null;
           const iframe = boardFramesRef.current.get(path);
-          if (
-            iframe !== undefined &&
-            (document.activeElement === document.body ||
-              surfaceRef.current?.contains(document.activeElement) === true)
-          )
+          if (iframe !== undefined && keyboardIsFree(surfaceRef.current))
             focusBoardFrame(iframe);
         }
         onBoardStatus(path, status);
