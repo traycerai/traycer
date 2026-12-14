@@ -19,7 +19,10 @@ import {
   useCourierViewEyeShown,
   useIsUnwrittenBot,
 } from "@/components/courier/use-courier-chat";
-import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import {
+  isCoarsePointer,
+  useCoarsePointer,
+} from "@/hooks/ui/use-coarse-pointer";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { cn } from "@/lib/utils";
 import {
@@ -39,6 +42,13 @@ const VIEW_EYE_FOCUS_HOLD_MS = 2000;
 
 /** How long a tap on a touch screen shows the words of the view it opened. */
 const VIEW_EYE_TAP_WORDS_MS = 2000;
+
+/**
+ * Whether the floating eye on a touch screen is the 16px one that fits the
+ * phone's text margin, rather than the 24px one that reaches past it over the
+ * end of a full-width line. Both are kept until one is chosen.
+ */
+const PHONE_EYE_IN_TEXT_MARGIN: boolean = false;
 
 /** The eye's gap from the top of the conversation, or from the find bar. */
 const FLOATING_EYE_GAP_PX = 6;
@@ -83,6 +93,8 @@ export function CourierFloatingEye(props: {
   const detailed = useCourierDetailedView(chatId);
   const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
   const findOpen = useTileFindBarOpen();
+  const coarse = useCoarsePointer();
+  const inMargin = PHONE_EYE_IN_TEXT_MARGIN && coarse;
   const [top, setTop] = useState(FLOATING_EYE_GAP_PX);
   const place = useCallback(
     (holder: HTMLDivElement | null) => {
@@ -113,11 +125,15 @@ export function CourierFloatingEye(props: {
       data-testid="courier-floating-eye"
       // An opaque plate under the outline's see-through fill: text scrolling
       // under the eye does not show through it.
-      className="pointer-events-auto absolute right-1 z-30 flex rounded-full bg-canvas text-ui-sm shadow-sm"
+      className={cn(
+        "pointer-events-auto absolute z-30 flex rounded-full bg-canvas text-ui-sm",
+        inMargin ? "right-0" : "right-1 shadow-sm",
+      )}
       style={{ top }}
     >
       <ViewEye
         detailed={detailed}
+        small={inMargin}
         onSwitch={(next) => {
           if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
           else setCourierDetailedView(chatId, next);
@@ -170,7 +186,13 @@ function floatingEyeTop(pane: HTMLElement): number {
  */
 export function NewBotsDetailedViewToggle(): ReactNode {
   const detailed = useNewBotsDetailedView();
-  return <ViewEye detailed={detailed} onSwitch={setNewBotsDetailedView} />;
+  return (
+    <ViewEye
+      detailed={detailed}
+      small={false}
+      onSwitch={setNewBotsDetailedView}
+    />
+  );
 }
 
 /**
@@ -185,6 +207,8 @@ export function NewBotsDetailedViewToggle(): ReactNode {
  */
 function ViewEye(props: {
   readonly detailed: boolean;
+  /** The 16px eye with no border (`PHONE_EYE_IN_TEXT_MARGIN`). */
+  readonly small: boolean;
   readonly onSwitch: (detailed: boolean) => void;
 }): ReactNode {
   const { detailed, onSwitch } = props;
@@ -235,8 +259,8 @@ function ViewEye(props: {
         <Button
           ref={button}
           type="button"
-          variant="outline"
-          size="icon-pill"
+          variant={props.small ? "ghost" : "outline"}
+          size={props.small ? "icon-pill-xs" : "icon-pill"}
           aria-label={detailed ? "Leave detailed view" : "Detailed view"}
           aria-pressed={detailed}
           data-testid="courier-detailed-view-toggle"
@@ -250,7 +274,7 @@ function ViewEye(props: {
             onSwitch(!detailed);
           }}
         >
-          <Eye className="size-3.5" aria-hidden />
+          <Eye className={props.small ? "size-3" : "size-3.5"} aria-hidden />
           {roomy ? (
             <span
               aria-hidden
