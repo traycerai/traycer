@@ -154,7 +154,9 @@ export function profileOtherNames(profile: ProviderProfile): readonly string[] {
   return profile.otherNames ?? NO_OTHER_NAMES;
 }
 
-export function profileDisplayLabel(profile: ProviderProfile): string {
+export function profileDisplayLabel(
+  profile: Pick<ProviderProfile, "kind" | "label">,
+): string {
   return profile.kind === "ambient"
     ? localSignInLabel(profile.label)
     : profile.label;

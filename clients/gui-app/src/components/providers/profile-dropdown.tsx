@@ -221,16 +221,17 @@ function ProfileDropdownView({
   const triggerProfile = checkedProfile ?? unresolvedTriggerProfile;
   const unlistedLabel =
     pin.kind === "row" ? "" : unlistedProfilePinText(pin.kind);
-  const triggerIdentity =
+  const { identity: triggerIdentity, commitId: activeCommitId } =
     triggerProfile === null
-      ? { label: unlistedLabel, badge: null }
-      : profileDropdownIdentity(
-          triggerProfile,
-          showTerminalBadge,
-          terminalComputerName,
-        );
-  const activeCommitId =
-    triggerProfile === null ? null : profileCommitId(triggerProfile);
+      ? { identity: { label: unlistedLabel, badge: null }, commitId: null }
+      : {
+          identity: profileDropdownIdentity(
+            triggerProfile,
+            showTerminalBadge,
+            terminalComputerName,
+          ),
+          commitId: profileCommitId(triggerProfile),
+        };
   const [open, setOpen] = useState(false);
   const [previewProfileId, setPreviewProfileId] = useState<string | null>(
     activeCommitId,
