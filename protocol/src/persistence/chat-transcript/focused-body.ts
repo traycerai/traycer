@@ -107,6 +107,7 @@ export interface FocusedSliceLayout {
  *   (`assistantEnvelopeCopy`);
  * - `folded-edits`: a slice holding two asking edits of one approval, whose
  *   other edits the app folds into one of them by a rule not mirrored here;
+ * - `parent-cycle`: a folded edit whose chain of cards leads back to itself;
  * - `uncopyable-steer`: a steered record the body cannot copy
  *   (`personRecordCopy`: another agent's message), which a steer row draws;
  * - `nested-reaction`: the bot's reaction, or its clear, on a call nested
@@ -119,6 +120,7 @@ export type FocusedTurnDeclineReason =
   | "envelope"
   | "uncopyable-steer"
   | "folded-edits"
+  | "parent-cycle"
   | "nested-reaction"
   | "unkept-request";
 
@@ -200,11 +202,14 @@ export function focusedTurnBody(
     foldedEditIds.push(id);
     // The cards it nests under, so the app homes it to the same card's
     // slice as on the full turn.
+    const chain = new Set<string>([id]);
     for (
       let parent = block.parentBlockId ?? null;
       parent !== null;
       parent = byId.get(parent)?.parentBlockId ?? null
     ) {
+      if (chain.has(parent)) return { declined: "parent-cycle" };
+      chain.add(parent);
       if (!byId.has(parent)) return { declined: "missing-input" };
       if (!parts.has(parent)) stubs.add(parent);
     }
