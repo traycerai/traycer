@@ -426,7 +426,7 @@ function TaskListGroups(props: {
   });
   return (
     <>
-      <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
+      <TaskListEnvironmentSwitcher rowRef={ROW_REF} form="boxed" />
       <output
         data-testid="new-task-target"
         data-host-id={newTask.environment.hostId ?? ""}
@@ -736,7 +736,7 @@ describe("a new task syncing to its environment", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <NewTaskActionHost />
-        <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
+        <TaskListEnvironmentSwitcher rowRef={ROW_REF} form="boxed" />
       </QueryClientProvider>,
     );
     openSwitcher();
