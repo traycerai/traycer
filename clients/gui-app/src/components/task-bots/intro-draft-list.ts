@@ -81,7 +81,7 @@ export function newTaskSpecOnHost(
         environment.bucket === "team" && environment.ownerId === hostOwner.id,
     );
     const team =
-      teams.find((environment) => tickedIds.has(environment.id)) ?? teams[0];
+      teams.find((environment) => tickedIds.has(environment.id)) ?? teams.at(0);
     if (team !== undefined) return newTaskSpecIn(team);
   }
   return newTaskSpec(environments, tickedIds);
