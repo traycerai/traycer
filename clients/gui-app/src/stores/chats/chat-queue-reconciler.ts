@@ -28,6 +28,7 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import { queueItemCanPauseFromQueueHeader } from "@/lib/chat/queue-item-predicates";
 import { withAppWordsAfterReason } from "@/lib/chats/rejected-frame-reason";
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 
 import type {
   OpenChatEvent,
@@ -220,6 +221,14 @@ export type ReconcileSnapshotInput = {
    * is still read as usual: it only ever confirms.
    */
   readonly deliveryViewMessageId: string | null;
+  /**
+   * The ids of the snapshot's contiguous tail of rows, up to the newest, when
+   * `messages` is only part of the transcript (the windowed line's hydrated
+   * rows); `null` when `messages` is the whole transcript. A row missing from
+   * a partial `messages` may sit in a stretch nobody loaded, so absence
+   * there is evidence only for a row this tail would hold.
+   */
+  readonly tailMessageIds: ReadonlySet<string> | null;
   readonly nowMs: number;
 };
 
@@ -1267,9 +1276,16 @@ export function reconcileSnapshotChange(
         };
       }
       // Nothing to restore and nothing lost: the send stays pending and no
-      // statement is owed.
+      // statement is owed. Except a person's reaction this snapshot shows the
+      // host never took (`lostPersonReaction`).
       if (pending.restore === null) {
-        return next;
+        return lostPersonReaction(pending, input)
+          ? withoutLostPersonReaction(
+              next,
+              pending,
+              snapshotWouldShowReaction(pending.wireContent, input),
+            )
+          : next;
       }
       // The host's delivery view speaks for this message. The record stays
       // until the view settles it - `messageAccepted` once it starts, or the
@@ -1392,6 +1408,85 @@ export function reconcileSnapshotChange(
 }
 
 const NO_SETTLED_ACCEPTED_IDS: ReadonlySet<string> = new Set();
+
+/** What the person reads when a reaction of theirs did not reach the bot. */
+export const PERSON_REACTION_NOT_SENT_MESSAGE = "Couldn't send the reaction.";
+
+/** What they read when the snapshot cannot show whether it did. */
+const PERSON_REACTION_UNCONFIRMED_MESSAGE =
+  "The reaction may not have been sent.";
+
+/**
+ * A person's reaction (a send with no restore copy whose content is a
+ * reaction) dispatched on an earlier connection that this authoritative
+ * snapshot does not show: its ack died with that connection, so it never
+ * will confirm. A send whose copy went back to the composer also has no
+ * restore copy, but is no reaction, and keeps waiting as before.
+ */
+function lostPersonReaction(
+  pending: PendingChatAction,
+  input: ReconcileSnapshotInput,
+): boolean {
+  return (
+    pending.action === "send" &&
+    pending.wireContent !== null &&
+    personReactionOfContent(pending.wireContent) !== null &&
+    pending.messageId !== input.deliveryViewMessageId &&
+    fromEarlierConnection(pending, input.connectionEpoch)
+  );
+}
+
+/**
+ * Whether this snapshot would show the reaction's row had the host stored it.
+ * A stored reaction comes after the bot's message it names, so a tail holding
+ * that message holds every place the reaction could be.
+ */
+function snapshotWouldShowReaction(
+  wireContent: JsonContent | null,
+  input: ReconcileSnapshotInput,
+): boolean {
+  if (input.tailMessageIds === null) return true;
+  const reaction =
+    wireContent === null ? null : personReactionOfContent(wireContent);
+  return reaction !== null && input.tailMessageIds.has(reaction.onMessageId);
+}
+
+/**
+ * A lost reaction settles: its action and its row go (with them its mark, its
+ * optimistic queue item, and the turn and Stop it held). Nothing goes to the
+ * composer: it never was text there. It is said, as a refused one is, where
+ * the snapshot shows it is lost (`shown`). One older than the loaded tail may
+ * be stored or not, so the person is told it may not have been sent.
+ */
+function withoutLostPersonReaction(
+  next: ReconcileSnapshotPatch,
+  pending: PendingChatAction,
+  shown: boolean,
+): ReconcileSnapshotPatch {
+  return {
+    ...next,
+    pendingActions: withoutPendingAction(
+      next.pendingActions,
+      pending.clientActionId,
+    ),
+    pendingUserMessages: next.pendingUserMessages.filter(
+      (message) => message.clientActionId !== pending.clientActionId,
+    ),
+    appendedErrorNotices: [
+      ...next.appendedErrorNotices,
+      {
+        code: shown
+          ? "PERSON_REACTION_NOT_CONFIRMED"
+          : "PERSON_REACTION_UNCONFIRMED",
+        message: shown
+          ? PERSON_REACTION_NOT_SENT_MESSAGE
+          : PERSON_REACTION_UNCONFIRMED_MESSAGE,
+        severity: "warning",
+        clientActionId: pending.clientActionId,
+      },
+    ],
+  };
+}
 
 function fromEarlierConnection(
   pending: PendingChatAction,
@@ -1717,7 +1812,13 @@ export function reconcileTurnSettled(
       settledAcceptedActionIds: NO_SETTLED_ACCEPTED_IDS,
     };
   }
-  const restorable = stranded.find(
+  // A send with no copy to hand back (a person's reaction) is never restored
+  // or stated: it only leaves with its row, which takes its mark away.
+  const handedBack = stranded.filter(
+    (message): message is PendingUserMessage & { restore: ChatSendRestore } =>
+      message.restore !== null,
+  );
+  const restorable = handedBack.find(
     (message) => !confirmedMessageIds.has(message.messageId),
   );
   const strandedActionIds = new Set(
@@ -1747,7 +1848,7 @@ export function reconcileTurnSettled(
     input.failedSendRestoration === null && restorable !== undefined
       ? restorable.clientActionId
       : null;
-  const lastCopySends: UnrecoverableSend[] = stranded
+  const lastCopySends: UnrecoverableSend[] = handedBack
     .filter(
       (message) =>
         !confirmedMessageIds.has(message.messageId) &&
@@ -1772,7 +1873,7 @@ export function reconcileTurnSettled(
         currentAccountContext: input.currentAccountContext,
       },
     }));
-  const returnedDraftSends = stranded.flatMap(
+  const returnedDraftSends = handedBack.flatMap(
     ({ clientActionId, messageId, restore }) =>
       !confirmedMessageIds.has(messageId) &&
       restore.draftDeliveries !== undefined

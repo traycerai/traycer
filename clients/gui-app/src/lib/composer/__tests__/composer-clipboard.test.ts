@@ -233,6 +233,41 @@ describe("chip clipboard names", () => {
       "/review Compare  with @src/app.tsx and attach  for the reviewer.",
     );
   });
+
+  it("does not insert a space between ordinary attachments", () => {
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "fileAttachment",
+              attrs: {
+                id: "file-a",
+                hash: "ab".repeat(32),
+                fileName: "a.pdf",
+                mediaType: "application/pdf",
+                size: 12,
+              },
+            },
+            {
+              type: "fileAttachment",
+              attrs: {
+                id: "file-b",
+                hash: "cd".repeat(32),
+                fileName: "b.pdf",
+                mediaType: "application/pdf",
+                size: 12,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    expect(composerClipboardPlainText(content)).toBe("a.pdfb.pdf");
+    expect(composerDisplayPlainText(content)).toBe("");
+  });
 });
 
 function listItem(text: string): JsonContent {

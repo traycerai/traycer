@@ -345,7 +345,7 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
   const SPLIT_SEND_ID = "send-split";
   const SPLIT_RECORD = "record-split";
 
-  async function openSplit(page: Page, mode = "1"): Promise<void> {
+  async function openSplit(page: Page, mode: string): Promise<void> {
     await page.goto(`${fixture("courier-quote-jump")}?split=${mode}`);
     await page.waitForFunction(() => window.__quoteJumpProbe?.ready === true);
     await expect(page.locator(SCROLLER)).toBeVisible();
@@ -355,7 +355,7 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
   test("a person-reply jump lands on the send, with the prose not drawn", async ({
     page,
   }) => {
-    await openSplit(page);
+    await openSplit(page, "1");
     await page.evaluate(
       ([messageId, snippet]) => {
         window.__quoteJumpProbe?.requestJump({
@@ -414,7 +414,7 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
   test("a plain message jump to the same record lands on its trailing row", async ({
     page,
   }) => {
-    await openSplit(page);
+    await openSplit(page, "1");
     await page.evaluate((messageId) => {
       window.__quoteJumpProbe?.requestJump({ kind: "message", messageId });
     }, SPLIT_RECORD);
@@ -425,5 +425,50 @@ test.describe("a jump to a bot's message in a record drawn as two rows", () => {
     expect(
       await page.evaluate(() => window.__quoteJumpProbe?.landings()),
     ).toEqual([SPLIT_TRAILING_ROW]);
+  });
+});
+
+test.describe("a reply to a bot message starting with bold markdown", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("shows clean text in the reply strip and reply bar and still jumps to the answered message", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("courier-quote-jump")}?markdown=bold`);
+    await page.waitForFunction(() => window.__quoteJumpProbe?.ready === true);
+    await expect(page.locator(SCROLLER)).toBeVisible();
+    await expect(page.locator(STRIP)).toHaveCount(2);
+    await nextFrames(page, 4);
+
+    const personStrip = stripOf(page, PERSON_STRIP_TEXT);
+    const replyBar = page.getByTestId("courier-reply-bar");
+
+    await expect(personStrip).toBeVisible();
+    await expect(personStrip).toContainText(
+      "The database change (cloud, staging first):",
+    );
+    await expect(personStrip).not.toContainText("*");
+
+    await expect(replyBar).toBeVisible();
+    await expect(replyBar).toContainText(
+      "The database change (cloud, staging first):",
+    );
+    await expect(replyBar).not.toContainText("*");
+
+    // The quoted turn is far above the reader, not on screen.
+    await expect(rowOf(page, BOT_TURN_ROW)).toHaveCount(0);
+
+    await personStrip.click();
+
+    await expect(
+      page.getByText("The database change", { exact: false }).first(),
+    ).toBeVisible();
+    await expectLandedAndHeld(page, blockOf(page, MIDDLE_SEND_ID));
+    expect(await page.evaluate(() => window.__quoteJumpProbe?.jumps())).toEqual(
+      [{ kind: "block", blockId: MIDDLE_SEND_ID }],
+    );
+    expect(
+      await page.evaluate(() => window.__quoteJumpProbe?.landings()),
+    ).toEqual([BOT_TURN_ROW]);
   });
 });

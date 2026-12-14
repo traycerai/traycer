@@ -231,7 +231,31 @@ regexes = ['''^7f0c1e2d-3b4a-4c5d-8e6f-708192a3b4c5$''']
 description = "Request key in the sandbox Give/Return wire-shape suite: `2b1f6c0e-5a47-4d0e-8c1a-6f3b9d2e7a41` is a made-up UUID fixture for `requestKey`, which the schema types as `z.uuid()` (the idempotency key of one Give or Return request), never a credential. The suite only parses it through the wire schemas. The generic-api-key rule fires on the constant's name, `REQUEST_KEY`. Scoped to the exact value and the one suite so any other value there still reports. It is already on main (#5885), so the push scan of main stays red until this lands."
 condition = "AND"
 regexTarget = "secret"
-paths = [
-  '''^protocol/src/host/__tests__/sandbox-handoff\.test\.ts$''',
-]
+paths = ['''^protocol/src/host/__tests__/sandbox-handoff\.test\.ts$''']
 regexes = ['''^2b1f6c0e-5a47-4d0e-8c1a-6f3b9d2e7a41$''']
+[[rules.allowlists]]
+description = "The `EnvironmentSecretV12` TYPE NAME in the sandbox-default secret suite: the fixture field declared as `secret: EnvironmentSecretV12;` reads to the generic-api-key rule as a key named `secret` with the value `EnvironmentSecretV12`. A type annotation is never a credential; it is the same type name the entry above allows for the other environment-secret suites. Scoped to the exact type name and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces the suite (`integration/head-f-14dec`, #5905), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/src/components/settings/secrets/__tests__/secret-sandbox-default\.test\.tsx$''',
+]
+regexes = ['''^EnvironmentSecretV12$''']
+[[rules.allowlists]]
+description = "Give/Return fixture keys in the shared sandbox-handoff transport suite: `OPERATION_KEY` `01JBZ8K3M4N5P6Q7R8S9T0VWXY` is a made-up ULID-shaped operation key (its letters and digits run in sequence) and `REQUEST_KEY` `7b1f6a52-2d0e-4a43-9c1f-5e8d3b2a1c90` a made-up UUID for `requestKey`, which the schema types as `z.uuid()`, the idempotency key of one Give or Return request. Neither is a credential; the generic-api-key rule fires on the constant names. Scoped to the two exact values and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces the suite (`fix/r-give-ui`, #5932 into `integration/head-r-14dec`), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/shared/host-client/__tests__/sandbox-handoff-transport\.test\.ts$''',
+]
+regexes = [
+  '''^(?:01JBZ8K3M4N5P6Q7R8S9T0VWXY|7b1f6a52-2d0e-4a43-9c1f-5e8d3b2a1c90)$''',
+]
+[[rules.allowlists]]
+description = "Give/Return operation key in the sandbox-handoff dialog suite: `OPERATION_KEY` `01JF5Z8Q3W4X5Y6Z7A8B9C0D1E` is a made-up ULID-shaped operation key that the suite passes through the dialog and expects in its share text. An operation key names one handoff and is shown to the person; it is not a credential, and the generic-api-key rule fires on the constant name. Scoped to the exact value and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces the suite (`fix/r-give-ui`, #5932 into `integration/head-r-14dec`), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/src/components/hosts/__tests__/sandbox-handoff-dialog\.test\.tsx$''',
+]
+regexes = ['''^01JF5Z8Q3W4X5Y6Z7A8B9C0D1E$''']

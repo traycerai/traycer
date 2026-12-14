@@ -1,4 +1,10 @@
-import { useMemo, type ReactElement, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useMemo,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { QueryClient } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -32,6 +38,11 @@ import "@/lib/theme-applier";
  * and a router. Built only when the page opens `?view=bots`.
  */
 const VIEWER_ID = "owner-scroll";
+const BotsViewRouteContent = createContext<ReactNode>(null);
+
+function BotsViewRoute(): ReactElement {
+  return <>{useContext(BotsViewRouteContent)}</>;
+}
 
 function encodeBase64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -117,9 +128,21 @@ export function BotsViewProviders(props: {
       }),
     };
   }, [epicId, chatId, hostId]);
-  const router = useMemo(() => {
+  const { router, content } = useMemo(() => {
     const rootRoute = createRootRoute({
-      component: () => (
+      component: BotsViewRoute,
+    });
+    const indexRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      component: () => null,
+    });
+    return {
+      router: createRouter({
+        routeTree: rootRoute.addChildren([indexRoute]),
+        history: createMemoryHistory({ initialEntries: ["/"] }),
+      }),
+      content: (
         <FixtureProviders
           queryClient={parts.queryClient}
           runnerHost={parts.runnerHost}
@@ -132,16 +155,11 @@ export function BotsViewProviders(props: {
           </EpicSessionContext>
         </FixtureProviders>
       ),
-    });
-    const indexRoute = createRoute({
-      getParentRoute: () => rootRoute,
-      path: "/",
-      component: () => null,
-    });
-    return createRouter({
-      routeTree: rootRoute.addChildren([indexRoute]),
-      history: createMemoryHistory({ initialEntries: ["/"] }),
-    });
+    };
   }, [parts, hostId, children]);
-  return <RouterProvider router={router} />;
+  return (
+    <BotsViewRouteContent value={content}>
+      <RouterProvider router={router} />
+    </BotsViewRouteContent>
+  );
 }

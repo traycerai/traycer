@@ -10,6 +10,7 @@ import type {
   SlashCommandTrigger,
 } from "@/lib/composer/types";
 import { normalizeComposerContent } from "@/lib/composer/composer-content-normalizer";
+import { imageAttachmentHasPayload } from "@traycer/protocol/common/image-attachment-payload";
 import {
   mentionAttachmentFromAttrs as decodeMentionAttrs,
   numberValue,
@@ -596,7 +597,7 @@ function imageAttachmentFromAttrs(
   const b64 = stringValue(attrs.b64content);
   // Persisted images carry `hash`; draft/optimistic ones still carry inline
   // `b64content`. One of the two must be present.
-  if (hash === null && b64 === null) return null;
+  if (!imageAttachmentHasPayload(attrs)) return null;
   return {
     kind: "image",
     hash,

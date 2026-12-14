@@ -25,7 +25,8 @@ import type {
   ChatKind,
   ChatOldHistory,
   ChatRecordSummary,
-  ChatRecordSummaryV111,
+  ChatRecordSummaryV112,
+  ExternalThreadOrigin,
 } from "@traycer/protocol/host/epic/chat-records";
 
 import type {
@@ -106,6 +107,7 @@ export interface ChatProjection {
    */
   readonly appearance?: ChatAppearance | undefined;
   readonly threadOf?: string | undefined;
+  readonly external?: ExternalThreadOrigin | null | undefined;
   readonly anchorMessageId?: string | undefined;
   readonly anchorAt?: number | undefined;
   readonly chatKind?: ChatKind | undefined;
@@ -206,13 +208,14 @@ export interface HeldChatRecordRow
   extends
     ChatRecordSummary,
     Pick<
-      ChatRecordSummaryV111,
+      ChatRecordSummaryV112,
       | "appearance"
       | "threadOf"
       | "anchorMessageId"
       | "anchorAt"
       | "chatKind"
       | "oldHistory"
+      | "external"
       | "description"
     > {
   readonly docResident: boolean | null;

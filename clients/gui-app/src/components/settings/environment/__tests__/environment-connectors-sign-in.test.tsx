@@ -20,14 +20,446 @@ import {
 import userEvent from "@testing-library/user-event";
 import { notifyManager } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  CONNECTOR_CATALOGUE,
+  CONNECTOR_SERVICE_ONLY_CATALOGUE,
+} from "@traycer/protocol/environment/connector-catalogue";
 import { HOST_METHOD_POLL_TABLE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
-import { mountTeamPage, poolSource } from "./team-configuration-test-support";
+import {
+  controlTeamSignIn,
+  mountSignedInTeamPage,
+  poolSource,
+  type TeamPageHarness,
+} from "./team-configuration-test-support";
+import {
+  serviceOnlyCases,
+  SELECTED_TOOLS_SERVER_ID,
+  CONNECTOR_SERVICES_PATH,
+  GITHUB_ACTION_SNAPSHOT,
+  EMPTY_ACTION_SNAPSHOT,
+} from "./environment-connectors-support";
+
+const CREATED_ACTION_SNAPSHOT = {
+  tools: {
+    serverId: SELECTED_TOOLS_SERVER_ID,
+    updatedAt: "2026-12-12T08:31:00.000Z",
+  },
+  install: null,
+} as const;
+
+/** The snapshot of a disconnected GitHub row: its created server's, or the absence. */
+function disconnectedSnapshot(created: boolean) {
+  if (created) return CREATED_ACTION_SNAPSHOT;
+  return EMPTY_ACTION_SNAPSHOT;
+}
+
+function combinedConnectorAnswer(
+  toolsStatus: "connected" | "disconnected",
+  eventsStatus: "connected" | "disconnected",
+) {
+  return {
+    connectors: [
+      {
+        catalogueId: "github",
+        tools: {
+          status: toolsStatus,
+          serverId: SELECTED_TOOLS_SERVER_ID,
+        },
+        events: {
+          kind: "managed_elsewhere",
+          status: eventsStatus,
+          installs: [],
+        },
+        actionSnapshot: GITHUB_ACTION_SNAPSHOT,
+      },
+    ],
+  };
+}
+
+function disconnectedGithubServiceAnswer() {
+  return {
+    connectors: [
+      {
+        catalogueId: "github",
+        tools: { status: "disconnected", serverId: null },
+        events: null,
+        actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+      },
+    ],
+  } as const;
+}
+
+function exposeDisconnectedGithubService(harness: TeamPageHarness): void {
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+    status: 200,
+    text: JSON.stringify(disconnectedGithubServiceAnswer()),
+  }));
+}
+
+describe("Unified catalogue service rows", () => {
+  it.each([
+    {
+      toolsStatus: "connected" as const,
+      eventsStatus: "connected" as const,
+      connected: true,
+    },
+    {
+      toolsStatus: "disconnected" as const,
+      eventsStatus: "connected" as const,
+      connected: false,
+    },
+    {
+      toolsStatus: "connected" as const,
+      eventsStatus: "disconnected" as const,
+      connected: false,
+    },
+  ])(
+    "selects the UUID tools server and keeps a same-URL custom row intact ($toolsStatus/$eventsStatus)",
+    async ({ toolsStatus, eventsStatus, connected }) => {
+      negotiateMethods(ALL_METHODS);
+      const entry = CONNECTOR_CATALOGUE.find(
+        (candidate) => candidate.id === "github",
+      );
+      if (entry === undefined)
+        throw new Error("GitHub is missing from the catalogue.");
+
+      const selected = declaredServer({
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        name: entry.id,
+        url: entry.url,
+        credential: {
+          kind: "oauth",
+          secretId: null,
+          secretName: null,
+          owned: false,
+        },
+      });
+      const sameUrlCustom = declaredServer({
+        serverId: "srv-custom-github-copy",
+        name: "Work GitHub custom",
+        url: entry.url,
+        credential: {
+          kind: "oauth",
+          secretId: null,
+          secretName: null,
+          owned: false,
+        },
+      });
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({
+          servers: () => [selected, sameUrlCustom],
+          hostServers: [],
+        }),
+      );
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/mcp-servers",
+        () => ({
+          status: 200,
+          text: JSON.stringify({
+            servers: [
+              oauthAuthnServer(
+                selected,
+                toolsStatus === "connected" ? "CONNECTED" : "DISCONNECTED",
+                toolsStatus === "connected",
+              ),
+              oauthAuthnServer(sameUrlCustom, "DISCONNECTED", false),
+            ],
+          }),
+        }),
+      );
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+        status: 200,
+        text: JSON.stringify(
+          combinedConnectorAnswer(toolsStatus, eventsStatus),
+        ),
+      }));
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const selectedRow = await screen.findByText(entry.name, { exact: true });
+      expect(harness.auth.currentAuthEra().identity).toBe("team-test-user");
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      const selectedListItem = selectedRow.closest("li");
+      if (selectedListItem === null)
+        throw new Error("The selected catalogue server row was not rendered.");
+      const customRow = serverRow("Work GitHub custom");
+
+      expect(
+        within(selectedListItem).getByRole("button", {
+          name: connected ? "Disconnect" : "Connect",
+        }),
+      ).toBeTruthy();
+      if (connected) {
+        expect(
+          within(selectedListItem).getByText("Connected", { exact: true }),
+        ).toBeTruthy();
+      } else {
+        expect(
+          within(selectedListItem).queryByText("Connected", { exact: true }),
+        ).toBeNull();
+      }
+      expect(
+        within(customRow).getByRole("button", { name: "Connect" }),
+      ).toBeTruthy();
+      expect(
+        within(customRow).getByRole("button", { name: "Disconnect" }),
+      ).toBeTruthy();
+      expect(
+        harness.cloudRequests.some(
+          (request) =>
+            request.method === "GET" &&
+            new URL(request.url).pathname === CONNECTOR_SERVICES_PATH,
+        ),
+      ).toBe(true);
+    },
+  );
+  it("hides cached MCP and custom rows while the same viewer is unverified, then restores them under authorization", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "github",
+    );
+    if (entry === undefined)
+      throw new Error("GitHub is missing from the catalogue.");
+
+    const selected = declaredServer({
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      name: entry.id,
+      url: entry.url,
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    const sameUrlCustom = declaredServer({
+      serverId: "srv-unverified-custom-copy",
+      name: "Cached custom GitHub",
+      url: entry.url,
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [selected, sameUrlCustom],
+        hostServers: [],
+      }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          servers: [
+            oauthAuthnServer(selected, "CONNECTED", true),
+            oauthAuthnServer(sameUrlCustom, "DISCONNECTED", false),
+          ],
+        }),
+      }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify(combinedConnectorAnswer("connected", "connected")),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const selectedName = await screen.findByText(entry.name, { exact: true });
+    const selectedRow = selectedName.closest("li");
+    if (selectedRow === null)
+      throw new Error("The selected catalogue server row was not rendered.");
+    expect(serverRow("Cached custom GitHub")).toBeTruthy();
+    expect(
+      within(selectedRow).getByRole("button", { name: "Disconnect" }),
+    ).toBeTruthy();
+    const connectorReadCount = (): number =>
+      harness.cloudRequests.filter(
+        (request) =>
+          request.method === "GET" &&
+          new URL(request.url).pathname === CONNECTOR_SERVICES_PATH,
+      ).length;
+    const readsBeforeUnverified = connectorReadCount();
+
+    act(() => useAuthStore.setState({ status: "unverified" }));
+    await waitFor(() => {
+      expect(screen.queryByText(entry.name, { exact: true })).toBeNull();
+      expect(
+        screen.queryByText("Cached custom GitHub", { exact: true }),
+      ).toBeNull();
+    });
+
+    act(() => useAuthStore.setState({ status: "signed-in" }));
+    const restoredName = await screen.findByText(entry.name, { exact: true });
+    const restoredRow = restoredName.closest("li");
+    if (restoredRow === null)
+      throw new Error("The authorized catalogue row was not restored.");
+    expect(serverRow("Cached custom GitHub")).toBeTruthy();
+    expect(
+      within(restoredRow).getByRole("button", { name: "Disconnect" }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(connectorReadCount()).toBeGreaterThan(readsBeforeUnverified),
+    );
+  });
+
+  it("disconnects a connected GitHub service with one atomic request", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "github",
+    );
+    if (entry === undefined)
+      throw new Error("GitHub is missing from the catalogue.");
+    const selected = declaredServer({
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      name: entry.id,
+      url: entry.url,
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [selected], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          servers: [oauthAuthnServer(selected, "CONNECTED", true)],
+        }),
+      }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify(combinedConnectorAnswer("connected", "connected")),
+    }));
+    const disconnectPath = `${CONNECTOR_SERVICES_PATH}/github/disconnect`;
+    harness.cloudResponses.set(`POST ${disconnectPath}`, () => ({
+      status: 200,
+      text: JSON.stringify({ status: "disconnected" }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const selectedName = await screen.findByText(entry.name, { exact: true });
+    const selectedRow = selectedName.closest("li");
+    if (selectedRow === null)
+      throw new Error("The selected catalogue server row was not rendered.");
+    fireEvent.click(
+      within(selectedRow).getByRole("button", { name: "Disconnect" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        harness.cloudRequests.filter(
+          (request) =>
+            request.method === "POST" &&
+            new URL(request.url).pathname === disconnectPath,
+        ),
+      ).toHaveLength(1);
+    });
+    const posted = harness.cloudRequests.find(
+      (request) =>
+        request.method === "POST" &&
+        new URL(request.url).pathname === disconnectPath,
+    );
+    expect(posted?.body).toEqual({ actionSnapshot: GITHUB_ACTION_SNAPSHOT });
+    expect(
+      harness.cloudRequests.some(
+        (request) =>
+          request.method === "POST" &&
+          new URL(request.url).pathname.includes("/mcp-servers/") &&
+          new URL(request.url).pathname.endsWith("/disconnect"),
+      ),
+    ).toBe(false);
+    expect(
+      harness.cloudRequests.some((request) =>
+        new URL(request.url).pathname.includes("/connector-installs/"),
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps Disconnect after a revision conflict and does not post that snapshot again", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "github",
+    );
+    if (entry === undefined)
+      throw new Error("GitHub is missing from the catalogue.");
+    const selected = declaredServer({
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      name: entry.id,
+      url: entry.url,
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [selected], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          servers: [oauthAuthnServer(selected, "CONNECTED", true)],
+        }),
+      }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify(combinedConnectorAnswer("connected", "connected")),
+    }));
+    const disconnectPath = `${CONNECTOR_SERVICES_PATH}/github/disconnect`;
+    harness.cloudResponses.set(`POST ${disconnectPath}`, () => ({
+      status: 409,
+      text: JSON.stringify({ code: "revision_conflict" }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const selectedName = await screen.findByText(entry.name, { exact: true });
+    const selectedRow = selectedName.closest("li");
+    if (selectedRow === null)
+      throw new Error("The selected catalogue server row was not rendered.");
+    fireEvent.click(
+      within(selectedRow).getByRole("button", { name: "Disconnect" }),
+    );
+
+    expect(
+      await screen.findByText("Couldn't disconnect. Try again."),
+    ).toBeTruthy();
+    expect(
+      within(selectedRow).getByRole("button", { name: "Disconnect" }),
+    ).toBeTruthy();
+    const posts = harness.cloudRequests.filter(
+      (request) =>
+        request.method === "POST" &&
+        new URL(request.url).pathname === disconnectPath,
+    );
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.body).toEqual({ actionSnapshot: GITHUB_ACTION_SNAPSHOT });
+  });
+});
 
 describe("Connector sign-in", () => {
   it.each([false, true])(
@@ -43,7 +475,7 @@ describe("Connector sign-in", () => {
       const base = "/api/v3/environments/env-a";
       const declarations: EnvironmentMcpServerDeclaration[] = [];
       const statuses = new Map<string, string>();
-      const serverId = "srv-github";
+      const serverId = SELECTED_TOOLS_SERVER_ID;
       const authorizationUrl =
         "https://github.example.test/oauth/authorize?state=opaque";
       let relayPatPresent = false;
@@ -66,7 +498,7 @@ describe("Connector sign-in", () => {
           relayPatPresent,
         );
 
-      const harness = mountTeamPage(
+      const harness = mountSignedInTeamPage(
         poolSource("editor"),
         handlers({
           servers: () => declarations,
@@ -144,6 +576,36 @@ describe("Connector sign-in", () => {
         };
       };
       harness.cloudResponses.set(`GET ${base}/mcp-servers`, listConnectors);
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+        const connected = statuses.get(serverId) === "CONNECTED";
+        const created = declarations.some((row) => row.serverId === serverId);
+        return {
+          status: 200,
+          text: JSON.stringify({
+            connectors: [
+              {
+                catalogueId: entry.id,
+                tools: connected
+                  ? { status: "connected", serverId }
+                  : {
+                      status: "disconnected",
+                      serverId: created ? serverId : null,
+                    },
+                events: null,
+                actionSnapshot: connected
+                  ? {
+                      tools: {
+                        serverId,
+                        updatedAt: "2026-12-12T08:30:00.000Z",
+                      },
+                      install: null,
+                    }
+                  : disconnectedSnapshot(created),
+              },
+            ],
+          }),
+        };
+      });
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
       const catalogueRow = (await screen.findAllByRole("listitem")).find(
@@ -186,6 +648,7 @@ describe("Connector sign-in", () => {
         url: entry.url,
         oauth: true,
         catalogueId: entry.id,
+        actionSnapshot: EMPTY_ACTION_SNAPSHOT,
       });
       expect(declarations[0]?.item).toBeNull();
       const writes = authnWritesSince(harness, fetchStart);
@@ -193,7 +656,10 @@ describe("Connector sign-in", () => {
         { method: "POST", path: `${base}/mcp-servers` },
         { method: "POST", path: `${base}/mcp-servers/${serverId}/connect` },
       ]);
-      expect(writes.at(1)?.body).toEqual({});
+      expect(writes.at(1)?.body).toEqual({
+        catalogueId: entry.id,
+        actionSnapshot: CREATED_ACTION_SNAPSHOT,
+      });
       const listQuery = harness.queryClient
         .getQueryCache()
         .findAll({
@@ -218,9 +684,7 @@ describe("Connector sign-in", () => {
       await act(async () => {
         await firstPollRead;
       });
-      const connectedRow = screen.getByText(entry.name).closest("li");
-      if (connectedRow === null)
-        throw new Error("Connected GitHub row was not rendered.");
+      const connectedRow = serverRow(entry.name);
       expect(within(connectedRow).getByText("Connected")).toBeTruthy();
       expect(within(connectedRow).queryByText("Connecting")).toBeNull();
       expect(authnWritesSince(harness, fetchStart)).toEqual(writes);
@@ -305,7 +769,7 @@ describe("Connector sign-in", () => {
       },
     });
     let status = "DISCONNECTED";
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({ servers: () => [declaration], hostServers: [] }),
     );
@@ -354,7 +818,7 @@ describe("Connector sign-in", () => {
       await screen.findByRole("button", { name: "Stop waiting" }),
     ).toBeTruthy();
     expect(within(row).getByText("Connecting")).toBeTruthy();
-    expect(screen.queryByText("Couldn't open sign-in.")).toBeNull();
+    expect(screen.queryByText("Couldn't connect. Try again.")).toBeNull();
     expect(
       harness.cloudRequests.some((request) =>
         new URL(request.url).pathname.endsWith("/disconnect"),
@@ -378,10 +842,37 @@ describe("Connector sign-in", () => {
       name: entry.id,
       url: `${entry.url}?tenant=custom`,
     });
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({ servers: () => [custom], hostServers: [] }),
     );
+    let createdCatalogue = false;
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: "github",
+            tools: createdCatalogue
+              ? {
+                  status: "disconnected",
+                  serverId: "660e8400-e29b-41d4-a716-446655440001",
+                }
+              : { status: "disconnected", serverId: null },
+            events: null,
+            actionSnapshot: createdCatalogue
+              ? {
+                  tools: {
+                    serverId: "660e8400-e29b-41d4-a716-446655440001",
+                    updatedAt: "2026-12-12T08:31:00.000Z",
+                  },
+                  install: null,
+                }
+              : EMPTY_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    }));
     harness.cloudResponses.set(
       "GET /api/v3/environments/env-a/mcp-servers",
       () => ({
@@ -391,7 +882,7 @@ describe("Connector sign-in", () => {
     );
     let createBody: unknown;
     const created = declaredServer({
-      serverId: "srv-github-catalogue",
+      serverId: "660e8400-e29b-41d4-a716-446655440001",
       name: `${entry.id}-2`,
       url: entry.url,
       credential: {
@@ -405,6 +896,7 @@ describe("Connector sign-in", () => {
       "POST /api/v3/environments/env-a/mcp-servers",
       (request) => {
         createBody = request.body;
+        createdCatalogue = true;
         return {
           status: 201,
           text: JSON.stringify({
@@ -414,7 +906,7 @@ describe("Connector sign-in", () => {
       },
     );
     harness.cloudResponses.set(
-      "POST /api/v3/environments/env-a/mcp-servers/srv-github-catalogue/connect",
+      "POST /api/v3/environments/env-a/mcp-servers/660e8400-e29b-41d4-a716-446655440001/connect",
       () => ({
         status: 200,
         text: JSON.stringify({
@@ -442,6 +934,7 @@ describe("Connector sign-in", () => {
       name: `${entry.id}-2`,
       catalogueId: entry.id,
       url: entry.url,
+      actionSnapshot: EMPTY_ACTION_SNAPSHOT,
     });
     expect(openConnectorAuthorization).toHaveBeenCalledWith(
       "https://github.example.test/oauth/authorize",
@@ -483,7 +976,7 @@ describe("Connector sign-in", () => {
         owned: false,
       },
     });
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [declaration, suffixedDeclaration],
@@ -569,7 +1062,7 @@ describe("Connector sign-in", () => {
         owned: false,
       },
     });
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({ servers: () => [declaration], hostServers: [] }),
     );
@@ -610,7 +1103,7 @@ describe("Connector sign-in", () => {
       });
       const base = "/api/v3/environments/env-a";
       const wire = oauthAuthnServer(declaration, "DISCONNECTED", false);
-      const harness = mountTeamPage(
+      const harness = mountSignedInTeamPage(
         poolSource("editor"),
         handlers({ servers: () => [declaration], hostServers: [] }),
       );
@@ -674,7 +1167,7 @@ describe("Connector sign-in", () => {
     });
     const wire = oauthAuthnServer(declaration, "DISCONNECTED", false);
     const base = "/api/v3/environments/env-a";
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({ servers: () => [declaration], hostServers: [] }),
     );
@@ -718,7 +1211,7 @@ describe("Connector sign-in", () => {
     if (entry === undefined)
       throw new Error("GitHub is missing from the catalogue.");
     let declaration = declaredServer({
-      serverId: "created-github",
+      serverId: "770e8400-e29b-41d4-a716-446655440002",
       name: entry.id,
       url: entry.url,
       item: null,
@@ -739,13 +1232,37 @@ describe("Connector sign-in", () => {
           }
         : server;
     };
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => (created ? [declaration] : []),
         hostServers: [],
       }),
     );
+    const createdTokenSnapshot = {
+      tools: {
+        serverId: declaration.serverId,
+        updatedAt: "2026-12-12T08:31:00.000Z",
+      },
+      install: null,
+    };
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: "github",
+            tools: created
+              ? { status: "disconnected", serverId: declaration.serverId }
+              : { status: "disconnected", serverId: null },
+            events: null,
+            actionSnapshot: created
+              ? createdTokenSnapshot
+              : EMPTY_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    }));
     harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
       status: 200,
       text: JSON.stringify({ servers: created ? [wire()] : [] }),
@@ -788,6 +1305,15 @@ describe("Connector sign-in", () => {
       "value",
       entry.url,
     );
+    await waitFor(() => {
+      expect(
+        JSON.stringify(
+          harness.queryClient.getQueriesData({
+            queryKey: ["environment", "connector-services"],
+          }),
+        ),
+      ).toContain("2026-12-12T08:31:00.000Z");
+    });
     await userEvent.type(
       within(dialog).getByLabelText("Secret value"),
       "test-token",
@@ -812,6 +1338,19 @@ describe("Connector sign-in", () => {
         { method: "PUT", path: `${base}/items/mcp_server` },
       ]),
     );
+    const writes = authnWritesSince(harness, fetchStart);
+    expect(writes[0]?.body).toMatchObject({
+      catalogueId: entry.id,
+      actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+    });
+    expect(writes[1]?.body).toEqual({
+      catalogueId: entry.id,
+      actionSnapshot: createdTokenSnapshot,
+    });
+    expect(writes[2]?.body).toMatchObject({
+      catalogueId: entry.id,
+      actionSnapshot: createdTokenSnapshot,
+    });
   });
 
   it("opens the credential editor on a header conflict without changing credentials", async () => {
@@ -846,7 +1385,7 @@ describe("Connector sign-in", () => {
       name: "MCP_SRVGITHUBWITHHEADERS_Headers",
       destinations: [new URL(entry.url).host],
     };
-    const harness = mountTeamPage(poolSource("editor"), {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...handlers({ servers: () => [declaration], hostServers: [] }),
       "environment.secrets.list": () => ({
         secrets: [customHeaderSecret],
@@ -983,7 +1522,7 @@ describe("Connector sign-in", () => {
         destinations: [squareHost],
       };
       const events: string[] = [];
-      const harness = mountTeamPage(poolSource("editor"), {
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
         ...handlers({ servers: () => [declaration], hostServers: [] }),
         "environment.secrets.list": () => ({
           secrets: [eligibleSecret, ownedMcpCredential],
@@ -1180,7 +1719,7 @@ describe("Connector sign-in", () => {
         owned: false,
       },
     });
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({ servers: () => [declaration], hostServers: [] }),
     );
@@ -1226,10 +1765,11 @@ describe("Connector sign-in", () => {
     );
     if (entry === undefined)
       throw new Error("GitHub is missing from the catalogue.");
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({ servers: () => [], hostServers: [] }),
     );
+    exposeDisconnectedGithubService(harness);
     harness.cloudResponses.set(
       "GET /api/v3/environments/env-a/mcp-servers",
       () => ({ status: 200, text: JSON.stringify({ servers: [] }) }),
@@ -1265,7 +1805,7 @@ describe("Connector sign-in", () => {
 
   it("keeps Add custom connected to the existing HTTP and command form", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({ servers: () => [], hostServers: [] }),
     );
@@ -1286,5 +1826,333 @@ describe("Connector sign-in", () => {
     expect(
       within(dialog).getByLabelText("Arguments, one per line"),
     ).toBeTruthy();
+  });
+});
+
+describe("one press creates then connects", () => {
+  const OTHER_TOOLS_SERVER_ID = "880e8400-e29b-41d4-a716-446655440003";
+  const base = "/api/v3/environments/env-a";
+
+  function githubEntry() {
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "github",
+    );
+    if (entry === undefined) {
+      throw new Error("GitHub is missing from the catalogue.");
+    }
+    return entry;
+  }
+
+  function servicesServerId(services: "match" | "other" | "absent") {
+    if (services === "match") return SELECTED_TOOLS_SERVER_ID;
+    if (services === "other") return OTHER_TOOLS_SERVER_ID;
+    return null;
+  }
+
+  function freshSnapshot(serverId: string) {
+    return {
+      tools: { serverId, updatedAt: "2026-12-12T08:31:00.000Z" },
+      install: null,
+    };
+  }
+
+  async function pressGithubConnect(input: {
+    readonly createStatus: 201 | 409;
+    readonly services: "match" | "other" | "absent";
+    readonly connectStatus?: 200 | 409;
+    readonly switchSignIn?: boolean;
+  }): Promise<TeamPageHarness> {
+    negotiateMethods(ALL_METHODS);
+    const entry = githubEntry();
+    const declaration = declaredServer({
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      name: entry.id,
+      url: entry.url,
+      item: null,
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    let created = false;
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+      const serverId = servicesServerId(input.services);
+      const show = created && serverId !== null;
+      return {
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId: "github",
+              tools: {
+                status: "disconnected",
+                serverId: show ? serverId : null,
+              },
+              events: null,
+              actionSnapshot: show
+                ? freshSnapshot(serverId)
+                : EMPTY_ACTION_SNAPSHOT,
+            },
+          ],
+        }),
+      };
+    });
+    const signIn = input.switchSignIn ? controlTeamSignIn(harness) : null;
+    harness.cloudResponses.set(`POST ${base}/mcp-servers`, () => {
+      created = true;
+      signIn?.reenter();
+      if (input.createStatus === 409) {
+        return {
+          status: 409,
+          text: JSON.stringify({ code: "revision_conflict" }),
+        };
+      }
+      return {
+        status: 201,
+        text: JSON.stringify({
+          server: oauthAuthnServer(declaration, "DISCONNECTED", false),
+        }),
+      };
+    });
+    harness.cloudResponses.set(
+      `POST ${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
+      () => ({
+        status: input.connectStatus ?? 200,
+        text:
+          input.connectStatus === 409
+            ? JSON.stringify({ code: "revision_conflict" })
+            : JSON.stringify({
+                server: oauthAuthnServer(declaration, "CONNECTING", false),
+                authorizationUrl: "https://github.example.test/oauth/authorize",
+              }),
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const row = (await screen.findAllByRole("listitem")).find((item) =>
+      item.textContent.includes(entry.name),
+    );
+    if (row === undefined) {
+      throw new Error("GitHub catalogue row was not rendered.");
+    }
+    fireEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    return harness;
+  }
+
+  function postPaths(harness: TeamPageHarness): string[] {
+    return harness.cloudRequests
+      .filter((request) => request.method === "POST")
+      .map((request) => new URL(request.url).pathname);
+  }
+
+  it("stops after a create conflict and does not connect", async () => {
+    const harness = await pressGithubConnect({
+      createStatus: 409,
+      services: "absent",
+    });
+    expect(
+      await screen.findByText("Couldn't connect. Try again."),
+    ).toBeTruthy();
+    expect(postPaths(harness)).toEqual([`${base}/mcp-servers`]);
+  });
+
+  it("stops when the fresh row is a different server", async () => {
+    const harness = await pressGithubConnect({
+      createStatus: 201,
+      services: "other",
+    });
+    expect(
+      await screen.findByText("Couldn't connect. Try again."),
+    ).toBeTruthy();
+    expect(postPaths(harness)).toEqual([`${base}/mcp-servers`]);
+  });
+
+  it("stops when the sign-in changes before connect", async () => {
+    const mounted = await pressGithubConnect({
+      createStatus: 201,
+      services: "match",
+      switchSignIn: true,
+    });
+    await waitFor(() => {
+      const postIndex = mounted.cloudRequests.findIndex(
+        (request) => request.method === "POST",
+      );
+      expect(postIndex).toBeGreaterThanOrEqual(0);
+      expect(
+        mounted.cloudRequests.slice(postIndex + 1).some((request) => {
+          return (
+            request.method === "GET" &&
+            new URL(request.url).pathname === CONNECTOR_SERVICES_PATH
+          );
+        }),
+      ).toBe(true);
+    });
+    expect(postPaths(mounted)).toEqual([`${base}/mcp-servers`]);
+  });
+
+  it("stops after a connect conflict and does not resend", async () => {
+    const harness = await pressGithubConnect({
+      createStatus: 201,
+      services: "match",
+      connectStatus: 409,
+    });
+    expect(
+      await screen.findByText("Couldn't connect. Try again."),
+    ).toBeTruthy();
+    expect(postPaths(harness)).toEqual([
+      `${base}/mcp-servers`,
+      `${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
+    ]);
+    const connect = harness.cloudRequests.find(
+      (request) =>
+        request.method === "POST" &&
+        new URL(request.url).pathname.endsWith("/connect"),
+    );
+    expect(connect?.body).toEqual({
+      catalogueId: "github",
+      actionSnapshot: freshSnapshot(SELECTED_TOOLS_SERVER_ID),
+    });
+  });
+});
+
+function themedMarks(row: HTMLElement): { light: string; dark: string } {
+  const images = [...row.querySelectorAll("img")];
+  const light = images.filter((image) => !image.classList.contains("hidden"));
+  const dark = images.filter(
+    (image) => !image.classList.contains("dark:hidden"),
+  );
+  expect(light).toHaveLength(1);
+  expect(dark).toHaveLength(1);
+  return {
+    light: light[0].getAttribute("src") ?? "",
+    dark: dark[0].getAttribute("src") ?? "",
+  };
+}
+
+/** Each bundled format starts with its own signature. */
+const MARK_FORMATS: Readonly<Record<string, (bytes: Buffer) => boolean>> = {
+  svg: (bytes) => /<svg[\s>]/u.test(bytes.toString("utf8")),
+  png: (bytes) => bytes.subarray(0, 4).toString("latin1") === "\x89PNG",
+  jpg: (bytes) => bytes.subarray(0, 3).toString("latin1") === "\xff\xd8\xff",
+  ico: (bytes) => bytes.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0])),
+};
+
+/** A mark URL names a bundled, never-inlined image file of its own format. */
+function expectBundledMark(src: string): void {
+  const match =
+    /\/src\/assets\/connector-marks\/([a-z0-9-]+\.([a-z]+))(?:\?no-inline)?$/u.exec(
+      src,
+    );
+  const format = match === null ? undefined : MARK_FORMATS[match[2]];
+  expect(format).toBeDefined();
+  const bytes = readFileSync(
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../../../assets/connector-marks",
+      match?.[1] ?? "",
+    ),
+  );
+  expect(format?.(bytes)).toBe(true);
+}
+
+async function listItemFor(label: string): Promise<HTMLElement> {
+  const row = (await screen.findByText(label, { exact: true })).closest("li");
+  if (row === null) throw new Error(`${label} is not inside a list row.`);
+  return row;
+}
+
+describe("connector marks", () => {
+  it("shows every catalogue entry's own mark in the light and the dark theme", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => ({ status: 200, text: JSON.stringify({ servers: [] }) }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: CONNECTOR_CATALOGUE.map((entry) => ({
+          catalogueId: entry.id,
+          tools: { status: "disconnected", serverId: null },
+          events: null,
+          actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+        })),
+      }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+
+    for (const entry of CONNECTOR_CATALOGUE) {
+      const { light, dark } = themedMarks(await listItemFor(entry.name));
+      expectBundledMark(light);
+      expectBundledMark(dark);
+    }
+  });
+
+  it("shows the service marks and only a custom server's initial", async () => {
+    negotiateMethods(ALL_METHODS);
+    const custom = declaredServer({
+      serverId: "srv-team-tools",
+      name: "Team tools",
+      url: "https://mcp.tools.example/mcp",
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [custom], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          servers: [oauthAuthnServer(custom, "DISCONNECTED", false)],
+        }),
+      }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: serviceOnlyCases.map(({ catalogueId }) => ({
+          catalogueId,
+          tools: null,
+          events: { status: "disconnected", installs: [] },
+          actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+        })),
+      }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+
+    for (const { catalogueId } of serviceOnlyCases) {
+      const entry = CONNECTOR_SERVICE_ONLY_CATALOGUE.find(
+        (candidate) => candidate.id === catalogueId,
+      );
+      if (entry === undefined)
+        throw new Error(
+          `${catalogueId} is missing from the service catalogue.`,
+        );
+      const { light, dark } = themedMarks(await listItemFor(entry.name));
+      expectBundledMark(light);
+      expectBundledMark(dark);
+    }
+    await screen.findByText("Team tools", { exact: true });
+    const customRow = serverRow("Team tools");
+    expect(customRow.querySelectorAll("img")).toHaveLength(0);
+    expect(within(customRow).getByText("T", { exact: true })).toBeTruthy();
   });
 });

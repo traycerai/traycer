@@ -80,11 +80,6 @@ import {
 import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
-import {
-  DEFAULT_LAYOUT_SNAPSHOT,
-  useLayoutStore,
-} from "@/stores/layout/layout-store";
-import userEvent from "@testing-library/user-event";
 import { markRenameInFlight } from "@/stores/epics/open-epic/rename-in-flight";
 
 interface CapturedDraggableInput {
@@ -479,8 +474,8 @@ function renderTabStripWithSession(
   );
 }
 
-/** The leading task pane's strip, whose More menu offers the task's column. */
-function renderTaskPaneStrip(): void {
+/** A task pane's strip, with the same split and close-group tools as any other pane. */
+function renderTaskPaneStrip(onCloseGroup: (groupId: string) => void): void {
   const tab = TERMINAL_TAB;
   seedActivePreviewTab(tab, []);
   render(
@@ -502,11 +497,10 @@ function renderTaskPaneStrip(): void {
                   onCloseTab={() => undefined}
                   onPromotePreview={() => undefined}
                   onSplit={() => undefined}
-                  onCloseGroup={() => undefined}
+                  onCloseGroup={onCloseGroup}
                   onOpenBlankTab={() => undefined}
                   canRenameTabs
                   taskPane
-                  taskTools
                   menuHandlers={{
                     onClose: () => undefined,
                     onCloseOthers: () => undefined,
@@ -1760,29 +1754,32 @@ describe("<TabStrip /> shell output tabs", () => {
   });
 });
 
-describe("<TabStrip /> task pane More menu", () => {
+describe("<TabStrip /> task pane strip tools", () => {
   afterEach(() => {
     cleanup();
-    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
   });
 
-  async function openMore(): Promise<void> {
-    renderTaskPaneStrip();
-    await userEvent.setup().click(screen.getByTestId("tab-strip-more"));
-  }
+  it("shows Split group right and Close group, with no More or Close the other tiles", () => {
+    const onCloseGroup = vi.fn();
+    renderTaskPaneStrip(onCloseGroup);
 
-  it("offers Everything in this task while a panel shows the task's bots", async () => {
-    await openMore();
+    expect(screen.queryByTestId("tab-strip-more")).toBeNull();
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Close the other tiles" }),
+    ).toBeNull();
 
-    expect(await screen.findByText("Everything in this task")).toBeTruthy();
-  });
+    const split = screen.getByRole("button", { name: "Split group right" });
+    expect(split.getAttribute("data-testid")).toBe("tab-strip-split");
 
-  it("still offers it when the layout hides Bots, which always stays shown", async () => {
-    useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
-    await openMore();
+    const closeGroup = screen.getByRole("button", { name: "Close group" });
+    expect(closeGroup.getAttribute("data-testid")).toBe(
+      "tab-strip-close-group",
+    );
 
-    expect(await screen.findByText("Everything in this task")).toBeTruthy();
+    fireEvent.click(closeGroup);
+    expect(onCloseGroup).toHaveBeenCalledExactlyOnceWith("group-1");
   });
 });

@@ -116,6 +116,10 @@ async function main() {
   const defines = {
     "process.env.TRAYCER_CLI_VERSION": JSON.stringify(cliVersion),
     "process.env.TRAYCER_CLI_SENTRY_DSN": JSON.stringify(cliSentryDsn),
+    // The SEA embeds a Node with ML-DSA, so `src/registry/mldsa65-verify.ts` never
+    // needs its pure-JavaScript verifier here: "0" folds that branch away and
+    // the library is not bundled.
+    "process.env.TRAYCER_CLI_MLDSA_JS_FALLBACK": JSON.stringify("0"),
   };
 
   const sentryPlugins = (() => {

@@ -57,7 +57,10 @@ import {
   type LandingOwnerTeam,
 } from "@/components/home/composer/landing-owner-model";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
-import { olderComputerCreateRefusal } from "@/lib/bots-in-tasks/older-computer";
+import {
+  hostRunsOlderTraycer,
+  olderComputerCreateRefusal,
+} from "@/lib/bots-in-tasks/older-computer";
 import {
   applyWorktreeStagingWrite,
   type WorktreeStagingKey,
@@ -96,6 +99,7 @@ import {
   unmarkEpicCreatedThisSession,
 } from "@/lib/epics/session-created-epics";
 import { markInitialChatLanded } from "@/lib/epics/landed-initial-chats";
+import { noteNewTaskBot } from "@/lib/bots-in-tasks/new-task-bot";
 import {
   activateTabIntent,
   existingEpicTabIntent,
@@ -1304,6 +1308,13 @@ export function useLandingComposerActions(
                 // The host committed the chat before answering, so its tile may
                 // subscribe without waiting for the epic projection to list it.
                 markInitialChatLanded(activeHostId, epicId, chatId);
+                // This window made the new task's first chat, which its host
+                // makes the task's bot: it opens as the conversation, and takes
+                // the person's messages, before its record arrives. A host on an
+                // older Traycer labels no chat, so there it waits for the record.
+                if (!hostRunsOlderTraycer(activeHostId)) {
+                  noteNewTaskBot(activeHostId, epicId, chatId);
+                }
                 // The host already kicked the provider turn from `initialMessage`;
                 // jump the handoff straight to `sending` so the driver does not
                 // re-send. (Re-sends are harmless - the host dedupes on

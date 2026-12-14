@@ -96,6 +96,8 @@ import {
   textDeltaEventSchema,
   todoUpdatedEventSchema,
   toolCallCompletedEventSchema,
+  toolCallCompletedEventSchemaPreExternalReply,
+  toolCallCompletedEventSchemaPreConnectorProposal,
   toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallCompletedEventSchemaPrePersonReaction,
@@ -144,6 +146,8 @@ export {
   openContentBlockSchema,
   openHarnessIdSchema,
   openMessageSchema,
+  openMessageSchemaPreExternal,
+  openMessageSchemaPreConnectorProposal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -166,6 +170,7 @@ export {
   openSteerBlockSchema,
   openTextBlockSchema,
   openUserMessageSchema,
+  openUserMessageSchemaPreExternal,
   openUserMessageSchemaPreCanvas,
   openUserMessageSchemaPreConversation,
   openUserMessageSchemaPreSlack,
@@ -402,7 +407,9 @@ function openRuntimeEvents<
     | typeof toolCallCompletedEventSchemaPreSandbox
     | typeof toolCallCompletedEventSchemaPreRemoteShell
     | typeof toolCallCompletedEventSchemaPreQuotedPerson
-    | typeof toolCallCompletedEventSchemaPrePersonReaction,
+    | typeof toolCallCompletedEventSchemaPrePersonReaction
+    | typeof toolCallCompletedEventSchemaPreExternalReply
+    | typeof toolCallCompletedEventSchemaPreConnectorProposal,
 >(toolCallCompleted: T) {
   return [
     textDeltaEventSchema,
@@ -488,7 +495,22 @@ export const openRuntimeEventSchemaPrePersonReaction = lazySchema(() =>
 );
 /** The open runtime events `chat.subscribe@1.53` ships: the reaction stamp, and no `request.stamped`. */
 export const openRuntimeEventSchemaPreRequestStamped = lazySchema(() =>
-  z.discriminatedUnion("type", openRuntimeEvents(toolCallCompletedEventSchema)),
+  z.discriminatedUnion(
+    "type",
+    openRuntimeEvents(toolCallCompletedEventSchemaPreExternalReply),
+  ),
+);
+export const openRuntimeEventSchemaPreExternalReply = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(toolCallCompletedEventSchemaPreExternalReply),
+    requestStampedEventSchema,
+  ]),
+);
+export const openRuntimeEventSchemaPreConnectorProposal = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(toolCallCompletedEventSchemaPreConnectorProposal),
+    requestStampedEventSchema,
+  ]),
 );
 export const openRuntimeEventSchema = lazySchema(() =>
   z.discriminatedUnion("type", [

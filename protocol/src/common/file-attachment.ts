@@ -35,6 +35,20 @@ export const fileAttachmentAttrsSchema = lazySchema(() =>
 );
 export type FileAttachmentAttrs = z.infer<typeof fileAttachmentAttrsSchema>;
 
+/** A vendor attachment whose bytes are permanently unavailable. */
+export const externalUnavailableAttachmentAttrsSchema = lazySchema(() =>
+  z.object({
+    id: z.string().min(1),
+    fileName: z.string(),
+    mediaType: z.string(),
+    size: z.number().int().nonnegative().nullable(),
+    availability: z.literal("unavailable"),
+  }),
+);
+export type ExternalUnavailableAttachmentAttrs = z.infer<
+  typeof externalUnavailableAttachmentAttrsSchema
+>;
+
 /**
  * The most file attachments one message may carry, counted one per distinct
  * `(hash, fileName)` - one per line of the agent's "Attached files" block.

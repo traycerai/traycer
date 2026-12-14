@@ -110,7 +110,7 @@ const CHAT_ID = THREAD ? "chat-old-chat-eye-thread" : BOT_ID;
 const EMPTY = PARAMS.has("empty");
 /** `?header=bot`: this tile is the one the phone's header is drawn for. */
 const HEADER_CHAT = PARAMS.get("header") === "bot" ? CHAT_ID : null;
-/** `?menu`: the task menu's Detailed view row, drawn open beside the tile. */
+/** `?menu`: the phone drawer's Detailed view row, drawn open beside the tile. */
 const MENU = PARAMS.has("menu");
 const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
@@ -580,8 +580,7 @@ const rootRoute = createRootRoute({
                                   hostId: HOST_ID,
                                   instanceId: TILE_INSTANCE_ID,
                                 }}
-                                onSwitched={null}
-                                separatorBefore={false}
+                                onSwitched={() => undefined}
                               />
                             </DropdownMenuContent>
                           </DropdownMenu>

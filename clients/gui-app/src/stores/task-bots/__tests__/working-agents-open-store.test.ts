@@ -5,44 +5,45 @@ import {
 } from "../working-agents-open-store";
 import { workerListOpen } from "./worker-list-open-probe";
 
+const EPIC = "epic-open-store";
 const CHAT = "chat-open-store";
 const OTHER = "chat-open-store-other";
 
 afterEach(() => {
-  setWorkerListOpen(CHAT, null);
-  setWorkerListOpen(OTHER, null);
+  setWorkerListOpen(EPIC, CHAT, null);
+  setWorkerListOpen(EPIC, OTHER, null);
 });
 
 describe("the open worker list of a chat", () => {
   it("is one at a time: opening one closes the other", () => {
-    setWorkerListOpen(CHAT, "working");
-    setWorkerListOpen(CHAT, "failed");
+    setWorkerListOpen(EPIC, CHAT, "working");
+    setWorkerListOpen(EPIC, CHAT, "failed");
 
-    expect(workerListOpen(CHAT)).toBe("failed");
+    expect(workerListOpen(EPIC, CHAT)).toBe("failed");
   });
 
   it("is kept per chat", () => {
-    setWorkerListOpen(CHAT, "failed");
-    setWorkerListOpen(OTHER, "working");
-    setWorkerListOpen(OTHER, null);
+    setWorkerListOpen(EPIC, CHAT, "failed");
+    setWorkerListOpen(EPIC, OTHER, "working");
+    setWorkerListOpen(EPIC, OTHER, null);
 
-    expect(workerListOpen(CHAT)).toBe("failed");
-    expect(workerListOpen(OTHER)).toBeNull();
+    expect(workerListOpen(EPIC, CHAT)).toBe("failed");
+    expect(workerListOpen(EPIC, OTHER)).toBeNull();
   });
 
   it("opens the working list through the panel's setter, and closes it", () => {
-    setWorkingAgentsOpen(CHAT, true);
-    expect(workerListOpen(CHAT)).toBe("working");
+    setWorkingAgentsOpen(EPIC, CHAT, true);
+    expect(workerListOpen(EPIC, CHAT)).toBe("working");
 
-    setWorkingAgentsOpen(CHAT, false);
-    expect(workerListOpen(CHAT)).toBeNull();
+    setWorkingAgentsOpen(EPIC, CHAT, false);
+    expect(workerListOpen(EPIC, CHAT)).toBeNull();
   });
 
   it("leaves an open failed list as it is when the working list is closed", () => {
-    setWorkerListOpen(CHAT, "failed");
+    setWorkerListOpen(EPIC, CHAT, "failed");
 
-    setWorkingAgentsOpen(CHAT, false);
+    setWorkingAgentsOpen(EPIC, CHAT, false);
 
-    expect(workerListOpen(CHAT)).toBe("failed");
+    expect(workerListOpen(EPIC, CHAT)).toBe("failed");
   });
 });

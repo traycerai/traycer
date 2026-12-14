@@ -1858,6 +1858,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
 
         await expect(
           controller.stopForRestart(label, {
+            stagedUpdate: false,
             force: false,
             shutdownMode: "require-cooperative",
           }),
@@ -1884,6 +1885,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       const stopped = await controller.stopForRestart(label, {
+        stagedUpdate: false,
         force: false,
         shutdownMode: "require-cooperative",
       });
@@ -1917,7 +1919,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
       await expect(
-        controller.stop(label, { force: false }),
+        controller.stop(label, { stagedUpdate: false, force: false }),
       ).resolves.toBeUndefined();
 
       expect(MOCKS.requestCooperativeShutdown).toHaveBeenCalledWith(
@@ -1969,7 +1971,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       const controller = createMacosController(runner);
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
-      const stopped = await controller.stopForRestart(label, { force: false });
+      const stopped = await controller.stopForRestart(label, {
+        stagedUpdate: false,
+        force: false,
+      });
       await controller.relaunchAfterRestart(label, stopped);
 
       expect(MOCKS.requestCooperativeShutdown).toHaveBeenCalledWith(
@@ -2034,7 +2039,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       const controller = createMacosController(runner);
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
-      const stopped = await controller.stopForRestart(label, { force: false });
+      const stopped = await controller.stopForRestart(label, {
+        stagedUpdate: false,
+        force: false,
+      });
       desktopRegistered = true;
       await expect(
         controller.relaunchAfterRestart(label, stopped),
@@ -2050,13 +2058,16 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       for (const [invoke, operation, intent] of [
         [
           (controller: ServiceController) =>
-            controller.stop(label, { force: false }),
+            controller.stop(label, { stagedUpdate: false, force: false }),
           "stop",
           "shutdown",
         ],
         [
           (controller: ServiceController) =>
-            controller.stopForRestart(label, { force: false }),
+            controller.stopForRestart(label, {
+              stagedUpdate: false,
+              force: false,
+            }),
           "restart",
           "restart",
         ],
@@ -2102,7 +2113,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         MOCKS.requestCooperativeShutdown.mockResolvedValue(outcome);
 
         await expect(
-          stop.controller.stop(label, { force: false }),
+          stop.controller.stop(label, { stagedUpdate: false, force: false }),
         ).resolves.toBeUndefined();
         expect(
           stop.calls.find(
@@ -2117,6 +2128,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         const restart = stageCliOwnedController();
         MOCKS.requestCooperativeShutdown.mockResolvedValue(outcome);
         const stopped = await restart.controller.stopForRestart(label, {
+          stagedUpdate: false,
           force: false,
         });
         expect(stopped).toEqual({ forcedRecycle: true });
@@ -2183,7 +2195,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     const runner: ProcessRunner = async () => buildSuccessResult();
     const controller = createMacosController(drainingBootouts(runner));
 
-    const stopping = controller.stop(label, { force: false });
+    const stopping = controller.stop(label, {
+      stagedUpdate: false,
+      force: false,
+    });
     await vi.advanceTimersByTimeAsync(300);
 
     await expect(stopping).resolves.toBeUndefined();
@@ -2201,7 +2216,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     const runner: ProcessRunner = async () => buildSuccessResult();
     const controller = createMacosController(drainingBootouts(runner));
 
-    const stopping = controller.stop(label, { force: false });
+    const stopping = controller.stop(label, {
+      stagedUpdate: false,
+      force: false,
+    });
     const result = expect(stopping).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       message: expect.stringContaining("stop did not take effect"),
@@ -2242,7 +2260,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.isProcessAlive.mockReturnValue(true);
       const controller = createMacosController(refusedKill);
 
-      const stopping = controller.stop(label, { force: false });
+      const stopping = controller.stop(label, {
+        stagedUpdate: false,
+        force: false,
+      });
       const failure = stopping.catch((cause: unknown) => cause);
       await vi.runAllTimersAsync();
 
@@ -2272,7 +2293,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       const controller = createMacosController(refusedKill);
 
       const failure = controller
-        .stop(label, { force: false })
+        .stop(label, { stagedUpdate: false, force: false })
         .catch((cause: unknown) => cause);
       await vi.runAllTimersAsync();
 
@@ -2302,7 +2323,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       const controller = createMacosController(unanswered);
 
       const failure = controller
-        .stop(label, { force: false })
+        .stop(label, { stagedUpdate: false, force: false })
         .catch((cause: unknown) => cause);
       await vi.runAllTimersAsync();
 
@@ -2329,7 +2350,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.isProcessAlive.mockReturnValueOnce(true).mockReturnValue(false);
       const controller = createMacosController(refusedKill);
 
-      const stopping = controller.stop(label, { force: false });
+      const stopping = controller.stop(label, {
+        stagedUpdate: false,
+        force: false,
+      });
       await vi.runAllTimersAsync();
 
       await expect(stopping).resolves.toBeUndefined();
@@ -2358,7 +2382,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     const runner: ProcessRunner = async () => buildSuccessResult();
     const controller = createMacosController(drainingBootouts(runner));
 
-    const stopping = controller.stop(label, { force: false });
+    const stopping = controller.stop(label, {
+      stagedUpdate: false,
+      force: false,
+    });
     const result = expect(stopping).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       // The token. Not "did not exit" - nothing was observed to still be
@@ -2393,7 +2420,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     const runner: ProcessRunner = async () => buildSuccessResult();
     const controller = createMacosController(drainingBootouts(runner));
 
-    const stopping = controller.stop(label, { force: false });
+    const stopping = controller.stop(label, {
+      stagedUpdate: false,
+      force: false,
+    });
     await vi.advanceTimersByTimeAsync(0);
     await vi.runAllTimersAsync();
 
@@ -2415,7 +2445,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     const runner: ProcessRunner = async () => buildSuccessResult();
     const controller = createMacosController(drainingBootouts(runner));
 
-    const stopping = controller.stop(label, { force: false });
+    const stopping = controller.stop(label, {
+      stagedUpdate: false,
+      force: false,
+    });
     const result = expect(stopping).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       message: expect.stringContaining("stop-not-confirmed"),
@@ -2466,7 +2499,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "stopped" });
 
       await expect(
-        controller.stop(label, { force: true }),
+        controller.stop(label, { stagedUpdate: false, force: true }),
       ).resolves.toBeUndefined();
 
       expect(MOCKS.forceStopHostProcess).toHaveBeenCalledWith(
@@ -2490,7 +2523,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "no-host" });
 
       await expect(
-        controller.stop(label, { force: true }),
+        controller.stop(label, { stagedUpdate: false, force: true }),
       ).resolves.toBeUndefined();
     });
 
@@ -2499,7 +2532,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "no-metadata" });
 
       await expect(
-        controller.stop(label, { force: true }),
+        controller.stop(label, { stagedUpdate: false, force: true }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("no host endpoint is published"),
@@ -2514,7 +2547,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "no-metadata" });
 
       await expect(
-        controller.stop(label, { force: true }),
+        controller.stop(label, { stagedUpdate: false, force: true }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("traycer host update"),
@@ -2534,7 +2567,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "no-metadata" });
 
       await expect(
-        controller.stopForRestart(label, { force: true }),
+        controller.stopForRestart(label, { stagedUpdate: false, force: true }),
       ).resolves.toEqual({ forcedRecycle: true });
     });
 
@@ -2546,7 +2579,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        controller.stop(label, { force: true }),
+        controller.stop(label, { stagedUpdate: false, force: true }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("could not verify"),
@@ -2561,7 +2594,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        controller.stop(label, { force: true }),
+        controller.stop(label, { stagedUpdate: false, force: true }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("the stop did not take effect."),
@@ -2591,7 +2624,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     const controller = createMacosController(drainingBootouts(runner));
 
     await expect(
-      controller.stopForRestart(label, { force: false }),
+      controller.stopForRestart(label, { stagedUpdate: false, force: false }),
     ).resolves.toEqual({
       forcedRecycle: true,
     });
@@ -2707,7 +2740,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
       const settled = await withServiceMutationAuthority(race.verify, () =>
         withStopTarget("host restart", label.environment, CONFIRMED_HOST, () =>
-          controller.stopForRestart(label, { force: false }),
+          controller.stopForRestart(label, {
+            stagedUpdate: false,
+            force: false,
+          }),
         ),
       ).then(
         () => null,
@@ -3240,6 +3276,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
 
         await expect(
           controller.stopForRestart(label, {
+            stagedUpdate: false,
             force: false,
             shutdownMode: "require-cooperative",
           }),
@@ -3271,6 +3308,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       const { calls, controller } = stageDesktopManagedRunner();
 
       const stopping = controller.stopForRestart(label, {
+        stagedUpdate: false,
         force: false,
         shutdownMode: "require-cooperative",
       });
@@ -3290,6 +3328,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       const stopped = await controller.stopForRestart(label, {
+        stagedUpdate: false,
         force: false,
         shutdownMode: "require-cooperative",
       });
@@ -3317,6 +3356,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       const stopped = await controller.stopForRestart(label, {
+        stagedUpdate: false,
         force: false,
         shutdownMode: "require-cooperative",
       });
@@ -3372,6 +3412,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         });
 
         const stopped = await controller.stopForRestart(label, {
+          stagedUpdate: false,
           force: false,
           shutdownMode: "require-cooperative",
         });
@@ -3440,6 +3481,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       const stopped = await controller.stopForRestart(label, {
+        stagedUpdate: false,
         force: false,
         shutdownMode: "require-cooperative",
       });
@@ -3533,7 +3575,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
         await expect(
-          controller.stop(label, { force: false }),
+          controller.stop(label, { stagedUpdate: false, force: false }),
         ).resolves.toBeUndefined();
 
         expect(launchctl).toEqual([`print ${agentTarget}`]);
@@ -3555,7 +3597,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         const { launchctl, controller } = stageBothJobs();
         MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
-        const stop = await controller.stopForRestart(label, { force: false });
+        const stop = await controller.stopForRestart(label, {
+          stagedUpdate: false,
+          force: false,
+        });
         await controller.relaunchAfterRestart(label, stop);
 
         expect(launchctl).toEqual([
@@ -3571,7 +3616,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
       await expect(
-        controller.stop(label, { force: false }),
+        controller.stop(label, { stagedUpdate: false, force: false }),
       ).resolves.toBeUndefined();
       // The third argument is the RESTART INTENT the host acts on: a plain
       // stop must say `"shutdown"`, or the host would publish a restart
@@ -3592,7 +3637,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "busy" });
 
       await expect(
-        controller.stop(label, { force: false }),
+        controller.stop(label, { stagedUpdate: false, force: false }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_BUSY,
         message: expect.stringContaining("work in progress"),
@@ -3601,7 +3646,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       // the message names it rather than leaving the user to find `--force`
       // in `--help`.
       await expect(
-        controller.stop(label, { force: false }),
+        controller.stop(label, { stagedUpdate: false, force: false }),
       ).rejects.toMatchObject({
         message: expect.stringContaining("--force"),
       });
@@ -3614,7 +3659,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "stopped" });
 
       await expect(
-        controller.stop(label, { force: true }),
+        controller.stop(label, { stagedUpdate: false, force: true }),
       ).resolves.toBeUndefined();
 
       expect(MOCKS.forceStopHostProcess).toHaveBeenCalledWith(
@@ -3632,7 +3677,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "no-host" });
 
       await expect(
-        controller.stop(label, { force: true }),
+        controller.stop(label, { stagedUpdate: false, force: true }),
       ).resolves.toBeUndefined();
     });
 
@@ -3641,7 +3686,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "hung", pid: 4242 });
 
       await expect(
-        controller.stop(label, { force: true }),
+        controller.stop(label, { stagedUpdate: false, force: true }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("survived SIGKILL"),
@@ -3661,7 +3706,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        controller.stop(label, { force: true }),
+        controller.stop(label, { stagedUpdate: false, force: true }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("could not verify"),
@@ -3676,7 +3721,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       const rejection: unknown = await controller
-        .stop(label, { force: false })
+        .stop(label, { stagedUpdate: false, force: false })
         .then(() => null)
         .catch((error: unknown) => error);
       expect(rejection).toMatchObject({
@@ -3711,7 +3756,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        controller.stop(label, { force: false }),
+        controller.stop(label, { stagedUpdate: false, force: false }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("--force"),
@@ -3727,7 +3772,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        controller.stop(label, { force: false }),
+        controller.stop(label, { stagedUpdate: false, force: false }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("--force"),
@@ -3810,7 +3855,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        controller.stopForRestart(label, { force: false }),
+        controller.stopForRestart(label, { stagedUpdate: false, force: false }),
       ).resolves.toEqual({
         forcedRecycle: true,
       });
@@ -3818,7 +3863,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       // If this ever stops throwing, the two are the same operation and the
       // finding this row exists for has been re-introduced by convergence.
       await expect(
-        controller.stop(label, { force: false }),
+        controller.stop(label, { stagedUpdate: false, force: false }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       });
@@ -3837,7 +3882,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        controller.stop(label, { force: false }),
+        controller.stop(label, { stagedUpdate: false, force: false }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("cannot be asked to stand down"),
@@ -3852,7 +3897,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
 
       await expect(
-        controller.stopForRestart(label, { force: false }),
+        controller.stopForRestart(label, { stagedUpdate: false, force: false }),
       ).resolves.toEqual({
         forcedRecycle: true,
       });
@@ -3869,7 +3914,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "no-host" });
 
       await expect(
-        controller.stopForRestart(label, { force: false }),
+        controller.stopForRestart(label, { stagedUpdate: false, force: false }),
       ).resolves.toEqual({
         forcedRecycle: true,
       });
@@ -3890,7 +3935,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
 
       await expect(
-        controller.stopForRestart(label, { force: false }),
+        controller.stopForRestart(label, { stagedUpdate: false, force: false }),
       ).resolves.toEqual({
         forcedRecycle: false,
       });
@@ -3901,7 +3946,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "busy" });
 
       await expect(
-        controller.stopForRestart(label, { force: false }),
+        controller.stopForRestart(label, { stagedUpdate: false, force: false }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_BUSY,
       });
@@ -3913,7 +3958,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "stopped" });
 
       await expect(
-        controller.stopForRestart(label, { force: true }),
+        controller.stopForRestart(label, { stagedUpdate: false, force: true }),
       ).resolves.toEqual({ forcedRecycle: true });
 
       expect(MOCKS.forceStopHostProcess).toHaveBeenCalledWith(
@@ -6365,7 +6410,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     MOCKS.readHostPidMetadata.mockResolvedValue(null);
 
     for (const [op, expectedCalls] of [
-      [() => controller.stop(label, { force: false }), ["print", "kill"]],
+      [
+        () => controller.stop(label, { stagedUpdate: false, force: false }),
+        ["print", "kill"],
+      ],
       [
         () => controller.start(label, traycerDataRoot()),
         ["print", "print", "kickstart"],

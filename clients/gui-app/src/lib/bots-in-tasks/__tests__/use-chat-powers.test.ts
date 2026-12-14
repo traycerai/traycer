@@ -10,18 +10,28 @@ import {
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
+  getOpenEpicRegistry,
   handleHostIds,
+  releaseOpenEpicSession,
 } from "@/lib/registries/epic-session-registry";
 import {
   forgetChatCreatedHere,
   noteChatCreatedHere,
 } from "@/lib/bots-in-tasks/created-here";
 import {
+  clearNewTaskBots,
+  isNewTaskBotPending,
+  noteNewTaskBot,
+} from "@/lib/bots-in-tasks/new-task-bot";
+import {
   chatPowersIn,
+  readChatPowers,
   statedKindOn,
   useChatPowers,
   useChatRowPowers,
 } from "@/lib/bots-in-tasks/use-chat-powers";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /** What the host directory holds and this app's own version; a case sets them. */
 const world = vi.hoisted(() => ({
@@ -54,6 +64,7 @@ const CHAT = "chat-1";
 
 /** The task holds the lane host's chat `CHAT` in its slot, named set aside. */
 const STATE = {
+  epicId: "epic-powers",
   chats: {
     allIds: [CHAT],
     byId: {
@@ -225,6 +236,179 @@ describe("useChatPowers with no task open", () => {
     const { result } = renderHook(() => useChatPowers(CHAT, LANE_HOST));
 
     expect(result.current).toBe("full");
+  });
+});
+
+describe("useChatPowers in an open task before the chat record arrives", () => {
+  const EPIC_ID = "epic-unlisted-powers";
+  const OTHER_EPIC_ID = "epic-unlisted-other";
+  const noopStreamFactory: EpicStreamClientFactory = () => ({
+    applyUpdate: () => undefined,
+    awareness: () => undefined,
+    applyArtifactRoomUpdate: () => undefined,
+    artifactRoomAwareness: () => undefined,
+    retryMigration: () => undefined,
+    close: () => undefined,
+  });
+
+  function inTask(epicId: string) {
+    return function Wrapper(props: {
+      readonly children: ReactNode;
+    }): ReactNode {
+      return createElement(
+        EpicSessionContext,
+        { value: __getOpenEpicRegistryForTests().peek(epicId) },
+        props.children,
+      );
+    };
+  }
+
+  beforeEach(() => {
+    warmEpic(EPIC_ID, []);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(handle, LANE_HOST);
+  });
+
+  afterEach(() => {
+    forgetChatCreatedHere(CHAT);
+    clearNewTaskBots();
+    coolAllEpics();
+  });
+
+  it("scopes full powers to (host, task, chat) in both hook and synchronous dispatch readers", () => {
+    noteNewTaskBot(LANE_HOST, EPIC_ID, CHAT);
+    warmEpic(OTHER_EPIC_ID, []);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    const otherHandle = __getOpenEpicRegistryForTests().peek(OTHER_EPIC_ID);
+    if (handle === null || otherHandle === null) {
+      throw new Error("expected warm epic handles");
+    }
+    handleHostIds.set(otherHandle, LANE_HOST);
+
+    expect(
+      renderHook(() => useChatPowers(CHAT, LANE_HOST), {
+        wrapper: inTask(EPIC_ID),
+      }).result.current,
+    ).toBe("full");
+    expect(readChatPowers(handle, CHAT, LANE_HOST)).toBe("full");
+
+    expect(
+      renderHook(() => useChatPowers(CHAT, "host-b"), {
+        wrapper: inTask(EPIC_ID),
+      }).result.current,
+    ).toBe("unknown");
+    expect(readChatPowers(handle, CHAT, "host-b")).toBe("unknown");
+
+    expect(
+      renderHook(() => useChatPowers(CHAT, LANE_HOST), {
+        wrapper: inTask(OTHER_EPIC_ID),
+      }).result.current,
+    ).toBe("unknown");
+    expect(readChatPowers(otherHandle, CHAT, LANE_HOST)).toBe("unknown");
+  });
+
+  it("stays unknown for a chat with no record that was not created here", () => {
+    const { result } = renderHook(() => useChatPowers(CHAT, LANE_HOST), {
+      wrapper: inTask(EPIC_ID),
+    });
+
+    expect(result.current).toBe("unknown");
+  });
+
+  it("retires the marker when a record arrives with no mounted reader, so removing the row or landing kindless never restores full", () => {
+    const baseRecord = {
+      chatId: CHAT,
+      ownerUserId: OWNER,
+      originHostId: LANE_HOST,
+      title: "First chat",
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: 1,
+      updatedAt: 1,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 1,
+      visibility: "private" as const,
+      origin: "own" as const,
+      docResident: false,
+      head: null,
+      evicted: false,
+      pendingMove: false,
+    };
+    const handle = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: OWNER,
+      factories: {
+        streamClientFactory: noopStreamFactory,
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    handleHostIds.set(handle, LANE_HOST);
+    try {
+      noteNewTaskBot(LANE_HOST, EPIC_ID, CHAT);
+      expect(readChatPowers(handle, CHAT, LANE_HOST)).toBe("full");
+
+      // Record arrives with no hook mounted -> marker retires immediately.
+      handle.store
+        .getState()
+        .applyChatRecords([{ ...baseRecord, chatKind: "agent" }], null);
+      expect(isNewTaskBotPending(LANE_HOST, EPIC_ID, CHAT)).toBe(false);
+
+      // Row is removed again -> marker does not come back.
+      handle.store.getState().applyChatRecords([], null);
+      expect(readChatPowers(handle, CHAT, LANE_HOST)).toBe("unknown");
+
+      // Kind-less record arriving on the lane with no migration result retires
+      // the marker and never yields "full".
+      noteNewTaskBot(LANE_HOST, EPIC_ID, CHAT);
+      handle.store.getState().applyChatRecords([baseRecord], null);
+      expect(isNewTaskBotPending(LANE_HOST, EPIC_ID, CHAT)).toBe(false);
+      expect(readChatPowers(handle, CHAT, LANE_HOST)).toBe("unknown");
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("forgets the note when the task session is released with no row, so reopening reads unknown in hook and dispatch", () => {
+    const reopenEpicId = "epic-reopen-powers";
+    const acquireSession = () => {
+      const handle = getOpenEpicRegistry().acquire(reopenEpicId, () =>
+        openStoreForTest({
+          epicId: reopenEpicId,
+          userId: OWNER,
+          factories: {
+            streamClientFactory: noopStreamFactory,
+            laneSelection: null,
+          },
+          writeCommand: null,
+        }),
+      );
+      handleHostIds.set(handle, LANE_HOST);
+      return handle;
+    };
+
+    noteNewTaskBot(LANE_HOST, reopenEpicId, CHAT);
+    const first = acquireSession();
+    expect(readChatPowers(first, CHAT, LANE_HOST)).toBe("full");
+    expect(
+      renderHook(() => useChatPowers(CHAT, LANE_HOST), {
+        wrapper: inTask(reopenEpicId),
+      }).result.current,
+    ).toBe("full");
+
+    releaseOpenEpicSession(reopenEpicId);
+    expect(isNewTaskBotPending(LANE_HOST, reopenEpicId, CHAT)).toBe(false);
+
+    const reopened = acquireSession();
+    expect(readChatPowers(reopened, CHAT, LANE_HOST)).toBe("unknown");
+    expect(
+      renderHook(() => useChatPowers(CHAT, LANE_HOST), {
+        wrapper: inTask(reopenEpicId),
+      }).result.current,
+    ).toBe("unknown");
   });
 });
 

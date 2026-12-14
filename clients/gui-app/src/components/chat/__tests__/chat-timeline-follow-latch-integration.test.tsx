@@ -153,6 +153,35 @@ function expectAtTrueEnd(node: HTMLElement): void {
   expect(node.scrollTop).toBeGreaterThanOrEqual(maxScrollTop(node) - 1);
 }
 
+/**
+ * The row's rendered top inside the scroll pane, including any explicit-height
+ * spacer sibling the list inserts above its rows container (such as
+ * `alignItemsAtEndPadding`).
+ */
+function rowTopInPane(messageId: string): number {
+  const row = document.querySelector<HTMLElement>(
+    `[data-message-id="${messageId}"][data-row-key]`,
+  );
+  if (row === null) {
+    throw new Error(`Row ${messageId} is not mounted`);
+  }
+  const container = row.closest<HTMLElement>('[style*="absolute"]');
+  const rows = container?.parentElement;
+  if (!container || !rows) {
+    throw new Error(`Row ${messageId} has no positioned container`);
+  }
+  let top = row.getBoundingClientRect().top;
+  let above = rows.previousElementSibling;
+  while (above instanceof HTMLElement) {
+    const inlineHeight = Number.parseFloat(above.style.height);
+    if (Number.isFinite(inlineHeight)) {
+      top += inlineHeight;
+    }
+    above = above.previousElementSibling;
+  }
+  return top;
+}
+
 // --- Controllable ResizeObserver ------------------------------------------
 // The global MockResizeObserver from test-browser-apis is a total no-op.
 // The latch installs its OWN observer on the scroll node for the viewport-
@@ -953,21 +982,21 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
   // 2. Core no-rerender proof
   // -----------------------------------------------------------------------
 
-  it("holds a bot's short conversation at the pane's bottom and reports the pad above it until the conversation fills the pane", async () => {
+  it("starts a bot's short conversation at the top and reports no pad above its rows before or after it fills the pane", async () => {
     setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
     const onListMetricsChange = vi.fn();
+    const initial = makeMessages(2);
     const { rerenderMessages } = renderTimeline({
-      messages: makeMessages(2),
+      messages: initial,
       courierSkin: true,
       onListMetricsChange,
     });
     await settleLegendList();
 
-    // Everything above the first row - the header and the pad - leaves the
-    // two rows ending exactly at the pane's bottom.
     expect(onListMetricsChange).toHaveBeenLastCalledWith({
-      topOffsetAdjustment: VIEWPORT_HEIGHT_PX - 2 * ITEM_HEIGHT_PX,
+      topOffsetAdjustment: LEGEND_LIST_HEADER_PX,
     });
+    expect(rowTopInPane(initial[0].id)).toBe(LEGEND_LIST_HEADER_PX);
 
     const rowCount = 40;
     setLegendListScrollContainerScrollHeightOverride(
@@ -1021,20 +1050,163 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
     expect(screen.queryByLabelText("Edit")).toBeNull();
   });
 
-  it("draws a bot's short conversation's header directly above its first row, below the pad that holds it at the bottom", async () => {
+  it("draws a bot's short conversation's header in the list header at the top before the first row with no pad between", async () => {
     setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
     const messages = makeMessages(2);
+    const onListMetricsChange = vi.fn();
     renderTimeline({
       messages,
       courierSkin: true,
       header: <div data-testid="timeline-header-probe" />,
+      onListMetricsChange,
     });
     await settleLegendList();
 
     const header = screen.getByTestId("timeline-header-probe");
-    expect(header.nextElementSibling?.getAttribute("data-message-id")).toBe(
-      messages[0].id,
+    const firstRow = document.querySelector<HTMLElement>(
+      `[data-message-id="${messages[0].id}"][data-row-key]`,
     );
+    if (firstRow === null) {
+      throw new Error(`Row ${messages[0].id} is not mounted`);
+    }
+    expect(header.closest("[data-message-id]")).toBeNull();
+    expect(
+      (header.compareDocumentPosition(firstRow) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+        0,
+    ).toBe(true);
+    expect(onListMetricsChange).toHaveBeenLastCalledWith({
+      topOffsetAdjustment: LEGEND_LIST_HEADER_PX,
+    });
+    expect(rowTopInPane(messages[0].id)).toBe(LEGEND_LIST_HEADER_PX);
+  });
+
+  it("keeps a bot's first row fixed below and at a full pane, then follows only by the overflow", async () => {
+    const belowFull = makeMessages(7);
+    const belowFullHeight =
+      LEGEND_LIST_HEADER_PX + belowFull.length * ITEM_HEIGHT_PX;
+    setLegendListScrollContainerScrollHeightOverride(belowFullHeight);
+
+    const { listRef, rerenderMessages } = renderTimeline({
+      messages: belowFull,
+      courierSkin: true,
+    });
+    await settleLegendList();
+
+    const node = requireScrollNode(listRef);
+    expect(rowTopInPane(belowFull[0].id)).toBe(LEGEND_LIST_HEADER_PX);
+    expect(node.scrollTop).toBe(0);
+
+    const exactRowHeight = VIEWPORT_HEIGHT_PX - belowFullHeight;
+    const atFull = appendAssistantRows(belowFull, 1, "at-full");
+    setLegendListMessageRowHeightOverrides(
+      new Map([[atFull[atFull.length - 1].id, exactRowHeight]]),
+    );
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    rerenderMessages(atFull, undefined);
+    await settleLegendList();
+
+    expect(rowTopInPane(atFull[0].id)).toBe(LEGEND_LIST_HEADER_PX);
+    expect(node.scrollTop).toBe(0);
+
+    const overflowPx = 50;
+    const aboveFull = appendAssistantRows(atFull, 1, "above-full");
+    setLegendListMessageRowHeightOverrides(
+      new Map([
+        [atFull[atFull.length - 1].id, exactRowHeight],
+        [aboveFull[aboveFull.length - 1].id, overflowPx],
+      ]),
+    );
+    setLegendListScrollContainerScrollHeightOverride(
+      VIEWPORT_HEIGHT_PX + overflowPx,
+    );
+    rerenderMessages(aboveFull, undefined);
+    await settleLegendList();
+
+    expect(node.scrollTop).toBe(overflowPx);
+  });
+
+  it("leaves a reader who scrolled away in place when a bot conversation appends a row", async () => {
+    const messages = makeMessages(20);
+    setLegendListScrollContainerScrollHeightOverride(
+      LEGEND_LIST_HEADER_PX + messages.length * ITEM_HEIGHT_PX,
+    );
+    const { listRef, rerenderMessages } = renderTimeline({
+      messages,
+      courierSkin: true,
+    });
+    await settleLegendList();
+
+    const node = requireScrollNode(listRef);
+    parkAtStrictBottom(node);
+    const parked = detachReader(node, 180);
+
+    const next = appendAssistantRows(messages, 1, "bot-detached");
+    setLegendListScrollContainerScrollHeightOverride(
+      LEGEND_LIST_HEADER_PX + next.length * ITEM_HEIGHT_PX,
+    );
+    rerenderMessages(next, undefined);
+    await settleLegendList();
+
+    expectPixelStable(node, parked);
+  });
+
+  it("places a reopened short bot conversation's first row at the same top with no pad", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    const messages = makeMessages(2);
+    const firstMetrics = vi.fn();
+    const first = renderTimeline({
+      messages,
+      courierSkin: true,
+      onListMetricsChange: firstMetrics,
+    });
+    await settleLegendList();
+
+    const firstTop = rowTopInPane(messages[0].id);
+    expect(firstTop).toBe(LEGEND_LIST_HEADER_PX);
+    expect(firstMetrics).toHaveBeenLastCalledWith({
+      topOffsetAdjustment: LEGEND_LIST_HEADER_PX,
+    });
+
+    first.unmount();
+
+    const secondMetrics = vi.fn();
+    renderTimeline({
+      messages,
+      courierSkin: true,
+      onListMetricsChange: secondMetrics,
+    });
+    await settleLegendList();
+
+    expect(rowTopInPane(messages[0].id)).toBe(firstTop);
+    expect(secondMetrics).toHaveBeenLastCalledWith({
+      topOffsetAdjustment: LEGEND_LIST_HEADER_PX,
+    });
+  });
+
+  it("keeps a short bot conversation's first row unmoved and unscrolled when the lower dock inset grows", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    const messages = makeMessages(2);
+    const { listRef, rerenderMessages } = renderTimeline({
+      messages,
+      courierSkin: true,
+      contentInsetEndAdjustment: 80,
+    });
+    await settleLegendList();
+
+    const node = requireScrollNode(listRef);
+    const initialTop = rowTopInPane(messages[0].id);
+    expect(initialTop).toBe(LEGEND_LIST_HEADER_PX);
+    expect(node.scrollTop).toBe(0);
+
+    rerenderMessages(messages, {
+      contentInsetEndAdjustment: 360,
+      initialScrollAtEnd: undefined,
+    });
+    await settleLegendList();
+
+    expect(rowTopInPane(messages[0].id)).toBe(initialTop);
+    expect(node.scrollTop).toBe(0);
   });
 
   it("draws a pull request card placed above the first row before that row's message, and one placed at a row's end after its message", async () => {

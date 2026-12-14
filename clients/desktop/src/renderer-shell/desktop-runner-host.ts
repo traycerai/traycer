@@ -16,6 +16,10 @@ import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/hos
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
 import type { AutoPolicySaveResult } from "@traycer-clients/shared/host-client/auto-policy-save";
 import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
@@ -318,6 +322,10 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult>;
+  botConnectorSettings(
+    bearerToken: string,
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult>;
   skillsRequest(
     bearerToken: string,
     route: SkillsRoute,
@@ -1492,6 +1500,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult> {
     return this.bridge.attachTaskEnvironment(bearerToken, request);
+  }
+
+  botConnectorSettings(
+    bearerToken: string,
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    return this.bridge.botConnectorSettings(bearerToken, request);
   }
 
   skillsRequest(

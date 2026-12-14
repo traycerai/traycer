@@ -1,0 +1,117 @@
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  serviceDraftKey,
+  type BotTriggersController,
+} from "@/hooks/bot-triggers/use-bot-triggers";
+
+export function BotTriggersSection(props: {
+  readonly controller: BotTriggersController;
+  readonly bot: ConnectorBotKey | null;
+  readonly showSave: boolean;
+  readonly onConnectors: () => void;
+}) {
+  const { controller } = props;
+  const bot = props.bot;
+  const listKey = controller.bindings
+    .map((binding) => `${binding.id}:${binding.updatedAt}`)
+    .join("|");
+  return (
+    <section
+      aria-label="Triggers"
+      aria-busy={controller.phase === "loading" || controller.saving}
+      className="flex flex-col gap-3"
+      data-testid="bot-triggers"
+    >
+      <h2 className="text-ui-sm font-medium text-foreground">Triggers</h2>
+      {controller.loadFailed ? (
+        <LoadFailed
+          fetching={controller.loadFetching}
+          onRetry={controller.retryLoad}
+        />
+      ) : null}
+      {controller.phase === "loading" ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId="bot-triggers-loading"
+          variant={undefined}
+          tone="muted"
+        />
+      ) : null}
+      {controller.phase === "ready" && bot !== null
+        ? controller.services.map((service) => (
+            <BotTriggerService
+              key={serviceDraftKey(
+                service.provider,
+                service.installKey ?? service.provider,
+              )}
+              service={service}
+              bot={bot}
+              controller={controller}
+              listKey={listKey}
+              onConnectors={props.onConnectors}
+            />
+          ))
+        : null}
+      {props.showSave &&
+      controller.saveFailed &&
+      controller.phase === "ready" ? (
+        <p className="text-ui-xs text-destructive">
+          Couldn't save Triggers. Save again to retry.
+        </p>
+      ) : null}
+      {props.showSave && controller.phase === "ready" ? (
+        <Button
+          type="button"
+          size="sm"
+          disabled={!controller.canSave || controller.saving}
+          data-testid="bot-triggers-save"
+          onClick={() => {
+            void controller.save();
+          }}
+        >
+          {controller.saving ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="bot-triggers-save-spinner"
+              variant={undefined}
+              tone="inherit"
+            />
+          ) : null}
+          Save
+        </Button>
+      ) : null}
+    </section>
+  );
+}
+
+function LoadFailed(props: {
+  readonly fetching: boolean;
+  readonly onRetry: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-ui-xs text-destructive">
+        Couldn't load Triggers.
+      </span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        disabled={props.fetching}
+        onClick={props.onRetry}
+      >
+        Retry
+        {props.fetching ? (
+          <AgentSpinningDots
+            className="ml-1"
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+      </Button>
+    </div>
+  );
+}

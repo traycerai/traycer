@@ -148,13 +148,19 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.50 carries the sandbox a tool call created; @1.51 shells on another
     // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;
     // @1.54 the requests an agent raises; @1.55 the previous-run retirement hold;
-    // @1.56 the host half of reactions, with no schema of its own.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(56);
+    // @1.56 the host half of reactions, with no schema of its own; @1.57
+    // external messages and replies; @1.58 connector proposals.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(58);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
     // @1.1 carries the resume cursor that lets a reconnect skip the catch-up.
     expect(hostStreamRpcRegistry["worktree.changed"][1].latestMinor).toBe(1);
+    // @1.10 adds the bot's description and @1.11 the external conversation
+    // of a thread to chat-record rows, optional keys an older reader strips.
+    expect(
+      hostStreamRpcRegistry["host.chatRecords.subscribe"][1].latestMinor,
+    ).toBe(11);
     // @1.1 adds optional creator attribution to environment-owned chat rows.
     expect(
       hostStreamRpcRegistry["environment.chats.subscribe"][1].latestMinor,

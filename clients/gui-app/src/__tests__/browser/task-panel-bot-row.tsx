@@ -13,6 +13,15 @@ import type {
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import { TaskPanelThreadsTab } from "@/components/task-bots/task-panel/task-panel-threads-tab";
@@ -570,6 +579,89 @@ const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
   "settings-dialog",
 );
 
+const CONNECTOR_STAMP = "2026-12-12T08:30:00.000Z";
+
+/**
+ * The bot's connector settings as the server answers them for a bot whose
+ * Slack is not connected yet, on a server without the trigger descriptors
+ * route, so the dialog draws Channels and no Triggers.
+ */
+function connectorAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "channels.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          channels: [{ provider: "slack", state: "not_connected" }],
+        },
+      };
+    case "bindings.list":
+      return { kind: "ok", answer: { op: request.op, bindings: [] } };
+    case "audience.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          audience: { audience: "bot_access", updatedAt: CONNECTOR_STAMP },
+        },
+      };
+    case "picture.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          picture: {
+            pictureId: null,
+            pictureUrl: null,
+            source: null,
+            updatedAt: CONNECTOR_STAMP,
+          },
+        },
+      };
+    case "webhook.get":
+      return { kind: "ok", answer: { op: request.op, webhook: null } };
+    case "descriptors.list":
+      return { kind: "not_found" };
+    default:
+      return { kind: "unavailable" };
+  }
+}
+
+/** The connector client of the signed-in person, answering from {@link connectorAnswer}. */
+class FixtureConnectorClient implements BotConnectorSettingsClient {
+  signIn(): BotConnectorSignIn | null {
+    const { status, contextMetadata } = useAuthStore.getState();
+    const identity = contextMetadata?.userId ?? null;
+    return status === "signed-in" && identity !== null
+      ? { identity, session: 1, credential: 0 }
+      : null;
+  }
+
+  subscribe(listener: () => void): () => void {
+    return useAuthStore.subscribe(listener);
+  }
+
+  send(
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    return Promise.resolve(connectorAnswer(request));
+  }
+}
+
+const CONNECTOR_CLIENT = new FixtureConnectorClient();
+
+// Signed in, so the dialog reads the bot's connector settings and draws its
+// Channels section.
+if (WITH_SETTINGS_DIALOG) {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
+  });
+}
+
 const SETTINGS_THREAD_ID = "bot-row-idle-thread";
 const SETTINGS_WORKER_ID = "bot-row-idle-worker";
 const SETTINGS_BOT_DESCRIPTION =
@@ -794,7 +886,9 @@ export function BotRowFixture(): ReactNode {
           </TaskPanelDrawerContext>
           {WITH_SETTINGS_DIALOG ? (
             <EpicViewTabContext value={VIEW_TAB_ID}>
-              <BotSettingsDialogMount epicId={EPIC_ID} />
+              <BotConnectorSettingsClientContext value={CONNECTOR_CLIENT}>
+                <BotSettingsDialogMount epicId={EPIC_ID} />
+              </BotConnectorSettingsClientContext>
             </EpicViewTabContext>
           ) : null}
         </SnapshotLoadingProvider>

@@ -21,7 +21,10 @@ import { fileAttachmentAttrsOf } from "@/lib/composer/file-attachments";
 import { cn } from "@/lib/utils";
 
 import { applyMarks } from "./render-marks";
-import { FileAttachmentTranscriptChip } from "./file-attachment-transcript-chip";
+import {
+  FileAttachmentTranscriptChip,
+  MissingFileTranscriptChip,
+} from "./file-attachment-transcript-chip";
 import type { ComposerContentRenderContext } from "./types";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -167,6 +170,23 @@ function renderFileAttachment(
   );
 }
 
+function renderUnavailableAttachment(
+  node: JsonContent,
+  key: string,
+  context: ComposerContentRenderContext,
+): ReactNode {
+  const named = (stringValue(node.attrs?.fileName) ?? "").trim();
+  const fileName = named.length > 0 ? named : "File";
+  return (
+    <MissingFileTranscriptChip
+      key={key}
+      fileName={fileName}
+      classNames={context.profile.inlineChipClassNames}
+      clipboardTwin={<ComposerChipClipboardTwin node={node} text={fileName} />}
+    />
+  );
+}
+
 function renderCodeBlock(
   node: JsonContent,
   key: string,
@@ -207,6 +227,7 @@ const RENDERERS: Partial<Record<string, NodeRenderer>> = {
   slashCommand: renderSlashCommand,
   imageAttachment: renderImageAttachment,
   fileAttachment: renderFileAttachment,
+  externalUnavailableAttachment: renderUnavailableAttachment,
   bulletList: (node, key, context) =>
     context.profile.renderBulletList({
       children: (

@@ -66,7 +66,7 @@ export function CourierWorkersProvider(props: {
   const lists = hasWorkers ? (read ?? NO_WORKER_LISTS) : NO_WORKER_LISTS;
   // Known once the reader has answered, or at once for a chat with none.
   const known = !hasWorkers || read !== null;
-  useCloseEmptiedList(chatId, lists, known);
+  useCloseEmptiedList(epicId, chatId, lists, known, enabled);
   return (
     <>
       {hasWorkers ? (
@@ -209,20 +209,26 @@ function workerRowsSelector(
  * way in) stays open until they do.
  */
 function useCloseEmptiedList(
+  epicId: string,
   chatId: string,
   lists: CourierWorkerLists,
   known: boolean,
+  enabled: boolean,
 ): void {
-  const entry = useWorkerListEntry(chatId);
+  const entry = useWorkerListEntry(epicId, chatId);
   const working = lists.working.length;
   const failed = lists.failed.length;
   useEffect(() => {
     if (entry === null) return;
-    const count = entry.list === "working" ? working : failed;
-    if (count > 0) {
-      markWorkerListShown(chatId);
+    if (!enabled) {
+      setWorkerListOpen(epicId, chatId, null);
       return;
     }
-    if (entry.shown && known) setWorkerListOpen(chatId, null);
-  }, [chatId, entry, working, failed, known]);
+    const count = entry.list === "working" ? working : failed;
+    if (count > 0) {
+      markWorkerListShown(epicId, chatId);
+      return;
+    }
+    if (entry.shown && known) setWorkerListOpen(epicId, chatId, null);
+  }, [epicId, chatId, entry, working, failed, known, enabled]);
 }

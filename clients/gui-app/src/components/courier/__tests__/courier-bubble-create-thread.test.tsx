@@ -7,6 +7,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { CourierBubbleActions } from "@/components/courier/courier-bubble-actions";
+import { CourierReactionPicker } from "@/components/courier/courier-reaction-marks";
 import { useCourierChatScopeValue } from "@/components/courier/use-courier-chat-scope";
 import {
   chatProjection,
@@ -50,7 +51,9 @@ afterEach(() => {
   resetNegotiatedManifests();
 });
 
-function BubbleOfBot(): React.ReactNode {
+function BubbleOfBot(props: {
+  readonly react: React.ReactNode;
+}): React.ReactNode {
   // The tile's message-box answer for a bot whose computer states nothing on
   // its stream: its powers as the task reads them.
   const messageInput = useChatPowers(BOT, HOST) === "full";
@@ -64,11 +67,12 @@ function BubbleOfBot(): React.ReactNode {
       quoted={{ kind: "message", messageId: "m-1" }}
       details={null}
       more={[]}
+      react={props.react}
     />
   );
 }
 
-function renderBubble(): void {
+function renderBubble(react: React.ReactNode): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT, {
       title: "A bot",
@@ -84,7 +88,7 @@ function renderBubble(): void {
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
         <EpicSessionContext value={handle}>
-          <BubbleOfBot />
+          <BubbleOfBot react={react} />
         </EpicSessionContext>
       </TooltipProvider>
     </QueryClientProvider>,
@@ -95,16 +99,43 @@ function offersCreateThread(): boolean {
   return screen.queryByRole("button", { name: "Create thread" }) !== null;
 }
 
+function actionLabels(): string[] {
+  return screen
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label"))
+    .filter((label) => label !== null);
+}
+
+describe("a bot's bubble's actions", () => {
+  it("puts React after Reply and before Create thread", () => {
+    renderBubble(
+      <CourierReactionPicker
+        blockId="block-1"
+        current={null}
+        onPick={vi.fn()}
+      />,
+    );
+
+    expect(actionLabels()).toEqual(["Reply", "React", "Create thread"]);
+  });
+
+  it("offers no React where the bubble passes none, as the person's own does", () => {
+    renderBubble(null);
+
+    expect(actionLabels()).toEqual(["Reply", "Create thread"]);
+  });
+});
+
 describe("a bot's bubble", () => {
   it("offers Create thread while the bot is a stated bot a person may write to", () => {
-    renderBubble();
+    renderBubble(null);
 
     expect(screen.getByRole("button", { name: "Reply" })).not.toBeNull();
     expect(offersCreateThread()).toBe(true);
   });
 
   it("offers it no more once its computer runs an older Traycer, though it states its kind, and offers it again once that computer serves the migration", () => {
-    renderBubble();
+    renderBubble(null);
     expect(offersCreateThread()).toBe(true);
 
     // Serves thread creation still, but not the migration: an older Traycer.
@@ -150,6 +181,7 @@ function BubbleOf(props: {
       quoted={{ kind: "message", messageId: "m-1" }}
       details={null}
       more={[]}
+      react={null}
     />
   );
 }

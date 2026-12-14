@@ -143,6 +143,11 @@ const tileNavigation = vi.hoisted(() => ({
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigation,
 }));
+const viewport = vi.hoisted(() => ({ phone: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => viewport.phone,
+}));
 const archiveSupport = vi.hoisted(() => ({ enabled: true }));
 vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
   ...(await importOriginal<
@@ -527,6 +532,7 @@ async function loadStoredBlob(stored: {
 }
 
 beforeEach(() => {
+  viewport.phone = false;
   capturedPins.stores.length = 0;
   archiveSupport.enabled = true;
   taskPanelLayout.reset();
@@ -755,6 +761,18 @@ describe("the Bots filter menu", () => {
     await user.click(trigger());
     return user;
   }
+
+  it("returns focus to the filter, pressed without focus, when its menu closes on Escape", async () => {
+    mount(SEED);
+    const search = screen.getByTestId("task-panel-bots-search-input");
+    act(() => search.focus());
+    expect(document.activeElement).toBe(search);
+    fireEvent.pointerDown(trigger(), { button: 0 });
+    await screen.findByRole("menu");
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger()));
+  });
 
   it("has the one item, Show archived", async () => {
     mount(SEED);
@@ -1325,5 +1343,70 @@ describe("virtual Bots rows", () => {
     expect(drawnByTestId(remounted, "bot-activity-word")[0]?.textContent).toBe(
       "Working",
     );
+  });
+});
+
+describe("closing Bot settings opened from a row's gear", () => {
+  /**
+   * WebKit does not focus a button a person taps, so focus sits on another
+   * control when the gear is pressed. Its click is dispatched without the
+   * focus a mouse press gives it.
+   */
+  function pressGearUnfocused(row: HTMLElement): HTMLElement {
+    const gear = within(row).getByRole("button", { name: "Bot settings" });
+    const elsewhere = screen.getByTestId("task-panel-bots-filter");
+    act(() => elsewhere.focus());
+    expect(document.activeElement).toBe(elsewhere);
+    expect(document.activeElement).not.toBe(gear);
+    fireEvent.click(gear);
+    return gear;
+  }
+
+  const CLOSES = [
+    {
+      how: "Cancel",
+      close: async (user: UserEvent) =>
+        user.click(screen.getByRole("button", { name: "Cancel" })),
+    },
+    {
+      how: "Escape",
+      close: async (user: UserEvent) => user.keyboard("{Escape}"),
+    },
+  ] as const;
+
+  describe.each([
+    { surface: "dialog", phone: false },
+    { surface: "bottom sheet on a phone", phone: true },
+  ])("as a $surface", ({ phone }) => {
+    it.each(CLOSES)(
+      "returns focus to the gear that was pressed without focus on $how",
+      async ({ close }) => {
+        viewport.phone = phone;
+        mount(settingsBots());
+        const gear = pressGearUnfocused(
+          screen.getAllByTestId("task-panel-bot-row")[0],
+        );
+        await screen.findByRole("dialog");
+        await close(userEvent.setup());
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(gear));
+      },
+    );
+  });
+
+  it("returns focus to the gear of a row scrolled out of the window while Settings was open", async () => {
+    taskPanelLayout.setViewport(240);
+    mount(settingsBots());
+    taskPanelLayout.scrollTo(960);
+    const row = screen.getAllByTestId("task-panel-bot-row").at(1);
+    if (row === undefined) throw new Error("no interior settings row");
+    const gear = pressGearUnfocused(row);
+    await screen.findByRole("dialog");
+    taskPanelLayout.scrollTo(4_800);
+    expect(row.isConnected).toBe(true);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.activeElement).toBe(gear));
   });
 });

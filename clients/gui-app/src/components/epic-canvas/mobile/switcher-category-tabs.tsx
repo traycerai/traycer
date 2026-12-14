@@ -207,7 +207,7 @@ function SwitcherMoreMenu(props: {
             size="icon-touch"
             aria-label="More categories"
             data-testid="mobile-switcher-more"
-            className="min-h-[44px] min-w-[44px]"
+            className="min-h-[44px] min-w-11"
           >
             <MoreHorizontal className="size-4" />
           </Button>

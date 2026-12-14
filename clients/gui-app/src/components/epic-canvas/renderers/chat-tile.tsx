@@ -49,6 +49,7 @@ import {
   useDrawnOldHistory,
   courierHasMessages,
   useMarkCourierChatSeen,
+  type TileChatOwner,
 } from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
@@ -223,6 +224,7 @@ import {
 } from "@/components/chat/chat-pinned-todos";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
+import { dropHeldPersonReactions } from "@/components/courier/courier-held-reactions";
 import {
   courierReactionsEqual,
   pairCourierReactions,
@@ -231,6 +233,14 @@ import {
   CourierReactionsContext,
   type CourierReactionsValue,
 } from "@/components/courier/courier-reactions-context";
+import {
+  hostServesPersonReactions,
+  useHostServesPersonReactions,
+} from "@/components/courier/courier-reaction-gate";
+import {
+  personReactionContent,
+  type PersonReactionWrite,
+} from "@traycer/protocol/host/courier/person-reaction";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import {
   ChatQuoteJumpContext,
@@ -703,6 +713,16 @@ interface ChatTileSessionViewProps {
    * synthesized loaded and never waits.
    */
   readonly preContent: ChatTilePreContentFrame | null;
+}
+
+/**
+ * A published copy heads a thread only when its tile names both the computer
+ * and the person whose chat it is; an unnamed owner could be anyone's thread.
+ */
+function copyOwnerKnown(owner: TileChatOwner): boolean {
+  return (
+    owner.hostId !== null && owner.hostId.length > 0 && owner.userId !== null
+  );
 }
 
 /**
@@ -2976,12 +2996,15 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
               className="flex h-full min-h-0 flex-col"
               onPointerDownCapture={clearComposerHighlight}
             >
-              <CourierThreadHeader
-                taskId={view.currentEpicId}
-                chatId={view.node.id}
-                sessionHostId={hostId}
-                owner={tileChatOwner}
-              />
+              {props.isLiveSession || copyOwnerKnown(tileChatOwner) ? (
+                <CourierThreadHeader
+                  taskId={view.currentEpicId}
+                  chatId={view.node.id}
+                  sessionHostId={hostId}
+                  owner={tileChatOwner}
+                  instanceId={view.node.instanceId}
+                />
+              ) : null}
               {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
                * transcript root relies on `flex-1` from ITS immediate parent to
                * get a definite height (h-full on LegendList needs a real
@@ -4781,11 +4804,6 @@ function useChatTileSessionViewModel(
     [displayedMessages],
   );
   const reactions = useStableValue(pairedReactions, courierReactionsEqual);
-  const viewerUserId = profile === null ? null : profile.userId;
-  const reactionsValue = useMemo<CourierReactionsValue>(
-    () => ({ reactions, viewerUserId }),
-    [reactions, viewerUserId],
-  );
   // The same renderer policy: background events the agent let pass fold into
   // the newest card from their source, and the rows they leave behind are
   // omitted the same way. Their neighbours are proven against the window's
@@ -5738,6 +5756,78 @@ function useChatTileSessionViewModel(
       slashCatalog,
       submitThroughRebindGate,
     ],
+  );
+  // A person's reaction to a bot's bubble: a send with the same right to write
+  // as a typed one (`canSendNextStep`), whose content is the reaction
+  // (`personReactionContent`). Nothing of the composer rides on it: no restore
+  // copy (a failed reaction only takes its mark away, never fills the message
+  // box), no staged worktree pick, no attachments, and the chat's own settings
+  // rather than the composer's model pick. Never through the folder rebind a
+  // typed send may carry. While a turn runs it waits for its next safe point,
+  // as a typed Enter does.
+  //
+  // Only a host that handles reactions takes one: an older host would run the
+  // reaction as a typed message. The chat's own serving host, read again at
+  // the send in case its line moved since this render.
+  const reactionHostId = handle.servingHostId ?? chatHostId;
+  const servesReactions = useHostServesPersonReactions(reactionHostId);
+  const viewerUserId = profile === null ? null : profile.userId;
+  const sendReaction = useCallback(
+    (reaction: PersonReactionWrite): void => {
+      if (
+        !canSendNextStep ||
+        viewerUserId === null ||
+        chatSettingsSeed === null
+      ) {
+        return;
+      }
+      if (!hostServesPersonReactions(reactionHostId)) return;
+      const { activeTurn } = handle.store.getState();
+      chatActions.sendMessage({
+        content: personReactionContent(reaction),
+        sender: { type: "user", userId: viewerUserId },
+        settings: chatSettingsSeed,
+        attachments: [],
+        deliveryPolicy: activeTurn === null ? "auto" : "after_safe_point",
+        restore: null,
+      });
+    },
+    [
+      canSendNextStep,
+      chatActions,
+      chatSettingsSeed,
+      handle.store,
+      reactionHostId,
+      viewerUserId,
+    ],
+  );
+  // A reaction is never held: one of the viewer's the host parks in a paused
+  // queue (a Stop parks the person's queued prompts) is dropped, and its mark
+  // goes with it (`dropHeldPersonReactions`: once per item on each
+  // connection). Read from the store at the effect, so a cancel already sent
+  // is seen; the rendered queue only triggers it.
+  const heldReactionCancels = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (viewerUserId === null) return;
+    dropHeldPersonReactions(
+      handle.store.getState(),
+      viewerUserId,
+      heldReactionCancels.current,
+      chatActions.queueCancel,
+    );
+  }, [chatActions, handle.store, state.queue, viewerUserId]);
+  // Offered only where a press can send: the right to write on an open stream
+  // with a profile (`canSendNextStep`, through `chatTileCanAct`), a host that
+  // handles reactions, and the chat's settings already loaded.
+  const canReact =
+    canSendNextStep && servesReactions && chatSettingsSeed !== null;
+  const reactionsValue = useMemo<CourierReactionsValue>(
+    () => ({
+      reactions,
+      viewerUserId,
+      react: canReact ? sendReaction : null,
+    }),
+    [canReact, reactions, sendReaction, viewerUserId],
   );
   const nextStepActions = useMemo(
     () => ({

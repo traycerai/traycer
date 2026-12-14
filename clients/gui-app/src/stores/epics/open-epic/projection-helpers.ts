@@ -451,8 +451,21 @@ function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
     a.anchorMessageId === b.anchorMessageId &&
     a.anchorAt === b.anchorAt &&
     a.chatKind === b.chatKind &&
+    externalFactsEq(a.external, b.external) &&
     chatOldHistoryKey(a.oldHistory) === chatOldHistoryKey(b.oldHistory) &&
     a.description === b.description
+  );
+}
+
+function externalFactsEq(
+  a: ChatProjection["external"],
+  b: ChatProjection["external"],
+): boolean {
+  return (
+    a?.provider === b?.provider &&
+    a?.conversationId === b?.conversationId &&
+    a?.title === b?.title &&
+    a?.url === b?.url
   );
 }
 
@@ -700,6 +713,7 @@ export function chatProjectionFromRecord(
     pendingMove: record.pendingMove,
     appearance: record.appearance,
     threadOf: record.threadOf,
+    external: record.external,
     anchorMessageId: record.anchorMessageId,
     anchorAt: record.anchorAt,
     chatKind: record.chatKind,

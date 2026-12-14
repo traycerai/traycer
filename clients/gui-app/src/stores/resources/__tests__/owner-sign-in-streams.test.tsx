@@ -10,7 +10,10 @@ import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
+import {
+  recordStreamClientViewer,
+  StreamRuntimeContext,
+} from "@/lib/host/stream-runtime-context";
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { acquireSharedGlobalResourceStream } from "../shared-global-resource-stream";
 
@@ -61,6 +64,9 @@ it("settles resource and capability-gated chat subscriptions after owner sign-in
     initialBackoffMs: 10,
     maxBackoffMs: 1000,
   });
+  // Recorded where the app builds its stream client: the chat records mount
+  // subscribes only for a client whose viewer and generation are known.
+  recordStreamClientViewer(client, "user-a");
   const resourceStatus = vi.fn();
   function Resource(): null {
     useEffect(() => {

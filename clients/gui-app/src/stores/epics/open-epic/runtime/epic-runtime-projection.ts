@@ -502,6 +502,8 @@ export type PoolTaskUnserved = "lanes" | "task";
  */
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
+  /** Viewer generation whose full chat-record answer reached this worker. */
+  readonly externalFactsEpoch?: number | null;
   readonly poolTaskStatus:
     | "status-ready"
     | "failed"

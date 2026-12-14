@@ -669,7 +669,6 @@ vi.mock("@/hooks/composer/use-composer-dictation", async (importOriginal) => {
     useComposerDictation: (
       args: Parameters<typeof actual.useComposerDictation>[0],
     ) => {
-      if (mocks.dictation.real) return actual.useComposerDictation(args);
       const state = useSyncExternalStore(
         subscribe,
         () => mocks.dictation.state,
@@ -678,6 +677,7 @@ vi.mock("@/hooks/composer/use-composer-dictation", async (importOriginal) => {
         subscribe,
         () => mocks.dictation.sessionOpen,
       );
+      if (mocks.dictation.real) return actual.useComposerDictation(args);
       return {
         dictationControl:
           state === "idle"

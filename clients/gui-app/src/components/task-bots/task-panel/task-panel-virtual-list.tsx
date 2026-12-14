@@ -42,6 +42,12 @@ export interface PanelVirtualRow {
   readonly content: ReactNode;
 }
 
+/** A row the list has mounted, drawn at its place in the list. */
+export interface PanelMountedRow {
+  readonly key: string;
+  readonly node: ReactNode;
+}
+
 function measureRow(
   element: HTMLDivElement,
   entry: ResizeObserverEntry | undefined,
@@ -236,8 +242,17 @@ function insertionIndex(indexes: readonly number[], target: number): number {
 export function TaskPanelVirtualList(props: {
   readonly rows: readonly PanelVirtualRow[];
   readonly testId: string;
-  readonly canFocusRow: (key: string, cache: Map<string, boolean>) => boolean;
+  readonly canFocusRow: (key: string) => boolean;
   readonly revealActive: boolean;
+  /**
+   * Puts the mounted rows, in row order, inside the caller's own elements,
+   * such as a labelled region around a group's rows; `null` draws them as
+   * they are. Those elements must not be positioned: each row is placed
+   * against the list.
+   */
+  readonly arrange:
+    | ((rows: ReadonlyArray<PanelMountedRow>) => ReactNode)
+    | null;
 }): ReactNode {
   "use no memo";
   const { rows, canFocusRow } = props;
@@ -316,9 +331,8 @@ export function TaskPanelVirtualList(props: {
   }, [region, scroller]);
   const focusableIndexes = useMemo(() => {
     const indexes: number[] = [];
-    const cache = new Map<string, boolean>();
     for (let index = 0; index < rows.length; index += 1) {
-      if (canFocusRow(rows[index].key, cache)) indexes.push(index);
+      if (canFocusRow(rows[index].key)) indexes.push(index);
     }
     return indexes;
   }, [canFocusRow, rows]);
@@ -759,6 +773,20 @@ export function TaskPanelVirtualList(props: {
     virtualizer,
   ]);
 
+  const mounted = items.map((item) => ({
+    key: rows[item.index].key,
+    node: (
+      <VirtualPanelItem
+        key={item.key}
+        row={rows[item.index]}
+        index={item.index}
+        top={item.start - margin}
+        measure={virtualizer.measureElement}
+        pin={pins.pin}
+        onLostFocus={clearFocusedKey}
+      />
+    ),
+  }));
   return (
     <VirtualRowPinContext.Provider value={pins}>
       <div
@@ -783,17 +811,9 @@ export function TaskPanelVirtualList(props: {
         >
           <span data-panel-font-probe="" className="block h-[1rem] w-0" />
         </span>
-        {items.map((item) => (
-          <VirtualPanelItem
-            key={item.key}
-            row={rows[item.index]}
-            index={item.index}
-            top={item.start - margin}
-            measure={virtualizer.measureElement}
-            pin={pins.pin}
-            onLostFocus={clearFocusedKey}
-          />
-        ))}
+        {props.arrange === null
+          ? mounted.map((row) => row.node)
+          : props.arrange(mounted)}
       </div>
     </VirtualRowPinContext.Provider>
   );

@@ -154,6 +154,7 @@ export function HeaderFixture(): ReactNode {
               chatId="thread-header-thread"
               sessionHostId={HOST_ID}
               owner={{ hostId: HOST_ID, userId: OWNER_ID }}
+              instanceId="thread-header-tile"
             />
           </div>
           {REPLY ? (

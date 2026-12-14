@@ -41,6 +41,7 @@ import {
 } from "@/lib/sandboxes/chat-agent-sandboxes";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { useArrangementValue, useRegionValues } from "@/lib/layout-overrides";
 
 export interface ChatDockChrome {
@@ -141,6 +142,7 @@ function managedCommandFailed(status: ManagedCommandStatus): boolean {
  * per-tile reveal exists to avoid.
  */
 export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
+  const courierSkin = useCourierSkin();
   const dockRegionOrder = useArrangementValue("dock");
   const changedFilesValues = useRegionValues("changedFiles");
   const runningAgentsValues = useRegionValues("runningAgents");
@@ -290,11 +292,15 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   // Agents only. Replies other agents sent are queued messages, and the queue
   // is never a pill (G1-G2, staging round 4): the dock is handed the whole
   // queue, so counting them here too would be a second surface for one row.
-  const agentsChip = dockMemberFolded({
-    values: runningAgentsValues,
-    ghost: activeAgentsHotspot.ghost,
-    hasContent: input.activeAgentsVisible,
-  });
+  // Suppressed in the bots skin, where the working line's own worker chips
+  // stand in its place.
+  const agentsChip =
+    !courierSkin &&
+    dockMemberFolded({
+      values: runningAgentsValues,
+      ghost: activeAgentsHotspot.ghost,
+      hasContent: input.activeAgentsVisible,
+    });
   const backgroundChip = dockMemberFolded({
     values: backgroundValues,
     ghost: backgroundHotspot.ghost,
@@ -353,14 +359,19 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   // A section that EMPTIES while the chat is loaded is a real close, and the
   // memory goes with it: the user reverts every change, the pill goes away,
   // and the next turn's changes must not re-open a panel nobody asked for.
+  // `activeAgents` hidden by the bots skin clears immediately even before the
+  // snapshot settles, so it never holds the open slot while hidden.
+  const activeAgentsHiddenBySkin =
+    courierSkin && storedOpenSection === "activeAgents";
   useEffect(() => {
     if (storedOpenSection === null) return;
-    if (!input.snapshotLoaded) return;
+    if (!input.snapshotLoaded && !activeAgentsHiddenBySkin) return;
     if (openSectionPillPresent) return;
     closeOpenSection(chatKey);
   }, [
     storedOpenSection,
     input.snapshotLoaded,
+    activeAgentsHiddenBySkin,
     openSectionPillPresent,
     closeOpenSection,
     chatKey,

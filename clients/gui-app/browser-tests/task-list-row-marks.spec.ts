@@ -566,7 +566,9 @@ async function readName(row: Locator): Promise<NameReading> {
     if (textNode === null) throw new Error("the name has no text");
     const range = document.createRange();
     range.selectNodeContents(textNode);
-    const basis = Number.parseFloat(name.style.flexBasis);
+    const basis = Number.parseFloat(
+      name.style.getPropertyValue("--task-name-floor"),
+    );
     return {
       fit: marks.getAttribute("data-marks-fit"),
       slot: name.getBoundingClientRect().width,

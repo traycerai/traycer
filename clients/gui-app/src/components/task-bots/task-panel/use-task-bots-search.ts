@@ -25,6 +25,7 @@ import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
 import {
+  taskSearchIndex,
   taskSearchResults,
   type TaskSearchMessageSource,
   type TaskSearchResults,
@@ -121,39 +122,40 @@ export function useTaskBotsSearch(input: {
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const teammates = use(TeammateTaskBotsContext);
   const ownMatches = readyMatches(ownWords.status);
-  const results = useMemo(
+  // What the task holds, read once for every keystroke over it.
+  const index = useMemo(
     () =>
-      taskSearchResults({
-        query,
+      taskSearchIndex({
         chats,
         artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
         uncheckedChatIds,
         bots,
         teammates,
         showArchived,
-        // Read as the query changes: the row itself keeps its name live.
-        threadTitles: anchoredThreadTitles(
-          epicId,
-          sessionHostId,
-          chats,
-          chatsSlice,
-        ),
-        ownWords: ownMatches,
       }),
     [
       artifacts,
       bots,
       chats,
-      chatsSlice,
       deletedArtifacts,
-      uncheckedChatIds,
-      epicId,
-      ownMatches,
-      query,
-      sessionHostId,
       showArchived,
       teammates,
+      uncheckedChatIds,
     ],
+  );
+  const anchored = useMemo(
+    () => anchoredThreads(chats, chatsSlice),
+    [chats, chatsSlice],
+  );
+  const results = useMemo(
+    () =>
+      taskSearchResults(index, {
+        query,
+        // Read as the query changes: the row itself keeps its name live.
+        threadTitles: anchoredThreadTitles(epicId, sessionHostId, anchored),
+        ownWords: ownMatches,
+      }),
+    [anchored, epicId, index, ownMatches, query, sessionHostId],
   );
   const messages = useMemo(
     () => messageSearchOf(ownWords.status),
@@ -200,6 +202,34 @@ function messageSearchOf(
   }
 }
 
+interface AnchoredThread {
+  readonly threadId: string;
+  readonly bot: TaskChatRow | undefined;
+  readonly anchorMessageId: string;
+}
+
+/** The task's untitled threads that branched from a message, in task order. */
+function anchoredThreads(
+  chats: ReadonlyArray<TaskChatRow>,
+  slice: ChatsSlice,
+): ReadonlyArray<AnchoredThread> {
+  const threads: AnchoredThread[] = [];
+  const byId = new Map(chats.map((chat) => [chat.id, chat]));
+  for (const thread of chats) {
+    if (thread.title.length > 0 || thread.threadOf === null) continue;
+    const anchorMessageId = Object.hasOwn(slice.byId, thread.id)
+      ? (slice.byId[thread.id].anchorMessageId ?? "")
+      : "";
+    if (anchorMessageId.length === 0) continue;
+    threads.push({
+      threadId: thread.id,
+      bot: byId.get(thread.threadOf),
+      anchorMessageId,
+    });
+  }
+  return threads;
+}
+
 /**
  * The names of the task's untitled threads that branched from a message, as
  * their rows name them: from the message's text while its bot's chat is open
@@ -208,18 +238,10 @@ function messageSearchOf(
 function anchoredThreadTitles(
   epicId: string,
   sessionHostId: string,
-  chats: ReadonlyArray<TaskChatRow>,
-  slice: ChatsSlice,
+  threads: ReadonlyArray<AnchoredThread>,
 ): ReadonlyMap<string, string> {
   const titles = new Map<string, string>();
-  const byId = new Map(chats.map((chat) => [chat.id, chat]));
-  for (const thread of chats) {
-    if (thread.title.length > 0 || thread.threadOf === null) continue;
-    const anchorMessageId = Object.hasOwn(slice.byId, thread.id)
-      ? (slice.byId[thread.id].anchorMessageId ?? "")
-      : "";
-    if (anchorMessageId.length === 0) continue;
-    const bot = byId.get(thread.threadOf);
+  for (const { threadId, bot, anchorMessageId } of threads) {
     const handle =
       bot === undefined
         ? null
@@ -232,7 +254,7 @@ function anchoredThreadTitles(
       handle === null
         ? null
         : anchorTextIn(handle.store.getState().messages, anchorMessageId);
-    titles.set(thread.id, threadDisplayTitle("", anchorText));
+    titles.set(threadId, threadDisplayTitle("", anchorText));
   }
   return titles;
 }

@@ -8,6 +8,7 @@ import type {
   ChatRequestSecret,
   ChatRequestSettlement,
   ChatRequestStamp,
+  ExternalReplyStamp,
   InterviewAnswer,
   InterviewQuestion,
   InterviewQuestionOption,
@@ -153,6 +154,8 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
     quotedPersonMessage: undefined,
     personReaction: undefined,
     request: null,
+    externalReply: undefined,
+    connectorProposal: undefined,
   };
   return copy;
 }
@@ -226,6 +229,10 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
       payload === "send" && quoted !== undefined
         ? quotedMessageCopy(quoted)
         : undefined,
+    externalReply:
+      payload === "send" && block.externalReply !== undefined
+        ? externalReplyCopy(block.externalReply)
+        : undefined,
     request:
       payload === "request" && request !== null
         ? requestStampCopy(request)
@@ -284,6 +291,15 @@ function quotedMessageCopy(
     messageId: quoted.messageId,
     text: quoted.text,
     senderUserId: quoted.senderUserId,
+  };
+  return copy;
+}
+
+/** The reply status the app draws on a send to the person. */
+function externalReplyCopy(stamp: ExternalReplyStamp): ExternalReplyStamp {
+  const copy: Every<ExternalReplyStamp> = {
+    sendId: stamp.sendId,
+    status: stamp.status,
   };
   return copy;
 }
@@ -1080,6 +1096,7 @@ export function noticeCopy(
     text: "",
     providerNotice: noticeFields,
     browserSession: undefined,
+    externalReply: undefined,
   };
   return copy;
 }

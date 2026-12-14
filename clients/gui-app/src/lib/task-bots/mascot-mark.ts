@@ -1055,6 +1055,19 @@ export function mascotFills(
   );
 }
 
+/**
+ * The small 7×7 mascot grid in `pose`, each cell its CSS colour or `null` for
+ * none: the same pixels `drawMascotMark` draws at 14px/16px (2px per cell).
+ */
+export function smallMascotFills(
+  look: MascotLook,
+  pose: MascotPose,
+): ReadonlyArray<ReadonlyArray<string | null>> {
+  return smallMascotCells(look, pose).map((row) =>
+    row.map((tone) => (tone === null ? null : fillOf(tone, look))),
+  );
+}
+
 /** The avatar sizes a mascot is drawn at, in CSS pixels. */
 export type MascotMarkSize = 14 | 16 | 24 | 32 | 40 | 64;
 

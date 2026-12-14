@@ -2,17 +2,18 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
-import type {
-  CourierQuotedMessage,
-  CourierReply,
-} from "@/stores/courier/courier-reply-store";
+import {
+  COURIER_REPLY_TO_ATTR,
+  leadingReplyQuote,
+  type CourierReplyQuote,
+} from "@traycer/protocol/host/courier/reply-quote";
+import {
+  markdownToPlainText,
+  markdownToPlainTextBlocks,
+} from "@/lib/markdown/markdown-to-plain-text";
+import type { CourierReply } from "@/stores/courier/courier-reply-store";
 
-/**
- * The blockquote attr naming the message a reply answers. Stored with the
- * message as sent; a renderer that does not know it draws the quote as it
- * always has, and an editor that loads the message drops it.
- */
-export const COURIER_REPLY_TO_ATTR = "courierReplyTo";
+export type { CourierReplyQuote };
 
 /** Who a reply to the viewer's own message names. */
 export const COURIER_PERSON_REPLY_AUTHOR = "You";
@@ -38,19 +39,50 @@ export function courierPersonName(
     : name;
 }
 
-/** A reply's quote, read back from the message the person sent with it. */
-export interface CourierReplyQuote {
-  /** Who wrote the message it answers, as the reply named them. */
-  readonly author: string;
-  /** That message's text, line by line, as the reply quoted it. */
-  readonly lines: ReadonlyArray<string>;
-  /**
-   * The message it answers by id; `null` for a reply sent before replies
-   * named it, found again only by its text.
-   */
-  readonly quoted: CourierQuotedMessage | null;
-  /** The message without its quote: what the person wrote. */
-  readonly rest: JsonContent;
+/**
+ * The message being replied to, on one line, as the bar above the message box
+ * shows it: a bot's message as the text a reader sees of its markdown, a
+ * person's as they wrote it, since a person's message is plain text. The reply
+ * still quotes the message as written.
+ */
+export function courierReplyExcerpt(reply: CourierReply): string {
+  return oneLine(
+    reply.quoted.kind === "block"
+      ? markdownToPlainText(reply.text)
+      : reply.text,
+  );
+}
+
+/**
+ * The first line of the message a reply's quote holds, as its strip shows it:
+ * a bot's message's first paragraph, heading, list item or other block as a
+ * reader sees it, a person's first line as they wrote it. The quote's own
+ * lines stay as written, for finding the message it answers.
+ */
+export function courierReplyQuoteFirstBlock(quote: CourierReplyQuote): string {
+  if (!quotesBotMessage(quote)) {
+    return quote.lines.find((line) => line.trim().length > 0) ?? "";
+  }
+  return (
+    markdownToPlainTextBlocks(quote.lines.join("\n"))
+      .map(oneLine)
+      .find((block) => block.length > 0) ?? ""
+  );
+}
+
+/**
+ * Whether a quote answers a bot's message, whose text is markdown: one whose
+ * id names a send's block, or, for a reply sent before replies named the
+ * message, one whose author is not the person (`courierReplyQuoteOf` reads
+ * such a quote only when it names the chat's bot or the person).
+ */
+function quotesBotMessage(quote: CourierReplyQuote): boolean {
+  if (quote.quoted !== null) return quote.quoted.kind === "block";
+  return quote.author !== COURIER_PERSON_REPLY_AUTHOR;
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -96,38 +128,6 @@ export function courierReplyQuoteOf(
     return null;
   }
   return quote;
-}
-
-/**
- * The blockquote a message leads with, read as a reply's quote whether or not
- * it carries the id of the message it answers; `null` where it leads with
- * anything else.
- */
-function leadingReplyQuote(
-  content: JsonContent | null,
-): CourierReplyQuote | null {
-  if (content === null) return null;
-  const nodes = content.content ?? [];
-  if (nodes.length === 0 || nodes[0].type !== "blockquote") return null;
-  const first = nodes[0];
-  const [heading, ...body] = first.content ?? [];
-  const author = boldAuthorOf(heading);
-  if (author === null) return null;
-  const lines: string[] = [];
-  for (const node of body) {
-    if (node.type !== "paragraph") return null;
-    lines.push(
-      (node.content ?? [])
-        .map((inline) => (inline.type === "text" ? (inline.text ?? "") : ""))
-        .join(""),
-    );
-  }
-  return {
-    author,
-    lines,
-    quoted: quotedMessageOf(first.attrs?.[COURIER_REPLY_TO_ATTR]),
-    rest: { ...content, content: nodes.slice(1) },
-  };
 }
 
 /**
@@ -239,36 +239,4 @@ export function courierReplyQuoteAuthor(
     return quote.author;
   }
   return COURIER_TEAMMATE_REPLY_AUTHOR;
-}
-
-/** The stored attr as a quoted message, or `null` for none or one unreadable. */
-function quotedMessageOf(value: unknown): CourierQuotedMessage | null {
-  if (typeof value !== "object" || value === null || !("kind" in value)) {
-    return null;
-  }
-  if (value.kind === "block" && "blockId" in value) {
-    const { blockId } = value;
-    return typeof blockId === "string" && blockId.length > 0
-      ? { kind: "block", blockId }
-      : null;
-  }
-  if (value.kind === "message" && "messageId" in value) {
-    const { messageId } = value;
-    return typeof messageId === "string" && messageId.length > 0
-      ? { kind: "message", messageId }
-      : null;
-  }
-  return null;
-}
-
-/** A paragraph holding one bold text and nothing else: the quote's author. */
-function boldAuthorOf(node: JsonContent | undefined): string | null {
-  if (node?.type !== "paragraph") return null;
-  const inlines = node.content ?? [];
-  if (inlines.length !== 1) return null;
-  const [inline] = inlines;
-  const bold = inline.marks?.some((mark) => mark.type === "bold") === true;
-  if (inline.type !== "text" || !bold) return null;
-  const text = inline.text ?? "";
-  return text.length === 0 ? null : text;
 }

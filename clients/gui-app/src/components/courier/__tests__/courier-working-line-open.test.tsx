@@ -45,7 +45,7 @@ function View(): string {
 }
 
 function Probe() {
-  const open = useWorkingAgentsOpen(BOT_ID);
+  const open = useWorkingAgentsOpen(EPIC_ID, BOT_ID);
   return (
     <>
       <output data-testid="view">
@@ -79,7 +79,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   coolAllEpics();
-  setWorkingAgentsOpen(BOT_ID, false);
+  setWorkingAgentsOpen(EPIC_ID, BOT_ID, false);
 });
 
 describe("a press on an agent in the working list", () => {
@@ -112,7 +112,7 @@ describe("a press on an agent in the working list", () => {
       name: "Bot",
       hostId: TEST_HOST_ID,
     });
-    setWorkingAgentsOpen(BOT_ID, true);
+    setWorkingAgentsOpen(EPIC_ID, BOT_ID, true);
     render(
       <TooltipProvider>
         <EpicSessionContext value={handle}>

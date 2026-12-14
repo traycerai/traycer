@@ -23,6 +23,7 @@ import type {
   CredentialVersion,
   SpendScopeKey,
 } from "@traycer/protocol/host/provider-credential-home-schemas";
+import type { ConnectorServiceActionSnapshot } from "@traycer/protocol/environment/connector-installs";
 import {
   ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
@@ -444,6 +445,24 @@ function credentialBody(
   }
 }
 
+/** The combined row's catalogue and the snapshot that row rendered. Never built here. */
+export interface RenderedMcpServerFence {
+  readonly catalogueId: string;
+  readonly actionSnapshot: ConnectorServiceActionSnapshot;
+}
+
+function withRenderedFence(
+  body: Record<string, unknown>,
+  fence: RenderedMcpServerFence | null,
+): Record<string, unknown> {
+  if (fence === null) return body;
+  return {
+    ...body,
+    catalogueId: fence.catalogueId,
+    actionSnapshot: fence.actionSnapshot,
+  };
+}
+
 /** `offFor` omitted when empty, as released hosts parse it. */
 function mcpServerItemValue(
   mcpServerId: string,
@@ -524,6 +543,7 @@ export async function putConfigurationMcpServer(
   cloud: EnvironmentCloud,
   request: EnvironmentConfigurationMcpServerPutRequestV11,
   seenItemRevision: number | null,
+  fence: RenderedMcpServerFence | null,
 ): Promise<EnvironmentConfigurationMcpServerPutResponseV11> {
   const { environmentId, serverId, credential, offFor, ...body } = request;
   // The broker binds a credential to an http destination; a stdio server has none.
@@ -552,10 +572,7 @@ export async function putConfigurationMcpServer(
     // One request: authn writes the row, its item and a rename's old key in one commit.
     // A server switched off has no item and stays off: only its row is written.
     const { toolToggles, ...definition } = body;
-    const answer = await sendSettings(
-      cloud,
-      "PATCH",
-      `${path}/mcp-servers/${encodeURIComponent(serverId)}`,
+    const released =
       held === undefined
         ? { ...definition, ...credentialBody(credential, false) }
         : {
@@ -570,7 +587,12 @@ export async function putConfigurationMcpServer(
                   ? null
                   : { key: held.key, revision: held.revision },
             },
-          },
+          };
+    const answer = await sendSettings(
+      cloud,
+      "PATCH",
+      `${path}/mcp-servers/${encodeURIComponent(serverId)}`,
+      withRenderedFence(released, fence),
     );
     if (answer.status === 403) {
       return { outcome: "forbidden", reason: null, serverId: null };
@@ -591,10 +613,12 @@ export async function putConfigurationMcpServer(
       serverId: parseSettings(answer, authnMcpServerResponseSchema).server.id,
     };
   }
-  const answer = await sendSettings(cloud, "POST", `${path}/mcp-servers`, {
-    ...body,
-    ...credentialBody(credential, true),
-  });
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${path}/mcp-servers`,
+    withRenderedFence({ ...body, ...credentialBody(credential, true) }, fence),
+  );
   const written = mutationOutcome(answer);
   if (written.outcome !== "saved") return { ...written, serverId: null };
   const saved = parseSettings(answer, authnMcpServerResponseSchema).server;
@@ -645,18 +669,25 @@ export async function connectConfigurationMcpServer(
   cloud: EnvironmentCloud,
   environmentId: string,
   serverId: string,
+  fence: RenderedMcpServerFence | null,
 ): Promise<{ authorizationUrl: string | null; reason: string | null }> {
   const answer = await sendSettings(
     cloud,
     "POST",
     `${environmentPath(environmentId)}/mcp-servers/${encodeURIComponent(serverId)}/connect`,
-    null,
+    fence === null
+      ? null
+      : {
+          catalogueId: fence.catalogueId,
+          actionSnapshot: fence.actionSnapshot,
+        },
   );
   if (answer.status === 409) {
     const reason = errorBodyCode(answer.body);
     if (
       reason === "connector_credential_conflict" ||
-      reason === "oauth_client_unconfigured"
+      reason === "oauth_client_unconfigured" ||
+      reason === "revision_conflict"
     ) {
       return { authorizationUrl: null, reason };
     }
@@ -675,24 +706,28 @@ export async function createConfigurationOAuthMcpServer(
   name: string,
   url: string,
   catalogueId: string,
+  fence: RenderedMcpServerFence | null,
 ): Promise<EnvironmentConfigurationMcpServerPutResponseV11> {
   const answer = await sendSettings(
     cloud,
     "POST",
     `${environmentPath(environmentId)}/mcp-servers`,
-    {
-      name,
-      transport: "http",
-      url,
-      command: null,
-      args: [],
-      env: [],
-      toolToggles: {},
-      pat: null,
-      customHeaders: null,
-      oauth: true,
-      catalogueId,
-    },
+    withRenderedFence(
+      {
+        name,
+        transport: "http",
+        url,
+        command: null,
+        args: [],
+        env: [],
+        toolToggles: {},
+        pat: null,
+        customHeaders: null,
+        oauth: true,
+        catalogueId,
+      },
+      fence,
+    ),
   );
   const result = mutationOutcome(answer);
   if (result.outcome !== "saved") return { ...result, serverId: null };
@@ -706,13 +741,19 @@ export async function disconnectConfigurationMcpServer(
   cloud: EnvironmentCloud,
   environmentId: string,
   serverId: string,
+  fence: RenderedMcpServerFence | null,
 ): Promise<void> {
   parseSettings(
     await sendSettings(
       cloud,
       "POST",
       `${environmentPath(environmentId)}/mcp-servers/${encodeURIComponent(serverId)}/disconnect`,
-      null,
+      fence === null
+        ? null
+        : {
+            catalogueId: fence.catalogueId,
+            actionSnapshot: fence.actionSnapshot,
+          },
     ),
     authnMcpServerResponseSchema,
   );
@@ -721,8 +762,25 @@ export async function disconnectConfigurationMcpServer(
 export async function deleteConfigurationMcpServer(
   cloud: EnvironmentCloud,
   request: z.infer<typeof environmentConfigurationMcpServerDeleteRequestSchema>,
+  fence: RenderedMcpServerFence | null,
 ): Promise<EnvironmentConfigurationWriteResponse> {
   const path = environmentPath(request.environmentId);
+  if (fence !== null) {
+    const guarded = await sendSettings(
+      cloud,
+      "DELETE",
+      `${path}/mcp-servers/${encodeURIComponent(request.serverId)}`,
+      {
+        catalogueId: fence.catalogueId,
+        actionSnapshot: fence.actionSnapshot,
+      },
+    );
+    const guardedOutcome = mutationOutcome(guarded);
+    if (guardedOutcome.outcome === "saved") {
+      parseSettings(guarded, authnMcpServerDeleteResponseSchema);
+    }
+    return guardedOutcome;
+  }
   const items = await readMcpServerItems(cloud, request.environmentId);
   // The item first: its removal retires the server on every host.
   for (const item of items.filter(
@@ -751,11 +809,17 @@ export async function deleteConfigurationMcpServer(
   return outcome;
 }
 
+/**
+ * A server's Enabled switch. Switching a catalogue row off carries the fence
+ * its combined row rendered: the server PATCH answers first, so a refused
+ * fence returns before the item is touched.
+ */
 export async function setConfigurationMcpServerEnabled(
   cloud: EnvironmentCloud,
   request: z.infer<
     typeof environmentConfigurationMcpServerSetEnabledRequestSchema
   >,
+  fence: RenderedMcpServerFence | null,
 ): Promise<EnvironmentConfigurationWriteResponse> {
   const path = environmentPath(request.environmentId);
   const items = await readMcpServerItems(cloud, request.environmentId);
@@ -768,7 +832,7 @@ export async function setConfigurationMcpServerEnabled(
         cloud,
         "PATCH",
         `${path}/mcp-servers/${encodeURIComponent(request.serverId)}`,
-        { toolToggles: held.toolToggles },
+        withRenderedFence({ toolToggles: held.toolToggles }, fence),
       ),
     );
     if (kept.outcome !== "saved") return kept;

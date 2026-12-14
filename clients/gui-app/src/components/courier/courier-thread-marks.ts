@@ -165,6 +165,14 @@ function isPersonBubble(message: ChatMessage): boolean {
   );
 }
 
+/**
+ * The time a person bubble shows: an external message's vendor time, else
+ * its row time. The row time alone orders it and moves the floor.
+ */
+function personBubbleTime(message: ChatMessage): number {
+  return message.externalMessage?.occurredAt ?? rowTime(message);
+}
+
 /** Writes a bubble's time, unless the instant names none. */
 function placeTime(
   times: Map<string, CourierBubbleTime>,
@@ -490,7 +498,7 @@ export function courierThreadMarks(
       marks,
     );
     if (isPersonBubble(message)) {
-      placeTime(marks.personBubbleTime, message.id, at);
+      placeTime(marks.personBubbleTime, message.id, personBubbleTime(message));
     }
   }
   closeRun(walk.run, marks);
