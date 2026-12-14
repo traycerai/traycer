@@ -135,7 +135,9 @@ describe("providerRailStateWord", () => {
   });
 
   it("says local sign-in for a signed-in terminal login, but never for Traycer", () => {
-    expect(providerRailStateWord(state({ auth: SIGNED_IN }))).toBe("local sign-in");
+    expect(providerRailStateWord(state({ auth: SIGNED_IN }))).toBe(
+      "local sign-in",
+    );
     expect(
       providerRailStateWord(state({ providerId: "traycer", auth: SIGNED_IN })),
     ).toBeNull();
