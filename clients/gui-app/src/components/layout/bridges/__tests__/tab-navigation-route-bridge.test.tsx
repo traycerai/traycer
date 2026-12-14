@@ -1,5 +1,13 @@
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type {
   NavigateOptions,
   UseNavigateResult,
@@ -18,6 +26,8 @@ import { withOverlayCleared } from "@/lib/system-tab-overlay-search";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
+import * as preferenceStorage from "@/lib/persist/preference-storage";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface HistoryObserverInput {
   readonly location: {
@@ -59,6 +69,7 @@ const testState = vi.hoisted(() => ({
   routerSubscribers: [] as Array<() => void>,
   subscriber: null as ((input: HistoryObserverInput) => void) | null,
   replaceCalls: [] as Array<ReplaceCall>,
+  onReplace: null as (() => void) | null,
   blockerRegistered: false,
   /** The entry the fake history stands on, which `replace` moves. */
   historyLocation: { href: "/live", state: { __TSR_index: 0 } },
@@ -116,6 +127,7 @@ vi.mock("@tanstack/react-router", () => ({
       ): void => {
         const ignoreBlocker = navigateOpts?.ignoreBlocker ?? false;
         testState.replaceCalls.push({ path, ignoreBlocker });
+        testState.onReplace?.();
         testState.historyLocation = { href: path, state: { __TSR_index: 0 } };
         const notify = (): void => {
           testState.subscriber?.({
@@ -143,6 +155,7 @@ beforeEach(() => {
   testState.routerSubscribers = [];
   testState.subscriber = null;
   testState.replaceCalls = [];
+  testState.onReplace = null;
   testState.blockerRegistered = false;
   testState.historyLocation = { href: "/live", state: { __TSR_index: 0 } };
   testState.navigate.mockClear();
@@ -434,7 +447,7 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
     ]);
   });
 
-  it.each(["Clear", "row close or move", "lost main agreement"] as const)(
+  it.each(["row removal", "row close or move", "lost main agreement"] as const)(
     "drops a revoked draft restore while router settlement is pending after %s, keeping the non-draft fallback",
     async (cause) => {
       DesktopTabsPersistence.clearDesktopTabsPersistence();
@@ -508,6 +521,86 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
         `/draft/${draftId}`,
       );
       DesktopTabsPersistence.clearDesktopTabsPersistence();
+    },
+  );
+
+  it.each([
+    { clearLands: false, restored: "/draft/fenced-draft-restore" },
+    { clearLands: true, restored: "/settings/general" },
+  ])(
+    "restores a main-agreed draft route at router settlement only while no Clear has landed (Clear lands: $clearLands)",
+    async ({ clearLands, restored }) => {
+      const accountId = "fence-account";
+      const signedOut = useAuthStore.getState();
+      onTestFinished(() => useAuthStore.setState(signedOut, true));
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: accountId, userName: accountId, email: "a@example.com" },
+          { userId: accountId, username: accountId },
+          [],
+        );
+      let clearRevision = 0;
+      vi.spyOn(preferenceStorage, "desktopWriteAdmission").mockReturnValue({
+        admissionId: 41,
+        accountId,
+        clearRevision: 0,
+      });
+      vi.spyOn(
+        preferenceStorage,
+        "currentDesktopClearRevision",
+      ).mockImplementation(() => clearRevision);
+      vi.spyOn(preferenceStorage, "boundAccountPreferences").mockReturnValue({
+        accountId,
+        legacyEmail: null,
+      });
+      vi.spyOn(
+        preferenceStorage,
+        "installedAccountPreferences",
+      ).mockReturnValue(accountId);
+      testState.routerStatus = "pending";
+      const draftId = "fenced-draft-restore";
+      useLandingDraftStore.getState().createDraftWithId(draftId, null);
+      const initial = pendingSettingsSnapshot();
+      DesktopTabsPersistence.hydrateDesktopTabs(initial, true, null);
+      DesktopTabsPersistence.observeDesktopLandingRoute(initial);
+      const { rerender } = render(<TabNavigationRouteBridge />);
+      const admitted = {
+        ...initial,
+        landingRoutePending: false,
+        landingAdmissionId: 41,
+        landingClearRevision: 0,
+        landingDrafts: [
+          {
+            id: draftId,
+            content: { type: "doc" as const },
+            selection: null,
+            lastTouchedAt: 1,
+            settings: null,
+            workspace: null,
+            closed: null,
+          },
+        ],
+        activeLandingDraftId: draftId,
+        activeRoute: `/draft/${draftId}`,
+      };
+      act(() => {
+        DesktopTabsPersistence.hydrateDesktopTabs(admitted, true, null);
+        DesktopTabsPersistence.observeDesktopLandingRoute(admitted);
+      });
+      rerender(<TabNavigationRouteBridge />);
+
+      if (clearLands) clearRevision = 1;
+      expect(testState.replaceCalls).toEqual([]);
+      const replaced = Promise.withResolvers<void>();
+      testState.onReplace = replaced.resolve;
+      act(() => {
+        settleRouter();
+      });
+      await replaced.promise;
+      expect(testState.replaceCalls).toEqual([
+        { path: restored, ignoreBlocker: true },
+      ]);
     },
   );
 
