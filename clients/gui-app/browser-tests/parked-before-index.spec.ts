@@ -58,11 +58,16 @@ async function jumpState(page: Page): Promise<JumpLandingState> {
   return page.evaluate(() => window.__jumpLandingReview.state());
 }
 
+interface IssuedJump {
+  readonly targetOrdinal: number;
+  readonly beforeIndexHeight: number;
+}
+
 async function issueHeldJump(
   page: Page,
   target: string,
   priorOffset: number,
-): Promise<number> {
+): Promise<IssuedJump> {
   const targetOrdinal = await page.evaluate((target) => {
     const probe = window.__chatScrollProbe;
     const ordinal = probe.ordinalOf(target);
@@ -88,13 +93,61 @@ async function issueHeldJump(
   const issued = await jumpState(page);
   expect(issued.reports).toEqual([]);
   expect(issued.heldOrdinal).toBe(targetOrdinal);
-  expect(issued.geometry?.scrollTop).toBe(priorOffset);
-  return targetOrdinal;
+  const geometry = issued.geometry;
+  if (geometry === null) throw new Error("Missing issued jump geometry");
+  expect(geometry.scrollTop).toBe(priorOffset);
+  return { targetOrdinal, beforeIndexHeight: geometry.scrollHeight };
 }
 
-interface IssuedJumpControl {
+async function waitForMeasuredJumpEnd(
+  page: Page,
+  beforeIndexHeight: number,
+): Promise<JumpLandingState> {
+  const previous = await page.evaluateHandle(() => ({
+    scrollHeight: 0,
+    clientHeight: 0,
+  }));
+  try {
+    const ready = await page.waitForFunction(
+      ({ beforeIndexHeight, previous }) => {
+        const measured = window.__jumpLandingReview.state();
+        const geometry = measured.geometry;
+        const stableExtent =
+          geometry !== null &&
+          geometry.scrollHeight === previous.scrollHeight &&
+          geometry.clientHeight === previous.clientHeight;
+        previous.scrollHeight = geometry?.scrollHeight ?? 0;
+        previous.clientHeight = geometry?.clientHeight ?? 0;
+        // Finishing the index expands the partial list in this fixture. Its
+        // store can report completion before the list commits that layout.
+        if (
+          geometry === null ||
+          geometry.scrollHeight === beforeIndexHeight ||
+          geometry.clientHeight === 0
+        )
+          return null;
+        const end = geometry.scrollHeight - geometry.clientHeight;
+        if (stableExtent && end - geometry.scrollTop <= 1) return measured;
+        const node = document.querySelector(
+          '[data-testid="chat-messages-scroll"]',
+        );
+        if (node instanceof HTMLElement) node.scrollTop = end;
+        return null;
+      },
+      { beforeIndexHeight, previous },
+      { polling: "raf", timeout: 10_000 },
+    );
+    const measured = await ready.jsonValue();
+    await ready.dispose();
+    if (measured === null) throw new Error("Missing measured jump position");
+    return measured;
+  } finally {
+    await previous.dispose();
+  }
+}
+
+interface IssuedJumpControl extends IssuedJump {
   readonly target: string;
-  readonly targetOrdinal: number;
   readonly navigations: readonly string[];
   readonly passiveGrants: readonly string[];
   readonly explicitEnd: readonly string[];
@@ -106,37 +159,17 @@ async function checkJumpLanding(
   {
     target,
     targetOrdinal,
+    beforeIndexHeight,
     navigations,
     passiveGrants,
     explicitEnd,
   }: IssuedJumpControl,
 ): Promise<void> {
-  // An index completion can change the absolute offset of every row.
-  // Reproduce a strict-bottom geometry report while the jump is issued
-  // and its physical command has yet to run.
-  const readerMoves = await page.evaluate(() => {
-    const node = document.querySelector('[data-testid="chat-messages-scroll"]');
-    if (!(node instanceof HTMLElement)) throw new Error("Missing viewport");
-    node.scrollTop = node.scrollHeight - node.clientHeight;
-    return window.__jumpLandingReview.state().readerMoves;
-  });
-  await page.waitForFunction(
-    () => {
-      const node = document.querySelector(
-        '[data-testid="chat-messages-scroll"]',
-      );
-      if (!(node instanceof HTMLElement)) return false;
-      node.scrollTop = node.scrollHeight - node.clientHeight;
-      const geometry = window.__chatScrollProbe.geometry();
-      return (
-        geometry !== null &&
-        geometry.scrollHeight - geometry.clientHeight - geometry.scrollTop <= 1
-      );
-    },
-    undefined,
-    { timeout: 10_000 },
-  );
-  const beforeLanding = await jumpState(page);
+  const beforeLanding = await waitForMeasuredJumpEnd(page, beforeIndexHeight);
+  const before = beforeLanding.geometry;
+  if (before === null) throw new Error("Missing measured viewport");
+  const beforeFromEnd =
+    before.scrollHeight - before.clientHeight - before.scrollTop;
   expect(beforeLanding.reports).toEqual([]);
   expect(beforeLanding.heldOrdinal).toBe(targetOrdinal);
   expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
@@ -159,6 +192,7 @@ async function checkJumpLanding(
     const jump = window.__jumpLandingReview;
     return jump.state().reports.length > 0;
   });
+  const after = await settle(page, 20);
   const result = await jumpState(page);
   expect(result.reports).toEqual([
     {
@@ -168,7 +202,6 @@ async function checkJumpLanding(
     },
   ]);
   expect(result.heldOrdinal).toBeNull();
-  const after = await settle(page, 20);
   expect(navigations).toHaveLength(0);
   expect(passiveGrants).toHaveLength(0);
   if (action === "explicit-end") {
@@ -178,11 +211,12 @@ async function checkJumpLanding(
   } else {
     expect(explicitEnd).toHaveLength(0);
     expect(after.mode).toBe("free-scrolling");
-    expect(after.fromEnd).toBeGreaterThan(100);
+    expect(after.fromEnd - beforeFromEnd).toBeGreaterThan(100);
     const targetAt = await page.evaluate((target) => {
       const probe = window.__chatScrollProbe;
       return {
         top: probe.rowTop(target),
+        height: probe.rowHeight?.(target)?.height ?? null,
         placeholder: probe.isPlaceholder(target),
       };
     }, target);
@@ -190,12 +224,14 @@ async function checkJumpLanding(
       expect(targetAt.placeholder).toBe(false);
       expect(targetAt.top).toBeCloseTo(PICK_OFFSET_PX, 0);
     } else {
+      expect(result.readerMoves).toBeGreaterThan(beforeLanding.readerMoves);
+      // LegendList may leave the cancelled row mounted outside the viewport.
+      const { top, height } = targetAt;
       expect(
-        await page.evaluate(
-          () => window.__jumpLandingReview.state().readerMoves,
-        ),
-      ).toBeGreaterThan(readerMoves);
-      expect(targetAt.top).toBeNull();
+        top === null ||
+          top >= after.clientHeight ||
+          (height !== null && top + height <= 0),
+      ).toBe(true);
     }
   }
 }
@@ -350,7 +386,7 @@ for (const action of [
         () => window.__chatScrollProbe.pendingRestore() === null,
       );
     }
-    const targetOrdinal = isIssuedJump(action)
+    const issuedJump = isIssuedJump(action)
       ? await issueHeldJump(page, target, afterAbsence.scrollTop)
       : null;
     await page.evaluate(() => {
@@ -363,10 +399,10 @@ for (const action of [
     await page.waitForFunction(
       () => window.__chatScrollProbe.windowState()?.skeletonComplete === true,
     );
-    if (isIssuedJump(action) && targetOrdinal !== null) {
+    if (isIssuedJump(action) && issuedJump !== null) {
       await checkJumpLanding(page, action, {
         target,
-        targetOrdinal,
+        ...issuedJump,
         navigations,
         passiveGrants,
         explicitEnd,
