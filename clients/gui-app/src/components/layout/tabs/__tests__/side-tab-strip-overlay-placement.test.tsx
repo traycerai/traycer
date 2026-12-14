@@ -399,6 +399,7 @@ describe("<SideTabStrip /> real overlay placement, right edge (D7)", () => {
 });
 
 const ALPHA: TabRef = { kind: "epic", id: "e-alpha" };
+const BETA: TabRef = { kind: "epic", id: "e-beta" };
 
 /** One open task, so the strip has a real row to hover. */
 function openAlphaTab(): void {
@@ -410,6 +411,25 @@ function openAlphaTab(): void {
     items: [{ kind: "tab", id: tabItemId(ALPHA), ref: ALPHA }],
     activeItemId: tabItemId(ALPHA),
     stripOrder: [ALPHA],
+    systemTabs: { history: null, settings: null },
+  });
+}
+
+function openAlphaAndBetaTabs(): void {
+  useEpicCanvasStore
+    .getState()
+    .seedEpic(ALPHA.id, { tabId: ALPHA.id, name: "Alpha" }, []);
+  useEpicCanvasStore
+    .getState()
+    .seedEpic(BETA.id, { tabId: BETA.id, name: "Beta" }, []);
+  useTabsStore.setState({
+    version: 2,
+    items: [
+      { kind: "tab", id: tabItemId(ALPHA), ref: ALPHA },
+      { kind: "tab", id: tabItemId(BETA), ref: BETA },
+    ],
+    activeItemId: tabItemId(ALPHA),
+    stripOrder: [ALPHA, BETA],
     systemTabs: { history: null, settings: null },
   });
 }
@@ -668,6 +688,87 @@ describe("<SideTabStrip /> hover card and top-block label delays", () => {
     });
     const card = screen.getByTestId("side-tab-hover-card");
     expect(card.textContent).toBe("Home");
+  });
+
+  it("waits 500 ms again on another row after closing the row whose card was open", async () => {
+    openAlphaAndBetaTabs();
+    renderHarness(
+      <WindowsBridgeContext.Provider
+        value={{ bridge: null, hasHydrated: true }}
+      >
+        <SideTabStrip edge="left" ownsTitleBar={false} />
+      </WindowsBridgeContext.Provider>,
+    );
+    const alphaRow = taskListRowOf(
+      await screen.findByTestId("tab-epic-e-alpha"),
+    );
+    const betaTab = screen.getByTestId("tab-epic-e-beta");
+    const betaRow = taskListRowOf(betaTab);
+
+    vi.useFakeTimers();
+    act(() => {
+      hoverIn(betaRow);
+      vi.advanceTimersByTime(550);
+    });
+    expect(screen.getByTestId("task-row-hover-card")).toBeTruthy();
+
+    const closeButton = within(betaTab).getByTestId("tab-close-epic-e-beta");
+    act(() => {
+      fireEvent.pointerDown(closeButton, { pointerType: "mouse" });
+      fireEvent.click(closeButton);
+    });
+    expect(screen.queryByTestId("tab-epic-e-beta")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(5500);
+      hoverIn(alphaRow);
+      vi.advanceTimersByTime(450);
+    });
+    expect(screen.queryByTestId("task-row-hover-card")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(screen.getByTestId("task-row-hover-card")).toBeTruthy();
+  });
+
+  it("waits 500 ms again on another row after the row whose card was open is removed", async () => {
+    openAlphaAndBetaTabs();
+    renderHarness(
+      <WindowsBridgeContext.Provider
+        value={{ bridge: null, hasHydrated: true }}
+      >
+        <SideTabStrip edge="left" ownsTitleBar={false} />
+      </WindowsBridgeContext.Provider>,
+    );
+    const alphaRow = taskListRowOf(
+      await screen.findByTestId("tab-epic-e-alpha"),
+    );
+    const betaRow = taskListRowOf(screen.getByTestId("tab-epic-e-beta"));
+
+    vi.useFakeTimers();
+    act(() => {
+      hoverIn(betaRow);
+      vi.advanceTimersByTime(550);
+    });
+    expect(screen.getByTestId("task-row-hover-card")).toBeTruthy();
+
+    act(() => {
+      openAlphaTab();
+    });
+    expect(screen.queryByTestId("tab-epic-e-beta")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(5500);
+      hoverIn(alphaRow);
+      vi.advanceTimersByTime(450);
+    });
+    expect(screen.queryByTestId("task-row-hover-card")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(screen.getByTestId("task-row-hover-card")).toBeTruthy();
   });
 });
 
