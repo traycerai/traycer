@@ -192,6 +192,7 @@ export const stagedSend = async (
   vi.resetModules();
   const originalFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch");
   const unfinished: Array<Promise<unknown>> = [];
+  const releaseBeforeDrain: Array<() => void> = [];
   let lastAwaited = "setup:start";
   let lastCompleted = "setup:none";
   let cleanupPhase = "not-started";
@@ -295,6 +296,7 @@ export const stagedSend = async (
       () => mounted?.unmount(),
       () => activeQueue?.requester.dispose(),
       () => detach(),
+      ...releaseBeforeDrain.splice(0),
     ]) {
       try {
         stop();
@@ -913,6 +915,11 @@ export const stagedSend = async (
           ownerReadsForCreate += 1;
           const resolved = actions.resolveOwnerForCreate(owner);
           if (ownerReadsForCreate > 1) return resolved;
+          releaseBeforeDrain.push(() =>
+            releaseOwner.reject(
+              new Error("Owner read cancelled during teardown"),
+            ),
+          );
           ownerHeld.resolve();
           return releaseOwner.promise.then(() => resolved);
         },
@@ -920,6 +927,11 @@ export const stagedSend = async (
           admissions += 1;
           const admitted = actions.admitIntroDraft(sendingDraftId, sandbox);
           if (admissions !== 2) return admitted;
+          releaseBeforeDrain.push(() =>
+            releaseAdmission.reject(
+              new Error("Admission cancelled during teardown"),
+            ),
+          );
           admissionHeld.resolve();
           return releaseAdmission.promise.then(() => admitted);
         },
@@ -1532,11 +1544,9 @@ export const stagedSend = async (
     // takes the record back and the message returns to Drafts.
     const expectCancelReturns = async (): Promise<void> => {
       const answer = Promise.withResolvers<SandboxCreateFetchResult>();
+      releaseBeforeDrain.push(() => answer.resolve({ kind: "unauthorized" }));
       const driven = await mountDriver(() => answer.promise);
       unfinished.push(answer.promise);
-      preMainCloseDisposers.push(() =>
-        answer.resolve({ kind: "unauthorized" }),
-      );
       mark("observe-sandbox-create");
       await wait(driven.created);
       const sendModule = await load(
