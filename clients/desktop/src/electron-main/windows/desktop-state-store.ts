@@ -24,6 +24,7 @@ import type {
   OwnershipEntry,
   PerWindowLandingDraft,
   PerWindowSnapshot,
+  PerWindowStateUpdateAcknowledgement,
 } from "../../ipc-contracts/window-types";
 import {
   parseJsonRecord,
@@ -301,6 +302,7 @@ export class DesktopStateStore {
   private readonly savedListeners = new Set<
     (changeCount: number, sweepReady: boolean) => void
   >();
+  private readonly stagedRemovals = new Map<string, symbol>();
   private durableRecoveryWrites: ReadonlySet<string> = new Set();
   private durableWindows: DesktopStatePayload["windows"] = {};
   private readonly offeredRecoveryUpgrades = new Set<string>();
@@ -1230,10 +1232,33 @@ export class DesktopStateStore {
     snapshot: PerWindowSnapshot,
   ): Promise<void> {
     await this.setWindowSnapshots({ [windowId]: snapshot }, [], null);
+    await this.settleLandingWrite();
+  }
+
+  /** Only this removal may account for the absence checked after the save. */
+  async saveStagedLandingRemoval(
+    draftId: string,
+    remove: () => Promise<PerWindowStateUpdateAcknowledgement>,
+  ): Promise<boolean> {
+    const proof = Symbol();
+    this.stagedRemovals.set(draftId, proof);
+    try {
+      const receipt = await remove();
+      if (receipt.landingRejected || this.stagedRemovals.get(draftId) !== proof)
+        return false;
+      await this.settleLandingWrite();
+      return this.stagedRemovals.get(draftId) === proof;
+    } finally {
+      if (this.stagedRemovals.get(draftId) === proof)
+        this.stagedRemovals.delete(draftId);
+    }
+  }
+
+  private async settleLandingWrite(): Promise<void> {
     // Receipts resolve before the write clears inFlight.
     await this.inFlight;
 
-    // A saved listener may have queued an edit during the insert. Join
+    // A saved listener may have queued an edit during the write. Join
     // just that batch. A further edit keeps the exact readback on hold.
     if (this.inFlight === null) {
       const next = this.queued.at(0);
@@ -1704,6 +1729,11 @@ export class DesktopStateStore {
     written: readonly PerWindowSnapshot[],
     publication: WindowSnapshotPublication | null,
   ): Promise<void> {
+    // Invalidate synchronously. A later edit can remove a replacement again
+    // before either snapshot reaches disk, even within the same write batch.
+    if (this.stagedRemovals.size > 0)
+      for (const { landingDrafts } of written)
+        for (const { id } of landingDrafts) this.stagedRemovals.delete(id);
     if (publication !== null)
       this.owedPublications.set(publication.draftId, publication);
     const pending = this.scheduleWrite();

@@ -1641,7 +1641,7 @@ export class PerWindowState {
       this.landingBindings.get(windowId)?.writeAdmissionId ===
         writeAdmissionId &&
       this.readAcceptedClear() === clearRevision;
-    if (!current()) return false;
+    if (this.store === null || !current()) return false;
 
     const source = this.checkPendingLandingReturn(
       windowId,
@@ -1655,22 +1655,18 @@ export class PerWindowState {
 
     const draftId = expected.id;
     const { ownershipEpoch } = source;
-    const write = this.update(windowId, {
-      landingAdmissionId: writeAdmissionId,
-      landingDraftEdits: [{ kind: "remove", draftId, ownershipEpoch }],
-      ...(this.mountedSnapshot(windowId).activeLandingDraftId === draftId
-        ? { activeLandingDraftId: null }
-        : {}),
-    });
-    // update installs its result synchronously. A later replacement or
-    // removal must not complete this handoff, even if the ID is absent again.
-    const applied = this.snapshots.get(windowId);
-    const receipt = await write;
+    const removed = await this.store.saveStagedLandingRemoval(draftId, () =>
+      this.update(windowId, {
+        landingAdmissionId: writeAdmissionId,
+        landingDraftEdits: [{ kind: "remove", draftId, ownershipEpoch }],
+        ...(this.mountedSnapshot(windowId).activeLandingDraftId === draftId
+          ? { activeLandingDraftId: null }
+          : {}),
+      }),
+    );
     return (
-      receipt.landingRejected !== true &&
+      removed &&
       current() &&
-      applied !== undefined &&
-      this.snapshots.get(windowId) === applied &&
       this.stagedLandingSourceAbsent(windowId, accountId, writeAdmissionId, {
         windowId,
         draftId,

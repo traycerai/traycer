@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   PerWindowLandingDraft,
   PerWindowSnapshot,
+  PerWindowStatePatch,
   PerWindowStateUpdateAcknowledgement,
 } from "../../../ipc-contracts/window-types";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
@@ -347,7 +348,9 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     "pending changed",
     "lost binding",
     "replacement",
+    "replacement removed again",
     "busy save",
+    "second busy save",
   ])("proves the staged removal for its own receipt: %s", async (lane) => {
     const { accounts, bind, close, sends, store, windows } =
       await openReturnWindows(join(tempDir, "desktop-windows.json"));
@@ -375,10 +378,20 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       ...draft,
       deviceOnly: { content: { type: "doc", content: [] }, intro },
     };
+    const unrelated = {
+      ...pendingReturnDraft("staged-unrelated"),
+      closed: false,
+    };
+    const hasUnrelated = lane === "busy save" || lane === "second busy save";
     const owner = lane === "moved in" ? "destination" : "source";
     let pending = true;
-    let competing: Promise<PerWindowStateUpdateAcknowledgement> | undefined;
+    const competing: Promise<PerWindowStateUpdateAcknowledgement>[] = [];
     const { admissionId } = accounts.current();
+    const queueEdit = (windowId: string, patch: PerWindowStatePatch): void => {
+      competing.push(
+        windows.update(windowId, { ...patch, landingAdmissionId: admissionId }),
+      );
+    };
     const remove = (expected: PerWindowLandingDraft) =>
       windows.removeStagedLandingDraft(
         owner,
@@ -394,8 +407,11 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       await bind("destination");
       await windows.update("source", {
         landingAdmissionId: admissionId,
-        landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
+        landingDraftEdits: [draft, ...(hasUnrelated ? [unrelated] : [])].map(
+          (row) => ({ kind: "create" as const, draft: row, clearRevision: 0 }),
+        ),
         activeLandingDraftId: draft.id,
+        activeRoute: `/draft/${draft.id}`,
       });
       if (lane === "moved in") {
         const move = windows.moveLandingDraft("source", owner, draft.id);
@@ -403,7 +419,9 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         await move.accepted;
       }
       await store.flush();
-      const expected = windows.get(owner).landingDrafts[0];
+      const expected = windows
+        .get(owner)
+        .landingDrafts.find(({ id }) => id === draft.id);
       if (expected === undefined) throw new Error("missing staged source");
       const before = store.changeCount();
       if (lane === "moved in") {
@@ -413,30 +431,64 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       if (lane === "original") expect(await remove(replacement)).toBe(false);
       expect(store.changeCount()).toBe(before);
 
+      // A saved listener can queue another edit before the removal receipt resolves.
       const stop = store.onWindowFileSaved(() => {
-        if (lane === "busy save" && competing === undefined)
-          competing = windows.update("destination", {
-            landingAdmissionId: admissionId,
-            activeRoute: "/settings",
+        if (!hasUnrelated) return;
+        if (competing.length === 0) {
+          queueEdit(owner, {
+            activeLandingDraftId: unrelated.id,
+            activeRoute: `/draft/${unrelated.id}`,
           });
+        } else if (lane === "second busy save" && competing.length === 1) {
+          queueEdit("destination", { activeRoute: "/settings" });
+        }
       });
       try {
         const receipt = remove(expected);
-        const removed = windows.get(owner).landingDrafts;
+        expect(windows.get(owner).landingDrafts).toEqual(
+          hasUnrelated ? [unrelated] : [],
+        );
         if (lane === "pending changed") pending = false;
         if (lane === "lost binding") accounts.forgetWindow(owner);
-        if (lane === "replacement")
-          competing = windows.update(owner, {
-            landingAdmissionId: admissionId,
+        if (lane === "replacement" || lane === "replacement removed again") {
+          queueEdit(owner, {
             landingDraftEdits: [
               { kind: "create", draft: replacement, clearRevision: 0 },
             ],
           });
-        expect(await receipt).toBe(lane === "original" || lane === "moved in");
-        expect(removed).toEqual([]);
+          if (lane === "replacement removed again") {
+            // Both edits land in the removal's own batch. Final absence alone
+            // would incorrectly credit the original handoff.
+            expect(windows.get(owner).landingDrafts).toEqual([replacement]);
+            queueEdit(owner, {
+              landingDraftEdits: [
+                { kind: "remove", draftId: draft.id, ownershipEpoch: null },
+              ],
+            });
+          }
+        }
+        expect(await receipt).toBe(
+          lane === "original" || lane === "moved in" || lane === "busy save",
+        );
+        if (lane === "busy save")
+          expect(store.durableWindowSnapshots()?.[owner]).toMatchObject({
+            landingDrafts: [unrelated],
+            activeLandingDraftId: unrelated.id,
+            activeRoute: `/draft/${unrelated.id}`,
+          });
+        if (lane === "second busy save") {
+          expect(competing).toHaveLength(2);
+          expect(store.lookupPendingLandingReturn("alice", draft.id).kind).toBe(
+            "held",
+          );
+        }
+        if (lane === "replacement removed again")
+          expect(store.lookupPendingLandingReturn("alice", draft.id)).toEqual({
+            kind: "absent",
+          });
       } finally {
         stop();
-        await competing;
+        await Promise.all(competing);
       }
       await store.flush();
       const saved = store.lookupPendingLandingReturn("alice", draft.id);
@@ -450,7 +502,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       } else {
         expect(saved).toEqual({ kind: "absent" });
       }
-      if (lane === "busy save")
+      if (lane === "second busy save")
         expect(store.durableWindowSnapshots()?.destination?.activeRoute).toBe(
           "/settings",
         );
