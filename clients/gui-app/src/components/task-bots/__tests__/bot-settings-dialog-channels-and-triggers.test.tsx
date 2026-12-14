@@ -607,6 +607,7 @@ describe("the bot settings dialog's Triggers section", () => {
       within(dialog).getByTestId("bot-trigger-connectors-linear"),
     ).toBeTruthy();
     expect(within(dialog).getByText("GitHub")).toBeTruthy();
+    expect(within(dialog).getByText("octocat")).toBeTruthy();
     await waitFor(() => {
       expect(saveButton().disabled).toBe(false);
     });

@@ -42,6 +42,7 @@ import {
 import {
   advertisementsFromDescriptors,
   applyBindingTouch,
+  bindingBelongsToCard,
   bindingDirty,
   bindingWrite,
   createBindingWrite,
@@ -609,7 +610,7 @@ function ownedBindings(
   return data.filter((binding) =>
     visible.some(
       (service) =>
-        service.provider === binding.provider && showsStoredTriggers(service),
+        bindingBelongsToCard(binding, service) && showsStoredTriggers(service),
     ),
   );
 }
@@ -914,10 +915,10 @@ function initialNewDrafts(
 
 function connectedService(
   services: readonly BotTriggerServiceAdvertisement[],
-  provider: string,
+  binding: Pick<ConnectorBindingRead, "provider" | "installKey">,
 ): BotTriggerServiceAdvertisement | undefined {
   return services.find(
-    (service) => service.provider === provider && service.connected,
+    (service) => service.connected && bindingBelongsToCard(binding, service),
   );
 }
 
@@ -981,7 +982,7 @@ function saveIsReady(
   for (const draft of drafts) {
     const binding = owned.find((item) => item.id === draft.bindingId);
     if (binding === undefined || !bindingDirty(draft, binding)) continue;
-    const service = connectedService(services, binding.provider);
+    const service = connectedService(services, binding);
     if (service === undefined) continue;
     if (
       !draft.removed &&
@@ -994,7 +995,7 @@ function saveIsReady(
   for (const draft of Object.values(newDrafts)) {
     if (incompleteNewDraft(draft)) return false;
     if (!openNewDraft(services, draft)) continue;
-    const service = connectedService(services, draft.provider);
+    const service = connectedService(services, draft);
     if (
       service === undefined ||
       !selectionComplete(draft.triggers, service.descriptor)
@@ -1244,7 +1245,7 @@ function planDraftWrites(input: {
   for (const draft of input.drafts) {
     const binding = input.owned.find((item) => item.id === draft.bindingId);
     if (binding === undefined || !bindingDirty(draft, binding)) continue;
-    if (connectedService(input.services, binding.provider) === undefined) {
+    if (connectedService(input.services, binding) === undefined) {
       heldBack = true;
       continue;
     }

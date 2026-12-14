@@ -22,6 +22,7 @@ const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
 export type BotTriggerServiceAdvertisement = {
   readonly provider: ConnectorProviderId;
   readonly installKey: string | null;
+  readonly accountName: string | null;
   readonly connected: boolean;
   readonly descriptor: ConnectorBindingSchema;
 };
@@ -40,6 +41,7 @@ export function advertisementsFromDescriptors(
       cards.push({
         provider: entry.provider,
         installKey: null,
+        accountName: null,
         connected: false,
         descriptor: entry.bindingSchema,
       });
@@ -49,6 +51,7 @@ export function advertisementsFromDescriptors(
       cards.push({
         provider: entry.provider,
         installKey: install.installKey,
+        accountName: install.accountDisplayName,
         connected: true,
         descriptor: entry.bindingSchema,
       });
@@ -80,9 +83,8 @@ export function isBotKey(bot: ConnectorBotKey): boolean {
 }
 
 /**
- * Channel providers belong on Channels; every other known provider is a
- * trigger service. The server lists a provider's current installs and returns
- * only the bindings made under them, so no card here needs an install check.
+ * The server filters bindings to the environment's current installs.
+ * Only channel providers have a separate section in the dialog.
  */
 export function visibleTriggerServices(
   services: readonly BotTriggerServiceAdvertisement[],
@@ -91,6 +93,23 @@ export function visibleTriggerServices(
     (service) =>
       connectorProviderIdSchema.safeParse(service.provider).success &&
       !CHANNEL_PROVIDERS.has(service.provider),
+  );
+}
+
+/**
+ * GitHub can have several accounts in one environment. Each account owns
+ * its own rows and edits. A single provider card with no install still
+ * shows the server's retained rows while disconnected.
+ */
+export function bindingBelongsToCard(
+  binding: Pick<ConnectorBindingRead, "provider" | "installKey">,
+  service: BotTriggerServiceAdvertisement,
+): boolean {
+  return (
+    binding.provider === service.provider &&
+    (service.provider !== "github" ||
+      service.installKey === null ||
+      binding.installKey === service.installKey)
   );
 }
 

@@ -1,7 +1,10 @@
 import { useLayoutEffect, useState } from "react";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import { BotWebhookEndpoint } from "@/components/task-bots/bot-triggers/bot-webhook-endpoint";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -15,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  bindingBelongsToCard,
   installReady,
   linksToConnectors,
   showsStoredTriggers,
@@ -71,8 +75,8 @@ export function BotTriggerService(props: {
   const showConnectors =
     linksToConnectors(service.provider) &&
     (!service.connected || scope.status === "not_connected");
-  const rows = controller.bindings.filter(
-    (binding) => binding.provider === service.provider,
+  const rows = controller.bindings.filter((binding) =>
+    bindingBelongsToCard(binding, service),
   );
   return (
     <div
@@ -80,9 +84,7 @@ export function BotTriggerService(props: {
       data-testid={`bot-trigger-service-${service.provider}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">
-          {connectorProviderLabel(service.provider)}
-        </span>
+        <ServiceTitle service={service} />
         {showConnectors ? (
           <Button
             type="button"
@@ -129,6 +131,26 @@ export function BotTriggerService(props: {
         />
       ) : null}
     </div>
+  );
+}
+
+function ServiceTitle(props: {
+  readonly service: BotTriggerServiceAdvertisement;
+}) {
+  const { provider, accountName } = props.service;
+  const account =
+    provider === "github" ? connectorHeaderLabel(accountName ?? "") : "";
+  return (
+    <span className="flex min-w-0 flex-col">
+      <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">
+        {connectorProviderLabel(provider)}
+      </span>
+      {account === "" ? null : (
+        <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+          {account}
+        </span>
+      )}
+    </span>
   );
 }
 

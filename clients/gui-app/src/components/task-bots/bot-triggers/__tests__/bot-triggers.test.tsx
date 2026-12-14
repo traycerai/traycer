@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -74,48 +75,56 @@ const PUSH_DESCRIPTOR: ConnectorBindingSchema = {
 const LINEAR: BotTriggerServiceAdvertisement = {
   provider: "linear",
   installKey: "L1",
+  accountName: "linear-workspace",
   connected: true,
   descriptor: PUSH_DESCRIPTOR,
 };
 const LINEAR_L2: BotTriggerServiceAdvertisement = {
   provider: "linear",
   installKey: "L2",
+  accountName: null,
   connected: true,
   descriptor: PUSH_DESCRIPTOR,
 };
 const LINEAR_DISCONNECTED: BotTriggerServiceAdvertisement = {
   provider: "linear",
   installKey: null,
+  accountName: null,
   connected: false,
   descriptor: PUSH_DESCRIPTOR,
 };
 const LINEAR_NO_INSTALL: BotTriggerServiceAdvertisement = {
   provider: "linear",
   installKey: null,
+  accountName: null,
   connected: true,
   descriptor: PUSH_DESCRIPTOR,
 };
 const WEBHOOK: BotTriggerServiceAdvertisement = {
   provider: "webhook",
   installKey: null,
+  accountName: null,
   connected: false,
   descriptor: PUSH_DESCRIPTOR,
 };
 const GITHUB: BotTriggerServiceAdvertisement = {
   provider: "github",
   installKey: "G1",
+  accountName: "acme-org",
   connected: true,
   descriptor: PUSH_DESCRIPTOR,
 };
 const SENTRY: BotTriggerServiceAdvertisement = {
   provider: "sentry",
   installKey: "S1",
+  accountName: null,
   connected: true,
   descriptor: PUSH_DESCRIPTOR,
 };
 const JIRA: BotTriggerServiceAdvertisement = {
   provider: "jira",
   installKey: "J1",
+  accountName: null,
   connected: true,
   descriptor: PUSH_DESCRIPTOR,
 };
@@ -185,7 +194,7 @@ interface ServerState {
   bindings: ConnectorBindingRead[];
   options: Array<{ key: string; label: string }>;
   optionsFailure: BotConnectorSettingsFailure | null;
-  /** Providers whose options.list answers not_connected on every page. */
+  /** Providers or installs whose options.list answers not_connected. */
   optionsClosed: readonly string[];
   /** First-page nextCursor. Null means the list is complete. */
   optionsCursor: string | null;
@@ -350,7 +359,13 @@ function createServer(init: Partial<ServerState>): Server {
       case "options.list": {
         if (state.optionsFailure !== null) return state.optionsFailure;
         const provider = request.query.provider;
-        if (state.optionsClosed.includes(provider)) {
+        if (
+          optionsClosedForInstall(
+            state.optionsClosed,
+            provider,
+            request.query.installKey,
+          )
+        ) {
           return { kind: "not_connected" };
         }
         const cursor = request.query.cursor;
@@ -432,6 +447,16 @@ function createServer(init: Partial<ServerState>): Server {
     client,
     anotherClient: () => new FakeClient(respond),
   };
+}
+
+function optionsClosedForInstall(
+  closed: readonly string[],
+  provider: string,
+  installKey: string,
+): boolean {
+  return (
+    closed.includes(provider) || closed.includes(`${provider}:${installKey}`)
+  );
 }
 
 function readScope(client: FakeClient) {
@@ -780,8 +805,10 @@ describe("Triggers reads", () => {
     mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR] });
 
     await screen.findByText("GitHub");
+    expect(screen.getByText("acme-org")).toBeTruthy();
     await screen.findByText("Sentry");
     await screen.findByText("Linear");
+    expect(screen.queryByText("linear-workspace")).toBeNull();
 
     await waitFor(() => {
       const providers = only(server, "options.list").map(
@@ -795,6 +822,76 @@ describe("Triggers reads", () => {
       (request) => request.query.provider === "github",
     );
     expect(github[0].query).toMatchObject({ installKey: "G1" });
+  });
+
+  it("names each GitHub install and draws only its own stored binding", async () => {
+    const g2 = { ...GITHUB, accountName: "octo-org", installKey: "G2" };
+    const g1Row = stored({
+      id: "g1-binding",
+      provider: "github",
+      installKey: "G1",
+      scopeKey: "repo:1",
+      triggers: [{ kind: "push", parameters: { branch: "g1-branch" } }],
+    });
+    const g2Row = stored({
+      id: "g2-binding",
+      provider: "github",
+      installKey: "G2",
+      scopeKey: "repo:2",
+      triggers: [{ kind: "push", parameters: { branch: "g2-branch" } }],
+    });
+    const server = createServer({ bindings: [g1Row, g2Row] });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, {
+      ...BASE,
+      services: [GITHUB, g2],
+    });
+
+    await screen.findByText("acme-org");
+    await screen.findByText("octo-org");
+    const githubCards = screen.getAllByTestId("bot-trigger-service-github");
+    const cardG1 = githubCards.at(0);
+    const cardG2 = githubCards.at(1);
+    if (cardG1 === undefined || cardG2 === undefined) {
+      throw new Error("expected one GitHub card for each account");
+    }
+    expect(within(cardG1).getByText("acme-org")).toBeTruthy();
+    expect(within(cardG1).getByDisplayValue("g1-branch")).toBeTruthy();
+    expect(within(cardG1).queryByDisplayValue("g2-branch")).toBeNull();
+    expect(within(cardG2).getByText("octo-org")).toBeTruthy();
+    expect(within(cardG2).getByDisplayValue("g2-branch")).toBeTruthy();
+    expect(within(cardG2).queryByDisplayValue("g1-branch")).toBeNull();
+
+    fireEvent.change(within(cardG1).getByDisplayValue("g1-branch"), {
+      target: { value: "held-from-g1" },
+    });
+    server.state.optionsClosed = ["github:G1"];
+    await act(async () => {
+      await invalidateOptions(queryClient, server);
+    });
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-g1-binding-push")),
+      ).toBe(true);
+    });
+    expect(saveButton().disabled).toBe(true);
+
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-g2-binding-push")),
+    ).toBe(false);
+    fireEvent.change(within(cardG2).getByDisplayValue("g2-branch"), {
+      target: { value: "updated-by-g2" },
+    });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    expect(single(only(server, "bindings.update")).binding).toMatchObject({
+      id: "g2-binding",
+      installKey: "G2",
+      triggers: [{ kind: "push", parameters: { branch: "updated-by-g2" } }],
+    });
   });
 
   it("draws a stored GitHub binding and a stored Sentry binding under their cards with their triggers checked", async () => {
