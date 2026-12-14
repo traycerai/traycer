@@ -168,9 +168,10 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async () =>
 vi.mock("@/hooks/providers/use-providers-list-query", async () =>
   (await import("./judge-test-support")).providersListModuleMock(),
 );
-vi.mock("@/hooks/host/use-host-client-for-host-id", async () =>
-  (await import("./judge-test-support")).pickerHostMocks.clientForHostId(),
-);
+vi.mock("@/hooks/host/use-host-client-for-host-id", async () => ({
+  ...(await import("./judge-test-support")).pickerHostMocks.clientForHostId(),
+  useHostDirectoryEntryForHostId: (_hostId: string | null): null => null,
+}));
 vi.mock("@/hooks/host/use-reactive-host-readiness", async () =>
   (
     await import("./judge-test-support")
