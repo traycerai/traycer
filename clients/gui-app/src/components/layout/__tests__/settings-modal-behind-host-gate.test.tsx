@@ -136,8 +136,10 @@ const startup: { hydrated: boolean } = { hydrated: true };
 function ReadinessProvider(props: { readonly children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [hydrated, setHydrated] = useState(startup.hydrated);
-  readinessControl.setReady = setReady;
-  readinessControl.setHydrated = setHydrated;
+  useEffect(() => {
+    readinessControl.setReady = setReady;
+    readinessControl.setHydrated = setHydrated;
+  }, []);
   return (
     <WindowsBridgeContext
       value={{ bridge: null, hasHydrated: hydrated, restoredChat: null }}
