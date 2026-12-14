@@ -14445,8 +14445,13 @@ describe("ChatMessages scroll policy", () => {
   it("a scrolled chat does not keep the transcript windows it has replaced", async () => {
     const v8 = await import("node:v8");
     const vm = await import("node:vm");
-    // Expose V8's gc() at runtime so the test runs without a Node CLI flag.
-    v8.setFlagsFromString("--expose_gc");
+    // V8 gives gc() to a context created while --expose_gc is set. Create one
+    // and put the flag back as it was, so the later files sharing this worker
+    // do not get gc() in their new contexts.
+    const exposedBefore = vm.runInNewContext("typeof gc") === "function";
+    if (!exposedBefore) v8.setFlagsFromString("--expose_gc");
+    const gcContext = vm.createContext({});
+    if (!exposedBefore) v8.setFlagsFromString("--no-expose_gc");
 
     const messages = makeCompletedTranscript(60);
     const { rerenderWith } = renderChatMessages({
@@ -14470,11 +14475,11 @@ describe("ChatMessages scroll policy", () => {
       await advanceLegendListFrames(2);
     }
 
-    // Yield between GC passes because WeakRef targets stay alive until the
-    // microtask turn that created them finishes.
+    // A WeakRef holds its target until the job that created it ends. The
+    // awaited act and frame steps above have already ended those jobs, so the
+    // passes need no yield of their own.
     for (let pass = 0; pass < 6; pass++) {
-      vm.runInNewContext("gc()");
-      await Promise.resolve();
+      vm.runInContext("gc()", gcContext);
     }
 
     const retainedCount = replacedWindows.filter(
