@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   it,
+  type Mock,
   onTestFinished,
   vi,
 } from "vitest";
@@ -39,6 +40,11 @@ import {
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { toast } from "sonner";
+import {
+  persistKey,
+  recordMapStoragePrefix,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
 import { reloadStagedSandboxStore } from "@/stores/composer/__tests__/reload-staged-sandbox-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
@@ -57,6 +63,7 @@ import { clearSandboxFailedRowRetryStorage } from "@/stores/sandboxes/__tests__/
 import {
   created,
   deferredCreateHarness,
+  harness,
   NEW_HOST_ID,
   PERSONAL_NEW,
   SANDBOX_ID,
@@ -176,7 +183,9 @@ vi.mock(
 );
 // The run is the network boundary: it creates or wakes the sandbox.
 const runStagedSandbox = vi.hoisted(() =>
-  vi.fn((_surfaceKey: string, _fresh: boolean) => Promise.resolve()),
+  vi.fn<typeof import("@/lib/sandboxes/staged-sandbox-run").runStagedSandbox>(
+    () => Promise.resolve(),
+  ),
 );
 vi.mock("@/lib/sandboxes/staged-sandbox-run", async (importOriginal) => ({
   ...(await importOriginal<
@@ -663,7 +672,36 @@ describe("<SandboxRowActions />", () => {
     expect(savedComposerCreate(SURFACE, "draft-1")).toBeNull();
   });
 
-  it.each([
+  function renderRestingRow(): void {
+    const summary = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: NEW_HOST_ID,
+      state: "suspended",
+      burst: false,
+      frozen: false,
+    });
+    renderRow(
+      <SandboxRowActions
+        summary={summary}
+        configuration={{ kind: "personal" }}
+        credits={{ kind: "personal" }}
+        unreachable={false}
+        frozenOffersAddCredits={false}
+        settingsFailed={false}
+      />,
+    );
+  }
+
+  async function pressRowAction(
+    name: "Open a tab" | "Open terminal",
+  ): Promise<void> {
+    await userEvent.click(
+      screen.getByRole("button", { name: /^More actions for/ }),
+    );
+    await userEvent.click(await screen.findByRole("menuitem", { name }));
+  }
+
+  const writeFaults = [
     {
       name: "throws",
       setItem: () => {
@@ -671,7 +709,103 @@ describe("<SandboxRowActions />", () => {
       },
     },
     { name: "silently drops", setItem: () => undefined },
+  ];
+
+  function refuseStageWrites(setItem: () => void): Mock<() => void> {
+    const prefix = recordMapStoragePrefix(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+    );
+    const write = localStorage.setItem.bind(localStorage);
+    const fault = vi.fn(setItem);
+    const refused = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key.startsWith(prefix)) fault();
+        else write(key, value);
+      });
+    onTestFinished(() => refused.mockRestore());
+    return fault;
+  }
+
+  it.each(writeFaults)(
+    "wakes the same row from Settings after Open a tab when storage $name the write",
+    async ({ setItem }) => {
+      const { runStagedSandbox: runActual } = await vi.importActual<
+        typeof import("@/lib/sandboxes/staged-sandbox-run")
+      >("@/lib/sandboxes/staged-sandbox-run");
+      const run = harness({}, true, Date.now());
+      const runs: Promise<void>[] = [];
+      runStagedSandbox.mockImplementationOnce((surfaceKey, fresh, request) => {
+        const running = runActual(surfaceKey, fresh, request, {
+          ...run.deps,
+          windowSurfaceKey: () => SURFACE,
+        });
+        runs.push(running);
+        return running;
+      });
+      const fault = refuseStageWrites(setItem);
+      onTestFinished(() => {
+        runStagedSandbox.mockReset();
+        run.directory.dispose();
+      });
+      renderRestingRow();
+      await pressRowAction("Open a tab");
+      expect(readStagedSandbox(SURFACE)).toMatchObject({
+        phase: "staged",
+        ownerId: null,
+        sendTaken: false,
+      });
+      const notices = draftNotices();
+      automation.close.mockClear();
+      automation.activateTab.mockClear();
+      fault.mockClear();
+
+      await pressRowAction("Open terminal");
+      await Promise.all(runs);
+
+      expect(fault).toHaveBeenCalled();
+      expect(run.wake).toHaveBeenCalledExactlyOnceWith(
+        NEW_HOST_ID,
+        "open-terminal",
+      );
+      expect(run.auth.requests).toHaveLength(0);
+      expect(automation.close).toHaveBeenCalledTimes(1);
+      expect(automation.activateTab).toHaveBeenCalledTimes(1);
+      expect(useSurfaceHostSelectionStore.getState().selections[SURFACE]).toBe(
+        NEW_HOST_ID,
+      );
+      expect(useLandingPanelStore.getState().terminalRequest?.hostId).toBe(
+        NEW_HOST_ID,
+      );
+      expect(readStagedSandbox(SURFACE)).toBeNull();
+      expect(draftNotices()).toBe(notices);
+    },
+  );
+
+  it.each([
+    { held: "a draft", ownerId: "draft-1", sendTaken: false },
+    { held: "a taken send", ownerId: null, sendTaken: true },
   ])(
+    "keeps the same row's stage holding $held if Settings cannot save its Open",
+    async ({ ownerId, sendTaken }) => {
+      renderRestingRow();
+      await pressRowAction("Open a tab");
+      useStagedSandboxStore.getState().report(SURFACE, { ownerId, sendTaken });
+      const before = readStagedSandbox(SURFACE);
+      const notices = draftNotices();
+      refuseStageWrites(() => undefined);
+      automation.close.mockClear();
+
+      await pressRowAction("Open terminal");
+
+      expect(readStagedSandbox(SURFACE)).toBe(before);
+      expect(draftNotices() - notices).toBe(1);
+      expect(automation.close).not.toHaveBeenCalled();
+      expect(runStagedSandbox).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(writeFaults)(
     "refuses Open terminal on another resting sandbox when storage $name the write, leaving the staged one and its queued terminal as they were",
     async ({ setItem }) => {
       const store = useStagedSandboxStore.getState();
@@ -741,48 +875,15 @@ describe("<SandboxRowActions />", () => {
         .begin(surfaceKey, fresh, Date.now(), false);
       return Promise.resolve();
     });
-    const summary = sandboxSummaryFixture({
-      id: "sbx-build",
-      hostId: "host-build",
-      state: "suspended",
-      burst: false,
-      frozen: false,
-    });
-    const pressOpenTerminal = async (): Promise<void> => {
-      await userEvent.click(
-        screen.getByRole("button", { name: /^More actions for/ }),
-      );
-      await userEvent.click(
-        await screen.findByRole("menuitem", { name: "Open terminal" }),
-      );
-    };
-    renderRow(
-      <SandboxRowActions
-        summary={summary}
-        configuration={{ kind: "personal" }}
-        credits={{ kind: "personal" }}
-        unreachable={false}
-        frozenOffersAddCredits={false}
-        settingsFailed={false}
-      />,
-    );
-    await pressOpenTerminal();
+    renderRestingRow();
+    await pressRowAction("Open terminal");
     const firstKey = readStagedSandbox(SURFACE)?.clientRequestId;
     expect(firstKey).toBeTruthy();
 
     cleanup();
     await reloadStagedSandboxStore();
-    renderRow(
-      <SandboxRowActions
-        summary={summary}
-        configuration={{ kind: "personal" }}
-        credits={{ kind: "personal" }}
-        unreachable={false}
-        frozenOffersAddCredits={false}
-        settingsFailed={false}
-      />,
-    );
-    await pressOpenTerminal();
+    renderRestingRow();
+    await pressRowAction("Open terminal");
 
     expect(readStagedSandbox(SURFACE)?.clientRequestId).toBe(firstKey);
     expect(runStagedSandbox).toHaveBeenCalledTimes(2);
