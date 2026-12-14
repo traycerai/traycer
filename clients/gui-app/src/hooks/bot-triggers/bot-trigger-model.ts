@@ -97,20 +97,22 @@ export function visibleTriggerServices(
 }
 
 /**
- * GitHub can have several accounts in one environment. Each account owns
- * its own rows and edits. A single provider card with no install still
- * shows the server's retained rows while disconnected.
+ * Descriptors can refresh before bindings. GitHub has one card per account
+ * and no retained install after disconnect. Sentry retains its settings
+ * while disconnected, but a replacement install must not inherit them.
  */
 export function bindingBelongsToCard(
   binding: Pick<ConnectorBindingRead, "provider" | "installKey">,
   service: BotTriggerServiceAdvertisement,
 ): boolean {
-  return (
-    binding.provider === service.provider &&
-    (service.provider !== "github" ||
-      service.installKey === null ||
-      binding.installKey === service.installKey)
-  );
+  if (binding.provider !== service.provider) return false;
+  if (
+    service.provider === "github" ||
+    (service.provider === "sentry" && service.connected)
+  ) {
+    return binding.installKey === service.installKey;
+  }
+  return true;
 }
 
 /** Webhook has no Connectors row. Every other unconnected trigger service does. */

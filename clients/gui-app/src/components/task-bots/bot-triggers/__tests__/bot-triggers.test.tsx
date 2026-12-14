@@ -114,6 +114,11 @@ const GITHUB: BotTriggerServiceAdvertisement = {
   connected: true,
   descriptor: PUSH_DESCRIPTOR,
 };
+const GITHUB_G2: BotTriggerServiceAdvertisement = {
+  ...GITHUB,
+  installKey: "G2",
+  accountName: "octo-org",
+};
 const SENTRY: BotTriggerServiceAdvertisement = {
   provider: "sentry",
   installKey: "S1",
@@ -162,6 +167,20 @@ const SECOND = stored({
   installKey: "L1",
   scopeKey: "repo:2",
   triggers: [{ kind: "push", parameters: { branch: "dev" } }],
+});
+const GITHUB_ROW = stored({
+  id: "g1",
+  provider: "github",
+  installKey: "G1",
+  scopeKey: "repo:1",
+  triggers: [{ kind: "push", parameters: { branch: "main" } }],
+});
+const SENTRY_ROW = stored({
+  id: "sn1",
+  provider: "sentry",
+  installKey: "S1",
+  scopeKey: "repo:2",
+  triggers: [{ kind: "push", parameters: { branch: "prod" } }],
 });
 /** Two push instances and a kind this form does not show. */
 const MULTI = stored({
@@ -668,6 +687,16 @@ function chooseOption(name: string): void {
   fireEvent.keyDown(item, { key: "Enter" });
 }
 
+async function githubCards(): Promise<readonly [HTMLElement, HTMLElement]> {
+  const cards = await screen.findAllByTestId("bot-trigger-service-github");
+  const first = cards.at(0);
+  const second = cards.at(1);
+  if (first === undefined || second === undefined || cards.length !== 2) {
+    throw new Error("expected one GitHub card for each account");
+  }
+  return [first, second];
+}
+
 function saveButton(): HTMLButtonElement {
   const element = screen.getByRole("button", { name: "Save" });
   if (!(element instanceof HTMLButtonElement)) throw new Error("Save");
@@ -825,7 +854,6 @@ describe("Triggers reads", () => {
   });
 
   it("names each GitHub install and draws only its own stored binding", async () => {
-    const g2 = { ...GITHUB, accountName: "octo-org", installKey: "G2" };
     const g1Row = stored({
       id: "g1-binding",
       provider: "github",
@@ -844,25 +872,18 @@ describe("Triggers reads", () => {
     const user = userEvent.setup();
     const { queryClient } = renderTriggers(server, {
       ...BASE,
-      services: [GITHUB, g2],
+      services: [GITHUB, GITHUB_G2],
     });
 
-    await screen.findByText("acme-org");
-    await screen.findByText("octo-org");
-    const githubCards = screen.getAllByTestId("bot-trigger-service-github");
-    const cardG1 = githubCards.at(0);
-    const cardG2 = githubCards.at(1);
-    if (cardG1 === undefined || cardG2 === undefined) {
-      throw new Error("expected one GitHub card for each account");
-    }
+    const [cardG1, cardG2] = await githubCards();
     expect(within(cardG1).getByText("acme-org")).toBeTruthy();
-    expect(within(cardG1).getByDisplayValue("g1-branch")).toBeTruthy();
+    const branchG1 = within(cardG1).getByDisplayValue("g1-branch");
     expect(within(cardG1).queryByDisplayValue("g2-branch")).toBeNull();
     expect(within(cardG2).getByText("octo-org")).toBeTruthy();
-    expect(within(cardG2).getByDisplayValue("g2-branch")).toBeTruthy();
+    const branchG2 = within(cardG2).getByDisplayValue("g2-branch");
     expect(within(cardG2).queryByDisplayValue("g1-branch")).toBeNull();
 
-    fireEvent.change(within(cardG1).getByDisplayValue("g1-branch"), {
+    fireEvent.change(branchG1, {
       target: { value: "held-from-g1" },
     });
     server.state.optionsClosed = ["github:G1"];
@@ -879,7 +900,7 @@ describe("Triggers reads", () => {
     expect(
       controlDisabled(screen.getByTestId("bot-trigger-kind-g2-binding-push")),
     ).toBe(false);
-    fireEvent.change(within(cardG2).getByDisplayValue("g2-branch"), {
+    fireEvent.change(branchG2, {
       target: { value: "updated-by-g2" },
     });
     await user.click(saveButton());
@@ -895,21 +916,7 @@ describe("Triggers reads", () => {
   });
 
   it("draws a stored GitHub binding and a stored Sentry binding under their cards with their triggers checked", async () => {
-    const githubRow = stored({
-      id: "g1",
-      provider: "github",
-      installKey: "G1",
-      scopeKey: "repo:1",
-      triggers: [{ kind: "push", parameters: { branch: "main" } }],
-    });
-    const sentryRow = stored({
-      id: "sn1",
-      provider: "sentry",
-      installKey: "S1",
-      scopeKey: "repo:2",
-      triggers: [{ kind: "push", parameters: { branch: "prod" } }],
-    });
-    const server = createServer({ bindings: [githubRow, sentryRow] });
+    const server = createServer({ bindings: [GITHUB_ROW, SENTRY_ROW] });
     mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR] });
 
     const githubKind = await screen.findByTestId("bot-trigger-kind-g1-push");
@@ -1065,6 +1072,54 @@ describe("Triggers reconnect", () => {
     ).toBeNull();
     expect(only(server, "bindings.remove")).toHaveLength(0);
     expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it.each<{
+    readonly name: string;
+    readonly service: BotTriggerServiceAdvertisement;
+    readonly binding: ConnectorBindingWrite;
+    readonly visible: boolean;
+  }>([
+    {
+      name: "a Sentry row from S1 is hidden under connected S2",
+      service: { ...SENTRY, installKey: "S2" },
+      binding: SENTRY_ROW,
+      visible: false,
+    },
+    {
+      name: "a server-returned Sentry row stays disabled on its disconnected card",
+      service: { ...SENTRY, installKey: null, connected: false },
+      binding: SENTRY_ROW,
+      visible: true,
+    },
+    {
+      name: "an old GitHub row stays hidden on its disconnected card",
+      service: {
+        ...GITHUB,
+        installKey: null,
+        accountName: null,
+        connected: false,
+      },
+      binding: GITHUB_ROW,
+      visible: false,
+    },
+  ])("$name", async ({ service, binding, visible }) => {
+    const server = createServer({ bindings: [binding] });
+    mount(server, { ...BASE, services: [service] });
+
+    await screen.findByTestId(`bot-trigger-service-${service.provider}`);
+    const row = screen.queryByTestId(`bot-trigger-kind-${binding.id}-push`);
+    if (!visible) {
+      expect(row).toBeNull();
+      return;
+    }
+    if (row === null) throw new Error("expected the retained binding row");
+    expect(controlDisabled(row)).toBe(true);
+    expect(
+      controlDisabled(
+        screen.getByTestId(`bot-trigger-param-${binding.id}-push-branch`),
+      ),
+    ).toBe(true);
   });
 
   it("refetches triggers and marks Channels stale when the service disconnects, keeping the edit", async () => {
@@ -1230,6 +1285,62 @@ describe("Triggers create", () => {
     expect(saveButton().disabled).toBe(true);
     expect(only(server, "bindings.create")).toHaveLength(0);
   });
+
+  it.each(["removed", "not_connected"] as const)(
+    "lets G2 save while G1's unsaved trigger is closed by %s",
+    async (closure) => {
+      const server = createServer({});
+      const user = userEvent.setup();
+      const { queryClient, rerender } = renderTriggers(server, {
+        ...BASE,
+        services: [GITHUB, GITHUB_G2],
+      });
+      const [cardG1, cardG2] = await githubCards();
+      await within(cardG1).findByRole("combobox", { name: "Scope" });
+      await within(cardG2).findByRole("combobox", { name: "Scope" });
+
+      await user.click(within(cardG1).getByRole("checkbox", { name: "Push" }));
+      expect(saveGateText()).toBe("blocked");
+      if (closure === "removed") {
+        rerender({ ...BASE, services: [GITHUB_G2] });
+      } else {
+        server.state.optionsClosed = ["github:G1"];
+        await act(async () => {
+          await invalidateOptions(queryClient, server);
+        });
+        await within(cardG1).findByTestId("bot-trigger-connectors-github");
+        expect(
+          within(cardG1).queryByRole("checkbox", { name: "Push" }),
+        ).toBeNull();
+      }
+
+      fireEvent.keyDown(
+        within(cardG2).getByRole("combobox", { name: "Scope" }),
+        { key: "ArrowDown" },
+      );
+      chooseOption("Repo One");
+      await user.click(within(cardG2).getByRole("checkbox", { name: "Push" }));
+      fireEvent.change(
+        within(cardG2).getByRole("textbox", { name: "branch" }),
+        {
+          target: { value: "g2-branch" },
+        },
+      );
+      expect(saveButton().disabled).toBe(false);
+      await user.click(saveButton());
+
+      await waitFor(() => {
+        expect(only(server, "bindings.create")).toHaveLength(1);
+      });
+      expect(single(only(server, "bindings.create")).binding).toMatchObject({
+        provider: "github",
+        installKey: "G2",
+        triggers: [{ kind: "push", parameters: { branch: "g2-branch" } }],
+      });
+      expect(only(server, "bindings.update")).toHaveLength(0);
+      expect(only(server, "bindings.remove")).toHaveLength(0);
+    },
+  );
 });
 
 describe("Triggers update", () => {
@@ -2167,39 +2278,67 @@ describe("Triggers page, save, and conflict races", () => {
     expect(only(server, "bindings.create")).toHaveLength(0);
   });
 
-  it("keeps an edit when the conflict reload settles while disconnected", async () => {
-    const held = deferred();
-    const server = createServer({ bindings: [MAIN_ONLY] });
-    const user = userEvent.setup();
-    const { queryClient, rerender } = renderTriggers(server, BASE);
-    await scopeLoaded();
-    fireEvent.change(branchInput(), { target: { value: "release" } });
-    server.state.bindings = [];
-    server.state.writeFailure = { kind: "stale" };
-    server.state.listHold = held.promise;
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(only(server, "bindings.list")).toHaveLength(2);
-    });
+  it.each([
+    {
+      name: "Linear disconnects",
+      binding: MAIN_ONLY,
+      connected: [LINEAR],
+      remaining: [LINEAR_DISCONNECTED],
+      remainingLabel: "Linear",
+    },
+    {
+      name: "one GitHub account disconnects and the other remains connected",
+      binding: GITHUB_ROW,
+      connected: [GITHUB, GITHUB_G2],
+      remaining: [GITHUB_G2],
+      remainingLabel: "octo-org",
+    },
+  ])(
+    "keeps the edit if $name during a conflict reload",
+    async ({ binding, connected, remaining, remainingLabel }) => {
+      const held = deferred();
+      const server = createServer({ bindings: [binding] });
+      const user = userEvent.setup();
+      const { queryClient, rerender } = renderTriggers(server, {
+        ...BASE,
+        services: connected,
+      });
+      const branchId = `bot-trigger-param-${binding.id}-push-branch`;
+      const branch = await screen.findByTestId(branchId);
+      fireEvent.change(branch, { target: { value: "release" } });
+      server.state.bindings = [];
+      server.state.writeFailure = { kind: "stale" };
+      server.state.listHold = held.promise;
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(only(server, "bindings.list")).toHaveLength(2);
+      });
 
-    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
-    held.resolve();
-    server.state.listHold = null;
-    await waitFor(() => {
-      expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
-    });
+      rerender({ ...BASE, services: remaining });
+      held.resolve();
+      server.state.listHold = null;
+      await waitFor(() => {
+        const state = queryClient.getQueryState(bindingsKey(server));
+        expect(state?.fetchStatus).toBe("idle");
+        expect(queryClient.getQueryData(bindingsKey(server))).toEqual([]);
+        expect(screen.getByText(remainingLabel)).toBeTruthy();
+        expect(screen.queryByTestId(branchId)).toBeNull();
+      });
 
-    server.state.bindings = [MAIN_ONLY];
-    server.state.writeFailure = null;
-    rerender(BASE);
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
-    });
-    await waitFor(() => {
-      expect(branchInput().value).toBe("release");
-    });
-    expect(saveButton().disabled).toBe(false);
-  });
+      server.state.bindings = [binding];
+      server.state.writeFailure = null;
+      rerender({ ...BASE, services: connected });
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+      });
+      await waitFor(() => {
+        expect(branchValue(branchId)).toBe("release");
+      });
+      expect(saveButton().disabled).toBe(false);
+      expect(only(server, "bindings.update")).toHaveLength(1);
+      expect(only(server, "bindings.create")).toHaveLength(0);
+    },
+  );
 
   it("does not mark the next sign-in when an earlier save fails late", async () => {
     const held = deferred();

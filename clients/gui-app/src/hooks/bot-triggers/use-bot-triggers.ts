@@ -126,12 +126,13 @@ export function serviceDraftKey(provider: string, installKey: string): string {
   return `${provider}\u0000${installKey}`;
 }
 
+type HeldTouch = BindingTouch &
+  Pick<ConnectorBindingRead, "provider" | "installKey">;
+
 type Held = {
   readonly stamp: string;
   readonly client: BotConnectorSettingsClient;
-  readonly touches: Readonly<Record<string, BindingTouch>>;
-  /** Provider of each touch, so a confirmed absence can tell a disconnect apart. */
-  readonly providers: Readonly<Record<string, string>>;
+  readonly touches: Readonly<Record<string, HeldTouch>>;
   /** Existing rows a settled conflict reload proved gone while still connected. */
   readonly pruned: Readonly<Record<string, true>>;
   /** The next settled read is the reload after a stale or refused write. */
@@ -243,6 +244,8 @@ export function useBotTriggers(input: {
     stamp,
     client: viewer.client,
     settled,
+    descriptorsFetching: descriptors.isFetching,
+    planned,
   });
   if (draft !== held) setHeld(draft);
   const shown = shownDrafts(read.owned, draft.touches, draft.pruned);
@@ -259,7 +262,6 @@ export function useBotTriggers(input: {
     owned: read.owned,
     held: draft,
     shown,
-    visible: read.visible,
     planned,
   });
   const update = (change: (current: Held) => Held): void => {
@@ -479,7 +481,6 @@ function emptyHeld(stamp: string, client: BotConnectorSettingsClient): Held {
     stamp,
     client,
     touches: {},
-    providers: {},
     pruned: {},
     staleConfirm: false,
     newDrafts: {},
@@ -498,26 +499,32 @@ function ownsHeld(
 
 /**
  * Another bot, viewer, client or session drops the held draft for good.
- * A scoped new draft is cleared only once a settled read no longer shows
+ * A new draft is cleared only once a settled read no longer shows
  * its card. A pending or failed read leaves it.
  */
 function reconcileHeld(
   held: Held,
   read: TriggerRead,
-  owner: {
+  context: {
     readonly stamp: string;
     readonly client: BotConnectorSettingsClient;
     readonly settled: boolean;
+    readonly descriptorsFetching: boolean;
+    readonly planned: readonly BotTriggerServiceAdvertisement[];
   },
 ): Held {
-  const owned = ownsHeld(held, owner.stamp, owner.client);
+  const owned = ownsHeld(held, context.stamp, context.client);
+  const settled = context.settled && !context.descriptorsFetching;
   const newDrafts = settleNewDrafts(
     owned.newDrafts,
     read.visible,
     read.phase,
-    owner.settled,
+    settled,
   );
-  const confirmed = confirmAbsentTouches(owned, read, owner.settled);
+  const confirmed =
+    owned.staleConfirm && settled && read.phase === "ready"
+      ? pruneConfirmed(owned, read.owned, context.planned)
+      : owned;
   if (confirmed === held && newDrafts === held.newDrafts) return held;
   return { ...confirmed, newDrafts };
 }
@@ -626,7 +633,12 @@ function settleNewDrafts(
   let next: Record<string, NewTriggerDraft> | null = null;
   for (const key of Object.keys(filled)) {
     const draft = filled[key];
-    if (draft.scopeKey === null || openNewDraft(services, draft)) continue;
+    if (
+      !hasNewDraftEdit(draft) ||
+      newDraftService(services, draft) !== undefined
+    ) {
+      continue;
+    }
     next = next ?? { ...filled };
     next[key] = { ...draft, scopeKey: null, triggers: [] };
   }
@@ -661,52 +673,21 @@ function withoutId<T>(
   return next;
 }
 
-function providerOf(
-  providers: Readonly<Record<string, string>>,
-  id: string,
-): string | null {
-  if (!Object.hasOwn(providers, id)) return null;
-  return providers[id];
-}
-
-function serviceConnected(
-  services: readonly BotTriggerServiceAdvertisement[],
-  provider: string,
-): boolean {
-  return services.some(
-    (service) => service.provider === provider && service.connected,
-  );
-}
-
-/** A touch a settled conflict reload proved gone, while its provider stayed connected. */
-function confirmAbsentTouches(
+/** An absent row confirms deletion only while its own card is connected. */
+function pruneConfirmed(
   held: Held,
-  read: TriggerRead,
-  settled: boolean,
+  owned: readonly ConnectorBindingRead[],
+  services: readonly BotTriggerServiceAdvertisement[],
 ): Held {
-  if (!held.staleConfirm) return held;
-  if (!settled || read.phase !== "ready") return held;
-  return { ...pruneConfirmed(held, read), staleConfirm: false };
-}
-
-function pruneConfirmed(held: Held, read: TriggerRead): Held {
-  const touches: Record<string, BindingTouch> = { ...held.touches };
-  const providers: Record<string, string> = { ...held.providers };
+  const touches: Record<string, HeldTouch> = { ...held.touches };
   const pruned: Record<string, true> = { ...held.pruned };
-  let changed = false;
-  for (const id of Object.keys(held.touches)) {
-    if (read.owned.some((binding) => binding.id === id)) continue;
-    const provider = providerOf(held.providers, id);
-    if (provider === null || !serviceConnected(read.visible, provider)) {
-      continue;
-    }
+  for (const [id, touch] of Object.entries(held.touches)) {
+    if (owned.some((binding) => binding.id === id)) continue;
+    if (connectedService(services, touch) === undefined) continue;
     delete touches[id];
-    delete providers[id];
     pruned[id] = true;
-    changed = true;
   }
-  if (!changed) return held;
-  return { ...held, touches, providers, pruned };
+  return { ...held, touches, pruned, staleConfirm: false };
 }
 
 function activeTouch(
@@ -751,7 +732,8 @@ function hasHeldEdit(input: {
   if (
     Object.values(input.newDrafts).some(
       (draft) =>
-        incompleteNewDraft(draft) || openNewDraft(input.services, draft),
+        hasNewDraftEdit(draft) &&
+        newDraftService(input.services, draft) !== undefined,
     )
   ) {
     return true;
@@ -774,7 +756,6 @@ function sectionSaveBlocked(input: {
   readonly owned: readonly ConnectorBindingRead[];
   readonly held: Held;
   readonly shown: readonly ExistingBindingDraft[];
-  readonly visible: readonly BotTriggerServiceAdvertisement[];
   readonly planned: readonly BotTriggerServiceAdvertisement[];
 }): boolean {
   if (
@@ -785,7 +766,7 @@ function sectionSaveBlocked(input: {
       touches: input.held.touches,
       pruned: input.held.pruned,
       newDrafts: input.held.newDrafts,
-      services: input.visible,
+      services: input.planned,
     })
   ) {
     return false;
@@ -869,30 +850,17 @@ function withExistingTouch(
   }
   const touch = touchFromEdit(draftFromBinding(binding), shown, next);
   if (touch === null) return dropTouch(current, next.bindingId);
-  return storeTouch(current, next.bindingId, binding.provider, touch);
+  const { id, provider, installKey } = binding;
+  return {
+    ...current,
+    touches: { ...current.touches, [id]: { ...touch, provider, installKey } },
+    pruned: withoutId(current.pruned, id),
+  };
 }
 
 function dropTouch(current: Held, bindingId: string): Held {
   const touches = withoutId(current.touches, bindingId);
-  const providers = withoutId(current.providers, bindingId);
-  if (touches === current.touches && providers === current.providers) {
-    return current;
-  }
-  return { ...current, touches, providers };
-}
-
-function storeTouch(
-  current: Held,
-  bindingId: string,
-  provider: string,
-  touch: BindingTouch,
-): Held {
-  return {
-    ...current,
-    touches: { ...current.touches, [bindingId]: touch },
-    providers: { ...current.providers, [bindingId]: provider },
-    pruned: withoutId(current.pruned, bindingId),
-  };
+  return touches === current.touches ? current : { ...current, touches };
 }
 
 function initialNewDrafts(
@@ -950,21 +918,16 @@ function rememberProviderClosed(
   return { ...current, [key]: true };
 }
 
-/**
- * A new trigger with triggers picked and no scope: it holds an edit Save
- * cannot send, so it blocks Save rather than being dropped.
- */
-function incompleteNewDraft(draft: NewTriggerDraft): boolean {
-  return draft.scopeKey === null && draft.triggers.length > 0;
+function hasNewDraftEdit(draft: NewTriggerDraft): boolean {
+  return draft.scopeKey !== null || draft.triggers.length > 0;
 }
 
-/** The card this new draft was opened on. A missing card is not a block. */
-function openNewDraft(
+/** Only an editable card can require the person to finish a draft. */
+function newDraftService(
   services: readonly BotTriggerServiceAdvertisement[],
   draft: NewTriggerDraft,
-): boolean {
-  if (draft.scopeKey === null) return false;
-  return services.some(
+): BotTriggerServiceAdvertisement | undefined {
+  return services.find(
     (service) =>
       service.connected &&
       service.provider === draft.provider &&
@@ -993,11 +956,11 @@ function saveIsReady(
     dirty = true;
   }
   for (const draft of Object.values(newDrafts)) {
-    if (incompleteNewDraft(draft)) return false;
-    if (!openNewDraft(services, draft)) continue;
-    const service = connectedService(services, draft);
+    if (!hasNewDraftEdit(draft)) continue;
+    const service = newDraftService(services, draft);
+    if (service === undefined) continue;
     if (
-      service === undefined ||
+      draft.scopeKey === null ||
       !selectionComplete(draft.triggers, service.descriptor)
     ) {
       return false;
@@ -1276,7 +1239,7 @@ function planCreates(input: {
   let heldBack = false;
   for (const [key, draft] of Object.entries(input.newDrafts)) {
     if (draft.scopeKey === null) continue;
-    if (!openNewDraft(input.services, draft)) {
+    if (newDraftService(input.services, draft) === undefined) {
       heldBack = true;
       continue;
     }
