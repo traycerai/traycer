@@ -161,9 +161,9 @@ function emitNavLoading(
   });
 }
 
-function imeInput(): HTMLInputElement {
+function imeInput(): HTMLTextAreaElement {
   const input = screen.getByRole("textbox", { name: "Browser IME input" });
-  if (!(input instanceof HTMLInputElement)) {
+  if (!(input instanceof HTMLTextAreaElement)) {
     throw new Error("expected the browser key input");
   }
   return input;

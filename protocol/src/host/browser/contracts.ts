@@ -2505,29 +2505,19 @@ export const browserSessionsClientFrameV28Schema = lazySchema(() =>
 );
 
 // The 2.8 arms stay frozen; 2.9 replaces only the arms whose shapes grew.
-const browserSessionsV28ServerReplaced = () =>
-  [
-    browserSessionsSnapshotFrameSchema,
-    browserSessionsSessionCreatedFrameSchema,
-    browserSessionsSessionUpdatedFrameSchema,
-    browserCdpRequestFrameSchema,
-    browserSessionsViewportStateV28Schema,
-    browserSessionsElectronViewportRequestV28Schema,
-  ] as const;
-const browserSessionsV28ClientReplaced = () =>
-  [
-    browserCdpResultFrameSchema,
-    browserSessionsReportViewportV28Schema,
-  ] as const;
 export const browserSessionsServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserSessionsSnapshotFrameSchema.extend({
       sessions: z.array(browserSessionInfoSchema),
     }),
-    ...withoutArms(
-      browserSessionsServerFrameV28Schema.options,
-      browserSessionsV28ServerReplaced(),
-    ),
+    ...withoutArms(browserSessionsServerFrameV28Schema.options, [
+      browserSessionsSnapshotFrameSchema,
+      browserSessionsSessionCreatedFrameSchema,
+      browserSessionsSessionUpdatedFrameSchema,
+      browserCdpRequestFrameSchema,
+      browserSessionsViewportStateV28Schema,
+      browserSessionsElectronViewportRequestV28Schema,
+    ]),
     browserSessionsSessionCreatedFrameSchema.extend({
       session: browserSessionInfoSchema,
     }),
@@ -2561,10 +2551,10 @@ export type BrowserSessionsServerFrame = z.infer<
 export const browserSessionsClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserCdpResultFrameSchema.extend({ result: browserCdpResultSchema }),
-    ...withoutArms(
-      browserSessionsClientFrameV28Schema.options,
-      browserSessionsV28ClientReplaced(),
-    ),
+    ...withoutArms(browserSessionsClientFrameV28Schema.options, [
+      browserCdpResultFrameSchema,
+      browserSessionsReportViewportV28Schema,
+    ]),
     browserViewportGeometrySchema.extend({
       kind: z.literal("reportViewport"),
       ...textFrameFields,
