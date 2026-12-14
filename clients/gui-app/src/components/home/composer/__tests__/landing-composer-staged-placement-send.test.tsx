@@ -1189,6 +1189,7 @@ describe("desktop staged placement", () => {
       };
       await {
         accepted: () => Promise.resolve(),
+        acceptedThenDriven: () => Promise.resolve(),
         afterRefusedHand: () => pressRefused(false),
         afterKeptRecord: () => pressRefused(true),
         afterSupersededPress: () => Promise.resolve(),
@@ -1389,6 +1390,7 @@ describe("desktop staged placement", () => {
         acceptedThenDriven: expectDrivenCreate,
         afterRefusedHand: () => Promise.resolve(),
         afterSupersededPress: () => Promise.resolve(),
+        afterKeptRecord: () => Promise.resolve(),
         refused: () => Promise.resolve(),
         unknownAbsent: () => Promise.resolve(),
       }[outcome]();
