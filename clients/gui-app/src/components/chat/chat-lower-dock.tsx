@@ -2,7 +2,6 @@ import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   use,
   useCallback,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -33,14 +32,12 @@ import {
   useChatQueueCollapsed,
 } from "@/stores/chats/chat-dock-open-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 
 import {
   ChatDockCompactStrip,
   ChatDockCompactStripProvider,
 } from "@/components/chat/chat-dock-compact-strip";
 import {
-  cancelActiveDockPanelResize,
   ChatDockAttachedPanelSlot,
   ChatDockPillActionsHostProvider,
 } from "@/components/chat/chat-dock-attached-panel";
@@ -278,23 +275,6 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
       )
       ?.focus();
   }, [strip, openSection]);
-  useEffect(() => {
-    if (pillActionsHost === null || openSection === null) return undefined;
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      if (cancelActiveDockPanelResize()) {
-        event.preventDefault();
-        return;
-      }
-      if (useEpicDndStore.getState().activeSource !== null) return;
-      event.preventDefault();
-      handleEscapeAttached();
-    };
-    pillActionsHost.addEventListener("keydown", onKeyDown);
-    return () => {
-      pillActionsHost.removeEventListener("keydown", onKeyDown);
-    };
-  }, [pillActionsHost, openSection, handleEscapeAttached]);
   // ONE slot, kept mounted across a switch and keyed by nothing (L-152): the
   // pills are a switcher over a single box, so replacing what is inside it
   // must ease the box's height from one content's to the other's rather than
