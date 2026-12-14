@@ -906,6 +906,8 @@ function createDesktopTabsPersistenceController(
     readonly organizationRevision: number;
     readonly landingAdmission: number | null;
   } | null = null;
+  // The layout moved past the queued offer and the route has not caught up.
+  let superseded = false;
   let timer: Parameters<typeof clearTimeout>[0] | null = null;
   let disposed = false;
   let failed = false;
@@ -918,13 +920,19 @@ function createDesktopTabsPersistenceController(
     timer = null;
   };
 
+  const supersede = (): void => {
+    if (pending === null) return;
+    pending = null;
+    superseded = true;
+    clearTimer();
+  };
+
   const schedule = (): void => {
-    if (
-      disposed ||
-      failed ||
-      !isProjectionCoherent(activeRoute, currentLayout())
-    )
+    if (disposed || failed) return;
+    if (!isProjectionCoherent(activeRoute, currentLayout())) {
+      supersede();
       return;
+    }
     const layout = withoutSampleWorkspace(currentLayout(), isHomeTabEnabled());
     const activeItem = layout.items.find(
       (item) => item.id === layout.activeItemId,
@@ -936,7 +944,11 @@ function createDesktopTabsPersistenceController(
       route = backing === null ? "/" : routeForRef(layout, backing);
       if (layoutHomeIsActive(layout)) route = "/home";
     }
-    if (!isProjectionCoherent(route, layout)) return;
+    if (!isProjectionCoherent(route, layout)) {
+      supersede();
+      return;
+    }
+    superseded = false;
     latestSequence += 1;
     pending = {
       sequence: latestSequence,
@@ -964,6 +976,11 @@ function createDesktopTabsPersistenceController(
       );
     }
     const offer = pending;
+    if (offer === null && superseded) {
+      return Promise.reject(
+        new Error("The desktop tab layout and route do not agree yet"),
+      );
+    }
     if (offer === null) {
       return writeChain.then((acknowledgement) => {
         if (acknowledgement === null) {
@@ -1017,6 +1034,9 @@ function createDesktopTabsPersistenceController(
         failed = true;
         clearTimer();
         configureDesktopTabsAuthority(false);
+      } else if (pending === null) {
+        // Main refused an older admission: offer the layout again under this one.
+        schedule();
       }
       throw error;
     });
@@ -1073,7 +1093,7 @@ function createDesktopTabsPersistenceController(
         snapshot.organizationLayoutRevision ?? 0,
       );
     },
-    hasPending: () => pending !== null,
+    hasPending: () => pending !== null || superseded,
     dispose: () => {
       disposed = true;
       clearTimer();
