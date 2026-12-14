@@ -1,7 +1,10 @@
 import { useLayoutEffect, useState } from "react";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import { BotWebhookEndpoint } from "@/components/task-bots/bot-triggers/bot-webhook-endpoint";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -15,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  bindingBelongsToCard,
   installReady,
   linksToConnectors,
   showsStoredTriggers,
@@ -30,6 +34,7 @@ import {
   type BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import {
+  hasNewDraftEdit,
   serviceDraftKey,
   type BotTriggersController,
   type NewTriggerDraft,
@@ -71,8 +76,8 @@ export function BotTriggerService(props: {
   const showConnectors =
     linksToConnectors(service.provider) &&
     (!service.connected || scope.status === "not_connected");
-  const rows = controller.bindings.filter(
-    (binding) => binding.provider === service.provider,
+  const rows = controller.bindings.filter((binding) =>
+    bindingBelongsToCard(binding, service),
   );
   return (
     <div
@@ -80,9 +85,7 @@ export function BotTriggerService(props: {
       data-testid={`bot-trigger-service-${service.provider}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">
-          {connectorProviderLabel(service.provider)}
-        </span>
+        <ServiceTitle service={service} />
         {showConnectors ? (
           <Button
             type="button"
@@ -129,6 +132,26 @@ export function BotTriggerService(props: {
         />
       ) : null}
     </div>
+  );
+}
+
+function ServiceTitle(props: {
+  readonly service: BotTriggerServiceAdvertisement;
+}) {
+  const { provider, accountName } = props.service;
+  const account =
+    provider === "github" ? connectorHeaderLabel(accountName ?? "") : "";
+  return (
+    <span className="flex min-w-0 flex-col">
+      <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">
+        {connectorProviderLabel(provider)}
+      </span>
+      {account === "" ? null : (
+        <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+          {account}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -185,7 +208,11 @@ function NewTrigger(props: {
   readonly listKey: string;
   readonly controller: BotTriggersController;
 }) {
-  const kinds = uniqueStrings(props.descriptor.scopeKinds);
+  // Sentry returns "All projects" and individual projects in one list.
+  const kinds =
+    props.draft.provider === "sentry"
+      ? []
+      : uniqueStrings(props.descriptor.scopeKinds);
   return (
     <div className="flex flex-col gap-3">
       {kinds.length > 1 ? (
@@ -213,15 +240,30 @@ function NewTrigger(props: {
           </SelectContent>
         </Select>
       ) : null}
-      <ScopePicker
-        provider={props.draft.provider}
-        scopeKey={props.draft.scopeKey}
-        scope={props.scope}
-        disabled={props.disabled}
-        onScopeKey={(scopeKey) =>
-          props.controller.setNewScopeKey(props.draftKey, scopeKey)
-        }
-      />
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <ScopePicker
+            provider={props.draft.provider}
+            scopeKey={props.draft.scopeKey}
+            scope={props.scope}
+            disabled={props.disabled}
+            onScopeKey={(scopeKey) =>
+              props.controller.setNewScopeKey(props.draftKey, scopeKey)
+            }
+          />
+        </div>
+        {hasNewDraftEdit(props.draft) ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={props.disabled}
+            onClick={() => props.controller.clearNewDraft(props.draftKey)}
+          >
+            Clear
+          </Button>
+        ) : null}
+      </div>
       <TriggerEditor
         descriptor={props.descriptor}
         triggers={props.draft.triggers}

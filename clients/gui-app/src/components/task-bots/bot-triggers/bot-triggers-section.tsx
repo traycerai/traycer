@@ -40,6 +40,22 @@ export function BotTriggersSection(props: {
           tone="muted"
         />
       ) : null}
+      {controller.discardUnavailableEdits !== null ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-ui-xs text-muted-foreground">
+            Some trigger edits can’t be saved right now.
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={controller.saving || !controller.canEdit}
+            onClick={controller.discardUnavailableEdits}
+          >
+            Discard unavailable edits
+          </Button>
+        </div>
+      ) : null}
       {controller.phase === "ready" && bot !== null
         ? controller.services.map((service) => (
             <BotTriggerService
