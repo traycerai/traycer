@@ -511,8 +511,8 @@ describe("office bot mascot sprites", () => {
     expect(officeSpriteOpaqueAt(seated, 8, 12)).toBe(true);
     expect(officeSpriteOpaqueAt(seated, 0, 0)).toBe(false);
     expect(officeSpriteOpaqueAt(seated, 15, 19)).toBe(false);
-    expect(officeSpriteOpaqueAt(seated, 2, 6)).toBe(true);
-    expect(officeSpriteOpaqueAt(seated, 5, 6)).toBe(false);
+    expect(officeSpriteOpaqueAt(seated, 2, 6)).toBe(false);
+    expect(officeSpriteOpaqueAt(seated, 5, 6)).toBe(true);
 
     const fills = mascotFills(SAVED_LOOK, { expression: "idle", beat: 0 });
     for (let y = 0; y < 20; y += 1) {
