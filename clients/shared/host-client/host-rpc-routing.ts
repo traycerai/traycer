@@ -729,8 +729,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // list and the host scope read every row's binding here,
   // without a connection to each host.
   "environment.binding.read": "account-wide",
-  // The skills Traycer ships, as the app installed on the host serving the
-  // configuration holds them: the page asks its viewing host.
+  // Built-in skill reads go to the computer the caller targets.
   "environment.builtInSkills.list": "target-host",
   "environment.builtInSkills.read": "target-host",
   // The configuration's room: its guide, read and written with no host running
