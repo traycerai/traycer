@@ -15,7 +15,7 @@ import {
 import { pendingLandingReturnRecord } from "@/lib/sandboxes/pending-landing-return-record";
 import {
   pendingSendSurfaceKey,
-  pendingSandboxSendStorageRecord,
+  pendingSandboxSendRecordMatches,
   readPendingSandboxSend,
   usePendingSandboxSendStore,
   type PendingSandboxSend,
@@ -115,12 +115,9 @@ export async function finishRecordedPendingLandingReturn(
         if (!stable()) return false;
         const live = readPendingSandboxSend(id);
         if (live === null || live.userId !== accountId) return false;
-        const serialized = JSON.stringify(
-          pendingSandboxSendStorageRecord(live),
-        );
         const stored = readUndeliveredSendAt(key);
         if (
-          serialized !== expectedRaw ||
+          !pendingSandboxSendRecordMatches(expectedRaw, live) ||
           stored.value !== expectedRaw ||
           stored.revision !== expectedRevision ||
           usePendingSandboxSendStore.getState().sends[id] !== live ||
@@ -180,8 +177,7 @@ function originalRecordHolds(input: {
     original.value !== null &&
     original.value === input.expectedRaw &&
     original.revision === input.expectedRevision &&
-    original.value ===
-      JSON.stringify(pendingSandboxSendStorageRecord(input.send)) &&
+    pendingSandboxSendRecordMatches(original.value, input.send) &&
     pendingLandingReturnRecord(original.value, input.id, input.accountId) !==
       null
   );

@@ -30,6 +30,7 @@ import {
 import {
   markedPendingSendFacts,
   pendingSandboxSendFacts,
+  pendingSandboxSendRecordMatches,
   pendingSandboxSendRecordText,
   pendingSendSurfaceKey,
   readPendingSandboxSend,
@@ -370,7 +371,7 @@ async function recordLatchedMarkedOutcome(
   const reservation = capturePendingSandboxSendReservation(id);
   if (reservation === null) return { result: "held", reportNotSent: false };
   const memory = readPendingSandboxSend(id);
-  if (memory === null || pendingSandboxSendRecordText(memory) !== servedRaw)
+  if (memory === null || !pendingSandboxSendRecordMatches(servedRaw, memory))
     await usePendingSandboxSendStore.persist.rehydrate();
   if (readPendingSandboxSend(id)?.observationRequestedAt !== boundary)
     return { result: "held", reportNotSent: false };

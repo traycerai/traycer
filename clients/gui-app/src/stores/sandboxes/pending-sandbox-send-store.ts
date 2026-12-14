@@ -1,3 +1,4 @@
+import { storedJsonEquals } from "@/lib/json-values-equal";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { type DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import {
@@ -309,7 +310,7 @@ export function markedPendingSendFacts(
     )
       return { current: false, claim: false };
     if (authority === "served") {
-      const served = JSON.stringify(stored) === pendingSandboxSendRecordText(send);
+      const served = pendingSandboxSendRecordMatches(JSON.stringify(stored), send);
       return {
         current: served,
         claim: served && (send.dispatch ?? null) !== null,
@@ -447,7 +448,7 @@ export function rehydratePendingSandboxSend(id: string): void {
   const send = readPendingSandboxSend(id);
   if (send !== null && Object.hasOwn(send, "landingSource")) {
     const stored = storedSend(id);
-    if (stored !== null && JSON.stringify(stored) === pendingSandboxSendRecordText(send)) return;
+    if (stored !== null && pendingSandboxSendRecordMatches(JSON.stringify(stored), send)) return;
   }
   void usePendingSandboxSendStore.persist.rehydrate();
 }
@@ -465,6 +466,12 @@ export function readPendingSandboxSend(id: string): PendingSandboxSend | null {
 export function pendingSandboxSendRecordText(send: PendingSandboxSend): string {
   const { retryRequest: _retryRequest, ...record } = pendingSandboxSendStorageRecord(send);
   return JSON.stringify(record);
+}
+
+/** Whether main's stored text `raw` holds this send's record, compared as stored. */
+export function pendingSandboxSendRecordMatches(raw: string | null, send: PendingSandboxSend): boolean {
+  const { retryRequest: _retryRequest, ...record } = pendingSandboxSendStorageRecord(send);
+  return storedJsonEquals(raw, record);
 }
 
 /** Presence is owner metadata; failed persistence never authorizes absence. */

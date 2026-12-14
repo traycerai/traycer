@@ -26,3 +26,19 @@ function isUnknownArray(value: object): value is readonly unknown[] {
 function isUnknownRecord(value: object): value is Record<string, unknown> {
   return !Array.isArray(value);
 }
+
+/**
+ * Whether `raw`, a record as main stores it, holds `live` in its stored form:
+ * a member `live` holds as `undefined` is not on disk, and member order is no
+ * part of the record. Text that is not a record's JSON never matches.
+ */
+export function storedJsonEquals(raw: string | null, live: unknown): boolean {
+  if (raw === null) return false;
+  try {
+    const stored: unknown = JSON.parse(raw);
+    const asStored: unknown = JSON.parse(JSON.stringify(live));
+    return jsonValuesEqual(stored, asStored);
+  } catch {
+    return false;
+  }
+}
