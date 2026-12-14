@@ -196,7 +196,7 @@ describe("restored draft composer under the phone's single chip", () => {
     useLayoutStore.getState().replaceAll(DEFAULT_LAYOUT_SNAPSHOT);
   });
 
-  it("squares only the top-right corner of a restored draft's composer under the one phone chip", () => {
+  it("squares only the end corner of a restored draft's composer under the one phone chip", () => {
     warmEpic(EPIC_ID, [
       chatProjection(CHAT_ID, {
         title: "Restored phone chat",
@@ -269,7 +269,7 @@ describe("restored draft composer under the phone's single chip", () => {
       throw new Error("expected [data-composer-shell] inside restored dock");
     }
     const tokens = classTokens(shell);
-    expect(tokens).toContain("rounded-tr-none");
+    expect(tokens).toContain("rounded-se-none");
     expect(tokens).not.toContain("rounded-t-none");
   });
 });
