@@ -2,12 +2,15 @@ import {
   isPersonReactionEmoji,
   personReactionOfContent,
 } from "@traycer/protocol/host/courier/person-reaction";
+import { notificationAnchorRowSource } from "@traycer/protocol/persistence/chat-transcript/row-order";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import type { ChatRequestStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { extractPlainTextFromComposerJSONContent } from "@traycer/protocol/common/composer-plain-text";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import type {
   OpenContentBlock,
+  OpenChatEvent,
   OpenMessage,
   OpenRuntimeEvent,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -51,6 +54,17 @@ function composerBody(content: JsonContent) {
   const text = extractPlainTextFromComposerJSONContent(content);
   return attachments.length ? { text, attachments } : { text };
 }
+
+const noticeLabels: Partial<Record<OpenChatEvent["type"], string>> = {
+  "turn.stopped": "Stopped",
+  "turn.interrupted": "Interrupted",
+  "checkpoint.restored": "Checkpoint restored",
+  "setup.failed": "Setup failed",
+  "worktree.missing": "Worktree unavailable",
+  "queue.paused": "Queue paused",
+  "chat.forked": "Chat branched",
+  "chat.imported": "Chat imported",
+};
 
 interface Entry extends Message {
   mark?: { target: string; emoji: string | null };
@@ -263,6 +277,7 @@ export function visibleMessages(
 export class Transcript {
   private rows = new Map<string, Entry[]>();
   private queued: Message[] = [];
+  private notices = new Map<string, Message>();
   private first = 0;
   private epoch: number | null = null;
   private active: {
@@ -292,19 +307,41 @@ export class Transcript {
       if (!item.text && !item.attachments?.length) continue;
       rows.set(item.id, item);
     }
-    const messages = Array.from(rows.values())
-
-      .map((item) => {
-        const mark = marks.get(item.id);
-        return mark && isPersonReactionEmoji(mark)
-          ? { ...item, reaction: mark }
-          : item;
-      });
+    const messages = Array.from(rows.values()).map((item) => {
+      const mark = marks.get(item.id);
+      return mark && isPersonReactionEmoji(mark)
+        ? { ...item, reaction: mark }
+        : item;
+    });
+    // A notice can arrive on the live stream, in a tail and on a page
+    // boundary. Insert its single copy without sorting the rest of the turn.
+    for (const notice of this.notices.values()) {
+      const next = messages.findIndex(
+        (m) => (m.timestamp ?? 0) > (notice.timestamp ?? 0),
+      );
+      messages.splice(next < 0 ? messages.length : next, 0, notice);
+    }
     return messages.concat(
       this.queued.filter(
         (item) => !rows.has(item.id) && !this.rows.has(item.id),
       ),
     );
+  }
+
+  notice(event: OpenChatEvent): boolean {
+    const failure = notificationAnchorRowSource(event);
+    const title = failure ? "Message failed" : noticeLabels[event.type];
+    if (!title) return false;
+    const id = "event:" + event.eventId;
+    this.notices.set(id, {
+      id,
+      timestamp: event.timestamp,
+      role: failure ? "participant" : "activity",
+      card: failure || event.severity === "error" ? "alert-circle" : "info",
+      author: "Traycer",
+      text: failure?.message || event.message?.trim() || title,
+    });
+    return true;
   }
 
   snapshot(snapshot: OpenChatWindowedSnapshot): boolean {
@@ -319,6 +356,7 @@ export class Transcript {
       snapshot.indexRevision === null
     ) {
       this.rows.clear();
+      this.notices.clear();
       this.active = null;
       this.epoch = snapshot.transcriptEpoch;
       this.first = snapshot.tail.fromOrdinal;
@@ -327,6 +365,7 @@ export class Transcript {
     }
     this.turn(snapshot.activeTurn?.turnId ?? null);
     for (const message of snapshot.tail.messages) this.accept(message);
+    for (const event of snapshot.tail.events) this.notice(event);
     this.queue(snapshot.queue);
     return true;
   }
@@ -413,6 +452,9 @@ export class Transcript {
         ]);
         return;
       }
+      const system =
+        sender.type === "agent" &&
+        sender.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID;
       const worker =
         message.kind === "agent" &&
         !record.messageId.startsWith("request-answer:");
@@ -433,12 +475,15 @@ export class Transcript {
           id,
           timestamp: record.timestamp,
           role: worker ? "activity" : mine ? "user" : "participant",
+          ...(system && worker ? { card: "info" as const } : {}),
           ...(mine
             ? {}
             : {
                 author: record.messageId.startsWith("request-answer:")
                   ? "Answer"
-                  : author,
+                  : system
+                    ? "Traycer"
+                    : author,
               }),
           ...composerBody(message.content),
         },

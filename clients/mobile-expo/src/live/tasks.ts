@@ -138,12 +138,16 @@ export async function listChats(
   );
   checkConnection(remote);
   if (result.kind !== "snapshot") throw new Error("Refresh to load chats.");
-  // A chat id is only unique within one owner's task. A row can name a
-  // different minting host even when this computer now owns it.
+  // A personal task includes chats on the account’s other computers. The
+  // serving host is authoritative for its own rows even after a move.
   const own = result.chats.filter((row) => row.ownerUserId === remote.userId);
   const chatIds = new Set(own.map((row) => row.chatId));
   return own
-    .filter((row) => row.origin === "own" && !row.pendingMove && !row.evicted)
+    .filter(
+      (row) =>
+        !row.pendingMove &&
+        (row.origin === "own" || row.originHostId !== remote.hostId),
+    )
     .sort(
       (a, b) => b.updatedAt - a.updatedAt || a.chatId.localeCompare(b.chatId),
     )
@@ -151,6 +155,7 @@ export async function listChats(
       const kind = chatKind(row, chatIds);
       return {
         id: row.chatId,
+        ...(row.origin === "foreign" ? { remoteHostId: row.originHostId } : {}),
         appearance: row.appearance,
         title: row.title.trim() || (kind ? emptyTitle[kind] : "Untitled agent"),
         kind,
@@ -161,4 +166,26 @@ export async function listChats(
         threadOf: row.threadOf || null,
       };
     });
+}
+
+// Validate against the serving registry before using any of the owner's
+// chat, attachment, workspace or settings endpoints.
+export async function resolveChatOwner(
+  computer: ComputerClient,
+  hostId: string,
+  taskId: string,
+  chatId: string,
+): Promise<ComputerClient> {
+  const source = computer.remote;
+  if (!source || !computer.peer) throw new Error("Computer unavailable.");
+  checkConnection(source);
+  const owner = await computer.peer(hostId);
+  const target = owner.remote;
+  if (!target || target.userId !== source.userId || target.hostId !== hostId)
+    throw new Error("Computer unavailable.");
+  const rows = await listChats(target, taskId);
+  checkConnection(source);
+  if (!rows.some((row) => row.id === chatId && !row.remoteHostId))
+    throw new Error("Chat unavailable.");
+  return owner;
 }

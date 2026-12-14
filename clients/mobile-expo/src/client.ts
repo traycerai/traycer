@@ -22,6 +22,8 @@ export interface Task {
   title: string;
 }
 export interface Chat {
+  /** Set only for a replica. Verify its owner before opening or editing. */
+  remoteHostId?: string;
   appearance?: ChatAppearance;
   kind?: "bot" | "worker" | "thread";
   parentId?: string | null;
@@ -47,7 +49,7 @@ export interface Message {
   queued?: boolean;
   quoted?: { author: string; quote: string };
   reaction?: string;
-  card?: "file" | "check-circle" | "alert-circle" | "help-circle";
+  card?: "info" | "file" | "check-circle" | "alert-circle" | "help-circle";
   artifactId?: string;
   text: string;
 }
@@ -67,6 +69,7 @@ export interface Conversation {
   error: string | null;
 }
 export interface Thread {
+  refresh?: () => void;
   loadEarlier?: () => void;
   selectSettings?: (settings: ChatRunSettings) => void;
   answerApproval?: (id: string, optionId: string) => void;
@@ -75,6 +78,7 @@ export interface Thread {
   close(): void;
 }
 export interface ComputerClient {
+  peer?: (hostId: string) => Promise<ComputerClient>;
   readonly accountReads?: AccountReads;
   readonly name: string;
   readonly remote: {

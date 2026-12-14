@@ -1,17 +1,17 @@
 import { useEffect, useState } from "react";
 import {
+  ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Chat, ComputerClient, Task } from "../../client";
-import { Action, common, Loading, useAppearance } from "../appearance";
+import { Action, common, useAppearance } from "../appearance";
 import { Mascot } from "../Mascot";
 import { sectionFor } from "../navigation";
 import { Search } from "../parts";
@@ -37,6 +37,7 @@ export function BotSwitcher({
   create: () => void;
 }) {
   const { colors } = useAppearance();
+  const { top, bottom } = useSafeAreaInsets();
   const [rows, setRows] = useState<readonly Chat[] | null>(null);
   const [query, filter] = useState("");
   const [attempt, retry] = useState(0);
@@ -68,184 +69,162 @@ export function BotSwitcher({
   );
   const showSearch = all.length > 6;
   return (
-    <Modal transparent visible animationType="fade" onRequestClose={close}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={common.fill}
+    <KeyboardAvoidingView
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      keyboardVerticalOffset={top}
+      style={[styles.container, { marginBottom: bottom }]}
+      pointerEvents="box-none"
+    >
+      <View
+        style={[
+          styles.menu,
+          { backgroundColor: colors.card, borderColor: colors.border },
+        ]}
       >
-        <Pressable
-          accessibilityLabel="Dismiss switcher"
-          accessibilityRole="button"
-          style={[StyleSheet.absoluteFill, { backgroundColor: "#0005" }]}
-          onPress={close}
-        />
-        <SafeAreaView pointerEvents="box-none" style={common.fill}>
-          <View
-            accessibilityViewIsModal
-            style={[
-              styles.menu,
-              { backgroundColor: colors.card, borderColor: colors.border },
+        {showSearch && (
+          <Search placeholder="Search chats" value={query} change={filter} />
+        )}
+        {failed ? (
+          <Action
+            label="Try loading bots again"
+            onPress={() => {
+              fail(false);
+              retry((n) => n + 1);
+            }}
+          />
+        ) : rows === null ? (
+          <ActivityIndicator
+            style={styles.empty}
+            accessibilityLabel="Loading bots"
+            color={colors.muted}
+          />
+        ) : (
+          <FlatList
+            data={found}
+            keyExtractor={(item) => item.id}
+            keyboardShouldPersistTaps="handled"
+            style={{ flexGrow: 0, flexShrink: 1 }}
+            ListEmptyComponent={
+              <Text style={[styles.empty, { color: colors.muted }]}>
+                {query ? "No matches" : "No active bots"}
+              </Text>
+            }
+            renderItem={({ item, index }) => {
+              const selected = item.id === chat.id;
+              const bot = sectionFor(item) === "bots";
+              const previous = found[index - 1];
+              return (
+                <>
+                  {!bot && (!previous || sectionFor(previous) === "bots") && (
+                    <Text style={[styles.empty, { color: colors.muted }]}>
+                      Other open chats
+                    </Text>
+                  )}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={item.title}
+                    accessibilityState={{ selected }}
+                    onPress={() => {
+                      selection();
+                      if (selected) close();
+                      else open(item);
+                    }}
+                    style={({ pressed }) => [
+                      styles.row,
+                      (selected || pressed) && {
+                        backgroundColor: colors.selected,
+                      },
+                    ]}
+                  >
+                    <Mascot chat={item} />
+                    <Text
+                      numberOfLines={2}
+                      style={[
+                        styles.label,
+                        {
+                          color: colors.text,
+                          fontWeight: selected ? "600" : "400",
+                        },
+                      ]}
+                    >
+                      {item.title}
+                    </Text>
+                    {selected && (
+                      <Glyph
+                        name="checkmark"
+                        fallback="check"
+                        size={17}
+                        color={colors.text}
+                      />
+                    )}
+                  </Pressable>
+                </>
+              );
+            }}
+          />
+        )}
+        <View style={[styles.footer, { borderColor: colors.border }]}>
+          <Pressable
+            accessibilityRole="button"
+            style={({ pressed }) => [
+              styles.row,
+              common.fill,
+              pressed && common.pressed,
             ]}
+            onPress={create}
           >
-            <View style={styles.head}>
-              <Text
-                accessibilityRole="header"
-                style={[styles.title, { color: colors.text }]}
-                numberOfLines={2}
-              >
-                {task.title}
-              </Text>
-              <Control
-                label={chat.kind === "bot" ? "Bot settings" : "Rename chat"}
-                symbol="gearshape"
-                icon="settings"
-                press={edit}
-              />
-              <Control
-                label="Close switcher"
-                symbol="xmark"
-                icon="x"
-                press={close}
-              />
-            </View>
-            {showSearch && (
-              <Search
-                placeholder="Search chats"
-                value={query}
-                change={filter}
-              />
-            )}
-            {failed ? (
-              <Action
-                label="Try loading bots again"
-                onPress={() => {
-                  fail(false);
-                  retry((n) => n + 1);
-                }}
-              />
-            ) : rows === null ? (
-              <Loading label="Loading bots…" />
-            ) : (
-              <FlatList
-                data={found}
-                keyExtractor={(item) => item.id}
-                keyboardShouldPersistTaps="handled"
-                style={{ flexGrow: 0 }}
-                ListEmptyComponent={
-                  <Text style={[styles.empty, { color: colors.muted }]}>
-                    {query ? "No matches" : "No active bots"}
-                  </Text>
-                }
-                renderItem={({ item, index }) => {
-                  const selected = item.id === chat.id;
-                  const bot = sectionFor(item) === "bots";
-                  const previous = found[index - 1];
-                  return (
-                    <>
-                      {!bot &&
-                        (!previous || sectionFor(previous) === "bots") && (
-                          <Text style={[styles.empty, { color: colors.muted }]}>
-                            Other open chats
-                          </Text>
-                        )}
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={item.title}
-                        accessibilityState={{ selected }}
-                        onPress={() => {
-                          selection();
-                          if (selected) close();
-                          else open(item);
-                        }}
-                        style={({ pressed }) => [
-                          styles.row,
-                          (selected || pressed) && {
-                            backgroundColor: colors.selected,
-                          },
-                        ]}
-                      >
-                        <Mascot chat={item} />
-                        <Text
-                          numberOfLines={2}
-                          style={[
-                            styles.label,
-                            {
-                              color: colors.text,
-                              fontWeight: selected ? "600" : "400",
-                            },
-                          ]}
-                        >
-                          {item.title}
-                        </Text>
-                        {selected && (
-                          <Glyph
-                            name="checkmark"
-                            fallback="check"
-                            size={17}
-                            color={colors.text}
-                          />
-                        )}
-                      </Pressable>
-                    </>
-                  );
-                }}
-              />
-            )}
-            <Pressable
-              accessibilityRole="button"
-              style={[
-                styles.row,
-                {
-                  borderTopWidth: StyleSheet.hairlineWidth,
-                  borderColor: colors.border,
-                },
-              ]}
-              onPress={create}
+            <Glyph name="plus" fallback="plus" size={18} color={colors.text} />
+            <Text
+              numberOfLines={1}
+              style={[styles.label, { color: colors.text }]}
             >
-              <Glyph
-                name="plus"
-                fallback="plus"
-                size={19}
-                color={colors.text}
-              />
-              <Text style={[styles.label, { color: colors.text }]}>
-                New bot
-              </Text>
-            </Pressable>
-          </View>
-        </SafeAreaView>
-      </KeyboardAvoidingView>
-    </Modal>
+              New bot
+            </Text>
+          </Pressable>
+          <Control
+            label={chat.kind === "bot" ? "Bot settings" : "Rename chat"}
+            symbol="gearshape"
+            icon="settings"
+            press={edit}
+          />
+        </View>
+      </View>
+    </KeyboardAvoidingView>
   );
 }
 const styles = StyleSheet.create({
-  menu: {
+  container: {
+    flexShrink: 1,
     maxHeight: "80%",
-    width: "87%",
-    alignSelf: "center",
-    marginTop: 6,
-    padding: 8,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 5 },
+    shadowRadius: 16,
+    shadowOpacity: 0.18,
+  },
+  menu: {
+    flexShrink: 1,
+    padding: 5,
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 27,
+    borderRadius: 23,
     borderCurve: "continuous",
     overflow: "hidden",
+    elevation: 6,
   },
-  head: {
+  footer: {
     flexDirection: "row",
     alignItems: "center",
-    paddingLeft: 12,
-    paddingBottom: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    marginTop: 3,
   },
-  title: { fontSize: 15, fontWeight: "600", flex: 1, letterSpacing: -0.2 },
   row: {
     flexDirection: "row",
-    gap: 12,
+    gap: 9,
     alignItems: "center",
-    paddingHorizontal: 13,
-    paddingVertical: 10,
-    minHeight: 48,
-    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    minHeight: 44,
+    borderRadius: 16,
   },
-  label: { fontSize: 16, letterSpacing: -0.2, flex: 1 },
+  label: { fontSize: 15, letterSpacing: -0.2, flex: 1 },
   empty: { padding: 14, fontSize: 14 },
 });

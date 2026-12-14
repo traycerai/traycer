@@ -17,7 +17,7 @@ import { restoreWorkspace } from "../../ui/openTasks";
 import type { Saved } from "../../ui/startup";
 import { visibleMessages } from "../transcript";
 import { createComputer } from "../computer";
-import { listChats, listHistory } from "../tasks";
+import { listChats, listHistory, resolveChatOwner } from "../tasks";
 
 vi.mock("expo-secure-store", () => ({}));
 
@@ -254,7 +254,7 @@ it.each(["host", "account"] as const)(
   },
 );
 
-it("keeps host-stated chat kinds and archives while the picker shows only active owned chats", async () => {
+it("keeps active personal chat records, including cold records, separate from archived and other accounts", async () => {
   const { computer, remote, session } = connect();
   const row = chatRow();
   session.sendUnary.mockResolvedValue({
@@ -279,10 +279,12 @@ it("keeps host-stated chat kinds and archives while the picker shows only active
     { id: "archived", archived: true, kind: "thread", title: "New thread" },
     { id: "agent", archived: false, kind: "worker", title: "Untitled worker" },
     { id: IDS.chatId, kind: "bot", title: "Chat", createdAt: 1, updatedAt: 2 },
+    { id: "evicted", kind: "bot", archived: false },
   ]);
   expect((await computer.chats(IDS.epicId)).map((chat) => chat.id)).toEqual([
     "agent",
     IDS.chatId,
+    "evicted",
   ]);
 });
 
@@ -855,4 +857,182 @@ it("requires a new snapshot after a cold reconnect and cancels outstanding work 
   await expect(tasks).rejects.toThrow(/Reconnect/);
   expect(stream.closed).toBe(true);
   expect(session.close).toHaveBeenCalledOnce();
+});
+
+it("includes bots from both personal computers and confirms the owner before opening a remote chat", async () => {
+  const { computer, session, streamClient } = connect();
+  const second = { start: vi.fn(), sendUnary: vi.fn(), close: vi.fn() };
+  const other = new FakeStreamClient(true);
+  const peer = createComputer(
+    { session: second, streamClient: other },
+    "host-2",
+    sender.userId,
+    "Other",
+  );
+  onTestFinished(() => peer.dispose());
+  const rows = Array.from({ length: 6 }, (_, index) => ({
+    ...chatRow(),
+    chatId: "bot-" + index,
+    chatKind: "bot",
+    origin: index < 3 ? "own" : "foreign",
+    originHostId: "host-2",
+  }));
+  session.sendUnary.mockResolvedValue({ kind: "snapshot", chats: rows });
+  second.sendUnary.mockResolvedValue({
+    kind: "snapshot",
+    chats: rows.slice(3).map((r) => ({ ...r, origin: "own" })),
+  });
+  const chats = await computer.chats(IDS.epicId);
+  expect(chats.map((c) => [c.id, c.remoteHostId])).toEqual([
+    ["bot-0", undefined],
+    ["bot-1", undefined],
+    ["bot-2", undefined],
+    ["bot-3", "host-2"],
+    ["bot-4", "host-2"],
+    ["bot-5", "host-2"],
+  ]);
+  const client = { ...computer, peer: vi.fn(async () => peer) };
+  const selected = chats[4];
+  assert(selected.remoteHostId);
+  const owner = await resolveChatOwner(
+    client,
+    selected.remoteHostId,
+    IDS.epicId,
+    selected.id,
+  );
+  owner.open(IDS.epicId, selected.id, () => undefined);
+  expect(other.sessions).toHaveLength(1);
+  expect(streamClient.sessions).toHaveLength(0);
+  second.sendUnary.mockResolvedValue({
+    kind: "snapshot",
+    chats: [{ ...rows[4], originHostId: "host-3" }],
+  });
+  await expect(
+    resolveChatOwner(client, selected.remoteHostId, IDS.epicId, selected.id),
+  ).rejects.toThrow("Chat unavailable.");
+});
+
+it("recovers a missing live body from an index-only append and rebases on a lost revision", () => {
+  const { stream, states } = openChat(settings);
+  const entry = {
+    rowId: "r1",
+    role: "user",
+    createdAt: 12,
+    byteLength: 56,
+    bodyDigest: "a",
+  };
+  const append = {
+    ...address,
+    kind: "indexChanged",
+    epoch: 0,
+    indexRevision: 1,
+    rowCount: 1,
+    changes: [{ type: "appended", entries: [entry] }],
+  };
+  stream.emit(append, null);
+  const request = chatSubscribeWindowedClientFrameSchema.parse(
+    stream.sentFrames.at(-1),
+  );
+  assert(request.kind === "loadRange");
+  expect(request.request).toMatchObject({
+    epoch: 0,
+    fromOrdinal: 0,
+    toOrdinal: 0,
+  });
+  stream.emit(
+    {
+      ...address,
+      kind: "range",
+      range: {
+        requestId: request.request.requestId,
+        epoch: 0,
+        fromOrdinal: 0,
+        rowIds: ["r1"],
+        events: [],
+        reachedStart: true,
+        reachedEnd: true,
+        messages: [
+          {
+            role: "user",
+            messageId: "m1",
+            timestamp: 12,
+            sender,
+            sessionAnchor: null,
+            message: {
+              kind: "user",
+              content: { type: "doc", content: [paragraph("From desktop")] },
+            },
+          },
+        ],
+      },
+    },
+    null,
+  );
+  expect(states.at(-1)?.messages.map((m) => m.text)).toEqual(["From desktop"]);
+  stream.emit(
+    {
+      ...append,
+      indexRevision: 3,
+      changes: [{ type: "updated", entries: [{ ordinal: 0, entry }] }],
+    },
+    null,
+  );
+  expect(stream.sentFrames.at(-1)).toMatchObject({ kind: "resnapshot" });
+});
+
+it("restores missed notices after foregrounding and keeps the live notification once", () => {
+  const { stream, thread, states, snapshot } = openChat(settings);
+  thread.refresh?.();
+  thread.refresh?.();
+  expect(stream.sentFrames).toMatchObject([{ kind: "resnapshot" }]);
+  const event = {
+    type: "send.failed",
+    timestamp: 33,
+    severity: "error",
+    message: "Send failed",
+    eventId: "e1",
+    metadata: { notificationAnchor: true },
+    messageId: null,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    turnId: null,
+    clientActionId: null,
+    actor: null,
+  };
+  stream.emit(
+    {
+      ...address,
+      kind: "snapshot",
+      snapshot: {
+        ...snapshot,
+        rowCount: 1,
+        tail: { fromOrdinal: 0, messages: [], events: [event] },
+      },
+    },
+    null,
+  );
+  stream.emit({ ...address, kind: "eventAppended", event }, null);
+  stream.emit(
+    {
+      ...address,
+      kind: "eventAppended",
+      event: {
+        ...event,
+        eventId: "e2",
+        message: "Paused",
+        type: "queue.paused",
+      },
+    },
+    null,
+  );
+  const state = states.at(-1);
+  assert(state);
+  expect(visibleMessages(state.messages, true)).toMatchObject([
+    { text: "Send failed", card: "alert-circle" },
+  ]);
+  expect(visibleMessages(state.messages, false).map((m) => m.text)).toEqual([
+    "Send failed",
+    "Paused",
+  ]);
 });

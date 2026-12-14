@@ -147,6 +147,7 @@ export function ChatBar({
   panels,
   tabs,
   edit,
+  children,
 }: {
   chat: Chat;
   task: Task;
@@ -156,94 +157,122 @@ export function ChatBar({
   panels: () => void;
   tabs: () => void;
   edit: () => void;
+  children: ReactNode;
 }) {
   const { colors, dark } = useAppearance();
   const background = dark ? colors.background : colors.card;
   return (
     <View
       pointerEvents="box-none"
-      style={styles.header}
-      onLayout={(e) => measure(e.nativeEvent.layout.height)}
+      style={styles.layer}
+      onAccessibilityEscape={children ? tabs : undefined}
     >
-      <LinearGradient
-        pointerEvents="none"
-        colors={[background, background + "ef", background + "00"]}
-        locations={[0, 0.75, 1]}
-        style={StyleSheet.absoluteFill}
-      />
-      <Surface style={styles.pair}>
-        <Control
-          label="Tasks and factories"
-          symbol="sidebar.left"
-          icon="menu"
-          press={sidebar}
-          badge={badge}
+      {children ? (
+        <Pressable
+          accessibilityLabel="Dismiss switcher"
+          accessibilityRole="button"
+          style={[StyleSheet.absoluteFill, { backgroundColor: "#0003" }]}
+          onPress={tabs}
         />
-      </Surface>
-      <View style={styles.center} pointerEvents="box-none">
-        <Surface style={styles.capsule} interactive>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={chat.title + ", switch bots, " + task.title}
-            accessibilityHint="Hold for chat settings"
-            style={({ pressed }) => [styles.identity, pressed && styles.dim]}
-            onPress={() => {
-              selection();
-              tabs();
-            }}
-            onLongPress={() => {
-              selection();
-              edit();
-            }}
-          >
-            <Mascot chat={chat} />
-            <View style={styles.names}>
-              <Text
-                style={[styles.title, { color: colors.text }]}
-                numberOfLines={1}
-              >
-                {chat.title}
-              </Text>
-              <Text
-                style={[styles.sub, { color: colors.muted }]}
-                numberOfLines={1}
-              >
-                {task.title}
-              </Text>
-            </View>
-            <Glyph
-              name="chevron.down"
-              fallback="chevron-down"
-              size={10}
-              color={colors.muted}
-            />
-          </Pressable>
+      ) : null}
+      <View
+        pointerEvents="box-none"
+        style={styles.header}
+        onLayout={(e) => measure(e.nativeEvent.layout.height)}
+      >
+        <LinearGradient
+          pointerEvents="none"
+          colors={[background, background + "ef", background + "00"]}
+          locations={[0, 0.75, 1]}
+          style={StyleSheet.absoluteFill}
+        />
+        <Surface style={styles.pair}>
+          <Control
+            label="Tasks and factories"
+            symbol="sidebar.left"
+            icon="menu"
+            press={sidebar}
+            badge={badge}
+          />
+        </Surface>
+        <View style={styles.center} pointerEvents="box-none">
+          <Surface style={styles.capsule} interactive>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={chat.title + ", switch bots, " + task.title}
+              accessibilityState={{ expanded: !!children }}
+              accessibilityHint="Hold for chat settings"
+              style={({ pressed }) => [styles.identity, pressed && styles.dim]}
+              onPress={() => {
+                selection();
+                tabs();
+              }}
+              onLongPress={() => {
+                selection();
+                edit();
+              }}
+            >
+              <Mascot chat={chat} />
+              <View style={styles.names}>
+                <Text
+                  style={[styles.title, { color: colors.text }]}
+                  numberOfLines={1}
+                >
+                  {chat.title}
+                </Text>
+                <Text
+                  style={[styles.sub, { color: colors.muted }]}
+                  numberOfLines={1}
+                >
+                  {task.title}
+                </Text>
+              </View>
+              <Glyph
+                name={children ? "chevron.up" : "chevron.down"}
+                fallback={children ? "chevron-up" : "chevron-down"}
+                size={10}
+                color={colors.muted}
+              />
+            </Pressable>
+          </Surface>
+        </View>
+        <Surface style={styles.pair}>
+          <Control
+            label="In this task"
+            symbol="ellipsis"
+            icon="more-horizontal"
+            press={panels}
+          />
         </Surface>
       </View>
-      <Surface style={styles.pair}>
-        <Control
-          label="In this task"
-          symbol="sidebar.right"
-          icon="list"
-          press={panels}
-        />
-      </Surface>
+      {children ? (
+        <View pointerEvents="box-none" style={styles.dropdown}>
+          {children}
+        </View>
+      ) : null}
     </View>
   );
 }
+// Each side button takes the same space, so the dropdown shares both
+// edges with the title even when its text or the screen width changes.
+const inset = 15;
+const gap = 7;
+const buttonSize = 44;
+const fadeHeight = 22;
 const styles = StyleSheet.create({
+  layer: { ...StyleSheet.absoluteFill, zIndex: 2 },
+  dropdown: {
+    marginTop: 6 - fadeHeight,
+    marginHorizontal: inset + buttonSize + gap,
+    flexShrink: 1,
+  },
   header: {
-    position: "absolute",
-    left: 0,
-    top: 0,
-    right: 0,
-    zIndex: 2,
     flexDirection: "row",
     alignItems: "center",
-    gap: 7,
-    paddingHorizontal: 15,
+    gap,
+    paddingHorizontal: inset,
     paddingTop: 3,
-    paddingBottom: 22,
+    paddingBottom: fadeHeight,
   },
   pair: {
     flexDirection: "row",
@@ -252,8 +281,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 1,
   },
   hit: {
-    width: 42,
-    height: 44,
+    width: buttonSize - 2,
+    height: buttonSize,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -267,9 +296,10 @@ const styles = StyleSheet.create({
     right: 8,
   },
   center: { flex: 1, alignItems: "center" },
-  capsule: { maxWidth: "100%", borderRadius: 26 },
+  capsule: { width: "100%", borderRadius: 26 },
   identity: {
     flexDirection: "row",
+    justifyContent: "center",
     alignItems: "center",
     gap: 8,
     paddingHorizontal: 14,

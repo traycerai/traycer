@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   ActivityIndicator,
+  AppState,
   Alert,
   FlatList,
   KeyboardAvoidingView,
@@ -153,7 +154,16 @@ function ConversationView({
     } catch {
       publish({ ...connecting, status: "closed" });
     }
+    let backgrounded = AppState.currentState === "background";
+    const listener = AppState.addEventListener("change", (next) => {
+      if (next === "background") backgrounded = true;
+      if (next === "active" && backgrounded) {
+        backgrounded = false;
+        thread.current?.refresh?.();
+      }
+    });
     return () => {
+      listener.remove();
       active = false;
       thread.current?.close();
       thread.current = null;

@@ -12,7 +12,10 @@ import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-inp
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { chatRunSettingsStrictSchema } from "@traycer/protocol/persistence/epic/foundation";
 import type { Conversation, Thread } from "../client";
-import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type {
+  OpenChatEvent,
+  OpenMessage,
+} from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { Transcript } from "./transcript";
 
@@ -205,6 +208,7 @@ export function openThread(
     toOrdinal: number;
     next: number;
     records: OpenMessage[];
+    events: OpenChatEvent[];
     requestId: string;
   }
   let page: Page | null = null;
@@ -234,10 +238,74 @@ export function openThread(
     if (closed || !hasSnapshot || state.status !== "ready" || page) return;
     const bounds = transcript.earlier();
     if (!bounds) return;
-    page = { ...bounds, requestId: "", next: bounds.fromOrdinal, records: [] };
+    page = {
+      ...bounds,
+      requestId: "",
+      next: bounds.fromOrdinal,
+      records: [],
+      events: [],
+    };
     publish({ earlier: "loading" });
     sendRange(page);
   }
+  // A held stream may resume without replaying the body that changed while
+  // iOS suspended the app. A revision gap needs a fresh index. For an
+  // ordinary index update without a live body, read only the changed span.
+  let epoch = -1;
+  let revision = 0;
+  let count = 0;
+  let hasLiveWrite = false;
+  let resyncing = false;
+  let catchUp: { id: string; from: number; to: number; stale: boolean } | null =
+    null;
+  let catchUpTimer: number | null = null;
+  function resetSync() {
+    resyncing = false;
+    catchUp = null;
+    if (catchUpTimer !== null) clearTimeout(catchUpTimer);
+    catchUpTimer = null;
+  }
+  function refresh() {
+    if (closed || !hasSnapshot || state.status !== "ready" || resyncing) return;
+    resetSync();
+    resyncing = true;
+    cancelPage();
+    catchUpTimer = setTimeout(() => {
+      resetSync();
+      publish({
+        error: "Couldn’t refresh messages. Reopen the chat.",
+        earlier: transcript.earlier() ? "available" : null,
+      });
+    }, 15000);
+    stream.requestResnapshot();
+  }
+  function changed() {
+    hasLiveWrite = true;
+    if (catchUp) catchUp.stale = true;
+  }
+  function readMissing(from: number, to: number) {
+    if (resyncing || from > to) return;
+    if (catchUp) {
+      from = Math.min(catchUp.from, from);
+      to = Math.max(catchUp.to, to);
+    }
+    if (from < 0 || to - from >= 24) {
+      refresh();
+      return;
+    }
+    resetSync();
+    const id = "sync-" + ++pageSequence;
+    catchUp = { id, from, to, stale: false };
+    catchUpTimer = setTimeout(refresh, 15000);
+    stream.requestTranscriptRange({
+      requestId: id,
+      epoch,
+      fromOrdinal: from,
+      toOrdinal: to,
+      maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+    });
+  }
+
   function approvals(): Approval[] {
     return Array.from(cards)
       .flatMap(([key, card]) => (deciding.has(key) ? [] : [card.view]))
@@ -318,6 +386,7 @@ export function openThread(
     callbacks: {
       onConnectionStatus(status, _reason, _retryCause, continuity) {
         if (closed || state.status === "closed") return;
+        if (status !== "open") resetSync();
         if (status === "closed") {
           cancelPage();
           pending?.finish(new Error(uncertain));
@@ -331,8 +400,10 @@ export function openThread(
         // A held subscription resumes in place. A new subscription needs
         // fresh access and settings from its own snapshot before sending.
         if (status === "open") {
-          if (continuity === "continued" && hasSnapshot)
+          if (continuity === "continued" && hasSnapshot) {
             publish({ status: "ready", approvals: approvals() });
+            refresh();
+          }
           return;
         }
         cancelPage();
@@ -363,7 +434,31 @@ export function openThread(
           thread.close();
           return;
         }
+        if (
+          snapshot.indexRevision !== null &&
+          epoch === snapshot.transcriptEpoch &&
+          hasSnapshot
+        ) {
+          if (snapshot.indexRevision < revision) return;
+          if (
+            snapshot.indexRevision > revision ||
+            snapshot.rowCount !== count
+          ) {
+            refresh();
+            return;
+          }
+        }
         if (!transcript.snapshot(snapshot)) return;
+        if (
+          snapshot.indexRevision === null ||
+          epoch !== snapshot.transcriptEpoch
+        ) {
+          resetSync();
+          hasLiveWrite = false;
+        }
+        epoch = snapshot.transcriptEpoch;
+        revision = snapshot.indexRevision ?? 0;
+        count = snapshot.rowCount;
         if (
           page &&
           (page.epoch !== snapshot.transcriptEpoch ||
@@ -441,13 +536,16 @@ export function openThread(
       onBlockDelta(frame) {
         if (!matches(frame) || !hasSnapshot) return;
         if (frame.event.type === "error") publish({ error: chatError });
-        if (transcript.delta(frame.event))
+        if (transcript.delta(frame.event)) {
+          changed();
           publish({ messages: transcript.messages() });
+        }
       },
       onMessageAccepted(frame) {
         if (!matches(frame) || !hasSnapshot) return;
         if (pending?.messageId === frame.message.messageId)
           pending.finish(null);
+        changed();
         transcript.accept(frame.message);
         publish({ messages: transcript.messages() });
       },
@@ -482,13 +580,40 @@ export function openThread(
         publish({ error: chatError });
       },
       onIndexChanged(frame) {
+        if (!matches(frame) || !hasSnapshot || resyncing || frame.epoch < epoch)
+          return;
+        const appended = frame.changes.reduce(
+          (n, c) => n + (c.type === "appended" ? c.entries.length : 0),
+          0,
+        );
         if (
-          matches(frame) &&
-          frame.changes.some((change) => change.type === "reindexed")
+          frame.epoch !== epoch ||
+          frame.indexRevision !== revision + 1 ||
+          frame.rowCount !== count + appended ||
+          frame.changes.some((c) => c.type === "reindexed")
         ) {
-          cancelPage();
-          stream.requestResnapshot();
+          refresh();
+          return;
         }
+        const first = count;
+        count = frame.rowCount;
+        revision = frame.indexRevision;
+        // Most index frames echo an update already applied via the live stream.
+        // A frame without that companion is the only signal of a missed body.
+        if (!hasLiveWrite) {
+          let from = appended ? first : count;
+          let to = appended ? count - 1 : -1;
+          for (const c of frame.changes) {
+            if (c.type !== "updated") continue;
+            for (const { ordinal } of c.entries) {
+              if (ordinal <= (transcript.earlier()?.toOrdinal ?? -1)) continue;
+              from = Math.min(from, ordinal);
+              to = Math.max(to, ordinal);
+            }
+          }
+          readMissing(from, to);
+        }
+        hasLiveWrite = false;
       },
       readSkeletonResume: () => null,
       onSnapshot(frame) {
@@ -503,6 +628,35 @@ export function openThread(
       onSkeletonChunk: ignore,
       onRange(frame) {
         const { range } = frame;
+        if (
+          matches(frame) &&
+          hasSnapshot &&
+          catchUp &&
+          range.requestId === catchUp.id
+        ) {
+          const request = catchUp;
+          resetSync();
+          const next = range.fromOrdinal + range.rowIds.length;
+          if (
+            epoch !== range.epoch ||
+            range.fromOrdinal !== request.from ||
+            next <= request.from ||
+            next > request.to + 1 ||
+            range.incompleteRowIds?.length
+          ) {
+            refresh();
+            return;
+          }
+          if (request.stale) {
+            readMissing(request.from, request.to);
+            return;
+          }
+          for (const record of range.messages) transcript.accept(record);
+          for (const event of range.events) transcript.notice(event);
+          publish({ messages: transcript.messages() });
+          if (next <= request.to) readMissing(next, request.to);
+          return;
+        }
         if (
           !matches(frame) ||
           !hasSnapshot ||
@@ -523,12 +677,14 @@ export function openThread(
           return;
         }
         page.records.push(...range.messages);
+        page.events.push(...range.events);
         if (next <= page.toOrdinal) {
           page.next = next;
           sendRange(page);
           return;
         }
         transcript.prepend(page.fromOrdinal, page.records);
+        for (const event of page.events) transcript.notice(event);
         cancelPage();
         publish({
           messages: transcript.messages(),
@@ -552,7 +708,10 @@ export function openThread(
         } else setRequest(frame.request);
         publish({ approvals: approvals() });
       },
-      onEventAppended: ignore,
+      onEventAppended(frame) {
+        if (matches(frame) && hasSnapshot && transcript.notice(frame.event))
+          publish({ messages: transcript.messages() });
+      },
       onRestoreStarted: ignore,
       onRestoreProgress: ignore,
       onRestoreCompleted: ignore,
@@ -566,6 +725,7 @@ export function openThread(
 
   const thread: Thread = {
     loadEarlier,
+    refresh,
     selectSettings(next) {
       if (closed || state.status !== "ready" || state.readOnly) return;
       const parsed = chatRunSettingsStrictSchema.safeParse(next);
@@ -680,6 +840,7 @@ export function openThread(
     close() {
       if (closed) return;
       closed = true;
+      resetSync();
       cancelPage();
       threads.delete(thread);
       pending?.finish(new Error(uncertain));

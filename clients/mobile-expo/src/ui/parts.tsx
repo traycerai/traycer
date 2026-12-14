@@ -5,7 +5,6 @@ import {
   useEffect,
   useState,
   useMemo,
-  useCallback,
 } from "react";
 import {
   Animated,
@@ -222,150 +221,166 @@ export function Choices({
     </Modal>
   );
 }
-const sidebarRatio = 0.87;
-function settle(progress: Animated.Value, opened: boolean, close: () => void) {
-  Animated.spring(progress, {
-    toValue: opened ? 1 : 0,
-    useNativeDriver: true,
-    overshootClamping: true,
-    speed: 24,
-    bounciness: 0,
-  }).start(({ finished }) => {
-    if (finished && !opened) close();
-  });
-}
-
-export function useDrawerGesture(
-  open: boolean,
-  pulling: boolean,
-  hasTask: boolean,
-  show: (dialog: "sidebar" | "task" | "pull" | "pullTask" | null) => void,
-) {
-  const screen = useWindowDimensions().width;
-  const width = screen * sidebarRatio;
-  const [progress] = useState(() => new Animated.Value(0));
-  useEffect(() => {
-    if (pulling) return;
-    if (open) settle(progress, true, () => show(null));
-    else progress.setValue(0);
-  }, [open, pulling, progress, show]);
-  const handlers = useMemo(() => {
-    const cancel = () => settle(progress, false, () => show(null));
-    return PanResponder.create({
-      onMoveShouldSetPanResponder: (_, g) => {
-        // PanResponder sets x0 only after granting the gesture. Before that
-        // moveX and dx describe the finger's position and total travel.
-        const start = g.moveX - g.dx;
-        return (
-          g.numberActiveTouches === 1 &&
-          Math.abs(g.dy) < Math.abs(g.dx) * 0.5 &&
-          ((start < 24 && g.dx > 8) ||
-            (hasTask && start > screen - 24 && g.dx < -8))
-        );
-      },
-      onPanResponderGrant: (_, g) =>
-        show(g.x0 < screen / 2 ? "pull" : "pullTask"),
-      onPanResponderMove: (_, g) => {
-        const delta = g.x0 < screen / 2 ? g.dx : -g.dx;
-        progress.setValue(Math.min(1, Math.max(0, delta / width)));
-      },
-      onPanResponderRelease: (_, g) => {
-        const direction = g.x0 < screen / 2 ? 1 : -1;
-        const speed = g.vx * direction;
-        if (speed > 0.65 || (speed > -0.65 && g.dx * direction > width * 0.32))
-          show(direction === 1 ? "sidebar" : "task");
-        else cancel();
-      },
-      onPanResponderTerminate: cancel,
-    }).panHandlers;
-  }, [width, screen, hasTask, progress, show]);
-  return { handlers, progress };
-}
-
+// The list stays in place. Translate the entire foreground, including its
+// safe areas, without resizing the conversation or changing its scroll offset.
 export function Drawer({
+  open,
+  enabled,
+  show,
+  sidebar,
   children,
-  close,
-  progress,
-  right,
 }: {
+  open: boolean;
+  enabled: boolean;
+  show: (dialog: "sidebar" | null) => void;
+  sidebar: ReactNode;
   children: ReactNode;
-  close: () => void;
-  progress: Animated.Value;
-  right?: boolean;
 }) {
   const { colors, dark } = useAppearance();
-  const side = right ? 1 : -1;
-  const width = useWindowDimensions().width * sidebarRatio;
-  const reveal = useCallback(
-    () => settle(progress, true, () => {}),
-    [progress],
-  );
-  function dismiss() {
-    settle(progress, false, close);
-  }
+  const width = useWindowDimensions().width * 0.88;
+  const [progress] = useState(() => new Animated.Value(0));
+  const [retained, retain] = useState(false);
+  const [dragging, drag] = useState(false);
+  const visible = open || dragging || retained;
   useEffect(() => {
-    Keyboard.dismiss();
-  }, []);
-  const swipe = PanResponder.create({
-    onMoveShouldSetPanResponder: (_, g) =>
-      g.dx * side > 10 && Math.abs(g.dy) < g.dx * side * 0.55,
-    onPanResponderMove: (_, g) =>
-      progress.setValue(Math.min(1, Math.max(0, 1 - (side * g.dx) / width))),
-    onPanResponderRelease: (_, g) => {
-      if (
-        side * g.vx > 0.65 ||
-        (side * g.dx > width * 0.32 && side * g.vx > -0.65)
-      )
-        dismiss();
-      else reveal();
-    },
-    onPanResponderTerminate: reveal,
-  });
+    if (open || dragging) Keyboard.dismiss();
+    if (dragging) return;
+    if (!visible) {
+      progress.setValue(0);
+      return;
+    }
+    const motion = Animated.spring(progress, {
+      toValue: open ? 1 : 0,
+      useNativeDriver: true,
+      overshootClamping: true,
+      speed: 24,
+      bounciness: 0,
+    });
+    motion.start(({ finished }) => {
+      if (finished) retain(open);
+    });
+    return () => motion.stop();
+  }, [open, dragging, visible, progress]);
+
+  const handlers = useMemo(() => {
+    return PanResponder.create({
+      onMoveShouldSetPanResponder: (_, g) => {
+        // x0 isn't populated until the gesture is granted.
+        const start = g.moveX - g.dx;
+        return (
+          enabled &&
+          g.numberActiveTouches === 1 &&
+          Math.abs(g.dy) < Math.abs(g.dx) * 0.5 &&
+          (open ? g.dx < -8 : start < 24 && g.dx > 8)
+        );
+      },
+      onPanResponderGrant: () => {
+        progress.stopAnimation();
+        retain(true);
+        drag(true);
+      },
+      onPanResponderMove: (_, g) => {
+        const fraction = (open ? 1 : 0) + g.dx / width;
+        progress.setValue(Math.min(1, Math.max(0, fraction)));
+      },
+      onPanResponderRelease: (_, g) => {
+        const fraction = (open ? 1 : 0) + g.dx / width;
+        const reveal =
+          Math.abs(g.vx) > 0.65 ? g.vx > 0 : fraction > (open ? 0.68 : 0.32);
+        drag(false);
+        show(reveal ? "sidebar" : null);
+      },
+      onPanResponderTerminate: () => drag(false),
+    }).panHandlers;
+  }, [enabled, open, progress, show, width]);
+
   return (
     <View
-      accessibilityViewIsModal
-      style={StyleSheet.absoluteFill}
-      {...swipe.panHandlers}
+      style={[
+        common.fill,
+        {
+          backgroundColor: dark ? colors.card : colors.background,
+          overflow: "hidden",
+        },
+      ]}
+      {...handlers}
     >
+      {visible && (
+        <SafeAreaView
+          pointerEvents={open ? "auto" : "none"}
+          style={{ position: "absolute", left: 0, top: 0, bottom: 0, width }}
+        >
+          {sidebar}
+        </SafeAreaView>
+      )}
       <Animated.View
         style={[
-          StyleSheet.absoluteFill,
-          { backgroundColor: "#0007", opacity: progress },
+          common.fill,
+          {
+            transform: [
+              {
+                translateX: progress.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0, width],
+                }),
+              },
+            ],
+          },
+          visible && {
+            shadowColor: "#000",
+            shadowOffset: { width: -3, height: 0 },
+            shadowRadius: 12,
+            shadowOpacity: dark ? 0.4 : 0.14,
+            backgroundColor: colors.background,
+            borderTopLeftRadius: 52,
+            borderBottomLeftRadius: 52,
+            borderCurve: "continuous",
+          },
         ]}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close drawer"
-          onPress={dismiss}
+        <View
           style={[
-            StyleSheet.absoluteFill,
-            !right ? { left: width } : { right: width },
-          ]}
-        />
-      </Animated.View>
-      <Animated.View
-        style={{
-          width,
-          flex: 1,
-          transform: [
-            {
-              translateX: progress.interpolate({
-                inputRange: [0, 1],
-                outputRange: [side * width, 0],
-              }),
+            common.fill,
+            visible && {
+              overflow: "hidden",
+              borderCurve: "continuous",
+              borderTopLeftRadius: 52,
+              borderBottomLeftRadius: 52,
             },
-          ],
-          alignSelf: !right ? "flex-start" : "flex-end",
-          borderTopRightRadius: !right ? 32 : 0,
-          borderBottomRightRadius: !right ? 32 : 0,
-          borderTopLeftRadius: !right ? 0 : 32,
-          borderBottomLeftRadius: !right ? 0 : 32,
-          borderCurve: "continuous",
-          overflow: "hidden",
-          backgroundColor: dark ? colors.background : colors.card,
-        }}
-      >
-        <SafeAreaView style={common.fill}>{children}</SafeAreaView>
+          ]}
+        >
+          <View
+            style={common.fill}
+            pointerEvents={visible ? "none" : "auto"}
+            accessibilityElementsHidden={visible}
+            importantForAccessibility={visible ? "no-hide-descendants" : "auto"}
+          >
+            {children}
+          </View>
+          {visible && (
+            <Animated.View
+              style={[
+                StyleSheet.absoluteFill,
+                {
+                  backgroundColor: dark ? "#0007" : "#0003",
+                  opacity: progress,
+                  borderColor: dark ? "#ffffff36" : "#0001",
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderTopLeftRadius: 52,
+                  borderBottomLeftRadius: 52,
+                  borderCurve: "continuous",
+                },
+              ]}
+            >
+              <Pressable
+                style={common.fill}
+                accessibilityRole="button"
+                accessibilityLabel="Close drawer"
+                onPress={() => show(null)}
+              />
+            </Animated.View>
+          )}
+        </View>
       </Animated.View>
     </View>
   );

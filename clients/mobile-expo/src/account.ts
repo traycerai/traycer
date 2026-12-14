@@ -21,7 +21,7 @@ import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/rem
 import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import { opensReleasedWay } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { confirmRowWithin } from "@traycer-clients/shared/host-transport/row-confirmation";
-import type { Account } from "./client";
+import type { Account, ComputerClient } from "./client";
 import { createComputer } from "./live/computer";
 
 export function accountFor({
@@ -76,7 +76,7 @@ export function accountFor({
       .map((row) => hostListItemToDirectoryEntry(row, relayBaseUrl));
   }
 
-  return {
+  const account: Account = {
     userId,
     async computers() {
       return (await directory()).map((row) => ({
@@ -134,9 +134,45 @@ export function accountFor({
         proactiveWakeEligible: true,
       });
       if (transport === null) throw new Error("Couldn’t verify this computer.");
+      const primary = createComputer(transport, hostId, userId, entry.label);
+      const peers = new Map<string, Promise<ComputerClient>>();
+      let disposed = false;
       return {
-        ...createComputer(transport, hostId, userId, entry.label),
+        ...primary,
         accountReads: createAccountReads(authnBaseUrl, token, lifetime.signal),
+        async peer(id) {
+          if (disposed || !active())
+            throw new Error("Reconnect to this computer.");
+          const existing = peers.get(id);
+          if (existing) return existing;
+          // Connect on demand through the same personal directory and relay
+          // checks. A replica is a routing hint, never authority to write.
+          const pending = account.connect(id).then((client) => {
+            if (disposed || !active()) {
+              client.dispose();
+              throw new Error("Reconnect to this computer.");
+            }
+            return client;
+          });
+          peers.set(id, pending);
+          try {
+            return await pending;
+          } catch (error) {
+            peers.delete(id);
+            throw error;
+          }
+        },
+        dispose() {
+          if (disposed) return;
+          disposed = true;
+          primary.dispose();
+          for (const peer of peers.values())
+            void peer.then(
+              (client) => client.dispose(),
+              () => undefined,
+            );
+          peers.clear();
+        },
       };
     },
     async signOut() {
@@ -145,4 +181,5 @@ export function accountFor({
       await Promise.all([hostTokens.forgetUser(userId), forget()]);
     },
   };
+  return account;
 }

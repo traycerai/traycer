@@ -98,7 +98,11 @@ function NewChat({
         if (kind === "worker" && !parent) {
           const chats = await computer.chats(taskId);
           if (current)
-            setBots(chats.filter((c) => c.kind === "bot" && !c.archived));
+            setBots(
+              chats.filter(
+                (c) => c.kind === "bot" && !c.archived && !c.remoteHostId,
+              ),
+            );
           return;
         }
         const chat = await addChat(

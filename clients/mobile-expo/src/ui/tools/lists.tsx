@@ -297,7 +297,10 @@ export function SkillList({
         if (mounted)
           setBot(
             chats
-              .filter((chat) => chat.kind === "bot" && !chat.archived)
+              .filter(
+                (chat) =>
+                  chat.kind === "bot" && !chat.archived && !chat.remoteHostId,
+              )
               .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))[0] ??
               null,
           );
