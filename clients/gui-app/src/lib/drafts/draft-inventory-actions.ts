@@ -394,6 +394,8 @@ function restoreLandingDraft(
   return restored ? id : null;
 }
 
+type OrdinaryDraftMirror = DraftState | NewConversationModalDraftPatch;
+
 /**
  * Reconcile a confirmed ordinary pool delete against clean local content.
  * A new-chat head read started before the delete can still be in flight.
@@ -410,7 +412,10 @@ export function capturePoolDraftMirrorDeletion(
             row.epicId
           ];
   const atPress = read();
-  if (atPress?.draftId === row.id && !poolDeleteMatchesMirror(row, atPress)) {
+  if (
+    atPress?.draftId === row.id &&
+    !poolDeleteMatchesMirror(row, atPress, undefined)
+  ) {
     return null;
   }
   return () => {
@@ -419,9 +424,7 @@ export function capturePoolDraftMirrorDeletion(
     const current = read();
     if (
       current?.draftId === row.id &&
-      (!poolDeleteMatchesMirror(row, current) ||
-        (atPress?.draftId === row.id &&
-          !poolDeleteStillMatchesPress(row, atPress, current)))
+      !poolDeleteMatchesMirror(row, current, atPress)
     ) {
       return;
     }
@@ -440,8 +443,8 @@ export function capturePoolDraftMirrorDeletion(
 
 function poolDeleteStillMatchesPress(
   row: PoolDraftRow,
-  atPress: DraftState | NewConversationModalDraftPatch,
-  current: DraftState | NewConversationModalDraftPatch,
+  atPress: OrdinaryDraftMirror,
+  current: OrdinaryDraftMirror,
 ): boolean {
   // A caret change or a refreshed copy of the published head can land
   // while Delete is in flight without adding a local edit.
@@ -456,13 +459,17 @@ function poolDeleteStillMatchesPress(
 
 function poolDeleteMatchesMirror(
   row: PoolDraftRow,
-  mirror: DraftState | NewConversationModalDraftPatch,
+  mirror: OrdinaryDraftMirror,
+  atPress: OrdinaryDraftMirror | undefined,
 ): boolean {
   if (
     mirror.ownerHostId !== row.ownerHostId ||
     mirror.generation > mirror.syncedGeneration
   ) {
     return false;
+  }
+  if (atPress?.draftId === row.id) {
+    return poolDeleteStillMatchesPress(row, atPress, mirror);
   }
   // A caret move also advances recency, without changing the draft.
   return (
@@ -473,7 +480,7 @@ function poolDeleteMatchesMirror(
 
 function poolDraftMirrorHasPublishedContent(
   row: PoolDraftRow,
-  mirror: DraftState | NewConversationModalDraftPatch,
+  mirror: OrdinaryDraftMirror,
 ): boolean {
   if (
     mirror.content === null ||
