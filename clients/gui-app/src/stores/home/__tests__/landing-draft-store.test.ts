@@ -754,7 +754,19 @@ describe("useLandingDraftStore", () => {
     });
 
     it("a New factory marker in another window's projection comes back as a New task", () => {
-      const saved = { ...INTRO, kind: "factory", badgeColor: "green" };
+      const saved: DesktopJsonValue = {
+        kind: "factory",
+        environment: {
+          id: INTRO.environment.id,
+          bucket: INTRO.environment.bucket,
+          ownerId: INTRO.environment.ownerId,
+          hostId: INTRO.environment.hostId,
+        },
+        badgeColor: "green",
+        openedAt: INTRO.openedAt,
+        accountId: INTRO.accountId,
+        hostId: INTRO.hostId,
+      };
       setLandingDraftDesktopProjectionBridge(null);
 
       applyLandingDraftDesktopProjection({
