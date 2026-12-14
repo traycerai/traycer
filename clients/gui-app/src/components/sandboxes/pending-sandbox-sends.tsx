@@ -3962,7 +3962,21 @@ function PendingSendItem(props: {
   const send = usePendingSandboxSendStore(
     (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
   );
+  const landing = useSyncExternalStore(subscribePendingSandboxLandings, () =>
+    pendingSandboxLandingInFlight(props.id),
+  );
   if (send === null) return null;
+  // An unconfirmed marked send its landing left is settled by its task
+  // lookup alone: its task may hold the message already, so it offers no
+  // give-back, Stop or change here.
+  if (
+    !landing &&
+    Object.hasOwn(send, "landingSource") &&
+    !send.epicConfirmed &&
+    (send.dispatch ?? null) === null &&
+    send.returnRequested === undefined
+  )
+    return null;
   if (send.returnRequested !== undefined)
     return <PendingMessageReturnItem send={send} />;
   const dispatch = send.dispatch ?? null;
