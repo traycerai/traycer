@@ -27,6 +27,7 @@ import { SidebarContextMenuItems } from "@/components/epic-canvas/sidebar/sideba
 import { SidebarRowMoreMenu } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
 import { ContextMenuContent } from "@/components/ui/context-menu";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { OverlayAnchorHoldContext } from "@/components/ui/overlay-anchor-hold";
 import { useVirtualRowPin } from "@/components/task-bots/task-panel/task-panel-virtual-row-pins";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -833,7 +834,7 @@ function ArchivedBotRow(props: {
  * hover or focus keeps the room while its menu is open.
  */
 function botControlsInset(shown: boolean, inDrawer: boolean): string {
-  if (inDrawer) return "pe-10";
+  if (inDrawer) return "pe-12";
   if (shown) return "pe-7";
   return "group-focus-within/bot:pe-7 group-hover/bot:pe-7 group-has-[[data-row-menu-trigger][aria-expanded=true]]/bot:pe-7";
 }
@@ -943,6 +944,9 @@ function TaskBotRow(props: {
   const setAside = powers === "set-aside";
   // As a thread row's "…": always shown to a finger and in the phone's drawer.
   const touch = useCoarsePointer() || revealed;
+  // The row is two lines tall, so in the phone layout its "…" is a
+  // finger-sized control of its own, as the panel's other icon controls are.
+  const phone = useIsMobileViewport();
   // A set-aside row offers Report and nothing else, so it is always shown.
   const controlsShown = touch || setAside;
   const menuRow = useRef<HTMLDivElement | null>(null);
@@ -1063,7 +1067,7 @@ function TaskBotRow(props: {
                 <SidebarRowMoreMenu
                   nodeId={bot.chat.id}
                   label={`Bot actions for ${title}`}
-                  size={rowControlSize(touch)}
+                  size={phone ? "icon-sm-touch" : rowControlSize(touch)}
                   entries={entries}
                   className={cn(
                     "transition-opacity",
