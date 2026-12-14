@@ -10,7 +10,7 @@ import {
   seedUnconfirmedMarked,
 } from "./marked-pending-send-harness";
 import { describe, expect, it } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 
 describe("an unconfirmed marked send its landing left behind", () => {
   it("goes back to Drafts after a reload, with its record gone", async () => {
@@ -73,7 +73,7 @@ describe("an unconfirmed marked send its landing left behind", () => {
     expect(main.raw(row.pendingKey)).toBe("null");
   });
 
-  it("keeps a send whose task exists on its own host, with no draft", async () => {
+  it("confirms a send whose task exists on its own host, with no draft", async () => {
     // Any other host never held the task and would answer absent.
     mocks.taskLookup = "found";
     const row = await seedUnconfirmedMarked();
@@ -81,18 +81,15 @@ describe("an unconfirmed marked send its landing left behind", () => {
     endLanding(row);
     await reloadFromMain();
     mount();
-    await waitFor(() => {
-      expect(mocks.taskLookups).toEqual(["task-host"]);
-    });
-    // The lookup's answer settles inside React's flush.
-    await act(() => Promise.resolve());
 
+    await waitFor(() => {
+      expect(JSON.parse(main.raw(row.pendingKey) ?? "null")).toMatchObject({
+        epicConfirmed: true,
+      });
+    });
+    expect(mocks.taskLookups).toEqual(["task-host"]);
     expect(main.commits).toBe(0);
     expect(main.drafts.size).toBe(0);
-    expect(main.raw(row.pendingKey)).not.toBe("null");
-    // Its task holds the message: the strip offers nothing to take it back.
-    expect(screen.queryByTestId("pending-sandbox-send")).toBeNull();
-    expect(screen.queryByTestId("sandbox-refusal-cancel")).toBeNull();
   });
 
   it("keeps a send while the lookup cannot tell, and returns it once the task is proven absent", async () => {

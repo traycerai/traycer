@@ -1149,6 +1149,7 @@ export async function seedUnconfirmedMarked(): Promise<MarkedRow> {
     id,
     landingSource: LANDING_SOURCE,
     taskHostId: "task-host",
+    sourceMirrorHostId: null,
     epicConfirmed: false,
     dispatch: null,
   });
