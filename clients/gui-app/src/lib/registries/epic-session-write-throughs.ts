@@ -35,7 +35,11 @@
  * facts live in the same store, so the transition back to live is itself a
  * store notification and the store halves flush whatever changed meanwhile.
  */
-import type { QueryCacheNotifyEvent, QueryClient } from "@tanstack/react-query";
+import type {
+  Query,
+  QueryCacheNotifyEvent,
+  QueryClient,
+} from "@tanstack/react-query";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
@@ -49,7 +53,8 @@ import {
   updateEpicTitleInCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { setCloudEpicTasksPageLocalHomeForUser } from "@/stores/epics/cloud-epic-tasks-pages-store";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, isEpicTaskContextsQueryKey } from "@/lib/query-keys";
+import { GET_TASK_CONTEXTS_MAX_IDS } from "@traycer/protocol/host/epic/unary-schemas";
 
 export interface EpicSessionWriteThroughSpec {
   readonly epicId: string;
@@ -237,6 +242,109 @@ function attachTitleCacheSync(
 }
 
 /**
+ * A task id can name a phase of the changed epic. Only a complete, settled
+ * answer identifying every requested id as another epic rules that out.
+ * Keep invalidating the host-wide list, unbound keys and tagged lookups.
+ */
+function mayReadEpicHome({ queryKey, state }: Query, epicId: string): boolean {
+  if (!hostQueryKeys.matchesMethodOnAnyHost(queryKey, "epic.getTaskContexts"))
+    return false;
+  if (
+    state.fetchStatus !== "idle" ||
+    state.status !== "success" ||
+    state.isInvalidated ||
+    !isEpicTaskContextsQueryKey(queryKey) ||
+    queryKey.length !== 5 ||
+    typeof queryKey[1] !== "string" ||
+    typeof queryKey[4] !== "string"
+  )
+    return true;
+
+  const params = queryKey[3];
+  if (
+    !isContextRecord(params) ||
+    !Object.hasOwn(params, "taskIds") ||
+    Object.keys(params).length !== 1 ||
+    !Array.isArray(params.taskIds)
+  )
+    return true;
+  const ids: readonly unknown[] = params.taskIds;
+  if (
+    ids.length === 0 ||
+    ids.length > GET_TASK_CONTEXTS_MAX_IDS ||
+    ids.includes(epicId)
+  )
+    return true;
+
+  return !hasCompleteEpicBatch(ids, state.data);
+}
+
+function isContextRecord(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (Object.getPrototypeOf(value) === Object.prototype ||
+      Object.getPrototypeOf(value) === null)
+  );
+}
+
+// Only identity and home membership matter here. The rest of the task payload
+// can include large nested objects unrelated to this invalidation.
+function hasCompleteEpicBatch(ids: readonly unknown[], data: unknown): boolean {
+  if (!isContextRecord(data) || !Object.hasOwn(data, "tasks")) return false;
+  const { tasks } = data;
+  if (!isContextRecord(tasks) || Object.keys(tasks).length !== ids.length)
+    return false;
+
+  const requested = new Set<string>();
+  for (const id of ids) {
+    if (
+      typeof id !== "string" ||
+      id.trim().length === 0 ||
+      requested.has(id) ||
+      !Object.hasOwn(tasks, id)
+    )
+      return false;
+    if (!isMatchingEpic(tasks[id], id)) return false;
+    requested.add(id);
+  }
+  return hasOnlyRequestedMetadata(data, requested);
+}
+
+function isMatchingEpic(row: unknown, id: string): boolean {
+  return (
+    isContextRecord(row) &&
+    row.status === "found" &&
+    isContextRecord(row.task) &&
+    (row.task.phase === undefined || row.task.phase === null) &&
+    isContextRecord(row.task.epic) &&
+    isContextRecord(row.task.epic.light) &&
+    row.task.epic.light.id === id
+  );
+}
+
+function hasOnlyRequestedMetadata(
+  data: Record<string, unknown>,
+  requested: ReadonlySet<string>,
+): boolean {
+  const { localHomedTaskIds, recentAtByTaskId, taskKindByTaskId } = data;
+  if (localHomedTaskIds !== undefined) {
+    if (!Array.isArray(localHomedTaskIds)) return false;
+    for (const id of localHomedTaskIds) {
+      if (typeof id !== "string" || !requested.has(id)) return false;
+    }
+  }
+  for (const metadata of [recentAtByTaskId, taskKindByTaskId]) {
+    if (metadata === undefined) continue;
+    if (!isContextRecord(metadata)) return false;
+    for (const id of Object.keys(metadata)) {
+      if (!requested.has(id)) return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Keeps the History list's `home` marker in step with the OPEN epic's own
  * durability - `s4-promotion-task-list-invalidation`, folded into
  * `s5-status-truthfulness`.
@@ -319,11 +427,7 @@ function attachHomeCacheSync(
     // reset or refresh without this half.
     setCloudEpicTasksPageLocalHomeForUser(userId, epicId, localHome);
     void queryClient.invalidateQueries({
-      predicate: (query) =>
-        hostQueryKeys.matchesMethodOnAnyHost(
-          query.queryKey,
-          "epic.getTaskContexts",
-        ),
+      predicate: (query) => mayReadEpicHome(query, epicId),
     });
   };
 

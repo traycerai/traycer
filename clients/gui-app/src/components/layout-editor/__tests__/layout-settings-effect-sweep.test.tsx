@@ -153,11 +153,6 @@ const EXPECTED_SILENT: ReadonlyArray<SilentExemption> = [
     why: "File Tree is off in the shipped layout, so joining it to the panel below leaves the stack with one shown member, which the rail draws standing alone",
   },
   {
-    id: "home-tab-shown",
-    matches: (entry) => entry.id === "region-display:homeTab:shown",
-    why: "no strip draws Home: Shown decides where closing the last task lands, whether the Home command opens Home, and what shows with no task open, and each window here has a task open",
-  },
-  {
     id: "side-tab-view-tabs-only",
     matches: (entry) => entry.id === "surface-row:sideStripView:layered",
     why: "the expanded task list draws neither view; only the collapsed rail and the phone layout's strip draw the Activity view's sections, and both windows here are the expanded list at a desktop width",
