@@ -66,6 +66,27 @@ function row(id: string): HTMLElement {
   return screen.getByTestId(`settings-host-switcher-option-${id}`);
 }
 
+function markWakeOverflow(id: string): void {
+  const wake = row(id).querySelector<HTMLElement>("[data-host-wake]");
+  if (wake === null) throw new Error("Expected a structured wake label");
+  Object.defineProperty(wake, "scrollWidth", {
+    configurable: true,
+    value: 160,
+  });
+  Object.defineProperty(wake, "clientWidth", {
+    configurable: true,
+    value: 64,
+  });
+}
+
+function wakeReviewPanel(): HTMLElement {
+  const panel = document.querySelector<HTMLElement>(
+    '[role="status"][data-slot="host-choice-details"]',
+  );
+  if (panel === null) throw new Error("Expected the wake details panel");
+  return panel;
+}
+
 function displayedHostIds(): string[] {
   return screen
     .getAllByRole("option")
@@ -80,14 +101,15 @@ function displayedHostIds(): string[] {
 afterEach(cleanup);
 
 describe("HostChoiceList", () => {
-  it("requires a unique safe result or deliberate keyboard movement, preserves collisions and disabled exact matches", () => {
+  it("lets keyboard users inspect a disabled exact result before choosing a distinct match", () => {
     const { onChoose } = renderList(
       [
         choice({
           hostId: "linux",
           name: "Linux",
           disabled: true,
-          detail: "Frozen",
+          compactLabel: "Frozen",
+          detail: "Frozen while its owner reviews access",
         }),
         choice({ hostId: "linux-runner", name: "Linux runner" }),
         choice({ hostId: "air", name: "Air" }),
@@ -103,10 +125,74 @@ describe("HostChoiceList", () => {
     expect(row("linux").getAttribute("aria-disabled")).toBe("true");
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onChoose).not.toHaveBeenCalled();
-    expect(screen.getByText(/Choose a host with ↑ or ↓/)).toBeTruthy();
     fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe(row("linux").id);
+    expect(screen.getByRole("tooltip").textContent).toContain(
+      "Frozen while its owner reviews access",
+    );
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChoose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe(
+      row("linux-runner").id,
+    );
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onChoose).toHaveBeenCalledWith("linux-runner");
+  });
+
+  it("keeps Enter inert when a sole disabled result refreshes to enabled until a fresh arrow choice", () => {
+    const initial = choice({
+      hostId: "linux",
+      name: "Linux workstation",
+      disabled: true,
+      compactLabel: "Frozen",
+      detail: "Frozen while its owner reviews access",
+    });
+    const { onChoose, rerenderChoices } = renderList(
+      [initial],
+      null,
+      null,
+      null,
+    );
+    const input = screen.getByRole<HTMLInputElement>("combobox", {
+      name: "Search hosts",
+    });
+    fireEvent.change(input, { target: { value: "Linux" } });
+    const clippedName = row("linux").querySelector<HTMLElement>(
+      '[data-slot="host-choice-name"]',
+    );
+    if (clippedName === null)
+      throw new Error("Expected the disabled host name");
+    Object.defineProperty(clippedName, "scrollWidth", {
+      configurable: true,
+      value: 160,
+    });
+    Object.defineProperty(clippedName, "clientWidth", {
+      configurable: true,
+      value: 64,
+    });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe(row("linux").id);
+    expect(screen.getByRole("tooltip").textContent).toContain(
+      "Frozen while its owner reviews access",
+    );
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChoose).not.toHaveBeenCalled();
+
+    rerenderChoices([
+      {
+        ...initial,
+        disabled: false,
+        detail: "Owner restored access",
+        compactLabel: null,
+      },
+    ]);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChoose).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChoose).toHaveBeenCalledWith("linux");
   });
 
   it("does not let bare Enter choose between same-named owners; owner and type filters survive search and clearing", () => {
@@ -185,6 +271,235 @@ describe("HostChoiceList", () => {
     ).toHaveLength(2);
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onChoose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows one inline cue while preserving accessible identity, wake terms, and supplementary detail", () => {
+    const paid = choice({
+      hostId: "paid",
+      name: "Build box",
+      kind: "sandbox",
+      ownerLabel: "Acme",
+      ready: false,
+      sleeping: true,
+      immediate: true,
+      compactLabel: "Suspended",
+      wakeLabel: "Wake · $0.12/h · Acme",
+      detail: "Acme · Sandbox · Suspended",
+      consequence:
+        "Wakes on selection · $0.12 an hour while awake · uses Acme's credits",
+    });
+    const quiet = choice({
+      hostId: "quiet",
+      name: "This computer",
+      local: true,
+      compactLabel: null,
+    });
+    const offline = choice({
+      hostId: "offline-fallback",
+      name: "Offline Mac",
+      offline: true,
+      ready: false,
+    });
+    const disabled = choice({
+      hostId: "disabled-fallback",
+      name: "Blocked Mac",
+      disabled: true,
+    });
+    render(
+      <HostChoiceList
+        choices={[paid, quiet, offline, disabled]}
+        selectedId="paid"
+        recentIds={[]}
+        heading="Choose a host"
+        alwaysShowSearch
+        onChoose={() => undefined}
+        onDismiss={() => undefined}
+        renderRow={null}
+        getRowDetails={(item) =>
+          item.hostId === "paid" ? "Alpha production workspace" : null
+        }
+        footer={null}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+
+    expect(
+      row("paid").querySelectorAll('[data-slot="host-choice-cue"]'),
+    ).toHaveLength(1);
+    expect(row("paid").querySelector("[data-host-wake]")?.textContent).toBe(
+      "Wake · $0.12/h · Acme",
+    );
+    expect(
+      screen.getByRole("option", {
+        name: /Build box.*Wakes on selection.*uses Acme's credits.*Alpha production workspace/,
+      }),
+    ).toBe(row("paid"));
+    expect(
+      row("paid").querySelector('[data-slot="host-choice-description"]')
+        ?.textContent,
+    ).toContain(
+      "Acme · Sandbox · Suspended · Wakes on selection · $0.12 an hour while awake · uses Acme's credits · Alpha production workspace",
+    );
+    expect(row("paid").querySelector(".lucide-check")).not.toBeNull();
+    expect(
+      row("quiet").querySelector('[data-slot="host-choice-cue"]'),
+    ).toBeNull();
+    expect(row("quiet").querySelector(".lucide-check")).toBeNull();
+    expect(
+      row("offline-fallback").querySelector('[data-slot="host-choice-cue"]')
+        ?.textContent,
+    ).toBe("Offline");
+    expect(
+      row("disabled-fallback").querySelector('[data-slot="host-choice-cue"]')
+        ?.textContent,
+    ).toBe("Unavailable");
+  });
+
+  it("requires a second choice for overflowing paid wake terms, resets switched review, and invalidates changed terms", () => {
+    const first = choice({
+      hostId: "paid-a",
+      name: "Build box A",
+      kind: "sandbox",
+      ready: false,
+      sleeping: true,
+      immediate: true,
+      wakeTermsKey: "old-a",
+      wakeLabel: "Wake · $0.12/h · Your credits",
+      detail: "Personal · Sandbox · Suspended",
+      consequence:
+        "Wakes on selection · $0.12 an hour while awake · uses your credits",
+    });
+    const second = choice({
+      hostId: "paid-b",
+      name: "Build box B",
+      kind: "sandbox",
+      ready: false,
+      sleeping: true,
+      immediate: true,
+      wakeTermsKey: "old-b",
+      wakeLabel: "Wake · $0.30/h · Acme",
+      detail: "Acme · Sandbox · Suspended",
+      consequence:
+        "Wakes on selection · $0.30 an hour while awake · uses Acme's credits",
+    });
+    const { onChoose, rerenderChoices } = renderList(
+      [first, second],
+      null,
+      null,
+      null,
+    );
+    markWakeOverflow("paid-a");
+    fireEvent.click(row("paid-a"));
+    expect(onChoose).not.toHaveBeenCalled();
+    const firstPanel = wakeReviewPanel();
+    expect(firstPanel.textContent).toContain("Wake · $0.12/h · Your credits");
+    expect(firstPanel.textContent).toContain(first.name);
+    firstPanel.scrollTop = 48;
+
+    markWakeOverflow("paid-b");
+    fireEvent.pointerDown(row("paid-b"), { pointerId: 1 });
+    fireEvent.click(row("paid-b"), { detail: 1 });
+    expect(wakeReviewPanel().textContent).toContain("Wake · $0.30/h · Acme");
+    expect(wakeReviewPanel().textContent).toContain(second.name);
+    expect(wakeReviewPanel().scrollTop).toBe(0);
+    expect(row("paid-b").getAttribute("data-reviewing")).toBe("true");
+
+    const repriced = {
+      ...second,
+      wakeTermsKey: "new-b",
+      wakeLabel: "Wake · $0.45/h · Acme",
+      consequence:
+        "Wakes on selection · $0.45 an hour while awake · uses Acme's credits",
+    };
+    rerenderChoices([first, repriced]);
+    expect(
+      document.querySelector(
+        '[role="status"][data-slot="host-choice-details"]',
+      ),
+    ).toBeNull();
+    markWakeOverflow("paid-b");
+    fireEvent.click(row("paid-b"));
+    expect(onChoose).not.toHaveBeenCalled();
+    expect(wakeReviewPanel().textContent).toContain("Wake · $0.45/h · Acme");
+    expect(wakeReviewPanel().textContent).toContain(repriced.name);
+    fireEvent.click(row("paid-b"));
+    expect(onChoose).toHaveBeenCalledWith("paid-b");
+  });
+
+  it("does not let a wake-on-switch Sweep consequence force a second choice", () => {
+    const offlineSweep = choice({
+      hostId: "offline-sweep",
+      name: "Sweep host",
+      offline: true,
+      ready: false,
+      immediate: true,
+      consequence: "Sweep may wait for this computer to reconnect",
+      wakeLabel: null,
+    });
+    const { onChoose } = renderList(
+      [choice({ hostId: "ready", name: "Ready Mac" }), offlineSweep],
+      null,
+      null,
+      null,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+
+    expect(
+      row("offline-sweep").querySelector('[data-slot="host-choice-cue"]')
+        ?.textContent,
+    ).toBe("Offline");
+    fireEvent.click(row("offline-sweep"));
+    expect(onChoose).toHaveBeenCalledWith("offline-sweep");
+    expect(
+      document.querySelector(
+        '[role="status"][data-slot="host-choice-details"]',
+      ),
+    ).toBeNull();
+  });
+
+  it("does not choose a keyboard highlight after a pointer reviews another overflowing wake row", () => {
+    const keyboard = choice({
+      hostId: "keyboard-a",
+      name: "Build box A",
+      kind: "sandbox",
+      ready: false,
+      sleeping: true,
+      immediate: true,
+      wakeTermsKey: "a",
+      wakeLabel: "Wake · $0.12/h · Your credits",
+      detail: "Personal · Sandbox · Suspended",
+      consequence:
+        "Wakes on selection · $0.12 an hour while awake · uses your credits",
+    });
+    const pointer = choice({
+      hostId: "pointer-b",
+      name: "Build box B",
+      kind: "sandbox",
+      ready: false,
+      sleeping: true,
+      immediate: true,
+      wakeTermsKey: "b",
+      wakeLabel: "Wake · $0.30/h · Acme",
+      detail: "Acme · Sandbox · Suspended",
+      consequence:
+        "Wakes on selection · $0.30 an hour while awake · uses Acme's credits",
+    });
+    const { onChoose } = renderList([keyboard, pointer], null, null, null);
+    const input = screen.getByRole<HTMLInputElement>("combobox", {
+      name: "Search hosts",
+    });
+    markWakeOverflow("pointer-b");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe(
+      row("keyboard-a").id,
+    );
+
+    fireEvent.pointerDown(row("pointer-b"), { pointerId: 2 });
+    fireEvent.click(row("pointer-b"), { detail: 1 });
+    expect(wakeReviewPanel().textContent).toContain("Wake · $0.30/h · Acme");
+    expect(wakeReviewPanel().textContent).toContain(pointer.name);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChoose).not.toHaveBeenCalled();
   });
 
   it("keeps selected identity separate from the highlighted row, and leaves Browse and footer reachable", () => {

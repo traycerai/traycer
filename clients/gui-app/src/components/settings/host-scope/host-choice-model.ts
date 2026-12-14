@@ -1,8 +1,13 @@
-import { HOST_FROZEN_WORD } from "@traycer/protocol/host/host-status";
+import {
+  HOST_FROZEN_WORD,
+  HOST_SANDBOX_STATE_WORDS,
+} from "@traycer/protocol/host/host-status";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   hostChoiceOwner,
+  hostChoiceWakeLabel,
   hostChoiceWakeTermsKey,
+  type HostChoiceMode,
 } from "./host-choice-consequence";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
@@ -27,6 +32,10 @@ export interface HostChoice {
   readonly immediate: boolean;
   readonly detail: string | null;
   readonly consequence: string | null;
+  /** One visible cue. Full detail and consequence remain available to search and assistive tech. */
+  readonly compactLabel?: string | null;
+  /** Immediate wake terms take precedence over a status or identity cue. */
+  readonly wakeLabel?: string | null;
   readonly wakeTermsKey?: string | null;
   /** A confirmed, wakeable sandbox can fill an otherwise empty shortlist. */
   readonly sleeping?: boolean;
@@ -41,12 +50,16 @@ export interface HostChoice {
 type ChoiceFlags = Pick<
   HostChoice,
   "inTask" | "disabled" | "immediate" | "consequence"
-> & { readonly surfaceState?: HostRowSurfaceState };
+> & {
+  readonly surfaceState?: HostRowSurfaceState;
+  readonly mode?: HostChoiceMode;
+};
 
 function choiceOwner(host: HostScopeOption): {
   readonly ownerKey: string;
   readonly ownerLabel: string;
   readonly caption: string | null;
+  readonly teamName: string | null;
 } {
   const owner = hostChoiceOwner(host);
   if (owner.kind === "team" && owner.id !== null) {
@@ -54,6 +67,7 @@ function choiceOwner(host: HostScopeOption): {
       ownerKey: `team:${owner.id}`,
       ownerLabel: owner.name ?? "Team",
       caption: owner.name ?? "Team",
+      teamName: owner.name,
     };
   }
   if (owner.kind === "user") {
@@ -61,12 +75,14 @@ function choiceOwner(host: HostScopeOption): {
       ownerKey: owner.id === null ? "personal" : `user:${owner.id}`,
       ownerLabel: "Personal",
       caption: host.sandbox === null ? null : "Personal",
+      teamName: null,
     };
   }
   // A legacy team name can identify the row to a person, but cannot key its filter.
   return {
     ownerKey: "unknown",
     ownerLabel: "Owner unknown",
+    teamName: owner.name,
     caption:
       owner.name ??
       (host.isLocalMachine && host.sandbox === null ? null : "Owner unknown"),
@@ -125,12 +141,44 @@ function identityCues(
   };
 }
 
+function compactStatus(
+  host: HostScopeOption,
+  flags: ChoiceFlags,
+  status: string | null,
+  teamName: string | null,
+): string | null {
+  const surface = flags.surfaceState;
+  if (surface?.kind === "inert") return null;
+  if (surface?.kind === "refused") return surface.word;
+  if (host.sandbox?.frozen) return HOST_FROZEN_WORD;
+  if (
+    flags.mode === "stage" &&
+    !flags.disabled &&
+    flags.consequence !== null &&
+    isSleepingSandboxPick(host)
+  )
+    return "Stays asleep";
+  if (status !== null && status !== HOST_SANDBOX_STATE_WORDS.awake)
+    return status.charAt(0).toUpperCase() + status.slice(1);
+  if (flags.disabled) return "Unavailable";
+  return host.isLocalMachine && host.sandbox === null
+    ? "This computer"
+    : teamName;
+}
+
 /** Adapt a row the caller already admitted, retaining its action contract. */
 export function hostChoice(
   host: HostScopeOption,
   flags: ChoiceFlags,
 ): HostChoice {
-  const { surfaceState = AVAILABLE_HOST_ROW_SURFACE_STATE, ...action } = flags;
+  const {
+    surfaceState = AVAILABLE_HOST_ROW_SURFACE_STATE,
+    inTask,
+    disabled,
+    immediate,
+    consequence,
+  } = flags;
+  const status = hostOptionStatusWord(host, surfaceState);
   const owner = choiceOwner(host);
   const kind = choiceKind(host);
   const availability = choiceAvailability(host);
@@ -144,7 +192,10 @@ export function hostChoice(
   const inert = surfaceState.kind === "inert";
   const showOffline = availability.offline && !inert;
   return {
-    ...action,
+    inTask,
+    disabled,
+    immediate,
+    consequence,
     ownerKey: owner.ownerKey,
     ownerLabel: owner.ownerLabel,
     ...availability,
@@ -152,12 +203,24 @@ export function hostChoice(
     name: hostNameFromLabel(host.name.trim(), host.hostId),
     kind,
     local,
+    compactLabel: compactStatus(
+      host,
+      flags,
+      status,
+      availability.ready ? owner.teamName : null,
+    ),
+    wakeLabel:
+      immediate && !disabled && consequence !== null
+        ? hostChoiceWakeLabel(host)
+        : null,
     detail: joinDetail([
       owner.caption,
       descriptions[kind],
       showOffline ? qualifiers.platform : null,
-      hostOptionStatusWord(host, surfaceState),
-      showOffline ? dateCue("Last seen", qualifiers.lastSeenAt) : null,
+      status,
+      showOffline
+        ? dateCue(dateTime, "Last seen", qualifiers.lastSeenAt)
+        : null,
       host.sandbox?.frozen && !inert ? HOST_FROZEN_WORD : null,
     ]),
     qualifiers,
@@ -197,21 +260,24 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
   timeStyle: "medium",
 });
 
+const shortDate = new Intl.DateTimeFormat(undefined, { dateStyle: "short" });
+
 function dateCue(
+  format: Intl.DateTimeFormat,
   label: string,
   value: string | null | undefined,
 ): string | null {
   if (!value) return null;
   const timestamp = Date.parse(value);
   return Number.isFinite(timestamp)
-    ? `${label} ${dateTime.format(timestamp)}`
+    ? `${label} ${format.format(timestamp)}`
     : null;
 }
 
 const duplicateCues: readonly ((row: HostChoice) => string | null)[] = [
   (row) => row.qualifiers?.platform ?? null,
-  (row) => dateCue("Last seen", row.qualifiers?.lastSeenAt),
-  (row) => dateCue("Registered", row.qualifiers?.registeredAt),
+  (row) => dateCue(dateTime, "Last seen", row.qualifiers?.lastSeenAt),
+  (row) => dateCue(dateTime, "Registered", row.qualifiers?.registeredAt),
 ];
 
 function distinguish(
@@ -244,13 +310,56 @@ function distinguish(
   }
 }
 
+const compactCues: readonly ((row: HostChoice) => string | null)[] = [
+  (row) => row.ownerLabel,
+  (row) => row.qualifiers?.platform ?? null,
+  (row) => dateCue(shortDate, "Seen", row.qualifiers?.lastSeenAt),
+  (row) => dateCue(shortDate, "Added", row.qualifiers?.registeredAt),
+];
+
+/** Hidden detail can differ even when two visible rows still look identical. */
+function distinguishCompact(
+  rows: HostChoice[],
+  labels: Map<HostChoice, string>,
+): void {
+  if (rows.length < 2) return;
+  for (const cue of compactCues) {
+    for (const [label, matches] of Map.groupBy(rows, cue)) {
+      if (label !== null && matches.length === 1 && !labels.has(matches[0]))
+        labels.set(matches[0], label);
+    }
+    if (rows.every((row) => labels.has(row))) break;
+  }
+  // Names can match another row’s platform or date. Use stable ordinals
+  // when the chosen cues do not distinguish the entire group.
+  const cues = new Set(rows.map((row) => normalize(labels.get(row) ?? "")));
+  if (cues.size === rows.length && !cues.has("")) return;
+  rows.sort((a, b) => a.hostId.localeCompare(b.hostId));
+  for (const [index, row] of rows.entries()) {
+    labels.set(row, `${index + 1} of ${rows.length}`);
+  }
+}
+
+function withCompactIdentity(row: HostChoice, label: string): HostChoice {
+  if (row.wakeLabel)
+    return { ...row, wakeLabel: joinDetail([row.wakeLabel, label]) };
+  const status = row.ready && !row.disabled ? null : (row.compactLabel ?? null);
+  return { ...row, compactLabel: joinDetail([label, status]) };
+}
+
 /** Qualify against the whole permitted set so typing never changes a row's identity. */
 function qualifiedChoices(choices: readonly HostChoice[]): HostChoice[] {
   const details = new Map<HostChoice, string>();
+  const labels = new Map<HostChoice, string>();
   for (const group of Map.groupBy(choices, (row) =>
     normalize(row.name),
   ).values()) {
     if (group.length < 2) continue;
+    const byLabel = Map.groupBy(group, (row) =>
+      normalize(row.wakeLabel ?? row.compactLabel ?? ""),
+    );
+    for (const collision of byLabel.values())
+      distinguishCompact(collision, labels);
     for (const row of group) {
       const parts = row.detail?.split(" · ") ?? [];
       if (!parts.includes(row.ownerLabel)) parts.unshift(row.ownerLabel);
@@ -265,9 +374,12 @@ function qualifiedChoices(choices: readonly HostChoice[]): HostChoice[] {
   }
   return choices.map((row) => {
     const detail = details.get(row);
-    return detail === undefined || detail === row.detail
-      ? row
-      : { ...row, detail };
+    const qualified =
+      detail === undefined || detail === row.detail ? row : { ...row, detail };
+    const label = labels.get(row);
+    return label === undefined
+      ? qualified
+      : withCompactIdentity(qualified, label);
   });
 }
 
@@ -353,6 +465,8 @@ export function projectHostChoices(input: ProjectionInput): {
         row.kind.replace("-", " "),
         row.detail,
         row.consequence,
+        row.compactLabel,
+        row.wakeLabel,
       ].join(" "),
     );
     return terms.every((term) => searchable.includes(term));

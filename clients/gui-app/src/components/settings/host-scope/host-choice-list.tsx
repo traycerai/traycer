@@ -24,7 +24,8 @@ import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { cn } from "@/lib/utils";
 import { HostChoiceFilters } from "./host-choice-filters";
 import type { HostChoice, HostTypeFilter } from "./host-choice-model";
-import { useHostChoiceGestures } from "./use-host-choice-gestures";
+import { HostChoiceResults } from "./host-choice-results";
+import { sameChoice, useHostChoiceGestures } from "./use-host-choice-gestures";
 import { useHostChoiceRows } from "./use-host-choice-rows";
 
 interface HostChoiceListProps {
@@ -37,6 +38,7 @@ interface HostChoiceListProps {
   readonly onDismiss: () => void;
   /** Primary content only. The option owns detail, consequence, selection and gestures. */
   readonly renderRow: ((choice: HostChoice) => ReactNode) | null;
+  readonly getRowDetails?: (choice: HostChoice) => string | null;
   readonly footer: ReactNode;
 }
 
@@ -46,21 +48,77 @@ function DefaultHostContent({
   readonly choice: HostChoice;
 }): ReactNode {
   let glyph: ReactNode = (
-    <Monitor aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+    <Monitor aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
   );
   if (choice.kind !== "computer")
     glyph = (
-      <Box aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <Box aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
     );
   else if (choice.local)
     glyph = (
-      <Laptop aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <Laptop aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
     );
   return (
-    <span className="flex min-w-0 items-start gap-2">
+    <span className="flex min-w-0 flex-1 items-center gap-2">
       {glyph}
-      <span className="min-w-0 wrap-anywhere">{choice.name}</span>
+      <span data-slot="host-choice-name" className="min-w-0 flex-1 truncate">
+        {choice.name}
+      </span>
     </span>
+  );
+}
+
+function compactCue(choice: HostChoice): string | null {
+  if (choice.compactLabel !== undefined) return choice.compactLabel;
+  if (choice.offline) return "Offline";
+  if (choice.disabled) return "Unavailable";
+  return choice.local ? "This computer" : null;
+}
+
+function HostChoiceCue(props: {
+  readonly choice: HostChoice;
+  readonly extra: string | null;
+}): ReactNode {
+  const { choice, extra } = props;
+  const wake = choice.wakeLabel;
+  const cue = wake ?? compactCue(choice);
+  const detail = [choice.detail, choice.consequence ?? wake, extra]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <>
+      {cue ? (
+        <span
+          data-slot="host-choice-cue"
+          aria-hidden={detail ? true : undefined}
+          className={cn(
+            "shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground",
+            wake ? "relative max-w-[65%] text-end" : "max-w-[45%] truncate",
+          )}
+        >
+          {wake ? (
+            <>
+              <span
+                data-host-wake=""
+                className="peer block overflow-hidden data-overflow:invisible"
+              >
+                {wake}
+              </span>
+              <span className="absolute inset-0 hidden peer-data-overflow:block">
+                Wake details…
+              </span>
+            </>
+          ) : (
+            cue
+          )}
+        </span>
+      ) : null}
+      {detail ? (
+        <span className="sr-only" data-slot="host-choice-description">
+          {detail}
+        </span>
+      ) : null}
+    </>
   );
 }
 
@@ -179,12 +237,40 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const focusResults = useRef(false);
+  const [review, setReview] = useState<HostChoice | null>(null);
+  if (review) {
+    const live = rows.find((row) => row.hostId === review.hostId);
+    if (!sameChoice(review, live) || live?.wakeLabel !== review.wakeLabel)
+      setReview(null);
+  }
+
+  function choose(hostId: string): void {
+    const option = list.current?.ownerDocument.getElementById(optionId(hostId));
+    const wake = option?.querySelector<HTMLElement>("[data-host-wake]");
+    // Only a disclosure that cannot fit needs a second gesture. Check the
+    // live size too, in case the viewport changed before resize delivery.
+    if (
+      wake &&
+      (wake.hasAttribute("data-overflow") ||
+        wake.scrollWidth > wake.clientWidth) &&
+      review?.hostId !== hostId
+    ) {
+      // A click preserves search focus. Enter must not retain the old
+      // arrow destination while this row's terms are displayed.
+      if (gestures.active?.hostId !== hostId) gestures.clearIntent();
+      setReview(rows.find((row) => row.hostId === hostId) ?? null);
+      return;
+    }
+    setReview(null);
+    props.onChoose(hostId);
+  }
+
   const gestures = useHostChoiceGestures({
     rows,
     search,
     selectedId,
     shortlist: !expanded,
-    onChoose: props.onChoose,
+    onChoose: choose,
   });
   const { active } = gestures;
   const activeId = active && optionId(active.hostId);
@@ -224,11 +310,13 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
   }, []);
 
   function changeSearch(value: string): void {
+    setReview(null);
     gestures.editSearch();
     setSearch(value);
   }
 
   function resetFilters(toBrowse: boolean): void {
+    setReview(null);
     gestures.clearIntent();
     setSearch("");
     setFilter("all");
@@ -248,7 +336,8 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
       return;
     if (event.key === "Escape") {
       event.preventDefault();
-      if (expanded) resetFilters(false);
+      if (review) setReview(null);
+      else if (expanded) resetFilters(false);
       else props.onDismiss();
       return;
     }
@@ -261,6 +350,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
     const key = navigationKey(event, event.target === list.current);
     if (key !== null) {
       event.preventDefault();
+      setReview(null);
       const row = gestures.navigate(key);
       if (row !== null && list.current)
         revealChoice(list.current, optionId(row.hostId));
@@ -310,27 +400,27 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
             ownerKey={ownerKey}
             countLabel={countLabel}
             onFilter={(next) => {
+              setReview(null);
               gestures.clearIntent();
               setBrowse(true);
               setFilter(next);
             }}
             onOwner={(next) => {
+              setReview(null);
               gestures.clearIntent();
               setBrowse(true);
               setOwnerKey(next);
             }}
           />
         ) : null}
-        {/* Keep absolute screen-reader labels inside the results' scrollable
-            overflow. Otherwise an offscreen option can scroll the outer menu. */}
-        <div
-          role="listbox"
-          ref={list}
-          aria-label="Hosts"
-          id={listId}
-          tabIndex={showSearch ? -1 : 0}
-          aria-activedescendant={activeId}
-          className="relative min-h-12 max-h-72 overflow-x-hidden overflow-y-auto overscroll-contain scroll-py-1 p-1 outline-none [overflow-anchor:none] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        <HostChoiceResults
+          list={list}
+          listId={listId}
+          activeId={activeId}
+          showSearch={showSearch}
+          rows={rows}
+          review={review}
+          cancelPointer={() => gestures.cancelPointer()}
         >
           {rows.map((choice) => (
             <button
@@ -341,14 +431,17 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
               aria-current={choice.hostId === selectedId || undefined}
               aria-disabled={choice.disabled}
               data-scoped={choice.hostId === selectedId}
+              data-reviewing={review?.hostId === choice.hostId || undefined}
               data-checked={choice.hostId === selectedId || undefined}
               data-testid={`settings-host-switcher-option-${choice.hostId}`}
               className={cn(
-                "flex w-full min-w-0 items-start gap-2 rounded-sm px-2 py-1.5 text-ui-sm",
+                "flex min-h-9 w-full min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-start text-ui-sm whitespace-nowrap pointer-coarse:min-h-11",
                 choice.disabled
                   ? "cursor-not-allowed opacity-60"
                   : "cursor-pointer hover:bg-foreground/5",
                 active?.hostId === choice.hostId && "bg-foreground/8",
+                review?.hostId === choice.hostId &&
+                  "bg-foreground/8 ring-1 ring-inset ring-primary/40",
               )}
               tabIndex={-1}
               type="button"
@@ -357,23 +450,21 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
               onPointerCancel={() => gestures.cancelPointer()}
               onClick={(event) => gestures.click(choice, event.detail)}
             >
-              <div className="min-w-0 flex-1 text-start">
-                {props.renderRow ? (
-                  props.renderRow(choice)
-                ) : (
-                  <DefaultHostContent choice={choice} />
-                )}
-                <div className="min-w-0 ps-6 text-ui-xs wrap-anywhere text-muted-foreground">
-                  {choice.detail ? <div>{choice.detail}</div> : null}
-                  {choice.consequence ? <div>{choice.consequence}</div> : null}
-                </div>
-              </div>
+              {props.renderRow ? (
+                props.renderRow(choice)
+              ) : (
+                <DefaultHostContent choice={choice} />
+              )}{" "}
+              <HostChoiceCue
+                choice={choice}
+                extra={props.getRowDetails?.(choice) ?? null}
+              />
               {choice.hostId === selectedId && (
                 <Check aria-hidden className="size-4 shrink-0 text-primary" />
               )}
             </button>
           ))}
-        </div>
+        </HostChoiceResults>
         <HostChoiceListFeedback
           empty={rows.length === 0}
           expanded={expanded}

@@ -6,11 +6,13 @@ import type {
 } from "@/components/settings/host-scope/host-scope-model";
 import {
   awakeHourlyRate,
+  formatSandboxCost,
+  shortAwakePriceLabel,
   UNPRICED_AWAKE_RATE,
   usesCreditsClause,
 } from "@/lib/sandboxes/sandbox-strings";
 
-type ChoiceMode = "view" | "stage" | "wake" | "sweep" | "fork";
+export type HostChoiceMode = "view" | "stage" | "wake" | "sweep" | "fork";
 
 interface HostChoiceOwner {
   readonly kind: HostScopeSandbox["ownerKind"];
@@ -63,14 +65,50 @@ export function hostChoiceOwner(host: HostScopeOption): HostChoiceOwner {
   );
 }
 
+function wakePayer(
+  host: HostScopeOption,
+  sandbox: HostScopeSandbox,
+): HostChoiceOwner | null {
+  const payer = hostChoiceOwner(host);
+  return sandbox.summary?.kind === "automation" && payer.kind === "user"
+    ? null
+    : payer;
+}
+
+function compactPayer(payer: HostChoiceOwner): string {
+  switch (payer.kind) {
+    case "user":
+      return "Your credits";
+    case "team":
+      return payer.name ?? "Your team";
+    case "unknown":
+      return "Payer unknown";
+  }
+}
+
+function compactRate(sandbox: HostScopeSandbox): string {
+  const price = sandbox.summary?.priceMcPerHour;
+  if (!price) return "Billed hourly";
+  if (!price.offer && price.awakeMc > 0)
+    return `${formatSandboxCost(price.awakeMc)}/h`;
+  return shortAwakePriceLabel(price.awakeMc, price.offer ?? null);
+}
+
+export function hostChoiceWakeLabel(host: HostScopeOption): string | null {
+  const sandbox = host.sandbox;
+  if (sandbox === null || !isSleepingSandboxPick(host)) return null;
+  const payer = wakePayer(host, sandbox);
+  return payer === null
+    ? "Wake · No charge"
+    : `Wake · ${compactRate(sandbox)} · ${compactPayer(payer)}`;
+}
+
 export function hostChoiceWakeCost(
   host: HostScopeOption,
   sandbox: HostScopeSandbox,
 ): string {
-  const payer = hostChoiceOwner(host);
-  if (sandbox.summary?.kind === "automation" && payer.kind === "user") {
-    return "No charge";
-  }
+  const payer = wakePayer(host, sandbox);
+  if (payer === null) return "No charge";
   const price = sandbox.summary?.priceMcPerHour ?? null;
   const rate =
     price === null
@@ -87,7 +125,7 @@ export function hostChoiceWakeCost(
 
 export function hostChoiceConsequence(
   host: HostScopeOption,
-  mode: ChoiceMode,
+  mode: HostChoiceMode,
 ): string | null {
   const sandbox = host.sandbox;
   if (sandbox === null || !isSleepingSandboxPick(host)) return null;

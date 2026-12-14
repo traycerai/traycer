@@ -27,6 +27,7 @@ import { HostOptionRow } from "@/components/settings/host-scope/host-option-row"
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   hostOptionStatusWord,
+  hostOptionUpdateBadge,
   type HostPickIntent,
 } from "@/components/settings/host-scope/host-option-model";
 import { HOST_SWITCHER_LIST_ATTRIBUTE } from "@/components/settings/host-scope/host-switcher-portal";
@@ -94,9 +95,9 @@ export interface HostSwitcherComposerMode {
   readonly inThisTask: readonly HostScopeOption[] | null;
   readonly refusalFor?: (host: HostScopeOption) => string | null;
   readonly isInTaskAtDispatch?: (host: HostScopeOption) => boolean;
-  /** Lines under a host row (shape, rate, payer, the reach sentence). */
+  /** Supplementary host details such as shape, rate, payer and reachability. */
   readonly subLinesFor: (hostId: string) => readonly string[];
-  /** The configuration mark below an agent sandbox's name, else `null`. */
+  /** The configuration for an agent sandbox, if known. */
   readonly tagFor: (hostId: string) => string | null;
   readonly newRows: readonly HostSwitcherNewRow[];
   /** The last New configuration, used until the person previews another. */
@@ -625,6 +626,22 @@ function HostSwitcherMenu(
   const { composer, onDismiss } = props;
   const selectedId = selectedDestinationId(props.selected, composer);
   const { rows, byId } = hostSwitcherChoices(props, selectedId);
+  const choices = rows.map((choice) => {
+    const row = byId.get(choice.hostId);
+    if (!row || row.surfaceState.kind === "inert") return choice;
+    const view = props.updateViewForHost?.(choice.hostId);
+    const update = view ? hostOptionUpdateBadge(view) : null;
+    const environment = props.environmentLabelForHost?.(choice.hostId);
+    const note = row.host.terminalRunNote;
+    if (!update && !environment && !note) return choice;
+    return {
+      ...choice,
+      compactLabel: choice.compactLabel ?? update,
+      detail: [choice.detail, update, environment, note]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  });
   const action = hostSwitcherTrailingAction(props.action, composer);
   const unavailable = unavailableSelection(props, selectedId, byId);
   const [lifetime] = useState(captureAccountWriteLifetime);
@@ -663,39 +680,19 @@ function HostSwitcherMenu(
       ) : null}
       <HostChoiceList
         key={composer === null ? props.intent : (composer.pickMode ?? "stage")}
-        choices={rows}
+        choices={choices}
         selectedId={selectedId}
         recentIds={props.recentIds ?? []}
         heading={props.consequence?.heading ?? "Choose a host"}
         alwaysShowSearch={composer !== null || props.intent !== "view"}
         onChoose={choose}
         onDismiss={onDismiss}
+        getRowDetails={(choice) => composerRowFacts(composer, choice)}
         renderRow={(choice) => {
           const row = byId.get(choice.hostId);
-          if (row === undefined) return null;
-          const facts = composerRowFacts(composer, choice);
-          return (
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <HostOptionRow
-                host={row.host}
-                picked={choice.hostId === selectedId}
-                active={false}
-                intent={props.intent}
-                surfaceState={row.surfaceState}
-                updateView={props.updateViewForHost?.(choice.hostId) ?? null}
-                environmentLabel={
-                  props.environmentLabelForHost?.(choice.hostId) ?? null
-                }
-                nameRef={null}
-                choiceName={choice.name}
-              />
-              {facts === null ? null : (
-                <span className="min-w-0 ps-6 text-ui-xs whitespace-normal wrap-anywhere text-muted-foreground">
-                  {facts}
-                </span>
-              )}
-            </span>
-          );
+          return row ? (
+            <HostOptionRow host={row.host} choiceName={choice.name} />
+          ) : null;
         }}
         footer={
           action === null &&

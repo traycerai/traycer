@@ -1914,8 +1914,10 @@ describe("the chat chip is the composer's picker", () => {
       "settings-host-switcher-option-host-test",
     );
     expect(
-      within(computer).getByText("Computer").classList.contains("sr-only"),
-    ).toBe(true);
+      screen.getByRole("option", {
+        name: /windows-test-machine.*This computer/,
+      }),
+    ).toBe(computer);
     expect(within(computer).getByText("windows-test-machine")).toBeDefined();
     expect(openHostDetails(computer).textContent).toContain("This computer");
     expect(

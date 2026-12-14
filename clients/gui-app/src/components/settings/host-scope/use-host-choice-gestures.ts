@@ -15,15 +15,14 @@ function sameHostIdentity(previous: HostChoice, current: HostChoice): boolean {
   );
 }
 
-/** Compare two scoped versions of the same option at the point of activation. */
-export function sameChoice(
+/** Disabled rows can be inspected. A change in eligibility always revokes the highlight. */
+function sameRow(
   previous: HostChoice,
   current: HostChoice | undefined,
 ): boolean {
   return (
     current !== undefined &&
-    !current.disabled &&
-    !previous.disabled &&
+    previous.disabled === current.disabled &&
     sameHostIdentity(previous, current) &&
     previous.ready === current.ready &&
     previous.offline === current.offline &&
@@ -32,6 +31,14 @@ export function sameChoice(
     previous.consequence === current.consequence &&
     previous.detail === current.detail
   );
+}
+
+/** Compare two scoped versions of the same option at the point of activation. */
+export function sameChoice(
+  previous: HostChoice,
+  current: HostChoice | undefined,
+): boolean {
+  return !previous.disabled && sameRow(previous, current);
 }
 
 interface GestureInput {
@@ -77,7 +84,7 @@ export function useHostChoiceGestures({
       ? undefined
       : rows.find((row) => row.hostId === highlight.hostId);
   const active =
-    highlight !== null && sameChoice(highlight, current) ? current : undefined;
+    highlight !== null && sameRow(highlight, current) ? current : undefined;
   if (highlight !== null && !active) setHighlight(null);
 
   useLayoutEffect(() => {
@@ -116,16 +123,15 @@ export function useHostChoiceGestures({
 
   function navigate(key: Navigation): HostChoice | null {
     clearIntent();
-    const enabled = rows.filter((row) => !row.disabled);
-    if (enabled.length === 0) return null;
-    const index = enabled.findIndex((row) => row.hostId === active?.hostId);
+    if (rows.length === 0) return null;
+    const index = rows.findIndex((row) => row.hostId === active?.hostId);
     const row =
-      enabled[
+      rows[
         nextIndex(
           key,
           index,
-          enabled.length,
-          shortlist && enabled[0].hostId === selectedId,
+          rows.length,
+          shortlist && rows[0].hostId === selectedId,
         )
       ];
     setHighlight(row);
@@ -143,6 +149,7 @@ export function useHostChoiceGestures({
       event.metaKey
     )
       return;
+    if (active?.disabled) return;
     const choice = active ?? bareEnter.current;
     if (
       choice &&

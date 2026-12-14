@@ -1313,11 +1313,20 @@ beside the local controller's own region in the SAME card).
 
 **Viewing a host.** The Settings rail keeps the icon, host name, status and
 chevron on one line. Its tooltip gives the full name. The menu opens with up
-to four destinations and checks the displayed host. Search and **Browse**
-reach the rest of the permitted list. Settings can inspect offline computers
-and includes agent sandboxes, configuration labels and update details.
-Selecting a host here changes which settings are shown. A partial list
-failure keeps known hosts available and offers **Try again**.
+to four destinations. Search and **Browse all hosts** reach the rest of the
+permitted list, including offline computers and agent sandboxes. The check
+marks the host whose settings are shown. A partial list failure keeps known
+hosts available and offers **Try again**.
+
+The open host picker shows a device icon and name on one line, with room
+for one cue such as **This computer**, **Offline** or a detail that tells
+matching names apart. Hover over a row, move to it with the arrow keys or
+press and hold to read a clipped name and any environment or update details.
+
+Viewing a sandbox in Settings leaves it asleep. When choosing a host would
+wake a sandbox, the picker shows the cost and who pays. If those terms do
+not fit on the row, the first choice reveals them. Choose the same host
+again to confirm.
 
 A click or keyboard choice rechecks the host against the current inventory
 and the configuration that supplied the row. Settings reads the existing
@@ -1336,7 +1345,7 @@ The account menu's Host list scrolls within the available menu height,
 keeping account actions visible. Its row tooltip explains the activation
 consequence and reveals a truncated name.
 
-Environment picker names also wrap in full. An outdated computer's row reads
+Environment picker names wrap in full. An outdated computer's row reads
 “Update to view these settings.” Its disabled state and Move sheet are unchanged.
 
 **Nothing in the host group is local-only any more.** Shell and Diagnostics
@@ -6904,15 +6913,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
        when a host supports them. A sandbox retains its known source in the same
        disabled control while its host is unreachable, with "Runs <label>" when the source is a team.
        The create-bot form's "Set one up in Settings" link opens this
-       page. The sidebar's host list shows each host's environment label
-       beside its name (`HostOptionRow`'s `environmentLabel`, resolved by
-       `useHostEnvironmentLabelResolver` in `settings-sidebar.tsx`), read
-       without a connection to the host: from the pool for every row in a
-       build with a pool, and otherwise under the same rule as the update
-       badges, only over a session this client already holds (the local host,
-       the scoped host, a remote host with a borrowable session); any other
-       row says nothing. Every other host
-       picker passes `environmentLabelForHost={null}` and shows no label.
+       page. The sidebar includes each known environment label in the host's
+       row details. `useHostEnvironmentLabelResolver` in `settings-sidebar.tsx`
+       reads the labels from the pool when available. Without a pool it uses
+       only sessions the client already holds, just as it does for update
+       information. Other pickers pass `environmentLabelForHost={null}`.
   - **The destructive rule.** Force update…, Force restart… and Apply now end
     running work, so they are destructive-styled wherever they appear: the
     update card, the drain-gate row, and the busy dialogs

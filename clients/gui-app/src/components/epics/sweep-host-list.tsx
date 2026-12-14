@@ -7,7 +7,7 @@ import {
 } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { Button } from "@/components/ui/button";
-import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
+import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
 import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
@@ -186,9 +186,8 @@ const SweepHostRow = memo(function SweepHostRow(props: {
     [observe],
   );
   return (
-    <span ref={rowRef} className="flex min-w-0 items-center gap-2">
-      <HostGlyph host={props.row.host} className="size-4" />
-      <span className="min-w-0 wrap-anywhere">{props.name}</span>
+    <span ref={rowRef} className="flex min-w-0 flex-1 items-center gap-2">
+      <HostOptionRow host={props.row.host} choiceName={props.name} />
       {props.row.isDefault ? (
         <SweepCount count={props.currentHostCount} />
       ) : null}
@@ -245,7 +244,7 @@ function SweepCount(props: { readonly count: number | null }): ReactNode {
   const label = sweepHostCountLabel(props.count);
   return label === null ? null : (
     <span
-      className="shrink-0 rounded-full border border-primary/25 bg-primary/10 px-1.5 text-ui-xs text-primary"
+      className="shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
       data-testid="sweep-host-count"
     >
       {label}

@@ -1153,20 +1153,24 @@ describe("<HostSwitcher /> environment labels (Tracy Bots)", () => {
     if (browse !== null) fireEvent.click(browse);
   }
 
-  it("shows the resolver's label on its own row and nothing on a host it returns null for", () => {
+  it("keeps the resolver label in the matching option's accessible details", () => {
     renderWithResolver((hostId) => (hostId === "host-a" ? "acme" : null));
 
-    expect(
-      screen.getByTestId("host-option-environment-host-a").textContent,
-    ).toBe("acme");
-    expect(screen.queryByTestId("host-option-environment-host-b")).toBeNull();
+    const hostA = screen.getByRole("option", { name: /Host A.*acme/ });
+    const details = hostA.querySelector(
+      '[data-slot="host-choice-description"]',
+    );
+    expect(details?.textContent).toContain("acme");
+    expect(screen.getByRole("option", { name: /Host B/ })).toBeTruthy();
+    expect(screen.queryByTestId(/host-option-environment-/)).toBeNull();
   });
 
-  it("renders no environment label on any row without a resolver", () => {
+  it("renders no environment label on any open option without a resolver", () => {
     renderWithResolver(null);
 
-    expect(screen.queryByTestId("host-option-environment-host-a")).toBeNull();
-    expect(screen.queryByTestId("host-option-environment-host-b")).toBeNull();
+    expect(screen.getByRole("option", { name: /Host A/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /Host B/ })).toBeTruthy();
+    expect(screen.queryByTestId(/host-option-environment-/)).toBeNull();
   });
 });
 

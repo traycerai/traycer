@@ -125,6 +125,7 @@ function switcherRow(
     inTask,
     disabled,
     surfaceState,
+    mode,
     immediate:
       mode === "fork" || (mode === "wake" && isSleepingSandboxPick(host)),
     consequence: disabled ? null : hostChoiceConsequence(host, mode),

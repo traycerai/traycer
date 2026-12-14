@@ -5135,9 +5135,9 @@ describe("ResourceMonitorPopover · host picker", () => {
       screen.getByRole("button", { name: "Settings host: host-b" }),
     );
     expect(
-      within(
-        screen.getByTestId("settings-host-switcher-option-host-b"),
-      ).getByText("Computer"),
+      screen.getByRole("option", {
+        name: "the host Personal · Remote computer",
+      }),
     ).not.toBeNull();
   });
 

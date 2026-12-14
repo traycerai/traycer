@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -27,6 +27,66 @@ async function stagedLabel(page: Page): Promise<string> {
     throw new Error("the fixture did not name its staged label");
   }
   return label;
+}
+
+interface ChoiceNameGeometry {
+  readonly option: {
+    readonly left: number;
+    readonly right: number;
+    readonly top: number;
+    readonly bottom: number;
+    readonly height: number;
+  };
+  readonly name: {
+    readonly left: number;
+    readonly right: number;
+    readonly top: number;
+    readonly bottom: number;
+    readonly height: number;
+    readonly scrollWidth: number;
+    readonly clientWidth: number;
+    readonly whiteSpace: string;
+    readonly overflowX: string;
+    readonly textOverflow: string;
+  };
+}
+
+async function readChoiceNameGeometry(
+  name: Locator,
+): Promise<ChoiceNameGeometry> {
+  return name.evaluate((element) => {
+    if (!(element instanceof HTMLElement)) {
+      throw new Error("the host name has no HTML box");
+    }
+    const option = element.closest('[role="option"]');
+    if (!(option instanceof HTMLElement)) {
+      throw new Error("the host name is outside its option");
+    }
+    const nameBox = element.getBoundingClientRect();
+    const optionBox = option.getBoundingClientRect();
+    const style = window.getComputedStyle(element);
+    return {
+      option: {
+        left: optionBox.left,
+        right: optionBox.right,
+        top: optionBox.top,
+        bottom: optionBox.bottom,
+        height: optionBox.height,
+      },
+      name: {
+        left: nameBox.left,
+        right: nameBox.right,
+        top: nameBox.top,
+        bottom: nameBox.bottom,
+        height: nameBox.height,
+        scrollWidth: element.scrollWidth,
+        clientWidth: element.clientWidth,
+        whiteSpace: style.whiteSpace,
+        overflowX: style.overflowX,
+        textOverflow: style.textOverflow,
+      },
+    };
+  });
 }
 
 async function readGear(page: Page, label: string): Promise<GearBoxes> {
@@ -135,6 +195,30 @@ test("a narrow viewport keeps the long host list bounded and its footer reachabl
   await expect(filters).toBeInViewport({ ratio: 1 });
   await expect(firstRow).toBeInViewport({ ratio: 1 });
   await expect(footer).toBeInViewport({ ratio: 1 });
+
+  const firstName = firstRow.locator('[data-slot="host-choice-name"]');
+  await expect(firstName).toBeVisible();
+  const fullName = (await firstName.textContent())?.trim() ?? "";
+  expect(fullName.length).toBeGreaterThan(100);
+  await expect(page.getByRole("option", { name: fullName })).toBeVisible();
+  const nameGeometry = await readChoiceNameGeometry(firstName);
+  expect(nameGeometry.name.whiteSpace).toBe("nowrap");
+  expect(nameGeometry.name.overflowX).toBe("hidden");
+  expect(nameGeometry.name.textOverflow).toBe("ellipsis");
+  expect(nameGeometry.name.scrollWidth).toBeGreaterThan(
+    nameGeometry.name.clientWidth,
+  );
+  expect(nameGeometry.option.height).toBeLessThan(44);
+  expect(nameGeometry.name.left).toBeGreaterThanOrEqual(
+    nameGeometry.option.left,
+  );
+  expect(nameGeometry.name.right).toBeLessThanOrEqual(
+    nameGeometry.option.right,
+  );
+  expect(nameGeometry.name.top).toBeGreaterThanOrEqual(nameGeometry.option.top);
+  expect(nameGeometry.name.bottom).toBeLessThanOrEqual(
+    nameGeometry.option.bottom,
+  );
 
   const commandScrollTop = await popup
     .locator('[data-slot="command"]')
@@ -245,4 +329,77 @@ test("a pointer pick selects the row under the pointer", async ({ page }) => {
   await expect(page.getByTestId("host-switcher-picker-last-action")).toHaveText(
     "selected:picker-host-02",
   );
+});
+
+test("compact rows keep full accessible names, one cue and a selected-only check", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 800, height: 390 });
+  await page.goto(`${fixture("host-switcher-picker-viewport")}?demo=1`);
+  await page.getByTestId("settings-host-switcher").click();
+  await page.getByRole("button", { name: "Browse all hosts" }).click();
+
+  const rows = page.getByRole("listbox", { name: "Hosts" }).getByRole("option");
+  await expect(rows).toHaveCount(4);
+  const cases = [
+    { id: "compact-pro", name: "Pro", selected: true },
+    { id: "compact-air", name: "Air", selected: false },
+    { id: "compact-sandbox", name: "Preview sandbox", selected: false },
+    {
+      id: "compact-long",
+      name: "Remote workstation · East region · Preview environment",
+      selected: false,
+    },
+  ] as const;
+  for (const choice of cases) {
+    const option = page.getByTestId(
+      `settings-host-switcher-option-${choice.id}`,
+    );
+    const name = option.locator('[data-slot="host-choice-name"]');
+    await expect(name).toHaveText(choice.name);
+    await expect(page.getByRole("option", { name: choice.name })).toBeVisible();
+    await expect(option).toHaveAttribute(
+      "aria-selected",
+      String(choice.selected),
+    );
+    expect(
+      await option.locator('[data-slot="host-choice-cue"]').count(),
+    ).toBeLessThanOrEqual(1);
+    const geometry = await readChoiceNameGeometry(name);
+    expect(geometry.option.height).toBeLessThan(44);
+    expect(geometry.name.left).toBeGreaterThanOrEqual(geometry.option.left);
+    expect(geometry.name.right).toBeLessThanOrEqual(geometry.option.right);
+    expect(geometry.name.bottom - geometry.name.top).toBeLessThanOrEqual(24);
+    expect(geometry.name.whiteSpace).toBe("nowrap");
+    expect(geometry.name.overflowX).toBe("hidden");
+    expect(geometry.name.textOverflow).toBe("ellipsis");
+    if (choice.id === "compact-long") {
+      expect(geometry.name.scrollWidth).toBeGreaterThan(
+        geometry.name.clientWidth,
+      );
+    }
+  }
+
+  const local = page.getByTestId("settings-host-switcher-option-compact-pro");
+  await expect(local.locator('[data-slot="host-choice-cue"]')).toHaveText(
+    "This computer",
+  );
+  const sandbox = page.getByTestId(
+    "settings-host-switcher-option-compact-sandbox",
+  );
+  const sandboxDetails = sandbox.locator(
+    '[data-slot="host-choice-description"]',
+  );
+  await expect(sandboxDetails).toContainText("uses your credits");
+  await expect(sandboxDetails).toContainText(/\d/u);
+  await expect(sandbox.locator('[data-slot="host-choice-cue"]')).toHaveCount(1);
+  await expect(local.locator("svg.lucide-check")).toHaveCount(1);
+  await expect(page.locator("[role=option] svg.lucide-check")).toHaveCount(1);
+  await nextFrames(page, 4);
+  const screenshotPath = testInfo.outputPath("compact-host-picker-800x390.png");
+  await page.screenshot({ path: screenshotPath });
+  await testInfo.attach("compact-host-picker-800x390", {
+    path: screenshotPath,
+    contentType: "image/png",
+  });
 });

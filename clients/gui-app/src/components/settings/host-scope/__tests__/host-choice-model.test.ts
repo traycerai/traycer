@@ -50,6 +50,7 @@ function sandbox(input: {
   readonly frozen?: boolean;
   readonly connectable?: boolean;
   readonly confirmed?: boolean;
+  readonly flags?: Partial<ChoiceFlags>;
 }): HostChoice {
   const state = input.state ?? "awake";
   const frozen = input.frozen ?? false;
@@ -85,7 +86,7 @@ function sandbox(input: {
         teamOwned: false,
       },
     }),
-    DEFAULT_FLAGS,
+    { ...DEFAULT_FLAGS, ...input.flags },
   );
 }
 
@@ -155,6 +156,126 @@ describe("hostChoice", () => {
       ready: false,
     });
     expect(burst.kind).toBe("agent-sandbox");
+  });
+
+  it("keeps one compact state or identity cue and preserves the full consequence", () => {
+    const local = hostChoice(
+      hostScopeOptionFixture({
+        hostId: "local-cue",
+        name: "Home Mac",
+        isLocalMachine: true,
+      }),
+      DEFAULT_FLAGS,
+    );
+    const teamBase = teamComputerOptionFixture("team-cue", false);
+    const team = hostChoice({ ...teamBase, name: "Build Mac" }, DEFAULT_FLAGS);
+    const offline = computer({
+      hostId: "offline-cue",
+      name: "Offline Mac",
+      option: {
+        health: {
+          state: "offline",
+          label: "Offline",
+          detail: null,
+          tone: "idle",
+        },
+      },
+    });
+    const disabled = computer({
+      hostId: "disabled-cue",
+      name: "Blocked Mac",
+      flags: { disabled: true, consequence: "Not available for this action" },
+    });
+    const refused = computer({
+      hostId: "refused-cue",
+      name: "Managed Mac",
+      flags: { surfaceState: { kind: "refused", word: "Managed elsewhere" } },
+    });
+    const inert = hostChoice(
+      hostScopeOptionFixture({
+        hostId: "inert-cue",
+        name: "Home Mac",
+        isLocalMachine: true,
+      }),
+      { ...DEFAULT_FLAGS, surfaceState: { kind: "inert" } },
+    );
+    const viewing = sandbox({
+      hostId: "view-cue",
+      name: "Sleeping box",
+      state: "suspended",
+      connectable: false,
+      flags: { mode: "view", consequence: "View without waking" },
+    });
+    const staging = sandbox({
+      hostId: "stage-cue",
+      name: "Sleeping box",
+      state: "suspended",
+      connectable: false,
+      flags: { mode: "stage", consequence: "Selecting won’t wake it" },
+    });
+
+    expect([
+      local.compactLabel,
+      team.compactLabel,
+      computer({ hostId: "remote-cue", name: "Remote Mac" }).compactLabel,
+      offline.compactLabel,
+      disabled.compactLabel,
+      refused.compactLabel,
+      inert.compactLabel,
+      viewing.compactLabel,
+      staging.compactLabel,
+    ]).toEqual([
+      "This computer",
+      "Alpha",
+      null,
+      "Offline",
+      "Unavailable",
+      "Managed elsewhere",
+      null,
+      "Suspended",
+      "Stays asleep",
+    ]);
+    expect(staging.consequence).toBe("Selecting won’t wake it");
+  });
+
+  it("keeps a paid wake rate and payer in the immediate label and makes it searchable", () => {
+    const waking = sandbox({
+      hostId: "paid-sleeper",
+      name: "Build box",
+      state: "suspended",
+      connectable: false,
+      flags: {
+        mode: "wake",
+        immediate: true,
+        consequence:
+          "Wakes on selection · $1.20 an hour while awake · uses your credits",
+      },
+    });
+
+    expect(waking).toMatchObject({
+      compactLabel: "Suspended",
+      wakeLabel: "Wake · $0.12/h · Your credits",
+      consequence:
+        "Wakes on selection · $1.20 an hour while awake · uses your credits",
+    });
+    expect(
+      project({ choices: [waking], browse: true, search: "$0.12/h" }).rows.map(
+        (row) => row.hostId,
+      ),
+    ).toEqual(["paid-sleeper"]);
+
+    const disabledWake = sandbox({
+      hostId: "blocked-sleeper",
+      name: "Blocked box",
+      state: "suspended",
+      connectable: false,
+      flags: {
+        immediate: true,
+        disabled: true,
+        consequence: "Wake unavailable",
+      },
+    });
+    expect(disabledWake.wakeLabel).toBeNull();
   });
 });
 
@@ -473,6 +594,19 @@ describe("projectHostChoices search and filters", () => {
       true,
     );
     expect(datedRows[0].detail).not.toBe(datedRows[1].detail);
+    expect(
+      datedRows.every((row) => row.compactLabel?.startsWith("Seen ")),
+    ).toBe(true);
+    const datedCue = datedRows[0].compactLabel;
+    if (datedCue === null || datedCue === undefined)
+      throw new Error("Expected compact last-seen identity");
+    expect(
+      project({
+        choices: [first, second],
+        browse: true,
+        search: datedCue,
+      }).rows.map((row) => row.hostId),
+    ).toEqual([datedRows[0].hostId]);
     expect(datedRows.every((row) => !row.detail?.includes(row.hostId))).toBe(
       true,
     );
@@ -515,6 +649,27 @@ describe("projectHostChoices search and filters", () => {
       registeredRows.every((row) => row.detail?.includes("Registered")),
     ).toBe(true);
     expect(registeredRows[0].detail).not.toBe(registeredRows[1].detail);
+
+    const sameA = hostChoice(
+      { ...firstBase, hostId: "ordinal-a", name: "Same display name" },
+      DEFAULT_FLAGS,
+    );
+    const sameB = hostChoice(
+      { ...secondBase, hostId: "ordinal-b", name: "Same display name" },
+      DEFAULT_FLAGS,
+    );
+    const ordinalRows = project({ choices: [sameB, sameA], browse: true }).rows;
+    expect(ordinalRows.map((row) => row.compactLabel)).toEqual([
+      "1 of 2",
+      "2 of 2",
+    ]);
+    expect(
+      project({
+        choices: [sameB, sameA],
+        browse: true,
+        search: "1 of 2",
+      }).rows.map((row) => row.hostId),
+    ).toEqual(["ordinal-a"]);
   });
 
   it("labels an unknown owner and returns a consistent empty result", () => {

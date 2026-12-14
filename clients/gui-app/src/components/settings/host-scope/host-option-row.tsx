@@ -14,11 +14,7 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import type { FleetUpdateView } from "@/lib/host/fleet-update/fleet-update-view";
 import { cn } from "@/lib/utils";
 
-/**
- * Shared content for every host picker: a single-line name beside its state
- * and marks. The full name remains available when space cuts it off. The interaction shell owns selection and the trailing check.
- */
-export function HostOptionRow(props: {
+interface StandaloneHostRowProps {
   readonly host: HostScopeOption;
   /** The row this surface is currently pointed at. */
   readonly picked: boolean;
@@ -31,38 +27,35 @@ export function HostOptionRow(props: {
    * both be true of one row.
    */
   readonly surfaceState: HostRowSurfaceState;
-  /**
-   * This host's projected update state, or `null` for a surface that does not
-   * show update state at all.
-   *
-   * OPT-IN BY DATA, not by a boolean flag, and that is the whole enforcement of
-   * the "fleet update state lives in Settings" decision. Only the Settings host
-   * switcher passes a view; every other picker on this shared row — the header
-   * usage popover, the Select host dialog, the per-surface pin pickers — passes
-   * `null` and renders no badge.
-   *
-   * A `showUpdateBadge: boolean` would have been the obvious shape and the
-   * wrong one: it can be flipped true without wiring a source, and the natural
-   * source to reach for would be a per-row query — which is exactly the
-   * "Settings does not silently connect to other hosts to improve their badges"
-   * rule inverted. Requiring the caller to hand over an already-observed view
-   * means a surface can only show a badge for state it already had.
-   */
+  /** Use only an existing observation. Drawing a row must never dial a host. */
   readonly updateView: FleetUpdateView | null;
   /**
    * The name's element, for a surface that tells when its width has cut the
    * name (the account menu's tooltip), or `null`.
    */
   readonly nameRef: Ref<HTMLSpanElement>;
-  /**
-   * The environment this host runs (Tracy Bots), or `null` for a picker that
-   * does not say - which is every picker but Settings' host list, the one
-   * place the person changes it.
-   */
   readonly environmentLabel: string | null;
-  /** A flat picker's projected name. Its shared detail line carries the status. */
-  readonly choiceName?: string;
-}): ReactNode {
+}
+
+/** The shared picker owns the cue, full details and check. The account menu owns its own marks. */
+export function HostOptionRow(
+  props:
+    | StandaloneHostRowProps
+    | { readonly host: HostScopeOption; readonly choiceName: string },
+): ReactNode {
+  if ("choiceName" in props) {
+    return (
+      <span className="flex min-w-0 flex-1 items-center gap-2 text-start">
+        <HostGlyph
+          host={props.host}
+          className="size-3.5 text-muted-foreground"
+        />
+        <span data-slot="host-choice-name" className="min-w-0 flex-1 truncate">
+          {props.choiceName}
+        </span>
+      </span>
+    );
+  }
   const {
     host,
     picked,
@@ -73,27 +66,8 @@ export function HostOptionRow(props: {
     nameRef,
     environmentLabel,
   } = props;
-  // Includes "setting up" (M5): host-scope narration for a local host being
-  // installed. When another host can serve the window that setup is NOT a
-  // window-wide event — the global modal deliberately stays away, and this row
-  // plus Settings' progress banner are where it shows instead.
-  const statusWord =
-    props.choiceName === undefined
-      ? hostOptionStatusWord(host, surfaceState)
-      : null;
-  const name = props.choiceName ?? host.name;
-  // Two INDEPENDENT words, and a row may carry both — "offline · update failed"
-  // is a real and useful pair. They are not merged because they answer
-  // different questions (route/health vs update), which is the distinction
-  // `hostOptionUpdateBadge` documents at length.
-  //
-  // An inert row stays silent about updates too: when the surface has put the
-  // row out of reach it owns the entire explanation, and an update badge beside
-  // that refusal reads as a second, unrelated problem with that machine.
-  // `updateView === null` is the OPT-OUT and must short-circuit to `null`. It
-  // must never be substituted with a fabricated view: doing so badges every row
-  // of the three pickers that deliberately pass `null`, which is the exact leak
-  // the opt-in exists to prevent — and a cast is what would let it type-check.
+  const statusWord = hostOptionStatusWord(host, surfaceState);
+  // An inert surface owns the explanation for all its unavailable rows.
   const updateBadge =
     updateView === null || surfaceState.kind === "inert"
       ? null
@@ -111,7 +85,7 @@ export function HostOptionRow(props: {
       <span className="sr-only">{hostOptionKindLabel(host)}</span>
       <span className="flex min-w-0 flex-1 items-center gap-2 text-start">
         <TooltipWrapper
-          label={nameRef === null ? name : null}
+          label={nameRef === null ? host.name : null}
           side="top"
           sideOffset={6}
           align={undefined}
@@ -121,16 +95,8 @@ export function HostOptionRow(props: {
             (about eight characters at the row's font). The name gives space
             back down to that floor before the marks group shrinks.
           */}
-          <span
-            ref={nameRef}
-            className={cn(
-              "flex-1",
-              props.choiceName === undefined
-                ? "min-w-[8ch] truncate"
-                : "min-w-0 wrap-anywhere",
-            )}
-          >
-            {name}
+          <span ref={nameRef} className="min-w-[8ch] flex-1 truncate">
+            {host.name}
           </span>
         </TooltipWrapper>
         {picked && intent === "view" ? (
