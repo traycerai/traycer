@@ -557,10 +557,26 @@ describe("the pending conversation opened by Send", () => {
     const followUp = screen.getByRole<HTMLTextAreaElement>("textbox", {
       name: "Write a follow-up",
     });
+    const conversation = screen.getByRole("region", {
+      name: "Task conversation",
+    });
+    const queuedCount = (): number =>
+      within(conversation).queryAllByText("Queued").length;
+
     fireEvent.change(followUp, { target: { value: "another detail" } });
-    fireEvent.click(screen.getByRole("button", { name: "Queue follow-up" }));
+    fireEvent.keyDown(followUp, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(followUp, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(followUp, { key: "Enter", shiftKey: true });
+    expect(followUp.value).toBe("another detail");
+    expect(queuedCount()).toBe(0);
+
+    fireEvent.keyDown(followUp, { key: "Enter" });
     expect(screen.getByText("another detail")).toBeTruthy();
+    expect(queuedCount()).toBe(1);
     expect(followUp.value).toBe("");
+
+    fireEvent.keyDown(followUp, { key: "Enter" });
+    expect(queuedCount()).toBe(1);
 
     act(() => {
       publish(TEAM, true);
