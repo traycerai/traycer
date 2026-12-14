@@ -100,21 +100,56 @@ async function chipBoxes(page: Page): Promise<Box[]> {
 
 /** Nothing overflows sideways, and no chip lies on another or on the line. */
 async function expectRowIsClean(page: Page, width: number): Promise<void> {
+  const pill = page.locator(PILL);
+  const pillBox = await boxOf(pill);
+  expect(pillBox.x, "the pill starts inside the page").toBeGreaterThanOrEqual(
+    0,
+  );
+  expect(
+    pillBox.x + pillBox.width,
+    "the pill ends inside the page",
+  ).toBeLessThanOrEqual(width);
+
   const chips = await chipBoxes(page);
   expect(chips.length).toBeGreaterThan(1);
   for (const [index, chip] of chips.entries()) {
     expect(
       chip.x,
-      `chip ${String(index)} starts inside the page`,
-    ).toBeGreaterThanOrEqual(0);
-    expect(
-      chip.x + chip.width,
-      `chip ${String(index)} ends inside the page`,
-    ).toBeLessThanOrEqual(width);
+      `chip ${String(index)} starts inside the pill`,
+    ).toBeGreaterThanOrEqual(pillBox.x);
     for (const other of chips.slice(index + 1)) {
       expect(overlap(chip, other), "two chips overlap").toBe(false);
     }
   }
+
+  const scroll = await pill.evaluate((node) => ({
+    scrollWidth: node.scrollWidth,
+    clientWidth: node.clientWidth,
+  }));
+  const chipExtendsPastPill = chips.some(
+    (chip) => chip.x + chip.width > pillBox.x + pillBox.width,
+  );
+  if (chipExtendsPastPill) {
+    expect(scroll.scrollWidth).toBeGreaterThan(scroll.clientWidth);
+  }
+  if (width >= 600) {
+    expect(scroll.scrollWidth).toBeLessThanOrEqual(scroll.clientWidth);
+  }
+  if (chipExtendsPastPill) {
+    await pill.evaluate((node) => {
+      node.scrollLeft = node.scrollWidth;
+    });
+    await nextFrames(page, 1);
+    const last = await boxOf(page.locator(CHIP_BUTTONS).last());
+    expect(
+      last.x + last.width,
+      "after scrolling, the last chip ends inside the page",
+    ).toBeLessThanOrEqual(width);
+  }
+  await pill.evaluate((node) => {
+    node.scrollLeft = 0;
+  });
+
   const status = page.locator(WORKING_STATUS);
   if ((await status.count()) > 0) {
     const line = await boxOf(status);
@@ -133,7 +168,6 @@ async function expectRowIsClean(page: Page, width: number): Promise<void> {
   expect(overflow.page).toBeLessThanOrEqual(0);
   expect(overflow.layer).toBeLessThanOrEqual(0);
 }
-
 async function shot(
   page: Page,
   name: string,
