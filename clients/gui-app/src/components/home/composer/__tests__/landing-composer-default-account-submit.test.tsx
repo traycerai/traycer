@@ -36,6 +36,7 @@ import {
   TYPED,
   WORK_PROFILE,
   clickComposerSend,
+  composerPlacedHostId,
   editComposerContent,
   mountComposer,
   prepareComposerContent,
@@ -45,6 +46,7 @@ import {
   sharedComposerMocks,
   submitShownProfile,
   selectCodexHarness,
+  setComposerPlacementFollowsEffective,
   setComposerPlacementHostless,
   setCodexProviderQuery,
   typeComposerContent,
@@ -195,6 +197,23 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
       globalProfileId: null,
       epicProfileId: null,
     });
+  });
+
+  it("dispatches a placement that follows the effective host on that host", async () => {
+    // The effective computer is not the harness's default placement host.
+    const computer = { hostId: "effective-computer", kind: "remote", teamOwned: false, route: "relay" } as const;
+    setComposerPlacementFollowsEffective(true);
+    const authority = mountTestSelectionAuthority({
+      hosts: [computer],
+      readyComputers: [computer.hostId],
+    });
+    expect(authority.snapshot().effectiveHostId).toBe(computer.hostId);
+    expect(host.placementHostId).not.toBe(computer.hostId);
+    mountComposer(null, null);
+    await submitShownProfile(WORK_PROFILE);
+
+    expect(composerPlacedHostId()).toBe(computer.hostId);
+    expect(host.createDispatchHostIds).toEqual([computer.hostId]);
   });
 
   it("records the profile in last-run when the person picked it", async () => {
