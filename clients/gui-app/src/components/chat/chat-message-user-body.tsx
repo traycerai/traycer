@@ -137,6 +137,7 @@ import { ChatMessageTimestamp } from "./chat-message-timestamp";
 import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
 import { userRowStatus, userRowStatusLabel } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
+import { useExplainWaitingSend } from "./waiting-send-context";
 import {
   createSentImageBytes,
   SentImageBytesContext,
@@ -944,7 +945,11 @@ function UserMessageDisplayView({
         className={userBubbleFrameClass(courierSkin, besideActions)}
       >
         <UserMessageBubble onItsWay={status !== null}>
-          <UserMessageStamp messageId={message.id} faded={status === "sending"}>
+          <UserMessageStamp
+            messageId={message.id}
+            faded={status === "sending"}
+            waitingQueueItemId={message.waitingForTurn?.queueItemId ?? null}
+          >
             <UserMessageAttachmentGallery
               attachments={message.attachments}
               browserAnnotations={message.browserAnnotations}
@@ -1114,18 +1119,36 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
  * In a bot's conversation, the bubble's content with its time in the corner,
  * drawn as a bot's bubble draws its own, from the first paint and whatever
  * the message's way to the model; the content alone anywhere else. Until the
- * host has the message its content is drawn fainter there (`faded`).
+ * host has the message its content is drawn fainter there (`faded`). One that
+ * must wait for the running turn reads "Waiting" there too, which asks
+ * whether to end the turn.
  */
 function UserMessageStamp(props: {
   readonly messageId: string;
   readonly faded: boolean;
+  /** The queue item of a message that must wait, else `null`. */
+  readonly waitingQueueItemId: string | null;
   readonly children: ReactNode;
 }): ReactNode {
   const courierSkin = useCourierSkin();
   const time = useCourierThreadMarks()?.personBubbleTime.get(props.messageId);
+  const explainWaiting = useExplainWaitingSend();
+  const { waitingQueueItemId } = props;
+  const onWaiting = useMemo(
+    () =>
+      waitingQueueItemId === null || explainWaiting === null
+        ? null
+        : () => explainWaiting(waitingQueueItemId),
+    [explainWaiting, waitingQueueItemId],
+  );
   if (!courierSkin) return props.children;
   return (
-    <CourierStampedBubble side="person" time={time ?? null} faded={props.faded}>
+    <CourierStampedBubble
+      side="person"
+      time={time ?? null}
+      faded={props.faded}
+      waiting={onWaiting}
+    >
       {props.children}
     </CourierStampedBubble>
   );

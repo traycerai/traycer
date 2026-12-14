@@ -175,6 +175,8 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
   runState: (a, b) => a.runState === b.runState,
   sessionAnchor: (a, b) => a.sessionAnchor === b.sessionAnchor,
   steerBadge: (a, b) => a.steerBadge === b.steerBadge,
+  waitingForTurn: (a, b) =>
+    a.waitingForTurn?.queueItemId === b.waitingForTurn?.queueItemId,
 };
 
 const CHAT_MESSAGE_FIELD_CHECKS = Object.values(CHAT_MESSAGE_FIELD_UNCHANGED);

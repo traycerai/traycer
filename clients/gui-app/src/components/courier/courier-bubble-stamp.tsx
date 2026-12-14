@@ -42,18 +42,29 @@ const PERSON_STAMP_MIN = "5.75em";
  * until the host has the message (`faded`).
  * The time is a `<time>` naming the full instant, after the text in reading
  * order.
+ *
+ * One exception to a corner without a status: a person's message that must
+ * wait for the running turn to end reads "Waiting" before its time
+ * (`waiting`), a button that asks whether to end the turn. The room grows by
+ * it while it shows, and it shows with message times hidden too.
  */
 export function CourierStampedBubble(props: {
   readonly side: "bot" | "person";
   readonly time: CourierBubbleTime | null;
   readonly faded: boolean;
+  /** Opens why the message waits, or `null` for a message not waiting. */
+  readonly waiting: (() => void) | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const { time } = props;
   const timesShown = useTimestampsShown();
-  const stamped =
-    time !== null && timesShown && hasRenderableMessageTime(time.at);
-  const room = stamped ? roomLabel(props.side, time) : null;
+  const time =
+    props.time !== null && timesShown && hasRenderableMessageTime(props.time.at)
+      ? props.time
+      : null;
+  const stamped = time !== null || props.waiting !== null;
+  const room = stamped
+    ? roomLabel(props.side, time, props.waiting !== null)
+    : null;
   const frameRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // Whether the copy is drawn on the last line decides where the time goes,
@@ -98,19 +109,37 @@ export function CourierStampedBubble(props: {
       >
         {props.children}
       </div>
-      {stamped ? <BubbleStamp side={props.side} time={time} /> : null}
+      {stamped ? (
+        <BubbleStamp side={props.side} time={time} waiting={props.waiting} />
+      ) : null}
     </div>
   );
 }
+
+const WAITING_LABEL = "Waiting";
+const WAITING_SEPARATOR = " · ";
 
 /**
  * The label the last line of text keeps room for: on the person's side the
  * widest clock this device writes, so the room holds whichever time the
  * message reads, the device's at send or the host's once stored; on the
- * bot's, whose times do not change, its own.
+ * bot's, whose times do not change, its own. "Waiting" goes before it.
  */
-function roomLabel(side: "bot" | "person", time: CourierBubbleTime): string {
-  return side === "person" ? courierWidestClockLabel() : time.label;
+function roomLabel(
+  side: "bot" | "person",
+  time: CourierBubbleTime | null,
+  waiting: boolean,
+): string {
+  const clock =
+    time === null
+      ? null
+      : side === "person"
+        ? courierWidestClockLabel()
+        : time.label;
+  if (!waiting) return clock ?? "";
+  return clock === null
+    ? WAITING_LABEL
+    : `${WAITING_LABEL}${WAITING_SEPARATOR}${clock}`;
 }
 
 /**
@@ -143,17 +172,47 @@ const STAMP_TONE = {
 
 function BubbleStamp(props: {
   readonly side: "bot" | "person";
-  readonly time: CourierBubbleTime;
+  readonly time: CourierBubbleTime | null;
+  readonly waiting: (() => void) | null;
 }): ReactNode {
+  const { time, waiting } = props;
   return (
     <span
       data-testid="courier-bubble-stamp"
       data-courier-bubble-stamp=""
       className={cn("text-ui-xs tabular-nums", STAMP_TONE[props.side])}
     >
-      <time dateTime={new Date(props.time.at).toISOString()}>
-        {props.time.label}
-      </time>
+      <span>
+        {waiting === null ? null : <WaitingButton onOpen={waiting} />}
+        {waiting !== null && time !== null ? (
+          <span aria-hidden>{WAITING_SEPARATOR}</span>
+        ) : null}
+        {time === null ? null : (
+          <time dateTime={new Date(time.at).toISOString()}>{time.label}</time>
+        )}
+      </span>
     </span>
+  );
+}
+
+/**
+ * "Waiting", in the time's own type so it fits the room kept for it, with a
+ * hit area larger than the word that takes no room. A tap asks whether to end
+ * the running turn; it does not select the bubble.
+ */
+function WaitingButton(props: { readonly onOpen: () => void }): ReactNode {
+  return (
+    <button
+      type="button"
+      data-testid="courier-waiting-send"
+      aria-haspopup="dialog"
+      onClick={(event) => {
+        event.stopPropagation();
+        props.onOpen();
+      }}
+      className="relative cursor-pointer underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none after:absolute after:-inset-x-1.5 after:-inset-y-2.5 after:content-['']"
+    >
+      {WAITING_LABEL}
+    </button>
   );
 }

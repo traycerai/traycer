@@ -1587,12 +1587,18 @@ export function useRenderedMessages(
       ),
     [input.pendingUserMessages, displayContext],
   );
+  const turnRunning = input.activeTurn !== null;
   const waiting = useMemo(
     () =>
       waitingPersonSends.flatMap((item) =>
-        renderWaitingPersonSend(item, unansweredSendIds, displayContext),
+        renderWaitingPersonSend(
+          item,
+          unansweredSendIds,
+          turnRunning,
+          displayContext,
+        ),
       ),
-    [waitingPersonSends, unansweredSendIds, displayContext],
+    [waitingPersonSends, unansweredSendIds, turnRunning, displayContext],
   );
 
   const live = useMemo(
@@ -4303,35 +4309,50 @@ function renderPendingUserMessage(
  * A person's message sent while a turn ran and not delivered yet, drawn as
  * the sent message it is. Once the host has it - its own queue item, or this
  * device's queue echo of a send it has answered - its label says it waits for
- * the bot; until then, "Sending". None for a payload that is not a typed
- * message.
+ * the bot; until then, "Sending". One the host holds for the next turn while
+ * `turnRunning` also names its queue item (`waitingForTurn`). None for a
+ * payload that is not a typed message.
  */
 function renderWaitingPersonSend(
   item: OpenChatQueuedPromptItem,
   unansweredSendIds: ReadonlySet<string>,
+  turnRunning: boolean,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel[] {
   const message = item.message;
   if (message.kind !== "user") return [];
-  return [
-    renderUnstoredUserRow(
-      {
-        messageId: item.messageId,
-        content: message.content,
-        attachments: [
-          ...buildAttachmentsFromJSONContent(message.content),
-          ...message.browserAnnotations,
-        ],
-        settings: item.settings,
-        timestamp: item.createdAt,
-        sender: item.sender,
-      },
-      awaitsHostAnswer(item, unansweredSendIds)
-        ? "Sending"
-        : WAITING_STATUS_LABEL,
-      ctx,
-    ),
-  ];
+  const row = renderUnstoredUserRow(
+    {
+      messageId: item.messageId,
+      content: message.content,
+      attachments: [
+        ...buildAttachmentsFromJSONContent(message.content),
+        ...message.browserAnnotations,
+      ],
+      settings: item.settings,
+      timestamp: item.createdAt,
+      sender: item.sender,
+    },
+    awaitsHostAnswer(item, unansweredSendIds)
+      ? "Sending"
+      : WAITING_STATUS_LABEL,
+    ctx,
+  );
+  if (!turnRunning || !waitsForNextTurn(item)) return [row];
+  return [{ ...row, waitingForTurn: { queueItemId: item.queueItemId } }];
+}
+
+/**
+ * The host holds the message for the next turn rather than steering it into
+ * the running one: a plain send, or a steer it turned down. This device's
+ * own echo is not the host's item yet.
+ */
+function waitsForNextTurn(item: OpenChatQueuedPromptItem): boolean {
+  return (
+    optimisticQueuedItemClientActionId(item.queueItemId) === null &&
+    item.delivery === "next_turn" &&
+    (item.status === "pending" || item.status === "fallback")
+  );
 }
 
 /** This device's queue echo of a send the host has not answered yet. */

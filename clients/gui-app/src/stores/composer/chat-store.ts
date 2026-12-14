@@ -1081,6 +1081,13 @@ export interface ChatMessage {
   runState: ChatMessageRunState | null;
   sessionAnchor: ChatSessionAnchor | null;
   steerBadge: ChatMessageSteerBadge | null;
+  /**
+   * The host's queue item of a person's message that must wait for the
+   * running turn to end: held for the next turn, not steered into this one.
+   * Its bubble says "Waiting" and offers to end the turn. Absent on every
+   * other row, including a steer on its way.
+   */
+  waitingForTurn?: { readonly queueItemId: string };
 }
 
 /**

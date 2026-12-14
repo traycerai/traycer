@@ -8,11 +8,12 @@ import { RestoredComposerContext } from "@/components/chat/composer/restored-cha
 import { useStore } from "zustand";
 import { v4 as uuidv4 } from "uuid";
 import type {
+  ChatActiveTurn,
   OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
-  ChatQueueSteerRestartReason,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { SteerConflictReason } from "@/components/chat/segments/steer-settings-conflict-dialog";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   isChatRunInProgress,
@@ -41,9 +42,35 @@ import { appendBelow } from "@/components/chat/quote/append-quote-to-draft";
 import { toast } from "sonner";
 import type { ChatTileUiAction } from "./chat-tile-session-state";
 
-const SETTINGS_RESTART_REASONS: ReadonlyArray<ChatQueueSteerRestartReason> = [
+const SETTINGS_RESTART_REASONS: ReadonlyArray<SteerConflictReason> = [
   "settings",
 ];
+
+/**
+ * Why a person's message waits for the running turn, from the message itself:
+ * its settings differ from the turn's, the turn's harness cannot take a
+ * message mid-turn, its steer missed the turn it was aimed at, or it was sent
+ * to run next.
+ */
+function waitingSendReasons(
+  item: OpenChatQueuedPromptItem,
+  activeTurn: ChatActiveTurn,
+): {
+  readonly reasons: ReadonlyArray<SteerConflictReason>;
+  readonly changed: ReadonlyArray<string>;
+} {
+  const decision = decideSteerSettings(activeTurn, item.settings);
+  if (decision.kind === "interrupt_restart") {
+    return { reasons: SETTINGS_RESTART_REASONS, changed: decision.changed };
+  }
+  if (!activeTurn.sameTurnSteeringSupported) {
+    return { reasons: ["harness"], changed: [] };
+  }
+  return {
+    reasons: [item.status === "fallback" ? "missed_turn" : "next_turn"],
+    changed: [],
+  };
+}
 
 // Shown once when a queued message leaves the queue under an open edit whose
 // text was changed, the changed text kept in the composer.
@@ -144,13 +171,19 @@ export interface ChatQueueActionsResult {
     beforeQueueItemId: string | null,
   ) => void;
   readonly steerQueuedItemNow: (item: OpenChatQueuedPromptItem) => void;
+  /**
+   * Asks whether to end the running turn for a message waiting for it, by its
+   * queue item, saying why it waits. Nothing is sent until the person
+   * confirms; a message no longer waiting asks nothing.
+   */
+  readonly explainWaitingSend: (queueItemId: string) => void;
   readonly handleComposerSettingsChange: (
     settings: ChatRunSettings,
     settingsForHistory: ChatRunSettings,
   ) => void;
   readonly steerRestart: {
     readonly open: boolean;
-    readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
+    readonly reasons: ReadonlyArray<SteerConflictReason>;
     readonly changed: ReadonlyArray<string>;
     readonly onOpenChange: (open: boolean) => void;
     readonly onRestart: () => void;
@@ -204,6 +237,7 @@ export function useChatQueueActions(
   const [pendingSteerRestart, setPendingSteerRestart] = useState<{
     readonly queueItemId: string;
     readonly newSettings: ChatRunSettings | null;
+    readonly reasons: ReadonlyArray<SteerConflictReason>;
     readonly changed: ReadonlyArray<string>;
   } | null>(null);
   // A steer this tile sent unconfirmed - the row's Steer button, or a queue
@@ -260,7 +294,7 @@ export function useChatQueueActions(
   const steerRestartPrompt: {
     readonly queueItemId: string;
     readonly newSettings: ChatRunSettings | null;
-    readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
+    readonly reasons: ReadonlyArray<SteerConflictReason>;
     readonly changed: ReadonlyArray<string>;
     readonly refusedTurnId: string | null;
     readonly editSettings: ChatRunSettings | null;
@@ -268,7 +302,6 @@ export function useChatQueueActions(
     if (pendingSteerRestart !== null) {
       return {
         ...pendingSteerRestart,
-        reasons: SETTINGS_RESTART_REASONS,
         refusedTurnId: null,
         editSettings: null,
       };
@@ -579,10 +612,31 @@ export function useChatQueueActions(
       setPendingSteerRestart({
         queueItemId: item.queueItemId,
         newSettings: decision.newSettings,
+        reasons: SETTINGS_RESTART_REASONS,
         changed: decision.changed,
       });
     },
     [chatActions, nextStepSettings, handle.store, tileInstanceId],
+  );
+
+  const explainWaitingSend = useCallback(
+    (queueItemId: string): void => {
+      const { activeTurn, queue } = handle.store.getState();
+      const item = queue.items.find(
+        (candidate) => candidate.queueItemId === queueItemId,
+      );
+      if (activeTurn === null || item === undefined || item.kind !== "prompt") {
+        return;
+      }
+      // Confirming sends it with its own settings (`null`: unchanged), and
+      // confirmed: the person was just told the turn ends.
+      setPendingSteerRestart({
+        queueItemId,
+        newSettings: null,
+        ...waitingSendReasons(item, activeTurn),
+      });
+    },
+    [handle.store],
   );
 
   // Answering the dialog settles whichever question it showed: the local
@@ -725,6 +779,7 @@ export function useChatQueueActions(
     cancelQueueEditMode,
     reorderQueuedItem,
     steerQueuedItemNow,
+    explainWaitingSend,
     handleComposerSettingsChange,
     steerRestart: {
       open: steerRestartPrompt !== null,
