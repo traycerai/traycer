@@ -6786,7 +6786,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   When the local computer's binding reports a newer sharing generation,
   Overview refreshes ownership once. If ownership advances first, Overview
   reads the binding again. Secrets stays hidden while the two disagree.
-  If either read fails or stays behind, **Retry environment read** repeats
+  If either read fails or stays behind, **Retry loading settings** repeats
   that read without leaving Overview.
   The read-only list shows live secret names and their declared variables,
   excluding provider keys and removals. Applied variables come from that
