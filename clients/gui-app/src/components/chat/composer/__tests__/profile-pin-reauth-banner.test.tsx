@@ -142,7 +142,7 @@ function ChatBanner(props: { readonly profileId: string | null }): ReactNode {
   return <GateBanner gate={gate} />;
 }
 
-describe("composer reauth with a Terminal selection", () => {
+describe("composer reauth with a local sign-in selection", () => {
   afterEach(() => {
     holder.client = null;
     cleanup();
@@ -190,12 +190,12 @@ describe("composer reauth with a Terminal selection", () => {
       expect(screen.getByText("clear")).toBeDefined();
     });
     expect(
-      screen.queryByRole("button", { name: "Continue on Terminal account" }),
+      screen.queryByRole("button", { name: "Continue with local sign-in" }),
     ).toBeNull();
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   });
 
-  it("still offers Continue on Terminal account for a signed-out managed pin", async () => {
+  it("still offers Continue with local sign-in for a signed-out managed pin", async () => {
     const host = hostFor({
       providers: [
         providerState({
@@ -224,14 +224,14 @@ describe("composer reauth with a Terminal selection", () => {
     await waitFor(() => {
       expect(host.listCalls.length).toBeGreaterThan(0);
       expect(
-        screen.getByRole("button", { name: "Continue on Terminal account" }),
+        screen.getByRole("button", { name: "Continue with local sign-in" }),
       ).toBeDefined();
     });
     expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
   });
 });
 
-describe("the landing reauth banner while the Terminal account is signed out", () => {
+describe("the landing reauth banner while the local sign-in is signed out", () => {
   afterEach(() => {
     holder.client = null;
     cleanup();
@@ -292,7 +292,7 @@ describe("the landing reauth banner while the Terminal account is signed out", (
       expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
     });
     expect(
-      screen.queryByRole("button", { name: "Continue on Terminal account" }),
+      screen.queryByRole("button", { name: "Continue with local sign-in" }),
     ).toBeNull();
   });
 
@@ -311,11 +311,11 @@ describe("the landing reauth banner while the Terminal account is signed out", (
       expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
     });
     expect(
-      screen.queryByRole("button", { name: "Continue on Terminal account" }),
+      screen.queryByRole("button", { name: "Continue with local sign-in" }),
     ).toBeNull();
   });
 
-  it("hides the button while the Terminal account's sign-in is unknown", async () => {
+  it("hides the button while the local sign-in is unknown", async () => {
     const host = signedOutManagedPin({
       providerAuth: "unknown",
       ambientAuth: "unknown",
@@ -330,11 +330,11 @@ describe("the landing reauth banner while the Terminal account is signed out", (
       expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
     });
     expect(
-      screen.queryByRole("button", { name: "Continue on Terminal account" }),
+      screen.queryByRole("button", { name: "Continue with local sign-in" }),
     ).toBeNull();
   });
 
-  it("hides the button in the chat composer while the Terminal account's sign-in is unknown", async () => {
+  it("hides the button in the chat composer while the local sign-in is unknown", async () => {
     const host = signedOutManagedPin({
       providerAuth: "unknown",
       ambientAuth: "unknown",
@@ -349,11 +349,11 @@ describe("the landing reauth banner while the Terminal account is signed out", (
       expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
     });
     expect(
-      screen.queryByRole("button", { name: "Continue on Terminal account" }),
+      screen.queryByRole("button", { name: "Continue with local sign-in" }),
     ).toBeNull();
   });
 
-  it("offers the button in the chat composer once the Terminal account is signed in", async () => {
+  it("offers the button in the chat composer once the local sign-in is signed in", async () => {
     const host = signedOutManagedPin({
       providerAuth: "authenticated",
       ambientAuth: "authenticated",
@@ -366,12 +366,12 @@ describe("the landing reauth banner while the Terminal account is signed out", (
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Continue on Terminal account" }),
+        screen.getByRole("button", { name: "Continue with local sign-in" }),
       ).toBeDefined();
     });
   });
 
-  it("offers the button again once the Terminal account is signed in", async () => {
+  it("offers the button again once the local sign-in is signed in", async () => {
     const host = signedOutManagedPin({
       providerAuth: "authenticated",
       ambientAuth: "authenticated",
@@ -384,7 +384,7 @@ describe("the landing reauth banner while the Terminal account is signed out", (
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Continue on Terminal account" }),
+        screen.getByRole("button", { name: "Continue with local sign-in" }),
       ).toBeDefined();
     });
     expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
@@ -420,7 +420,7 @@ describe("the landing reauth banner while the Terminal account is signed out", (
       ).toBeDefined();
     });
     expect(
-      screen.queryByRole("button", { name: "Continue on Terminal account" }),
+      screen.queryByRole("button", { name: "Continue with local sign-in" }),
     ).toBeNull();
   });
 });

@@ -2188,4 +2188,61 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     const afterResizeBoard = await boxOf(page.locator('iframe[title="B"]'));
     expect(Math.abs(afterResizeBoard.x - pannedBoard.x)).toBeLessThan(4);
   });
+
+  test("opening and leaving full view within the reveal window does not refit the canvas", async ({
+    page,
+  }) => {
+    // Drive the 1s reveal window on a paused clock so a slow runner cannot
+    // spend the second before Escape leaves full view and mask a regression.
+    await page.clock.install();
+    await open(page);
+    await expect(commentsSidebar(page)).toBeHidden();
+    const stageBefore = await boxOf(stage(page));
+
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.pauseAt(now + 5_000);
+
+    await commentPin(page, 2).click();
+    await expect(commentsSidebar(page)).toBeVisible();
+    await expect
+      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .toBeLessThan(stageBefore.width);
+    const stageAfterOpen = await boxOf(stage(page));
+    // Advance past the sidebar refit's 200ms glide while staying inside the 1s window.
+    await page.clock.runFor(400);
+
+    const beforeFullscreen = readViewportTransform(
+      await viewportTransform(page),
+    );
+    await page.getByRole("button", { name: "Play B fullscreen" }).click();
+    await expect(canvasSurface(page)).toHaveAttribute(
+      "data-canvas-fullscreen",
+      "true",
+    );
+
+    // Narrow the window while full view is up so leaving full view (still
+    // inside the 1s reveal window) changes the pane size and would visibly
+    // refit board B if openFullscreen had not cleared the pending reveal.
+    await page.setViewportSize({ width: 1100, height: 900 });
+    await page.keyboard.press("Escape");
+    await expect(canvasSurface(page)).not.toHaveAttribute(
+      "data-canvas-fullscreen",
+      "true",
+    );
+    await expect
+      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .toBeLessThan(stageAfterOpen.width);
+    // Still under 1000ms total since the pin click, and long enough for any
+    // wrongly re-fired 200ms refit glide to run to completion.
+    await page.clock.runFor(400);
+
+    const afterFullscreen = readViewportTransform(
+      await viewportTransform(page),
+    );
+    await page.clock.resume();
+
+    expect(afterFullscreen.scale).toBeCloseTo(beforeFullscreen.scale, 2);
+    expect(Math.abs(afterFullscreen.x - beforeFullscreen.x)).toBeLessThan(4);
+    expect(Math.abs(afterFullscreen.y - beforeFullscreen.y)).toBeLessThan(4);
+  });
 });

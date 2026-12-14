@@ -24,7 +24,7 @@ const profileUsageHookMock = vi.hoisted(() => ({
     readonly profiles: ReadonlyArray<ProviderProfile>;
   }>,
 }));
-// The picker's Terminal account sentence reads the fleet's rows for the run
+// The picker's local sign-in sentence reads the fleet's rows for the run
 // target's name; this suite has no fleet.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } =
@@ -3015,10 +3015,10 @@ describe("<HarnessModelPicker />", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
 
     // Switching to Claude reveals its dropdown, defaulting to the ambient
-    // ("Terminal account") profile.
+    // ("Local sign-in") profile.
     expect(
       screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
+        name: "Claude Opus 4.7, Local sign-in",
       }),
     ).not.toBeNull();
     await waitFor(() => {
@@ -3030,7 +3030,7 @@ describe("<HarnessModelPicker />", () => {
     });
     expect(
       screen
-        .getByRole("menuitem", { name: "Terminal account, Terminal" })
+        .getByRole("menuitem", { name: "Local sign-in on Unnamed computer" })
         .getAttribute("aria-current"),
     ).toBe("true");
     expect(
@@ -3051,7 +3051,9 @@ describe("<HarnessModelPicker />", () => {
     // run/session-level profileId (and the composer's memory keying) use for
     // ambient - not the wire array's literal "ambient" sentinel.
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Terminal account, Terminal" }),
+      screen.getByRole("menuitem", {
+        name: "Local sign-in on Unnamed computer",
+      }),
     );
     expect(selections.at(-1)?.harnessId).toBe("claude");
     expect(selections.at(-1)?.profileId).toBeNull();
@@ -6396,13 +6398,13 @@ describe("<HarnessModelPicker />", () => {
     await openPicker();
 
     expect(
-      screen.getByRole("button", { name: "GPT-5.5, Terminal account" }),
+      screen.getByRole("button", { name: "GPT-5.5, Local sign-in" }),
     ).toBeDefined();
     expect(screen.getByRole("menuitem", { name: "Desk" })).toBeDefined();
     expect(screen.queryByText("Not authenticated")).toBeNull();
   });
 
-  it("shows a named 10.11 row's Terminal badge and person state beside the ambient row", async () => {
+  it("shows a named 10.11 row's local sign-in label and person state beside the ambient row", async () => {
     queryMock.providerStates = [
       providerCliStateWithProfiles({
         providerId: "claude-code",
@@ -6446,13 +6448,15 @@ describe("<HarnessModelPicker />", () => {
     ).toBeDefined();
     expect(
       screen.getByRole("menuitem", {
-        name: "Desk, Terminal account, Also named Home, Needs a sign-in",
+        name: "Desk, Local sign-in on Unnamed computer, Also named Home, Needs a sign-in",
       }),
     ).toBeDefined();
     expect(screen.getByText("Home")).toBeDefined();
     expect(screen.getByText("Needs a sign-in")).toBeDefined();
     expect(
-      screen.getByRole("menuitem", { name: "Terminal account, Terminal" }),
+      screen.getByRole("menuitem", {
+        name: "Local sign-in on Unnamed computer",
+      }),
     ).toBeDefined();
     expect(screen.queryByTestId("terminal-account-first-mention")).toBeNull();
     expect(screen.queryByText("Not authenticated")).toBeNull();
@@ -6486,9 +6490,12 @@ describe("<HarnessModelPicker />", () => {
     await openPicker();
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
 
+    const localSignIn = screen.getByRole("group", {
+      name: "Local sign-in on Unnamed computer profile controls",
+    });
     expect(
-      screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
+      within(localSignIn).getByRole("menuitem", {
+        name: "Local sign-in on Unnamed computer, Signed out",
       }),
     ).toBeDefined();
     expect(screen.queryByText("Not authenticated")).toBeNull();
@@ -6530,13 +6537,13 @@ describe("<HarnessModelPicker />", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
 
     expect(
-      screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
+      screen.getByRole("group", {
+        name: "Local sign-in on Unnamed computer profile controls",
       }),
     ).toBeDefined();
     expect(
       screen.getByRole("menuitem", {
-        name: "Terminal account, Terminal, Signed out",
+        name: "Local sign-in on Unnamed computer, Signed out",
       }),
     ).toBeDefined();
     expect(screen.getAllByText("Signed out")).toHaveLength(1);
@@ -6605,7 +6612,7 @@ describe("<HarnessModelPicker />", () => {
 
     expect(
       screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
+        name: "Claude Opus 4.7, Local sign-in",
       }),
     ).toBeDefined();
     expect(screen.queryByRole("note", { name: "Setup required" })).toBeNull();

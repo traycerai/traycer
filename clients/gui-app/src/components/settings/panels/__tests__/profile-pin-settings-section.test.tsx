@@ -256,7 +256,7 @@ describe("Settings profile pin", () => {
     expect(screen.queryByRole("menuitem", { current: true })).toBeNull();
   });
 
-  it("an unknown focus keeps the own-login label without selecting the ambient fallback", async () => {
+  it("an unknown focus keeps the local sign-in label without selecting the ambient fallback", async () => {
     const ambient = pinProfile({
       profileId: "ambient-row",
       label: "Terminal account",
@@ -278,7 +278,7 @@ describe("Settings profile pin", () => {
     });
     await waitFor(() => {
       expect(host.listCalls.length).toBeGreaterThan(0);
-      expect(triggerName()).toMatch(/own login/);
+      expect(triggerName()).toMatch(/Local sign-in on/);
     });
     const profileMenu = screen.getByRole("menu");
     expect(
@@ -401,19 +401,19 @@ describe("Settings profile pin", () => {
       methods: [],
     });
     await waitFor(() => {
-      expect(
-        screen.getAllByText("Terminal account on North desk"),
-      ).toHaveLength(2);
+      expect(screen.getAllByText("Local sign-in on North desk")).toHaveLength(
+        2,
+      );
     });
     expect(triggerName()).toBe("OpenCode profile: Work");
     expect(
       screen
         .getByRole("menuitem", { current: true })
         .getAttribute("aria-label"),
-    ).toContain("Terminal account on North desk");
+    ).toContain("Local sign-in on North desk");
   });
 
-  it("the selected record says Terminal account when the page has no computer name", async () => {
+  it("the selected record says Local sign-in on this computer when the page has no computer name", async () => {
     const terminal = managed({
       profileId: "work-row",
       label: "Work",
@@ -432,12 +432,14 @@ describe("Settings profile pin", () => {
       methods: [],
     });
     await waitFor(() => {
-      expect(screen.getAllByText("Terminal account")).toHaveLength(2);
+      expect(
+        screen.getAllByText("Local sign-in on this computer"),
+      ).toHaveLength(2);
     });
-    expect(screen.queryByText(/Terminal account on/)).toBeNull();
+    expect(screen.queryByText(/North desk/)).toBeNull();
   });
 
-  it("an ambient row with the flag has no terminal account line", async () => {
+  it("an ambient row with the flag has no additional local sign-in line", async () => {
     const ambient = pinProfile({
       profileId: "ambient-row",
       label: "Desk login",
@@ -458,9 +460,11 @@ describe("Settings profile pin", () => {
       methods: [],
     });
     await screen.findByRole("button", {
-      name: "OpenCode profile: OpenCode's own login",
+      name: "OpenCode profile: Local sign-in on this computer",
     });
-    expect(screen.queryByText(/Terminal account/)).toBeNull();
+    expect(screen.getAllByText("Local sign-in on this computer")).toHaveLength(
+      2,
+    );
   });
 
   it("one other name asks for a pick and the current name is pressed", async () => {

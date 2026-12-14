@@ -1398,6 +1398,9 @@ function RateLimitDetailPane({
         "unknown"
       }
       profiles={configuredProviderProfiles(providers, tab)}
+      localSignIn={
+        providers.find((provider) => provider.providerId === tab)?.localSignIn
+      }
       profileRecordsEnvironmentId={
         providers.find((provider) => provider.providerId === tab)
           ?.profileRecordsEnvironmentId
@@ -1666,6 +1669,11 @@ function RateLimitOverview({
                   )?.authStatus ?? "unknown"
                 }
                 profiles={configuredProviderProfiles(providers, tab.providerId)}
+                localSignIn={
+                  providers.find(
+                    (provider) => provider.providerId === tab.providerId,
+                  )?.localSignIn
+                }
                 profileRecordsEnvironmentId={
                   providers.find(
                     (provider) => provider.providerId === tab.providerId,
@@ -1946,6 +1954,7 @@ function RateLimitProviderBlock(props: {
   readonly providerId: ProviderId;
   readonly usageReportingConfirmed: boolean;
   readonly authStatus: ProviderAuthStatus;
+  readonly localSignIn: VisibleRateLimitProvider["localSignIn"];
   readonly profileRecordsEnvironmentId: string | undefined;
   readonly profiles: ReadonlyArray<ProviderProfile>;
   readonly fetchEligibility: RateLimitFetchEligibility;
@@ -1965,11 +1974,73 @@ function RateLimitProviderBlock(props: {
           Usage reporting unconfirmed.
         </p>
       )}
-      {isRateLimitCapableProvider(providerId) ? (
-        <MappedRateLimitProviderBlock {...props} providerId={providerId} />
+      {props.localSignIn !== undefined && props.profiles.length === 0 ? (
+        <EmptyUsageProviderBlock {...props} />
       ) : (
-        <UnmappedRateLimitProviderBlock {...props} />
+        <>
+          {isRateLimitCapableProvider(providerId) ? (
+            <MappedRateLimitProviderBlock {...props} providerId={providerId} />
+          ) : (
+            <UnmappedRateLimitProviderBlock {...props} />
+          )}
+          {props.localSignIn?.needsSignIn === true ? (
+            <UsageLocalSignInPrompt
+              signIn={() => props.signInProfile(providerId, "ambient")}
+            />
+          ) : null}
+        </>
       )}
+    </div>
+  );
+}
+
+function EmptyUsageProviderBlock(props: {
+  readonly providerId: ProviderId;
+  readonly localSignIn: VisibleRateLimitProvider["localSignIn"];
+  readonly onReady: (() => void) | null;
+  readonly manageProvider: (providerId: ProviderId) => void;
+  readonly signInProfile: (providerId: ProviderId, profileId: string) => void;
+}): ReactNode {
+  const { onReady, providerId } = props;
+  useEffect(() => {
+    onReady?.();
+  }, [onReady]);
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-1.5">
+        <HarnessIcon harnessId={providerIdToGuiHarnessId(providerId)} />
+        <span className="text-ui-sm font-medium">
+          {providerDisplayName(providerId)}
+        </span>
+        <ManageProviderLink
+          providerId={providerId}
+          onManage={props.manageProvider}
+        />
+      </div>
+      {props.localSignIn?.needsSignIn === true ? (
+        <UsageLocalSignInPrompt
+          signIn={() => props.signInProfile(providerId, "ambient")}
+        />
+      ) : (
+        <NotReportingUsageMessage />
+      )}
+    </div>
+  );
+}
+
+function UsageLocalSignInPrompt({
+  signIn,
+}: {
+  readonly signIn: () => void;
+}): ReactNode {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="text-ui-xs text-muted-foreground">
+        Not signed in on this computer
+      </p>
+      <Button type="button" variant="outline" size="sm" onClick={signIn}>
+        Sign in
+      </Button>
     </div>
   );
 }
@@ -2017,6 +2088,7 @@ function UnmappedRateLimitProviderBlock(props: {
               {profileInventoryNotice(profile) ??
                 profileAuthStatusText(profile)}
             </p>
+            <UsageLocalSignInLine profile={profile} />
             <NotReportingUsageMessage />
           </div>
         ))
@@ -2301,6 +2373,10 @@ function ProfileRateLimitProviderBlock({
     (target) => target.fetchEligible,
   );
   const passiveTargets = targets.filter((target) => !target.fetchEligible);
+  const foldedLocalSignIn = targets.find(
+    ({ profile }) =>
+      profile.kind === "managed" && profile.terminalOnThisComputer === true,
+  );
   const fetchEligibleQueries = useHostQueriesWithResponseMap<
     HostRpcRegistry,
     "host.getRateLimitUsage",
@@ -2325,10 +2401,13 @@ function ProfileRateLimitProviderBlock({
     ProviderRateLimitEnvelope
   >({
     client,
-    requests: passiveTargets.map((target) => {
+    requests: [
+      ...passiveTargets.map((target) => target.profileId),
+      ...(foldedLocalSignIn === undefined ? [] : [null]),
+    ].map((profileId) => {
       const { method, params } = providerRateLimitQueryOptions(
         providerId,
-        target.profileId,
+        profileId,
         false,
       );
       return { method, params };
@@ -2430,6 +2509,11 @@ function ProfileRateLimitProviderBlock({
               }
               variant={variant}
               query={queries[index]}
+              foldedLocalUsage={
+                target === foldedLocalSignIn
+                  ? passiveQueries[passiveTargets.length]?.data
+                  : undefined
+              }
               openOpenCodeModelProviders={openOpenCodeModelProviders}
               profileEnablementAvailable={profileEnablementAvailable}
               profileEnablementPending={profileEnablementPending(
@@ -2818,6 +2902,7 @@ function RateLimitProviderProfileRow({
   onSetShownOnStrip,
   variant,
   query,
+  foldedLocalUsage,
   openOpenCodeModelProviders,
   profileEnablementAvailable,
   profileEnablementPending,
@@ -2844,6 +2929,7 @@ function RateLimitProviderProfileRow({
   readonly profileEnablementPending: boolean;
   readonly profileEnablementDisabledReason: string | null;
   readonly onSetProfileEnabled: (enabled: boolean) => void;
+  readonly foldedLocalUsage: ProviderRateLimitEnvelope | undefined;
   readonly query: {
     readonly isPending: boolean;
     readonly isFetching: boolean;
@@ -2867,15 +2953,16 @@ function RateLimitProviderProfileRow({
     fetchEligible,
     refetch: null,
   });
+  const displayedUsage = newestFoldedAccountUsage(query.data, foldedLocalUsage);
   const queryState: ProviderRateLimitQueryState = {
     isPending: query.isPending,
     isFetching: query.isFetching,
     isError: query.isError,
-    envelope: query.data,
+    envelope: displayedUsage,
   };
   const state = resolvePopoverProviderRateLimitState(queryState);
   const hasNoCachedUsage =
-    query.data === undefined || query.data.lastGood === null;
+    displayedUsage === undefined || displayedUsage.lastGood === null;
   const signedOutWithoutUsage =
     profile.auth.status === "unauthenticated" && hasNoCachedUsage;
   const disabledWithoutUsage =
@@ -2906,8 +2993,13 @@ function RateLimitProviderProfileRow({
             checkedForStrip={checkedForStrip}
             onSetShownOnStrip={onSetShownOnStrip}
           />
+          <UsageLocalSignInLine profile={profile} />
           <ProfileUsageUpdatedLabel
-            updatedAt={profile.usageUpdatedAt}
+            updatedAt={
+              displayedUsage === query.data
+                ? profile.usageUpdatedAt
+                : (displayedUsage?.lastGoodAt ?? null)
+            }
             refreshing={query.isFetching || refreshProfileStatus.isPending}
             signedOut={signedOutWithoutUsage}
             notChecked={disabledWithoutUsage}
@@ -3009,6 +3101,35 @@ function isRevealTargetFor(
     target.profileId,
   );
   return row !== null && profileCommitId(row) === profileId;
+}
+
+/** Refresh and management still address the managed profile's own selection. */
+function newestFoldedAccountUsage(
+  managed: ProviderRateLimitEnvelope | undefined,
+  local: ProviderRateLimitEnvelope | undefined,
+): ProviderRateLimitEnvelope | undefined {
+  return (local?.lastGoodAt ?? 0) > (managed?.lastGoodAt ?? 0)
+    ? local
+    : managed;
+}
+
+function UsageLocalSignInLine({
+  profile,
+}: {
+  readonly profile: ProviderProfile;
+}): ReactNode {
+  if (profile.kind === "ambient") {
+    return (
+      <p className="text-ui-xs text-muted-foreground">
+        Local sign-in on this computer
+      </p>
+    );
+  }
+  return profile.terminalOnThisComputer === true ? (
+    <p className="text-ui-xs text-muted-foreground">
+      Also this computer's local sign-in
+    </p>
+  ) : null;
 }
 
 function RateLimitProviderProfileStatusBadges({

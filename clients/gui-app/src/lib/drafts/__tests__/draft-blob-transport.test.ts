@@ -674,6 +674,42 @@ describe("draft blob transport", () => {
     expect(second).toEqual([hash]);
   });
 
+  it.each([false, true])(
+    "a submit joins a background upload with distinct live attempt signals (submit cancelled: %s)",
+    async (cancelSubmit) => {
+      const hash = await putAndEnd(startImageWrite(), pngBytes());
+      const { client, releaseOpen, totalCalls } = deferredTrackingClient();
+      const background = new AbortController();
+      const submit = new AbortController();
+      const upload = (controller: AbortController) =>
+        putDraftBlobsWithProgress({
+          hostId: HOST,
+          client,
+          hashes: [hash],
+          ownerUserId: OWNER,
+          writeSignal: draftMirrorAttemptSignal(controller.signal),
+          onProgress: null,
+        });
+      const first = upload(background);
+      try {
+        await vi.waitFor(() => expect(totalCalls()).toBe(1));
+        const second = upload(submit);
+        if (cancelSubmit) {
+          submit.abort();
+          expect(await second).toEqual([]);
+        }
+        releaseOpen();
+        expect(await first).toEqual([hash]);
+        if (!cancelSubmit) expect(await second).toEqual([hash]);
+        expect(totalCalls()).toBe(1);
+      } finally {
+        background.abort();
+        submit.abort();
+        releaseOpen();
+      }
+    },
+  );
+
   it("two owners do not share one upload flight (DRIVE RED)", async () => {
     // The host's blob store is owner-PARTITIONED, so an upload made under one
     // account says nothing about another's partition. Keyed by digest alone,

@@ -108,7 +108,7 @@ export function CloneProfileRecovery(props: {
             eligibilityControls={null}
             admissionByProfileId={null}
             showTerminalBadge
-            terminalComputerName={null}
+            terminalComputerName={props.targetHostLabel}
             offersSignIns={listOffersSignIns(providersQuery.data)}
           />
         </div>

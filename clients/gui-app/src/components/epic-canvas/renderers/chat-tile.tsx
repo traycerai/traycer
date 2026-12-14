@@ -4428,7 +4428,7 @@ function useChatTileSessionViewModel(
   // its declaration is a TDZ error rather than a hoist. Nothing about the
   // reasoning above changes with the position - it is still read at submit
   // time, from the store.
-  useInitialChatHandoffDriver({
+  const waitingForFollowUps = useInitialChatHandoffDriver({
     handle,
     nodeId: node.id,
     scope: handoffScope,
@@ -4444,6 +4444,7 @@ function useChatTileSessionViewModel(
   // delivery view) comes back from the view alone, ahead of any draft - every
   // local copy of that message stands aside for it.
   useChatMessageDeliveryRestoreDriver({
+    waitingForFollowUps,
     handle,
     nodeId: node.id,
     profileUserId: profile?.userId ?? null,

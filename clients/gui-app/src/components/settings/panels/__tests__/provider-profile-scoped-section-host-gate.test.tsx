@@ -340,7 +340,7 @@ describe("<ProviderProfileScopedSection /> host gate", () => {
 
     expect(
       screen.getByRole("button", {
-        name: "OpenCode profile: OpenCode's own login on Studio",
+        name: "OpenCode profile: Local sign-in on Studio",
       }),
     ).toBeDefined();
     expect(screen.queryByText("works on this computer only")).toBeNull();

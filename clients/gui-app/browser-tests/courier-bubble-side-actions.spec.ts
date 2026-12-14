@@ -5,6 +5,7 @@ import {
   boxOf,
   contentUnder,
   expectActionsShown,
+  groupOf,
   layoutOf,
   settledBubble,
   tabUntilFocused,
@@ -1515,7 +1516,125 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     expect(line.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
     expect(line.bottom).toBeLessThanOrEqual(scroller.bottom + 0.5);
   });
+
+  test("5px of the bubble in view: no strip is drawn, and none of it can be clicked outside the bubble's row", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    const before = await boxOf(subject.bubble);
+    await scrollBubbleTo(page, subject, 5 - (before.bottom - before.top));
+    const bubble = await boxOf(subject.bubble);
+    expect(Math.abs(bubble.bottom - scroller.top - 5)).toBeLessThanOrEqual(1);
+
+    await page.mouse.move(bubble.left + 30, scroller.top + 2);
+    await nextFrames(page, 6);
+
+    expect(await unreachableButtons(subject)).toEqual([]);
+    // 13px of row cannot hold a 28px strip.
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).toBe("hidden");
+  });
+
+  test("a strip hidden for a sliver is back in the key order once the pointer leaves and the bubble is in view", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    const before = await boxOf(subject.bubble);
+    await scrollBubbleTo(page, subject, 5 - (before.bottom - before.top));
+    const bubble = await boxOf(subject.bubble);
+
+    await page.mouse.move(bubble.left + 30, scroller.top + 2);
+    await nextFrames(page, 6);
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).toBe("hidden");
+
+    await pointAway(page);
+    await expect
+      .poll(() =>
+        subject.actions.evaluate((el) => getComputedStyle(el).opacity),
+      )
+      .toBe("0");
+
+    await scrollBubbleTo(page, subject, 40);
+    await nextFrames(page, 4);
+
+    // The next bubble's Reply is where Shift+Tab starts.
+    const nextReply = groupOf(page, "Threaded:").getByRole("button", {
+      name: "Reply",
+    });
+    await nextReply.focus();
+    await expect(nextReply).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+
+    expect(
+      await subject.line.evaluate((line) =>
+        line.contains(document.activeElement),
+      ),
+    ).toBe(true);
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).not.toBe("hidden");
+  });
+
+  test("30px of the bubble in view: the strip is shown, inside the bubble's row and the list", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    const before = await boxOf(subject.bubble);
+    await scrollBubbleTo(page, subject, 30 - (before.bottom - before.top));
+    const bubble = await boxOf(subject.bubble);
+    expect(Math.abs(bubble.bottom - scroller.top - 30)).toBeLessThanOrEqual(1);
+
+    await page.mouse.move(bubble.left + 30, scroller.top + 15);
+    await expectActionsShown(subject.actions);
+    await nextFrames(page, 4);
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).not.toBe("hidden");
+    const line = await boxOf(subject.line);
+    const row = await subject.bubble.evaluate((el) => {
+      const box = el.closest("[data-row-key]")?.getBoundingClientRect();
+      if (box === undefined) throw new Error("the bubble is in no row");
+      return { top: box.top, bottom: box.bottom };
+    });
+    expect(line.top).toBeGreaterThanOrEqual(row.top - 0.5);
+    expect(line.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
+    expect(await unreachableButtons(subject)).toEqual([]);
+    expect(line.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
+    expect(line.bottom).toBeLessThanOrEqual(scroller.bottom + 0.5);
+  });
 });
+
+/**
+ * The labels of the strip's drawn buttons whose centre another element covers:
+ * a button that is shown must be clickable where it is drawn.
+ */
+async function unreachableButtons(subject: Subject): Promise<string[]> {
+  return subject.line.evaluate((line) => {
+    const found: string[] = [];
+    if (getComputedStyle(line).visibility === "hidden") return found;
+    for (const button of line.querySelectorAll("button")) {
+      const box = button.getBoundingClientRect();
+      if (box.height <= 0) continue;
+      const hit = document.elementFromPoint(
+        box.left + box.width / 2,
+        box.top + box.height / 2,
+      );
+      if (hit === null || !button.contains(hit)) {
+        found.push(button.getAttribute("aria-label") ?? "a button");
+      }
+    }
+    return found;
+  });
+}
 
 /** The column a bubble's width is a share of, and the bubble's own width. */
 async function capWidths(

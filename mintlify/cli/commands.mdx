@@ -264,7 +264,7 @@ Provider credentials are not set here. Configure them in [Settings › Providers
 
 ## Provider Profile Commands
 
-A profile is an account a provider runs under. The provider's own CLI login is the Terminal account, which these commands call `ambient`. [Managed profiles](/settings/providers#managed-profiles) are extra accounts next to it, available for Claude Code, Codex, Grok, and Antigravity. These commands change the same profiles as [Settings › Providers](/settings/providers), on the host running on this machine.
+A profile is an account a provider runs under. The provider's own CLI login is the local sign-in, which these commands call `ambient`. [Managed profiles](/settings/providers#managed-profiles) are extra accounts next to it, available for Claude Code, Codex, Grok, and Antigravity. These commands change the same profiles as [Settings › Providers](/settings/providers), on the host running on this machine.
 
 | Command | Purpose |
 | --- | --- |
@@ -276,7 +276,7 @@ A profile is an account a provider runs under. The provider's own CLI login is t
 | `traycer profile rename <provider> <profile> <label>` | Rename a profile. |
 | `traycer profile disable <provider> <profile>` | Stop Traycer using a profile without removing it. |
 | `traycer profile enable <provider> <profile>` | Let Traycer use the profile again. |
-| `traycer profile remove <provider> <profile>` | Remove a managed profile and its stored sign-in, after asking you to confirm. The Terminal account cannot be removed. |
+| `traycer profile remove <provider> <profile>` | Remove a managed profile and its stored sign-in, after asking you to confirm. The local sign-in cannot be removed. |
 | `traycer profile remove <provider> <profile> --yes` | Remove without asking. Required with `--json` and when the terminal cannot ask. |
 
 - `<provider>` is `claude`, `codex`, `grok`, or `antigravity`.

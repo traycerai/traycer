@@ -402,8 +402,7 @@ describe("courierThreadMarks, a group chat", () => {
       VIEWER_CONTEXT,
     );
 
-    expect([...marks.runEnd]).toEqual([
-      "message-0",
+    expect([...marks.afterRunEnd]).toEqual([
       "message-1",
       "message-2",
       "message-3",
@@ -471,7 +470,7 @@ describe("courierThreadMarks, a group chat", () => {
     expect(marks.group).toBe(false);
     expect(marks.authorStart.size).toBe(0);
     expect(marks.otherPersonRows.size).toBe(0);
-    expect([...marks.runEnd]).toEqual(["message-1", "message-2"]);
+    expect([...marks.afterRunEnd]).toEqual(["message-2"]);
   });
 });
 

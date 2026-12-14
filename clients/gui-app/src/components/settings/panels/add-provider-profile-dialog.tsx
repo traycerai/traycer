@@ -1170,8 +1170,8 @@ function AddProfileNamingStep({
         setEmailRevealed={setEmailRevealed}
       />
       <p className="text-ui-xs leading-relaxed text-muted-foreground">
-        {collisionProfile.label} already uses this email. Name this profile so
-        you can tell them apart.
+        {profileDisplayLabel(collisionProfile)} already uses this email. Name
+        this profile so you can tell them apart.
       </p>
       {error !== null ? (
         <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-ui-xs text-destructive">
@@ -1201,7 +1201,7 @@ function ShareSkillsAndPluginsField({
     <div className="flex items-start gap-2 text-ui-sm text-muted-foreground">
       <Checkbox
         id={id}
-        aria-label="Use terminal account skills and plugins"
+        aria-label="Use local sign-in skills and plugins"
         checked={checked}
         disabled={disabled}
         onCheckedChange={(value) => onCheckedChange(value === true)}
@@ -1212,8 +1212,8 @@ function ShareSkillsAndPluginsField({
       >
         <span className="text-foreground">Use terminal skills and plugins</span>
         <span>
-          Share the terminal account&apos;s installed skills and plugins with
-          this profile.
+          Share the local sign-in&apos;s installed skills and plugins with this
+          profile.
         </span>
       </label>
     </div>
