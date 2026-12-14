@@ -8,9 +8,11 @@ import {
   OpenTaskChatMark,
   TaskChatMark,
   TaskChatTabIcon,
+} from "@/components/task-bots/task-chat-mark-icon";
+import {
   useTaskBotAppearances,
   type TaskBotAppearanceEntry,
-} from "@/components/task-bots/task-chat-mark-icon";
+} from "@/components/task-bots/use-task-chat-mark";
 import * as taskChatMarkModule from "@/components/task-bots/task-chat-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
