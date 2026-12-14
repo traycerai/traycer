@@ -601,13 +601,14 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
   });
 
   describe("off the installed app", () => {
-    it("keeps the bar at a 750 window, with no sheet of its own: the task's drawer is the list", () => {
+    it("keeps the bar and the sheet at a 750 window", () => {
       setPhoneLayoutOnly(false);
       renderView();
+      expect(screen.getByTestId("mobile-current-tile-bar")).not.toBeNull();
       expect(screen.queryByTestId("mobile-tile-pane-header")).toBeNull();
       expect(screen.queryByTestId("mobile-tile-split")).toBeNull();
       act(() => useMobileSwitcherStore.getState().setOpen(TAB_ID, true));
-      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
+      expect(categoryTabs(document.body)).toEqual(CATEGORY_TABS);
     });
   });
 

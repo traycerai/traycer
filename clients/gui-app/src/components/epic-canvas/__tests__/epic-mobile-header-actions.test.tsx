@@ -198,14 +198,14 @@ describe("<EpicMobileSwitcherTrigger />", () => {
     return element;
   }
 
-  it("opens the task's drawer for its own tabId when tapped, not the sheet", () => {
+  it("opens the switcher store for its own tabId when tapped, not the task's drawer", () => {
     mountSheetFor("tab-1");
     render(<EpicMobileSwitcherTrigger tabId="tab-1" />);
     const trigger = switcherTrigger();
     expect(trigger.getAttribute("aria-label")).toBe("Switch tab");
     fireEvent.click(trigger);
-    expect(useMobileTaskPanelStore.getState().openTabId).toBe("tab-1");
-    expect(useMobileSwitcherStore.getState().openTabId).toBeNull();
+    expect(useMobileSwitcherStore.getState().openTabId).toBe("tab-1");
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
   });
 
   /**
@@ -220,6 +220,7 @@ describe("<EpicMobileSwitcherTrigger />", () => {
     expect(trigger.disabled).toBe(true);
     expect(trigger.getAttribute("aria-label")).toBe("Switch tab");
     fireEvent.click(trigger);
+    expect(useMobileSwitcherStore.getState().openTabId).toBeNull();
     expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
   });
 
@@ -236,14 +237,17 @@ describe("<EpicMobileSwitcherTrigger />", () => {
     mountSheetFor("tab-1");
     expect(trigger.disabled).toBe(false);
     fireEvent.click(trigger);
-    expect(useMobileTaskPanelStore.getState().openTabId).toBe("tab-1");
+    expect(useMobileSwitcherStore.getState().openTabId).toBe("tab-1");
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
     act(() => useMobileSwitcherStore.getState().unregisterMount("tab-1"));
     expect(trigger.disabled).toBe(true);
-    // Losing the mount re-disables the trigger without closing the drawer.
-    expect(useMobileTaskPanelStore.getState().openTabId).toBe("tab-1");
+    // Losing the mount re-disables the trigger without closing the sheet. The
+    // component-level form of this - a real unmount, not a direct store call -
+    // is pinned in `mobile-tab-switcher-mount.test.tsx`.
+    expect(useMobileSwitcherStore.getState().openTabId).toBe("tab-1");
   });
 
-  it("draws only where level 2 is the bottom bar with its drawer", () => {
+  it("draws only where level 2 is the bottom bar with its sheet", () => {
     mountSheetFor("tab-1");
     const shell = installShellForm(SHELL_WIDTH_COLUMN_256);
     try {
