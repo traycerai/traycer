@@ -517,6 +517,35 @@ function isBoardNodeHidden(
   return !pageBoards.some(([item]) => item === path);
 }
 
+/**
+ * Moves the keyboard into a playing board's frame on the app's own page.
+ * Focusing the element sets `document.activeElement` and resets Tab order;
+ * focusing `contentWindow` also delivers keyboard focus into an already-active
+ * sandboxed iframe. On iPad, boards live in a second canvas page (`canvas-page.ts`)
+ * where moving the keyboard needs a separate cross-view mechanism, so skip them here.
+ */
+function focusBoardFrame(iframe: HTMLIFrameElement): void {
+  if (iframe.ownerDocument !== document) return;
+  iframe.focus({ preventScroll: true });
+  iframe.contentWindow?.focus();
+}
+
+/**
+ * Whether the keyboard is on no control of its own: on the page's body, on the
+ * canvas surface itself, or in one of its board frames. Play moves the
+ * keyboard only then, so it never takes it from a field, a board being
+ * renamed or another pane.
+ */
+function keyboardIsFree(surface: HTMLElement | null): boolean {
+  const focused = document.activeElement;
+  return (
+    focused === document.body ||
+    (surface !== null &&
+      (focused === surface ||
+        (focused instanceof HTMLIFrameElement && surface.contains(focused))))
+  );
+}
+
 function buildBoardFlowNode(input: {
   readonly path: string;
   readonly board: CanvasBoard;
@@ -699,8 +728,12 @@ function CanvasEditorSurface({
   const [interactions, setInteractions] = useState<
     Readonly<Record<string, NodeInteraction | undefined>>
   >({});
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const overlayLayerRef = useRef<HTMLDivElement>(null);
+  const boardFramesRef = useRef(new Map<string, HTMLIFrameElement>());
+  const readyBoardsRef = useRef(new Set<string>());
+  const awaitingPlayFocusRef = useRef<string | null>(null);
   // A gesture scales the boards through React Flow's pane, not through a
   // wrapper around React Flow: React Flow measures fingers against its own
   // box, so that box has to stay where it is. The pane is found beside the
@@ -789,6 +822,38 @@ function CanvasEditorSurface({
     settledViewport,
     playingBoard,
   });
+  const setSurfaceRef = useCallback(
+    (node: HTMLDivElement | null): void => {
+      surfaceRef.current = node;
+      setSurface(node);
+    },
+    [setSurface],
+  );
+  // A passive effect, not a layout one: focusing the frame makes the focus
+  // relay replay a press on it, and React Flow takes this render's
+  // `onNodesChange` (which knows the board now plays) in its own passive
+  // effect, which runs first as a child's. Focused earlier, that press would
+  // reach the previous `changeNodes` and select the board.
+  useEffect(() => {
+    if (playingBoard === null || activeFullscreen !== null) return;
+    const iframe = boardFramesRef.current.get(playingBoard);
+    if (iframe !== undefined && readyBoardsRef.current.has(playingBoard)) {
+      awaitingPlayFocusRef.current = null;
+      if (keyboardIsFree(surfaceRef.current)) focusBoardFrame(iframe);
+    } else {
+      awaitingPlayFocusRef.current = playingBoard;
+      // The Play button just unmounted; keep Escape working while the board loads.
+      if (document.activeElement === document.body)
+        surfaceRef.current?.focus({ preventScroll: true });
+    }
+    return () => {
+      awaitingPlayFocusRef.current = null;
+      // Only the keyboard Play gave a board comes back to the canvas: full
+      // view opened over a playing board has already focused its exit button.
+      if (keyboardIsFree(surfaceRef.current))
+        surfaceRef.current?.focus({ preventScroll: true });
+    };
+  }, [playingBoard, activeFullscreen]);
   const [drawnInCanvasPage, setDrawnInCanvasPage] = useState(false);
   usePublishVisibleCanvasCounts(
     artifactId,
@@ -855,10 +920,16 @@ function CanvasEditorSurface({
   );
   const changeNodes = useCallback(
     (changes: NodeChange<CanvasFlowNode>[]): void => {
+      // A playing board is being tried out, not edited: the press the focus
+      // relay replays on its frame when Play gives it the keyboard, or a click
+      // inside it, must not select it, or the first Escape would only clear
+      // that selection instead of stopping Play.
+      const playingNode =
+        playingBoard === null ? null : `board:${playingBoard}`;
       setInteractions((previous) => {
         const next = { ...previous };
         for (const change of changes) {
-          if (change.type === "select")
+          if (change.type === "select" && change.id !== playingNode)
             next[change.id] = { ...next[change.id], selected: change.selected };
           // Resize positions have no dragging flag. Keep them until the resize
           // commits; measurement-only dimensions must not clear that origin.
@@ -889,7 +960,7 @@ function CanvasEditorSurface({
         return next;
       });
     },
-    [],
+    [playingBoard],
   );
   const toCanvas = useCallback(
     (point: CanvasPoint): CanvasPoint =>
@@ -1219,7 +1290,24 @@ function CanvasEditorSurface({
           );
         frameEvents?.onBridge(path, bridge);
       },
+      onFrame: (path, iframe) => {
+        if (iframe === null) boardFramesRef.current.delete(path);
+        else boardFramesRef.current.set(path, iframe);
+        frameEvents?.onFrame?.(path, iframe);
+      },
       onStatus: (path, status) => {
+        if (status === "ready") readyBoardsRef.current.add(path);
+        else readyBoardsRef.current.delete(path);
+        if (
+          status === "ready" &&
+          awaitingPlayFocusRef.current === path &&
+          activeFullscreen === null
+        ) {
+          awaitingPlayFocusRef.current = null;
+          const iframe = boardFramesRef.current.get(path);
+          if (iframe !== undefined && keyboardIsFree(surfaceRef.current))
+            focusBoardFrame(iframe);
+        }
         onBoardStatus(path, status);
         frameEvents?.onStatus(path, status);
       },
@@ -1517,7 +1605,7 @@ function CanvasEditorSurface({
           value={presentation.commentContainer}
         >
           <div
-            ref={setSurface}
+            ref={setSurfaceRef}
             data-canvas-fullscreen={presentation.fullscreen || undefined}
             role="application"
             tabIndex={-1}
