@@ -1,5 +1,9 @@
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
+import {
+  retireListedNewTaskBots,
+  retireNewTaskBotsOf,
+} from "@/lib/bots-in-tasks/new-task-bot";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   BodyCarryAttempt,
@@ -2619,6 +2623,18 @@ export function createOpenEpicStore(
     };
   }
 
+  /**
+   * A new task's first chat this window made stops standing in for its row
+   * the moment the row arrives, whether or not anything reads it.
+   */
+  function retireNewTaskBotsListedIn(
+    projected: Partial<Pick<OpenEpicState, "chats">>,
+  ): void {
+    if (projected.chats !== undefined) {
+      retireListedNewTaskBots(epicId, projected.chats.byId);
+    }
+  }
+
   function applyProjection(
     patch: Partial<EpicRuntimeProjection>,
     revision: number,
@@ -2700,6 +2716,7 @@ export function createOpenEpicStore(
       current,
       projected,
     );
+    retireNewTaskBotsListedIn(projected);
     api.setState({
       ...projected,
       displayedWriterByArtifactId,
@@ -6560,6 +6577,9 @@ export function createOpenEpicStore(
             unsubscribeAuthUserId?.();
             unsubscribeAuthUserId = null;
             disposed = true;
+            // No pane shows the task any more: a first chat still waiting for
+            // its row is not drawn as its bot when the task opens again.
+            retireNewTaskBotsOf(epicId);
             carryCutReader.destroy();
             for (const drain of bodyWriterDrains) drain();
             acknowledgedCommentDeletions.clear();

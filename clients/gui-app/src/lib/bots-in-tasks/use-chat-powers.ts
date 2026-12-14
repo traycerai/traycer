@@ -16,6 +16,10 @@ import {
 } from "@/lib/bots-in-tasks/older-computer";
 import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
+import {
+  isNewTaskBotPending,
+  useNewTaskBotsVersion,
+} from "@/lib/bots-in-tasks/new-task-bot";
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type {
   OpenEpicState,
@@ -32,9 +36,13 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
  * host can hold that slot; its kind and reason are not this chat's. A row with
  * no host (a legacy one, or one carried while the session re-points) is read
  * as this chat's.
+ *
+ * A new task's first chat this window made on that host in this task
+ * (`new-task-bot.ts`) has no row yet and counts as created here until its row
+ * arrives.
  */
 export function chatPowersIn(
-  state: Pick<OpenEpicState, "chats" | "chatMigration">,
+  state: Pick<OpenEpicState, "epicId" | "chats" | "chatMigration">,
   chat: { readonly chatId: string; readonly hostId: string | null },
   laneHostId: string | null,
   facts: ChatPowersFacts,
@@ -50,10 +58,12 @@ export function chatPowersIn(
           chatKind: row.chatKind ?? null,
           threadOf: row.threadOf ?? null,
         };
+  const newTaskBot =
+    row === null && isNewTaskBotPending(hostId, state.epicId, chatId);
   return chatPowers(
     { chatId, hostId, record },
     { laneHostId, result: state.chatMigration.result },
-    facts,
+    newTaskBot ? { ...facts, createdHere: true } : facts,
   );
 }
 
@@ -113,6 +123,7 @@ export function useChatPowers(
 ): ChatPowers {
   const laneHostId = useEpicSessionHostId();
   const createdHere = useChatCreatedHere(chatId);
+  useNewTaskBotsVersion();
   const hostRunsOlder = useHostRunsOlderTraycer(hostId ?? "");
   const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
   const facts: ChatPowersFacts = {

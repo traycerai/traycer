@@ -307,9 +307,8 @@ export interface ChatTimelineProps {
   /** Fires for every mounted virtual row, including cached equal-size rows. */
   readonly onRowMount?: (messageId: string) => void;
   /**
-   * The list's measured space above its first row: the header, plus the pad
-   * that holds a bot's short conversation at the bottom of its pane. The
-   * free-scrolling save path needs it as the top-offset adjustment that
+   * The list's measured space above its first row: its header, as the list
+   * pads nothing above its rows. The free-scrolling save path needs it as the top-offset adjustment that
    * `initialScrollIndex` / `scrollToIndex` re-add on restore (the
    * exact-pixel contract) - `positionAtIndex` is content-relative and does
    * not include it.

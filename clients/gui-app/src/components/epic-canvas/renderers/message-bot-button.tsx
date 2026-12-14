@@ -219,7 +219,7 @@ export function MessageBotButton(props: {
  * that opens as a published copy has no writable message box for the chip.
  */
 function botUsable(
-  state: Pick<OpenEpicState, "chats" | "chatMigration">,
+  state: Pick<OpenEpicState, "epicId" | "chats" | "chatMigration">,
   taskId: string,
   bot: TaskChatRow,
   sessionHostId: string,
@@ -314,7 +314,13 @@ function useMessageBotTargets(
       return null;
     }
     if (chatRow(chats.byId, chatId) === null) return null;
-    const state = { chats, artifacts, deletedArtifacts, chatMigration };
+    const state = {
+      epicId: taskId,
+      chats,
+      artifacts,
+      deletedArtifacts,
+      chatMigration,
+    };
     return messageBotTargets(state, chatId, (bot) =>
       botUsable(state, taskId, bot, sessionHostId),
     );

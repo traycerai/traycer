@@ -7,6 +7,9 @@ interface FirstSendFrameSample {
   readonly present: boolean;
   readonly rowTop: number | null;
   readonly bubbleTop: number | null;
+  readonly bubbleBorderRadius: string | null;
+  readonly bubbleBackgroundColor: string | null;
+  readonly bubbleWidth: number | null;
   readonly scrollTop: number;
   readonly scrollHeight: number;
   readonly clientHeight: number;
@@ -132,9 +135,6 @@ for (const vp of VIEWPORTS) {
         let step = 2;
         if (order === "chat-first") {
           await page.evaluate(() => window.__firstSendProbe?.listBot());
-          await expect
-            .poll(async () => (await readSample(page)).courier)
-            .toBe(true);
           await nextFrames(page, 6);
           await shot(page, testInfo, `0${String(step)}-listed`);
           step += 1;
@@ -171,8 +171,16 @@ for (const vp of VIEWPORTS) {
           ): frame is FirstSendFrameSample & {
             readonly rowTop: number;
             readonly bubbleTop: number;
+            readonly bubbleBorderRadius: string;
+            readonly bubbleBackgroundColor: string;
+            readonly bubbleWidth: number;
           } =>
-            frame.present && frame.rowTop !== null && frame.bubbleTop !== null,
+            frame.present &&
+            frame.rowTop !== null &&
+            frame.bubbleTop !== null &&
+            frame.bubbleBorderRadius !== null &&
+            frame.bubbleBackgroundColor !== null &&
+            frame.bubbleWidth !== null,
         );
         expect(presentFrames.length).toBeGreaterThan(0);
 
@@ -183,40 +191,21 @@ for (const vp of VIEWPORTS) {
         expect(firstFrame.bubbleTop).toBeLessThan(firstFrame.clientHeight / 3);
 
         for (const frame of presentFrames) {
+          expect(frame.courier).toBe(true);
           expect(
             Math.abs(frame.rowTop - firstFrame.rowTop),
           ).toBeLessThanOrEqual(POSITION_EPSILON_PX);
-        }
-
-        if (order === "record-first") {
-          for (const frame of presentFrames) {
-            expect(
-              Math.abs(frame.bubbleTop - firstFrame.bubbleTop),
-            ).toBeLessThanOrEqual(POSITION_EPSILON_PX);
-          }
-        } else {
-          // In chat-first, switching from the regular transcript ("YOU · time")
-          // to the bots view ("Today" day separator) changes the chrome inside
-          // the first row while keeping rowTop fixed; once in the bots view,
-          // bubbleTop stays constant through every reply line.
-          const courierFrames = presentFrames.filter((frame) => frame.courier);
-          expect(courierFrames.length).toBeGreaterThan(0);
-          const firstCourierFrame = courierFrames.at(0);
-          if (firstCourierFrame === undefined) {
-            throw new Error("no courier frames recorded");
-          }
-          expect(firstCourierFrame.bubbleTop).toBeLessThan(
-            firstCourierFrame.clientHeight / 3,
+          expect(
+            Math.abs(frame.bubbleTop - firstFrame.bubbleTop),
+          ).toBeLessThanOrEqual(POSITION_EPSILON_PX);
+          expect(frame.bubbleBorderRadius).toBe(firstFrame.bubbleBorderRadius);
+          expect(frame.bubbleBackgroundColor).toBe(
+            firstFrame.bubbleBackgroundColor,
           );
-          for (const frame of courierFrames) {
-            expect(
-              Math.abs(frame.bubbleTop - firstCourierFrame.bubbleTop),
-            ).toBeLessThanOrEqual(POSITION_EPSILON_PX);
-          }
+          expect(
+            Math.abs(frame.bubbleWidth - firstFrame.bubbleWidth),
+          ).toBeLessThanOrEqual(POSITION_EPSILON_PX);
         }
-
-        const lastFrame = frames.at(-1);
-        expect(lastFrame?.courier).toBe(true);
       });
     }
 

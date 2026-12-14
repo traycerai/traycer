@@ -1246,7 +1246,7 @@ function autoOpenCandidates(
  * computer's chat that is not open.
  */
 function landingMayChoose(
-  epicState: Pick<OpenEpicState, "chats" | "chatMigration">,
+  epicState: Pick<OpenEpicState, "epicId" | "chats" | "chatMigration">,
   chatId: string,
   hostId: string | null,
   laneHostId: string | null,
