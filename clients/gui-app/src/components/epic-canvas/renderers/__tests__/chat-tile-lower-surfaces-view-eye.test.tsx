@@ -733,9 +733,13 @@ describe("the view eye in a chat's lower surface", () => {
       throw new Error("expected [data-composer-shell] inside restored slot");
     }
     const overlay = restoredDock.closest("[data-chat-lower-surfaces-overlay]");
-    expect(overlay).not.toBeNull();
-    expect(overlay?.classList.contains("group/lower-surfaces")).toBe(true);
-    expect(overlay?.contains(shell)).toBe(true);
+    if (!(overlay instanceof HTMLElement)) {
+      throw new Error(
+        "expected lower surfaces overlay around restored composer",
+      );
+    }
+    expect(overlay.classList.contains("group/lower-surfaces")).toBe(true);
+    expect(overlay.contains(shell)).toBe(true);
     expect(shell.classList.contains("rounded-se-none")).toBe(true);
     expect(shell.classList.contains("rounded-t-none")).toBe(false);
     expect(shell.classList.contains("rounded-tl-none")).toBe(false);

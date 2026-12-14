@@ -135,7 +135,10 @@ test.describe("joined chat dock pill at 1280px", () => {
     expect(bottom(pill) - frame.y).toBeGreaterThanOrEqual(0.5);
     expect(bottom(pill) - frame.y).toBeLessThanOrEqual(1.5);
 
-    await expect(page.locator(DOCK_FRAME)).toHaveClass(/rounded-se-none/);
+    const topRightRadius = await page
+      .locator(DOCK_FRAME)
+      .evaluate((node) => getComputedStyle(node).borderTopRightRadius);
+    expect(topRightRadius).toBe("0px");
   });
 
   test("the status text sits left of the pill on the same single line", async ({
@@ -419,6 +422,25 @@ test("the joined pill follows the writing direction", async ({ page }) => {
   });
   expect(radii.left).toBe("0px");
   expect(radii.right).not.toBe("0px");
+
+  await openDock(page, {
+    chips: "many",
+    view: "detailed",
+    working: "none",
+    queue: true,
+  });
+  await page.evaluate(() => {
+    document.documentElement.dir = "rtl";
+  });
+  const frameRadii = await page.locator(DOCK_FRAME).evaluate((node) => {
+    const style = getComputedStyle(node);
+    return {
+      left: style.borderTopLeftRadius,
+      right: style.borderTopRightRadius,
+    };
+  });
+  expect(frameRadii.left).toBe("0px");
+  expect(frameRadii.right).not.toBe("0px");
 });
 
 test("the pill covers the focused box edge in short landscape", async ({
