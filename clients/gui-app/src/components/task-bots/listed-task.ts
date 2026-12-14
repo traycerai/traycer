@@ -1,16 +1,13 @@
 import { useMemo, useSyncExternalStore } from "react";
-import type {
-  TaskListBadgeColor,
-  TaskListGroupInput,
-} from "@/components/layout/tabs/side-strip/task-list-grouping";
 import {
-  placedOpenTask,
-  readsOnServingHost,
-  useTaskListing,
-} from "@/components/layout/tabs/side-strip/task-list-tab-rows";
+  groupInputFromTask,
+  type TaskListBadgeColor,
+  type TaskListGroupInput,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { useTaskListing } from "@/components/layout/tabs/side-strip/task-list-tab-rows";
 import { useEpicGetTaskContextsForClient } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import type { HostTaskRead } from "@/lib/epics/host-task-reads";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   getEpicSessionHostId,
   getOpenEpicRegistry,
@@ -19,24 +16,24 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import {
-  cloudTaskIdsForAccount,
-  useHostLocalTasksStore,
-} from "@/stores/layout/host-local-tasks-store";
 import { nextFactoryBadgeColor } from "./intro-draft-list";
 
 const NO_TASK_IDS: readonly string[] = [];
 
-/** A task as the task list reads it. */
+/**
+ * A task as one computer reads it, to change its kind there: the computer
+ * that serves its session, else the one this app follows. The kind is that
+ * computer's own answer and no other host's row, and a change is written to
+ * the same computer.
+ */
 export interface ListedTask {
-  /** `null` until a read names the task. */
+  /** The computer's row for the task; `null` until it has answered with one. */
   readonly row: TaskListGroupInput | null;
-  /** Its read by id is still on its way. */
+  /** Its read is on its way, or refreshing an answer it already gave. */
   readonly reading: boolean;
-  /**
-   * The host the task was read through, which a change of its kind is sent
-   * to; `null` while there is none.
-   */
+  /** Its latest read failed. */
+  readonly failed: boolean;
+  /** The computer the task is read through and a change is written to. */
   readonly hostId: string | null;
 }
 
@@ -54,51 +51,38 @@ function useTaskSessionHostId(taskId: string): string | null {
 }
 
 /**
- * `taskId` as the task list reads it (`placedOpenTask`), read through the
- * host serving its session, which is the host a change of its kind is sent
- * to; the app's host while the session names none. Another host's row of the
- * same id never stands for it.
+ * `taskId` as one computer reads it (`ListedTask`). The task list's rows,
+ * which another computer's listing may have supplied, never stand for it:
+ * the read, the check that the computer can change a kind, and the write all
+ * name the same computer.
  */
 export function useListedTask(taskId: string): ListedTask {
   const sessionHostId = useTaskSessionHostId(taskId);
-  const listing = useTaskListing();
-  const viewerId = listing.viewerId;
-  const hostId = sessionHostId ?? listing.listHostId;
-  const asks = readsOnServingHost(listing, taskId, hostId);
+  const client = useHostClientForHostId(sessionHostId);
+  const { hostId } = useReactiveHostReadiness(client);
+  const viewerId = useTaskListing().viewerId;
   const taskIds = useMemo(
-    () => (asks ? [taskId] : NO_TASK_IDS),
-    [asks, taskId],
+    () => (hostId === null ? NO_TASK_IDS : [taskId]),
+    [hostId, taskId],
   );
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const read = useEpicGetTaskContextsForClient(
-    useHostClientForHostId(sessionHostId),
-    taskIds,
-    viewerId,
-    { enabled: cloudAuthorized },
-  );
-  // This read's own answer, and no other read's.
-  const own: HostTaskRead | undefined = read.resolutionsById.has(taskId)
-    ? {
-        row: read.tasksById.get(taskId) ?? null,
-        local: read.homeAnsweredTaskIds.has(taskId)
-          ? read.localHomedTaskIds.has(taskId)
-          : null,
-      }
-    : undefined;
-  const cloudTaskIds = useHostLocalTasksStore((state) =>
-    cloudTaskIdsForAccount(state, viewerId),
-  );
+  const read = useEpicGetTaskContextsForClient(client, taskIds, viewerId, {
+    enabled: cloudAuthorized,
+  });
+  const answer = read.resolutionsById.has(taskId)
+    ? (read.tasksById.get(taskId) ?? null)
+    : null;
+  const row = answer === null ? null : groupInputFromTask(answer);
+  // A computer that said nothing about home is not taken for keeping it
+  // only on itself; it refuses the change of kind if it does.
+  const local =
+    read.homeAnsweredTaskIds.has(taskId) && read.localHomedTaskIds.has(taskId);
   return {
-    row: placedOpenTask({
-      id: taskId,
-      hostId,
-      listing,
-      read: own,
-      cloudTaskIds,
-    }).row,
-    reading: read.pendingTaskIds.has(taskId),
+    row: row === null ? null : { ...row, homeLocal: local },
+    reading: read.pendingTaskIds.has(taskId) || read.isFetching,
+    failed: read.error !== null,
     hostId,
   };
 }
