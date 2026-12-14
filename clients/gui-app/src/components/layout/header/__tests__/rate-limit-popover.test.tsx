@@ -100,6 +100,7 @@ type MockState = {
     usageReportingConfirmed?: boolean;
     profiles: ReadonlyArray<ProviderProfile> | undefined;
     fetchEligibility?: RateLimitFetchEligibility;
+    localSignIn?: { readonly needsSignIn: boolean };
   }>;
   results: Record<string, QueryResult>;
   providersList: { data: { providers: ProviderCliState[] } | undefined };
@@ -132,6 +133,7 @@ type MockState = {
   // provider's query state, not just the first.
   lastUseHostQueriesProviderIds: ReadonlyArray<string> | null;
   activeProviderUsageRequestIds: ReadonlyArray<string>;
+  rateLimitQueries: Array<{ providerId: string; profileId: string | null }>;
   settingsHost: HostScopeOption | null;
   settingsOverlayActive: boolean;
   routerPathname: string;
@@ -167,6 +169,7 @@ const mocks = vi.hoisted<MockState>(() => ({
   lastUseHostQueriesOptions: null,
   lastUseHostQueriesProviderIds: null,
   activeProviderUsageRequestIds: [],
+  rateLimitQueries: [],
   settingsHost: null,
   settingsOverlayActive: false,
   routerPathname: "/",
@@ -233,7 +236,10 @@ vi.mock("@/hooks/host/use-host-provider-rate-limits-query", () => ({
   useHostProviderRateLimitsQuery: (
     providerId: string,
     profileId: string | null,
-  ) => mocks.results[resultKey(providerId, profileId)] ?? readyResult(null),
+  ) => {
+    mocks.rateLimitQueries.push({ providerId, profileId });
+    return mocks.results[resultKey(providerId, profileId)] ?? readyResult(null);
+  },
 }));
 // `RateLimitRefreshAllButton` reads each configured httpFetch provider's
 // query state directly (to fold its `isFetching` into the button's own
@@ -1141,6 +1147,7 @@ beforeEach(() => {
   mocks.lastUseHostQueriesOptions = null;
   mocks.lastUseHostQueriesProviderIds = null;
   mocks.activeProviderUsageRequestIds = [];
+  mocks.rateLimitQueries = [];
   mocks.profileSelection = {
     shownProfiles: {},
     lastProfileByHarness: {},
@@ -2394,6 +2401,72 @@ describe("<RateLimitPopover /> rail", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
     expect(screen.queryByRole("button", { name: "Refresh Codex" })).toBeNull();
+    expect(mocks.fetchProviderRateLimits).not.toHaveBeenCalled();
+  });
+
+  it("keeps an eligible no-profile ambient reading and refresh on Overview and detail", () => {
+    mocks.configured = [
+      {
+        providerId: "codex",
+        lane: "ephemeralProcess",
+        profiles: [],
+        localSignIn: { needsSignIn: false },
+        fetchEligibility: { ambient: true, managedProfiles: true },
+      },
+    ];
+    mocks.results = { codex: readyResult(codexReady()) };
+
+    renderPopover();
+
+    expect(screen.getByText("4% used")).toBeTruthy();
+    expect(mocks.rateLimitQueries).toContainEqual({
+      providerId: "codex",
+      profileId: null,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
+    expect(mocks.fetchProviderRateLimits).toHaveBeenCalledWith(
+      fetchScope,
+      {
+        providerId: "codex",
+        accountContext: { type: "PERSONAL" },
+        profileId: null,
+      },
+      { force: true },
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
+    expect(screen.getByText("4% used")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh Codex" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Codex" }));
+    expect(mocks.fetchProviderRateLimits).toHaveBeenLastCalledWith(
+      fetchScope,
+      {
+        providerId: "codex",
+        accountContext: { type: "PERSONAL" },
+        profileId: null,
+      },
+      { force: true },
+    );
+  });
+
+  it("offers local sign-in without mounting an ambient usage reader when signed out and uncovered", () => {
+    mocks.configured = [
+      {
+        providerId: "codex",
+        lane: "ephemeralProcess",
+        authStatus: "unauthenticated",
+        profiles: [],
+        localSignIn: { needsSignIn: true },
+        fetchEligibility: { ambient: false, managedProfiles: true },
+      },
+    ];
+    mocks.results = { codex: readyResult(codexReady()) };
+    renderPopover();
+
+    expect(screen.getByText("Not signed in on this computer")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(screen.queryByText("4% used")).toBeNull();
+    expect(mocks.rateLimitQueries).toEqual([]);
     expect(mocks.fetchProviderRateLimits).not.toHaveBeenCalled();
   });
 

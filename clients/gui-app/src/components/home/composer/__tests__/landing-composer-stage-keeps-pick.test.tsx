@@ -31,6 +31,7 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type {
   ProviderCliState,
   ProviderProfile,
+  ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
@@ -1473,9 +1474,13 @@ function accountProfile(input: {
 function claudeListing(input: {
   readonly terminalSignedIn: boolean;
   readonly signedInProfileIds: readonly string[];
-}): ProviderCliState {
+}): ProvidersListResponse["providers"][number] {
   return {
     ...providerRow("claude-code", null),
+    localSignIn: {
+      status: input.terminalSignedIn ? "signed-in" : "signed-out",
+      needsSignIn: !input.terminalSignedIn,
+    },
     auth: {
       status: input.terminalSignedIn ? "authenticated" : "unauthenticated",
       badgeText: null,
@@ -1591,6 +1596,33 @@ describe("a landing composer with a named last run", () => {
     mount(null, null);
     await waitFor(() =>
       expect(toolbar().getState().selection.profileId).toBe(HOME_PROFILE),
+    );
+  });
+
+  it("keeps an explicit local default signed out on a new composer", async () => {
+    useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, EMPTY_TERMINAL, 3);
+    const memory = useComposerHarnessMemoryStore.getState();
+    memory.recordProfileSelection(HOST_ID, "claude", null);
+    memory.recordExplicitProfilePick("claude", null);
+    publishSignedOutTerminal([WORK_PROFILE, HOME_PROFILE], false);
+    mount(null, null);
+
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBeNull(),
+    );
+    typeFirstKeystroke();
+    expect(mintedDraft().settings?.profileId).toBeNull();
+  });
+
+  it("uses a usable named account when the inherited seed is null", async () => {
+    seedSignedOutTerminal();
+    publishSignedOutTerminal([WORK_PROFILE, HOME_PROFILE], false);
+    mount(null, null);
+
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE),
     );
   });
 

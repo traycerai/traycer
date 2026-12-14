@@ -39,8 +39,8 @@ function defaultProfileId(
   local: string | null,
   explicit: string | null | undefined,
 ): string | null {
-  // Only a profile click updates the explicit pick. Editing a different
-  // chat's permissions can change the local record without choosing a login.
+  // Only an account pick updates the persisted default. A null seed or
+  // per-computer memory can come from history without an account choice.
   if (explicit === null && keepsExplicitLocalPin(provider)) return null;
   const picked = usableNamedProfileId(provider, explicit ?? null);
   if (picked !== null) return picked;
@@ -191,13 +191,13 @@ function defaultAccountForComposer(input: {
   readonly holdSeed: boolean;
 }): string | null | undefined {
   const { provider, profileId, explicitLocalPin, holdSeed } = input;
+  if (holdSeed) return undefined;
   if (
     provider !== undefined &&
     explicitLocalPin &&
     keepsExplicitLocalPin(provider)
   )
     return null;
-  if (holdSeed) return undefined;
   if (profileId !== null) return profileId;
   return provider !== undefined && isProviderAmbientAuthenticated(provider)
     ? null
