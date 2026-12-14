@@ -422,6 +422,11 @@ function hoverIn(trigger: HTMLElement): void {
   fireEvent.mouseEnter(trigger);
 }
 
+function hoverOut(trigger: HTMLElement): void {
+  fireEvent.pointerLeave(trigger, { pointerType: "mouse" });
+  fireEvent.mouseLeave(trigger);
+}
+
 /**
  * The task list row around a tab element: the card's trigger is the whole
  * row, and `mouseenter` does not bubble from the tab element inside it.
@@ -462,9 +467,10 @@ describe("<SideTabStrip /> the sides its overlays open on, per edge (D7)", () =>
       const row = taskListRowOf(await screen.findByTestId("tab-epic-e-alpha"));
       expect(screen.queryByTestId("task-row-hover-card")).toBeNull();
 
-      // The task list's cards open with no wait.
+      vi.useFakeTimers();
       act(() => {
         hoverIn(row);
+        vi.advanceTimersByTime(550);
       });
 
       // The row's own card, read off the real strip: the edge it took its side
@@ -492,6 +498,176 @@ describe("<SideTabStrip /> the sides its overlays open on, per edge (D7)", () =>
     const menu = await screen.findByTestId("user-menu-content");
     expect(menu.getAttribute("data-side")).toBe("right");
     expect(menu.getAttribute("data-align")).toBe("end");
+  });
+});
+
+describe("<SideTabStrip /> hover card and top-block label delays", () => {
+  beforeEach(() => {
+    resetSharedState();
+    signIn();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useAuthStore.getState().setSignedOut();
+    resetSharedState();
+  });
+
+  it("waits 500 ms before opening a task row's hover card", async () => {
+    openAlphaTab();
+    renderHarness(
+      <WindowsBridgeContext.Provider
+        value={{ bridge: null, hasHydrated: true }}
+      >
+        <SideTabStrip edge="left" ownsTitleBar={false} />
+      </WindowsBridgeContext.Provider>,
+    );
+    const row = taskListRowOf(await screen.findByTestId("tab-epic-e-alpha"));
+
+    vi.useFakeTimers();
+    act(() => {
+      hoverIn(row);
+      vi.advanceTimersByTime(450);
+    });
+    expect(screen.queryByTestId("task-row-hover-card")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(screen.getByTestId("task-row-hover-card")).toBeTruthy();
+  });
+
+  it("opens no hover card when the pointer passes through a task row", async () => {
+    openAlphaTab();
+    renderHarness(
+      <WindowsBridgeContext.Provider
+        value={{ bridge: null, hasHydrated: true }}
+      >
+        <SideTabStrip edge="left" ownsTitleBar={false} />
+      </WindowsBridgeContext.Provider>,
+    );
+    const row = taskListRowOf(await screen.findByTestId("tab-epic-e-alpha"));
+
+    vi.useFakeTimers();
+    act(() => {
+      hoverIn(row);
+      vi.advanceTimersByTime(200);
+    });
+    expect(screen.queryByTestId("task-row-hover-card")).toBeNull();
+
+    act(() => {
+      hoverOut(row);
+      vi.advanceTimersByTime(800);
+    });
+    expect(screen.queryByTestId("task-row-hover-card")).toBeNull();
+  });
+
+  it("waits 700 ms before showing a top-block control's label", async () => {
+    renderHarness(
+      <WindowsBridgeContext.Provider
+        value={{ bridge: null, hasHydrated: true }}
+      >
+        <SideTabStrip edge="left" ownsTitleBar={false} />
+      </WindowsBridgeContext.Provider>,
+    );
+    const toggle = await screen.findByTestId("side-tab-strip-collapse");
+
+    vi.useFakeTimers();
+    act(() => {
+      fireEvent.pointerMove(toggle, { pointerType: "mouse" });
+      vi.advanceTimersByTime(550);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+  });
+
+  it("waits the full 700 ms again on a neighbouring top-block control (no skip-delay)", async () => {
+    renderHarness(
+      <WindowsBridgeContext.Provider
+        value={{ bridge: null, hasHydrated: true }}
+      >
+        <SideTabStrip edge="left" ownsTitleBar={false} />
+      </WindowsBridgeContext.Provider>,
+    );
+    const toggle = await screen.findByTestId("side-tab-strip-collapse");
+    const bell = screen.getByTestId("notifications-bell");
+
+    vi.useFakeTimers();
+    act(() => {
+      fireEvent.pointerMove(toggle, { pointerType: "mouse" });
+      vi.advanceTimersByTime(750);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+
+    act(() => {
+      fireEvent.pointerLeave(toggle, { pointerType: "mouse" });
+    });
+    act(() => {
+      // Radix's hoverable tooltip installs its grace-area pointermove listener
+      // in an effect after pointerleave, so moving off must run after commit.
+      fireEvent.pointerMove(document.body, {
+        clientX: 500,
+        clientY: 500,
+        pointerType: "mouse",
+      });
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(50);
+      fireEvent.pointerMove(bell, { pointerType: "mouse" });
+      vi.advanceTimersByTime(550);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+  });
+
+  it("opens no hover card on the expanded Home row, but still opens one on the collapsed rail's Home tile", async () => {
+    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+    renderHarness(
+      <WindowsBridgeContext.Provider
+        value={{ bridge: null, hasHydrated: true }}
+      >
+        <SideTabStrip edge="left" ownsTitleBar={false} />
+      </WindowsBridgeContext.Provider>,
+    );
+    const expandedHome = await screen.findByTestId("tab-home");
+
+    vi.useFakeTimers();
+    act(() => {
+      hoverIn(expandedHome);
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByTestId("side-tab-hover-card")).toBeNull();
+
+    cleanup();
+    vi.useRealTimers();
+    useSideTabStripStore.setState({ collapsed: true });
+    renderHarness(
+      <WindowsBridgeContext.Provider
+        value={{ bridge: null, hasHydrated: true }}
+      >
+        <SideTabStrip edge="left" ownsTitleBar={false} />
+      </WindowsBridgeContext.Provider>,
+    );
+    const collapsedHome = await screen.findByTestId("tab-home");
+
+    vi.useFakeTimers();
+    act(() => {
+      hoverIn(collapsedHome);
+      vi.advanceTimersByTime(550);
+    });
+    const card = screen.getByTestId("side-tab-hover-card");
+    expect(card.textContent).toBe("Home");
   });
 });
 
