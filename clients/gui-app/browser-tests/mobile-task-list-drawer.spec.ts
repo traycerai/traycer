@@ -109,12 +109,16 @@ function defineTests(mode: Mode, phone: Phone): void {
     const { x, y } = await centreOf(plus);
     await page.mouse.click(x, y);
     await expect(page.getByRole("menu")).toHaveCount(0);
-    await expect
-      .poll(async () => {
-        const box = await drawer.boundingBox();
-        return box === null || box.x + box.width <= 1;
-      })
-      .toBe(true);
+    if (!mode.app) {
+      await expect(drawer).toBeHidden();
+    } else {
+      await expect
+        .poll(async () => {
+          const box = await drawer.boundingBox();
+          return box === null || box.x + box.width <= 1;
+        })
+        .toBe(true);
+    }
     await expect
       .poll(async () => (await tabsState(page)).active)
       .toMatch(/^tab:draft:/);
