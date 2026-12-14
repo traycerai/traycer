@@ -25,7 +25,10 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => systemTabModalMock,
 }));
 vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/hooks/agent/use-host-reachability")>();
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/agent/use-host-reachability")
+    >();
   return {
     ...actual,
     useHostReachability: (hostId: string) =>
@@ -93,9 +96,8 @@ interface QueryActivity {
 
 vi.mock("@/hooks/providers/use-providers-list-query", async () => {
   const { useQuery } = await import("@tanstack/react-query");
-  const { providersListQueryKey } = await import(
-    "@/lib/query-keys/providers-query-keys"
-  );
+  const { providersListQueryKey } =
+    await import("@/lib/query-keys/providers-query-keys");
 
   function usableHostClient(
     client: unknown,
@@ -109,7 +111,9 @@ vi.mock("@/hooks/providers/use-providers-list-query", async () => {
       return null;
     }
     const hostId: unknown = Reflect.apply(client.getActiveHostId, client, []);
-    return typeof hostId === "string" ? { getActiveHostId: () => hostId } : null;
+    return typeof hostId === "string"
+      ? { getActiveHostId: () => hostId }
+      : null;
   }
 
   function useList(client: unknown, activity: QueryActivity) {
@@ -125,7 +129,10 @@ vi.mock("@/hooks/providers/use-providers-list-query", async () => {
         if (providersQueryMock.read !== null) {
           return providersQueryMock.read(hostId);
         }
-        return { providers: providersQueryMock.providers };
+        return {
+          providers: providersQueryMock.providers,
+          native: null,
+        } satisfies ProvidersListResponse;
       },
       enabled: activity.enabled,
       staleTime: 15 * 60 * 1_000,
@@ -287,7 +294,7 @@ vi.mock("react-virtuoso", async () => {
 
 const hostBindingMock = vi.hoisted(() => ({
   current: null as {
-    readonly hostClient: { readonly getActiveHostId: () => string };
+    readonly hostClient: { readonly getActiveHostId: () => string | null };
   } | null,
 }));
 vi.mock("@/lib/host/runtime", () => ({
@@ -682,7 +689,8 @@ function renderPickerWithFixture(
   selection: HarnessModelSelection,
   runTargetHostId: string | null,
 ): ComposerToolbarStore {
-  return renderPickerWithActivity(fixture, selection, true, runTargetHostId).store;
+  return renderPickerWithActivity(fixture, selection, true, runTargetHostId)
+    .store;
 }
 
 interface ActivityPickerHandle {
@@ -1147,7 +1155,8 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
             localSignIn: { status: "signed-out", needsSignIn: true },
           },
         ],
-      };
+        native: null,
+      } satisfies ProvidersListResponse;
     };
     const fixture = createPickerRpcFixture([harnessEntry("codex", true)], {
       ambientModelsErrorMessage: providerSignedOutMessage("codex"),
@@ -1157,11 +1166,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       ...defaults,
       queries: { ...defaults.queries, retry: false },
     });
-    renderPickerWithFixture(
-      fixture,
-      defaultSelection("codex"),
-      targetHostId,
-    );
+    renderPickerWithFixture(fixture, defaultSelection("codex"), targetHostId);
     await openPickerByTriggerName(/^Select model/);
 
     await waitFor(() => {
@@ -1181,12 +1186,18 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       expect(providersQueryMock.reads).toEqual([targetHostId, targetHostId]);
     });
     await waitFor(() => {
-      expect(fixture.queryClient.getQueryData(providersListQueryKey(targetHostId))).toMatchObject({
-        providers: [{ localSignIn: { status: "signed-out", needsSignIn: true } }],
+      expect(
+        fixture.queryClient.getQueryData(providersListQueryKey(targetHostId)),
+      ).toMatchObject({
+        providers: [
+          { localSignIn: { status: "signed-out", needsSignIn: true } },
+        ],
       });
     });
     expect(firstReadSettled).toBe(false);
-    expect(providersQueryMock.reads.every((hostId) => hostId === targetHostId)).toBe(true);
+    expect(
+      providersQueryMock.reads.every((hostId) => hostId === targetHostId),
+    ).toBe(true);
 
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
     expect(systemTabModalMock.openSettings).toHaveBeenCalledWith({
@@ -1203,10 +1214,17 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     });
 
     await openPickerByTriggerName(/^Select model/);
-    initialRead.resolve({ providers: [] });
+    initialRead.resolve({
+      providers: [],
+      native: null,
+    } satisfies ProvidersListResponse);
     await waitFor(() => {
-      expect(fixture.queryClient.getQueryData(providersListQueryKey(targetHostId))).toMatchObject({
-        providers: [{ localSignIn: { status: "signed-out", needsSignIn: true } }],
+      expect(
+        fixture.queryClient.getQueryData(providersListQueryKey(targetHostId)),
+      ).toMatchObject({
+        providers: [
+          { localSignIn: { status: "signed-out", needsSignIn: true } },
+        ],
       });
     });
     expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
@@ -1218,7 +1236,11 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     const fixture = createPickerRpcFixture([harnessEntry("codex", true)], {
       refuseProfileModels: true,
     });
-    renderPickerWithFixture(fixture, profileSelection("codex", "profile-work"), null);
+    renderPickerWithFixture(
+      fixture,
+      profileSelection("codex", "profile-work"),
+      null,
+    );
     await screen.findByRole("button", { name: /^Select model/ });
 
     await openPickerByTriggerName(/^Select model/);
@@ -1330,7 +1352,11 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       [harnessEntry("codex", true), harnessEntry("opencode", false)],
       {},
     );
-    const store = renderPickerWithFixture(fixture, defaultSelection("codex"), null);
+    const store = renderPickerWithFixture(
+      fixture,
+      defaultSelection("codex"),
+      null,
+    );
     await screen.findByText("codex Model 1");
     await openPickerByTriggerName(/^codex Model 1/);
 
@@ -1351,7 +1377,11 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     providersQueryMock.providers = [codexProviderWithProfiles()];
     const fixture = createPickerRpcFixture([harnessEntry("codex", true)], {});
     fixture.modelCountAnswer.current = ({ nth }) => (nth === 1 ? 0 : 10);
-    renderPickerWithFixture(fixture, profileSelection("codex", "profile-work"), null);
+    renderPickerWithFixture(
+      fixture,
+      profileSelection("codex", "profile-work"),
+      null,
+    );
     await waitFor(() => {
       expect(fixture.calls.listModels).toHaveLength(1);
       expect(fixture.queryClient.isFetching()).toBe(0);
@@ -1384,7 +1414,11 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     const fixture = createPickerRpcFixture([harnessEntry("codex", true)], {});
     fixture.modelCountAnswer.current = ({ profileId, nth }) =>
       profileId === "profile-other" && nth === 1 ? 0 : 10;
-    renderPickerWithFixture(fixture, profileSelection("codex", "profile-work"), null);
+    renderPickerWithFixture(
+      fixture,
+      profileSelection("codex", "profile-work"),
+      null,
+    );
     await screen.findByText("codex Model 1");
     await openPickerByTriggerName(/^codex Model 1/);
 
