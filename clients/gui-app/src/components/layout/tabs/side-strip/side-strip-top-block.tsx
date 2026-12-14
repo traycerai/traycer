@@ -25,7 +25,7 @@ import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
-import { SideHomeRow } from "./side-home-row";
+import { SideHomeRow, type SideHomeRowAlign } from "./side-home-row";
 import {
   SideStripNavRows,
   SideStripNewTask,
@@ -83,12 +83,13 @@ export interface SideStripTopBlockProps {
  * switcher's icon but not the lone section's "+" beside it, the "+" is the
  * row below, alone at its end. Otherwise it holds back, forward, the bell,
  * History and the toggle, and the boxed switcher is the row below it. The
- * strip's floor there leaves room for the icon at every type size.
+ * strip's floor there leaves room for the icon at every type size. While
+ * Home is on, its fixed row is under those rows, above the list.
  *
- * Collapsed, one centred column: the expand toggle, the bell and History.
- * Task titles are not drawn here. The arrows are not drawn either; their
- * shortcuts still work. Home stays a chord, and Settings stays in the
- * account menu.
+ * Collapsed, one centred column: the expand toggle, the bell and History,
+ * then, while Home is on, a divider and Home's tile. Task titles are not drawn
+ * here. The arrows are not drawn either; their shortcuts still work. Settings
+ * stays in the account menu.
  *
  * Over the phone shell's open tabs it draws {@link OpenTabsControls} instead.
  */
@@ -161,6 +162,7 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
           placePlusBelowBand={placePlusBelow}
         />
       )}
+      {props.openTabRows ? null : <TaskListHome {...props} />}
       {/* Last, so the row each lands in is placed before its controls mount. */}
       {bandLeadsList ? (
         <>
@@ -282,7 +284,7 @@ function OpenTabsControls(
   const newTask = (
     <SideStripNewTask variant={props.variant} onNewTab={props.onNewTab} />
   );
-  const home = sideFixedRows(props);
+  const home = sideFixedRows(props, "nav-rows");
   if (collapsed) {
     return (
       <>
@@ -332,12 +334,40 @@ function OpenTabsControls(
   );
 }
 
+/**
+ * Home over the task list, while it is on. Expanded: its fixed row, inset as
+ * the list's rows are, lined up with the section headings. Collapsed: a
+ * divider under the rail's controls, then Home as the first tile of the
+ * rail's 8px rhythm the task tiles continue.
+ */
+function TaskListHome(props: SideStripTopBlockProps): ReactNode {
+  const home = sideFixedRows(props, "section-headings");
+  if (home === null) return null;
+  if (props.variant === "expanded") {
+    return <div className={SIDE_STRIP_INSET_CLASS}>{home}</div>;
+  }
+  return (
+    <>
+      <div
+        aria-hidden
+        data-testid="side-strip-rail-divider"
+        className={cn(SIDE_STRIP_RAIL_DIVIDER_CLASS, "shrink-0 self-center")}
+      />
+      {home}
+    </>
+  );
+}
+
 /** The fixed row: Home, or `null` when it is not drawn. */
-function sideFixedRows(props: SideStripTopBlockProps): ReactNode {
+function sideFixedRows(
+  props: SideStripTopBlockProps,
+  align: SideHomeRowAlign,
+): ReactNode {
   if (!props.homeTabDrawn) return null;
   return (
     <SideHomeRow
       variant={props.variant}
+      align={align}
       isActive={props.homeIsActive}
       onActivate={props.onHomeTab}
     />
