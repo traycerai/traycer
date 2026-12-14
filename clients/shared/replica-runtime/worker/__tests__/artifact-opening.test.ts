@@ -4,6 +4,7 @@ import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/stream-session";
 import type { OpenViewConfirmation } from "@traycer/protocol/host/open-view";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type {
   IStreamClient,
   StreamParamsProvider,
@@ -620,6 +621,249 @@ describe("artifact opening worker lane", () => {
     unrelated.value.opening.close();
     retry.value.opening.close();
   });
+
+  it.each(["activation", "dispatch", "revocation"] as const)(
+    "delivers a retrying room failure before successor %s and authorizes only its pending update",
+    (timing) => {
+      const rig = recordingClient(true);
+      const owner = pane(rig, "attempt-retry-owner", true, "pane-owner", 1);
+      const successor = pane(
+        rig,
+        "attempt-retry-successor",
+        true,
+        "pane-successor",
+        2,
+      );
+      bindOpeningArtifact(rig.client, owner.value);
+      const lane = subscribeOpeningArtifact(rig.client, () => ({
+        epicId: "epic-1",
+        artifactId: "artifact-1",
+        authorityEpoch: "epoch-1",
+      }));
+      if (!lane)
+        throw new Error("expected the registered artifact subscription");
+      const events: StreamFrameEnvelope[] = [];
+      lane.onServerFrame((frame) => events.push(frame));
+      bindOpeningArtifact(rig.client, successor.value);
+
+      const bodies = rig.sessions("artifact.subscribe");
+      const controls = rig.sessions("epic.openView");
+      const ownerBody = bodies[0];
+      const successorBody = bodies[1];
+      const ownerControl = controls[0];
+      const successorControl = controls[1];
+      const ownerBinding = owner.value.opening.binding;
+      const successorBinding = successor.value.opening.binding;
+      if (
+        !ownerBody ||
+        !successorBody ||
+        !ownerControl ||
+        !successorControl ||
+        !ownerBinding ||
+        !successorBinding
+      )
+        throw new Error("expected two admitted body and control sessions");
+
+      const firstCut = {
+        revision: "retry-revision-1",
+        anchor: "block:1",
+        window: 0,
+        empty: false,
+      } as const;
+      const firstSeed = {
+        kind: "doc",
+        hasBinaryPayload: true,
+        authorityEpoch: "epoch-1",
+        artifactId: "artifact-1",
+        docGuid: "shared-retry-guid",
+        stateVectorBase64: "vector-1",
+        openingCut: firstCut,
+      } satisfies StreamFrameEnvelope;
+      const confirmations = [
+        {
+          entry: owner,
+          binding: ownerBinding,
+          confirmation: {
+            kind: "openViewConfirmed",
+            hasBinaryPayload: false,
+            binding: ownerBinding,
+            subscriberId: `subscriber-${ownerBinding.attemptId}`,
+            cut: firstCut,
+            confirmationId: "confirmation-retry-owner",
+            readId: null,
+          } satisfies OpenViewConfirmation,
+        },
+        {
+          entry: successor,
+          binding: successorBinding,
+          confirmation: {
+            kind: "openViewConfirmed",
+            hasBinaryPayload: false,
+            binding: successorBinding,
+            subscriberId: `subscriber-${successorBinding.attemptId}`,
+            cut: firstCut,
+            confirmationId: "confirmation-retry-successor",
+            readId: null,
+          } satisfies OpenViewConfirmation,
+        },
+      ];
+      for (const [index, body] of bodies.entries()) {
+        const admitted = confirmations[index];
+        if (!admitted) throw new Error("expected pane-specific confirmation");
+        body.emitStatus("open");
+        body.emit(firstSeed, new Uint8Array([1]));
+        body.emit(admitted.confirmation, null);
+        admitted.entry.value.opening.confirmApplied(
+          admitted.confirmation,
+          (accepted) => admitted.entry.value.opening.painted(accepted),
+        );
+        controls[index]?.emit(
+          {
+            kind: "ready",
+            hasBinaryPayload: false,
+            binding: admitted.binding,
+            confirmationId: admitted.confirmation.confirmationId,
+            canWrite: true,
+          },
+          null,
+        );
+      }
+      expect(owner.value.opening.isReady()).toBe(true);
+      expect(successor.value.opening.isReady()).toBe(true);
+      activateOpeningArtifact(
+        rig.client,
+        "epic-1",
+        "artifact-1",
+        owner.controller.signal,
+      );
+
+      const pendingBytes = new Uint8Array([2, 4, 6]);
+      lane.sendClientFrame(
+        {
+          kind: "applyUpdate",
+          artifactId: "artifact-1",
+          docGuid: "shared-retry-guid",
+          hasBinaryPayload: true,
+        },
+        pendingBytes,
+      );
+      expect(ownerBody.sent).toHaveLength(1);
+      expect(ownerBody.sentBytes[0]).toEqual(pendingBytes);
+      expect(successorBody.sent).toHaveLength(0);
+
+      owner.controller.abort();
+      const activate = () =>
+        activateOpeningArtifact(
+          rig.client,
+          "epic-1",
+          "artifact-1",
+          successor.controller.signal,
+        );
+      if (timing !== "activation") activate();
+      const before = timing === "activation" ? 0 : 1;
+      expect(successorBody.sent).toHaveLength(before);
+      const retryingFrame = {
+        kind: "unavailable",
+        hasBinaryPayload: false,
+        authorityEpoch: "epoch-1",
+        artifactId: "artifact-1",
+        code: "bodyUnavailable",
+        reason: "artifact-room-retrying",
+        terminal: false,
+      } satisfies StreamFrameEnvelope;
+      successorBody.emit(retryingFrame, null);
+      expect(events).toContainEqual(retryingFrame);
+      expect(successor.fail).not.toHaveBeenCalled();
+      expect(successorBody.sent).toHaveLength(before);
+
+      const blockedBytes = new Uint8Array([8]);
+      lane.sendClientFrame(
+        {
+          kind: "applyUpdate",
+          artifactId: "artifact-1",
+          docGuid: "shared-retry-guid",
+          hasBinaryPayload: true,
+        },
+        blockedBytes,
+      );
+      expect(successorBody.sent).toHaveLength(before);
+
+      if (timing === "activation") activate();
+      expect(successorBody.sent).toHaveLength(1);
+      expect(successorBody.sent[0]).toMatchObject({
+        kind: "applyUpdate",
+        artifactId: "artifact-1",
+        docGuid: "shared-retry-guid",
+        hasBinaryPayload: true,
+      });
+      expect(successorBody.sentBytes[0]).toEqual(pendingBytes);
+      const queuedRetry = successorBody.sent[0];
+      if (!queuedRetry) throw new Error("expected a queued successor retry");
+      expect(hostDispatchIsCurrent(queuedRetry)).toBe(true);
+      if (timing === "revocation") {
+        successor.value.opening.close();
+        expect(hostDispatchIsCurrent(queuedRetry)).toBe(false);
+        successor.controller.abort();
+        lane.close();
+        owner.value.opening.close();
+        return;
+      }
+
+      const currentCut = {
+        revision: "retry-revision-2",
+        anchor: "block:2",
+        window: 0,
+        empty: false,
+      } as const;
+      successorBody.emit(
+        {
+          ...firstSeed,
+          stateVectorBase64: "vector-2",
+          openingCut: currentCut,
+        },
+        new Uint8Array([3]),
+      );
+      expect(successor.seed).toHaveBeenLastCalledWith(
+        "shared-retry-guid",
+        currentCut,
+        undefined,
+      );
+      expect(successorBody.sent).toHaveLength(1);
+
+      successorBody.emit(
+        {
+          kind: "docAck",
+          hasBinaryPayload: false,
+          authorityEpoch: "epoch-1",
+          artifactId: "artifact-1",
+          docGuid: "shared-retry-guid",
+          coverageStateVectorBase64: "vector-2",
+        },
+        null,
+      );
+      expect(events.slice(-2).map((frame) => frame.kind)).toEqual([
+        "doc",
+        "docAck",
+      ]);
+      expect(hostDispatchIsCurrent(queuedRetry)).toBe(false);
+      successor.value.opening.close();
+      lane.sendClientFrame(
+        {
+          kind: "applyUpdate",
+          artifactId: "artifact-1",
+          docGuid: "shared-retry-guid",
+          hasBinaryPayload: true,
+        },
+        new Uint8Array([9]),
+      );
+      expect(successorBody.sent).toHaveLength(1);
+
+      successor.controller.abort();
+      lane.close();
+      owner.value.opening.close();
+      successor.value.opening.close();
+    },
+  );
 
   it("does not open without permission and drops writes after permission is lost", () => {
     const rig = recordingClient(true);

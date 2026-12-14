@@ -43,6 +43,12 @@ interface Subscriber {
   guid: string | null;
 }
 
+interface PendingUpdate {
+  frame: StreamFrameEnvelope;
+  bytes: Uint8Array;
+  successor: Subscriber | null;
+}
+
 // Every pane owns its admission and confirmation. The worker still owns just
 // one replica, attachment and outgoing edit queue for the artifact.
 const selections = new WeakMap<Client, Map<string, Slot>>();
@@ -112,7 +118,7 @@ export function subscribeOpeningArtifact(
     readOnly: boolean;
     previous: number | undefined;
   } | null = null;
-  let pending: { frame: StreamFrameEnvelope; bytes: Uint8Array } | null = null;
+  let pending: PendingUpdate | null = null;
   const restoreOrdinary = !slot.panes.size;
   const active = () => owner?.session ?? ordinary;
 
@@ -134,6 +140,7 @@ export function subscribeOpeningArtifact(
     sub: Subscriber,
     frame: StreamFrameEnvelope,
     bytes: Uint8Array | null,
+    replay: PendingUpdate | null,
   ) {
     const { pane, session } = sub;
     const permitted = () =>
@@ -141,31 +148,36 @@ export function subscribeOpeningArtifact(
       !pane.signal.aborted &&
       (frame.kind === "needPublishedSeq"
         ? pane.opening.permits()
-        : ready(sub) && pane.opening.canAct());
+        : ready(sub, replay) && pane.opening.canAct());
     if (
+      !replay &&
       frame.kind === "applyUpdate" &&
       bytes &&
       workerOpen &&
       frame.docGuid === seed?.guid &&
       pane.opening.permits()
     )
-      pending = { frame, bytes };
+      pending = { frame, bytes, successor: null };
     if (!permitted()) return;
     session.sendClientFrame(guardHostDispatch(frame, permitted), bytes);
   }
 
-  function ready(sub: Subscriber) {
+  function ready(sub: Subscriber, replay: PendingUpdate | null) {
     return (
       sub.connected &&
       sub.activated &&
       sub.pane.opening.isReady() &&
-      sub.guid === seed?.guid
+      (replay
+        ? pending === replay &&
+          sub.guid === replay.frame.docGuid &&
+          (seed ? sub.guid === seed.guid : replay.successor === sub)
+        : sub.guid === seed?.guid)
     );
   }
 
   function promote(sub: Subscriber) {
     owner = sub;
-    if (!ready(sub)) {
+    if (!ready(sub, null) && !(pending && ready(sub, pending))) {
       // A shared seed can already be installed. Resetting its attachment
       // would leave the survivor waiting for a generation that won't arrive.
       if (!workerOpen) status?.("connecting", null, null, "held");
@@ -173,8 +185,8 @@ export function subscribeOpeningArtifact(
     }
     // The worker serializes edits behind a single docAck. A closing sender
     // can no longer receive it. Only the surviving binding may retry the batch.
-    if (pending && pending.frame.docGuid === seed?.guid)
-      send(sub, { ...pending.frame }, pending.bytes);
+    if (pending && pending.frame.docGuid === sub.guid)
+      send(sub, { ...pending.frame }, pending.bytes, pending);
     if (!workerOpen) {
       workerOpen = true;
       status?.("open", null, null, null);
@@ -188,7 +200,15 @@ export function subscribeOpeningArtifact(
     sub.session.close();
     if (sub !== owner) return;
     const remaining = [...subscribers.values()];
-    const next = remaining.find(ready) ?? remaining[0];
+    const next =
+      remaining.find((candidate) => ready(candidate, null)) ?? remaining[0];
+    // Keep only the already-issued batch eligible across a racing room
+    // refresh. The replacement pane still needs its own activation and gate.
+    if (pending)
+      pending.successor =
+        next && next.guid === seed?.guid && pending.frame.docGuid === next.guid
+          ? next
+          : null;
     if (next) return promote(next);
     owner = null;
     workerOpen = false;
@@ -283,7 +303,7 @@ export function subscribeOpeningArtifact(
           return;
         }
         if (seed && seed.guid !== docGuid && sub !== owner) return fail();
-        if (seed && seed.guid !== docGuid) pending = null;
+        if (pending && pending.frame.docGuid !== docGuid) pending = null;
         sub.guid = docGuid;
         seed = {
           guid: docGuid,
@@ -294,7 +314,11 @@ export function subscribeOpeningArtifact(
         };
         pane.seed(docGuid, openingCut, seed.previous);
       } else if (owner !== sub) return;
-      if (frame.kind === "unavailable") seed = null;
+      if (frame.kind === "unavailable") {
+        seed = null;
+        if (pending && frame.reason !== "artifact-room-retrying")
+          pending.successor = null;
+      }
       if (frame.kind === "docAck" && pending?.frame.docGuid === frame.docGuid)
         pending = null;
       receive?.(envelope, bytes);
@@ -333,7 +357,7 @@ export function subscribeOpeningArtifact(
       receive = handler;
     },
     sendClientFrame(frame, bytes) {
-      if (owner) send(owner, frame, bytes);
+      if (owner) send(owner, frame, bytes, null);
       else ordinary?.sendClientFrame(frame, bytes);
     },
     getNegotiatedSchemaVersion: () =>
