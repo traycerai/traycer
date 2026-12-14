@@ -309,7 +309,12 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     queryClient.setQueryData(exactB, snapshotB);
 
     const mutation = renderHook(
-      () => useProvidersSetProfileEnabledForClient(clientA, "claude-code"),
+      () =>
+        useProvidersSetProfileEnabledForClient(
+          clientA,
+          "claude-code",
+          undefined,
+        ),
       { wrapper },
     );
     const pending = renderHook(
@@ -382,7 +387,12 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     const snapshot = projectedProvidersList(false);
     queryClient.setQueryData(listKey, snapshot);
     const mutation = renderHook(
-      () => useProvidersSetProfileEnabledForClient(client, "claude-code"),
+      () =>
+        useProvidersSetProfileEnabledForClient(
+          client,
+          "claude-code",
+          undefined,
+        ),
       { wrapper: wrapperFor(queryClient) },
     );
 
@@ -466,7 +476,12 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     queryClient.setQueryData(exactA, providersListWithPersonalProfile(false));
 
     const mutation = renderHook(
-      () => useProvidersSetProfileEnabledForClient(clientA, "claude-code"),
+      () =>
+        useProvidersSetProfileEnabledForClient(
+          clientA,
+          "claude-code",
+          undefined,
+        ),
       { wrapper },
     );
     const pending = renderHook(
@@ -847,7 +862,11 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     const wrapper = wrapperFor(queryClient);
     const mutation = renderHook(
       ({ client }: { readonly client: HostClient<HostRpcRegistry> }) =>
-        useProvidersSetProfileEnabledForClient(client, "claude-code"),
+        useProvidersSetProfileEnabledForClient(
+          client,
+          "claude-code",
+          undefined,
+        ),
       { initialProps: { client: clientA }, wrapper },
     );
     const pendingA = renderHook(

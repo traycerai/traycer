@@ -254,7 +254,11 @@ function renderRows(
  */
 function ProvidersPanel(): React.JSX.Element {
   useProvidersListForClient(mocks.client, { enabled: true, subscribed: true });
-  const toggle = useProvidersSetProfileEnabledForClient(mocks.client, "grok");
+  const toggle = useProvidersSetProfileEnabledForClient(
+    mocks.client,
+    "grok",
+    undefined,
+  );
   return (
     <button
       type="button"

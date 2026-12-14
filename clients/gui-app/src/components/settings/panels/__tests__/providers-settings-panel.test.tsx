@@ -655,6 +655,7 @@ vi.mock(
         const mutation = actual.useProvidersSetProfileEnabledForClient(
           client,
           providerId,
+          undefined,
         );
         return providerMocks.useRealProfileEnablementMutation
           ? mutation
@@ -747,13 +748,16 @@ vi.mock(
       error: null,
     });
     const useProvidersStartLogin = () => {
-      const realMutation = actual.useProvidersStartLogin();
+      const realMutation = actual.useProvidersStartLogin(undefined);
       return providerMocks.realStartLogin ? realMutation : mockedMutation();
     };
     const useProvidersStartLoginForClient = (
       client: HostClient<HostRpcRegistry> | null,
     ) => {
-      const realMutation = actual.useProvidersStartLoginForClient(client);
+      const realMutation = actual.useProvidersStartLoginForClient(
+        client,
+        undefined,
+      );
       return providerMocks.realStartLogin ? realMutation : mockedMutation();
     };
     return { useProvidersStartLogin, useProvidersStartLoginForClient };
@@ -775,7 +779,7 @@ vi.mock(
     return {
       ...actual,
       useHostScopedProvidersAwaitLogin: () => {
-        const liveMutation = actual.useHostScopedProvidersAwaitLogin();
+        const liveMutation = actual.useHostScopedProvidersAwaitLogin(undefined);
         const mockedMutation = useProvidersAwaitLogin();
         return providerMocks.liveList ? liveMutation : mockedMutation;
       },

@@ -3,6 +3,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type {
   ProviderAuth,
@@ -349,6 +350,10 @@ export function providerComputer(
     offline: false,
     list,
     query,
-    authorizeWrite: () => Promise.resolve(),
+    authorizeWrite: (): Promise<HostDispatchAdmission> =>
+      Promise.resolve({
+        signal: new AbortController().signal,
+        release: () => {},
+      }),
   };
 }

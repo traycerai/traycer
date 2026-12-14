@@ -1,6 +1,5 @@
 import "./team-provider-profiles-test-support";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -144,8 +143,8 @@ async function mountTeamAntigravity(
   options: {
     readonly providerStateForComputer?: (
       index: number,
-      state: ProviderCliState,
-    ) => ProviderCliState;
+      state: ProvidersListResponse["providers"][number],
+    ) => ProvidersListResponse["providers"][number];
     readonly configurationItems?: Parameters<typeof handlers>[0];
   },
 ): Promise<TeamBoundaryPageHarness> {
@@ -171,7 +170,7 @@ async function mountTeamAntigravity(
         ],
       }),
       "providers.list": () => {
-        const state: ProviderCliState = {
+        const state: ProvidersListResponse["providers"][number] = {
           ...claudeLoginProviderRow(),
           providerId: "antigravity" as const,
           usageReporting: true,
