@@ -230,6 +230,32 @@ describe("desktop tabs persistence", () => {
     });
   });
 
+  it("does not flush a queued projection once the layout has moved past its route", async () => {
+    const { tabA, tabB } = openTwoEpicTabs();
+    useTabsStore.getState().setStripOrder([
+      { kind: "epic", id: tabA },
+      { kind: "epic", id: tabB },
+    ]);
+    useTabsStore.getState().focusRef({ kind: "epic", id: tabA });
+    const updates: DesktopPerWindowStatePatch[] = [];
+    installDesktopTabsPersistence(acknowledgedBridge(updates), 0);
+    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    useTabsStore.getState().focusRef({ kind: "epic", id: tabB });
+
+    await expect(flushDesktopTabsPersistence()).rejects.toThrow(
+      "do not agree yet",
+    );
+    expect(updates).toHaveLength(0);
+
+    updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    await flushDesktopTabsPersistence();
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({
+      activeRoute: "/epics/epic-b/tab-b",
+      tabStripLayout: { activeItemId: "tab:epic:tab-b" },
+    });
+  });
+
   it("keeps a queued projection in its original organization revision", async () => {
     const tabId = useEpicCanvasStore
       .getState()
