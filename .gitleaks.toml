@@ -233,3 +233,11 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^protocol/src/host/__tests__/sandbox-handoff\.test\.ts$''']
 regexes = ['''^2b1f6c0e-5a47-4d0e-8c1a-6f3b9d2e7a41$''']
+[[rules.allowlists]]
+description = "The `EnvironmentSecretV12` TYPE NAME in the sandbox-default secret suite: the fixture field declared as `secret: EnvironmentSecretV12;` reads to the generic-api-key rule as a key named `secret` with the value `EnvironmentSecretV12`. A type annotation is never a credential; it is the same type name the entry above allows for the other environment-secret suites. Scoped to the exact type name and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces the suite (`integration/head-f-14dec`, #5905), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/src/components/settings/secrets/__tests__/secret-sandbox-default\.test\.tsx$''',
+]
+regexes = ['''^EnvironmentSecretV12$''']
