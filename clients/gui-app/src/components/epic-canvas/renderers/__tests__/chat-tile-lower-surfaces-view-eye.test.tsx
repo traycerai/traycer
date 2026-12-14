@@ -722,7 +722,9 @@ describe("the view eye in a chat's lower surface", () => {
       ),
     );
 
-    const restoredDock = document.querySelector("[data-restored-chat-composer]");
+    const restoredDock = document.querySelector(
+      "[data-restored-chat-composer]",
+    );
     if (!(restoredDock instanceof HTMLElement)) {
       throw new Error("expected [data-restored-chat-composer]");
     }
