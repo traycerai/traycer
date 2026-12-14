@@ -13,6 +13,7 @@ import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-de
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
 import {
+  HANDLE_FIELD,
   useBotChannelsForm,
   type BotChannelsForm,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
@@ -259,15 +260,6 @@ interface BotSettingsFormProps {
   readonly boxes: FormBoxes;
   /** Null for a bot the server has no key for. */
   readonly connectors: BotConnectorForms | null;
-}
-
-function handleUnsavedNotices(
-  connectors: BotConnectorForms | null,
-): Readonly<Partial<Record<string, string>>> | undefined {
-  const notice = connectors?.channels.handleUnsavedNotice;
-  return notice === null || notice === undefined
-    ? undefined
-    : { Handle: notice };
 }
 
 function connectorWritesOf(
@@ -562,7 +554,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
         />
         <UnsavedNotice
           fields={unsaved.filter((field) => field !== NAME_FIELD)}
-          fieldNotices={handleUnsavedNotices(connectors)}
+          channels={connectors?.channels ?? null}
         />
         <BotSettingsDeleteNote
           canEdit={canEditTask}
@@ -765,15 +757,21 @@ const DESCRIPTION_COUNT_FROM = 400;
 /** The fields the last Save could not write, while the form keeps them. */
 function UnsavedNotice(props: {
   readonly fields: ReadonlyArray<string>;
-  readonly fieldNotices: Readonly<Partial<Record<string, string>>> | undefined;
+  readonly channels: BotChannelsForm | null;
 }): ReactNode {
+  const { fields, channels } = props;
   const notices: string[] = [];
-  const retry: string[] = [];
-  for (const field of props.fields) {
-    const notice = props.fieldNotices?.[field];
-    if (notice === undefined) retry.push(field);
-    else notices.push(notice);
+  const handleNotice = channels?.handleUnsavedNotice ?? null;
+  if (handleNotice !== null && fields.includes(HANDLE_FIELD)) {
+    notices.push(handleNotice);
   }
+  // A disabled Slack row already directs the person to Connect. Only
+  // offer to retry a rename that the next Save can actually send.
+  const retry = fields.filter(
+    (field) =>
+      field !== HANDLE_FIELD ||
+      channels?.writes.some((write) => write.field === HANDLE_FIELD),
+  );
   if (retry.length > 0) {
     notices.push(`Couldn't save ${retry.join(", ")}. Save again to retry.`);
   }

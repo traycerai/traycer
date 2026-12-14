@@ -185,7 +185,7 @@ export interface BotChannelsForm {
   readonly connectPicture: (() => Promise<boolean>) | null;
 }
 
-const HANDLE_FIELD = "Handle";
+export const HANDLE_FIELD = "Handle";
 const CHANNELS_FIELD = "Channels";
 const AUDIENCE_FIELD = "Who can message";
 

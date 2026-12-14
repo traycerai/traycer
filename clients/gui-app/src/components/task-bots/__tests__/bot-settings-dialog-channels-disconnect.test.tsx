@@ -482,9 +482,25 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
     "The Slack workspace changed. Check the handle before saving.";
   const mascotRetry = "Couldn't save Mascot. Save again to retry.";
 
-  it.each(["Handle", "Handle and Mascot"] as const)(
-    "never retries a T1 rename on T2 when Save fails for %s",
-    async (fields) => {
+  async function expectConnectForDraft(dialog: HTMLElement): Promise<void> {
+    await within(dialog).findByText("Select Connect to use this handle now.");
+    expect(within(dialog).queryByText(workspaceChanged)).toBeNull();
+    expect(
+      within(dialog).getByRole("textbox", { name: "Handle" }),
+    ).toHaveProperty("value", "night-watch");
+    expect(
+      within(dialog).getByRole("button", { name: "Connect Slack" }),
+    ).toHaveProperty("disabled", false);
+  }
+
+  it.each([
+    ["Handle", "replacement"],
+    ["Handle and Mascot", "replacement"],
+    ["Handle", "disabled"],
+    ["Handle and Mascot", "disabled"],
+  ] as const)(
+    "does not retry a rename when saving %s finds a %s Slack install at verification",
+    async (fields, install) => {
       const mascotFailed = fields === "Handle and Mascot";
       const { server, gatedClient, user, dialog, channels } =
         await openWithEditedSlackHandle(fields);
@@ -519,7 +535,9 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
       });
 
       server.state.channels = [
-        { ...ENABLED_SLACK, installKey: "T2", handle: "other-bot" },
+        install === "disabled"
+          ? DISABLED_SLACK
+          : { ...ENABLED_SLACK, installKey: "T2", handle: "other-bot" },
       ];
       verificationGate.resolve();
       await waitFor(() => {
@@ -529,15 +547,21 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
 
       expect(screen.getByRole("dialog")).toBe(dialog);
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
-      await within(dialog).findByText(workspaceChanged);
+      if (install === "disabled") {
+        await expectConnectForDraft(dialog);
+      } else {
+        await within(dialog).findByText(workspaceChanged);
+        expect(
+          within(channels).getByRole("textbox", { name: "Handle" }),
+        ).toHaveProperty("value", "other-bot");
+      }
       if (mascotFailed) {
         expect(within(dialog).getByText(mascotRetry)).not.toBeNull();
         host.appearanceUpdated = true;
+      } else {
+        expect(within(dialog).queryByText(/Save again to retry/)).toBeNull();
       }
       expect(within(dialog).queryByText(/Couldn't save .*Handle/)).toBeNull();
-      expect(
-        within(channels).getByRole("textbox", { name: "Handle" }),
-      ).toHaveProperty("value", "other-bot");
       expect(
         within(dialog).queryByText(
           "Select Save to apply your changes to Channels.",
@@ -573,15 +597,15 @@ describe("bot settings dialog Slack rename verification and stale preflight", ()
       await user.click(saveButton());
 
       await within(channels).findByRole("button", { name: "Connect Slack" });
-      const retry = await within(dialog).findByText(/Couldn't save .*Mascot/);
-      const handle = within(channels).getByRole("textbox", { name: "Handle" });
+      await within(dialog).findByText(mascotRetry);
+      expect(within(dialog).queryByText(/Couldn't save .*Handle/)).toBeNull();
       if (installKey === "T2") {
         await within(dialog).findByText(workspaceChanged);
-        expect(handle).toHaveProperty("value", "triage-bot");
-        expect(retry.textContent).toBe(mascotRetry);
+        expect(
+          within(channels).getByRole("textbox", { name: "Handle" }),
+        ).toHaveProperty("value", "triage-bot");
       } else {
-        expect(within(dialog).queryByText(workspaceChanged)).toBeNull();
-        expect(handle).toHaveProperty("value", "night-watch");
+        await expectConnectForDraft(dialog);
       }
 
       host.appearanceUpdated = true;
