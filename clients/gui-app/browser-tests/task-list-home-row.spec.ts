@@ -63,7 +63,7 @@ async function collapseStrip(page: Page): Promise<void> {
 }
 
 const headingButtons = (page: Page): Locator =>
-  page.locator("[data-task-list-section] button[aria-expanded]");
+  page.locator("[data-section-fold]");
 
 const homeRow = (page: Page): Locator => page.getByTestId("tab-home");
 
@@ -195,12 +195,14 @@ test.describe("desktop 1280", () => {
         await shoot(page, testInfo, `home-off-${colorScheme}`);
       });
 
-      test("rail: Home on and off", async ({ page }, testInfo) => {
+      test("rail: Home on", async ({ page }, testInfo) => {
         await openStrip(page, true, 3, "");
         await collapseStrip(page);
         await away(page);
         await shoot(page, testInfo, `rail-home-on-${colorScheme}`);
+      });
 
+      test("rail: Home off", async ({ page }, testInfo) => {
         await openStrip(page, false, 3, "");
         await collapseStrip(page);
         await expect(homeRow(page)).toHaveCount(0);
@@ -239,7 +241,17 @@ test.describe("phone drawer 390", () => {
 
       await home.click();
 
-      await expect(page.getByTestId("mobile-task-list")).toBeHidden();
+      const drawer = page.getByTestId("mobile-task-list");
+      if (!mode.app) {
+        await expect(drawer).toBeHidden();
+      } else {
+        await expect
+          .poll(async () => {
+            const box = await drawer.boundingBox();
+            return box === null || box.x + box.width <= 1;
+          })
+          .toBe(true);
+      }
     });
 
     test(`${mode.name}: with Home off the drawer has no Home row`, async ({
