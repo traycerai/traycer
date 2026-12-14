@@ -185,7 +185,8 @@ test("at a phone width the older-computer Update button stays inside the bar wit
 
   const bar = page
     .getByTestId("chat-tile")
-    .locator("[data-mobile-shell-touch-scope]");
+    .locator("[data-mobile-shell-touch-scope]")
+    .filter({ has: page.getByTestId("chat-older-computer-update") });
   const update = bar.getByTestId("chat-older-computer-update");
   await expect(update).toBeVisible();
   await nextFrames(page, 2);
