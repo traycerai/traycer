@@ -4927,6 +4927,66 @@ describe("drafts of a window closed while another stays open", () => {
     }
   });
 
+  it("keeps a closed window's restored draft while the delivery ledger is unreadable", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-close-ledger-held-"),
+    );
+    const draftId = "restored-before-ledger";
+    const content = typed("Typed before the restart");
+    const ledgerPath = join(directory, "landing-sends.json");
+    let windows: FullDurableDraftWindows | null = null;
+    let landing: LandingSendStore | null = null;
+    const shutDown = async (): Promise<void> => {
+      landing?.dispose();
+      landing = null;
+      if (windows !== null) await closeDraftWindows(windows);
+      windows = null;
+    };
+    try {
+      windows = await registerDraftWindows(directory, true, true);
+      landing = installLandingStore(directory, windows);
+      await loadDraftPicks(windows, 101);
+      await admittedWindowUpdate(windows, 101, {
+        landingDrafts: [{ ...buildDraft(draftId), content }],
+        activeLandingDraftId: draftId,
+        activeRoute: "/draft/" + draftId,
+      });
+      await windows.snapshots.flush();
+      await shutDown();
+
+      await writeFile(ledgerPath, "not json");
+      const held = await registerDraftWindows(directory, true, true);
+      windows = held;
+      const heldLanding = installLandingStore(directory, held);
+      landing = heldLanding;
+      held.registry.add("window-b", 102, buildWindow());
+      await loadDraftPicks(held, 101);
+      await loadDraftPicks(held, 102);
+      expect(heldLanding.retiredState(draftId)).toBe("unknown");
+
+      await held.registry.closeById("window-a");
+      await held.snapshots.flush();
+      const saved = await readFile(
+        join(directory, "desktop-windows.json"),
+        "utf8",
+      );
+      expect(saved).toContain(draftId);
+      await shutDown();
+
+      await rm(ledgerPath);
+      const reopened = await registerDraftWindows(directory, true, true);
+      windows = reopened;
+      landing = installLandingStore(directory, reopened);
+      await loadDraftPicks(reopened, 101);
+      expect(
+        reopened.perWindowState.get("window-a").landingDrafts,
+      ).toContainEqual(expect.objectContaining({ id: draftId, content }));
+    } finally {
+      await shutDown();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("keeps a closed window's drafts with its account when only another account's window survives", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-close-other-account-"));
     const windows = await registerDraftWindows(directory, true, true);
