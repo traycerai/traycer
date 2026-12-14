@@ -118,11 +118,11 @@ export function ChatDockPillActions(props: {
   const host = useContext(ChatDockPillActionsHostContext);
   const leaving = useContext(ChatDockPanelLeavingContext);
   // A panel that is fading out portals nothing. Its rows are behind `inert`
-  // inside the ghost, but the actions are PORTALLED into the pill row - out
-  // of that subtree, and therefore live and clickable - so a swap would put
-  // two sets of header actions side by side for the length of the crossfade,
-  // one of them belonging to a panel that is no longer open. The actions
-  // follow the panel being DRAWN (L-150).
+  // inside the ghost, but the actions are PORTALLED into the slot's actions
+  // bar - out of that subtree, and therefore live and clickable - so a swap
+  // would put two sets of header actions side by side for the length of the
+  // crossfade, one of them belonging to a panel that is no longer open. The
+  // actions follow the panel being DRAWN (L-150).
   if (host === null || leaving) return null;
   return createPortal(props.children, host);
 }

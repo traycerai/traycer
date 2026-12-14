@@ -52,6 +52,7 @@ import { dockMemberMaterialised } from "@/components/chat/chat-dock-fold";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import type { ChatPinnedStackTopSpacing } from "@/components/chat/chat-pinned-stack";
+import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 
 /** One dock row's hotspot, registered by the tile regardless of which of the
  *  two anchors (the full row in the frame below, or the compact chip in the
@@ -100,6 +101,11 @@ export interface DockRowHotspot {
  */
 const DOCK_FRAME_CLASS =
   "@container relative isolate -mb-px overflow-hidden rounded-t-lg border border-b-0 border-border bg-canvas empty:hidden before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3";
+
+/** The side gutter, the one `chat-composer.tsx` gives the box below. */
+function dockGutter(oneRowBelow: boolean): string {
+  return oneRowBelow ? "px-2" : "px-4";
+}
 
 const DOCK_TOP_PADDING: Readonly<Record<ChatPinnedStackTopSpacing, string>> = {
   compact: "pt-2",
@@ -219,6 +225,10 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   const lead = use(ChatDockRowLeadContext);
   const courierSkin = useCourierSkin();
   const readingWidth = useReadingWidthStyle();
+  // The composer below on its one row (a phone on its side keeps the dock
+  // visible) takes the narrower gutter, and the frame standing on it takes
+  // the same, so the two keep one width.
+  const oneRowBelow = use(ComposerFocusLayoutContext);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const workerListOpen = useChatDockWorkerListOpen(props.epicId, props.chatId);
   // The node an open pill's actions are portalled into. State rather than a
@@ -317,7 +327,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
       <ChatDockPillActionsHostProvider value={pillActionsHost}>
         <div
           ref={dockRef}
-          className="pointer-events-none px-4"
+          className={cn("pointer-events-none", dockGutter(oneRowBelow))}
           data-testid="chat-lower-dock"
         >
           <div

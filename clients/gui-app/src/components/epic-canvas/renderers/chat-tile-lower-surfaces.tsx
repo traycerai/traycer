@@ -908,60 +908,68 @@ const ChatLowerInteractionSurfacesBody = memo(
                 <QueueMessageInputContext.Provider
                   value={props.access.messageInput}
                 >
-                  <ChatDockRowLeadContext
-                    value={dockShown ? courierWorkingLine : null}
-                  >
-                    <ChatLowerDock
-                      snapshotLoaded={props.runtime.snapshotLoaded}
-                      epicId={props.epicId}
-                      chatId={props.chatId}
-                      viewTabId={props.viewTabId}
-                      selfAgent={stopControls.self}
-                      activeAgents={activeAgents}
-                      todo={props.todo}
-                      restore={props.restoreContext}
-                      queue={props.queue.value}
-                      folded={chrome.folded}
-                      dockOrder={chrome.dockOrder}
-                      hotspots={chrome.hotspots}
-                      backgroundItems={props.backgroundItems}
-                      sandboxes={sandboxes}
-                      sandboxRow={sandboxRow}
-                      runningManagedCommandCount={runningManagedCommandCount}
-                      heldManagedCommandCount={heldManagedCommandCount}
-                      portForwardCount={portForwardCount}
-                      backgroundStopPendingTaskIds={
-                        props.backgroundStopPendingTaskIds
-                      }
-                      backgroundStopAllPending={props.backgroundStopAllPending}
-                      backgroundSessionStopPending={
-                        props.backgroundSessionStopPending
-                      }
-                      activeTurnStatus={props.turn.activeTurnStatus}
-                      canAct={props.access.canAct}
-                      queueResumeRequested={props.queue.resumeRequested}
-                      queueKeepPausedRequested={props.queue.keepPausedRequested}
-                      readOnly={props.access.isViewer}
-                      editingQueueItemId={props.queue.editingItemId}
-                      topSpacing={pinnedStackTopSpacing}
-                      scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
-                      onQueuePause={props.queue.onPause}
-                      onQueueResume={props.queue.onResume}
-                      onQueueEdit={props.queue.onEdit}
-                      onQueueCancel={props.queue.onCancel}
-                      onQueueAbortSteer={props.queue.onAbortSteer}
-                      onQueueReorder={props.queue.onReorder}
-                      onQueueSteerNow={props.queue.onSteerNow}
-                      onBackgroundItemClick={props.onBackgroundItemClick}
-                      onBackgroundItemStop={props.queue.onStopBackgroundItem}
-                      onBackgroundItemsStopAll={
-                        props.queue.onStopAllBackgroundItems
-                      }
-                      onBackgroundSessionStop={
-                        props.queue.onStopBackgroundSession
-                      }
-                    />
-                  </ChatDockRowLeadContext>
+                  {/* The dock takes the composer's gutter (its one row on a
+                      phone on its side). */}
+                  <ComposerFocusLayoutContext value={focusLayout}>
+                    <ChatDockRowLeadContext
+                      value={dockShown ? courierWorkingLine : null}
+                    >
+                      <ChatLowerDock
+                        snapshotLoaded={props.runtime.snapshotLoaded}
+                        epicId={props.epicId}
+                        chatId={props.chatId}
+                        viewTabId={props.viewTabId}
+                        selfAgent={stopControls.self}
+                        activeAgents={activeAgents}
+                        todo={props.todo}
+                        restore={props.restoreContext}
+                        queue={props.queue.value}
+                        folded={chrome.folded}
+                        dockOrder={chrome.dockOrder}
+                        hotspots={chrome.hotspots}
+                        backgroundItems={props.backgroundItems}
+                        sandboxes={sandboxes}
+                        sandboxRow={sandboxRow}
+                        runningManagedCommandCount={runningManagedCommandCount}
+                        heldManagedCommandCount={heldManagedCommandCount}
+                        portForwardCount={portForwardCount}
+                        backgroundStopPendingTaskIds={
+                          props.backgroundStopPendingTaskIds
+                        }
+                        backgroundStopAllPending={
+                          props.backgroundStopAllPending
+                        }
+                        backgroundSessionStopPending={
+                          props.backgroundSessionStopPending
+                        }
+                        activeTurnStatus={props.turn.activeTurnStatus}
+                        canAct={props.access.canAct}
+                        queueResumeRequested={props.queue.resumeRequested}
+                        queueKeepPausedRequested={
+                          props.queue.keepPausedRequested
+                        }
+                        readOnly={props.access.isViewer}
+                        editingQueueItemId={props.queue.editingItemId}
+                        topSpacing={pinnedStackTopSpacing}
+                        scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
+                        onQueuePause={props.queue.onPause}
+                        onQueueResume={props.queue.onResume}
+                        onQueueEdit={props.queue.onEdit}
+                        onQueueCancel={props.queue.onCancel}
+                        onQueueAbortSteer={props.queue.onAbortSteer}
+                        onQueueReorder={props.queue.onReorder}
+                        onQueueSteerNow={props.queue.onSteerNow}
+                        onBackgroundItemClick={props.onBackgroundItemClick}
+                        onBackgroundItemStop={props.queue.onStopBackgroundItem}
+                        onBackgroundItemsStopAll={
+                          props.queue.onStopAllBackgroundItems
+                        }
+                        onBackgroundSessionStop={
+                          props.queue.onStopBackgroundSession
+                        }
+                      />
+                    </ChatDockRowLeadContext>
+                  </ComposerFocusLayoutContext>
                 </QueueMessageInputContext.Provider>
               </div>
               {/* Where the dock is not drawn (the keyboard's one-row layout, a

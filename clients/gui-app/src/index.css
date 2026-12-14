@@ -262,6 +262,19 @@
   --dock-chip-ring-color: var(--color-destructive);
 }
 
+/* The dock squares the message box's top corners where it stands on the box
+   (`ComposerTopJoinContext`). A notice the composer draws above the box -
+   reconnecting, delivery, a held line, a profile or sandbox notice - stands
+   between the two, and the box keeps its rounded corners. Hidden and empty
+   holders in that region do not count. */
+[data-composer-region]:has(
+    > :not(:empty, [hidden], [data-composer-stack]) ~ [data-composer-stack]
+  )
+  [data-composer-shell] {
+  border-top-left-radius: var(--radius-lg);
+  border-top-right-radius: var(--radius-lg);
+}
+
 /* The side strip's meter: a running agent's pip breathes. The component sets
    `data-breathing` only while motion is enabled, so reduced motion and the
    app's animation switch leave the pip static at full strength. */

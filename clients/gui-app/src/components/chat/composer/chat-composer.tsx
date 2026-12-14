@@ -116,6 +116,10 @@ import type { ChatSendRestore } from "@/stores/chats/chat-session-store";
 import type { Attachment } from "@/lib/composer/types";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import {
+  ComposerTopJoinContext,
+  type ComposerTopJoin,
+} from "@/components/home/composer/composer-top-join-context";
+import {
   KEYBOARD_FOCUS_OWNER_PROPS,
   useShortKeyboardViewport,
 } from "@/hooks/ui/use-keyboard-focus-layout";
@@ -783,7 +787,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const readingWidth = useReadingWidthStyle();
   const focusLayout = use(ComposerFocusLayoutContext);
   const shortKeyboard = useShortKeyboardViewport();
-  const frame = composerFrame(focusLayout, topSpacing);
+  const topJoin = use(ComposerTopJoinContext);
+  const frame = composerFrame(focusLayout, topSpacing, topJoin);
   const runnerHost = useRunnerHost();
   const hostClient = useTabHostClient();
   const tabHostId = useTabHostId();
@@ -1533,6 +1538,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
           chatId={taskId}
         />
         <div
+          // Everything the composer draws above the box: a notice here
+          // stands between the box and the dock (`index.css`).
+          data-composer-region=""
           className={cn(
             "pointer-events-auto relative mx-auto w-full bg-canvas after:pointer-events-none after:absolute after:inset-x-0 after:-bottom-px after:h-px after:bg-canvas after:content-['']",
             readingWidth.className,
@@ -1565,7 +1573,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
             cancelledMessages={cancelledMessages}
           />
           {topSlot}
-          <div className="relative flex flex-col gap-3">
+          <div data-composer-stack="" className="relative flex flex-col gap-3">
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
                 viewTabId={viewTabId}
@@ -1697,12 +1705,18 @@ const COMPOSER_TOP_PADDING: Readonly<
   connected: "pb-4",
 };
 
-/** The padding around the card: 44 tall in all on the focus layout's one row. */
+/**
+ * The padding around the card: 44 tall in all on the focus layout's one row,
+ * where the dock standing on the card (`topJoin`) takes the top half.
+ */
 function composerFrame(
   focusLayout: boolean,
   topSpacing: ChatLowerSurfaceTopSpacing,
+  topJoin: ComposerTopJoin,
 ): { readonly gutter: string; readonly block: string } {
-  if (focusLayout) return { gutter: "px-2", block: "py-0.5" };
+  if (focusLayout) {
+    return { gutter: "px-2", block: topJoin === null ? "py-0.5" : "pb-0.5" };
+  }
   return {
     gutter: "px-4",
     block: COMPOSER_TOP_PADDING[topSpacing],
