@@ -420,7 +420,8 @@ export function capturePoolDraftMirrorDeletion(
     if (
       current?.draftId === row.id &&
       (!poolDeleteMatchesMirror(row, current) ||
-        (atPress?.draftId === row.id && current !== atPress))
+        (atPress?.draftId === row.id &&
+          !poolDeleteStillMatchesPress(row, atPress, current)))
     ) {
       return;
     }
@@ -437,6 +438,22 @@ export function capturePoolDraftMirrorDeletion(
   };
 }
 
+function poolDeleteStillMatchesPress(
+  row: PoolDraftRow,
+  atPress: DraftState | NewConversationModalDraftPatch,
+  current: DraftState | NewConversationModalDraftPatch,
+): boolean {
+  // A caret change or a refreshed copy of the published head can land
+  // while Delete is in flight without adding a local edit.
+  return (
+    current.generation === atPress.generation &&
+    ((current.revision === atPress.revision &&
+      current.hostRevision === atPress.hostRevision &&
+      current.content === atPress.content) ||
+      poolDraftMirrorHasPublishedContent(row, current))
+  );
+}
+
 function poolDeleteMatchesMirror(
   row: PoolDraftRow,
   mirror: DraftState | NewConversationModalDraftPatch,
@@ -447,8 +464,17 @@ function poolDeleteMatchesMirror(
   ) {
     return false;
   }
-  if (mirror.lastTouchedAt <= row.lastTouchedAt) return true;
   // A caret move also advances recency, without changing the draft.
+  return (
+    mirror.lastTouchedAt <= row.lastTouchedAt ||
+    poolDraftMirrorHasPublishedContent(row, mirror)
+  );
+}
+
+function poolDraftMirrorHasPublishedContent(
+  row: PoolDraftRow,
+  mirror: DraftState | NewConversationModalDraftPatch,
+): boolean {
   if (
     mirror.content === null ||
     !sameDraftHostContent(mirror.content, row.poolDraft.portable.content)
