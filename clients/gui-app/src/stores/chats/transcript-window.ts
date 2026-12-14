@@ -49,6 +49,10 @@ import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { isInterviewBlockSettled } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
+import {
+  decodedLocalImageSource,
+  findAssistantImageResolution,
+} from "@/lib/images/assistant-image-resolution";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   interviewBlockIdIsRepeated,
@@ -8306,7 +8310,7 @@ function siblingInImageContext(
   // Only compare simple inline image syntax. Anything ambiguous stays separate.
   const sources: string[] = [];
   const rest = sibling.text.replace(
-    /!\[[^\]\\]*\]\(([A-Za-z0-9._~:/?#@!$'*,;=+-]+)\)/gu,
+    /!\[[^\]\\]*\]\(([A-Za-z0-9._~:/?#@!$'*,;=%+-]+)\)/gu,
     (_whole, source: string) => {
       sources.push(source);
       return "";
@@ -8318,12 +8322,21 @@ function siblingInImageContext(
     record: Extract<OpenMessage, { role: "assistant" }>,
     source: string,
   ) =>
-    record.imageResolutions.find(
-      (entry) => entry.source === source || entry.canonicalSource === source,
-    ) ?? null;
-  return sources.every((source) =>
-    jsonValuesEqual(resolution(message, source), resolution(other, source)),
-  )
+    findAssistantImageResolution(
+      record.imageResolutions,
+      source,
+      (entry) => entry,
+    );
+  return sources.every((source) => {
+    if (/%(?![0-9a-f]{2})/iu.test(source)) return false;
+    // The renderer decodes local paths before matching a resolution and uses
+    // the authored URL for remote images.
+    const lookupSource = decodedLocalImageSource(source) ?? source;
+    return jsonValuesEqual(
+      resolution(message, lookupSource),
+      resolution(other, lookupSource),
+    );
+  })
     ? sibling
     : undefined;
 }

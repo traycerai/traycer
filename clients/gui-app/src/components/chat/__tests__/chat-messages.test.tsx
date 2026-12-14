@@ -9509,7 +9509,11 @@ describe("ChatMessages scroll policy", () => {
       }
     });
 
-    it.each(["confirmation", "wheel before confirmation"] as const)(
+    it.each([
+      "confirmation",
+      "wheel before confirmation",
+      "desktop held jump",
+    ] as const)(
       "waits for the displayed terminal after the saved owner is declared unavailable (%s)",
       async (action) => {
         const rows = makeCompletedTranscript(80);
@@ -9639,10 +9643,27 @@ describe("ChatMessages scroll policy", () => {
           expect(pendingHydrationRestore(identity)).toBeNull();
           expect(handle.store.getState().heldReadOrdinals).not.toContain(1);
         }
+        const heldJump = action === "desktop held jump";
+        if (heldJump) {
+          act(() => handle.store.getState().requestTranscriptOrdinal(20));
+          view.rerenderWith({ transcriptJumpPending: true });
+          await waitForNavigationSettle();
+          expect(handle.store.getState().jumpTargetOrdinal).toBe(20);
+          expect(end).not.toHaveBeenCalled();
+        }
         const confirmed = { ...base, snapshotProvisionalMessageIds: [] };
         act(() => handle.store.setState({ transcriptWindow: confirmed }));
         view.rerenderWith({ transcriptWindow: confirmed });
         await waitForNavigationSettle();
+        if (heldJump) {
+          expect(handle.store.getState().jumpTargetOrdinal).toBe(20);
+          expect
+            .soft(getScrollNode().dataset.scrollMode)
+            .toBe("free-scrolling");
+          expect(end).not.toHaveBeenCalled();
+          view.unmount();
+          return;
+        }
         expect(getScrollNode().dataset.scrollMode).toBe(
           cancelled ? "free-scrolling" : "following-end",
         );

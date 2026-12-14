@@ -6973,7 +6973,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // A jump can be waiting for a cold row of its own before there is a
   // scroll command. Do not leave that request behind a saved-row retry.
   useLayoutEffect(() => {
-    if (!transcriptJumpPending || !phoneRestore) return;
+    if (!transcriptJumpPending) return;
     if (pendingHydrationRestoreAnchorIdRef.current === null) return;
     releaseParkedRow();
     pendingHydrationRestoreAnchorIdRef.current = null;
@@ -6988,7 +6988,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     activeNavigationSettleCleanupRef.current = null;
     active.cancel();
     chatTimelineRef.current?.cancelPendingScroll();
-  }, [identity, phoneRestore, releaseParkedRow, transcriptJumpPending]);
+  }, [identity, releaseParkedRow, transcriptJumpPending]);
 
   // A hold writes to the same store that renders this list. Keep it across
   // redraws of the same cold row, including while a newer tail is arriving.
@@ -7032,6 +7032,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         anchorUserScrollGenerationRef.current === navigationGeneration &&
         pendingHydrationRestoreAnchorIdRef.current === pendingAnchor &&
         restorePersistencePendingRef.current === restorePending &&
+        !pendingTranscriptJumpRef.current &&
         pendingScrollRequestLandingRef.current === null &&
         destinationIsCurrent?.() !== false;
       queueMicrotask(() => {

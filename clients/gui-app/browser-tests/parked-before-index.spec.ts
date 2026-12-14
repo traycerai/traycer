@@ -120,13 +120,22 @@ async function checkJumpLanding(
     node.scrollTop = node.scrollHeight - node.clientHeight;
     return window.__jumpLandingReview.state().readerMoves;
   });
-  await page.waitForFunction(() => {
-    const geometry = window.__chatScrollProbe.geometry();
-    return (
-      geometry !== null &&
-      geometry.scrollHeight - geometry.clientHeight - geometry.scrollTop <= 1
-    );
-  });
+  await page.waitForFunction(
+    () => {
+      const node = document.querySelector(
+        '[data-testid="chat-messages-scroll"]',
+      );
+      if (!(node instanceof HTMLElement)) return false;
+      node.scrollTop = node.scrollHeight - node.clientHeight;
+      const geometry = window.__chatScrollProbe.geometry();
+      return (
+        geometry !== null &&
+        geometry.scrollHeight - geometry.clientHeight - geometry.scrollTop <= 1
+      );
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
   const beforeLanding = await jumpState(page);
   expect(beforeLanding.reports).toEqual([]);
   expect(beforeLanding.heldOrdinal).toBe(targetOrdinal);

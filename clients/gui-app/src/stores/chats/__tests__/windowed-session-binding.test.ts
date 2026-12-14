@@ -10604,13 +10604,29 @@ describe("indexed positional turn repair", () => {
     }
   });
 
-  it.each(["named", "range"] as const)(
-    "keeps a locally extended image sibling when an unrelated image arrives in a %s serve",
-    (serve) => {
+  it.each(
+    (["named", "range"] as const).flatMap((serve) =>
+      [
+        { source: "diagram.png", canonicalSource: null, changed: false },
+        {
+          source: "my%20diagram.png",
+          canonicalSource: "my diagram.png",
+          changed: false,
+        },
+        {
+          source: "my%2520diagram.png",
+          canonicalSource: "my diagram.png",
+          changed: true,
+        },
+      ].map((image) => ({ serve, ...image })),
+    ),
+  )(
+    "reconciles an image sibling in a $serve serve ($source, referenced resolution changed=$changed)",
+    ({ serve, source, canonicalSource, changed }) => {
       const harness = createWindowedHarness();
       try {
         const continuation =
-          "Continued answer with a diagram\n\n![Diagram](diagram.png)";
+          "Continued answer with a diagram\n\n![Diagram](" + source + ")";
         const {
           afterIdle,
           blockId,
@@ -10676,10 +10692,52 @@ describe("indexed positional turn repair", () => {
         expect(before.text).toEqual(["Sibling text", continuation]);
         expect(before.proof).toBe(false);
 
+        const image =
+          canonicalSource === null
+            ? null
+            : {
+                source: "./" + source,
+                canonicalSource,
+                width: 160,
+                height: 90,
+                state: "resolved" as const,
+                attachmentHash: "a".repeat(64),
+                mediaType: "image/png" as const,
+              };
+        if (image !== null) {
+          callbacks.onBlockDelta(
+            createImageResolutionUpdatedFrame({
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              event: {
+                type: "image_resolution.updated",
+                blockId: messageId,
+                messageId,
+                turnId: assistantTurnKey(afterIdle),
+                timestamp: 200,
+                entry: image,
+              },
+            }),
+          );
+          expect(
+            store.getState().transcriptWindow.records.messages.get(messageId)
+              ?.record,
+          ).toMatchObject({ imageResolutions: [image] });
+        }
         const unrelated = "A second image\n\n![Graph](other.png)";
         const secondBody = {
           ...short,
           imageResolutions: [
+            ...(image === null
+              ? []
+              : [
+                  {
+                    ...image,
+                    attachmentHash: changed
+                      ? "c".repeat(64)
+                      : image.attachmentHash,
+                  },
+                ]),
             {
               source: "other.png",
               canonicalSource: "other.png",
@@ -10710,13 +10768,20 @@ describe("indexed positional turn repair", () => {
           reader.messageId,
           rowId,
         );
-        expect(seated.text?.join("\n")).toContain(unrelated);
+        expect(
+          store.getState().transcriptWindow.records.messages.get(messageId)
+            ?.record,
+        ).toMatchObject({ imageResolutions: secondBody.imageResolutions });
+        expect(seated.text).toEqual([
+          "Sibling text",
+          changed ? "Continued" : continuation,
+          unrelated,
+        ]);
         expect(seated.interviews).toEqual([
           { outcome: null, status: "streaming" },
           { outcome: "answered", status: "completed" },
         ]);
         expect(seated.proof).toBe(false);
-        expect(seated.text?.join("\n")).toContain(continuation);
       } finally {
         harness.handle.dispose();
       }
