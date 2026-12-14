@@ -20,15 +20,16 @@ const ViewEyeSlotContext = createContext<HTMLElement | null>(null);
 /**
  * The eye's place at the right end of a row: everything the row's left group
  * leaves free, the eye right-aligned in it. Its width is the row's less the
- * left group's, never the eye's: the eye at rest is its smallest content, so
- * opening the eye's words inside it moves nothing on its left.
+ * left group's, never the eye's open words: it is never narrower than the eye
+ * at rest, its smallest content, so the left group gives way before the eye
+ * does, and opening the eye's words inside it moves nothing on its left.
  */
 export function ViewEyeSlot(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   return (
-    <div ref={setSlot} className="flex min-w-0 flex-1 items-center justify-end">
+    <div ref={setSlot} className="flex flex-1 items-center justify-end">
       <ViewEyeSlotContext value={slot}>{props.children}</ViewEyeSlotContext>
     </div>
   );
@@ -49,30 +50,31 @@ export function viewEyeWordsFit(input: {
 
 /**
  * Whether the eye drawn in a `ViewEyeSlot` has room to open to its words,
- * measured when the slot changes width and when the words change, never on
- * the pointer's moves. `eye` is the button and `words` the part of it that
- * opens, which clips the words' full width. Outside a slot nothing beside the
- * eye can move, and its words always open.
+ * measured when the slot or the words change size (a narrower pane, another
+ * font), never on the pointer's moves. `eye` is the button, `opening` the part
+ * of it that opens and clips the words, and `words` the words at full width.
+ * Outside a slot nothing beside the eye can move, and its words always open.
  */
 export function useViewEyeWordsFit(
   eye: RefObject<HTMLElement | null>,
+  opening: RefObject<HTMLElement | null>,
   words: RefObject<HTMLElement | null>,
-  wordsText: string,
 ): boolean {
   const slot = use(ViewEyeSlotContext);
   // `null` until the slot is first measured: the first answer has no open
   // words to keep.
   const [fit, setFit] = useState<boolean | null>(null);
   useLayoutEffect(() => {
-    if (slot === null) return;
+    const label = words.current;
+    if (slot === null || label === null) return;
     const measure = (): void => {
       const button = eye.current;
-      const opening = words.current;
-      if (button === null || opening === null) return;
+      const open = opening.current;
+      if (button === null || open === null) return;
       // The eye at rest: its width less whatever of the words is open now.
-      const rest = button.offsetWidth - opening.offsetWidth;
+      const rest = button.offsetWidth - open.offsetWidth;
       const free = slot.clientWidth - rest;
-      const full = opening.scrollWidth;
+      const full = label.offsetWidth;
       setFit((before) =>
         viewEyeWordsFit({ free, words: full, fitBefore: before === true }),
       );
@@ -80,9 +82,10 @@ export function useViewEyeWordsFit(
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(slot);
+    observer.observe(label);
     return () => {
       observer.disconnect();
     };
-  }, [slot, eye, words, wordsText]);
+  }, [slot, eye, opening, words]);
   return fit ?? true;
 }
