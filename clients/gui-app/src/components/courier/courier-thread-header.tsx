@@ -72,14 +72,13 @@ export function CourierThreadHeader(props: {
       threadHeaderFacts(s, { chatId, sessionHostId, owner }, titleOwner),
     ),
   );
-  const anchorSource = {
+  const anchorText = useThreadAnchorText({
     taskId,
     botChatId: facts?.botChatId ?? chatId,
     botHostId: facts?.botHostId ?? null,
     anchorMessageId: facts?.anchorMessageId ?? null,
-  };
-  const anchorText = useThreadAnchorText(anchorSource);
-  const start = useThreadStart({ ...anchorSource, chatId });
+  });
+  const start = useThreadStart({ taskId, chatId });
   if (facts === null) return null;
   const vendorUrl = facts.external?.url ?? null;
   return (
@@ -87,7 +86,9 @@ export function CourierThreadHeader(props: {
       data-testid="courier-thread-header"
       // On touch its buttons, 28px tall, get a finger-sized hit area.
       data-mobile-shell-touch-scope=""
-      className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border px-4 py-2 text-ui-sm"
+      // A container, so the deleted-message notice takes a row of its own
+      // on a narrow tile instead of being squeezed beside a long name.
+      className="@container/thread-header flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-4 py-2 text-ui-sm"
     >
       <Button
         type="button"
@@ -129,7 +130,7 @@ export function CourierThreadHeader(props: {
         vendorUrl={vendorUrl}
       />
       {start === "removed" ? (
-        <span className="min-w-0 shrink truncate text-muted-foreground">
+        <span className="basis-full text-muted-foreground @md/thread-header:basis-auto @md/thread-header:shrink-0">
           Started from a deleted message
         </span>
       ) : null}

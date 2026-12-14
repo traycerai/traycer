@@ -45,7 +45,7 @@ export function CourierThreadStart(props: {
     anchorMessageId: facts?.anchorMessageId ?? null,
   };
   const anchorText = useThreadAnchorText(anchorSource);
-  const start = useThreadStart({ ...anchorSource, chatId: props.chatId });
+  const start = useThreadStart({ taskId: props.taskId, chatId: props.chatId });
   if (facts === null) return null;
   if (facts.anchorMessageId === null && !props.hasMessages) {
     return (
