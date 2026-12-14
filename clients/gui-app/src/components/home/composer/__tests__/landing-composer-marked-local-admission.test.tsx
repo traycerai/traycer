@@ -133,6 +133,7 @@ type AwaitedEvent =
   | "owner-answer"
   | "admission-settled"
   | "deadline-terminal"
+  | "create-dispatched"
   | "owner-query-reset"
   | "delivery-recorded"
   | "runtime-idle"
@@ -174,6 +175,7 @@ interface AdmissionFixture {
   readonly writePress: Promise<WritePress>;
   readonly deadline: Promise<LandingSendDeadline>;
   readonly deadlineTerminal: Promise<void>;
+  readonly createDispatched: Promise<void>;
   readonly queryClient: NonNullable<typeof host.composerQueryClient>;
   readonly queryKey: readonly unknown[];
   readonly dispose: () => Promise<void>;
@@ -568,8 +570,8 @@ async function makeAdmissionFixture(
       (startedAt) => {
         const deadline = startDeadline(startedAt);
         activeDeadline = deadline;
-        const stop = deadline.stopIfUntransferred.bind(deadline);
-        vi.spyOn(deadline, "stopIfUntransferred").mockImplementation(() => {
+        const stop = deadline.stop.bind(deadline);
+        vi.spyOn(deadline, "stop").mockImplementation(() => {
           stop();
           deadlineTerminal.resolve();
         });
@@ -597,10 +599,12 @@ async function makeAdmissionFixture(
       submitting = state.isSubmitting;
     });
     let createCalled = false;
+    const createDispatched = Promise.withResolvers<void>();
     createEpic.mockImplementation(() => {
       if (createCalled) duplicateActivity();
       createCalled = true;
       phase("create-dispatched");
+      createDispatched.resolve();
       return createAnswer.promise;
     });
     finishCreate = async () => {
@@ -697,6 +701,7 @@ async function makeAdmissionFixture(
       writePress: capturedWritePress.promise,
       deadline: deadlineStarted.promise,
       deadlineTerminal: deadlineTerminal.promise,
+      createDispatched: createDispatched.promise,
       queryClient,
       queryKey,
       dispose,
@@ -1061,6 +1066,7 @@ describe("a marked local task admitted before Send", () => {
       await fixture.wait("admission-settled", fixture.admissionSettled);
       await fixture.wait("owner-query-reset", reset);
       await fixture.wait("deadline-terminal", fixture.deadlineTerminal);
+      await fixture.wait("create-dispatched", fixture.createDispatched);
       expect({
         mutationCalls: createEpic.mock.calls.length,
         mockDispatchCount: host.createDispatchHostIds.length,

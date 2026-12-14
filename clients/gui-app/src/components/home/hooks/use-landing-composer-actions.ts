@@ -282,7 +282,6 @@ export interface LandingComposerSubmitArgs {
    * closing first). `null` where the caller does not wait on it.
    */
   readonly settled: ((dispatched: boolean) => void) | null;
-  readonly deadline?: LandingSendDeadline | null;
   /** The exact staged invocation, checked until its create is issued. */
   readonly stagedCurrent?: (() => boolean) | undefined;
   readonly stagedIssueCurrent?: (() => boolean) | undefined;
@@ -1232,11 +1231,9 @@ export function useLandingComposerActions(
         };
 
         const ownsDeadline = landingSendHasDeadline(initialMessage !== null);
-        // A press that brought its own deadline keeps it; otherwise one starts here if owned.
-        const deadlineForSend = (): LandingSendDeadline | null =>
-          args.deadline ??
-          (ownsDeadline ? startLandingSendDeadline(now) : null);
-        const deadline = deadlineForSend();
+        // The deadline starts once the create's content is final, after any
+        // upload, and only for a desktop first message, as main stamps it.
+        const deadline = ownsDeadline ? startLandingSendDeadline(now) : null;
         const desktopClearRequired =
           desktopLandingSends() || accountPreferencesServedByMainProcess();
         const repairSignal =
@@ -1503,7 +1500,6 @@ export function useLandingComposerActions(
               stopUnissued(null);
               return;
             }
-            if (ownsDeadline) deadline?.transfer();
             if (!runtime.markCreateStarted(attempt)) {
               stopUnissued(null);
               return;
@@ -2229,8 +2225,6 @@ export function useLandingComposerActions(
       if (normalized.changed) {
         runtime.setSnapshot(editorContent, runtime.store.getState().selection);
       }
-      const deadline = args.deadline;
-      let stopWatchingDeadline = (): void => {};
       let releaseAttemptUpload = (): void => {};
       const desktopAtPress =
         desktopLandingSends() || accountPreferencesServedByMainProcess();
@@ -2238,7 +2232,6 @@ export function useLandingComposerActions(
       const attempt = runtime.startSubmission(
         captureSubmissionPlacement(draftId),
         (dispatched) => {
-          stopWatchingDeadline();
           if (!dispatched) releaseAttemptUpload();
           args.settled?.(dispatched);
         },
@@ -2250,11 +2243,6 @@ export function useLandingComposerActions(
           setAttachmentUpload(null);
         }
       };
-      stopWatchingDeadline = watchSubmissionDeadline(
-        deadline,
-        runtime,
-        attempt,
-      );
       if (!runtime.ownsAttempt(attempt)) return true;
       const exactArgs = { ...args, draftId, originalEpoch, desktopAtPress };
 
@@ -3503,27 +3491,6 @@ function continueWithOwner({
       if (runtime.ownsAttempt(attempt)) stop();
     },
   );
-}
-
-function watchSubmissionDeadline(
-  deadline: LandingSendDeadline | null | undefined,
-  runtime: DraftRuntime,
-  attempt: DraftSubmissionAttempt,
-): () => void {
-  if (deadline === null || deadline === undefined) return () => {};
-  const expire = (): void => {
-    if (
-      !runtime.ownsAttempt(attempt) ||
-      attempt.createStarted ||
-      attempt.abortController.signal.aborted
-    )
-      return;
-    attempt.abortController.abort();
-    draftRuntimeRegistry.complete(attempt);
-  };
-  deadline.signal.addEventListener("abort", expire, { once: true });
-  if (deadline.signal.aborted) expire();
-  return () => deadline.signal.removeEventListener("abort", expire);
 }
 
 /**

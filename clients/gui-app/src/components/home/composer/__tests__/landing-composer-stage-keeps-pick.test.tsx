@@ -2243,7 +2243,7 @@ describe("a staged Send Again uses the press deadline", () => {
 });
 
 describe("a real composer Send deadline during by-hash image preparation", () => {
-  it("expires with image bytes pending, then lets a retry use all freed host upload slots", async ({
+  it("keeps a Send whose image bytes outlast its deadline, and creates once they arrive", async ({
     signal,
   }) => {
     host.harnesses = {
@@ -2306,11 +2306,14 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
     installFreshIndexedDb();
     const imageHashes: string[] = [];
     const imageSizes: number[] = [];
+    const bytesByHash = new Map<string, Uint8Array<ArrayBuffer>>();
     for (let index = 0; index < 3; index += 1) {
       const bytes = new Uint8Array([index + 1, 7, 9, 11]);
       const write = landingImageStore.startImageWrite();
-      imageHashes.push(await write.put(bytes));
+      const hash = await write.put(bytes);
+      imageHashes.push(hash);
       imageSizes.push(bytes.byteLength);
+      bytesByHash.set(hash, bytes);
       write.end();
     }
     const imageContent: JsonContent = {
@@ -2379,19 +2382,12 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
     );
     const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
     if (runtime === null) throw new Error("expected the live draft runtime");
-    let sawFirstAttempt = false;
-    const firstAttemptIdle = Promise.withResolvers<void>();
-    const unsubscribeFirstAttempt = runtime.store.subscribe((state) => {
-      if (state.isSubmitting) sawFirstAttempt = true;
-      else if (sawFirstAttempt) firstAttemptIdle.resolve();
-    });
-    actionTestDisposers.add(unsubscribeFirstAttempt);
 
     const reads = Array.from({ length: 3 }, () => ({
       started: Promise.withResolvers<void>(),
       bytes: Promise.withResolvers<Uint8Array<ArrayBuffer>>(),
+      hash: "",
     }));
-    const heldReadCompletions: Array<Promise<Uint8Array<ArrayBuffer>>> = [];
     let readCount = 0;
     const readImageBytes = landingImageStore.getImageBytes;
     const readSpy = vi
@@ -2401,10 +2397,9 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
         readCount += 1;
         if (index >= reads.length) return readImageBytes(hash);
         const held = reads[index];
+        held.hash = hash;
         held.started.resolve();
-        const completion = held.bytes.promise;
-        heldReadCompletions.push(completion);
-        return completion;
+        return held.bytes.promise;
       });
 
     try {
@@ -2424,28 +2419,20 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
           ),
       ).toEqual([]);
 
+      // The Send's deadline starts at its create, once its content is final:
+      // reads that outlast it do not end the Send.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
       });
       vi.useRealTimers();
-      await firstAttemptIdle.promise;
-      expect(runtime.store.getState().isSubmitting).toBe(false);
-      expect(draftBlobUploadsInFlight(account.hostId)).toBe(0);
-      expect(actions.current.attachmentUpload).toBeNull();
-      expect(screen.getByTestId("composer-host-notice").textContent).toContain(
-        "Message not sent. Try again.",
-      );
-      expect(
-        account
-          .sent()
-          .filter(
-            ({ method }) =>
-              method === "drafts.putBlob" || method === "epic.create",
-          ),
-      ).toEqual([]);
+      expect(runtime.store.getState().isSubmitting).toBe(true);
+      expect(screen.queryByTestId("composer-host-notice")).toBeNull();
 
-      expect(sendButton.disabled).toBe(false);
-      fireEvent.click(sendButton);
+      for (const read of reads) {
+        const bytes = bytesByHash.get(read.hash);
+        if (bytes === undefined) throw new Error("expected a held image read");
+        read.bytes.resolve(bytes);
+      }
       await waitFor(() => expect(uploads).toBe(3));
       await waitFor(() =>
         expect(
@@ -2453,20 +2440,7 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
         ).toHaveLength(1),
       );
       await waitFor(() => expect(draftById(draftId)).toBeUndefined());
-      await waitFor(() =>
-        expect(runtime.store.getState().isSubmitting).toBe(false),
-      );
-      for (const read of reads)
-        read.bytes.resolve(new Uint8Array([1, 7, 9, 11]));
-      await Promise.all(heldReadCompletions);
-      expect(draftBlobUploadsInFlight(account.hostId)).toBe(0);
-      expect(
-        account.sent().filter(({ method }) => method === "drafts.putBlob"),
-      ).toHaveLength(3);
-      expect(
-        account.sent().filter(({ method }) => method === "epic.create"),
-      ).toHaveLength(1);
-      expect(draftById(draftId)).toBeUndefined();
+      expect(screen.queryByTestId("composer-host-notice")).toBeNull();
     } finally {
       for (const read of reads)
         read.bytes.resolve(new Uint8Array([1, 7, 9, 11]));
