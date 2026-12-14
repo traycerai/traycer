@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
@@ -78,7 +79,7 @@ export function pendingRemovalSummary(
   const parts = [label];
   if (waiting.length > 1) parts.push(`waiting for ${waiting.length} hosts`);
   if (waiting.length === 1) parts.push(`waiting for ${nameOf(waiting[0])}`);
-  const offText = offHostsText(off);
+  const offText = offHostsText(off, waiting.length > 0);
   if (offText !== null) parts.push(offText);
   return parts.join(" · ");
 }
@@ -195,7 +196,7 @@ async function singleSecretDetails(
     versions?.removal ?? null,
     removed?.removal ?? null,
   );
-  const offHosts = cachedOffHostIds(context);
+  const offHosts = cachedOffHostIds(context.queryClient);
   return {
     title,
     status: {
@@ -281,13 +282,13 @@ function cachedSandboxIds(
  * The hosts the viewer's registry last read off. Nothing is read for it: an
  * unread registry leaves every owed host waited on, as before.
  */
-function cachedOffHostIds(
-  context: DetailsProviderContext,
+export function cachedOffHostIds(
+  queryClient: QueryClient,
 ): ReadonlySet<string> {
   const viewerId = useAuthStore.getState().contextMetadata?.userId ?? null;
   // Read each query's own state: the key holds the AuthService, whose hash
   // is not stable enough to look the same query up again by key.
-  const registry = context.queryClient
+  const registry = queryClient
     .getQueryCache()
     .findAll({ queryKey: authQueryKeys.registeredHostsAll() })
     .flatMap((query) => {
@@ -336,7 +337,7 @@ export async function loadSecretDetails(
         subject,
         list,
         status.hosts,
-        cachedOffHostIds(context),
+        cachedOffHostIds(context.queryClient),
       ),
     },
   };

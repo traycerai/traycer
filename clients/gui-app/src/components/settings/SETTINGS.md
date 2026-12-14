@@ -1189,7 +1189,12 @@ read Personal's secrets." with Retry, never the empty state. A team's empty
 state reads "Values and logins Acme's agents use, on its sandboxes without being
 seen." A removed secret keeps a row until it is destroyed (`list@1.1`'s
 `removed`): "Removing · no longer usable · waiting for dev-box to delete its
-copy · Retry", or "waiting for 2 hosts to delete their copies". A failed cleanup
+copy · Retry", or "waiting for 2 hosts to delete their copies". An owed host
+that is off (a suspended or stopped sandbox, or a computer the registry reads
+offline) is counted apart and not waited on: "… · 35 that are off delete theirs
+when they next start", "35 that are off delete their copies when they next
+start" when every owed host is off (then with no Retry, which starts nothing),
+or "1 that is off deletes its copy when it next starts". A failed cleanup
 reads "dev-box couldn't delete its copy". Retry on the row, Secrets Details and
 the single-secret drawer uses Remove again on the current version. While host
 cleanup is pending, it publishes a revision-only delta to retry failed host work
@@ -1201,7 +1206,8 @@ on 2 hosts" (or "Not applied on dev-box", "Applying on dev-box…"), counting an
 listing only the hosts the page's cached `environment.host.list` calls a
 sandbox; while that list is not loaded or its read failed, the drawer shows no
 count and no host rows, only its secrets. A removal under way reads "Cleanup
-requested · waiting for dev-box · Retry". A Details
+requested · waiting for dev-box · Retry", with the same part for hosts that
+are off. A Details
 that cannot load reads "Couldn't load details." with Retry. **Add a secret**
 offers API key and database login, with "Provider keys are set on each
 provider's page, under Providers." where Providers opens that page

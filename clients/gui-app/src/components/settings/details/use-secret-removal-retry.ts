@@ -17,18 +17,22 @@ import {
 } from "@/lib/query-keys/settings-details-query-keys";
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 import { removalWithFailures } from "@/components/settings/secrets/secret-removal-lines";
+import { cachedOffHostIds } from "@/components/settings/details/secret-details-status";
 import type { DetailsSubject } from "@/lib/settings-details-entry";
 
 /** Pending host copies only: broker cleanup slots are not hosts. */
+/** The owed hosts that are running; a host that is off is not waited on. */
 function waitingHosts(
   removal: EnvironmentSecretRemoval | null,
+  offHosts: ReadonlySet<string>,
 ): Map<string, string> {
   const hosts = new Map<string, string>();
   for (const target of removal?.targets ?? []) {
     if (
       target.target === "host" &&
       target.state === "requested" &&
-      target.hostId !== null
+      target.hostId !== null &&
+      !offHosts.has(target.hostId)
     ) {
       hosts.set(target.hostId, target.hostName || "a host");
     }
@@ -89,7 +93,10 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
       // The button may have rendered before the completion reached its list.
       // A fresh terminal answer is authoritative and must never re-run Remove.
       if (versions.removal?.outcome === "destroyed") return null;
-      const before = waitingHosts(versions.removal);
+      const before = waitingHosts(
+        versions.removal,
+        cachedOffHostIds(queryClient),
+      );
       const current = versions.versions.find((version) => version.current);
       if (current === undefined) {
         throw new Error("There is no current version to remove.");
@@ -120,7 +127,10 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
         return null;
       if (hasKnownCleanupFailure(queryClient, subject, after.removal))
         return null;
-      const waiting = waitingHosts(after.removal);
+      const waiting = waitingHosts(
+        after.removal,
+        cachedOffHostIds(queryClient),
+      );
       if (
         waiting.size === 0 ||
         waiting.size !== before.size ||
