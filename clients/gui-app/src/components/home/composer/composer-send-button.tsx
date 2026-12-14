@@ -28,8 +28,6 @@ interface ComposerSendButtonProps {
   disabledHint: string | null;
 }
 
-type ComposerButtonAction = "send" | "stop";
-
 const BUTTON_CLASS_NAME =
   "size-8 rounded-full disabled:bg-foreground/8 disabled:text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:bg-foreground/8 aria-disabled:text-muted-foreground aria-disabled:hover:bg-foreground/8";
 
@@ -116,42 +114,22 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   // sent - the turn is stopping, an approval is pending, an attachment is
   // still being prepared - Stop shows, as it does on desktop, so Stop is never
   // out of reach during a turn.
-  const action: ComposerButtonAction =
+  const showsSend =
     activeTurnStatus === null ||
-    (phone && activeTurnStatus !== "stopping" && canSubmit)
-      ? "send"
-      : "stop";
+    (phone && activeTurnStatus !== "stopping" && canSubmit);
   const stopHeldNow = useSyncExternalStore(
     subscribeStopHold,
     readStopHold,
     readStopHold,
   );
-  // The action a pointer press went down on. The button can change under the
-  // finger - a send empties the draft, the model resolves, a clear lands - and
-  // the press must then do nothing rather than the other action. A keyboard
-  // activation (`detail` 0), or a click no press went down for, does what is
-  // shown.
-  const pressStartedOn = useRef<ComposerButtonAction | null>(null);
-  const pressMatches = (
-    event: MouseEvent<HTMLButtonElement>,
-    pressed: ComposerButtonAction,
-  ): boolean => {
-    const started = pressStartedOn.current;
-    pressStartedOn.current = null;
-    return event.detail === 0 || started === null || started === pressed;
-  };
   const touchSlop = phone && activeTurnStatus !== null;
 
   const button =
-    action === "stop" && activeTurnStatus !== null ? (
+    !showsSend && activeTurnStatus !== null ? (
       <StopButton
         activeTurnStatus={activeTurnStatus}
         disabled={(phone && stopHeldNow) || stopDisabled || onStopTurn === null}
-        onPressStart={() => {
-          pressStartedOn.current = "stop";
-        }}
-        onPress={(event) => {
-          if (!pressMatches(event, "stop")) return;
+        onPress={() => {
           onStopTurn?.();
         }}
         touchSlop={touchSlop}
@@ -160,11 +138,7 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
       <SendButton
         canSubmit={canSubmit}
         attachmentPending={attachmentPending}
-        onPressStart={() => {
-          pressStartedOn.current = "send";
-        }}
-        onPress={(event) => {
-          if (!pressMatches(event, "send")) return;
+        onPress={() => {
           onSubmit();
           if (phone) holdStopAfterSend();
         }}
@@ -179,11 +153,40 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
 
 export const ComposerSendButton = memo(ComposerSendButtonImpl);
 
+/**
+ * A pointer click acts only if its pointer-down landed on THIS mounted button
+ * while it was enabled. Send and Stop are separate buttons, so the button under
+ * a finger can be swapped mid-press (a send empties the draft, a clear lands,
+ * the model resolves), remounted (a queued-message edit starts or ends), or
+ * enabled only after the press began (Stop's hold runs out); each such press
+ * does nothing rather than the action it was not aimed at. A keyboard
+ * activation (`detail` 0) has no press and acts on what is shown.
+ */
+function usePressGuard(
+  enabled: boolean,
+  onPress: () => void,
+): {
+  readonly onPointerDown: () => void;
+  readonly onClick: (event: MouseEvent<HTMLButtonElement>) => void;
+} {
+  const pressedHere = useRef(false);
+  return {
+    onPointerDown: () => {
+      pressedHere.current = enabled;
+    },
+    onClick: (event) => {
+      const pressed = pressedHere.current;
+      pressedHere.current = false;
+      if (event.detail !== 0 && !pressed) return;
+      onPress();
+    },
+  };
+}
+
 interface SendButtonProps {
   canSubmit: boolean;
   attachmentPending: boolean;
-  onPressStart: () => void;
-  onPress: (event: MouseEvent<HTMLButtonElement>) => void;
+  onPress: () => void;
   disabledHint: string | null;
   /** True while a turn runs and a press queues rather than sends. */
   queueing: boolean;
@@ -195,7 +198,6 @@ function SendButton(props: SendButtonProps) {
   const {
     canSubmit,
     attachmentPending,
-    onPressStart,
     onPress,
     disabledHint,
     queueing,
@@ -208,6 +210,7 @@ function SendButton(props: SendButtonProps) {
   // the real `disabled` attribute and the native title.
   const hintActive = disabledHint !== null;
   const label = queueing ? "Queue" : "Send";
+  const press = usePressGuard(hintActive ? false : canSubmit, onPress);
 
   const button = (
     <TooltipWrapper
@@ -223,8 +226,8 @@ function SendButton(props: SendButtonProps) {
           type="button"
           size="icon"
           data-open-send=""
-          onPointerDown={onPressStart}
-          onClick={hintActive ? undefined : onPress}
+          onPointerDown={press.onPointerDown}
+          onClick={hintActive ? undefined : press.onClick}
           disabled={hintActive ? false : !canSubmit}
           aria-disabled={hintActive || undefined}
           aria-label={label}
@@ -254,16 +257,15 @@ function SendButton(props: SendButtonProps) {
 interface StopButtonProps {
   activeTurnStatus: ChatActiveTurn["status"];
   disabled: boolean;
-  onPressStart: () => void;
-  onPress: (event: MouseEvent<HTMLButtonElement>) => void;
+  onPress: () => void;
   /** Widen the hit area to 44px - only where the row leaves room for it. */
   touchSlop: boolean;
 }
 
 function StopButton(props: StopButtonProps) {
-  const { activeTurnStatus, disabled, onPressStart, onPress, touchSlop } =
-    props;
+  const { activeTurnStatus, disabled, onPress, touchSlop } = props;
   const label = activeTurnStatus === "stopping" ? "Stopping" : "Stop";
+  const press = usePressGuard(!disabled, onPress);
   return (
     <TooltipWrapper
       label="Stop assistant turn"
@@ -275,8 +277,8 @@ function StopButton(props: StopButtonProps) {
         <Button
           type="button"
           size="icon"
-          onPointerDown={onPressStart}
-          onClick={onPress}
+          onPointerDown={press.onPointerDown}
+          onClick={press.onClick}
           disabled={disabled}
           aria-label={label}
           data-testid="chat-stop-button"
