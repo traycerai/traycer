@@ -61,11 +61,12 @@ export interface OpenSettingsOpts {
 }
 
 /**
- * Select the Settings route the caller should open. The navigation controller
- * materializes the system tab after recording its rollback snapshot. Resolution order:
+ * Select the Settings section the caller should open. The navigation
+ * controller opens it: the modal on a window wider than a phone, the Settings
+ * page (the system tab) on a phone. Resolution order:
  *  1. `opts.subSection` - explicit target wins.
  *  2. `opts.resetToGeneral` - snap to `/settings/general`.
- *  3. Existing `lastPath` - focus the tab where it left off.
+ *  3. The phone's Settings page's `lastPath` - where it left off.
  *  4. Default `/settings/general`.
  */
 export function resolveSettingsTabIntent(

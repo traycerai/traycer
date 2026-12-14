@@ -36,6 +36,11 @@ import {
 } from "@/stores/notifications/app-local-notifications-store";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -973,6 +978,9 @@ const ACTIVE_TAB_CASES: ReadonlyArray<ActiveTabCase> = [
     kind: "settings",
     pane: "surface",
     open: () => {
+      // The Settings tab is the phone's Settings; a wider window shows the
+      // modal and clicking the tab would close it.
+      setWindowWidth(PHONE_WIDTH);
       ensureSettingsTab({ subSection: null, resetToGeneral: true });
       return { path: "/settings/general", testId: "tab-settings-settings" };
     },
@@ -1092,6 +1100,7 @@ describe("<TabStrip />", () => {
 
   afterEach(() => {
     cleanup();
+    restoreWindowWidth();
     // Module-scope store: a staged status outlives this file in the worker.
     useAuthStore.setState({ status: "signed-out" });
     queryClient.clear();
@@ -3482,6 +3491,7 @@ describe("<TabStrip />", () => {
   });
 
   it("falls back to Settings general when a persisted Settings path is stale", async () => {
+    setWindowWidth(PHONE_WIDTH);
     useTabsStore.getState().openSystemTab({
       kind: "settings",
       name: "Settings",
@@ -3502,11 +3512,6 @@ describe("<TabStrip />", () => {
       .getState()
       .openEpicTab("epic-current", "Current Epic");
     useTabsStore.getState().openSystemTab({
-      kind: "settings",
-      name: "Settings",
-      lastPath: "/settings/general",
-    });
-    useTabsStore.getState().openSystemTab({
       kind: "history",
       name: "History",
       lastPath: "/epics",
@@ -3517,23 +3522,6 @@ describe("<TabStrip />", () => {
     render(<RouterProvider router={router} />);
     await screen.findByTestId(`tab-epic-${epicTabId}`);
 
-    fireEvent.click(screen.getByTestId("tab-settings-settings"));
-    await flushNav();
-    expect(router.state.location.pathname).toBe("/settings/general");
-
-    await router.navigate({
-      to: "/epics/$epicId/$tabId",
-      params: { epicId: "epic-current", tabId: epicTabId },
-      search: {
-        focusedAt: undefined,
-        focusArtifactId: undefined,
-        focusAgentPublicId: undefined,
-        focusThreadId: undefined,
-        migrationSource: undefined,
-        focusPaneId: undefined,
-        focusTileInstanceId: undefined,
-      },
-    });
     fireEvent.click(screen.getByTestId("tab-history-history"));
     await flushNav();
     expect(router.state.location.pathname).toBe("/epics");

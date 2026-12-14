@@ -46,10 +46,15 @@ SettingsLayout
         └── UsageSettingsPanel
 ```
 
-Settings is also presented as a **modal** via `settings-modal-content.tsx`,
-which maps each `SettingsSectionId` to its panel in a `switch`. A new section
-must be added in BOTH places - the route file under `src/routes/` AND the modal
-`switch` - or the modal renders a blank pane for that section.
+On a window wider than a phone, Settings is presented ONLY as a **modal** via
+`settings-modal-content.tsx`, which maps each `SettingsSectionId` to its panel
+in a `switch`. It has no "Open as tab": a `/settings/<section>` route reached
+on a wide window (a deep link, a restored route, a window widened past the
+phone width) becomes the modal on that section over the page beneath
+(`showSettingsModal` in `lib/tab-navigation.ts`). The routes are the phone's
+Settings page. A new section must be added in BOTH places - the route file
+under `src/routes/` AND the modal `switch` - or the modal renders a blank pane
+for that section.
 
 Five other places enumerate section ids, and four of them fail loudly when one
 is missed. `settings-modal-content.tsx`, `stores/tabs/kinds/settings.tsx`
@@ -532,12 +537,7 @@ is pending — deferred one tick and cancelled by the watcher's next mount.
 React's development double-mount unmounts and remounts synchronously, so its
 clear never runs and a request armed just before the panel existed (the
 phone's section list navigating into it) survives; a real unmount has nothing
-to cancel it. One close is not an abandonment: promoting the modal into the
-settings tab. The modal surface calls the settings overlay's
-`prepareForPromotion` first, which marks a handoff in the store; the closing
-watcher then leaves the request alone, and the next watcher to mount — the
-tab's, which mounts lazily, after any deferred clear would have run — ends the
-handoff and reveals it.
+to cancel it.
 
 An anchored row's scroll is done by hand on the row's **nearest scrolling
 ancestor**, not on the surface's pane: a fill-height panel such as Agent
@@ -569,9 +569,8 @@ The **route** presentation collapses to a drill-down below the 768px
 (`SettingsSidebar` with `variant="mobile-list"` - the index no longer
 redirects on phones), tapping a section navigates to its existing route
 full-screen, and `settings-layout.tsx` shows a back-to-list header instead of
-the rail. Desktop keeps the exact two-pane shell; the **modal** presentation
-is deliberately unchanged internally (it always renders the rail variant) and
-simply never opens on phones: `openSettings` in
+the rail. Wider windows show only the **modal**, which always renders the rail
+variant and never opens on phones: `openSettings` in
 `src/stores/tabs/use-system-tab-modal.ts` - the single funnel for every modal
 entry point (user menu, deep-links, the palette/keybinding bridge) - gates on
 `isMobileViewport()` and navigates to the full-page route instead
@@ -816,8 +815,8 @@ name, endpoint route and active byte counters inline with wrapping rows.
 - `src/providers/settings-density-context.ts` `SettingsDensityContext` /
   `useSettingsDensity()` - `"compact" | "relaxed"`, default `"relaxed"`.
   `settings-modal-content.tsx` provides `"compact"` for the modal overlay
-  (`PromotableModalFrame` hard-caps its content at `80vh`); the promoted-tab
-  route path never provides it, so it stays `"relaxed"` by default. A discrete
+  (`PromotableModalFrame` hard-caps its content at `80vh`); the phone's
+  Settings page never provides it, so it stays `"relaxed"` by default. A discrete
   signal from the two known entry points, not a measured container query -
   the overlay's height ceiling is architectural, not something that varies
   continuously with window size. `SettingsPanelShell` and `SettingsRow` read
@@ -5020,27 +5019,26 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       nothing outside Settings reads it. It is keyed by the signed-in viewer
       only: the partition applies on every read, so no frame shows one account
       another's edit, and on every write.
-      - Settings is one instance per window, the modal or the Settings tab
-        and never both. No component lives as long as it does, which is why
-        the edit is a store. Everything below replaces the page and keeps the
-        edit and the drafts already taken:
+      - Settings is one instance per window: the modal on a wide window, the
+        Settings page on a phone, never both. No component lives as long as
+        it does, which is why the edit is a store. Everything below replaces
+        the page and keeps the edit and the drafts already taken:
         - leaving Permissions for another section, as Judge's own "Open
           Providers" link does
         - the theme editor (Appearance ▸ Create theme), which flips the
           modal to non-modal, and Radix remounts the modal's content
-        - "Open as tab", which replaces the modal's body with the tab's
-        - the strip evicting a hidden Settings tab and rebuilding it
+        - widening a window past the phone width, which turns the phone's
+          Settings page into the modal
+        - the strip evicting a hidden Settings page and rebuilding it
           (`durableState: reconstruct`)
       - Only an actual close resets it. `SystemTabModalHost`, always mounted,
         observes "Settings open": the modal shows Settings, or the Settings
-        tab exists. The reset fires on the transition to closed
-        (`useRulesEditLifetime`), so closing the modal, closing the tab, and
-        switching the modal to History all reset it.
-      - A promotion is not a close. The Settings overlay's
-        `prepareForPromotion` sets a handoff flag, and no reset fires while
-        it is set, even for a frame between the modal closing and the tab
-        arriving. The flag clears when Settings next reads as open, in
-        particular when the tab appears. Discard resets the text as before.
+        page exists. The reset fires on the transition to closed
+        (`useRulesEditLifetime`), so closing the modal, closing the page, and
+        switching the modal to History all reset it. A Settings page a wide
+        window restored is removed once the app is up, so it cannot keep
+        Settings reading as open behind a closed modal. Discard resets the
+        text as before.
       - A switch of machine re-keys the editor under the gate. The new mount
         resumes from the stored copy and re-takes its opening read on the
         machine now showing. The unreadable and stale banners then govern

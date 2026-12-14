@@ -12,6 +12,12 @@ import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { useTitleBarDragSuppression } from "@/stores/layout/title-bar-drag-store";
 
+interface PromotableModalPromote {
+  readonly ariaLabel: string;
+  readonly testId: string;
+  readonly onPromote: () => void;
+}
+
 interface PromotableModalFrameProps {
   readonly icon: ReactNode;
   readonly title: string;
@@ -21,10 +27,9 @@ interface PromotableModalFrameProps {
   readonly dataAttributes: Record<string, string>;
   /** Controls the body places in the title bar, before Promote and Close; `null` for none. */
   readonly headerActions: ReactNode;
-  readonly promoteAriaLabel: string;
-  readonly promoteTestId: string;
+  /** The title bar's "Open as tab" button; `null` for a surface that is only a modal. */
+  readonly promote: PromotableModalPromote | null;
   readonly closeTestId: string;
-  readonly onPromote: () => void;
   readonly onClose: () => void;
   /**
    * The dialog's Escape hook. `preventDefault()` keeps the modal open — for a
@@ -54,10 +59,10 @@ const FRAME_CONTENT_CLASS =
   "fixed top-safe-center-y left-safe-center-x z-50 flex max-w-safe-dvw -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-background text-foreground ring-1 ring-foreground/10 shadow-2xl duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95";
 
 /**
- * Shared floating-modal chrome for surfaces that can be promoted into a tab
- * (Settings/History, Workspaces): dimmed overlay, centered frame, and a title
- * bar with "Open as tab" + Close. Callers supply the sizing and body so the
- * modal reads as the same surface as its tab-mounted variant, just framed.
+ * Shared floating-modal chrome for the system overlays (Settings, History):
+ * dimmed overlay, centered frame, and a title bar with Close and, for a
+ * surface that can also be a tab (History), "Open as tab". Callers supply the
+ * sizing and body.
  *
  * Render inside a `<DialogPrimitive.Root>` whose open state the caller owns.
  */
@@ -155,17 +160,19 @@ export function PromotableModalFrame(
             {props.headerActions}
             {/* No promote on phones: the strip-tab surface it opens isn't
                 mobile-ready, and below md the modal is already full-screen. */}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="max-md:hidden"
-              aria-label={props.promoteAriaLabel}
-              data-testid={props.promoteTestId}
-              onClick={props.onPromote}
-            >
-              <SquareArrowOutUpRight />
-            </Button>
+            {props.promote === null ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="max-md:hidden"
+                aria-label={props.promote.ariaLabel}
+                data-testid={props.promote.testId}
+                onClick={props.promote.onPromote}
+              >
+                <SquareArrowOutUpRight />
+              </Button>
+            )}
             <DialogPrimitive.Close asChild>
               <Button
                 type="button"

@@ -257,10 +257,8 @@ describe("the keyboard's dialog barrier", () => {
             contentClassName="h-[80vh] w-[80vw]"
             dataAttributes={{ "data-leader-scope": "" }}
             headerActions={null}
-            promoteAriaLabel="Open Settings as a tab"
-            promoteTestId="promote"
+            promote={null}
             closeTestId="close"
-            onPromote={() => {}}
             onClose={() => {}}
             onEscapeKeyDown={() => {}}
             focusOnOpen

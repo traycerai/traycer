@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType } from "react";
 import type { SplitPaneComponentProps } from "@/components/epic-canvas/canvas/split-container";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -12,7 +13,6 @@ import {
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 
-const canvasTestSnapshot = vi.hoisted(() => ({ loaded: true }));
 const HANDOFF_SETTINGS = {
   ultracode: false,
   harnessId: "codex",
@@ -33,16 +33,6 @@ vi.mock("@dnd-kit/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@dnd-kit/core")>()),
   useDroppable: () => ({ setNodeRef: () => undefined }),
 }));
-
-vi.mock(
-  "@/components/epic-canvas/snapshots/snapshot-loading-context-value",
-  () => ({
-    useSnapshotLoading: () => ({
-      snapshotLoaded: canvasTestSnapshot.loaded,
-      snapshotFetchError: null,
-    }),
-  }),
-);
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => "host-test",
@@ -136,7 +126,6 @@ function resetCanvasStore(): void {
 }
 
 beforeEach(() => {
-  canvasTestSnapshot.loaded = true;
   resetCanvasStore();
   useInitialChatHandoffStore.getState().resetForTests();
   useAuthStore.getState().setSignedOut();
@@ -148,7 +137,6 @@ afterEach(() => {
 
 describe("<TileCanvas /> with no layout", () => {
   it("shows B the empty composer after snapshot while A's handoff stays pending", async () => {
-    canvasTestSnapshot.loaded = false;
     useAuthStore.getState().setSignedIn(
       {
         userId: "account-a",
@@ -172,11 +160,16 @@ describe("<TileCanvas /> with no layout", () => {
       clientActionId: "pending-action",
       createdAt: 1,
     });
-    const view = render(
+    const emptyCanvas = (snapshotLoaded: boolean) => (
       <StrictMode>
-        <TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />
-      </StrictMode>,
+        <SnapshotLoadingProvider
+          value={{ snapshotLoaded, snapshotFetchError: null }}
+        >
+          <TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />
+        </SnapshotLoadingProvider>
+      </StrictMode>
     );
+    const view = render(emptyCanvas(false));
     expect(screen.getByTestId("canvas-skeleton")).not.toBeNull();
     expect(
       selectHasActiveInitialChatHandoffForEpic(
@@ -187,7 +180,6 @@ describe("<TileCanvas /> with no layout", () => {
     ).toBe(true);
 
     act(() => {
-      canvasTestSnapshot.loaded = true;
       useAuthStore.getState().setSignedIn(
         {
           userId: "account-b",
@@ -197,6 +189,7 @@ describe("<TileCanvas /> with no layout", () => {
         { userId: "account-b", username: "Account B" },
         [],
       );
+      view.rerender(emptyCanvas(true));
     });
 
     await waitFor(() => {
@@ -211,7 +204,9 @@ describe("<TileCanvas /> with no layout", () => {
       expect(root.tabInstanceIds).toHaveLength(0);
       expect(root.activeTabId).toBeNull();
     });
-    expect(await screen.findByTestId("pane-opener")).not.toBeNull();
+    expect(
+      (await screen.findByTestId("pane-opener")).dataset.confirmedOpener,
+    ).toBe("true");
     expect(
       screen.getByRole("combobox", { name: "Open into pane" }),
     ).not.toBeNull();

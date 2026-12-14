@@ -22,6 +22,12 @@ const ROUTED_STREAM_PROVIDERS = new Map([
     "providers/environment-arm-scope-mount.tsx",
   ],
 ]);
+const PROVIDER_STREAM_METHODS = [
+  "chat.serving.subscribe",
+  "environment.chats.subscribe",
+  "environment.communicationGraph.subscribe",
+  "environment.plainTerminals.subscribe",
+].sort();
 
 function stripComments(source: string): string {
   const withoutBlocks = source.replace(/\/\*[\s\S]*?\*\//g, (block) =>
@@ -36,13 +42,15 @@ describe("pool-only stream subscriptions use the routed client", () => {
     .map(([method]) => method)
     .sort();
 
-  it("derives all four pool-only streams from the route table", () => {
+  it("derives the pool-only streams and bound reader from the route table", () => {
     expect(poolOnlyMethods).toEqual([
+      "chat.boundAtRest",
       "chat.serving.subscribe",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
       "environment.plainTerminals.subscribe",
     ]);
+    expect(HOST_STREAM_RPC_ROUTES["chat.boundAtRest"]).toBe("pool-only");
   });
 
   it("keeps the removed pool-tier hook out of app source and routes each stream at its provider", () => {
@@ -66,7 +74,7 @@ describe("pool-only stream subscriptions use the routed client", () => {
         routedProviders.set(method, path);
       }
     }
-    expect([...routedProviders.keys()].sort()).toEqual(poolOnlyMethods);
+    expect([...routedProviders.keys()].sort()).toEqual(PROVIDER_STREAM_METHODS);
     expect(violations).toEqual([]);
 
     const chatProvider = stripComments(
@@ -93,6 +101,18 @@ describe("pool-only stream subscriptions use the routed client", () => {
     expect(environmentProvider).toContain("publishEnvironmentArmScope(scope,");
     expect(environmentProvider).toContain("client,");
     expect(environmentWorkers).toContain("useEnvironmentArmScope(");
+
+    const chatOpening = stripComments(
+      readFileSync(
+        join(SRC, "components/epic-canvas/renderers/chat-opening-prepare.ts"),
+        "utf8",
+      ),
+    );
+    expect(chatOpening).toContain("if (pool) {");
+    expect(chatOpening).toContain("new ChatBoundAtRestClient({");
+    expect(chatOpening).toContain(
+      "servingHostId: pool ? POOL_HOST_ID : node.hostId",
+    );
   });
 
   it("confines direct subscriptions to workers fed by those routed providers", () => {

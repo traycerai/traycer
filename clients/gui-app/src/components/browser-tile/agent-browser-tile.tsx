@@ -3,7 +3,10 @@ import { useGuestAttempt, useTaskGuestFrame } from "./use-task-guest-frame";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
-import { useBrowserViewport } from "./use-browser-viewport";
+import {
+  isViewportReleaseDisabled,
+  useBrowserViewport,
+} from "./use-browser-viewport";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import {
   BrowserReleaseButton,
@@ -807,6 +810,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         <BrowserViewportToolbar controller={viewport.controller} />
         <BrowserReleaseButton
           shown={viewport.canRelease}
+          disabled={isViewportReleaseDisabled(viewport)}
           onRelease={viewport.release}
         />
       </div>

@@ -154,6 +154,11 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../__tests__/create-fake-runner-host";
 import {
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
+import {
   __resetTabNavigationControllerForTesting,
   __resetTabNavigationHydrationForTesting,
 } from "@/lib/tab-navigation";
@@ -264,6 +269,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  restoreWindowWidth();
   vi.restoreAllMocks();
   setMobileApp(false);
   useAuthStore.getState().setSignedOut();
@@ -305,6 +311,9 @@ describe("SettingsLayout - the desktop menu's Settings… marker", () => {
   });
 
   it("a stale marker after this window's hydration - a later sign-out still shows sign-in, not the card", async () => {
+    // Hydration spends the latch by resolving `/settings/host` into the
+    // Settings tab, which is the phone's Settings.
+    setWindowWidth(PHONE_WIDTH);
     seedSignedInAuth();
     const router = mountApp({
       pathname: "/settings/host",

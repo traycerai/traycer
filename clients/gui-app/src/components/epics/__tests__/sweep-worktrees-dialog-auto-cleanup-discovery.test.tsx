@@ -1,3 +1,9 @@
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import {
+  clearModalApi,
+  publishModalApi,
+  standControllerOnAPage,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -214,6 +220,7 @@ describe("SweepWorktreesDialog automatic-cleanup discovery", () => {
   });
 
   afterEach(() => {
+    clearModalApi();
     cleanup();
   });
 
@@ -303,6 +310,8 @@ describe("SweepWorktreesDialog automatic-cleanup discovery", () => {
   });
 
   it("closes the dialog and opens Settings ▸ Worktrees on the latched host", async () => {
+    standControllerOnAPage();
+    publishModalApi();
     const onOpenChange = vi.fn();
     renderDialog({
       client: clientWithPolicy(() => policyFixture({})),
@@ -316,9 +325,11 @@ describe("SweepWorktreesDialog automatic-cleanup discovery", () => {
     );
 
     expect(onOpenChange).toHaveBeenCalledWith(false);
+    // A wide window opens the Settings modal over the page it shows.
     expect(testState.navigations).toContainEqual(
-      expect.objectContaining({ to: "/settings/worktrees" }),
+      expect.objectContaining({ to: "." }),
     );
+    expect(useSettingsSectionStore.getState().section).toBe("worktrees");
     // The policy is per HOST, so the destination is only well defined once
     // Settings is administering the machine this sweep was pointed at.
     expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-1");

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import {
   useRouter,
   useRouterState,
@@ -9,16 +15,27 @@ import { hrefPathname } from "@/lib/routes";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
+import { resolveHistoryTabIntent } from "@/lib/commands/actions/open-system-tab";
 import {
-  resolveHistoryTabIntent,
-  resolveSettingsTabIntent,
-} from "@/lib/commands/actions/open-system-tab";
-import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { settingsRouteOptions } from "@/stores/tabs/kinds/settings";
+  isMobileViewport,
+  useIsMobileViewport,
+} from "@/hooks/ui/use-mobile-viewport";
+import {
+  isSettingsPath,
+  settingsRouteOptions,
+  settingsSectionFromPath,
+} from "@/stores/tabs/kinds/settings";
 import {
   activateTabIntent,
+  dropSettingsTab,
+  settingsModalReplacesPath,
+  settingsShowsAsModal,
+  tabNavigationController,
   type TabNavigationIntent,
 } from "@/lib/tab-navigation";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { useSettingsModalAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import { beginRulesEditHandoff } from "@/components/settings/panels/permissions/rules-edit-store";
 import {
   parseSystemTabOverlayView,
   withOverlayCleared,
@@ -50,8 +67,9 @@ export interface SystemTabModalApi {
   readonly close: () => void;
   readonly setSection: (section: SettingsSectionId) => void;
   /**
-   * Promotes the open modal into its strip tab. `onRejected` runs when the tab
-   * navigation is refused, leaving the modal open (`abandonOverlayPromotion`).
+   * Promotes the open History modal into its strip tab (Settings has none).
+   * `onRejected` runs when the tab navigation is refused, leaving the modal
+   * open (`SystemOverlayPromotion.abandon`).
    */
   readonly promoteToTab: (onRejected: () => void) => void;
   /** Returns `true` when the modal is currently open for `kind`. */
@@ -84,17 +102,20 @@ export function useSystemTabModalActions(): SystemTabModalActions {
 
   const openSettings = useCallback(
     (opts: OpenSettingsModalOpts) => {
-      // The tab and draft ride a one-shot store rather than any of the three
-      // navigations below, because only two of them are routes: armed first,
-      // so the page reads the same intent whichever surface mounts it. A call
-      // with neither clears what an earlier one left unconsumed.
+      // The tab and draft ride a one-shot store rather than either navigation
+      // below, because only the phone's is a route: armed first, so the page
+      // reads the same intent whichever surface mounts it. A call with
+      // neither clears what an earlier one left unconsumed.
       armSettingsOpenIntent(opts);
-      // On phones the two-pane modal never opens: settings is only the
-      // full-page drill-down. Every modal entry point (user menu, deep-links,
-      // the bridge for palette/keybindings) funnels through here, so this one
-      // gate routes them all to `/settings` (the section list) or straight to
-      // the requested section. History keeps its modal on every viewport.
-      if (isMobileViewport()) {
+      // The modal opens only on a window wider than a phone once the app is up
+      // past the host-readiness gate (`settingsShowsAsModal`). Otherwise
+      // Settings is its routed page: the phone's drill-down, or the page a
+      // gated startup lets through. Every modal entry point (user menu,
+      // deep-links, the bridge for palette/keybindings) funnels through here,
+      // so this one gate routes them all to `/settings` (the section list) or
+      // straight to the requested section. History keeps its modal on every
+      // viewport.
+      if (!settingsShowsAsModal()) {
         // No `search` reducer: leaving the current route drops the overlay
         // params on its own, and the settings routes carry no search schema.
         if (opts.section !== null) {
@@ -104,34 +125,29 @@ export function useSystemTabModalActions(): SystemTabModalActions {
         void router.navigate({ to: "/settings" });
         return;
       }
-      const settingsTab = useTabsStore.getState().systemTabs.settings;
-      if (settingsTab !== null) {
-        navigateToTabClearingOverlay(
-          resolveSettingsTabIntent({
-            subSection: opts.section,
-            resetToGeneral: opts.resetToGeneral,
-          }),
-          "focus-existing",
-          null,
-        );
-        return;
-      }
-      // Section now lives in the store (not the URL), so opening resets it the
-      // same way the old `overlaySection` param did: an explicit section / the
-      // reset flag wins, otherwise fall back to General. Section navigation
-      // afterwards never touches the router.
+      // Wider than a phone, Settings is only ever the modal, over whatever
+      // the window shows. The section lives in the store (not the URL), so
+      // opening resets it: an explicit section / the reset flag wins,
+      // otherwise fall back to General. Section navigation afterwards never
+      // touches the router, and an open modal is not pushed a second time.
       useSettingsSectionStore
         .getState()
         .setSection(opts.resetToGeneral ? "general" : (opts.section ?? null));
+      if (
+        parseSystemTabOverlayView(router.state.location.search).settingsOverlay
+      )
+        return;
+      // Opening Settings adds no history entry, so Back never reopens it.
       void router.navigate({
         to: ".",
+        replace: true,
         search: (prev) => ({
           ...withOverlayCleared(prev),
           settingsOverlay: true,
         }),
       });
     },
-    [navigateToTabClearingOverlay, router],
+    [router],
   );
 
   const openHistory = useCallback(() => {
@@ -182,7 +198,13 @@ export function useSystemTabModalActions(): SystemTabModalActions {
     // underlying page; on a deep-link / refresh straight onto the overlay (or the
     // browser build, which carries no persistent controller) we strip the flag in
     // place with `replace`.
-    if (canPopOverlayEntry(router.history)) {
+    // Settings opened in place (`openSettings` replaces), so it closes in
+    // place too: popping would leave the page beneath for the one before it.
+    if (
+      !parseSystemTabOverlayView(router.state.location.search)
+        .settingsOverlay &&
+      canPopOverlayEntry(router.history)
+    ) {
       router.history.back();
       return;
     }
@@ -241,9 +263,9 @@ export function useSystemTabModalController(): SystemTabModalApi {
 
   const promoteToTab = useCallback(
     (onRejected: () => void) => {
-      if (active === null) return;
+      if (active?.kind !== "history") return;
       navigateToTabClearingOverlay(
-        overlayPromotionIntent(active),
+        resolveHistoryTabIntent(),
         "promote-modal",
         onRejected,
       );
@@ -311,18 +333,6 @@ function useNavigateToTabClearingOverlay(): (
     },
     [router],
   );
-}
-
-function overlayPromotionIntent(
-  active: SystemModalActive,
-): TabNavigationIntent {
-  if (active.kind === "settings") {
-    return resolveSettingsTabIntent({
-      subSection: active.section,
-      resetToGeneral: false,
-    });
-  }
-  return resolveHistoryTabIntent();
 }
 
 /**
@@ -428,9 +438,10 @@ export function resetSystemTabModalColdLoadForTests(): void {
 /**
  * Refresh / deep-link guard + path-change auto-close. Mounted once
  * inside `<SystemTabModalHost />`. Two responsibilities:
- *  1. Focus-tab-first, **cold load only**: when the *restored* URL carries an
- *     overlay flag but a strip tab of that kind is already open, navigate to the
- *     tab's route and drop the overlay search params. This runs once per
+ *  1. Focus-tab-first, **cold load only**: when the *restored* URL carries the
+ *     History overlay flag but a History strip tab is already open, navigate to
+ *     the tab's route and drop the overlay search params. (Settings has no tab
+ *     on a wide window, so its flag always stays the modal.) This runs once per
  *     renderer boot (app boot / refresh / deep-link), and never again. It
  *     must NOT fire on later in-app navigations - an overlay entry left in
  *     history (e.g. after promoting the modal to a tab) would otherwise
@@ -460,19 +471,11 @@ export function useSystemTabModalRefreshGuard(): void {
       lastPathnameRef.current = pathname;
       return;
     }
-    const systemTabs = useTabsStore.getState().systemTabs;
-    if (isColdLoad && overlay.settingsOverlay && systemTabs.settings !== null) {
-      const target = resolveSettingsTabIntent({
-        subSection: useSettingsSectionStore.getState().section,
-        resetToGeneral: false,
-      });
-      activateTabIntent(router.navigate, target, {
-        replace: true,
-        search: (prev) => withOverlayCleared(prev),
-      });
-      return;
-    }
-    if (isColdLoad && overlay.historyOverlay && systemTabs.history !== null) {
+    if (
+      isColdLoad &&
+      overlay.historyOverlay &&
+      useTabsStore.getState().systemTabs.history !== null
+    ) {
       const target = resolveHistoryTabIntent();
       activateTabIntent(router.navigate, target, {
         replace: true,
@@ -480,7 +483,20 @@ export function useSystemTabModalRefreshGuard(): void {
       });
       return;
     }
-    if (pathname !== lastPathnameRef.current) {
+    // Settings reached from the phone's Settings page, the landing or the
+    // signed-out quit surface opens over the page beneath them
+    // (`showSettingsModal` in the tab navigation controller), and Settings
+    // opened over a held `/draft/new` stays open over the draft it resolves
+    // to, so the path changes on the way in: that is the modal opening, not
+    // the page moving under it.
+    const settingsOpenedOverPageBeneath =
+      overlay.settingsOverlay &&
+      (settingsModalReplacesPath(lastPathnameRef.current) ||
+        lastPathnameRef.current === "/draft/new");
+    if (
+      pathname !== lastPathnameRef.current &&
+      !settingsOpenedOverPageBeneath
+    ) {
       // Auto-close on path change drops only the overlay flag; the ambient
       // history search/filter/sort is preserved for the session. Replace (not
       // push) so the just-navigated entry simply sheds its stale overlay flag
@@ -495,4 +511,97 @@ export function useSystemTabModalRefreshGuard(): void {
     }
     lastPathnameRef.current = pathname;
   }, [router, overlay, pathname]);
+}
+
+/**
+ * The phone's Settings page on a window that is not a phone's, once the app is
+ * up past the host-readiness gate (`useSettingsModalAvailable`; the bypass that
+ * shows the routed Settings page does not count) and this window's tabs have
+ * hydrated: a window widened past the phone width while showing it, a launch
+ * that restored its route, or a gated startup's Settings page when the gate
+ * opens. Mounted in `<SystemTabModalHost />`. A wide window shows
+ * Settings only as the modal, so the page becomes the modal on the same
+ * section, and a Settings page held out of sight (a background tab, a split's
+ * pane) is dropped without opening anything.
+ *
+ * Narrowing does not turn the modal back into the page: below the phone width
+ * the open modal already draws as a full-screen sheet.
+ *
+ * Widening hands the page over without adding a stop in history: with a
+ * persistent history whose entries say where Settings was opened from, it
+ * steps back past the run of Settings pages to that page and opens the modal
+ * over it; otherwise the Settings entry itself is replaced.
+ */
+export function useSettingsPageBecomesModal(): void {
+  const isMobile = useIsMobileViewport();
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
+  const hydrated = useSyncExternalStore(
+    subscribeTabNavigationHydration,
+    readTabNavigationHydrated,
+    readTabNavigationHydrated,
+  );
+  const settingsPageHeld = useTabsStore(
+    (state) => state.systemTabs.settings !== null,
+  );
+  const appUp = useSettingsModalAvailable();
+  const router = useRouter();
+  const wasMobileRef = useRef(isMobile);
+  useEffect(() => {
+    const widened = wasMobileRef.current && !isMobile;
+    wasMobileRef.current = isMobile;
+    if (isMobile || !hydrated || !appUp) return;
+    if (!isSettingsPath(pathname)) {
+      if (settingsPageHeld) dropSettingsTab();
+      return;
+    }
+    const section = settingsSectionFromPath(pathname);
+    // The page's search reveal and unsaved Rules edit belong to the modal it
+    // becomes: the page unmounting on the way is not a close.
+    if (useSettingsSearchStore.getState().pendingReveal !== null)
+      useSettingsSearchStore.getState().beginRevealHandoff();
+    beginRulesEditHandoff();
+    const showModal = (): void => {
+      tabNavigationController.showSettingsPageAsModal(router.navigate, section);
+    };
+    const steps = widened ? stepsBackBehindSettingsPages(router.history) : null;
+    if (steps === null) {
+      showModal();
+      return;
+    }
+    const unsubscribe = router.subscribe("onResolved", () => {
+      unsubscribe();
+      showModal();
+    });
+    router.history.go(-steps);
+  }, [appUp, hydrated, isMobile, pathname, router, settingsPageHeld]);
+}
+
+/**
+ * How many steps back the page is that the run of Settings pages ending at the
+ * current entry was opened from. `null` when the history cannot say (no
+ * persistent controller) or the run starts the stack.
+ */
+function stepsBackBehindSettingsPages(history: RouterHistory): number | null {
+  const controller = getHistoryController(history);
+  if (controller === null) return null;
+  const entries = controller.getEntries();
+  const index = controller.getIndex();
+  let first = index;
+  while (first > 0) {
+    const before = entries.at(first - 1);
+    if (before === undefined || !isSettingsPath(hrefPathname(before))) break;
+    first -= 1;
+  }
+  if (first === 0) return null;
+  return index - first + 1;
+}
+
+function subscribeTabNavigationHydration(listener: () => void): () => void {
+  return tabNavigationController.subscribeHydration(listener);
+}
+
+function readTabNavigationHydrated(): boolean {
+  return tabNavigationController.hasHydrated();
 }

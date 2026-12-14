@@ -13,34 +13,14 @@ import { openAgentChat } from "../task-panel-open";
 
 /**
  * A press on an agent row opens the agent's chat beside its bot, in the
- * task's side pane, as a thread's or an artifact's row opens: the pane is made
- * when the task has none, a tab already open for the chat is focused rather
- * than doubled, and the tile carries the owner a team sandbox's chat is
- * served by. The canvas is the real store and the open the real one; only the
- * team sandbox lookup, which reads the host directory, is stood in.
+ * task's side pane. The real canvas creates the pane if needed and focuses
+ * an existing tab when the agent is pressed again. A live tile carries the
+ * owner when the row identifies both the host and the owner.
  */
 
 const TASK_ID = "task-agents-open";
 const SESSION_HOST = "host-session";
 const SANDBOX_HOST = "host-sandbox";
-
-/** The computers that serve a team sandbox's chats. */
-const sandboxes = vi.hoisted(() => ({ hosts: new Set<string>() }));
-
-vi.mock("@/lib/chats/team-sandbox-owner-identity", () => ({
-  isTeamSandboxOwner: (hostId: string | null): boolean =>
-    hostId !== null && sandboxes.hosts.has(hostId),
-  teamSandboxOwnerIdentity: (
-    hostId: string | null,
-    ownerUserId: string | null,
-  ): string | undefined =>
-    hostId !== null &&
-    ownerUserId !== null &&
-    ownerUserId.startsWith("env_") &&
-    sandboxes.hosts.has(hostId)
-      ? ownerUserId
-      : undefined,
-}));
 
 function agentRow(overrides: Partial<TaskChatRow>): TaskChatRow {
   return {
@@ -124,7 +104,6 @@ function tilesOf(tabId: string, chatId: string): EpicCanvasTileRef[] {
 beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   registerNestedFocusNavigation((_epicId, _tabId, prepare) => prepare());
-  sandboxes.hosts.clear();
 });
 
 describe("openAgentChat", () => {
@@ -141,6 +120,7 @@ describe("openAgentChat", () => {
       type: "chat",
       name: "Reviewer",
       hostId: TEST_HOST_ID,
+      ownerUserId: "user-1",
     });
   });
 
@@ -168,6 +148,7 @@ describe("openAgentChat", () => {
     const tabId = openBotsAndThreads();
 
     openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
+    const original = tilesOf(tabId, "agent-1")[0];
     // Another tab takes the pane's focus, then the same agent is pressed again.
     useEpicCanvasStore.getState().openSidePaneTileInTab(tabId, {
       ...THREAD_TILE,
@@ -176,11 +157,11 @@ describe("openAgentChat", () => {
     });
     openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
 
-    expect(tilesOf(tabId, "agent-1")).toHaveLength(1);
+    expect(tilesOf(tabId, "agent-1")).toEqual([original]);
     const canvas = canvasOf(tabId);
     const panes = canvas.root === null ? [] : collectPanes(canvas.root);
     const side = panes.find((pane) => pane.role === "threads");
-    expect(side?.activeTabId).toBe(tilesOf(tabId, "agent-1")[0].instanceId);
+    expect(side?.activeTabId).toBe(original.instanceId);
   });
 
   it("opens two different agents as two tabs of the one pane", () => {
@@ -204,11 +185,11 @@ describe("openAgentChat", () => {
       name: "Untitled worker",
       hostId: SESSION_HOST,
     });
+    expect(tilesOf(tabId, "agent-1")[0]).not.toHaveProperty("ownerUserId");
   });
 
-  it("carries the owner a team sandbox's chat is served by, and none for any other computer", () => {
+  it("keeps the recorded environment owner on a sandbox and on another computer", () => {
     const tabId = openBotsOnly();
-    sandboxes.hosts.add(SANDBOX_HOST);
 
     openAgentChat(
       TASK_ID,
@@ -229,7 +210,20 @@ describe("openAgentChat", () => {
       hostId: SANDBOX_HOST,
       ownerUserId: "env_team",
     });
-    expect(tilesOf(tabId, "other-agent")[0]).not.toHaveProperty("ownerUserId");
+    expect(tilesOf(tabId, "other-agent")[0]).toMatchObject({
+      hostId: TEST_HOST_ID,
+      ownerUserId: "env_team",
+    });
+  });
+
+  it("keeps a named host without inventing an owner for an unqualified row", () => {
+    const tabId = openBotsOnly();
+
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({ userId: null }));
+
+    const tile = tilesOf(tabId, "agent-1")[0];
+    expect(tile.hostId).toBe(TEST_HOST_ID);
+    expect(tile).not.toHaveProperty("ownerUserId");
   });
 
   it("commits the open through the registered nested-focus navigator, as the person's own", () => {

@@ -12,11 +12,10 @@ import type {
  * What an `openSettings` call asked for beyond the section: a tab inside it,
  * and a prepared rule.
  *
- * A store rather than a route param because Settings has three entry points
- * and only two of them are routes. The phone navigates to
- * `/settings/<section>`, an open Settings tab navigates to the same path, and
- * the desktop modal is not a route at all (its section lives in
- * `useSettingsSectionStore`). `openSettings` arms this before any of the three
+ * A store rather than a route param because only one of Settings' two forms
+ * is a route. The phone navigates to `/settings/<section>`, and the modal (the
+ * only form on a wider window) is not a route at all (its section lives in
+ * `useSettingsSectionStore`). `openSettings` arms this before either
  * navigates, so whichever surface mounts the section reads the same intent.
  * It is the `useProvidersFocusStore` shape, one level up.
  *

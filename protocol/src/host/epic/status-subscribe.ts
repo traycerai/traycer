@@ -1102,7 +1102,7 @@ export const epicStatusSubscribeV14 = defineStreamRpcContract({
   method: epicStatusSubscribeV13.method,
   schemaVersion: { major: 1, minor: 4 } as const,
   openRequestSchema: lazySchema(() =>
-    epicStatusSubscribeV13.openRequestSchema.extend({
+    epicStatusSubscribeOpenRequestSchemaV10.extend({
       opening: openViewBindingSchema.optional(),
     }),
   ),
