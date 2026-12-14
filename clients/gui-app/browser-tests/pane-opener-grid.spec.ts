@@ -607,17 +607,16 @@ test.describe("wide pane", () => {
       .first()
       .locator('[role="option"][aria-selected="true"]');
     await expect(selectedOption).toBeVisible();
-    const selectedValueBefore = await selectedOption.getAttribute("data-value");
-    expect(selectedValueBefore).toMatch(
-      /^open:chats:local-thread-bot-release-\d+$/,
-    );
-    expect(selectedValueBefore).not.toBe(
-      "open:chats:local-thread-bot-release-000",
-    );
-    const expectedChatId = (selectedValueBefore ?? "").replace(
-      /^open:chats:/,
-      "",
-    );
+    const selectedLabel =
+      (await selectedOption.getAttribute("aria-label")) ??
+      (await selectedOption.textContent()) ??
+      "";
+    const match = /^Ticket (\d+)/.exec(selectedLabel);
+    expect(match).not.toBeNull();
+    const suffix = match?.[1] ?? "";
+    expect(suffix).not.toBe("000");
+    const expectedTitle = `Ticket ${suffix}`;
+    const expectedChatId = `local-thread-bot-release-${suffix}`;
 
     const list = page.locator("[data-pane-opener-list]");
     await expect
@@ -629,9 +628,7 @@ test.describe("wide pane", () => {
       window.__paneOpenerGridProbe?.renameBot("bot-release", "Support desk"),
     );
     await expect(selectedOption).toContainText("Support desk");
-    expect(await selectedOption.getAttribute("data-value")).toBe(
-      selectedValueBefore,
-    );
+    await expect(selectedOption).toContainText(expectedTitle);
     expect(await list.evaluate((element) => element.scrollTop)).toBe(
       scrollBefore,
     );
