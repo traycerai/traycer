@@ -95,23 +95,36 @@ export function LocalProviderSignInDialog(
         props.onClose();
       }}
     >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Sign in on {props.hostName}</DialogTitle>
-          <DialogDescription>
-            {providerDisplayName(props.state.providerId)}
-          </DialogDescription>
-        </DialogHeader>
-        {props.mode === "terminal" ? (
-          <LocalProviderTerminalLogin
-            {...props}
-            lifetimeRef={terminalLifetimeRef}
-          />
-        ) : (
-          <LocalProviderBrowserLogin {...props} />
-        )}
-      </DialogContent>
+      {/* A concealed pane removes the portal while the attempt stays open. */}
+      {props.mode === "terminal" ? (
+        <LocalProviderTerminalLogin
+          {...props}
+          lifetimeRef={terminalLifetimeRef}
+        />
+      ) : (
+        <LocalProviderBrowserLogin {...props} />
+      )}
     </Dialog>
+  );
+}
+
+function LocalProviderSignInContent(props: {
+  readonly hostName: string;
+  readonly providerId: ProviderCliState["providerId"];
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle className="wrap-anywhere">
+          Sign in on {props.hostName}
+        </DialogTitle>
+        <DialogDescription>
+          {providerDisplayName(props.providerId)}
+        </DialogDescription>
+      </DialogHeader>
+      {props.children}
+    </DialogContent>
   );
 }
 
@@ -188,8 +201,8 @@ function LocalProviderBrowserLogin(
     startOnMount();
   }, []);
 
-  if (flow.state.kind === "waiting" || flow.state.kind === "starting") {
-    return (
+  const body =
+    flow.state.kind === "waiting" || flow.state.kind === "starting" ? (
       <AddProfileWaitingStep
         {...providerProfileLoginProgress(flow.state)}
         loginCapability={state.loginCapability}
@@ -207,35 +220,41 @@ function LocalProviderBrowserLogin(
           onClose();
         }}
       />
+    ) : (
+      <div className="flex flex-wrap items-center gap-2">
+        {flow.state.kind === "failed" ? (
+          <p role="alert" className="w-full text-ui-sm text-destructive">
+            {flow.state.refusal === null ? (
+              flow.state.message
+            ) : (
+              <ProviderLoginRefusalMessage
+                providerId={state.providerId}
+                refusal={flow.state.refusal}
+              />
+            )}
+          </p>
+        ) : null}
+        {flow.state.kind === "failed" ? (
+          <ProviderLoginRefusalAction refusal={flow.state.refusal} />
+        ) : null}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!props.canRetry}
+          onClick={start}
+        >
+          Try again
+        </Button>
+      </div>
     );
-  }
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {flow.state.kind === "failed" ? (
-        <p role="alert" className="w-full text-ui-sm text-destructive">
-          {flow.state.refusal === null ? (
-            flow.state.message
-          ) : (
-            <ProviderLoginRefusalMessage
-              providerId={state.providerId}
-              refusal={flow.state.refusal}
-            />
-          )}
-        </p>
-      ) : null}
-      {flow.state.kind === "failed" ? (
-        <ProviderLoginRefusalAction refusal={flow.state.refusal} />
-      ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={!props.canRetry}
-        onClick={start}
-      >
-        Try again
-      </Button>
-    </div>
+    <LocalProviderSignInContent
+      hostName={props.hostName}
+      providerId={state.providerId}
+    >
+      {body}
+    </LocalProviderSignInContent>
   );
 }
 
@@ -312,27 +331,36 @@ function LocalProviderTerminalLogin(
     return () => controller.abort(terminalDialogClosed());
   }, [attempt, lifetimeRef]);
   const failure = login.error?.message;
-  return failure === undefined ? (
-    <p className="flex items-center gap-2 text-ui-sm text-muted-foreground">
-      <MutedAgentSpinner /> Opening sign-in terminal
-    </p>
-  ) : (
-    <div className="flex flex-wrap items-center gap-2">
-      <p role="alert" className="text-ui-sm text-destructive">
-        {failure}
+  const body =
+    failure === undefined ? (
+      <p className="flex items-center gap-2 text-ui-sm text-muted-foreground">
+        <MutedAgentSpinner /> Opening sign-in terminal
       </p>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={!props.canRetry}
-        onClick={() => {
-          login.reset();
-          setAttempt(attempt + 1);
-        }}
-      >
-        Try again
-      </Button>
-    </div>
+    ) : (
+      <div className="flex flex-wrap items-center gap-2">
+        <p role="alert" className="text-ui-sm text-destructive">
+          {failure}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!props.canRetry}
+          onClick={() => {
+            login.reset();
+            setAttempt(attempt + 1);
+          }}
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  return (
+    <LocalProviderSignInContent
+      hostName={props.hostName}
+      providerId={state.providerId}
+    >
+      {body}
+    </LocalProviderSignInContent>
   );
 }
