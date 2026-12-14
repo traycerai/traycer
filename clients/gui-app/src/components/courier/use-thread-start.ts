@@ -1,5 +1,4 @@
-import { use, useEffect, useMemo } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { use, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -16,10 +15,7 @@ import { useThreadAnchorSeen } from "@/components/courier/use-thread-anchor-text
 import { knownChatAuthorityMismatch } from "@/components/task-bots/chat-authority";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import {
-  useHostQuery,
-  useHostQueryEntryHash,
-} from "@/hooks/host/use-host-query";
+import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
@@ -53,15 +49,16 @@ type ThreadStartInputs = {
  * or a bot that is another's, the computer that holds it unreachable or not
  * yet answering, access lost, an older computer).
  *
- * One read per thread and bot head, through the app's host query layer: the
- * opening line and the header of a tile name the same entry and share its
- * request, and the bot's head as this window holds it (its publication and
- * its record's update time) is part of the entry, so a new head is a new read.
- * While the read cannot be made (endpoint, lease or access lost, a published
- * copy) it is off and its entry dropped, so an old answer never returns with
- * the connection; it reads again once it can. The bot's chat open in this
- * window holding the message shows it present, and drops the entry too, so
- * closing that chat asks again rather than reviving an answer from before.
+ * Declarative: one host query entry whose key names everything that scopes
+ * the answer (the viewer, the serving host, the task, the thread, the bot,
+ * the bot's head as this window holds it, and whether the read is on), and an
+ * answer derived on every render from that entry alone
+ * ({@link answerOfQuery}). The opening line and the header of a tile name the
+ * same entry and share its request. Nothing is dropped or reset by hand: a
+ * read that goes off (endpoint, lease or access lost, a published copy, the
+ * message seen in this window) moves to another key, and when it comes back
+ * the entry must be read again before its answer shows. The bot's chat open
+ * in this window holding the message shows it present.
  */
 export function useThreadStart(input: {
   readonly taskId: string;
@@ -79,7 +76,7 @@ export function useThreadStart(input: {
     anchorMessageId: thread.anchorMessageId,
   });
   const client = useThreadHostClient(thread.hostId);
-  const askable = useThreadHostAskable(
+  const host = useThreadHostAskable(
     client,
     thread.asked ? thread.hostId : null,
   );
@@ -88,7 +85,8 @@ export function useThreadStart(input: {
     chatId,
     thread,
     client,
-    reading: thread.asked && askable && !seen,
+    viewerUserId: host.viewerUserId,
+    reading: thread.asked && host.askable && !seen,
   });
   if (seen) return "present";
   return reply === null
@@ -116,28 +114,31 @@ function useThreadHostClient(
 function useThreadHostAskable(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
-): boolean {
+): { readonly askable: boolean; readonly viewerUserId: string | null } {
   const readiness = useReactiveHostReadiness(client);
   const ownerPool = useChatOwnerPoolState(hostId);
   const accessLost = useEpicStore((s) => s.accessLost);
-  return (
-    hostId !== null &&
-    !accessLost &&
-    readiness.canExecute &&
-    (ownerPool === "legacy" || ownerPool === "ready")
-  );
+  return {
+    askable:
+      hostId !== null &&
+      !accessLost &&
+      readiness.canExecute &&
+      (ownerPool === "legacy" || ownerPool === "ready"),
+    viewerUserId: readiness.requestContextUserId,
+  };
 }
 
 /**
- * The host's reply for the thread while `reading`, `null` otherwise. Its
- * entry is dropped whenever reading stops, and it is asked again on focus
- * without cancelling a read already out.
+ * The host's reply for the thread, derived from the current key's entry
+ * alone ({@link answerOfQuery}). Asked again on focus without cancelling a
+ * read already out.
  */
 function useThreadStartReply(input: {
   readonly taskId: string;
   readonly chatId: string;
   readonly thread: ThreadStartInputs;
   readonly client: HostClient<HostRpcRegistry> | null;
+  readonly viewerUserId: string | null;
   readonly reading: boolean;
 }): ReadThreadStartsResponse | null {
   const { taskId, chatId, thread, client, reading } = input;
@@ -150,40 +151,60 @@ function useThreadStartReply(input: {
     epicId: taskId,
     threads: [{ chatId, ownerUserId: thread.ownerUserId }],
   };
-  const entry = {
+  const query = useHostQuery<HostRpcRegistry, "epic.readThreadStarts">({
     client,
     method: "epic.readThreadStarts",
     params,
+    // Everything that scopes the answer is in the key, the read's own
+    // on/off included: a read that comes back on reaches its entry anew,
+    // which must be read again before it answers.
     cacheKeyIdentity: [
+      input.viewerUserId,
       thread.botChatId,
       botHead === null ? null : botHead.headSha256,
       thread.botUpdatedAt,
+      reading,
     ],
-  } as const;
-  const query = useHostQuery<HostRpcRegistry, "epic.readThreadStarts">({
-    ...entry,
     options: {
       enabled: reading,
+      // An entry reached again is read again at once, whatever the app's
+      // default freshness.
+      staleTime: 0,
       // Only while the bot's record is hidden: otherwise a change of its
       // chat is a new entry, read at once.
       poll: thread.asked && !thread.botVisible,
     },
   });
-  const entryHash = useHostQueryEntryHash<
-    HostRpcRegistry,
-    "epic.readThreadStarts"
-  >(entry);
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    if (reading) return;
-    queryClient.removeQueries({
-      predicate: (candidate) => candidate.queryHash === entryHash,
-    });
-  }, [entryHash, queryClient, reading]);
   useRefetchOnWindowFocus(() =>
     reading ? query.refetch({ cancelRefetch: false }) : Promise.resolve(),
   );
-  return reading ? (query.data ?? null) : null;
+  return answerOfQuery(query, reading);
+}
+
+/**
+ * A reply only from a read that is on now and succeeded for this key since
+ * this view reached the key: never data from before (a cached entry reached
+ * again, a placeholder), never while the entry is in error (a failed refetch
+ * included), never while the read is off.
+ */
+function answerOfQuery(
+  query: {
+    readonly status: "pending" | "error" | "success";
+    readonly isPlaceholderData: boolean;
+    readonly isFetchedAfterMount: boolean;
+    readonly data: ReadThreadStartsResponse | undefined;
+  },
+  reading: boolean,
+): ReadThreadStartsResponse | null {
+  if (
+    !reading ||
+    query.status !== "success" ||
+    query.isPlaceholderData ||
+    !query.isFetchedAfterMount
+  ) {
+    return null;
+  }
+  return query.data ?? null;
 }
 
 const NOT_ASKED: Omit<ThreadStartInputs, "botChatId"> = {
