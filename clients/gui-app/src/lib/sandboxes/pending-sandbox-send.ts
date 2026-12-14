@@ -653,8 +653,15 @@ function tombstoneCapturedPublication(unwind: CapturedPublication, exact: () => 
   if (result.kind !== "written" || result.revision !== captured.revision ||
       result.outcomes[0] !== "written") return false;
   const after = readUndeliveredSendAt(key);
-  return !(after.revision !== captured.revision || after.value !== UNDELIVERED_SEND_TOMBSTONE ||
-    !exact() || !unwind.published.transfer.restore());
+  if (after.revision !== captured.revision || after.value !== UNDELIVERED_SEND_TOMBSTONE || !exact())
+    return false;
+  if (unwind.published.transfer.restore()) return true;
+  // The stage stayed with the pending send, so its durable record comes back too.
+  writeUndeliveredSends(
+    [{ kind: "put", key, expected: UNDELIVERED_SEND_TOMBSTONE, value: expected }],
+    captured.revision,
+  );
+  return false;
 }
 
 function withdrawRestoredPublication(unwind: CapturedPublication): boolean {
