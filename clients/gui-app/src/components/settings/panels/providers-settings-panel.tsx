@@ -1546,12 +1546,17 @@ function useScopedLocalSignIn(input: {
   const needsSignIn = state.localSignIn?.needsSignIn === true;
   const disabledProfile = state.localSignIn?.disabledProfile;
   const mode = useLocalProviderSignInMode(state, hostId, isSelectedHostLocal);
+  const legacyProfileReauth =
+    mode === "browser" &&
+    state.profiles.some((profile) => profile.kind === "ambient");
   const [open, setOpen] = useState(
     () =>
       initialSignIn &&
       initialProfileId === AMBIENT_PROFILE_ID_SENTINEL &&
       (needsSignIn ||
-        (state.localSignIn === undefined && isProviderAmbientSignedOut(state))),
+        (state.localSignIn === undefined &&
+          !legacyProfileReauth &&
+          isProviderAmbientSignedOut(state))),
   );
   const hostName = computerNameFromLabel(usePersonalHostName(), hostId ?? "");
   const profile =
@@ -1598,28 +1603,31 @@ function startsFocusedProfileReauth(input: {
   readonly initialSignIn: boolean;
   readonly initialProfileId: string | null;
   readonly selectedProfileId: string | null;
-  readonly profiles: readonly ProviderProfile[];
+  readonly state: ProviderListState;
   readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly canAddProfile: boolean;
 }): boolean {
-  const { initialProfileId, profiles, removedProfiles } = input;
-  if (
-    !input.initialSignIn ||
-    initialProfileId === null ||
-    initialProfileId === AMBIENT_PROFILE_ID_SENTINEL ||
-    !input.canAddProfile
-  )
+  const { initialProfileId, state, removedProfiles } = input;
+  if (!input.initialSignIn || initialProfileId === null || !input.canAddProfile)
     return false;
   // A focus request may predate a profile entering the waiting state.
   const focusedProfile = focusedSettingsProfile(
-    profiles,
+    state.profiles,
     removedProfiles,
     initialProfileId,
   );
+  if (
+    focusedProfile === null ||
+    input.selectedProfileId !== profileCommitId(focusedProfile) ||
+    profileSignInWithheld(focusedProfile)
+  )
+    return false;
+  if (focusedProfile.kind !== "ambient") return true;
+  // A usage response can ask for sign-in before the provider report catches up.
   return (
-    focusedProfile !== null &&
-    input.selectedProfileId === profileCommitId(focusedProfile) &&
-    !profileSignInWithheld(focusedProfile)
+    focusedProfile.enabled &&
+    (state.localSignIn === undefined ||
+      state.localSignIn.status === "signed-in")
   );
 }
 
@@ -1753,7 +1761,7 @@ function ProviderDetail({
     initialSignIn,
     initialProfileId,
     selectedProfileId,
-    profiles: state.profiles,
+    state,
     removedProfiles,
     canAddProfile,
   });
@@ -1787,7 +1795,7 @@ function ProviderDetail({
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
     profileEnablementAvailable: supportsProfileEnablement,
-    profileEnablementInventory: state.profiles,
+    profileInventory: state.profiles,
     profileEnablementPending,
     onSetProfileEnabled: (profileId, enabled) =>
       setProfileEnabled.mutate({
@@ -2045,7 +2053,7 @@ interface ProviderProfileTabProps {
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly profileEnablementAvailable: boolean;
-  readonly profileEnablementInventory: readonly ProviderProfile[];
+  readonly profileInventory: readonly ProviderProfile[];
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (
     profileId: string | null,

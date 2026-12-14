@@ -89,7 +89,8 @@ interface ProviderProfileScopedSectionProps {
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly profileEnablementAvailable: boolean;
-  readonly profileEnablementInventory?: readonly ProviderProfile[];
+  /** Includes profiles shown in Local sign-ins so focus can still resolve them. */
+  readonly profileInventory?: readonly ProviderProfile[];
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (
     profileId: string | null,
@@ -290,6 +291,7 @@ export function ProviderProfileScopedSection(
     subscribed: true,
   }).data;
   const profiles = state.profiles;
+  const profileInventory = props.profileInventory ?? profiles;
   const profileRecordsEnvironmentId = props.profileRecordsEnvironmentId;
   const removedProfiles = removedProfilesForProvider(
     providersList,
@@ -298,7 +300,7 @@ export function ProviderProfileScopedSection(
   const [edit, setEdit] = useState<ProfileEditSession | null>(() => {
     if (!startInReauth) return null;
     const { pin } = settingsProfileSelection(
-      profiles,
+      profileInventory,
       removedProfiles,
       selectedProfileId,
     );
@@ -351,7 +353,11 @@ export function ProviderProfileScopedSection(
       ? null
       : {
           session: edit,
-          profile: editedProfile(profiles, removedProfiles, edit.opened),
+          profile: editedProfile(
+            profileInventory,
+            removedProfiles,
+            edit.opened,
+          ),
         };
 
   return (
@@ -418,7 +424,7 @@ export function ProviderProfileScopedSection(
                         state.enabled,
                         providerLabel,
                         profile,
-                        props.profileEnablementInventory ?? profiles,
+                        profileInventory,
                       ),
                     onSetEnabled: onSetProfileEnabled,
                   }
