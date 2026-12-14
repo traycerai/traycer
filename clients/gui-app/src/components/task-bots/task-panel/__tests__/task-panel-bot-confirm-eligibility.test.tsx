@@ -58,7 +58,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
     mutateAsync: outgoing.archiveChats,
     isPending: false,
   }),
-  useEpicDeleteChat: () => ({
+  useEpicDeleteChatInBatch: () => ({
     mutateAsync: outgoing.deleteChat,
     isPending: false,
   }),
