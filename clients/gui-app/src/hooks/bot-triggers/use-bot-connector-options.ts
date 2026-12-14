@@ -19,6 +19,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   BotConnectorSettingsError,
+  isBotConnectorOutage,
   retryBotConnectorRead,
   sendBotConnectorCall,
   sendBotConnectorRead,
@@ -42,6 +43,7 @@ export type BotTriggerScopeOptions = {
     | "unavailable"
     | "ready";
   readonly options: readonly BotTriggerScopeOption[];
+  readonly retry: (() => void) | null;
   readonly hasMore: boolean;
   readonly loadingMore: boolean;
   readonly loadMore: () => Promise<void>;
@@ -355,6 +357,12 @@ export function useBotTriggerScopeOptions(input: {
   return {
     status,
     options: listedOptions(status, page, extraCurrent.options),
+    retry:
+      query.isError && isBotConnectorOutage(query.error)
+        ? () => {
+            void query.refetch({ cancelRefetch: false });
+          }
+        : null,
     hasMore: status === "ready" && nextCursor !== null,
     loadingMore,
     loadMore,

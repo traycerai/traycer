@@ -76,6 +76,7 @@ export function BotChannelsSection(props: {
   readonly form: BotChannelsForm;
   /** The settings Save is running: every field holds what it sent. */
   readonly disabled: boolean;
+  readonly saveDisabled: boolean;
 }): ReactNode {
   const { form } = props;
   const headingId = useId();
@@ -128,7 +129,7 @@ export function BotChannelsSection(props: {
         />
       ))}
       <AudienceField form={form} locked={locked} />
-      {!locked && form.writes.length > 0 && !form.saveBlocked ? (
+      {!locked && form.writes.length > 0 && !props.saveDisabled ? (
         <p role="status" className="text-ui-xs text-muted-foreground">
           {BOT_CHANNELS_COPY.saveChanges}
         </p>

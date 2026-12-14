@@ -238,7 +238,7 @@ function NewTrigger(props: {
     props.draft.provider === "sentry"
       ? []
       : uniqueStrings(props.descriptor.scopeKinds);
-  const prompt = scopePrompt(props.draft.scopeKind);
+  const { prompt, plural } = scopeLabels(props.draft.scopeKind);
   const edited = hasNewDraftEdit(props.draft);
   const hint =
     edited && !props.disabled
@@ -281,6 +281,7 @@ function NewTrigger(props: {
           <ScopePicker
             provider={props.draft.provider}
             prompt={prompt}
+            plural={plural}
             scopeKey={props.draft.scopeKey}
             scope={props.scope}
             disabled={props.disabled}
@@ -320,18 +321,18 @@ function NewTrigger(props: {
   );
 }
 
-function scopePrompt(kind: string): string {
+function scopeLabels(kind: string) {
   switch (kind) {
     case "project":
-      return "Choose a project";
+      return { prompt: "Choose a project", plural: "projects" };
     case "repo":
-      return "Choose a repository";
+      return { prompt: "Choose a repository", plural: "repositories" };
     case "team":
-      return "Choose a team";
+      return { prompt: "Choose a team", plural: "teams" };
     case "service":
-      return "Choose a service";
+      return { prompt: "Choose a service", plural: "services" };
     default:
-      return "Choose a scope";
+      return { prompt: "Choose a scope", plural: "scopes" };
   }
 }
 
@@ -344,11 +345,10 @@ function incompleteSelectionHint(
   if (draft.scopeKey === null) {
     if (scope.status === "loading")
       return "Wait for scopes to load or clear this draft.";
-    if (scope.options.length === 0) {
+    if (scope.options.length === 0)
       return scope.hasMore
         ? "Select More to find a scope or clear this draft."
-        : "No scope is available. Clear this draft to continue.";
-    }
+        : null;
     return `${prompt} or clear this draft.`;
   }
   if (draft.triggers.length === 0)
@@ -361,6 +361,7 @@ function incompleteSelectionHint(
 function ScopePicker(props: {
   readonly provider: string;
   readonly prompt: string;
+  readonly plural: string;
   readonly scopeKey: string | null;
   readonly scope: BotTriggerScopeOptions;
   readonly disabled: boolean;
@@ -376,6 +377,26 @@ function ScopePicker(props: {
       />
     );
   }
+  if (props.scope.status === "unavailable") {
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <span role="status" className="text-ui-xs text-destructive">
+          Couldn't load {props.plural}.
+        </span>
+        {props.scope.retry !== null ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={props.disabled}
+            onClick={props.scope.retry}
+          >
+            Retry
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
   if (props.scope.status !== "ready") return null;
   const known = props.scope.options.some(
     (option) => option.key === props.scopeKey,
@@ -384,6 +405,13 @@ function ScopePicker(props: {
     props.scopeKey !== null && !known
       ? [{ key: props.scopeKey, label: props.scopeKey }, ...props.scope.options]
       : props.scope.options;
+  if (options.length === 0 && !props.scope.hasMore) {
+    return (
+      <p role="status" className="text-ui-xs text-muted-foreground">
+        No {props.plural} available. Check your access.
+      </p>
+    );
+  }
   return (
     <div className="flex flex-col gap-1.5">
       {options.length > 0 ? (

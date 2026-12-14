@@ -268,12 +268,14 @@ function connectorWritesOf(
   return [...connectors.channels.writes, ...connectors.triggers.writes];
 }
 
-/** Save is off while a field holds what it cannot send. */
+/** The footer and the section hints share the same Save state. */
 function isSaveBlocked(state: {
   readonly nameTaken: boolean;
+  readonly saving: boolean;
   readonly connectors: BotConnectorForms | null;
 }): boolean {
   return (
+    state.saving ||
     state.nameTaken ||
     (state.connectors !== null &&
       (state.connectors.channels.saveBlocked ||
@@ -284,13 +286,18 @@ function isSaveBlocked(state: {
 function ConnectorSections(props: {
   readonly connectors: BotConnectorForms | null;
   readonly saving: boolean;
+  readonly saveDisabled: boolean;
 }): ReactNode {
   if (props.connectors === null) return null;
   const { channels, triggers } = props.connectors;
   const showTriggers = triggers.services.length > 0 || triggers.loadFailed;
   return (
     <>
-      <BotChannelsSection form={channels} disabled={props.saving} />
+      <BotChannelsSection
+        form={channels}
+        disabled={props.saving}
+        saveDisabled={props.saveDisabled}
+      />
       {showTriggers ? (
         <BotTriggersSection
           controller={{
@@ -299,7 +306,7 @@ function ConnectorSections(props: {
             canEdit: triggers.canEdit && !props.saving,
           }}
           bot={channels.bot}
-          showSave={false}
+          saveMode={!props.saveDisabled && triggers.canSave ? "hint" : "none"}
           onConnectors={() => {
             navigateToSettingsSection("mcp-servers");
           }}
@@ -381,6 +388,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   // Every field is locked while Save runs: Save sent what they held, and its
   // answer closes the form, which would drop an edit made meanwhile.
   const saving = saveFields.isPending;
+  const saveDisabled = isSaveBlocked({ nameTaken, saving, connectors });
   const ownLocked = !canWriteOwn || saving;
   const unsaved = saveFields.data ?? [];
   const last = useIsLastBot(epicId, chat.id);
@@ -483,7 +491,11 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           disabled={ownLocked || !appearanceSupported}
           onChange={setMascot}
         />
-        <ConnectorSections connectors={connectors} saving={saving} />
+        <ConnectorSections
+          connectors={connectors}
+          saving={saving}
+          saveDisabled={saveDisabled}
+        />
         <UnsavedNotice
           fields={unsaved.filter((field) => field !== NAME_FIELD)}
         />
@@ -503,7 +515,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
             last={last}
             deleteRefused={deleteOffer.refusal !== null}
             describedBy={footerNote === null ? undefined : footerNoteId}
-            saveDisabled={isSaveBlocked({ nameTaken, connectors })}
+            saveDisabled={saveDisabled}
             saving={saving}
             onSave={save}
           />
@@ -597,7 +609,7 @@ function EditFooterActions(props: {
       <Button
         type="button"
         size="sm"
-        disabled={props.saveDisabled || saving}
+        disabled={props.saveDisabled}
         onClick={props.onSave}
       >
         Save

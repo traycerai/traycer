@@ -53,6 +53,7 @@ import {
   installReady,
   isBotKey,
   isIdentifier,
+  linksToConnectors,
   touchFromEdit,
   sameTriggers,
   selectionComplete,
@@ -94,6 +95,7 @@ export type BotTriggersController = {
   readonly phase: "closed" | "loading" | "ready";
   /** Whether the drawn sign-in may edit the current read. */
   readonly canEdit: boolean;
+  readonly needsSetup: boolean;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly bindings: readonly ConnectorBindingRead[];
   readonly drafts: readonly ExistingBindingDraft[];
@@ -292,6 +294,9 @@ export function useBotTriggers(input: {
   return {
     phase: read.phase,
     canEdit: read.phase === "ready" && allowed,
+    needsSetup: planned.some(
+      (service) => !service.connected && linksToConnectors(service.provider),
+    ),
     services: read.visible,
     bindings: read.owned,
     drafts: shown,

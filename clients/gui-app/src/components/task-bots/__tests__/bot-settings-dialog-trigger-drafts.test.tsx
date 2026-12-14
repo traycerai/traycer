@@ -26,6 +26,7 @@ import {
   DISABLED_SLACK,
   ENABLED_SLACK,
   binding,
+  isChecked,
   nth,
   opsOf,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -419,9 +420,12 @@ describe("bot settings dialog trigger drafts", () => {
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);
   });
 
-  it("guides incomplete GitLab selections through Clear and a successful Save", async () => {
+  it("only suggests Save when the whole dialog can submit Slack and GitLab changes", async () => {
+    dialogState.secondBot = true;
+    const update = deferred();
     const server = createServer({
-      channels: [DISABLED_SLACK],
+      channels: [ENABLED_SLACK],
+      channelUpdateGate: update.promise,
       bindings: [],
       descriptors: [GITLAB_DESCRIPTOR],
       options: [{ key: "project:1", label: "Sample project" }],
@@ -430,6 +434,21 @@ describe("bot settings dialog trigger drafts", () => {
     openDialog(server, OWNER_ID, false);
 
     const dialog = await screen.findByRole("dialog");
+    const channels = await within(dialog).findByRole("region", {
+      name: "Channels",
+    });
+    const handle = await within(channels).findByRole("textbox", {
+      name: "Handle",
+    });
+    await user.clear(handle);
+    await user.type(handle, "night-watch");
+    expect(
+      within(dialog).getByText(
+        "Select Save to apply your changes to Channels.",
+      ),
+    ).not.toBeNull();
+    expect(saveButton().disabled).toBe(false);
+
     const card = await within(dialog).findByTestId(
       "bot-trigger-service-gitlab",
     );
@@ -441,6 +460,11 @@ describe("bot settings dialog trigger drafts", () => {
       within(card).getByText("Select at least one event or clear this draft."),
     ).not.toBeNull();
     expect(saveButton().disabled).toBe(true);
+    expect(
+      within(dialog).queryByText(
+        "Select Save to apply your changes to Channels.",
+      ),
+    ).toBeNull();
     await user.click(within(card).getByRole("button", { name: "Clear" }));
     expect(
       within(card).queryByText(
@@ -449,6 +473,12 @@ describe("bot settings dialog trigger drafts", () => {
     ).toBeNull();
     expect(scope.textContent).toBe("Choose a project");
     expect(saveButton().disabled).toBe(false);
+    expect(
+      within(dialog).getByText(
+        "Select Save to apply your changes to Channels.",
+      ),
+    ).not.toBeNull();
+    expect(handle).toHaveProperty("value", "night-watch");
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
 
     await user.click(
@@ -467,11 +497,45 @@ describe("bot settings dialog trigger drafts", () => {
       within(dialog).getByText("Select Save to apply your trigger changes."),
     ).not.toBeNull();
     expect(saveButton().disabled).toBe(false);
+
+    await user.clear(handle);
+    await user.type(handle, "invalid handle");
+    expect(handle.getAttribute("aria-invalid")).toBe("true");
+    expect(saveButton().disabled).toBe(true);
+    expect(
+      within(dialog).queryByText("Select Save to apply your trigger changes."),
+    ).toBeNull();
+
+    await user.clear(handle);
+    await user.type(handle, "night-watch-v2");
+    expect(handle.getAttribute("aria-invalid")).toBe("false");
+    const name = within(dialog).getByRole("textbox", { name: "Name" });
+    fireEvent.change(name, { target: { value: "Other Bot" } });
+    expect(saveButton().disabled).toBe(true);
+    expect(within(dialog).queryByText(/^Select Save/)).toBeNull();
+    fireEvent.change(name, { target: { value: "Triage Bot" } });
+    expect(saveButton().disabled).toBe(false);
+    expect(within(dialog).getAllByText(/^Select Save/)).toHaveLength(2);
     await user.click(saveButton());
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+    expect(saveButton().disabled).toBe(true);
+    expect(within(dialog).queryByText(/^Select Save/)).toBeNull();
+    update.resolve();
 
     await waitFor(() => {
       expect(useBotSettingsDialogStore.getState().target).toBeNull();
     });
+    expect(opsOf(server, "channels.update")).toMatchObject([
+      {
+        write: {
+          provider: "slack",
+          installKey: "T1",
+          handle: "night-watch-v2",
+        },
+      },
+    ]);
     expect(opsOf(server, "bindings.create")).toMatchObject([
       {
         binding: {
@@ -482,6 +546,100 @@ describe("bot settings dialog trigger drafts", () => {
         },
       },
     ]);
+  });
+
+  it("retries just the unavailable GitLab project list and saves the checked event", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR, SENTRY_DESCRIPTOR],
+      optionsFailureByCursor: { root: { kind: "unavailable" } },
+      options: [{ key: "project:1", label: "Sample project" }],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false);
+
+    const card = within(await screen.findByRole("group", { name: "GitLab" }));
+    const other = within(await screen.findByRole("group", { name: "Sentry" }));
+    await other.findByRole("button", { name: "Retry" });
+    const retry = await card.findByRole("button", { name: "Retry" });
+    expect(card.getByText("Couldn't load projects.")).not.toBeNull();
+    await user.click(card.getByRole("checkbox", { name: "Issue opened" }));
+    expect(card.queryByText(/No projects available/)).toBeNull();
+    expect(card.getByRole("button", { name: "Clear" })).not.toBeNull();
+    expect(saveButton().disabled).toBe(true);
+
+    const beforeRetry = server.requests.length;
+    server.state.optionsFailureByCursor = null;
+    await user.click(retry);
+    const scope = await card.findByRole("combobox", { name: "Scope" });
+    expect(server.requests.slice(beforeRetry)).toEqual([
+      {
+        op: "options.list",
+        query: {
+          ...KEY,
+          provider: "gitlab",
+          installKey: "GL1",
+          scopeKind: "project",
+        },
+      },
+    ]);
+    expect(other.getByRole("button", { name: "Retry" })).not.toBeNull();
+    expect(
+      isChecked(card.getByRole("checkbox", { name: "Issue opened" })),
+    ).toBe(true);
+    await chooseScope(user, scope, "Sample project");
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(useBotSettingsDialogStore.getState().target).toBeNull(),
+    );
+    expect(opsOf(server, "bindings.create")).toMatchObject([
+      {
+        binding: {
+          provider: "gitlab",
+          scopeKey: "project:1",
+          triggers: [{ kind: "issue.opened", parameters: {} }],
+        },
+      },
+    ]);
+  });
+
+  it("guides an empty GitLab project list and lets Clear release Save", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      options: [],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false);
+    const card = within(await screen.findByRole("group", { name: "GitLab" }));
+    await card.findByText("No projects available. Check your access.");
+    expect(card.queryByRole("button", { name: "Retry" })).toBeNull();
+    await user.click(card.getByRole("checkbox", { name: "Issue opened" }));
+    expect(saveButton().disabled).toBe(true);
+    await user.click(card.getByRole("button", { name: "Clear" }));
+    expect(saveButton().disabled).toBe(false);
+    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("offers More instead of an empty notice when the first project is on the next page", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      options: [],
+      moreOptions: [{ key: "project:2", label: "Later project" }],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false);
+    const card = within(await screen.findByRole("group", { name: "GitLab" }));
+    const more = await card.findByRole("button", { name: "More" });
+    expect(card.queryByText(/No projects available/)).toBeNull();
+    await user.click(more);
+    await chooseScope(
+      user,
+      await card.findByRole("combobox", { name: "Scope" }),
+      "Later project",
+    );
+    expect(card.queryByRole("button", { name: "More" })).toBeNull();
   });
 
   it("requires explicit removal when the last stored event is unchecked", async () => {
