@@ -127,6 +127,8 @@ import {
 } from "@/stores/chats/chat-tab-state-cache";
 import { registerChatTabViewportCapture } from "@/stores/chats/chat-tab-viewport-handoff";
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
+import { CHAT_TRANSCRIPT_RAIL_ROOM_CLASS } from "@/components/chat/chat-transcript-column";
+import { cn } from "@/lib/utils";
 import {
   CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR,
   shouldMountChatTurnMinimap,
@@ -195,7 +197,11 @@ import {
 import { SubagentChatView } from "@/components/chat/subagent-chat-view";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { LayoutClusterContextMenu } from "@/components/layout-editor/region-quick-verbs";
-import { useArrangementValue, useRegionShown } from "@/lib/layout-overrides";
+import {
+  useArrangementValue,
+  useReadingWidthStyle,
+  useRegionShown,
+} from "@/lib/layout-overrides";
 import { appLogger } from "@/lib/logger";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -280,6 +286,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
@@ -4820,6 +4827,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, []);
 
   const minimapSide = useArrangementValue("minimapSide");
+  // The rows' column reads the wide reading width from the transcript, to
+  // know the gutter it leaves (`chat-transcript-column` in `index.css`).
+  const readingWidth = useReadingWidthStyle();
   // This tile's `minimap` region, registered here because this is the
   // component that draws it. Whether the registration actually reaches the
   // editor is `useLayoutRegion`'s own pane-visibility gate to decide and not
@@ -7458,7 +7468,22 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   subagentDrillIn.openId === null ? "" : undefined
                 }
                 onPointerDown={handleTranscriptPointerDown}
-                className="relative flex-1 overflow-hidden"
+                className={cn(
+                  "relative flex-1 overflow-hidden",
+                  // Where the rail draws: `shouldRunChatTurnMinimapRail`,
+                  // with its pointer and width halves in the class.
+                  showTurnMinimap &&
+                    minimapShown &&
+                    !isMobileViewport &&
+                    CHAT_TRANSCRIPT_RAIL_ROOM_CLASS[minimapSide],
+                )}
+                style={
+                  readingWidth.maxWidth === undefined
+                    ? undefined
+                    : ({
+                        "--chat-column-max": readingWidth.maxWidth,
+                      } as CSSProperties)
+                }
                 data-open-row={
                   subagentDrillIn.openId === null &&
                   !transcriptWindow?.invalidated

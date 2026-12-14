@@ -3,6 +3,7 @@ import { useEffectEvent, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 
 /** How long the fold takes to arrive: the divider drawing itself in. */
@@ -58,7 +59,8 @@ export function OldHistoryFoldRow(props: {
     <div
       data-testid="old-history-fold"
       className={cn(
-        "mx-auto box-content w-[calc(100%-2rem)] px-4 pt-3 pb-1",
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "pt-3 pb-1",
         readingWidth.className,
       )}
       style={{ maxWidth: readingWidth.maxWidth }}

@@ -2,6 +2,7 @@ import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { memo, type ReactNode } from "react";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { Skeleton } from "@/components/ui/skeleton";
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { placeholderRowHeight } from "@/components/chat/chat-transcript-placeholder-height";
 import type { ChatTranscriptRowHeightMemory } from "@/components/chat/chat-transcript-row-height-memory";
@@ -117,10 +118,7 @@ function ChatTranscriptPlaceholderRowImpl({
       data-testid="chat-transcript-placeholder-row"
       data-ordinal={ordinal}
       aria-hidden="true"
-      className={cn(
-        "mx-auto box-content w-[calc(100%-2rem)] px-4",
-        readingWidth.className,
-      )}
+      className={cn(CHAT_TRANSCRIPT_COLUMN_CLASS, readingWidth.className)}
       style={{ height: `${height}px`, maxWidth: readingWidth.maxWidth }}
     >
       <div
