@@ -94,12 +94,21 @@ import {
   useChatNavigationBlockReveal,
   type ChatNavigationHighlightTarget,
 } from "@/components/chat/chat-navigation-highlight";
+import { rememberReading } from "@/lib/perf/task-open-paint";
+import { openingEndLanded, openingRowLanded } from "@/lib/perf/task-open";
 import { queryMountedChatRowRoot } from "@/components/chat/chat-find-highlighter";
+import { visibleOpeningChatRow } from "@/components/chat/chat-opening-paint";
 import type {
   OrdinalRange,
   TranscriptWindow,
 } from "@/stores/chats/transcript-window";
-import { captureChatFreeScrollingOffset } from "@/components/chat/chat-scroll-restoration";
+import {
+  captureChatFreeScrollingOffset,
+  OpeningChatPositionContext,
+  savedOpeningRow,
+  openingChatPosition,
+} from "@/components/chat/chat-scroll-restoration";
+import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import {
   commitChatTabStateToDurable,
   peekSavedChatTabState,
@@ -1579,13 +1588,19 @@ export function ChatMessages(props: ChatMessagesProps) {
   // saved positions live under their own keys; the tile remounts this when it
   // switches between the two.
   const courierSkin = useCourierSkin();
+  const tile = useChatTileSession();
   const [identity] = useState<ChatTabPersistenceIdentity>(() => {
     const prefix = courierSkin ? COURIER_KEY_PREFIX : "";
+    const selectedChat =
+      tile?.boundHandle !== undefined &&
+      tile.epicId === props.epicId &&
+      typeof tile.address !== "string" &&
+      tile.address.tileInstanceId === props.instanceId;
     return {
       tileInstanceId: prefix + props.instanceId,
       epicId: props.epicId,
       chatId: prefix + props.taskId,
-      hostId: props.hostId,
+      hostId: selectedChat ? tile.hostId : props.hostId,
     };
   });
   // The transcript's own chat, for segments that ask its live session whether
@@ -2918,6 +2933,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // once every slice is drawn and none does. In the settled cases the restored
   // state becomes the saved state for this mount, so the catch-up below is not
   // left holding the list at offset 0 for a row that cannot arrive.
+  const openingPosition = use(OpeningChatPositionContext);
   const [mountRestore] = useState<{
     readonly restored: SavedChatTabScrollState;
     readonly raw: SavedChatTabScrollState | null;
@@ -2925,6 +2941,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly savedMode: SavedChatTabScrollState["mode"] | null;
   }>(() => {
     const rowKeys = chatRows.map((row) => row.key);
+    if (
+      openingPosition !== null &&
+      !savedOpeningRow(openingPosition, chatRows, savedForView)
+    ) {
+      const position = openingChatPosition(openingPosition, chatRows);
+      if (position !== null)
+        return {
+          restored: position,
+          raw: position,
+          splitSettled: false,
+          savedMode: position.mode,
+        };
+    }
     const raw = savedForView;
     const restored = restoreChatTabStateForMount(identity, rowKeys);
     if (phoneRestore && canParkSavedRow(raw, restored, chatRows, rowKeys)) {
@@ -3018,7 +3047,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       restoredTabState.mode === "free-scrolling" &&
       restoredTabState.anchorMessageId !== null
         ? chatRows.findIndex(
-            (row) => row.key === restoredTabState.anchorMessageId,
+            (row) =>
+              row.key === restoredTabState.anchorMessageId &&
+              (openingPosition === null ||
+                row.ordinal === openingPosition.ordinal),
           )
         : -1;
     return anchorIndex === -1
@@ -3049,7 +3081,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         return null;
       }
       const index = listRows.findIndex(
-        (row) => row.key === restoredTabState.anchorMessageId,
+        (row) =>
+          row.key === restoredTabState.anchorMessageId &&
+          (openingPosition === null || row.ordinal === openingPosition.ordinal),
       );
       if (index === -1) return null;
       return { index, viewOffset: restoredTabState.offset, viewPosition: 0 };
@@ -4250,6 +4284,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           releaseSettle();
           finishImperativeScrollOperation(imperativeScrollGeneration);
           followLatchRef.current?.completeOwnedEndNavigation(true);
+          if (cause === "end-request")
+            openingEndLanded(transcriptContainerRef.current);
           // Completion cancels the owned correction; a tail that has stopped
           // growing short of the landing is reached by maintenance instead.
           followLatchRef.current?.followEndIfPermitted();
@@ -5730,6 +5766,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             // row-top check and be snapped back to the turn header.
             blockReveal.requestReveal(messageId, blockId);
           }
+          openingRowLanded(
+            transcriptContainerRef.current,
+            messageId,
+            blockId,
+            rowKey,
+          );
           settleScrollRequest(requestId, "landed");
         },
         onSettledInvalid: () => {
@@ -5747,6 +5789,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             if (request.kind === "message")
               showNavigationHighlight(messageId, blockId);
             if (blockId !== null) blockReveal.requestReveal(messageId, blockId);
+            openingRowLanded(
+              transcriptContainerRef.current,
+              messageId,
+              blockId,
+              rowKey,
+            );
             settleScrollRequest(requestId, "landed");
             return;
           }
@@ -6303,6 +6351,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const snapshot = lastVisibleScrollSnapshotRef.current;
       if (snapshot !== null) {
         saveChatTabState({ identity, ...snapshot });
+        rememberReading(transcriptContainerRef.current, snapshot);
         // A concealed tab stays mounted. Keep its latest reading row in the
         // list even if a later index update widens the pending tail over it.
         if (courierSkin) {
@@ -6361,6 +6410,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       identity,
       chatRowsRef.current.map((row) => row.key),
     );
+    rememberReading(transcriptContainerRef.current, replay);
     // Reopen the temporary view without accepting it as the saved position.
     if (parkedRowRef.current !== null || replay.mode === "following-end") {
       showLatestOnReplay();
@@ -7099,6 +7149,37 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onTimelineItemSizeChanged();
   }, [onTimelineItemSizeChanged]);
 
+  // A hole in the projected window is not the end. Use the timeline's
+  // occurrence key (split turns may have several rows with one message id).
+  const tail = chatRows.at(-1);
+  const openTail =
+    tail?.kind === "hydrated" && !isTranscriptWindowRecovering(transcriptWindow)
+      ? tail.key
+      : undefined;
+  const openRow =
+    rawSavedTabState?.mode === "free-scrolling"
+      ? (restoredTabState.anchorMessageId ?? rawSavedTabState.anchorMessageId)
+      : openTail;
+  const paintWhen = openingPosition?.onPaintWhen;
+  const ordinal = openingPosition?.ordinal;
+  const follow = openingPosition?.follow;
+  useLayoutEffect(() => {
+    if (!paintWhen || !openRow || ordinal === undefined || !visible) return;
+    return paintWhen(() => {
+      const transcript = transcriptContainerRef.current;
+      const index = rowIndexByKeyRef.current.get(openRow);
+      const row = index === undefined ? undefined : listRowsRef.current[index];
+      if (
+        !transcript ||
+        isTranscriptWindowRecovering(transcriptWindowRef.current) ||
+        row?.kind !== "hydrated" ||
+        (!follow && row.ordinal !== ordinal)
+      )
+        return null;
+      return visibleOpeningChatRow(transcript, openRow, endInset);
+    });
+  }, [endInset, follow, openRow, ordinal, paintWhen, visible]);
+
   const onChatTimelineRowMount = useCallback(
     (messageId: string): void => {
       scheduleChatFindMountedHighlightSync();
@@ -7378,6 +7459,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 }
                 onPointerDown={handleTranscriptPointerDown}
                 className="relative flex-1 overflow-hidden"
+                data-open-row={
+                  subagentDrillIn.openId === null &&
+                  !transcriptWindow?.invalidated
+                    ? (openRow ?? "")
+                    : undefined
+                }
+                data-open-tail={openTail}
               >
                 {/* What an open-as-chat view covers is inert while it is open:
                   covering it is visual only, so without this Shift+Tab walks

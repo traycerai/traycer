@@ -1,3 +1,4 @@
+import { recordNotificationClick } from "@/lib/perf/task-open";
 import { create } from "zustand";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -40,22 +41,22 @@ export const useNotificationEventsStore = create<NotificationEventsState>(
     notificationEvent: null,
     recordClick: (payload) => {
       set({
-        notificationEvent: {
+        notificationEvent: recordNotificationClick({
           payload,
           receivedAt: Date.now(),
           openPopover: true,
           userId: signedInUserId(),
-        },
+        }),
       });
     },
     recordInAppClick: (payload, receivedAt) => {
       set({
-        notificationEvent: {
+        notificationEvent: recordNotificationClick({
           payload,
           receivedAt,
           openPopover: false,
           userId: signedInUserId(),
-        },
+        }),
       });
     },
     consume: (event) => {

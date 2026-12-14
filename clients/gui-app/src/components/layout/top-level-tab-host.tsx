@@ -1,3 +1,4 @@
+import { MobilePanePreferenceOwner } from "@/components/epic-canvas/mobile/mobile-pane-preference";
 import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-playback-controls";
 import {
   Suspense,
@@ -699,7 +700,11 @@ function EpicTabSurface(props: {
       />
     );
   }
-  return tabSurfaceDescriptor("epic").render(props.tab);
+  return (
+    <MobilePanePreferenceOwner tabId={props.tab.id}>
+      {tabSurfaceDescriptor("epic").render(props.tab)}
+    </MobilePanePreferenceOwner>
+  );
 }
 
 function placementForRef(

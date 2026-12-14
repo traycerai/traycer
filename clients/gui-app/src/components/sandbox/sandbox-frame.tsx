@@ -521,6 +521,10 @@ export function SandboxFrame(props: SandboxFrameProps) {
   // mounted, and the dialog must not outlive it. The bridge reports this
   // before it frees the app-wide confirm slot.
   const onBridgeStatus = useEffectEvent((status: SandboxStatus) => {
+    frameRef.current?.toggleAttribute(
+      "data-document-ready",
+      status === "ready",
+    );
     if (status === "disposed") {
       settleLinkRef.current?.(false);
       settleLinkRef.current = null;

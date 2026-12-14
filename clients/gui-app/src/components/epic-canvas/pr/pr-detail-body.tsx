@@ -1,5 +1,6 @@
+import { ReviewOpeningContext } from "@/components/epic-canvas/opening/review-opening-context";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
-import { useCallback, type ReactNode } from "react";
+import { use, useCallback, useLayoutEffect, type ReactNode } from "react";
 import { AlertCircle } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
 import type {
@@ -13,10 +14,12 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { BoundedTileLoad } from "@/components/epic-canvas/renderers/tile-host-load-state";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import { useNativeDivScrollRestoration } from "@/hooks/scroll/use-native-div-scroll-restoration";
 import { useRefreshSpinner } from "@/hooks/use-refresh-spinner";
 import {
   usePrDetailSubscription,
   type PrDetailSubscriptionData,
+  type PrDetailSubscriptionResult,
 } from "@/hooks/pr/use-pr-detail-subscription";
 import { usePrQuoteTargets } from "@/hooks/pr/use-pr-quote-targets";
 import { useOpenLink, type LinkClickEvent } from "@/lib/links/open-link";
@@ -94,7 +97,8 @@ const PR_DETAIL_SHELL_WIDTH = "max-w-3xl @min-[1180px]:max-w-[min(92vw,72rem)]";
 const CARD_AT_WIDE = "hidden @min-[1180px]:block";
 const CARD_WIDTH = "w-full max-w-[min(24vw,18rem)]";
 
-export function PrDetailBody(props: {
+type PrDetailBodyProps = {
+  readonly instanceId?: string;
   readonly epicId: string;
   readonly viewTabId: string;
   readonly githubHost: string;
@@ -102,10 +106,18 @@ export function PrDetailBody(props: {
   readonly repo: string;
   readonly prNumber: number;
   readonly isActive: boolean;
-}): ReactNode {
-  // The tile's bound host - the one `usePrDetailSubscription` subscribes
-  // through, so the one whose silence the bounded load is about.
-  const detailTabHostId = useTabHostId();
+  readonly subscription?: PrDetailSubscriptionResult | undefined;
+};
+
+export function PrDetailBody(props: PrDetailBodyProps): ReactNode {
+  return props.subscription ? (
+    <PrDetailBodyContent {...props} subscription={props.subscription} />
+  ) : (
+    <PrDetailBodySubscribed {...props} />
+  );
+}
+
+function PrDetailBodySubscribed(props: PrDetailBodyProps): ReactNode {
   const subscription = usePrDetailSubscription({
     epicId: props.epicId,
     githubHost: props.githubHost,
@@ -115,6 +127,25 @@ export function PrDetailBody(props: {
     enabled: props.isActive,
   });
 
+  return <PrDetailBodyContent {...props} subscription={subscription} />;
+}
+
+function PrDetailBodyContent(
+  props: PrDetailBodyProps & {
+    readonly subscription: PrDetailSubscriptionResult;
+  },
+): ReactNode {
+  const detailTabHostId = useTabHostId();
+  const { subscription, instanceId } = props;
+  const { scrollContainerRef, onScroll } = useNativeDivScrollRestoration(
+    instanceId ?? "",
+    instanceId !== undefined && subscription.data !== null,
+  );
+  const opening = use(ReviewOpeningContext);
+  const onPaint = opening?.onPaint;
+  useLayoutEffect(() => {
+    if (subscription.data !== null) onPaint?.();
+  }, [onPaint, subscription.data]);
   const onRefresh = useCallback((): Promise<void> => {
     subscription.sendRefresh();
     return Promise.resolve();
@@ -181,6 +212,8 @@ export function PrDetailBody(props: {
   return (
     <div
       className="@container flex h-full min-h-0 flex-col overflow-y-auto"
+      ref={scrollContainerRef}
+      onScroll={onScroll}
       data-testid="pr-detail-body"
       data-source-status={subscription.data.sourceStatus}
     >
@@ -251,7 +284,8 @@ function PrDetailLoaded(props: {
   const quote = usePrQuoteTargets({ viewKey, owners: core.owners });
   const openLink = useOpenLink();
   const queue = derivePrAttentionQueue({ core, checks, activity });
-  const target = quote.target;
+  const opening = use(ReviewOpeningContext);
+  const target = opening && !opening.canAct() ? null : quote.target;
 
   const openDetails = useCallback(
     (url: string, event: LinkClickEvent): void => {
@@ -295,7 +329,7 @@ function PrDetailLoaded(props: {
 
   const sendQueueItem = useCallback(
     (item: PrAttentionItem): void => {
-      if (target === null) return;
+      if (target === null || (opening && !opening.canAct())) return;
       // A queue row is a one-line projection, so re-resolve the fact it came
       // from and quote the FULL body rather than the row's summary.
       if (item.kind === "check-failure") {
@@ -329,45 +363,53 @@ function PrDetailLoaded(props: {
       );
       revealTarget(target);
     },
-    [target, checks.contexts, activity.items, core, revealTarget, props.epicId],
+    [
+      opening,
+      target,
+      checks.contexts,
+      activity.items,
+      core,
+      revealTarget,
+      props.epicId,
+    ],
   );
 
   const sendFile = useCallback(
     (file: PrChangedFile): void => {
-      if (target === null) return;
+      if (target === null || (opening && !opening.canAct())) return;
       sendPrQuoteToTarget(props.epicId, target, buildPrFileQuote(core, file));
     },
-    [target, core, props.epicId],
+    [opening, target, core, props.epicId],
   );
 
   const sendActivity = useCallback(
     (item: PrActivityItem): void => {
-      if (target === null) return;
+      if (target === null || (opening && !opening.canAct())) return;
       sendPrQuoteToTarget(
         props.epicId,
         target,
         buildPrActivityQuote(core, item),
       );
     },
-    [target, core, props.epicId],
+    [opening, target, core, props.epicId],
   );
 
   const sendReviewThread = useCallback(
     (thread: PrReviewThread): void => {
-      if (target === null) return;
+      if (target === null || (opening && !opening.canAct())) return;
       sendPrQuoteToTarget(
         props.epicId,
         target,
         buildPrReviewThreadQuote(core, thread),
       );
     },
-    [target, core, props.epicId],
+    [opening, target, core, props.epicId],
   );
 
   const sendDescription = useCallback((): void => {
-    if (target === null) return;
+    if (target === null || (opening && !opening.canAct())) return;
     sendPrQuoteToTarget(props.epicId, target, buildPrDescriptionQuote(core));
-  }, [target, core, props.epicId]);
+  }, [opening, target, core, props.epicId]);
 
   return (
     // `shrink-0`, NOT `flex-1 min-h-0`: this row has to be as tall as the

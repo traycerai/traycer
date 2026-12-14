@@ -19,6 +19,7 @@ export function deletedArtifactsOpenerItem(
   hostId: string,
 ): CommandItem {
   return openerActionLeaf({
+    openerNavigation: true,
     id: "open:deleted-artifacts",
     label: "Deleted artifacts",
     keywords: [

@@ -132,10 +132,21 @@ vi.mock(
 );
 
 vi.mock("@/components/diff/diff-content-primitive", () => ({
-  DiffContentFrame: (props: { readonly children: ReactNode }) => (
-    <div data-testid="diff-frame">{props.children}</div>
+  DiffContentFrame: (props: {
+    readonly children: ReactNode;
+    readonly scrollContainerRef: (node: HTMLDivElement | null) => void;
+  }) => (
+    <div ref={props.scrollContainerRef} data-testid="diff-frame">
+      {props.children}
+    </div>
   ),
-  DiffContentPrimitive: () => <div data-testid="diff-primitive" />,
+  DiffContentPrimitive: (props: { readonly onDrawn?: () => void }) => (
+    <button
+      type="button"
+      data-testid="diff-primitive"
+      onClick={props.onDrawn}
+    />
+  ),
 }));
 
 /*
@@ -202,6 +213,58 @@ describe("<SnapshotBundleDiffTileContent /> file navigation", () => {
   });
 
   afterEach(cleanup);
+
+  it("acknowledges a document separately until a drawn patch enters the viewport", () => {
+    const onPaintWhen = vi.fn((_target: () => HTMLElement | null) => vi.fn());
+    const onPaint = vi.fn();
+    const onUnavailable = vi.fn();
+    const { container } = render(
+      <TooltipProvider>
+        <SnapshotBundleDiffTileContent
+          node={snapshotBundleNode()}
+          viewTabId="view-1"
+          entries={[PDF_ENTRY, ENTRY]}
+          opening={{ onPaint, onPaintWhen, onUnavailable }}
+        />
+      </TooltipProvider>,
+    );
+    const scroller = screen.getByTestId("virtuoso");
+    const root = scroller.parentElement;
+    if (!root) throw new Error("Missing bundle root");
+    const row = screen.getByTestId("diff-frame");
+    const documentRow = container.querySelector("[data-snapshot-placeholder]");
+    if (!documentRow) throw new Error("Missing document row");
+    vi.spyOn(root, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 400, 200),
+    );
+    vi.spyOn(documentRow, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 400, 40),
+    );
+    const bounds = vi
+      .spyOn(row, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 220, 400, 100));
+    const hit = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    try {
+      Object.defineProperty(document, "elementFromPoint", {
+        configurable: true,
+        value: (_x: number, y: number) => (y < 40 ? documentRow : row),
+      });
+      fireEvent.click(screen.getByTestId("diff-primitive"));
+      expect(onUnavailable).toHaveBeenCalled();
+      expect(onPaintWhen).not.toHaveBeenCalled();
+      bounds.mockReturnValue(new DOMRect(0, 60, 400, 100));
+      fireEvent.scroll(scroller);
+      expect(onPaintWhen).toHaveBeenCalledOnce();
+      const target = onPaintWhen.mock.calls[0][0];
+      expect(target()).toBe(row);
+      bounds.mockReturnValue(new DOMRect(0, 220, 400, 100));
+      expect(target()).toBeNull();
+      expect(onPaint).not.toHaveBeenCalled();
+    } finally {
+      if (hit) Object.defineProperty(document, "elementFromPoint", hit);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  });
 
   it("routes the File button through nested focus as a committed open", () => {
     const viewTabId = useEpicCanvasStore

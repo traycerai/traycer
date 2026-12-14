@@ -53,7 +53,7 @@ import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { openWithTranscriptJump } from "@/stores/chats/chat-transcript-jump-store";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   useChatArchiveVisibility,
@@ -179,56 +179,54 @@ export function TaskBotsSearchList(props: {
     subject: TaskSearchSubject,
     hit: ChatSearchMessageHit | null,
   ) => {
-    switch (subject.kind) {
-      case "bot":
-        openBotTab(epicId, subject.chat, sessionHostId);
-        break;
-      case "thread":
-        openThread(epicId, subject.chat.id);
-        break;
-      case "agent":
-        openAgentChat(epicId, sessionHostId, subject.chat);
-        break;
-      case "teammate-bot":
-        openCloud(subject.chat, titleOf(subject), "bots");
-        return;
-      case "teammate-thread":
-        openCloud(subject.chat, titleOf(subject), "side");
-        return;
-      case "other":
+    if (subject.kind === "teammate-bot" || subject.kind === "teammate-thread") {
+      return openCloud(
+        subject.chat,
+        titleOf(subject),
+        subject.kind === "teammate-bot" ? "bots" : "side",
+      );
+    }
+    if (subject.kind === "other") {
+      const open = () =>
         openHit({
           epicId,
           chatId: subject.chatId,
-          messageId: hit === null ? null : hit.messageId,
+          messageId: hit?.messageId ?? null,
         });
-        // The route parks a plain `message` jump for the hit, on the session
-        // host and synchronously; a bot's reply replaces it with its own, so
-        // an archived bot or thread lands on the send as an open one does.
-        if (hit !== null && hit.tier === "reply") {
-          useChatTranscriptJumpStore
-            .getState()
-            .requestJump(
-              sessionHostId,
-              subject.chatId,
-              chatSearchHitJumpTarget(hit),
-            );
-        }
-        return;
+      if (hit?.tier !== "reply") return open();
+      // The search route opens the chat. The reply's own parked request
+      // resolves to the send card within that chat.
+      return openWithTranscriptJump(
+        { hostId: sessionHostId, chatId: subject.chatId, tileId: undefined },
+        chatSearchHitJumpTarget(hit),
+        open,
+      );
     }
-    if (hit === null) return;
-    // Parked under the host the chat's tile reads its jumps under: its owner's
-    // for a live tile, the session host's for a published copy.
-    const tileHostId = taskChatTileRef({
+    const open = (): void => {
+      switch (subject.kind) {
+        case "bot":
+          return openBotTab(epicId, subject.chat, sessionHostId);
+        case "thread":
+          return openThread(epicId, subject.chat.id);
+        case "agent":
+          return openAgentChat(epicId, sessionHostId, subject.chat);
+      }
+    };
+    if (hit === null) return open();
+    // Copies have their own canvas id but consume jumps under the chat id.
+    const node = taskChatTileRef({
       taskId: epicId,
       chatId: subject.chat.id,
       name: subject.chat.title,
       ownerHostId: subject.chat.hostId,
       ownerUserId: subject.chat.userId,
       sessionHostId,
-    }).hostId;
-    useChatTranscriptJumpStore
-      .getState()
-      .requestJump(tileHostId, subject.chat.id, chatSearchHitJumpTarget(hit));
+    });
+    openWithTranscriptJump(
+      { hostId: node.hostId, chatId: subject.chat.id, tileId: node.id },
+      chatSearchHitJumpTarget(hit),
+      open,
+    );
   };
   const total = inBots.length + other.length;
   const groups = [

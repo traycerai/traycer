@@ -1,3 +1,6 @@
+import { use } from "react";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { ReviewOpeningContext } from "@/components/epic-canvas/opening/review-opening-context";
 import {
   queryOptions,
   useQuery,
@@ -37,6 +40,30 @@ export interface PrLocalDiffTarget {
   readonly baseRefName: string;
   readonly headRefName: string;
   readonly headRefOid: string | null;
+  readonly baseRefOid?: string;
+}
+
+interface PrLocalDiffDrift {
+  readonly kind: "drift";
+  readonly baseOid: string;
+  readonly localHeadOid: string;
+}
+
+export type PrLocalDiffResult = PrGetLocalDiffResponse | PrLocalDiffDrift;
+export type PrLocalDiffSummaryResult =
+  | PrGetLocalDiffSummaryResponseV11
+  | PrLocalDiffDrift;
+
+// Keep only the commit IDs when the checkout resolved a different range.
+// Neither its file list nor its patches belong in the authorized PR query.
+function exactPrRange<
+  T extends PrGetLocalDiffResponse | PrGetLocalDiffSummaryResponseV11,
+>(result: T, target: PrLocalDiffTarget): T | PrLocalDiffDrift {
+  if (result.kind === "unavailable") return result;
+  const { baseOid, localHeadOid } = result;
+  if (baseOid === target.baseRefOid && localHeadOid === target.headRefOid)
+    return result;
+  return { kind: "drift", baseOid, localHeadOid };
 }
 
 export function prLocalDiffTarget(
@@ -129,9 +156,10 @@ export function usePrLocalDiffQuery(args: {
   readonly target: PrLocalDiffTarget | null;
   readonly ignoreWhitespace: boolean;
   readonly enabled: boolean;
-}): UseQueryResult<PrGetLocalDiffResponse, HostRpcError> {
+}): UseQueryResult<PrLocalDiffResult, HostRpcError> {
   const hostId = useTabHostId();
   const client = useTabHostClient();
+  const opening = use(ReviewOpeningContext);
   // A non-null tab client is NOT yet a usable one: during startup, sign-in
   // changes and reconnects it exists before its active host and request
   // context resolve. Issuing then caches a transport error under
@@ -147,13 +175,14 @@ export function usePrLocalDiffQuery(args: {
     // through `hostQueryKeys.scope`; adding it would refetch on client
     // identity drift alone.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
-    ...queryOptions<PrGetLocalDiffResponse, HostRpcError>({
+    ...queryOptions<PrLocalDiffResult, HostRpcError>({
       queryKey: [
         ...prQueryKeys.localDiff({
           hostId,
           ...localDiffKeyParts(target),
           ignoreWhitespace: args.ignoreWhitespace,
         }),
+        ...(target?.baseRefOid ? [target.baseRefOid] : []),
       ],
       queryFn: () =>
         withHostQueryErrorBoundary("pr.getLocalDiff", async () => {
@@ -180,7 +209,18 @@ export function usePrLocalDiffQuery(args: {
             ignoreWhitespace: args.ignoreWhitespace,
             byteBudget: DEFAULT_PR_LOCAL_DIFF_BYTE_BUDGET,
           };
-          return client.request("pr.getLocalDiff", request);
+          if (!opening) return client.request("pr.getLocalDiff", request);
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          const result = await client.requestWithSignal(
+            "pr.getLocalDiff",
+            request,
+            guardHostDispatch(
+              AbortSignal.any([opening.signal]),
+              opening.permits,
+            ),
+          );
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          return exactPrRange(result, target);
         }),
       staleTime: Infinity,
       gcTime: 10 * 60 * 1000,
@@ -188,7 +228,7 @@ export function usePrLocalDiffQuery(args: {
       // retrying it just delays the fallback the tab is about to render.
       retry: false,
     }),
-    enabled: isEnabled,
+    enabled: isEnabled && (opening?.permits() ?? true),
   });
 }
 
@@ -224,9 +264,10 @@ export function usePrLocalDiffSummaryQuery(args: {
   readonly target: PrLocalDiffTarget | null;
   readonly ignoreWhitespace: boolean;
   readonly enabled: boolean;
-}): UseQueryResult<PrGetLocalDiffSummaryResponseV11, HostRpcError> {
+}): UseQueryResult<PrLocalDiffSummaryResult, HostRpcError> {
   const hostId = useTabHostId();
   const client = useTabHostClient();
+  const opening = use(ReviewOpeningContext);
   // A non-null tab client is NOT yet a usable one: during startup, sign-in
   // changes and reconnects it exists before its active host and request
   // context resolve. Issuing then caches a transport error under
@@ -242,13 +283,14 @@ export function usePrLocalDiffSummaryQuery(args: {
     // through `hostQueryKeys.scope`; adding it would refetch on client
     // identity drift alone.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
-    ...queryOptions<PrGetLocalDiffSummaryResponseV11, HostRpcError>({
+    ...queryOptions<PrLocalDiffSummaryResult, HostRpcError>({
       queryKey: [
         ...prQueryKeys.localDiffSummary({
           hostId,
           ...localDiffKeyParts(target),
           ignoreWhitespace: args.ignoreWhitespace,
         }),
+        ...(target?.baseRefOid ? [target.baseRefOid] : []),
       ],
       queryFn: () =>
         withHostQueryErrorBoundary("pr.getLocalDiffSummary", async () => {
@@ -270,7 +312,19 @@ export function usePrLocalDiffSummaryQuery(args: {
             expectedHeadOid: target.headRefOid,
             ignoreWhitespace: args.ignoreWhitespace,
           };
-          return client.request("pr.getLocalDiffSummary", request);
+          if (!opening)
+            return client.request("pr.getLocalDiffSummary", request);
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          const result = await client.requestWithSignal(
+            "pr.getLocalDiffSummary",
+            request,
+            guardHostDispatch(
+              AbortSignal.any([opening.signal]),
+              opening.permits,
+            ),
+          );
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          return exactPrRange(result, target);
         }),
       // `staleTime: Infinity` is a FRESHNESS CONTRACT, not an immutability
       // claim - deliberately the monolith's exact posture. The key moves when
@@ -284,7 +338,7 @@ export function usePrLocalDiffSummaryQuery(args: {
       gcTime: 10 * 60 * 1000,
       retry: false,
     }),
-    enabled: isEnabled,
+    enabled: isEnabled && (opening?.permits() ?? true),
   });
 }
 
@@ -324,6 +378,7 @@ export function usePrLocalFileDiffQuery(args: {
 }): UseQueryResult<PrGetLocalFileDiffResponse, HostRpcError> {
   const hostId = useTabHostId();
   const client = useTabHostClient();
+  const opening = use(ReviewOpeningContext);
   // Same not-ready gate as the two range-level hooks above.
   const readiness = useReactiveHostReadiness(client);
   const { target } = args;
@@ -370,7 +425,18 @@ export function usePrLocalFileDiffQuery(args: {
             ignoreWhitespace: args.ignoreWhitespace,
             byteBudget: args.byteBudget,
           };
-          return client.request("pr.getLocalFileDiff", request);
+          if (!opening) return client.request("pr.getLocalFileDiff", request);
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          const result = await client.requestWithSignal(
+            "pr.getLocalFileDiff",
+            request,
+            guardHostDispatch(
+              AbortSignal.any([opening.signal]),
+              opening.permits,
+            ),
+          );
+          if (!opening.permits()) throw new Error("PR opening expired.");
+          return result;
         }),
       staleTime: Infinity,
       // Longer than the summary's: entries are OID-addressed and small, and a
@@ -382,6 +448,6 @@ export function usePrLocalFileDiffQuery(args: {
       // `E_HOST_UNSUPPORTED` here - the latter answers in loopback time, so
       // one extra attempt barely delays the section's fallback report.
     }),
-    enabled: isEnabled,
+    enabled: isEnabled && (opening?.permits() ?? true),
   });
 }

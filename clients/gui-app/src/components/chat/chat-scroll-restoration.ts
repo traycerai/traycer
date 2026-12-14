@@ -1,3 +1,126 @@
+import { createContext } from "react";
+import type { OpenViewPage } from "@traycer/protocol/host/open-view";
+import {
+  saveChatTabState,
+  type SavedChatTabScrollState,
+} from "@/stores/chats/chat-tab-state-cache";
+import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+
+export interface OpeningChatPosition {
+  readonly ordinal: number;
+  readonly offset: number;
+  readonly follow: boolean;
+  readonly preserveSaved?: boolean;
+  readonly onPaintWhen?:
+    | ((target: () => HTMLElement | null) => () => void)
+    | undefined;
+}
+
+export const OpeningChatPositionContext =
+  createContext<OpeningChatPosition | null>(null);
+
+type PreviewRow = Extract<
+  OpenViewPage["content"],
+  { kind: "chat" }
+>["rows"][number];
+
+function openingLocatorOf(
+  locator: PreviewRow["locator"],
+): SavedChatTabScrollState["openingLocator"] {
+  switch (locator?.kind) {
+    case "block":
+      return { kind: "block", blockId: locator.id };
+    case "event":
+      return { kind: "event", eventId: locator.id };
+    case "message":
+      return { kind: "message", messageId: locator.id };
+    default:
+      return undefined;
+  }
+}
+
+/** Keep the exact row for this peer and a portable locator for a new peer. */
+export function saveOpeningChatPosition(
+  identity: ChatTabPersistenceIdentity,
+  row: PreviewRow,
+  position: {
+    readonly follow: boolean;
+    readonly offset: number;
+    readonly hostId: string | null;
+    readonly generation: string;
+  },
+): void {
+  const { follow, offset, hostId, generation } = position;
+  const openingLocator = follow ? undefined : openingLocatorOf(row.locator);
+  saveChatTabState({
+    identity,
+    mode: follow ? "following-end" : "free-scrolling",
+    anchorMessageId: follow ? null : row.rowId,
+    anchorRowKey: follow ? null : row.rowId,
+    anchorIndex: null,
+    offset: follow ? 0 : offset,
+    ...(openingLocator === undefined ? {} : { openingLocator }),
+    ...(follow
+      ? {}
+      : {
+          openingOccurrence: {
+            hostId,
+            target: {
+              kind: "occurrence",
+              generation,
+              orderKey: row.orderKey,
+              rowId: row.rowId,
+            },
+          },
+        }),
+  });
+}
+
+/** A saved split and its paragraph location are richer than a source
+ * ordinal. Retain them only when that same ordinal still owns the row. */
+export function savedOpeningRow(
+  position: OpeningChatPosition,
+  rows: readonly TranscriptListRow[],
+  saved: SavedChatTabScrollState | null,
+): boolean {
+  if (!position.preserveSaved || saved?.mode !== "free-scrolling") return false;
+  return rows.some(
+    (row) =>
+      row.kind === "hydrated" &&
+      row.ordinal === position.ordinal &&
+      (row.key === saved.anchorMessageId ||
+        row.model.id === saved.anchorRowKey),
+  );
+}
+
+/** The source resolved an occurrence against the installed skeleton. Resolve
+ * that ordinal in the projected list, which may split or fold rows. */
+export function openingChatPosition(
+  position: OpeningChatPosition,
+  rows: readonly TranscriptListRow[],
+): SavedChatTabScrollState | null {
+  if (position.follow)
+    return {
+      mode: "following-end",
+      anchorMessageId: null,
+      anchorIndex: null,
+      offset: 0,
+    };
+  const anchorIndex = rows.findIndex(
+    (row) => row.ordinal === position.ordinal && row.kind === "hydrated",
+  );
+  if (anchorIndex < 0) return null;
+  const row = rows[anchorIndex];
+  return {
+    mode: "free-scrolling",
+    anchorIndex,
+    anchorMessageId: row.key,
+    anchorRowKey: row.key,
+    offset: position.offset,
+  };
+}
+
 /**
  * Restoration-only scroll math for the chat timeline. Bottom-follow itself is
  * owned entirely by `@legendapp/list`'s strict `isAtEnd` (1px library

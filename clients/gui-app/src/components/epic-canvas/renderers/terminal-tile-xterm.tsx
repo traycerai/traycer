@@ -1,3 +1,4 @@
+import { noteTerminalRender } from "@/lib/perf/task-open-paint";
 import {
   useCallback,
   useEffect,
@@ -138,6 +139,8 @@ const getEmptyFindTargetId = (): string | null => null;
 const ignoreSearchResults = (): void => {};
 
 export interface TerminalXtermHostProps {
+  /** An admitted pane has a private engine until its subscriber leaves. */
+  readonly openingId?: string;
   /**
    * Session id this host renders, used to key first-load perf marks
    * (`xterm-open`, `writer-ready`, `first-render`) to the same timeline the
@@ -256,7 +259,8 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
   // the engine; `instanceId` is the registry cache key.
   const sessionIdRef = useRef(props.sessionId);
   const hostIdRef = useRef(props.hostId);
-  const instanceIdRef = useRef(props.instanceId);
+  const openingIdRef = useRef(props.openingId);
+  const instanceIdRef = useRef(props.openingId ?? props.instanceId);
 
   // Theme + font tokens are read synchronously during render so the first call
   // to `new Terminal({ theme })` paints the correct palette - no flash of
@@ -406,7 +410,9 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
     // happen here to keep the reopened tab's scrollback. Idempotent.
     // Identity is `(hostId, sessionId)` so a same-id terminal on another host
     // cannot steal this engine or its retained stream.
-    adoptWarmSessionInstance({ hostId, sessionId }, instanceId);
+    if (openingIdRef.current === undefined) {
+      adoptWarmSessionInstance({ hostId, sessionId }, instanceId);
+    }
     const entry = acquireXtermHost(instanceId, () =>
       createXtermEntry(sessionId, hostId, initialOptionsRef.current),
     );
@@ -550,13 +556,13 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
       () => paneFocused && mountRef.current !== null,
     );
   }, [paneFocused, props.instanceId, props.registerImperativeFocus]);
-  // Input bridge for the mobile key bar. Registered unconditionally (unlike
-  // focus, which only some surfaces route imperatively): whichever tile hosts
+  // Input bridge for the mobile key bar. Whichever tile hosts
   // this engine on a phone is the one the bar targets. Injection goes through
   // `term.input` so bar keys ride the ordinary onData -> writeInput path, and
   // the cursor-key mode is read live so arrows encode the dialect (CSI vs
   // SS3) the running program asked for via DECCKM.
   useEffect(() => {
+    if (props.openingId !== undefined && !props.registerImperativeFocus) return;
     return registerTerminalKeyInput(props.instanceId, {
       input: (data) => termRef.current?.input(data, true),
       getCursorKeyMode: () =>
@@ -564,7 +570,7 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
           ? "application"
           : "normal",
     });
-  }, [props.instanceId]);
+  }, [props.instanceId, props.openingId, props.registerImperativeFocus]);
 
   const pastePaths = useCallback((paths: readonly string[]): void => {
     const input = terminalPathInput(uniquePaths(paths));
@@ -1258,6 +1264,16 @@ function createXtermEntry(
     reportDims(dims.cols, dims.rows);
   };
 
+  function hasVisibleOutput(): boolean {
+    if (!hasReceivedContent || snapshotReplayDepth > 0) return false;
+    const buffer = term.buffer.active;
+    for (let i = 0; i < Math.min(term.rows, 8); i++) {
+      const line = buffer.getLine(buffer.viewportY + term.rows - 1 - i);
+      if (line?.translateToString(true, 0, 256).trim()) return true;
+    }
+    return false;
+  }
+
   // `term.onRender` is the event xterm fires after committing a render. The
   // first render is also when cell dimensions become measurable, so listening
   // here removes the need for ad-hoc rAF/setTimeout retries -
@@ -1265,6 +1281,7 @@ function createXtermEntry(
   // measured cells yet, and that condition resolves at exactly this moment.
   // Subsequent fires are cheap because of the dedupe above.
   const renderDisposable = term.onRender(() => {
+    noteTerminalRender(containerEl, hasVisibleOutput);
     markTerminalLoad(sessionId, "first-render");
     fitToContainer();
   });

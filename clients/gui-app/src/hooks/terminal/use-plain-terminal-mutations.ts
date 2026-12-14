@@ -50,6 +50,7 @@ interface PlainTerminalMutationContext {
 export type OwnerHostEnsureRunningRequest =
   EnsurePlainTerminalRunningRequest & {
     readonly hostId: string;
+    readonly dispatchSignal?: AbortSignal;
   };
 
 export type OwnerHostRenameRequest = RenamePlainTerminalRequest & {
@@ -207,11 +208,24 @@ export function usePlainTerminalMutations(args: {
             request.hostId,
             "terminal.plain.ensureRunning",
           );
-          return client.request("terminal.plain.ensureRunning", {
+          const params = {
             terminalId: request.terminalId,
             cols: request.cols,
             rows: request.rows,
-          });
+          };
+          if (!request.dispatchSignal)
+            return client.request("terminal.plain.ensureRunning", params);
+          return client.requestWithOptions(
+            "terminal.plain.ensureRunning",
+            params,
+            {
+              idempotencyKey: null,
+              responseTimeoutMs: null,
+              requiredHostMethodVersion: null,
+              signal: undefined,
+              dispatchSignal: request.dispatchSignal,
+            },
+          );
         }),
       onMutate: (request) => servingContext(request.hostId),
       onSuccess: (response, _request, captured) => {

@@ -7,11 +7,14 @@ import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capabi
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
+  communicationGraphOpeningCut,
   hostCommunicationGraphCloudFeedEventSchema,
   hostCommunicationGraphCloudFeedSubscribeClientFrameSchemaV10,
   hostCommunicationGraphCloudFeedSubscribeOpenRequestSchemaV10,
   hostCommunicationGraphCloudFeedSubscribeServerFrameSchemaV10,
   hostCommunicationGraphCloudFeedSubscribeV10,
+  hostCommunicationGraphCloudFeedSubscribeV11,
+  hostCommunicationGraphCloudFeedSubscribeV12,
 } from "@traycer/protocol/host/epic/communication-graph";
 
 /**
@@ -48,7 +51,7 @@ const CLOUD_EVENT = {
 } as const;
 
 describe("host.communicationGraph.subscribe@1.0 contract", () => {
-  it("declares the method at 1.0 and registers it in the stream registry", () => {
+  it("keeps the released 1.0 contract and advertises the 1.2 minor", () => {
     expect(hostCommunicationGraphCloudFeedSubscribeV10.method).toBe(METHOD);
     expect(hostCommunicationGraphCloudFeedSubscribeV10.schemaVersion).toEqual({
       major: 1,
@@ -60,7 +63,7 @@ describe("host.communicationGraph.subscribe@1.0 contract", () => {
       ],
     ).toEqual({
       major: 1,
-      minor: 1,
+      minor: 2,
     });
   });
 
@@ -87,6 +90,43 @@ describe("host.communicationGraph.subscribe@1.0 contract", () => {
       }).success,
     ).toBe(false);
   });
+});
+
+it("binds a canonical graph checkpoint only on the additive minor", () => {
+  const binding = { attemptId: "attempt-1", viewId: "view-1" };
+  const sinceCursor = { ingestVersion: 100, eventId: CLOUD_EVENT.eventId };
+  const request = { epicId: "epic-1", sinceCursor, opening: binding };
+  const cut = communicationGraphOpeningCut("epic-1", 101, sinceCursor);
+  const frame = {
+    kind: "openViewConfirmed",
+    hasBinaryPayload: false,
+    binding,
+    subscriberId: "subscriber-1",
+    confirmationId: "confirmation-1",
+    cut,
+    readId: null,
+  };
+  expect(
+    hostCommunicationGraphCloudFeedSubscribeV12.openRequestSchema.parse(
+      request,
+    ),
+  ).toEqual(request);
+  expect(
+    hostCommunicationGraphCloudFeedSubscribeV11.openRequestSchema.parse(
+      request,
+    ),
+  ).toEqual({
+    epicId: request.epicId,
+    sinceCursor,
+  });
+  expect(
+    hostCommunicationGraphCloudFeedSubscribeV12.serverFrameSchema.parse(frame),
+  ).toEqual(frame);
+  expect(
+    hostCommunicationGraphCloudFeedSubscribeV11.serverFrameSchema.safeParse(
+      frame,
+    ).success,
+  ).toBe(false);
 });
 
 describe("host.communicationGraph.subscribe@1.0 frames", () => {

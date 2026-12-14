@@ -1,15 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
+import {
+  ReviewOpeningContext,
+  useReviewUnavailable,
+} from "@/components/epic-canvas/opening/review-opening-context";
 import {
   useQueryClient,
   type Query,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type {
-  PrDetailCore,
-  PrGetLocalDiffResponse,
-  PrGetLocalDiffSummaryResponseV11,
-} from "@traycer/protocol/host/pr-schemas";
+import type { PrDetailCore } from "@traycer/protocol/host/pr-schemas";
 import { prLocalDiffPathKey } from "@/lib/pr/pr-local-diff-file-key";
 import type { PrDiffTileRef } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -17,12 +24,17 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { BoundedTileLoad } from "@/components/epic-canvas/renderers/tile-host-load-state";
-import { usePrDetailSubscription } from "@/hooks/pr/use-pr-detail-subscription";
+import {
+  usePrDetailSubscription,
+  type PrDetailSubscriptionResult,
+} from "@/hooks/pr/use-pr-detail-subscription";
 import {
   isHostUnsupportedError,
   prLocalDiffTarget,
   usePrLocalDiffQuery,
   usePrLocalDiffSummaryQuery,
+  type PrLocalDiffResult,
+  type PrLocalDiffSummaryResult,
   type PrLocalDiffTarget,
 } from "@/hooks/pr/use-pr-local-diff";
 import { prQueryKeys } from "@/lib/query-keys/pr-query-keys";
@@ -41,6 +53,8 @@ interface PrDiffTileProps {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly isActive: boolean;
+  readonly subscription?: PrDetailSubscriptionResult;
+  readonly baseOid?: string;
 }
 
 /**
@@ -73,13 +87,10 @@ export function PrDiffTile(props: PrDiffTileProps): ReactNode {
     );
   }
 
-  return (
-    <PrDiffTileLive
-      node={props.node}
-      epicId={props.epicId}
-      viewTabId={props.viewTabId}
-      isActive={props.isActive}
-    />
+  return props.subscription ? (
+    <PrDiffTileLive {...props} subscription={props.subscription} />
+  ) : (
+    <PrDiffTileSubscribed {...props} />
   );
 }
 
@@ -96,11 +107,8 @@ interface PrDiffRangeMeta {
 }
 
 interface PrLocalDiffTileData {
-  readonly summaryQuery: UseQueryResult<
-    PrGetLocalDiffSummaryResponseV11,
-    HostRpcError
-  >;
-  readonly monolithQuery: UseQueryResult<PrGetLocalDiffResponse, HostRpcError>;
+  readonly summaryQuery: UseQueryResult<PrLocalDiffSummaryResult, HostRpcError>;
+  readonly monolithQuery: UseQueryResult<PrLocalDiffResult, HostRpcError>;
   readonly summaryUnsupported: boolean;
   /**
    * The summary response the tile may ACT on - `null` whenever the summary
@@ -111,13 +119,13 @@ interface PrLocalDiffTileData {
    * keeps calling the now-missing per-file method, and the monolith fallback
    * is fetched but never read.
    */
-  readonly summaryData: PrGetLocalDiffSummaryResponseV11 | null;
+  readonly summaryData: PrLocalDiffSummaryResult | null;
   /**
    * The monolith response the tile may ACT on - `null` outside fallback
    * mode. Gated HERE beside `summaryData`'s suppression so the two halves
    * of the one mode rule cannot diverge.
    */
-  readonly monolithData: PrGetLocalDiffResponse | null;
+  readonly monolithData: PrLocalDiffResult | null;
   readonly range: PrDiffRangeMeta | null;
   readonly isPending: boolean;
 }
@@ -182,7 +190,7 @@ function isMutableFileDiffEntry(query: Query): boolean {
 
 /** The OID pair naming a resolved summary range, for drift-recovery gating. */
 function summaryRangeKey(
-  summary: PrGetLocalDiffSummaryResponseV11 | null,
+  summary: PrLocalDiffSummaryResult | null,
 ): string | null {
   if (summary?.kind !== "summary") return null;
   return `${summary.mergeBaseOid}..${summary.localHeadOid}`;
@@ -208,8 +216,8 @@ function collapseAllFor(
 }
 
 function resolvedRangeMeta(
-  summary: PrGetLocalDiffSummaryResponseV11 | null,
-  monolith: PrGetLocalDiffResponse | null,
+  summary: PrLocalDiffSummaryResult | null,
+  monolith: PrLocalDiffResult | null,
   summaryUnsupported: boolean,
 ): PrDiffRangeMeta | null {
   if (summary?.kind === "summary") {
@@ -234,7 +242,24 @@ function resolvedRangeMeta(
   return null;
 }
 
-function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
+function PrDiffTileSubscribed(props: PrDiffTileProps): ReactNode {
+  const { node } = props;
+  const subscription = usePrDetailSubscription({
+    epicId: props.epicId,
+    githubHost: node.githubHost,
+    owner: node.owner,
+    repo: node.repo,
+    prNumber: node.prNumber,
+    enabled: props.isActive,
+  });
+  return <PrDiffTileLive {...props} subscription={subscription} />;
+}
+
+function PrDiffTileLive(
+  props: PrDiffTileProps & {
+    readonly subscription: PrDetailSubscriptionResult;
+  },
+): ReactNode {
   const { node } = props;
   const tabHostId = useTabHostId();
   const queryClient = useQueryClient();
@@ -249,25 +274,21 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
   // The range is re-derived from the detail stream rather than frozen into the
   // tile: a tile reopened after a force-push must diff what the PR IS, not
   // replay a range that no longer exists.
-  const subscription = usePrDetailSubscription({
-    epicId: props.epicId,
-    githubHost: node.githubHost,
-    owner: node.owner,
-    repo: node.repo,
-    prNumber: node.prNumber,
-    enabled: props.isActive,
-  });
+  const { subscription } = props;
   const core = subscription.data?.core ?? null;
   // Memoized for IDENTITY, not cost: `invalidateFileDiffs` and through it
   // `handleRangeDrift` and the sections' drift-report effects all key on
   // this object. Rebuilt per render, every summary fetch-state flip would
   // mint new callbacks and re-arm those effects - which is exactly the
   // re-entry loop a failed drift recovery must not have.
-  const { epicId } = props;
-  const target = useMemo(
-    () => (core === null ? null : prLocalDiffTarget(core, epicId)),
-    [core, epicId],
-  );
+  const opening = use(ReviewOpeningContext);
+  const { epicId, baseOid } = props;
+  const target = useMemo(() => {
+    const checkout = core === null ? null : prLocalDiffTarget(core, epicId);
+    return checkout && baseOid
+      ? { ...checkout, baseRefOid: baseOid }
+      : checkout;
+  }, [core, epicId, baseOid]);
   const {
     summaryQuery,
     monolithQuery,
@@ -279,7 +300,8 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
   } = usePrLocalDiffTileData({
     target,
     ignoreWhitespace: preferences.ignoreWhitespace,
-    enabled: props.isActive,
+    // Focus controls interaction, not reads for an admitted visible split.
+    enabled: opening?.permits() ?? props.isActive,
   });
 
   // "Clear the MUTABLE per-file answers under this PR's checkout" - the
@@ -330,6 +352,7 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
   const { refetch: refetchSummary } = summaryQuery;
   const { refetch: refetchMonolith } = monolithQuery;
   const handleRefresh = useCallback((): void => {
+    if (opening && !opening.permits()) return;
     // The summary is the tile's spine: refetching it re-resolves the range,
     // and new OIDs re-key every per-file query on their own. Same-OID
     // refreshes additionally invalidate the MUTABLE per-file entries
@@ -349,6 +372,7 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
     refetchMonolith,
     refetchSummary,
     summaryUnsupported,
+    opening,
   ]);
 
   // Bounded range-drift recovery: when a per-file call reports the checkout
@@ -396,6 +420,10 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
     recoveredRangeRef.current = null;
   }, [rangeKey]);
 
+  useReviewUnavailable(
+    !subscription.isPending &&
+      (target === null || (!isPending && range === null)),
+  );
   const collapseAll = collapseAllFor(range, node.view.collapsedFileKeys);
   const header = prDiffTileHeader(node, core, range);
 

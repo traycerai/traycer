@@ -1,3 +1,6 @@
+import { epicOpenViewV10 } from "./open-view";
+import { chatBoundAtRestV10 } from "./chat/bound-at-rest";
+import { hostTaskAccessWatchStream } from "./task-access-watch";
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
@@ -55,6 +58,7 @@ import {
   chatSubscribeV156,
   chatSubscribeV157,
   chatSubscribeV158,
+  chatSubscribeV159,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -709,6 +713,7 @@ import {
   managedCommandStopV11,
   managedCommandSubscribeOutputV10,
   managedCommandSubscribeOutputV11,
+  managedCommandSubscribeOutputV12,
   managedCommandViewV10,
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
@@ -1105,12 +1110,14 @@ import {
   epicStateSubscribeV15,
   epicStateSubscribeV16,
   epicStateSubscribeV17,
+  epicStateSubscribeV18,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import {
   epicStatusSubscribeV10,
   epicStatusSubscribeV11,
   epicStatusSubscribeV12,
   epicStatusSubscribeV13,
+  epicStatusSubscribeV14,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1120,8 +1127,12 @@ import {
   artifactSubscribeV14,
   artifactSubscribeV15,
   artifactSubscribeV16,
+  artifactSubscribeV17,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import { canvasSubscribeV10 } from "@traycer/protocol/host/epic/canvas-subscribe";
+import {
+  canvasSubscribeV10,
+  canvasSubscribeV11,
+} from "@traycer/protocol/host/epic/canvas-subscribe";
 import {
   epicGetWorkspaceContextV10,
   epicRetryChatMigrationV10,
@@ -1154,6 +1165,7 @@ import {
   workspaceStreamAssetV10,
   workspaceStreamAssetV11,
   workspaceStreamAssetV12,
+  workspaceStreamAssetV13,
 } from "@traycer/protocol/host/workspace/asset-stream";
 import {
   gitStreamFileAssetV10,
@@ -1196,6 +1208,7 @@ import {
   terminalSubscribeV16,
   terminalSubscribeV17,
   terminalSubscribeV18,
+  terminalSubscribeV19,
 } from "@traycer/protocol/host/terminal/contracts";
 import {
   browserSavedLoginSitesV10,
@@ -1206,6 +1219,7 @@ import {
   browserScreencastV24,
   browserScreencastV25,
   browserScreencastV26,
+  browserScreencastV27,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -1254,6 +1268,7 @@ import {
   simulatorSessionsV10,
   simulatorSessionsV11,
   simulatorStreamV10,
+  simulatorStreamV11,
 } from "@traycer/protocol/host/simulator/stream-contracts";
 import {
   sandboxEgressSubscribeV10,
@@ -1504,6 +1519,7 @@ import {
   epicCommunicationGraphSubscribeV11,
   hostCommunicationGraphCloudFeedSubscribeV10,
   hostCommunicationGraphCloudFeedSubscribeV11,
+  hostCommunicationGraphCloudFeedSubscribeV12,
 } from "@traycer/protocol/host/epic/communication-graph";
 import {
   hostInventorySubscribeV10,
@@ -1540,11 +1556,13 @@ import {
   gitSubscribeStatusV11,
   gitSubscribeStatusV12,
   gitSubscribeStatusV13,
+  gitSubscribeStatusV14,
 } from "@traycer/protocol/host/git-contracts";
 import {
   prSubscribeListForEpicV10,
   prSubscribeListForEpicV11,
   prSubscribeDetailV10,
+  prSubscribeDetailV11,
   prGetLocalDiffV10,
   prGetLocalDiffSummaryV10,
   prGetLocalFileDiffV10,
@@ -16442,6 +16460,18 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 // of `chat.subscribe` means `typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION`
 // never has to expand it (see `HostStreamRpcMethodMap` below).
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
+  "epic.openView": {
+    1: { latestMinor: 0, versions: { 0: { contract: epicOpenViewV10 } } },
+  },
+  "host.taskAccess.watch": {
+    1: {
+      latestMinor: 0,
+      versions: { 0: { contract: hostTaskAccessWatchStream } },
+    },
+  },
+  "chat.boundAtRest": {
+    1: { latestMinor: 0, versions: { 0: { contract: chatBoundAtRestV10 } } },
+  },
   "sandboxSetup.subscribe": {
     1: {
       latestMinor: 0,
@@ -16565,7 +16595,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -16591,6 +16621,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // 1.7's tickets and stories gain the cancelled status; the host sends
         // a pre-1.7 subscriber complete instead.
         7: { contract: epicStateSubscribeV17 },
+        8: { contract: epicStateSubscribeV18 },
       },
     },
   },
@@ -16603,7 +16634,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // (`EPIC_STATUS_CHAT_MIGRATION_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -16617,6 +16648,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         3: {
           contract: epicStatusSubscribeV13,
         },
+        4: { contract: epicStatusSubscribeV14 },
       },
     },
   },
@@ -16634,7 +16666,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // position on `doc`, `docUpdate` and `docAck`. Producers gate each
       // addition on the negotiated minor. @1.6 lets the client state the
       // minimum chain position it needs on the established subscription.
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -16657,22 +16689,24 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         6: {
           contract: artifactSubscribeV16,
         },
+        7: { contract: artifactSubscribeV17 },
       },
     },
   },
   "canvas.subscribe": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: canvasSubscribeV10,
         },
+        1: { contract: canvasSubscribeV11 },
       },
     },
   },
   "terminal.subscribe": {
     1: {
-      latestMinor: 8,
+      latestMinor: 9,
       versions: {
         0: {
           contract: terminalSubscribeV10,
@@ -16701,6 +16735,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         8: {
           contract: terminalSubscribeV18,
         },
+        9: { contract: terminalSubscribeV19 },
       },
     },
   },
@@ -16732,7 +16767,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
     1: {
       // `1.1` adds `relaunchOnHostRestart` to the snapshot/status headers;
       // `1.0` is pinned to the shipped pre-relaunch command shape.
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: managedCommandSubscribeOutputV10,
@@ -16740,6 +16775,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         1: {
           contract: managedCommandSubscribeOutputV11,
         },
+        2: { contract: managedCommandSubscribeOutputV12 },
       },
     },
   },
@@ -16851,7 +16887,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -16874,6 +16910,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
           contract: browserScreencastV25,
         },
         6: { contract: browserScreencastV26 },
+        7: { contract: browserScreencastV27 },
       },
     },
   },
@@ -16896,17 +16933,18 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   },
   "simulator.stream": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: simulatorStreamV10,
         },
+        1: { contract: simulatorStreamV11 },
       },
     },
   },
   "git.subscribeStatus": {
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: gitSubscribeStatusV10,
@@ -16932,6 +16970,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         3: {
           contract: gitSubscribeStatusV13,
         },
+        4: { contract: gitSubscribeStatusV14 },
       },
     },
   },
@@ -16951,7 +16990,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   // Asset preview stream for the workspace file tile - no-degrade rationale in `asset-stream.ts`'s file-level doc. 1.1 adds PDF, 1.2 adds Word `.docx`.
   "workspace.streamAsset": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: workspaceStreamAssetV10,
@@ -16961,6 +17000,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         },
         2: {
           contract: workspaceStreamAssetV12,
+        },
+        3: {
+          contract: workspaceStreamAssetV13,
         },
       },
     },
@@ -17133,7 +17175,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // released floor - that list is fail-closed on the name set.
   "host.communicationGraph.subscribe": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: hostCommunicationGraphCloudFeedSubscribeV10,
@@ -17141,6 +17183,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         1: {
           contract: hostCommunicationGraphCloudFeedSubscribeV11,
         },
+        2: { contract: hostCommunicationGraphCloudFeedSubscribeV12 },
       },
     },
   },
@@ -17404,11 +17447,12 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   },
   "pr.subscribeDetail": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: prSubscribeDetailV10,
         },
+        1: { contract: prSubscribeDetailV11 },
       },
     },
   },
@@ -17531,7 +17575,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+      latestMinor: 59,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17789,6 +17833,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR]: {
           contract: chatSubscribeV158,
         },
+        59: { contract: chatSubscribeV159 },
       },
     },
   },

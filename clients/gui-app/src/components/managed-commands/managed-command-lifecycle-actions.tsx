@@ -1,3 +1,5 @@
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { usePaneDispatch } from "@/components/epic-canvas/opening/selected-pane";
 import { useState } from "react";
 import { Play, RotateCcw, Trash2 } from "lucide-react";
 import type { ChatManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
@@ -98,10 +100,15 @@ export function ManagedCommandLifecycleActions(
   );
   const remove = useManagedCommandDelete();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const variables = { hostId, epicId, commandId: command.id };
-  const stopVariables = {
-    ...variables,
-    chat: owningChatOnAnotherHost(command, props.hostId),
+  const dispatch = usePaneDispatch();
+  const variables = () => {
+    const target = { hostId, epicId, commandId: command.id };
+    if (!dispatch) return target;
+    const gesture = dispatch.begin();
+    const dispatchSignal = guardHostDispatch(AbortSignal.any([]), () =>
+      dispatch.allows(gesture),
+    );
+    return { ...target, dispatchSignal };
   };
   const isRunning = command.status.state === "running";
 
@@ -115,7 +122,10 @@ export function ManagedCommandLifecycleActions(
           disabled={command.stopPending === true || command.starting === true}
           className={undefined}
           onStop={() => {
-            stop.mutate(stopVariables);
+            stop.mutate({
+              ...variables(),
+              chat: owningChatOnAnotherHost(command, props.hostId),
+            });
           }}
         />
       ) : (
@@ -129,7 +139,7 @@ export function ManagedCommandLifecycleActions(
           className={undefined}
           pressed={undefined}
           onClick={() => {
-            start.mutate(variables);
+            start.mutate(variables());
           }}
         />
       )}
@@ -153,7 +163,7 @@ export function ManagedCommandLifecycleActions(
           pressed={relaunchOnHostRestart}
           onClick={() => {
             configure.mutate({
-              ...variables,
+              ...variables(),
               relaunchOnHostRestart: !relaunchOnHostRestart,
             });
           }}
@@ -183,7 +193,7 @@ export function ManagedCommandLifecycleActions(
         isPending={remove.isPending}
         onConfirm={() => {
           setConfirmingDelete(false);
-          remove.mutate(variables);
+          remove.mutate(variables());
         }}
       />
     </span>

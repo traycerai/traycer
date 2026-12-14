@@ -86,6 +86,7 @@ class WhatwgWebSocket implements WebSocketLike {
     // so the usual error-then-close pair costs nothing.
     native.addEventListener("open", () => {
       this.ticket.release();
+      if (this.closeRequested) return;
       this.onopen?.({ type: "open" });
     });
     native.addEventListener("message", (event: MessageEvent) => {
@@ -135,6 +136,8 @@ class WhatwgWebSocket implements WebSocketLike {
     // `native` exists, or construction failed and its own `close` is already
     // scheduled.
     this.native?.close(code, reason);
+    // A failed connection can take much longer to emit its final close.
+    this.ticket.release();
   }
 }
 

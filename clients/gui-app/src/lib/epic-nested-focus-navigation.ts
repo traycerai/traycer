@@ -1,3 +1,4 @@
+import { selectPane } from "@/lib/perf/task-open";
 import {
   type RouterHistory,
   type UseNavigateResult,
@@ -97,6 +98,7 @@ function navigateNestedFocusWithDomRestore(
     readonly provenance: NestedFocusProvenance;
   },
 ): NestedFocusTarget | null {
+  const started = performance.now();
   const { restorePrimaryEditor, provenance } = options;
   const { epicId, tabId } = tab;
   // Recorded BEFORE the target is prepared, so every early return below still
@@ -114,6 +116,12 @@ function navigateNestedFocusWithDomRestore(
   if (target === null) {
     return null;
   }
+  if (provenance === "user" && target.tileInstanceId !== undefined)
+    selectPane(
+      { epicId, tabId, instance: target.tileInstanceId },
+      started,
+      "selection",
+    );
   const controller = getHistoryController(router.history);
   if (controller === null) {
     return target;
