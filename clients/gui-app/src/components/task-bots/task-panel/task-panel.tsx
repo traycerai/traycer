@@ -9,14 +9,17 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { Minimize2, MoreHorizontal } from "lucide-react";
 import {
   EpicConnectionStatusDot,
   EpicConnectionStatusLine,
   EpicConnectionStatusReader,
+  type EpicConnectionSeverity,
   type EpicConnectionStatus,
 } from "@/components/epic-canvas/panels/epic-connection-pill";
 import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
@@ -473,85 +476,103 @@ function TaskPanelMoreMenuBody(props: {
   const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useColumnOverlayPlacement("top");
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const iconsRef = useRef<HTMLDivElement | null>(null);
+  const header = useColumnHeaderOverlays(status, moreTriggerRef, iconsRef);
   const alerting =
     status.severity === "warning" || status.severity === "danger";
   const closeDialog = (open: boolean): void => {
     if (!open) setDialog(null);
   };
+  const menu = (
+    <DropdownMenu open={header.moreOpen} onOpenChange={header.setMoreOpen}>
+      <TooltipWrapper
+        label={alerting ? status.text : "More"}
+        side="bottom"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button
+            ref={moreTriggerRef}
+            type="button"
+            variant="muted"
+            size="icon-sm"
+            aria-label="More"
+            data-testid="task-panel-more"
+            className={cn(
+              "relative",
+              inDrawer && DRAWER_HEAD_BUTTON_CLASS,
+              props.inColumnHeader && COLUMN_HEADER_ROOMY_HIDDEN_CLASS,
+            )}
+          >
+            <MoreHorizontal />
+            {alerting ? (
+              <EpicConnectionStatusDot
+                severity={status.severity}
+                className="absolute top-1 right-1"
+                testId="task-panel-more-status"
+              />
+            ) : null}
+          </Button>
+        </DropdownMenuTrigger>
+      </TooltipWrapper>
+      <DropdownMenuContent
+        side={placement?.side ?? "bottom"}
+        align={placement?.align ?? "end"}
+        sideOffset={8}
+        className="w-max max-w-64"
+        onCloseAutoFocus={header.onCloseAutoFocus}
+      >
+        <EpicConnectionStatusLine status={status} />
+        <EpicWriteCommandsMenuItem
+          onSelect={() => setDialog("write-commands")}
+        />
+        {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
+        {/* The chat in front's item heads its own group, and draws its
+            separator only when it shows. */}
+        {frontItems}
+        {/* The music's group, while the Usage group, which carries the
+            separator, is not drawn yet. */}
+        {snapshotLoaded ? null : <DropdownMenuSeparator />}
+        {snapshotLoaded ? (
+          <>
+            <DropdownMenuSeparator />
+            <EpicUsageMenuItem onSelect={() => setDialog("usage")} />
+            <CommGraphOpenMenuItem epicId={epicId} disabled={false} />
+            <EpicSweepMenuItem
+              epicId={epicId}
+              tabId={tabId}
+              onSelect={() => setDialog("sweep")}
+            />
+          </>
+        ) : null}
+        <SoundtrackMenuItems />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
   return (
     <>
       {props.inColumnHeader ? (
-        <TaskColumnHeaderIcons
-          epicId={epicId}
-          tabId={tabId}
-          snapshotLoaded={snapshotLoaded}
-          status={status}
-          onDialog={setDialog}
-        />
-      ) : null}
-      <DropdownMenu>
-        <TooltipWrapper
-          label={alerting ? status.text : "More"}
-          side="bottom"
-          sideOffset={undefined}
-          align={undefined}
+        <div
+          data-testid="task-column-header-tools"
+          className={COLUMN_HEADER_TOOLS_CLASS}
+          onFocusCapture={header.onFocusCapture}
         >
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="muted"
-              size="icon-sm"
-              aria-label="More"
-              data-testid="task-panel-more"
-              className={cn(
-                "relative",
-                inDrawer && DRAWER_HEAD_BUTTON_CLASS,
-                props.inColumnHeader && COLUMN_HEADER_ROOMY_HIDDEN_CLASS,
-              )}
-            >
-              <MoreHorizontal />
-              {alerting ? (
-                <EpicConnectionStatusDot
-                  severity={status.severity}
-                  className="absolute top-1 right-1"
-                  testId="task-panel-more-status"
-                />
-              ) : null}
-            </Button>
-          </DropdownMenuTrigger>
-        </TooltipWrapper>
-        <DropdownMenuContent
-          side={placement?.side ?? "bottom"}
-          align={placement?.align ?? "end"}
-          sideOffset={8}
-          className="w-max max-w-64"
-        >
-          <EpicConnectionStatusLine status={status} />
-          <EpicWriteCommandsMenuItem
-            onSelect={() => setDialog("write-commands")}
+          <TaskColumnHeaderIcons
+            epicId={epicId}
+            tabId={tabId}
+            snapshotLoaded={snapshotLoaded}
+            status={status}
+            onDialog={setDialog}
+            overlays={header}
+            ref={iconsRef}
           />
-          {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
-          {/* The chat in front's item heads its own group, and draws its
-              separator only when it shows. */}
-          {frontItems}
-          {/* The music's group, while the Usage group, which carries the
-              separator, is not drawn yet. */}
-          {snapshotLoaded ? null : <DropdownMenuSeparator />}
-          {snapshotLoaded ? (
-            <>
-              <DropdownMenuSeparator />
-              <EpicUsageMenuItem onSelect={() => setDialog("usage")} />
-              <CommGraphOpenMenuItem epicId={epicId} disabled={false} />
-              <EpicSweepMenuItem
-                epicId={epicId}
-                tabId={tabId}
-                onSelect={() => setDialog("sweep")}
-              />
-            </>
-          ) : null}
-          <SoundtrackMenuItems />
-        </DropdownMenuContent>
-      </DropdownMenu>
+          {menu}
+        </div>
+      ) : (
+        menu
+      )}
       <span className="sr-only" role="status" aria-live="polite">
         {status.announcement}
       </span>
@@ -579,41 +600,208 @@ function TaskPanelMoreMenuBody(props: {
 }
 
 /**
- * The column header's width from which the menu's entries stand in the row:
- * the task's chip, about eight characters of its name and its rename button,
- * then the status dot, three icons and the music's "…". The row is the nearest
- * container (`ColumnTaskHeader`).
+ * The column header's tools: the menu's entries as icons where the row holds
+ * them beside about eight characters of the task's name, and the one "…"
+ * where it does not, decided by CSS alone. The tools' width is the icons'
+ * width while the row's width (`100cqw`, the row being the nearest container)
+ * leaves the name its minimum after everything else the row holds: the
+ * task's chip and padding (7.75rem with the name's 4rem minimum), the rename
+ * button when drawn (`--header-rename`), the team's chip as measured
+ * (`--header-team`, `HeaderTeamChip`), and one 1.75rem icon per entry shown
+ * with its gap (`--header-icons`, counted from the icons drawn). Otherwise
+ * the tools are the "…" alone. The tools are a container themselves, and a
+ * width of more than 1.75rem shows the icons and hides the "…".
  */
-const COLUMN_HEADER_ROOMY_SHOWN_CLASS = "@min-[19rem]:flex";
-const COLUMN_HEADER_ROOMY_HIDDEN_CLASS = "@min-[19rem]:hidden";
+const COLUMN_HEADER_TOOLS_CLASS = [
+  "@container/header-tools flex shrink-0 items-center justify-end",
+  "has-[>[data-header-icons]>:nth-child(1):last-child]:[--header-icons:1.75rem]",
+  "has-[>[data-header-icons]>:nth-child(2):last-child]:[--header-icons:3.625rem]",
+  "has-[>[data-header-icons]>:nth-child(3):last-child]:[--header-icons:5.5rem]",
+  "has-[>[data-header-icons]>:nth-child(4):last-child]:[--header-icons:7.375rem]",
+  "has-[>[data-header-icons]>:nth-child(5):last-child]:[--header-icons:9.25rem]",
+  "w-[clamp(1.75rem,calc((100cqw_-_7.75rem_-_var(--header-rename,0rem)_-_var(--header-team,0rem)_-_var(--header-icons,0rem))_*_1000_+_1000px),calc(var(--header-icons,0rem)_+_1px))]",
+].join(" ");
+const COLUMN_HEADER_ROOMY_SHOWN_CLASS = "@min-[1.8rem]/header-tools:flex";
+const COLUMN_HEADER_ROOMY_HIDDEN_CLASS = "@min-[1.8rem]/header-tools:hidden";
+
+/** Which of the header's two layouts last held the focus. */
+type ColumnHeaderZone = "icons" | "more";
+
+/**
+ * The open state of the column header's menus and popover, and what keeps
+ * them with the layout on screen. The dot's popover opens only from a press:
+ * a dot that goes away closes it, and one that comes back stays closed.
+ * Where the header folds or unfolds, the layout leaving the screen closes
+ * what it had open, and the focus it held goes to the layout that stays: the
+ * "…" for the icons, the first icon for the "…". Nothing else moves the
+ * focus, so a title being renamed keeps it.
+ */
+interface ColumnHeaderOverlays {
+  readonly moreOpen: boolean;
+  readonly setMoreOpen: (open: boolean) => void;
+  readonly statusOpen: boolean;
+  readonly setStatusOpen: (open: boolean) => void;
+  readonly musicOpen: boolean;
+  readonly setMusicOpen: (open: boolean) => void;
+  /** The dot's colour; `null` while the header draws no dot. */
+  readonly dotSeverity: EpicConnectionSeverity | null;
+  /** Keeps a menu or popover closed by a fold from handing the focus back. */
+  readonly onCloseAutoFocus: (event: Event) => void;
+  readonly onFocusCapture: (event: FocusEvent<HTMLDivElement>) => void;
+}
+
+function useColumnHeaderOverlays(
+  status: EpicConnectionStatus,
+  moreTriggerRef: RefObject<HTMLButtonElement | null>,
+  iconsRef: RefObject<HTMLDivElement | null>,
+): ColumnHeaderOverlays {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [musicOpen, setMusicOpen] = useState(false);
+  // Records the person can still act on that raise no warning: moves that
+  // failed across a session replacement, and settled writes waiting to be
+  // dismissed. Writes merely on their way draw no dot.
+  const recordsHeld = useEpicStore(
+    (state) =>
+      state.poolReplacementReparentFailures.length > 0 ||
+      state.writeCommands.some((command) => command.state !== "pending"),
+  );
+  let dotSeverity: EpicConnectionSeverity | null = null;
+  if (status.severity === "warning" || status.severity === "danger") {
+    dotSeverity = status.severity;
+  } else if (recordsHeld) {
+    dotSeverity = "activity";
+  }
+  if (dotSeverity === null && statusOpen) setStatusOpen(false);
+  const zone = useRef<ColumnHeaderZone | null>(null);
+  const foldClosing = useRef(false);
+  const openNow = useRef({ moreOpen, statusOpen, musicOpen });
+  useLayoutEffect(() => {
+    openNow.current = { moreOpen, statusOpen, musicOpen };
+  });
+  useEffect(() => {
+    const icons = iconsRef.current;
+    if (icons === null) return;
+    // The icons are `display: none` exactly while the header is folded, so
+    // their box changes only when it folds or unfolds.
+    let folded: boolean | null = null;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries.at(-1);
+      if (entry === undefined) return;
+      const next = entry.contentRect.width === 0;
+      const was = folded;
+      folded = next;
+      if (was === null || was === next) return;
+      const open = openNow.current;
+      const active = document.activeElement;
+      const lost = active === null || active === document.body;
+      const leaving: ColumnHeaderZone = next ? "icons" : "more";
+      const overlayOpen = next
+        ? open.statusOpen || open.musicOpen
+        : open.moreOpen;
+      const leavingHeldFocus = next
+        ? icons.contains(active)
+        : moreTriggerRef.current === active;
+      if (overlayOpen) {
+        foldClosing.current = true;
+        flushSync(() => {
+          if (next) {
+            setStatusOpen(false);
+            setMusicOpen(false);
+          } else {
+            setMoreOpen(false);
+          }
+        });
+      }
+      if (
+        overlayOpen ||
+        leavingHeldFocus ||
+        (lost && zone.current === leaving)
+      ) {
+        const target = next
+          ? moreTriggerRef.current
+          : icons.querySelector<HTMLElement>("button:not(:disabled)");
+        target?.focus();
+      }
+      window.setTimeout(() => {
+        foldClosing.current = false;
+      }, 0);
+    });
+    observer.observe(icons);
+    return () => {
+      observer.disconnect();
+    };
+  }, [iconsRef, moreTriggerRef]);
+  return {
+    moreOpen,
+    setMoreOpen,
+    statusOpen: statusOpen && dotSeverity !== null,
+    setStatusOpen,
+    musicOpen,
+    setMusicOpen,
+    dotSeverity,
+    onCloseAutoFocus: (event) => {
+      if (foldClosing.current) event.preventDefault();
+    },
+    onFocusCapture: (event) => {
+      const target = event.target;
+      if (iconsRef.current?.contains(target) === true) {
+        zone.current = "icons";
+      } else if (moreTriggerRef.current === target) {
+        zone.current = "more";
+      } else if (openNow.current.moreOpen) {
+        zone.current = "more";
+      } else if (openNow.current.statusOpen || openNow.current.musicOpen) {
+        zone.current = "icons";
+      }
+    },
+  };
+}
 
 /**
  * The menu's entries as the column's header row draws them where it has room:
  * the sync status as a dot, then Usage, the office and worktree cleanup as
  * icons on the menu's terms, then the music behind a "…" of its own.
  */
-function TaskColumnHeaderIcons(props: {
+function TaskColumnHeaderIcons({
+  epicId,
+  tabId,
+  snapshotLoaded,
+  status,
+  onDialog,
+  overlays,
+  ref,
+}: {
   readonly epicId: string;
   readonly tabId: string;
   readonly snapshotLoaded: boolean;
   readonly status: EpicConnectionStatus;
   readonly onDialog: (dialog: TaskPanelDialog) => void;
+  readonly overlays: ColumnHeaderOverlays;
+  readonly ref: RefObject<HTMLDivElement | null>;
 }): ReactNode {
-  const { epicId, tabId, snapshotLoaded, onDialog } = props;
   const placement = useColumnOverlayPlacement("top");
   return (
     <div
+      ref={ref}
+      data-header-icons=""
       data-testid="task-column-header-icons"
       className={cn(
         "hidden items-center gap-0.5",
         COLUMN_HEADER_ROOMY_SHOWN_CLASS,
       )}
     >
-      <TaskColumnStatusDot
-        status={props.status}
-        snapshotLoaded={snapshotLoaded}
-        onPendingChanges={() => onDialog("write-commands")}
-      />
+      {overlays.dotSeverity === null ? null : (
+        <TaskColumnStatusDot
+          status={status}
+          severity={overlays.dotSeverity}
+          snapshotLoaded={snapshotLoaded}
+          open={overlays.statusOpen}
+          onOpenChange={overlays.setStatusOpen}
+          onFoldCloseAutoFocus={overlays.onCloseAutoFocus}
+          onPendingChanges={() => onDialog("write-commands")}
+        />
+      )}
       {snapshotLoaded ? (
         <>
           <EpicUsageIconButton onSelect={() => onDialog("usage")} />
@@ -628,35 +816,36 @@ function TaskColumnHeaderIcons(props: {
       <SoundtrackMenuButton
         side={placement?.side ?? "bottom"}
         align={placement?.align ?? "end"}
+        open={overlays.musicOpen}
+        onOpenChange={overlays.setMusicOpen}
+        onCloseAutoFocus={overlays.onCloseAutoFocus}
       />
     </div>
   );
 }
 
 /**
- * The sync status as a dot of its colour while it asks a person to look, and
- * a quiet grey one while moves that failed across a session replacement are
- * held, which the status does not raise. Its name is the status; pressing it
- * opens the status line with outstanding changes and the paused export under
- * it, as the menu lists them.
+ * The sync status as a dot of `severity`'s colour. Its name is the status;
+ * pressing it opens the status line with outstanding changes and the paused
+ * export under it, as the menu lists them. Choosing the outstanding changes
+ * hands the focus back to the dot before their dialog opens, so the dialog
+ * returns it there.
  */
 function TaskColumnStatusDot(props: {
   readonly status: EpicConnectionStatus;
+  readonly severity: EpicConnectionSeverity;
   readonly snapshotLoaded: boolean;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onFoldCloseAutoFocus: (event: Event) => void;
   readonly onPendingChanges: () => void;
 }): ReactNode {
-  const { status } = props;
-  const [open, setOpen] = useState(false);
+  const { status, severity, onOpenChange, onPendingChanges } = props;
   const placement = useColumnOverlayPlacement("top");
-  const failedMovesHeld = useEpicStore(
-    (state) => state.poolReplacementReparentFailures.length > 0,
-  );
-  const alerting =
-    status.severity === "warning" || status.severity === "danger";
-  if (!alerting && !failedMovesHeld) return null;
-  const severity = alerting ? status.severity : "activity";
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const pendingChangesChosen = useRef(false);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={props.open} onOpenChange={onOpenChange}>
       <TooltipWrapper
         label={status.text}
         side="bottom"
@@ -665,6 +854,7 @@ function TaskColumnStatusDot(props: {
       >
         <PopoverTrigger asChild>
           <Button
+            ref={triggerRef}
             type="button"
             variant="muted"
             size="icon-sm"
@@ -687,14 +877,22 @@ function TaskColumnStatusDot(props: {
         layout="bare"
         className="w-max max-w-64"
         data-testid="task-column-status-popover"
+        onCloseAutoFocus={(event) => {
+          props.onFoldCloseAutoFocus(event);
+          if (!pendingChangesChosen.current) return;
+          pendingChangesChosen.current = false;
+          event.preventDefault();
+          triggerRef.current?.focus();
+          onPendingChanges();
+        }}
       >
         <div className="flex flex-col p-1">
           <EpicConnectionStatusLine status={status} />
           <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1 empty:hidden">
             <EpicWriteCommandsLabelledButton
               onSelect={() => {
-                setOpen(false);
-                props.onPendingChanges();
+                pendingChangesChosen.current = true;
+                onOpenChange(false);
               }}
             />
             {props.snapshotLoaded ? <EpicDurabilityRemedies /> : null}

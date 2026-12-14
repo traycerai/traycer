@@ -114,29 +114,34 @@ function SoundtrackMenuItemsBody(): ReactNode {
   );
 }
 
+interface SoundtrackMenuButtonProps {
+  readonly side: "top" | "right" | "bottom" | "left";
+  readonly align: "start" | "center" | "end";
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onCloseAutoFocus: (event: Event) => void;
+}
+
 /**
  * The playback actions behind a "…" of their own, for a row whose other
  * entries stand on their own: drawn only while {@link SoundtrackMenuItems}
- * would offer them, and its menu opens `side` of it, aligned `align`.
+ * would offer them, and its menu opens `side` of it, aligned `align`. Its
+ * caller holds whether the menu is open, so a row can close it.
  */
-export function SoundtrackMenuButton(props: {
-  readonly side: "top" | "right" | "bottom" | "left";
-  readonly align: "start" | "center" | "end";
-}): ReactNode {
+export function SoundtrackMenuButton(
+  props: SoundtrackMenuButtonProps,
+): ReactNode {
   return (
     <StatusRowChromeBoundary label="playback menu button">
-      <SoundtrackMenuButtonBody side={props.side} align={props.align} />
+      <SoundtrackMenuButtonBody {...props} />
     </StatusRowChromeBoundary>
   );
 }
 
-function SoundtrackMenuButtonBody(props: {
-  readonly side: "top" | "right" | "bottom" | "left";
-  readonly align: "start" | "center" | "end";
-}): ReactNode {
+function SoundtrackMenuButtonBody(props: SoundtrackMenuButtonProps): ReactNode {
   if (!useSoundtrackMenuOffered()) return null;
   return (
-    <DropdownMenu>
+    <DropdownMenu open={props.open} onOpenChange={props.onOpenChange}>
       <TooltipWrapper
         label="Music"
         side="bottom"
@@ -160,6 +165,7 @@ function SoundtrackMenuButtonBody(props: {
         align={props.align}
         sideOffset={8}
         className="w-max max-w-64"
+        onCloseAutoFocus={props.onCloseAutoFocus}
       >
         <DropdownMenuGroup data-testid="soundtrack-menu-items">
           <SoundtrackMenuRows />
