@@ -1088,3 +1088,157 @@ describe("steering a queued prompt from the row", () => {
     expect(steerFrames()).toEqual([]);
   });
 });
+
+describe("explainWaitingSend", () => {
+  function setupWaiting(input: {
+    readonly activeTurn: ChatActiveTurn | null;
+    readonly item: ChatQueuedPromptItem;
+  }) {
+    const handle = createHandle();
+    handle.store.setState({
+      activeTurn: input.activeTurn,
+      runStatus: input.activeTurn === null ? "idle" : "running",
+      queue: { status: "idle", items: [input.item] },
+    });
+    const queueSteerNow = vi.fn<ChatActions["queueSteerNow"]>(() => "steer-1");
+    const tile = renderHook(() =>
+      useChatQueueActions(tileInput(handle, "tile-a", queueSteerNow)),
+    );
+    return { tile, queueSteerNow };
+  }
+
+  it("opens with settings reason for a pending item after a settings switch and confirms via queueSteerNow once", () => {
+    const claudeTurn: ChatActiveTurn = {
+      ...runningTurn("turn-1"),
+      harnessId: "claude",
+      model: "claude-sonnet-4-5",
+      sameTurnSteeringSupported: true,
+    };
+    const { tile, queueSteerNow } = setupWaiting({
+      activeTurn: claudeTurn,
+      item: { ...queuedRow(), status: "pending", settings: SETTINGS },
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.reasons).toEqual(["settings"]);
+    expect(tile.result.current.steerRestart.changed).toEqual(["model"]);
+
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+
+    expect(queueSteerNow).toHaveBeenCalledTimes(1);
+    expect(queueSteerNow).toHaveBeenCalledWith("queue-1", null, true, {
+      initiatorId: "tile-a",
+      editSettings: null,
+    });
+    expect(tile.result.current.steerRestart.open).toBe(false);
+  });
+
+  it("opens with harness reason for a fallback item on a non-steering harness and Wait sends nothing", () => {
+    const nonSteeringTurn: ChatActiveTurn = {
+      ...runningTurn("turn-1"),
+      sameTurnSteeringSupported: false,
+    };
+    const { tile, queueSteerNow } = setupWaiting({
+      activeTurn: nonSteeringTurn,
+      item: { ...queuedRow(), status: "fallback", settings: SETTINGS },
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.reasons).toEqual(["harness"]);
+    expect(tile.result.current.steerRestart.changed).toEqual([]);
+
+    act(() => {
+      tile.result.current.steerRestart.onOpenChange(false);
+    });
+
+    expect(queueSteerNow).not.toHaveBeenCalled();
+    expect(tile.result.current.steerRestart.open).toBe(false);
+  });
+
+  it("opens with missed_turn reason for a fallback item on a steering harness with matching settings", () => {
+    const steeringTurn: ChatActiveTurn = {
+      ...runningTurn("turn-1"),
+      sameTurnSteeringSupported: true,
+    };
+    const { tile, queueSteerNow } = setupWaiting({
+      activeTurn: steeringTurn,
+      item: { ...queuedRow(), status: "fallback", settings: SETTINGS },
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.reasons).toEqual(["missed_turn"]);
+    expect(tile.result.current.steerRestart.changed).toEqual([]);
+
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+
+    expect(queueSteerNow).toHaveBeenCalledTimes(1);
+    expect(queueSteerNow).toHaveBeenCalledWith("queue-1", null, true, {
+      initiatorId: "tile-a",
+      editSettings: null,
+    });
+  });
+
+  it("opens with next_turn reason for a pending item on a steering harness with matching settings", () => {
+    const steeringTurn: ChatActiveTurn = {
+      ...runningTurn("turn-1"),
+      sameTurnSteeringSupported: true,
+    };
+    const { tile, queueSteerNow } = setupWaiting({
+      activeTurn: steeringTurn,
+      item: { ...queuedRow(), status: "pending", settings: SETTINGS },
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.reasons).toEqual(["next_turn"]);
+    expect(tile.result.current.steerRestart.changed).toEqual([]);
+
+    act(() => {
+      tile.result.current.steerRestart.onOpenChange(false);
+    });
+
+    expect(queueSteerNow).not.toHaveBeenCalled();
+    expect(tile.result.current.steerRestart.open).toBe(false);
+  });
+
+  it("stays closed when no turn is running or the queue item is unknown", () => {
+    const idle = setupWaiting({
+      activeTurn: null,
+      item: { ...queuedRow(), status: "pending", settings: SETTINGS },
+    });
+    act(() => {
+      idle.tile.result.current.explainWaitingSend("queue-1");
+    });
+    expect(idle.tile.result.current.steerRestart.open).toBe(false);
+    expect(idle.queueSteerNow).not.toHaveBeenCalled();
+
+    const running = setupWaiting({
+      activeTurn: runningTurn("turn-1"),
+      item: { ...queuedRow(), status: "pending", settings: SETTINGS },
+    });
+    act(() => {
+      running.tile.result.current.explainWaitingSend("queue-missing");
+    });
+    expect(running.tile.result.current.steerRestart.open).toBe(false);
+    expect(running.queueSteerNow).not.toHaveBeenCalled();
+  });
+});
