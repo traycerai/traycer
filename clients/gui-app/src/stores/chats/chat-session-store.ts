@@ -82,6 +82,7 @@ import {
   reconcileQueueChange,
   reconcileSnapshotChange,
   reconcileTurnSettled,
+  PERSON_REACTION_NOT_SENT_MESSAGE,
   type ReturnedDraftSend,
   sweepStalePendingActions,
   SEND_RESTORED_NOTICE_CODE,
@@ -3505,11 +3506,15 @@ function refusedReactionSurfaces(input: {
       state.errorNotices,
       {
         code: frame.code ?? "ACTION_REJECTED",
-        message: rejectionReasonText(
-          frame.code,
-          frame.reason,
-          "Couldn't send the reaction.",
-        ),
+        // An evicted chat's refusal fails in the words of any failed send:
+        // a reaction's own (`actionRejectionSurfaces` for a message's).
+        message: isEvictedChatRefusal(frame.code)
+          ? PERSON_REACTION_NOT_SENT_MESSAGE
+          : rejectionReasonText(
+              frame.code,
+              frame.reason,
+              PERSON_REACTION_NOT_SENT_MESSAGE,
+            ),
         severity: "warning",
         clientActionId: frame.clientActionId,
       },
@@ -14353,8 +14358,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           (item) => item.kind === "prompt" && item.messageId === messageId,
         );
         if (stillQueued) return null;
+        // A send with no restore copy (a person's reaction) was never the
+        // composer's, so nothing of it goes back there.
         const pendingUserMatch = state.pendingUserMessages.find(
-          (message) => message.messageId === messageId,
+          (message) =>
+            message.messageId === messageId && message.restore !== null,
         );
         const pendingActionMatch = findRestorableSendByMessageId(
           Object.values(state.pendingActions),

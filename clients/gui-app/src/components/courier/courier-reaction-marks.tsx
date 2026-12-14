@@ -142,7 +142,10 @@ export function CourierPersonReactionMarks(props: {
             label={otherReactionLabel(reaction)}
             className={cn(
               OTHERS_PILL,
-              "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+              // Above the viewer's own pill's touch area, which may reach
+              // under it from the row before: a tap on this emoji is never a
+              // tap on Remove.
+              "relative z-10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
             )}
             testId="courier-other-reaction"
             // Reachable by keyboard, so the hover naming who reacted opens
@@ -186,8 +189,9 @@ function OwnReaction(props: {
       }}
       className={cn(
         className,
-        // On touch the pill keeps its size; a hit area around it takes the tap.
-        "relative cursor-pointer transition-colors hover:bg-primary/25 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:after:absolute pointer-coarse:after:-inset-3 pointer-coarse:after:content-['']",
+        // On touch the pill keeps its size; a hit area around it takes the tap,
+        // taller than the pill but no wider than half the gap to the next one.
+        "relative cursor-pointer transition-colors hover:bg-primary/25 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:after:absolute pointer-coarse:after:-inset-x-0.5 pointer-coarse:after:-inset-y-3 pointer-coarse:after:content-['']",
       )}
     >
       <span aria-hidden>{emoji}</span>
@@ -254,12 +258,19 @@ export function CourierReactionPicker(props: {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const picked = useRef(false);
   const [labelOpen, setLabelOpen] = useState(false);
+  // One opening sends at most once: a second click or Enter while the menu
+  // closes would otherwise send again and undo the first (set, then clear).
   const choose = (emoji: CourierReactionEmoji | null): void => {
+    if (picked.current) return;
     picked.current = true;
     onPick(emoji);
   };
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) picked.current = false;
+      }}
+    >
       <TooltipWrapper
         label="React"
         side="top"

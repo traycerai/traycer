@@ -223,6 +223,7 @@ import {
 } from "@/components/chat/chat-pinned-todos";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
+import { heldPersonReactionIds } from "@/components/courier/courier-held-reactions";
 import {
   courierReactionsEqual,
   pairCourierReactions,
@@ -5786,6 +5787,19 @@ function useChatTileSessionViewModel(
       viewerUserId,
     ],
   );
+  // A reaction is never held: one of the viewer's the host parks in a paused
+  // queue (a Stop parks the person's queued prompts) is dropped, and its mark
+  // goes with it (`heldPersonReactionIds`). Read from the store at the effect,
+  // so a cancel already sent is seen; the rendered queue only triggers it.
+  useEffect(() => {
+    if (viewerUserId === null) return;
+    for (const queueItemId of heldPersonReactionIds(
+      handle.store.getState(),
+      viewerUserId,
+    )) {
+      chatActions.queueCancel(queueItemId);
+    }
+  }, [chatActions, handle.store, state.queue, viewerUserId]);
   // Offered only where a press can send: the right to write on an open stream
   // with a profile (`canSendNextStep`, through `chatTileCanAct`), a host that
   // handles reactions, and the chat's settings already loaded.

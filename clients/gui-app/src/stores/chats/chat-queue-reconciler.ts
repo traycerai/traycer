@@ -28,6 +28,7 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import { queueItemCanPauseFromQueueHeader } from "@/lib/chat/queue-item-predicates";
 import { withAppWordsAfterReason } from "@/lib/chats/rejected-frame-reason";
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 
 import type {
   OpenChatEvent,
@@ -1267,9 +1268,12 @@ export function reconcileSnapshotChange(
         };
       }
       // Nothing to restore and nothing lost: the send stays pending and no
-      // statement is owed.
+      // statement is owed. Except a person's reaction this snapshot shows the
+      // host never took (`lostPersonReaction`).
       if (pending.restore === null) {
-        return next;
+        return lostPersonReaction(pending, input)
+          ? withoutLostPersonReaction(next, pending)
+          : next;
       }
       // The host's delivery view speaks for this message. The record stays
       // until the view settles it - `messageAccepted` once it starts, or the
@@ -1392,6 +1396,59 @@ export function reconcileSnapshotChange(
 }
 
 const NO_SETTLED_ACCEPTED_IDS: ReadonlySet<string> = new Set();
+
+/** What the person reads when a reaction of theirs did not reach the bot. */
+export const PERSON_REACTION_NOT_SENT_MESSAGE = "Couldn't send the reaction.";
+
+/**
+ * A person's reaction (a send with no restore copy whose content is a
+ * reaction) dispatched on an earlier connection that this authoritative
+ * snapshot does not show: its ack died with that connection, so it never
+ * will confirm. A send whose copy went back to the composer also has no
+ * restore copy, but is no reaction, and keeps waiting as before.
+ */
+function lostPersonReaction(
+  pending: PendingChatAction,
+  input: ReconcileSnapshotInput,
+): boolean {
+  return (
+    pending.action === "send" &&
+    pending.wireContent !== null &&
+    personReactionOfContent(pending.wireContent) !== null &&
+    pending.messageId !== input.deliveryViewMessageId &&
+    fromEarlierConnection(pending, input.connectionEpoch)
+  );
+}
+
+/**
+ * A lost reaction settles: its action and its row go (with them its mark, its
+ * optimistic queue item, and the turn and Stop it held), and it is said, as a
+ * refused one is. Nothing goes to the composer: it never was text there.
+ */
+function withoutLostPersonReaction(
+  next: ReconcileSnapshotPatch,
+  pending: PendingChatAction,
+): ReconcileSnapshotPatch {
+  return {
+    ...next,
+    pendingActions: withoutPendingAction(
+      next.pendingActions,
+      pending.clientActionId,
+    ),
+    pendingUserMessages: next.pendingUserMessages.filter(
+      (message) => message.clientActionId !== pending.clientActionId,
+    ),
+    appendedErrorNotices: [
+      ...next.appendedErrorNotices,
+      {
+        code: "PERSON_REACTION_NOT_CONFIRMED",
+        message: PERSON_REACTION_NOT_SENT_MESSAGE,
+        severity: "warning",
+        clientActionId: pending.clientActionId,
+      },
+    ],
+  };
+}
 
 function fromEarlierConnection(
   pending: PendingChatAction,
