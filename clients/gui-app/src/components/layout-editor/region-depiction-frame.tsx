@@ -67,8 +67,8 @@ const HOST_CONTEXT_CLASS: Readonly<Record<HostContextId, string>> = {
   // tucked under the composer, opaque, with the same `bg-foreground/3` tint the
   // composer itself carries laid over it. `border-b-0` travels with it,
   // because the frame's bottom edge IS the composer's top edge; what stays
-  // behind is the tuck itself (`mx-3`, `-mb-px`), which needs a composer below
-  // to mean anything.
+  // behind is the tuck itself (`-mb-px`), which needs a composer below to mean
+  // anything.
   dock: "relative isolate flex w-full flex-col items-stretch rounded-t-lg border border-b-0 border-border bg-canvas before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3",
   // `chat/chat-dock-compact-strip.tsx`: the pills share one row above the
   // composer. The strip wraps onto a second line and a picture never does, so

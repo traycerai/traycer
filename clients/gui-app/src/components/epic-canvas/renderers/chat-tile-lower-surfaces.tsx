@@ -113,6 +113,10 @@ import {
 } from "@/components/courier/courier-skin-context";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
+import {
+  ComposerTopJoinContext,
+  type ComposerTopJoin,
+} from "@/components/home/composer/composer-top-join-context";
 import { CourierWorkersProvider } from "@/components/courier/courier-workers";
 import {
   useCourierWorkerLists,
@@ -969,10 +973,17 @@ const ChatLowerInteractionSurfacesBody = memo(
               ) : null}
               {courierWorkingAnnouncer}
               <ComposerFocusLayoutContext value={focusLayout}>
-                <ChatComposerRegion
-                  model={composerModel}
-                  layout={composerLayout}
-                />
+                <ComposerTopJoinContext
+                  value={composerTopJoinUnder(
+                    dockShown,
+                    lowerSurfaceTopSpacing,
+                  )}
+                >
+                  <ChatComposerRegion
+                    model={composerModel}
+                    layout={composerLayout}
+                  />
+                </ComposerTopJoinContext>
               </ComposerFocusLayoutContext>
               <CourierBareEyeRow
                 hidden={bareEyeRowHidden}
@@ -1097,6 +1108,17 @@ function composerTopSpacingUnder(
   const rowDrawn =
     row.courierSkin && row.dockShown && (row.workingLine || row.chips);
   return rowDrawn && belowDock === "normal" ? "close" : belowDock;
+}
+
+/**
+ * What stands on the box's top edge: the dock's frame while it holds
+ * something, which the composer tucks into (`connected`).
+ */
+function composerTopJoinUnder(
+  dockShown: boolean,
+  belowDock: ChatLowerSurfaceTopSpacing,
+): ComposerTopJoin {
+  return dockShown && belowDock === "connected" ? "frame" : null;
 }
 
 function dockDrawn(
@@ -1388,6 +1410,7 @@ function ComposerSurface(props: {
   const { model, layout } = props;
   const tabHostId = useTabHostId();
   const stateLine = useContext(ChatStateLineContext);
+  const topJoin = useContext(ComposerTopJoinContext);
   const courierQuestion = useCourierQuestionCard(model);
   const ownerUnavailable = usePoolComputerUnavailable(model.ownerHostId);
   const footerBlocksComposer = useContext(
@@ -1445,15 +1468,25 @@ function ComposerSurface(props: {
   // connects flush underneath.
   const belowSpacing: ChatLowerSurfaceTopSpacing =
     escapeHatch === null ? layout.topSpacing : "connected";
-  function renderComposer(topSpacing: ChatLowerSurfaceTopSpacing): ReactNode {
+  // `underDock`: nothing stands between the dock and the box, so the dock's
+  // frame stands on the box itself and the box squares its corners for it;
+  // under a notice or a card it keeps them.
+  function renderComposer(
+    topSpacing: ChatLowerSurfaceTopSpacing,
+    underDock: boolean,
+  ): ReactNode {
     return (
       <ComposerCompositionContext value={composition.report}>
-        <LiveChatComposer
-          model={model}
-          topSpacing={topSpacing}
-          hasPendingApprovals={model.hasPendingApprovals}
-          heldForComposition={heldForComposition}
-        />
+        <ComposerTopJoinContext
+          value={underDock && escapeHatch === null ? topJoin : null}
+        >
+          <LiveChatComposer
+            model={model}
+            topSpacing={topSpacing}
+            hasPendingApprovals={model.hasPendingApprovals}
+            heldForComposition={heldForComposition}
+          />
+        </ComposerTopJoinContext>
       </ComposerCompositionContext>
     );
   }
@@ -1467,7 +1500,7 @@ function ComposerSurface(props: {
           {courierQuestion}
         </ComposerSlotShell>
         {model.access.messageInput ? (
-          renderComposer("connected")
+          renderComposer("connected", false)
         ) : (
           <AgentChatNotice
             topSpacing="connected"
@@ -1569,6 +1602,7 @@ function ComposerWithOpenRequestsBar(props: {
   readonly topSpacing: ChatLowerSurfaceTopSpacing;
   readonly renderComposer: (
     topSpacing: ChatLowerSurfaceTopSpacing,
+    underDock: boolean,
   ) => ReactNode;
 }): ReactNode {
   const openRequests = useOpenChatRequests();
@@ -1589,7 +1623,7 @@ function ComposerWithOpenRequestsBar(props: {
           />
         </ComposerSlotShell>
       ) : null}
-      {props.renderComposer(shown ? "connected" : props.topSpacing)}
+      {props.renderComposer(shown ? "connected" : props.topSpacing, !shown)}
     </>
   );
 }

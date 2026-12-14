@@ -32,13 +32,14 @@ import {
 import { cn } from "@/lib/utils";
 
 /**
- * The node in the pill row that an OPEN pill's actions are portalled into.
+ * The node an OPEN pill's actions are portalled into: a slim bar at the
+ * top right of the open list, under the pill.
  *
- * L-142 puts "Review all / Undo all" and "Stop all" at the right end of the
- * pill row rather than inside the panel, so the panel below the pills is pure
- * content. A portal rather than a prop because the
+ * "Review all / Undo all" and "Stop all" stand there rather than in the
+ * panel's own header, which an attached panel drops (its pill is its
+ * header). A portal rather than a prop because the
  * actions are made of the panel's own state - pending mutations, gates,
- * confirm dialogs - and lifting them into the strip would mean lifting all of
+ * confirm dialogs - and lifting them into the slot would mean lifting all of
  * that with them, or duplicating it.
  *
  * `null` is "no strip on this surface", which is the landing composer and the
@@ -120,11 +121,12 @@ function ChatDockAttachedPanelSection(props: {
 }
 
 /**
- * One attached panel's actions, drawn at the right end of the pill row.
+ * One attached panel's actions, drawn in the bar at the top right of the open
+ * list.
  *
- * Renders nothing until the strip's host node exists, which is the same commit
- * the strip first paints in - so an attached panel's actions arrive with it
- * rather than a frame later.
+ * Renders nothing until the slot's host node exists. The slot reports it from
+ * the commit it first paints in, and React draws the update a ref callback
+ * schedules before the browser paints, so the actions arrive with the list.
  */
 export function ChatDockPillActions(props: {
   readonly children: ReactNode;
@@ -529,9 +531,11 @@ export function ChatDockAttachedPanelSlot(props: {
   readonly settled: boolean;
   /** Called when Escape is pressed inside the panel (and not cancelling a resize drag). */
   readonly onEscape?: () => void;
+  /** Receives the bar the open panel's actions are portalled into. */
+  readonly actionsRef: (node: HTMLDivElement | null) => void;
   readonly children: ReactNode;
 }): ReactNode {
-  const { onEscape } = props;
+  const { onEscape, actionsRef } = props;
   const motionEnabled = useMotionEnabled();
   const present = useIsPresent();
   const slotRef = useRef<HTMLDivElement | null>(null);
@@ -795,6 +799,12 @@ export function ChatDockAttachedPanelSlot(props: {
               />
             </div>
           ) : null}
+          {/* Empty, and no height, while the panel has no actions. */}
+          <div
+            ref={actionsRef}
+            data-testid="chat-dock-pill-actions"
+            className="flex shrink-0 items-center justify-end gap-1 px-2 pt-1.5 empty:hidden"
+          />
           {/* The crossfade stage: `relative` so a leaving panel can lie over
               the one that replaced it, and nothing else - its height is the
               INCOMING panel's, which is what the slot eases to.

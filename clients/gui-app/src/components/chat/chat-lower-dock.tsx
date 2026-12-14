@@ -85,7 +85,9 @@ export interface DockRowHotspot {
  *
  * One frame tucked under the composer, not a stack of cards: `-mb-px` plus
  * `border-b-0` is what makes the dock and the input read as one surface, and
- * the panels inside it draw their own `border-t` separators.
+ * the panels inside it draw their own `border-t` separators. As wide as the
+ * box, whose top corners square under it (`ComposerTopJoinContext`), so the
+ * two read as one shape.
  *
  * The fill is `bg-foreground/3`, not the `bg-muted/30` this frame used to
  * carry. gui-app's AGENTS.md bans a muted fill on a RAISED surface: every
@@ -100,7 +102,7 @@ export interface DockRowHotspot {
  * bordered box with nothing in it is not a frame, it is a bug.
  */
 const DOCK_FRAME_CLASS =
-  "@container relative isolate mx-3 -mb-px overflow-hidden rounded-t-lg border border-b-0 border-border bg-canvas empty:hidden before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3";
+  "@container relative isolate -mb-px overflow-hidden rounded-t-lg border border-b-0 border-border bg-canvas empty:hidden before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3";
 
 export interface ChatLowerDockProps {
   readonly snapshotLoaded: boolean;
@@ -308,6 +310,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
         separated={anyRowVisible || queueVisible}
         settled={stripSettled}
         onEscape={handleEscapeAttached}
+        actionsRef={setPillActionsHost}
       >
         {attached}
       </ChatDockAttachedPanelSlot>
@@ -384,7 +387,6 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
             >
               {lead}
               <ChatDockCompactStrip
-                actionsRef={setPillActionsHost}
                 snapshotLoaded={props.snapshotLoaded}
                 onSettled={markStripSettled}
               />

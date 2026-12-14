@@ -332,9 +332,9 @@ function ChatDockCompactPillItem(props: {
  *
  * The pills are a SWITCHER (L-142): at most one of them has its panel attached
  * above the composer, clicking another replaces it, and clicking the open one
- * closes it. `actionsRef` is the node that open panel's actions are portalled
- * into - it holds the row's right end, so pills never move when actions appear
- * and never move back when they go.
+ * closes it. The open panel's actions stand in a bar at the top of the panel
+ * itself (`chat-dock-attached-panel.tsx`), so pills never move when actions
+ * appear and never move back when they go.
  *
  * ONE quick-verb menu for the whole row (L-115, L-144), naming whichever pill
  * the pointer was over. The pills are regions like any other piece of
@@ -343,7 +343,6 @@ function ChatDockCompactPillItem(props: {
  * handful of times a session.
  */
 export function ChatDockCompactStrip(props: {
-  readonly actionsRef: (node: HTMLDivElement | null) => void;
   /**
    * Whether this chat's snapshot has landed - the dock's hydration signal,
    * passed down rather than read here because the dock owns it already.
@@ -360,9 +359,6 @@ export function ChatDockCompactStrip(props: {
    */
   readonly onSettled: () => void;
 }): ReactNode {
-  // Destructured before it reaches a `ref=`: `react-hooks/refs` reads a ref
-  // callback taken off a props BAG as a ref access during render.
-  const { actionsRef } = props;
   const editing = useLayoutEditorStore((state) => state.session !== null);
   const value = useChatDockCompactStrip();
   const atRowEnd = useCourierSkin();
@@ -443,15 +439,6 @@ export function ChatDockCompactStrip(props: {
             />
           ))}
         </ChatDockChipArrival>
-        {/* Always mounted, empty while nothing is open: `ml-auto` on an empty
-            box takes the row's slack and nothing else, so the pills sit where
-            they sat before the panel opened. It wraps with the pills on a
-            narrow tile rather than squeezing them. */}
-        <div
-          ref={actionsRef}
-          data-testid="chat-dock-pill-actions"
-          className="pointer-events-auto ml-auto flex shrink-0 items-center gap-1"
-        />
       </div>
     </LayoutClusterContextMenu>
   );
