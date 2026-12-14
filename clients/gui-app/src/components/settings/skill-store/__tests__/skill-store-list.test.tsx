@@ -410,7 +410,7 @@ describe("what marks a row", () => {
   it("marks a skill used instead of another as Not in use, muted but still openable, and leaves the other unmarked", async () => {
     const shell = new SkillStoreShell();
     const used = skillAt("review", [{ kind: "environment" }], {
-      description: null,
+      description: "Current copy",
       changedAt: minutesAgo(10),
     });
     const overridden = listedSkill({
@@ -419,7 +419,7 @@ describe("what marks a row", () => {
       inUse: {
         version: "review-old-v1",
         name: "review",
-        description: null,
+        description: "Displaced copy",
         places: [{ kind: "all_users" }],
         changedAt: minutesAgo(10),
         usedInstead: "review",
@@ -432,15 +432,20 @@ describe("what marks a row", () => {
     const rows = await screen.findAllByRole("button", { name: /^review/ });
 
     expect(rows).toHaveLength(2);
-    expect(
-      rows.filter((row) => within(row).queryByText("Not in use") !== null),
-    ).toHaveLength(1);
+    const currentRow = rows.find(
+      (row) => within(row).queryByText("Current copy") !== null,
+    );
+    const overriddenRow = rows.find(
+      (row) => within(row).queryByText("Displaced copy") !== null,
+    );
+    if (currentRow === undefined || overriddenRow === undefined)
+      throw new Error("could not identify the two skill rows");
+    expect(within(currentRow).queryByText("Not in use")).toBeNull();
+    expect(within(overriddenRow).getByText("Not in use")).toBeTruthy();
 
-    const overriddenRow = rows.filter(
-      (row) => within(row).queryByText("Not in use") !== null,
-    )[0];
     await user.click(within(overriddenRow).getByText("Not in use"));
-    expect(await screen.findByRole("dialog")).toBeTruthy();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Displaced copy")).toBeTruthy();
   });
 
   it("marks a frozen skill with a lock", async () => {
