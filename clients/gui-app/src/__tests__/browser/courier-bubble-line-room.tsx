@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
+import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -98,6 +99,13 @@ const GROUP = new URLSearchParams(window.location.search).get("group") === "1";
  * and twelve lines of each author, a bubble with a thread chip) in a pane
  * with a header and a composer, `?width=<px>` wide when given.
  */
+/**
+ * `?mention=1`: the side scene also ends on two of the person's messages that
+ * mention a task: a short one, and a long one clamped under "Show more" whose
+ * mention is below the fold.
+ */
+const MENTION =
+  new URLSearchParams(window.location.search).get("mention") === "1";
 const SIDE_SCENE =
   new URLSearchParams(window.location.search).get("scene") === "side";
 const PANE_WIDTH = Number.parseInt(
@@ -380,6 +388,32 @@ function streamRow(at: number, done: boolean): ChatMessage {
   };
 }
 
+/** The person's two messages that mention a task, by the words each opens with. */
+function mentionRows(at: number): ChatMessage[] {
+  const mention = mentionAttachmentFromAttrs({
+    contextType: "epic",
+    epicId: "task-2",
+    id: "task-2",
+    label: "Release task",
+    description: "Release task",
+  });
+  if (mention === null) throw new Error("not a mention");
+  return [
+    {
+      ...personRow(30, at, `Mention short: see @${mention.path}.`),
+      attachments: [mention],
+    },
+    {
+      ...personRow(
+        31,
+        at + MINUTE_MS,
+        `${long("Mention long")} See @${mention.path}`,
+      ),
+      attachments: [mention],
+    },
+  ];
+}
+
 /** The bubbles of `?scene=side`, in the order the list draws them. */
 function sideConversation(): ChatMessage[] {
   const at = (minutes: number): number => START + minutes * MINUTE_MS;
@@ -395,6 +429,7 @@ function sideConversation(): ChatMessage[] {
     // Long enough to reach the widest a bubble may be, in either author's.
     botRow(6, at(6), [bubble("cap-bot", at(6), long("Cap bot"))]),
     personRow(7, at(7), long("Cap own")),
+    ...(MENTION ? mentionRows(at(9)) : []),
     ...(GROUP ? groupRows(at(8)) : []),
     ...(STREAM ? [streamRow(at(30), false)] : []),
   ];

@@ -463,6 +463,7 @@ function LocatedChip(): ReactNode {
 function Mention(props: { readonly chatId: string }): ReactNode {
   return (
     <ChatUserMessageContent
+      openMentions={false}
       content={`@chat:${EPIC_ID}/${props.chatId}`}
       attachments={[]}
     />

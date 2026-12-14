@@ -257,6 +257,7 @@ describe("artifact glyphs on mention surfaces", () => {
       <ComposerMentionDecorator
         density="regular"
         clipboardTwin={null}
+        openable={false}
         mention={artifactMention("html", "html-1", "Sidebar artifact icons")}
       />,
     );
@@ -281,6 +282,7 @@ describe("artifact glyphs on mention surfaces", () => {
       <ComposerMentionDecorator
         density="regular"
         clipboardTwin={null}
+        openable={false}
         mention={artifactMention("file-artifact", "video-1", "walkthrough.mp4")}
       />,
     );
