@@ -222,10 +222,17 @@ const SLACK_ROW = stored({
   triggers: [{ kind: "mention", parameters: {} }],
 });
 
+interface OptionsPage {
+  readonly options: Array<{ key: string; label: string }>;
+  readonly nextCursor: string | null;
+}
+
 interface ServerState {
   bindings: ConnectorBindingRead[];
   options: Array<{ key: string; label: string }>;
   laterOptions: Array<{ key: string; label: string }>;
+  /** Cursor-keyed options pages ("root" for page 1); overrides options and laterOptions when set. */
+  optionsPages: Readonly<Record<string, OptionsPage>> | null;
   optionsFailure: BotConnectorSettingsFailure | null;
   /** Install keys whose options.list answers not_connected. */
   optionsClosed: readonly string[];
@@ -351,6 +358,38 @@ function webhookAnswer(
   }
 }
 
+function optionsListAnswer(
+  state: ServerState,
+  request: Extract<BotConnectorSettingsRequest, { op: "options.list" }>,
+): BotConnectorSettingsResult {
+  if (state.optionsFailure !== null) return state.optionsFailure;
+  const provider = request.query.provider;
+  if (state.optionsClosed.includes(request.query.installKey)) {
+    return { kind: "not_connected" };
+  }
+  const cursor = request.query.cursor;
+  if (cursor !== undefined && state.closedOnCursor.includes(provider)) {
+    return { kind: "not_connected" };
+  }
+  const page =
+    state.optionsPages !== null
+      ? (state.optionsPages[cursor ?? "root"] ?? {
+          options: [],
+          nextCursor: null,
+        })
+      : {
+          options: optionsForPage(state, cursor),
+          nextCursor: cursor === undefined ? state.optionsCursor : null,
+        };
+  return {
+    kind: "ok",
+    answer: {
+      op: "options.list",
+      page,
+    },
+  };
+}
+
 function createServer(init: Partial<ServerState>): Server {
   const state: ServerState = {
     bindings: [],
@@ -359,6 +398,7 @@ function createServer(init: Partial<ServerState>): Server {
       { key: "repo:2", label: "Repo Two" },
     ],
     laterOptions: [],
+    optionsPages: null,
     optionsFailure: null,
     optionsClosed: [],
     optionsCursor: null,
@@ -390,27 +430,8 @@ function createServer(init: Partial<ServerState>): Server {
             answer: { op: "bindings.list", bindings: [...state.bindings] },
           }
         );
-      case "options.list": {
-        if (state.optionsFailure !== null) return state.optionsFailure;
-        const provider = request.query.provider;
-        if (state.optionsClosed.includes(request.query.installKey)) {
-          return { kind: "not_connected" };
-        }
-        const cursor = request.query.cursor;
-        if (cursor !== undefined && state.closedOnCursor.includes(provider)) {
-          return { kind: "not_connected" };
-        }
-        return {
-          kind: "ok",
-          answer: {
-            op: "options.list",
-            page: {
-              options: optionsForPage(state, cursor),
-              nextCursor: cursor === undefined ? state.optionsCursor : null,
-            },
-          },
-        };
-      }
+      case "options.list":
+        return optionsListAnswer(state, request);
       case "bindings.create":
         if (state.writeFailure !== null) return state.writeFailure;
         state.bindings = [...state.bindings, request.binding];
@@ -1019,6 +1040,125 @@ describe("Triggers reads", () => {
     expect(
       await screen.findByRole("combobox", { name: "Scope kind" }),
     ).toBeTruthy();
+  });
+
+  it("pages More through consecutive empty pages with distinct cursors before finding a repository", async () => {
+    const server = createServer({
+      optionsPages: {
+        root: { options: [], nextCursor: "page-2" },
+        "page-2": { options: [], nextCursor: "page-3" },
+        "page-3": {
+          options: [{ key: "repo:11", label: "Repo Eleven" }],
+          nextCursor: null,
+        },
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [GITHUB] });
+
+    await screen.findByTestId("bot-trigger-more-github");
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(
+      screen.queryByText("No repositories available. Check your access."),
+    ).toBeNull();
+
+    await user.click(screen.getByTestId("bot-trigger-kind-new-github-push"));
+    fireEvent.change(
+      screen.getByTestId("bot-trigger-param-new-github-push-branch"),
+      { target: { value: "release" } },
+    );
+
+    await user.click(screen.getByTestId("bot-trigger-more-github"));
+    await waitFor(() => {
+      expect(only(server, "options.list")).toHaveLength(2);
+      expect(
+        screen.queryByTestId("bot-trigger-more-spinner-github"),
+      ).toBeNull();
+    });
+    expect(screen.getByTestId("bot-trigger-more-github")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(
+      screen.queryByText("No repositories available. Check your access."),
+    ).toBeNull();
+    expect(
+      isChecked(screen.getByTestId("bot-trigger-kind-new-github-push")),
+    ).toBe(true);
+    expect(branchValue("bot-trigger-param-new-github-push-branch")).toBe(
+      "release",
+    );
+
+    await user.click(screen.getByTestId("bot-trigger-more-github"));
+    await scopeLoaded();
+    expect(screen.queryByTestId("bot-trigger-more-github")).toBeNull();
+    expect(
+      only(server, "options.list").map((request) => request.query.cursor),
+    ).toEqual([undefined, "page-2", "page-3"]);
+
+    openCombobox("Scope");
+    chooseOption("Repo Eleven");
+    expect(
+      isChecked(screen.getByTestId("bot-trigger-kind-new-github-push")),
+    ).toBe(true);
+    expect(branchValue("bot-trigger-param-new-github-push-branch")).toBe(
+      "release",
+    );
+    expect(saveButton().disabled).toBe(false);
+
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.create")).toHaveLength(1);
+    });
+    expect(single(only(server, "bindings.create")).binding).toMatchObject({
+      provider: "github",
+      installKey: "G1",
+      scopeKey: "repo:11",
+      triggers: [{ kind: "push", parameters: { branch: "release" } }],
+    });
+  });
+
+  it("stops offering More when a later empty page returns a terminal null cursor", async () => {
+    const server = createServer({
+      bindings: [GITHUB_ROW],
+      optionsPages: {
+        root: { options: [], nextCursor: "page-2" },
+        "page-2": { options: [], nextCursor: null },
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [GITHUB] });
+
+    await screen.findByTestId("bot-trigger-more-github");
+    await screen.findByTestId("bot-trigger-kind-g1-push");
+    expect(
+      screen.queryByText("No repositories available. Check your access."),
+    ).toBeNull();
+
+    fireEvent.change(screen.getByTestId("bot-trigger-param-g1-push-branch"), {
+      target: { value: "hotfix" },
+    });
+
+    await user.click(screen.getByTestId("bot-trigger-more-github"));
+    await screen.findByText("No repositories available. Check your access.");
+    expect(screen.queryByTestId("bot-trigger-more-github")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(
+      only(server, "options.list").map((request) => request.query.cursor),
+    ).toEqual([undefined, "page-2"]);
+    expect(isChecked(screen.getByTestId("bot-trigger-kind-g1-push"))).toBe(
+      true,
+    );
+    expect(branchValue("bot-trigger-param-g1-push-branch")).toBe("hotfix");
+    expect(saveButton().disabled).toBe(false);
+
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    expect(single(only(server, "bindings.update")).binding).toMatchObject({
+      id: "g1",
+      installKey: "G1",
+      triggers: [{ kind: "push", parameters: { branch: "hotfix" } }],
+    });
   });
 });
 

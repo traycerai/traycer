@@ -18,7 +18,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
@@ -77,6 +77,30 @@ const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
     ],
   },
   installs: [{ installKey: "GL1", accountDisplayName: null }],
+};
+
+const WEBHOOK_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "webhook",
+  bindingSchema: {
+    scopeKinds: ["all"],
+    triggers: [
+      {
+        kind: "webhook.received",
+        label: "Any request",
+        sender: "system",
+        parameters: [],
+        addressesBot: false,
+        requiresExistingConversation: false,
+      },
+    ],
+  },
+  installs: [],
+};
+
+const ISSUED_WEBHOOK = {
+  installKey: "W1",
+  url: "https://events.traycer.example/api/connector-events/vendor/webhook/W1",
+  key: "w".repeat(43),
 };
 
 function githubBinding(id: string, installKey: string): ConnectorBindingWrite {
@@ -641,6 +665,153 @@ describe("bot settings dialog trigger drafts", () => {
     );
     expect(card.queryByRole("button", { name: "More" })).toBeNull();
   });
+
+  it.each(["retry", "clear"] as const)(
+    "blocks Save when Webhook Create refreshes with only GitLab options failing and recovers by %s",
+    async (recovery) => {
+      const server = createServer({
+        channels: [],
+        descriptors: [GITLAB_DESCRIPTOR, SENTRY_DESCRIPTOR, WEBHOOK_DESCRIPTOR],
+        nextWebhook: ISSUED_WEBHOOK,
+        options: [
+          { key: "project:1", label: "Sample project" },
+          { key: "project:2", label: "Other project" },
+        ],
+      });
+      let failGitlabOptions = false;
+      const send = server.client.send.bind(server.client);
+      vi.spyOn(server.client, "send").mockImplementation((request, origin) => {
+        if (
+          failGitlabOptions &&
+          request.op === "options.list" &&
+          request.query.provider === "gitlab"
+        ) {
+          server.requests.push(request);
+          return Promise.resolve({ kind: "unavailable" });
+        }
+        return send(request, origin);
+      });
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, false);
+
+      const dialog = await screen.findByRole("dialog");
+      const gitlab = within(
+        await within(dialog).findByRole("group", { name: "GitLab" }),
+      );
+      const sentry = within(
+        await within(dialog).findByRole("group", { name: "Sentry" }),
+      );
+      await sentry.findByRole("combobox", { name: "Scope" });
+      await chooseScope(
+        user,
+        await gitlab.findByRole("combobox", { name: "Scope" }),
+        "Sample project",
+      );
+      await user.click(gitlab.getByRole("checkbox", { name: "Issue opened" }));
+      expect(saveButton().disabled).toBe(false);
+
+      const beforeCreate = server.requests.length;
+      failGitlabOptions = true;
+      await user.click(await within(dialog).findByTestId("bot-webhook-create"));
+
+      await within(dialog).findByTestId("bot-webhook-key");
+      await gitlab.findByText("Couldn't load projects.");
+      await waitFor(() => {
+        expect(dialogState.queryClient.isMutating()).toBe(0);
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+      });
+
+      const refreshRequests = server.requests.slice(beforeCreate);
+      expect(opsOf(server, "webhook.create")).toHaveLength(1);
+      expect(
+        refreshRequests.some(
+          (request) =>
+            request.op === "options.list" &&
+            request.query.provider === "gitlab",
+        ),
+      ).toBe(true);
+      expect(
+        refreshRequests.some(
+          (request) =>
+            request.op === "options.list" &&
+            request.query.provider === "sentry",
+        ),
+      ).toBe(true);
+      expect(sentry.queryByText(/Couldn't load/)).toBeNull();
+      expect(sentry.getByRole("combobox", { name: "Scope" })).not.toBeNull();
+
+      expect(gitlab.queryByRole("combobox", { name: "Scope" })).toBeNull();
+      expect(
+        gitlab.getByText("Retry or use Clear to drop this selection."),
+      ).not.toBeNull();
+      expect(within(dialog).queryByText(/project:1/)).toBeNull();
+      expect(
+        isChecked(gitlab.getByRole("checkbox", { name: "Issue opened" })),
+      ).toBe(true);
+      expect(saveButton().disabled).toBe(true);
+      expect(
+        within(dialog).queryByText(
+          "Select Save to apply your trigger changes.",
+        ),
+      ).toBeNull();
+      expect(opsOf(server, "bindings.create")).toHaveLength(0);
+      expect(opsOf(server, "bindings.update")).toHaveLength(0);
+      expect(opsOf(server, "bindings.remove")).toHaveLength(0);
+
+      if (recovery === "retry") {
+        failGitlabOptions = false;
+        await user.click(gitlab.getByRole("button", { name: "Retry" }));
+
+        const scope = await gitlab.findByRole("combobox", { name: "Scope" });
+        expect(scope.textContent).toBe("Sample project");
+        expect(gitlab.queryByText("Couldn't load projects.")).toBeNull();
+        expect(
+          gitlab.queryByText("Retry or use Clear to drop this selection."),
+        ).toBeNull();
+        expect(
+          isChecked(gitlab.getByRole("checkbox", { name: "Issue opened" })),
+        ).toBe(true);
+        await waitFor(() => expect(saveButton().disabled).toBe(false));
+        expect(opsOf(server, "bindings.create")).toHaveLength(0);
+
+        await user.click(saveButton());
+        await waitFor(() => {
+          expect(useBotSettingsDialogStore.getState().target).toBeNull();
+        });
+        expect(opsOf(server, "bindings.create")).toMatchObject([
+          {
+            binding: {
+              provider: "gitlab",
+              installKey: "GL1",
+              scopeKey: "project:1",
+              triggers: [{ kind: "issue.opened", parameters: {} }],
+            },
+          },
+        ]);
+        return;
+      }
+
+      await user.click(gitlab.getByRole("button", { name: "Clear" }));
+      expect(gitlab.getByText("Couldn't load projects.")).not.toBeNull();
+      expect(gitlab.getByRole("button", { name: "Retry" })).not.toBeNull();
+      expect(
+        gitlab.queryByText("Retry or use Clear to drop this selection."),
+      ).toBeNull();
+      expect(gitlab.queryByRole("button", { name: "Clear" })).toBeNull();
+      expect(within(dialog).queryByText(/project:1/)).toBeNull();
+      expect(
+        isChecked(gitlab.getByRole("checkbox", { name: "Issue opened" })),
+      ).toBe(false);
+      await waitFor(() => expect(saveButton().disabled).toBe(false));
+      expect(opsOf(server, "bindings.create")).toHaveLength(0);
+
+      await user.click(saveButton());
+      await waitFor(() => {
+        expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      });
+      expect(opsOf(server, "bindings.create")).toHaveLength(0);
+    },
+  );
 
   it("requires explicit removal when the last stored event is unchecked", async () => {
     const existing: ConnectorBindingWrite = {
