@@ -700,6 +700,8 @@ export const OPEN_TERMINAL = "Open terminal";
 export const STARTING_SANDBOX = "Starting sandbox";
 export const RESUMING_SANDBOX = "Resuming sandbox";
 export const SANDBOX_AWAKE = "Sandbox awake";
+export const WAITING_FOR_SANDBOX = "Waiting for the sandbox…";
+export const APPLYING_SETTINGS = "Applying settings…";
 export const SANDBOX_READY = "Sandbox ready";
 /** The setup line names the sandbox; a row's button passes `null`. */
 export function stoppingSandboxLine(name: string | null): string {
@@ -733,11 +735,6 @@ export function couldntStopLine(name: string): string {
 export function readySecondsLabel(seconds: number): string {
   return `${seconds} s`;
 }
-export const STARTING_TAKING_LONGER =
-  "Starting sandbox is taking longer than usual";
-export const RESUMING_TAKING_LONGER =
-  "Resuming sandbox is taking longer than usual";
-
 export const STEP_CREATING = "Creating sandbox";
 export const STEP_BOOTING = "Booting";
 export const STEP_RESUMING = "Resuming";
@@ -747,19 +744,6 @@ export function stepApplyingSettings(configuration: string): string {
 }
 export const STEP_DELIVERING = "Delivering your message";
 
-/**
- * The taking-longer detail: `Last step: Booting, reported 3:50 ago · …`.
- * `awake` once the sandbox has woken: compute is charged from then on.
- */
-export function takingLongerDetail(
-  step: string,
-  age: string,
-  awake: boolean,
-): string {
-  return `Last step: ${step}, reported ${age} ago · your message waits · ${awake ? "compute is charged while it is awake" : "nothing is billed until it is awake"}`;
-}
-
-export const KEEP_WAITING = "Keep waiting";
 export const CANCEL_AND_KEEP_THE_DRAFT = "Cancel and keep the draft";
 
 export function couldntStartLine(name: string): string {

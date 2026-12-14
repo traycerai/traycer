@@ -352,7 +352,7 @@ describe("the empty task canvas while its first sandbox send waits", () => {
         phase: "creating",
       });
       useStagedSandboxStore.getState().report(SURFACE, {
-        failure: { kind: "timed-out", step: "booting" },
+        failure: { kind: "unconfirmed" },
       });
       mountCanvas(false);
       expect(
@@ -541,8 +541,8 @@ describe("the empty task canvas while its first sandbox send waits", () => {
     ).toBeDefined();
   });
 
-  it.each(["timeout", "held-stop", "uncertain-dispatch"] as const)(
-    "keeps the picker suppressed for a %s with no definite outcome",
+  it.each(["unconfirmed", "held-stop", "uncertain-dispatch"] as const)(
+    "keeps the picker suppressed for a %s outcome that is not definite",
     async (outcome) => {
       seed({ ...SEEDED, send: { stopRequested: outcome === "held-stop" } });
       if (outcome === "uncertain-dispatch") {
@@ -551,8 +551,8 @@ describe("the empty task canvas while its first sandbox send waits", () => {
       } else {
         useStagedSandboxStore.getState().report(SURFACE, {
           failure:
-            outcome === "timeout"
-              ? { kind: "timed-out", step: "booting" }
+            outcome === "unconfirmed"
+              ? { kind: "unconfirmed" }
               : { kind: "settings", code: "pending-send-stop" },
         });
       }
@@ -1450,7 +1450,8 @@ describe("a send waiting for the requested agent on its sandbox", () => {
 
     expect(screen.getByTestId("sandbox-setup-step-creating")).toBeDefined();
     expect(screen.getByTestId("sandbox-setup-step-booting")).toBeDefined();
-    expect(screen.getByTestId("sandbox-setup-step-applying")).toBeDefined();
+    // Applying is a step only while the host reports its setup applying.
+    expect(screen.queryByTestId("sandbox-setup-step-applying")).toBeNull();
     expect(
       screen.getByTestId("sandbox-setup-step-delivering").textContent,
     ).toContain("Delivering your message");
@@ -1717,47 +1718,102 @@ describe("a send that survives a reload", () => {
     expect(mocks.createSandbox).not.toHaveBeenCalled();
   });
 
-  it("names the same create key again when the create was never answered", async () => {
-    seed({ ...SEEDED, phase: "creating", created: false });
-    const clientRequestId = readStagedSandbox(SURFACE)?.clientRequestId;
-    if (clientRequestId === null || clientRequestId === undefined) {
-      throw new Error("expected the create's key");
-    }
-    mocks.createSandbox.mockResolvedValue({
-      kind: "ok",
-      accepted: {
-        sandboxId: SANDBOX_ID,
-        hostId: SANDBOX_HOST,
-        sandbox: sandboxSummaryFixture({
-          id: SANDBOX_ID,
-          hostId: SANDBOX_HOST,
-          state: "creating",
-        }),
-      },
-    });
-    mocks.listSandboxes.mockResolvedValue(
-      listAnswers([
-        sandboxSummaryFixture({
-          id: SANDBOX_ID,
-          hostId: SANDBOX_HOST,
-          state: "awake",
-          guestConfigured: true,
-        }),
-      ]),
+  it("restores a saved Applying step as woken, so only the host's report says Applying", async () => {
+    seed({ ...SEEDED, phase: "creating", created: true });
+    localStorage.setItem(
+      recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), SURFACE),
+      JSON.stringify({ ...readStagedSandbox(SURFACE), step: "applying" }),
     );
+    const unreported = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: null,
+    });
+    mocks.listReadAt = Date.now() + 60_000;
+    mocks.sandboxes = [unreported];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([unreported]));
     answerHost(SANDBOX_HOST, CODEX_READY);
 
     await reload();
+    expect(readStagedSandbox(SURFACE)?.step).toBe("woken");
     mount();
 
-    await waitFor(() => {
-      expect(createChatCalls()).toHaveLength(1);
-    });
-    expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
-    expect(mocks.createSandbox.mock.calls[0][0].clientRequestId).toBe(
-      clientRequestId,
-    );
+    const line = await screen.findByTestId("sandbox-setup-line");
+    expect(line.textContent).toContain("Waiting for the sandbox…");
+    expect(line.textContent).not.toContain("Applying");
+    fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+    expect(screen.queryByTestId("sandbox-setup-step-applying")).toBeNull();
+    expect(createChatCalls()).toEqual([]);
   });
+
+  it.each(["unanswered", "timed-out", "keep-waiting"] as const)(
+    "resumes a saved %s create with its original key and delivers exactly once",
+    async (saved) => {
+      seed({ ...SEEDED, phase: "creating", created: false });
+      const stage = readStagedSandbox(SURFACE);
+      const clientRequestId = stage?.clientRequestId;
+      if (clientRequestId === null || clientRequestId === undefined) {
+        throw new Error("expected the create's key");
+      }
+      const name = persistKey(STORE_KEYS.stagedSandboxSend);
+      if (saved !== "unanswered") {
+        localStorage.setItem(
+          recordMapStorageKey(name, SURFACE),
+          JSON.stringify({
+            ...stage,
+            failure: { kind: "timed-out", step: "creating" },
+          }),
+        );
+      }
+      if (saved === "keep-waiting") {
+        localStorage.setItem(
+          recordMapStorageKey(name, `retry-request:${SURFACE}`),
+          JSON.stringify({
+            id: "earlier-wait",
+            clientRequestId,
+            action: "keep-waiting",
+            userId:
+              usePendingSandboxSendStore.getState().sends[SEND_ID]?.userId,
+          }),
+        );
+      }
+      mocks.createSandbox.mockResolvedValue({
+        kind: "ok",
+        accepted: {
+          sandboxId: SANDBOX_ID,
+          hostId: SANDBOX_HOST,
+          sandbox: sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: SANDBOX_HOST,
+            state: "creating",
+          }),
+        },
+      });
+      mocks.listSandboxes.mockResolvedValue(
+        listAnswers([
+          sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: SANDBOX_HOST,
+            state: "awake",
+            guestConfigured: true,
+          }),
+        ]),
+      );
+      answerHost(SANDBOX_HOST, CODEX_READY);
+
+      await reload();
+      mount();
+
+      await waitForCreateChats(1);
+      await waitFor(() => expect(readStagedSandbox(SURFACE)).toBeNull());
+      expect(createChatCalls()).toHaveLength(1);
+      expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+      expect(mocks.createSandbox.mock.calls[0][0].clientRequestId).toBe(
+        clientRequestId,
+      );
+    },
+  );
 
   it("retries an uncertain chat create from its saved request after the stage is missing", async () => {
     seed(SEEDED);
@@ -2026,9 +2082,6 @@ describe("a pending send reloaded before its create began", () => {
       created: false,
       send: { epicConfirmed: true },
     });
-    useStagedSandboxStore.getState().report(SURFACE, {
-      createAttempt: { startedAt: Date.now(), budgetMs: 360_000 },
-    });
     await reloadPendingSandboxStores();
     const key = recordMapStorageKey(
       persistKey(STORE_KEYS.pendingSandboxSend),
@@ -2113,6 +2166,69 @@ describe("a pending send reloaded before its create began", () => {
     expect(readStagedSandbox(SURFACE)?.clientRequestId).toBe(
       saved?.clientRequestId,
     );
+  });
+
+  it.each([true, null])(
+    "hands an existing sandbox its message when the older host lacks environment.status, guest setup %s",
+    async (guestConfigured) => {
+      seed({ ...SEEDED, target: RESUME_TARGET });
+      mocks.settingsUnsupported = true;
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      answerSandboxRows(
+        [
+          sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: SANDBOX_HOST,
+            state: "awake",
+            guestConfigured,
+          }),
+        ],
+        Date.now() + 60_000,
+      );
+      mount();
+      await waitForCreateChats(1);
+      expect(createChatCalls()).toHaveLength(1);
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+    },
+  );
+
+  it("delivers once after a restart when a delayed handoff finds the guest configured, the binding and the settings ready", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seed({
+      ...SEEDED,
+      send: { epicConfirmed: true },
+      phase: "creating",
+      created: true,
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const unconfigured = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: false,
+    });
+    mocks.listReadAt = Date.now() + 60_000;
+    mocks.sandboxes = [unconfigured];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([unconfigured]));
+    mount();
+    await screen.findByTestId("sandbox-setup-line");
+    expect(createChatCalls()).toEqual([]);
+
+    // A closed window: the stage and the send are read back from storage.
+    cleanup();
+    await reloadPendingSandboxStores();
+    const configured = { ...unconfigured, guestConfigured: true };
+    mocks.sandboxes = [configured];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([configured]));
+    mount();
+
+    await waitForCreateChats(1);
+    await waitFor(() => {
+      expect(readStagedSandbox(SURFACE)).toBeNull();
+    });
+    expect(createChatCalls()).toHaveLength(1);
+    expect(mocks.createSandbox).not.toHaveBeenCalled();
+    expect(mocks.wake).not.toHaveBeenCalled();
   });
 
   it("stops writing the seen marker after its first refusal, though fresh identical lists keep listing the row", async () => {
@@ -2994,7 +3110,7 @@ describe("a send recovered without its message going back to a task", () => {
     mount();
     act(() => {
       useStagedSandboxStore.getState().report(SURFACE, {
-        failure: { kind: "timed-out", step: "creating" },
+        failure: { kind: "unconfirmed" },
       });
     });
     const cancel = await screen.findByRole("button", {
@@ -3104,6 +3220,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       hostId: SANDBOX_HOST,
       state,
       environmentId: PERSONAL_ENVIRONMENT_ID,
+      ...(state === "awake" ? { guestConfigured: true } : {}),
     });
   }
 
@@ -3282,6 +3399,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       hostId: SANDBOX_HOST,
       state,
       environmentId: PERSONAL_ENVIRONMENT_ID,
+      ...(state === "awake" ? { guestConfigured: true } : {}),
     });
   }
 
@@ -3530,10 +3648,10 @@ describe("a message for an existing chat whose sandbox rests", () => {
       mocks.listReadAt = FRESH;
       mocks.sandboxes = [rowIn("suspended")];
       answerHost(SANDBOX_HOST, CODEX_READY);
-      // Cancel is an exit of a failed or timed-out wake only: the
+      // Cancel is an exit of a failed or unconfirmed wake only: the
       // failure is on the stage before mount, which also auto-expands it.
       useStagedSandboxStore.getState().report(SURFACE, {
-        failure: { kind: "timed-out", step: "booting" },
+        failure: { kind: "unconfirmed" },
       });
     }
 

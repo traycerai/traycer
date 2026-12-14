@@ -164,7 +164,6 @@ function seedPendingMessage(): void {
     ownerId: null,
     sendTaken: true,
     step: "delivering",
-    stepAt: Date.now(),
     createdSandboxId: SANDBOX_ID,
     createdHostId: SANDBOX_HOST_ID,
     phase: "handoff",

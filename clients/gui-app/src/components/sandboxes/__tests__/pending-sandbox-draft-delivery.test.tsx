@@ -93,7 +93,6 @@ it("keeps the modal take through sandbox creation and owes deletion after the fa
     ownerId: null,
     phase: "handoff",
     step: "delivering",
-    stepAt: Date.now(),
     createdSandboxId: SANDBOX_ID,
     createdHostId: SANDBOX_HOST,
   });
@@ -252,7 +251,6 @@ it("finishes a captured new chat's held return once desktop main knows the draft
     ownerId: null,
     phase: "handoff",
     step: "delivering",
-    stepAt: Date.now(),
     createdSandboxId: SANDBOX_ID,
     createdHostId: SANDBOX_HOST,
   });

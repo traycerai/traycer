@@ -1,3 +1,4 @@
+import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import "fake-indexeddb/auto";
@@ -229,7 +230,6 @@ describe("pending sandbox sends across registered account sign-out", () => {
               ownerId: null,
               sendTaken: true,
               step: "delivering",
-              stepAt: Date.now(),
               createdSandboxId: fixture.SANDBOX_ID,
               createdHostId: fixture.SANDBOX_HOST,
               phase: "handoff",
@@ -309,7 +309,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
             usePendingSandboxSendStore.getState().sends[sendId]?.text,
           ).toBe("private waiting message");
         });
-        expect(sendsMain.read(deliveredKey)).toBeNull();
+        expect(sendsMain.read(deliveredKey)).toBe(UNDELIVERED_SEND_TOMBSTONE);
         expect(sendsMain.read(pendingKey)).toBe(JSON.stringify(send));
         expect(sendsMain.read(stageKey)).toBe(
           JSON.stringify(pendingSandboxStage),
@@ -343,6 +343,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
           id: fixture.SANDBOX_ID,
           hostId: fixture.SANDBOX_HOST,
           state: "awake",
+          guestConfigured: true,
         });
         const sandboxReadAt = Date.now() + 120_000;
         fixture.answerSandboxRows([sandbox], sandboxReadAt);
@@ -372,7 +373,6 @@ describe("pending sandbox sends across registered account sign-out", () => {
           ownerId: null,
           sendTaken: true,
           step: "delivering",
-          stepAt: Date.now(),
           createdSandboxId: fixture.SANDBOX_ID,
           createdHostId: fixture.SANDBOX_HOST,
           phase: "handoff",
@@ -603,7 +603,6 @@ describe("pending sandbox sends across registered account sign-out", () => {
           ownerId: null,
           sendTaken: true,
           step: "delivering",
-          stepAt: Date.now(),
           createdSandboxId: fixture.SANDBOX_ID,
           createdHostId: fixture.SANDBOX_HOST,
           phase: "handoff",

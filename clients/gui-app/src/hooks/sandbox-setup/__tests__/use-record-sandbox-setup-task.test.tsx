@@ -93,7 +93,6 @@ const STAGE: StagedSandbox = {
   createdHostId: null,
   startedAt: null,
   step: "creating",
-  stepAt: null,
   failure: null,
   openTerminal: false,
   sendTaken: false,

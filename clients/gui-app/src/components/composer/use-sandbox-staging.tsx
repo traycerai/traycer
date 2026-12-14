@@ -96,6 +96,7 @@ import {
 } from "@/stores/composer/sandbox-shape-memory-store";
 import {
   readStagedSandbox,
+  stagedSandboxHasWoken,
   useStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -699,8 +700,7 @@ function stagedLabel(
     // Its wake is ticked once the line is past it: the sandbox is awake now.
     if (
       stage.phase === "handoff" ||
-      (stage.phase === "creating" &&
-        (stage.step === "applying" || stage.step === "delivering"))
+      (stage.phase === "creating" && stagedSandboxHasWoken(stage.step))
     ) {
       return awakePickLabel(target.name);
     }
@@ -922,12 +922,7 @@ function stagedSandboxBillingStarted(
     case "not-sent":
       return true;
     case undefined:
-    case "timed-out":
-      return (
-        stage.phase === "handoff" ||
-        stage.step === "applying" ||
-        stage.step === "delivering"
-      );
+      return stage.phase === "handoff" || stagedSandboxHasWoken(stage.step);
     default:
       return false;
   }

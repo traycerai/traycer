@@ -178,7 +178,7 @@ describe("staged sandbox store", () => {
     // A wake has no create key to bill twice; the next one wakes again.
     { failure: FAILED, target: EXISTING_TARGET, keeps: true },
     {
-      failure: { kind: "timed-out", step: "booting" } as const,
+      failure: { kind: "unconfirmed" } as const,
       target: NEW_TARGET,
       keeps: true,
     },
@@ -219,7 +219,7 @@ describe("staged sandbox store", () => {
     const store = useStagedSandboxStore.getState();
     store.stage(SURFACE, NEW_TARGET);
     const id = store.begin(SURFACE, false, 1_000, false);
-    store.report(SURFACE, { step: "applying", stepAt: 4_000 });
+    store.report(SURFACE, { step: "applying" });
     store.cancel(SURFACE);
 
     store.rejoin(SURFACE);
@@ -228,7 +228,6 @@ describe("staged sandbox store", () => {
       phase: "creating",
       clientRequestId: id,
       step: "applying",
-      stepAt: 4_000,
       startedAt: 1_000,
     });
   });
@@ -261,7 +260,6 @@ describe("staged sandbox store", () => {
       createdSandboxId: "sbx-1",
       createdHostId: "host-1",
       step: "booting",
-      stepAt: 4_000,
     });
     const persisted = persistedStageStorage();
 
@@ -386,19 +384,17 @@ describe("staged sandbox store", () => {
     const store = useStagedSandboxStore.getState();
     store.stage(SURFACE, NEW_TARGET);
     store.begin(SURFACE, false, 1_000, false);
-    store.report(SURFACE, { step: "booting", stepAt: 4_000 });
+    store.report(SURFACE, { step: "booting" });
 
     store.begin(SURFACE, false, 9_000, true);
     expect(stageOf(SURFACE)).toMatchObject({
       step: "booting",
-      stepAt: 4_000,
       startedAt: 1_000,
     });
 
     store.begin(SURFACE, false, 9_000, false);
     expect(stageOf(SURFACE)).toMatchObject({
       step: "creating",
-      stepAt: 9_000,
       startedAt: 9_000,
     });
   });
@@ -457,7 +453,7 @@ function restoreStageStorage(
 
 describe("a stage whose sandbox rested on its own", () => {
   function stageAt(
-    step: "creating" | "booting" | "applying" | "delivering",
+    step: "creating" | "booting" | "woken" | "applying" | "delivering",
     phase: "creating" | "handoff",
   ) {
     const store = useStagedSandboxStore.getState();
@@ -473,6 +469,7 @@ describe("a stage whose sandbox rested on its own", () => {
   }
 
   it.each([
+    ["woken", "creating"],
     ["applying", "creating"],
     ["delivering", "creating"],
     ["creating", "handoff"],
@@ -493,13 +490,13 @@ describe("a stage whose sandbox rested on its own", () => {
     );
   });
 
-  it("is rested for a recorded rest at step booting, only while its row rests", () => {
+  it("honors a recorded rest at booting even before the row catches up", () => {
     stageAt("booting", "creating");
     useStagedSandboxStore.getState().report(SURFACE, {
       failure: { kind: "rested" },
     });
     expect(stagedSandboxRested(stageOf(SURFACE), true)).toBe(true);
-    expect(stagedSandboxRested(stageOf(SURFACE), false)).toBe(false);
+    expect(stagedSandboxRested(stageOf(SURFACE), false)).toBe(true);
   });
 
   it("leaves a settings failure to its own line, even past handoff", () => {
@@ -534,9 +531,7 @@ describe("a retry request written by a window that does not own the send", () =>
     expect(readStagedSandbox(surface)?.retryRequest).toBeUndefined();
 
     // The owner, still on its stale stage, writes progress.
-    useStagedSandboxStore
-      .getState()
-      .report(surface, { step: "booting", stepAt: 2_000 });
+    useStagedSandboxStore.getState().report(surface, { step: "booting" });
     await useStagedSandboxStore.persist.rehydrate();
 
     expect(readStagedSandbox(surface)?.retryRequest).toMatchObject({

@@ -162,6 +162,21 @@ export function sandboxFailureMessage(failure: SandboxControlFailure): string {
   }
 }
 
+/** Codes {@link sandboxFailureMessage} words itself, beyond {@link REFUSAL_COPY}. */
+const WORDED_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+  SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
+  SANDBOX_REFUSAL_CODE_TEAM_PODS_FULL,
+  SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
+  SANDBOX_REFUSAL_CODE_ENVIRONMENT_UNAVAILABLE,
+]);
+
+/** A refusal this build has no words for reads only "Traycer refused". */
+export function sandboxRefusalUnworded(code: string): boolean {
+  return !REFUSAL_COPY.has(code) && !WORDED_REFUSAL_CODES.has(code);
+}
+
 /** Where ownership is unknown, nobody can buy and there is no name. */
 export interface SandboxFailureReader {
   readonly buysTeamCredits: boolean;

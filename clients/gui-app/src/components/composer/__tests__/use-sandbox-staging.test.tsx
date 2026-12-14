@@ -1397,7 +1397,6 @@ describe("useSandboxStaging New rows", () => {
 
     const onRetryApplying = vi.fn();
     const actions: SandboxSetupLineActions = {
-      onKeepWaiting: () => undefined,
       onCancel: null,
       onChooseAnotherHost: null,
       chooseAnotherHostLabel: "Use This computer",
@@ -1524,6 +1523,24 @@ describe("useSandboxStaging New rows", () => {
     );
     expect(screen.getByTestId("consequences-add-credits")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Use Laptop" })).toBeTruthy();
+  });
+
+  it("keeps the awake price while a woken sandbox waits for its settings receipt without a current row", () => {
+    const host = sandboxHost("box-woken", { state: "suspended" }, null);
+    const view = render(<ConsequencesHarness hosts={[LAPTOP, host]} />);
+    act(() => staging().composer.onPickHost(host));
+    const store = useStagedSandboxStore.getState();
+    act(() => {
+      store.begin(SURFACE, false, Date.now(), false);
+      store.report(SURFACE, {
+        createdSandboxId: "sbx-box-woken",
+        createdHostId: host.hostId,
+        step: "woken",
+      });
+    });
+    view.rerender(<ConsequencesHarness hosts={[LAPTOP]} />);
+    expect(staging().composer.stagedLabel).toBe("box-woken · awake");
+    expect(staging().consequences).toMatchObject({ billingStarted: true });
   });
 
   it.each([
@@ -1935,17 +1952,15 @@ describe("useSandboxStaging host picks", () => {
     act(() => composer.onPickHost(SUSPENDED));
     const store = useStagedSandboxStore.getState();
     store.begin(SURFACE, false, Date.now(), false);
-    store.report(SURFACE, { step: "booting", stepAt: Date.now() });
+    store.report(SURFACE, { step: "booting" });
     expect(screen.getByTestId("staged-sandbox-chip").textContent).toBe(
       "box-suspended · suspended, resumes on send",
     );
 
-    act(() => store.report(SURFACE, { step: "applying", stepAt: Date.now() }));
+    act(() => store.report(SURFACE, { step: "applying" }));
     expect(staging().composer.stagedLabel).toBe("box-suspended · awake");
 
-    act(() =>
-      store.report(SURFACE, { step: "delivering", stepAt: Date.now() }),
-    );
+    act(() => store.report(SURFACE, { step: "delivering" }));
     expect(staging().composer.stagedLabel).toBe("box-suspended · awake");
   });
 

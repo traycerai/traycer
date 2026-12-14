@@ -35,8 +35,11 @@ import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 import {
+  sandboxApplyingSettings,
+  sandboxApplyFailed,
+} from "@/lib/sandboxes/sandbox-settings-receipt";
+import {
   sandboxSettingsFailureLine,
-  sandboxSettingsFailed,
   sandboxSettingsEvidence,
   sandboxSettingsStepsLine,
 } from "@traycer/protocol/host/sandbox-settings";
@@ -217,7 +220,9 @@ import {
   type RequestedAgentReadiness,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
+  APPLYING_SETTINGS,
   CHOOSE_ANOTHER_HOST,
+  WAITING_FOR_SANDBOX,
   sandboxOperationMessage,
   CHECK_AGAIN,
   stoppingSandboxLine,
@@ -252,6 +257,7 @@ import {
   ownsPendingSandboxSend,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
+  guestSetupReport,
   settleVerdict,
   stagedRunActive,
   stagedWakeRefusalMessage,
@@ -1082,6 +1088,8 @@ interface PendingSandboxRowFacts {
   readonly observation: PendingSandboxObservation;
   readonly known: boolean;
   readonly ready: boolean;
+  /** The guest set up, or an existing sandbox whose host never reports it. */
+  readonly guestReady: boolean;
   readonly failure: StagedSandboxFailure | null;
   readonly terminal: boolean;
   readonly refetch: () => Promise<unknown>;
@@ -1096,11 +1104,12 @@ const TERMINAL_SANDBOX_STATES = new Set<HostSandboxState>([
 /** A frozen resting sandbox needs credits too; its request remains accountable. */
 function pendingSandboxFailure(
   row: SandboxSummary | null,
+  target: StagedSandboxTarget["kind"],
 ): StagedSandboxFailure | null {
   if (row?.frozen === true && !TERMINAL_SANDBOX_STATES.has(row.state)) {
     return { kind: "credits", shortfallMc: null };
   }
-  const verdict = settleVerdict(row);
+  const verdict = settleVerdict(row, target);
   return verdict?.kind === "failure" ? verdict.failure : null;
 }
 
@@ -1133,7 +1142,10 @@ function usePendingSandboxRowFacts(
   sandboxId: string | null,
   userId: string | null,
   hostId: string | null,
-  sendId: string | null,
+  {
+    sendId,
+    target,
+  }: { sendId: string | null; target: StagedSandboxTarget["kind"] },
 ): PendingSandboxRowFacts {
   const [mountedAt] = useState(() => Date.now());
   const currentUserId = useAuthStore((state) => state.profile?.userId ?? null);
@@ -1181,7 +1193,10 @@ function usePendingSandboxRowFacts(
         });
   }, [sendId, sandboxId, row, identityMatches, sandboxList.data, mountedAt]);
   return {
-    ...pendingSandboxRowProjection(send, row, observation, identityMatches),
+    ...pendingSandboxRowProjection(send, row, observation, {
+      identityMatches,
+      target,
+    }),
     refetch,
   };
 }
@@ -1220,7 +1235,10 @@ function pendingSandboxRowProjection(
   send: PendingSandboxSend | null,
   row: SandboxSummary | null,
   observation: PendingSandboxObservation,
-  identityMatches: boolean,
+  {
+    identityMatches,
+    target,
+  }: { identityMatches: boolean; target: StagedSandboxTarget["kind"] },
 ): Omit<PendingSandboxRowFacts, "refetch"> {
   const host = identityMatches ? pendingRowHost(row) : "unknown";
   const observedHost =
@@ -1232,7 +1250,7 @@ function pendingSandboxRowProjection(
           observation,
         }).host;
   const matching = identityMatches && observedHost !== "unknown";
-  const verdict = matching ? settleVerdict(row) : null;
+  const verdict = matching ? settleVerdict(row, target) : null;
   const terminal =
     matching && (row === null || TERMINAL_SANDBOX_STATES.has(row.state));
   return {
@@ -1240,7 +1258,9 @@ function pendingSandboxRowProjection(
     observation,
     known: matching,
     ready: verdict?.kind === "awake",
-    failure: matching ? pendingSandboxFailure(row) : null,
+    guestReady:
+      matching && row !== null && guestSetupReport(row, target) === true,
+    failure: matching ? pendingSandboxFailure(row, target) : null,
     terminal,
   };
 }
@@ -1277,6 +1297,23 @@ function stageRestedAt(
   );
 }
 
+/** Only a sandbox this send created waits for its guest's first report. */
+function stageTargetKind(
+  stage: StagedSandbox | null | undefined,
+  send: PendingSandboxSend | null | undefined,
+): StagedSandboxTarget["kind"] {
+  if (stage) return stage.target.kind;
+  return send?.createdSandbox === undefined ? "existing" : "new";
+}
+
+/** Only an existing sandbox can hand off on a host predating environment.status. */
+function pendingSettingsReady(
+  settings: { readonly ready: boolean; readonly unsupported: boolean },
+  target: StagedSandboxTarget["kind"],
+): boolean {
+  return settings.ready || (settings.unsupported && target === "existing");
+}
+
 function useWatchedSandboxRow(
   sandboxId: string | null,
   surfaceKey: string,
@@ -1289,17 +1326,21 @@ function useWatchedSandboxRow(
   readonly rowState: HostSandboxState | null;
 } {
   const stage = readStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
+  const target = stageTargetKind(stage, send);
   const row = usePendingSandboxRowFacts(
     sandboxId,
     send?.userId ?? null,
     stage?.createdHostId ?? null,
-    send === null ? null : send.id,
+    {
+      sendId: send === null ? null : send.id,
+      target,
+    },
   );
   const settings = useSandboxSettingsStatus(row.row);
   const rowState = row.row?.state ?? null;
   const environment = sandboxEnvironment(row, {
     ...UNKNOWN_PENDING_SEND_FACTS,
-    settingsReady: settings.ready,
+    settingsReady: pendingSettingsReady(settings, target),
     clientReady: true,
     stageStatus: stage?.phase ?? "missing",
     stageCurrent: stage?.phase === "handoff",
@@ -2274,7 +2315,7 @@ function sandboxEnvironment(
     host,
     frozen: row.row?.frozen ?? false,
     settingsReady:
-      row.row?.guestConfigured !== false && environment.settingsReady,
+      host !== "awake" || (row.guestReady && environment.settingsReady),
   };
 }
 
@@ -2393,11 +2434,14 @@ function usePendingDispatchLifecycle(
   dispatch: PendingSandboxSendDispatch,
   clientMissing: boolean,
 ): PendingDispatchPolicy {
+  const stage =
+    useStagedSandbox(pendingSendSurfaceKey(send.id)) ?? send.stopStage;
+  const target = stageTargetKind(stage, send);
   const row = usePendingSandboxRowFacts(
     dispatch.delivery.sandboxId,
     send.userId,
     dispatch.input.hostId,
-    send.id,
+    { sendId: send.id, target },
   );
   const binding = useHostBinding();
   const queryClient = useQueryClient();
@@ -2425,7 +2469,7 @@ function usePendingDispatchLifecycle(
     {
       ...UNKNOWN_PENDING_SEND_FACTS,
       clientReady: !clientMissing,
-      settingsReady: settings.ready,
+      settingsReady: pendingSettingsReady(settings, target),
       agentReady: true,
       modelReady: true,
       wakeInFlight: dispatch.wakeUnconfirmed !== undefined,
@@ -2822,26 +2866,30 @@ function PendingDispatchItem(props: {
   readonly dispatch: PendingSandboxSendDispatch;
   readonly tabId: string;
 }): ReactNode {
+  const send = usePendingSandboxSendStore(
+    (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
+  );
+  const stage = useStagedSandbox(pendingSendSurfaceKey(props.id));
+  const target = stageTargetKind(stage ?? send?.stopStage, send);
   const row = usePendingSandboxRowFacts(
     props.dispatch.delivery.sandboxId,
     props.userId,
     props.dispatch.input.hostId,
-    props.id,
+    {
+      sendId: props.id,
+      target,
+    },
   );
   const client = useHostClientForHostId(props.dispatch.input.hostId);
   const captureNeedsUpdate = usePendingCaptureNeedsHostUpdate(
     props.dispatch.input,
   );
   const settings = useSandboxSettingsStatus(row.row);
-  const send = usePendingSandboxSendStore(
-    (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
-  );
-  const stage = useStagedSandbox(pendingSendSurfaceKey(props.id));
   if (send === null) return null;
   const environment = sandboxEnvironment(row, {
     ...UNKNOWN_PENDING_SEND_FACTS,
     clientReady: client !== null,
-    settingsReady: settings.ready,
+    settingsReady: pendingSettingsReady(settings, target),
     inFlight: dispatchesInFlight.has(props.id),
     agentReady: true,
     modelReady: true,
@@ -3105,7 +3153,7 @@ function DispatchRemedies(
       {props.line === "credits" ||
       (props.line === "settings" &&
         (props.row?.guestConfigured === false ||
-          sandboxSettingsFailed(props.status?.items ?? []))) ? (
+          sandboxApplyFailed(props.status))) ? (
         <PendingDispatchRemedy
           id={props.dispatch.delivery.sandboxId}
           userId={props.userId}
@@ -3147,27 +3195,21 @@ function pendingSettingsTitle(
   row: SandboxSummary | null,
   status: EnvironmentStatusResponseV11 | undefined,
 ): string {
-  if (row === null) return "Applying settings…";
-  if (
-    !sandboxSettingsFailed(status?.items ?? []) &&
-    row.guestConfigured !== false
-  )
-    return "Applying settings…";
-  return sandboxSettingsFailureLine(
-    row.displayName,
-    status?.principal?.kind === "team" ? status.principal.teamName : "Personal",
-    "SBX-0520",
-  );
+  if (row === null) return WAITING_FOR_SANDBOX;
+  const configuration =
+    status?.principal?.kind === "team" ? status.principal.teamName : "Personal";
+  if (!sandboxApplyFailed(status) && row.guestConfigured !== false)
+    return sandboxApplyingSettings(status) && status?.principal
+      ? APPLYING_SETTINGS
+      : WAITING_FOR_SANDBOX;
+  return sandboxSettingsFailureLine(row.displayName, configuration, "SBX-0520");
 }
 
 function PendingDispatchSettingsDetail(props: {
   readonly row: SandboxSummary | null;
   readonly status: EnvironmentStatusResponseV11 | undefined;
 }): ReactNode {
-  if (
-    !sandboxSettingsFailed(props.status?.items ?? []) &&
-    props.row?.guestConfigured !== false
-  )
+  if (!sandboxApplyFailed(props.status) && props.row?.guestConfigured !== false)
     return null;
   return (
     <div className="flex w-full flex-col gap-1">
@@ -3194,7 +3236,7 @@ function pendingDispatchLineCopy(
     Record<Exclude<PendingSendView["line"], "settings" | "not-sent">, string>
   > = {
     hidden: "",
-    waiting: "Waiting for the sandbox…",
+    waiting: WAITING_FOR_SANDBOX,
     creating: message ? "Sending message…" : "Creating agent…",
     uncertain: message
       ? "Couldn't confirm the message was sent."
@@ -4083,7 +4125,6 @@ function PendingStagedSendItem(props: {
           name={name}
           facts={facts}
           actions={{
-            onKeepWaiting: () => retrySend("keep-waiting"),
             onCancel: () => {
               if (send.request.kind === "message") {
                 void returnPendingSandboxMessage(send.id, false, true).then(
