@@ -32,7 +32,10 @@ import {
   makeOpenableNodeRef,
   type EpicArtifactRef,
 } from "@/stores/epics/canvas/types";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import {
+  openWithTranscriptJump,
+  type ChatTranscriptJumpTarget,
+} from "@/stores/chats/chat-transcript-jump-store";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import {
@@ -112,7 +115,6 @@ export function useCommGraphJump(
 ): CommGraphJump {
   const { openTile } = useEpicTileNavigation();
   const directory = useHostDirectory();
-  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
 
   const agentById = useMemo(
     () => new Map(agents.map((agent) => [agent.id, agent])),
@@ -178,6 +180,21 @@ export function useCommGraphJump(
     [agentById, isOriginAvailable],
   );
 
+  const openAndJump = useCallback(
+    (
+      agent: CommGraphAgentNode,
+      hostId: string,
+      target: ChatTranscriptJumpTarget,
+    ): void => {
+      openWithTranscriptJump(
+        { hostId, chatId: agent.id, tileId: undefined },
+        target,
+        () => openTile(openAgentIntent(epicId, agent), "user"),
+      );
+    },
+    [epicId, openTile],
+  );
+
   const jump = useCallback(
     (event: CommGraphEvent): void => {
       if (!isOriginAvailable(event)) return;
@@ -185,22 +202,22 @@ export function useCommGraphJump(
       if (target === null) return;
       const agent = agentById.get(commGraphJumpAgentId(target));
       if (agent === undefined) return;
-      openTile(openAgentIntent(epicId, agent), "user");
-      if (target.kind === "chat-block") {
-        requestJump(event.hostId, target.chatId, {
-          kind: "block",
-          blockId: target.blockId,
-        });
-        return;
-      }
-      if (target.kind === "chat-message") {
-        requestJump(event.hostId, target.chatId, {
-          kind: "message",
-          messageId: target.messageId,
-        });
+      switch (target.kind) {
+        case "chat-block":
+          return openAndJump(agent, event.hostId, {
+            kind: "block",
+            blockId: target.blockId,
+          });
+        case "chat-message":
+          return openAndJump(agent, event.hostId, {
+            kind: "message",
+            messageId: target.messageId,
+          });
+        default:
+          openTile(openAgentIntent(epicId, agent), "user");
       }
     },
-    [agentById, epicId, isOriginAvailable, openTile, requestJump],
+    [agentById, epicId, isOriginAvailable, openAndJump, openTile],
   );
 
   const canJumpToSender = useCallback(
@@ -229,15 +246,14 @@ export function useCommGraphJump(
       }
       const sender = agentById.get(event.senderAgentId);
       if (sender === undefined) return;
-      openTile(openAgentIntent(epicId, sender), "user");
-      requestJump(event.hostId, event.senderAgentId, {
+      openAndJump(sender, event.hostId, {
         kind: "sent-message",
         receiverAgentId: event.receiverAgentId,
         messageText: event.messageText,
         timestamp: event.timestamp,
       });
     },
-    [agentById, epicId, isOriginAvailable, openTile, requestJump],
+    [agentById, isOriginAvailable, openAndJump],
   );
 
   const canJumpToCreated = useCallback(
@@ -258,12 +274,11 @@ export function useCommGraphJump(
       }
       const created = agentById.get(event.receiverAgentId);
       if (created === undefined) return;
-      openTile(openAgentIntent(epicId, created), "user");
-      requestJump(event.hostId, event.receiverAgentId, {
+      openAndJump(created, event.hostId, {
         kind: "first-message",
       });
     },
-    [agentById, epicId, isOriginAvailable, openTile, requestJump],
+    [agentById, isOriginAvailable, openAndJump],
   );
 
   const openAgent = useCallback(

@@ -120,6 +120,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     getActiveHostId: () => hostId ?? "default",
     getActiveHost: () => ({ websocketUrl: "ws://127.0.0.1:59998/stream" }),
   }),
+  useHostDirectoryEntryForHostId: () => null,
 }));
 
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({

@@ -129,6 +129,7 @@ export function PrDetailHeader(props: {
           type="button"
           variant="muted"
           size="icon-sm"
+          data-pane-read=""
           onClick={props.onRefresh}
           aria-label="Refresh pull request"
           disabled={props.refreshing}

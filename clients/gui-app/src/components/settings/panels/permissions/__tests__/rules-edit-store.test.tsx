@@ -2,7 +2,6 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   beginRulesEditHandoff,
-  cancelRulesEditHandoff,
   readRulesEditForTests,
   resetRulesEditForTests,
   useRulesEdit,
@@ -186,7 +185,7 @@ describe("useRulesEditLifetime", () => {
     expect(editKept()).toBe(true);
   });
 
-  it("GAP: a closed frame during a handoff keeps the edit, the tab's arrival ends it, a later close resets", () => {
+  it("GAP: a closed frame during a handoff keeps the edit, the modal's arrival ends it, a later close resets", () => {
     seedEdit();
     const lifetime = renderLifetime({ open: true, tab: false });
 
@@ -205,7 +204,7 @@ describe("useRulesEditLifetime", () => {
     expect(editKept()).toBe(false);
   });
 
-  it("SAME-COMMIT SWAP: modal gone and tab present in one commit clears the flag, a later close resets", () => {
+  it("SAME-COMMIT SWAP: page gone and modal present in one commit clears the flag, a later close resets", () => {
     seedEdit();
     const lifetime = renderLifetime({ open: true, tab: false });
 
@@ -218,19 +217,6 @@ describe("useRulesEditLifetime", () => {
     expect(editKept()).toBe(true);
 
     lifetime.rerender({ open: false, tab: false });
-    expect(editKept()).toBe(false);
-  });
-
-  it("CANCEL: a cancelled handoff makes the next close a reset", () => {
-    seedEdit();
-    const lifetime = renderLifetime({ open: true, tab: false });
-
-    act(() => {
-      beginRulesEditHandoff();
-      cancelRulesEditHandoff();
-    });
-    lifetime.rerender({ open: false, tab: false });
-
     expect(editKept()).toBe(false);
   });
 });

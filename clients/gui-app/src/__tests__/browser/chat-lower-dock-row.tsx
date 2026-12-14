@@ -35,6 +35,14 @@ import {
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import {
+  ChatLowerDock as RestoredChatLowerDock,
+  RestoredChatComposerOwner,
+  RestoredChatComposerSnapshot,
+} from "@/components/chat/composer/restored-chat-composer";
+import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
+import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   SAMPLE_BACKGROUND_ITEMS,
@@ -117,6 +125,19 @@ import "@/index.css";
 const EPIC_ID = "epic-lower-dock";
 const CHAT_ID = "chat-lower-dock-bot";
 const HOST_ID = "host-lower-dock";
+const RESTORED_TILE: StartupChatTile = {
+  epicId: EPIC_ID,
+  chatId: CHAT_ID,
+  viewTabId: "view-tab",
+  tileInstanceId: "lower-dock-restored-tile",
+};
+const RESTORED_BINDING: BoundRestoredChatDraft = {
+  tile: RESTORED_TILE,
+  hostId: HOST_ID,
+  canRetain: () => true,
+  mayConfirm: () => true,
+  mayEdit: () => true,
+};
 const NOW = Date.now();
 
 type WorkingState = "none" | "plain" | "agents" | "waiting";
@@ -347,6 +368,19 @@ function botWorks(state: DockState): boolean {
 
 function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
   const running = botWorks(state);
+  const longTodo =
+    new URLSearchParams(window.location.search).get("longTodo") === "1"
+      ? {
+          ...SAMPLE_TODO,
+          items: SAMPLE_TODO.items.flatMap((item, index) =>
+            Array.from({ length: 8 }, (_, repeat) => ({
+              ...item,
+              id: `sample-long-todo-${String(index + 1)}-${String(repeat + 1)}`,
+              text: `${item.text} ${String(repeat + 1)}`,
+            })),
+          ),
+        }
+      : SAMPLE_TODO;
   return {
     epicId: EPIC_ID,
     viewTabId: "view-tab",
@@ -442,7 +476,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       onClone: sampleNoop,
       onContinueOnTeamHosts: sampleNoop,
     },
-    todo: state.chips === "many" ? SAMPLE_TODO : null,
+    todo: state.chips === "many" ? longTodo : null,
     restoreContext:
       state.chips === "none"
         ? { ...SAMPLE_RESTORE, accumulatedFileChanges: [] }
@@ -501,6 +535,16 @@ export function LowerDockRowFixture(): ReactElement {
   const binding = useHostBinding();
   const { setElement, element, height } = useMeasuredElementHeight(false);
   const transcript = useRef<HTMLDivElement | null>(null);
+  const restored =
+    new URLSearchParams(window.location.search).get("restored") === "1";
+  const queueStages = state.reconnecting
+    ? { ...NO_QUEUED_MESSAGE_STAGES, streamReconnecting: true }
+    : NO_QUEUED_MESSAGE_STAGES;
+  const surfaces = (
+    <QueuedMessageStagesContext value={queueStages}>
+      <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+    </QueuedMessageStagesContext>
+  );
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("sandboxes") !== "1") {
       return;
@@ -570,11 +614,22 @@ export function LowerDockRowFixture(): ReactElement {
   return (
     <div
       data-testid="lower-dock-tile"
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground"
     >
       <div className="border-b border-canvas-border/70 px-4 py-2 text-ui-sm font-medium">
         Filler bot
       </div>
+      {new URLSearchParams(window.location.search).get("layeredSurface") ===
+      "1" ? (
+        <div
+          role="dialog"
+          aria-label="Fixture dialog"
+          data-testid="lower-dock-fixture-dialog"
+          className="absolute left-4 top-12 z-50"
+        >
+          <button type="button">Dialog action</button>
+        </div>
+      ) : null}
       <div
         data-chat-pane=""
         className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
@@ -582,6 +637,7 @@ export function LowerDockRowFixture(): ReactElement {
         <div
           ref={transcript}
           data-testid="lower-dock-transcript"
+          data-chat-transcript=""
           className="min-h-0 flex-1 overflow-y-auto px-4 pt-3"
           style={{
             paddingBottom: element === null ? 0 : height,
@@ -601,33 +657,52 @@ export function LowerDockRowFixture(): ReactElement {
             </p>
           ))}
         </div>
+        {!restored && (
+          <CourierSkinContext value={state.view === "bots"}>
+            <CourierWorkingContext value={botWorks(state)}>
+              <CourierBotDoingContext value={state.doing}>
+                <div
+                  ref={setElement}
+                  className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10"
+                  data-chat-lower-surfaces-overlay=""
+                >
+                  <div className="pointer-events-none">{surfaces}</div>
+                </div>
+              </CourierBotDoingContext>
+            </CourierWorkingContext>
+          </CourierSkinContext>
+        )}
+      </div>
+      {restored ? (
         <CourierSkinContext value={state.view === "bots"}>
           <CourierWorkingContext value={botWorks(state)}>
             <CourierBotDoingContext value={state.doing}>
-              <div
-                ref={setElement}
-                className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
-                data-chat-lower-surfaces-overlay=""
+              <RestoredChatComposerOwner
+                binding={RESTORED_BINDING}
+                showPending
+                liveRouteMatches
+                livePresented
+                maySettle
+                liveReadOnly={false}
+                composing={false}
               >
-                <div className="pointer-events-none">
-                  <QueuedMessageStagesContext
-                    value={
-                      state.reconnecting
-                        ? {
-                            ...NO_QUEUED_MESSAGE_STAGES,
-                            streamReconnecting: true,
-                          }
-                        : NO_QUEUED_MESSAGE_STAGES
-                    }
+                <RestoredChatComposerSnapshot
+                  tile={RESTORED_TILE}
+                  verdict="writable"
+                />
+                <ComposerStartupTileContext value={RESTORED_TILE}>
+                  <RestoredChatLowerDock
+                    tile={RESTORED_TILE}
+                    onElement={setElement}
                   >
-                    <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
-                  </QueuedMessageStagesContext>
-                </div>
-              </div>
+                    <div className="pointer-events-none">{surfaces}</div>
+                  </RestoredChatLowerDock>
+                </ComposerStartupTileContext>
+              </RestoredChatComposerOwner>
             </CourierBotDoingContext>
           </CourierWorkingContext>
         </CourierSkinContext>
-      </div>
+      ) : null}
     </div>
   );
 }

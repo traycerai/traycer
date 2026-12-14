@@ -1,6 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { DiffLineCounts } from "@/lib/file-change-diff-hunks";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
+import { cn } from "@/lib/utils";
 
 /**
  * What a pill draws ahead of its number - what the section IS, never what it
@@ -22,11 +23,78 @@ import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 export type ChatDockCompactChipGlyph = ChatDockSection;
 
 /**
- * What leads the dock's chip row, on its left: the bots view's working line,
- * which then shares one row with the chips standing at its right end. `null`
- * everywhere else.
+ * One section of the dock's line as data: a segment of the pill, the phone's
+ * single chip when it is the most urgent, and its tab in the phone's switcher.
  */
-export const ChatDockRowLeadContext = createContext<ReactNode>(null);
+export interface ChatDockLineSection {
+  readonly key: string;
+  readonly testId: string;
+  /** The DOM id of its segment's box, which a list it opens returns focus to. */
+  readonly segmentId: string | null;
+  readonly icon: ReactNode;
+  /** The tab's word and the tooltip's first line. */
+  readonly name: string;
+  /** The count, as the segment prints it. */
+  readonly text: string;
+  readonly tone: "default" | "failure";
+  readonly working: boolean;
+  readonly lineDeltas: DiffLineCounts | null;
+  readonly awake: boolean;
+  /** The accessible sentence. */
+  readonly label: string;
+  /** The tooltip's second line. */
+  readonly detail: string;
+  /** Whether its list is the one open below the line. */
+  readonly open: boolean;
+  /** The open list's DOM id while it is open, else `null`. */
+  readonly controls: string | null;
+  /** Opens its list in place of whichever is open, or closes it when open. */
+  readonly toggle: () => void;
+}
+
+/**
+ * What the bots view adds to the dock's line, each part in its own place: the
+ * status text at the line's left, its workers' sections at the head of the
+ * pill, and the open worker list where a pill's list opens, between the line
+ * and the box.
+ */
+export interface ChatDockRowLead {
+  readonly status: ReactNode;
+  /**
+   * The worker lists with workers in them, working first as the pill draws
+   * them; empty with none.
+   */
+  readonly workerSections: ReadonlyArray<ChatDockLineSection>;
+  /** `null` while no worker list is open. */
+  readonly list: ReactNode;
+}
+
+/** The bots view's part of the dock's line; `null` everywhere else. */
+export const ChatDockRowLeadContext = createContext<ChatDockRowLead | null>(
+  null,
+);
+
+/**
+ * The line on a phone, where one chip stands for every section and the open
+ * list carries a switcher over them; `null` elsewhere, where each section has
+ * its own segment.
+ */
+export interface ChatDockPhoneLine {
+  /** Every section the line holds, most urgent first. */
+  readonly sections: ReadonlyArray<ChatDockLineSection>;
+  /**
+   * The DOM id of the switcher's tab for the open list, which that list is
+   * labelled by; `null` while no switcher is drawn (nothing open, or one
+   * section only).
+   */
+  readonly tab: string | null;
+  /** The DOM id of the switcher's tab for a section. */
+  readonly tabId: (key: string) => string;
+}
+
+export const ChatDockPhoneLineContext = createContext<ChatDockPhoneLine | null>(
+  null,
+);
 
 export interface ChatDockCompactChipModel {
   readonly section: ChatDockSection;
@@ -134,4 +202,38 @@ export function useChatDockCompactStrip(): ChatDockCompactStripValue | null {
 export function useChatDockSectionAttached(section: ChatDockSection): boolean {
   const value = useChatDockCompactStrip();
   return value !== null && value.openSection === section;
+}
+
+/**
+ * What the dock's pill stands on: the box's top edge, the frame's top edge
+ * when the frame holds something, or nothing (a pill on its own, where the
+ * dock is not drawn).
+ */
+export type ChatDockPillJoin = "composer" | "frame" | "none";
+
+/**
+ * The pill's outline, which its segments share, with a hairline between each
+ * two. Joined, it is a tab on the top-right corner of what it stands on, in
+ * that surface's own fill: the box's canvas (`theme-surfaces.css` gives the
+ * box `--canvas`), or the frame's canvas under its `bg-foreground/3` tint. Its
+ * sides and top continue that surface's border, and it has no border of its
+ * own at the bottom, where it overlaps that surface's top edge by the
+ * border's one pixel and its opaque fill hides the edge. On the box itself its
+ * border takes the tone the box's ring takes while the box holds focus, so
+ * the two stay one outline. Alone, it is a round pill with a border all the
+ * way round.
+ */
+export function chatDockPillClass(join: ChatDockPillJoin): string {
+  return cn(
+    // On a line too narrow for every segment beside the status text's
+    // minimum, it keeps what is left and its segments scroll sideways rather
+    // than leave the line.
+    "relative z-1 flex max-w-full min-w-0 items-stretch divide-x divide-border/70 overflow-x-auto overflow-y-hidden border border-border bg-canvas no-scrollbar",
+    join === "none" ? "rounded-full" : "-mb-px rounded-t-lg border-b-0",
+    join === "composer" &&
+      "group-has-[[data-composer-shell]:focus-within]/lower-surfaces:border-ring/30",
+    // A background rather than a pseudo-element, so it stays under the
+    // scrolled segments.
+    join === "frame" && "bg-linear-to-b from-foreground/3 to-foreground/3",
+  );
 }

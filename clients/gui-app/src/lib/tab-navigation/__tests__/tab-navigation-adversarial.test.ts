@@ -42,7 +42,6 @@ import {
   existingEpicTabIntent,
   historyTabIntent,
   openEpicFromListIntent,
-  settingsTabIntent,
 } from "@/lib/tab-navigation/intents";
 import { epicPathname } from "@/lib/routes";
 import {
@@ -1494,19 +1493,19 @@ describe("adversarial navigation: prepared Draft→Epic split swap", () => {
     const envSwap = nav.envelopeAt(0);
     const swapTabId = epicTabIdFromEnvelope(envSwap);
 
-    activateTabIntent(nav.asNavigate, settingsTabIntent("general"), undefined);
-    const envSettings = nav.envelopeAt(1);
+    activateTabIntent(nav.asNavigate, historyTabIntent(), undefined);
+    const envHistory = nav.envelopeAt(1);
     commitInternal({
       navigate: nav.asNavigate,
-      pathname: "/settings/general",
-      envelope: envSettings,
+      pathname: "/epics",
+      envelope: envHistory,
       action: "PUSH",
-      key: "key-settings",
+      key: "key-history",
       index: 1,
       search: undefined,
     });
     await nav.resolve(1);
-    expect(focusedRefKey()).toBe("settings:settings");
+    expect(focusedRefKey()).toBe("history:history");
 
     commitInternal({
       navigate: nav.asNavigate,
@@ -1525,8 +1524,8 @@ describe("adversarial navigation: prepared Draft→Epic split swap", () => {
     ).toBe(true);
 
     tabNavigationController.setLocationReader(() => ({
-      pathname: "/settings/general",
-      state: locationState(envSettings, "key-settings", 1),
+      pathname: "/epics",
+      state: locationState(envHistory, "key-history", 1),
       search: undefined,
     }));
     tabNavigationController.synchronizeInitialLocation();
@@ -2510,14 +2509,19 @@ describe("adversarial navigation: external supersede + POP + envelope fields", (
       search: committedHistorySearch,
     });
 
-    activateTabIntent(nav.asNavigate, settingsTabIntent("general"), undefined);
-    const settingsEnvelope = nav.lastEnvelope();
+    const epic = openEpic("epic-a", "A");
+    activateTabIntent(
+      nav.asNavigate,
+      epicIntent("epic-a", epic.tabId),
+      undefined,
+    );
+    const epicEnvelope = nav.lastEnvelope();
     commitInternal({
       navigate: nav.asNavigate,
-      pathname: "/settings/general",
-      envelope: settingsEnvelope,
+      pathname: epicPathname({ epicId: "epic-a", tabId: epic.tabId }),
+      envelope: epicEnvelope,
       action: "PUSH",
-      key: "settings",
+      key: "epic",
       index: 2,
       search: undefined,
     });

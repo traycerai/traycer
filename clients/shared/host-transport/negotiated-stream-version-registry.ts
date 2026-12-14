@@ -80,7 +80,14 @@ export function recordNegotiatedStreamMethodVersions(
   hostId: string,
   versions: ReadonlyMap<string, SchemaVersion>,
 ): void {
-  versionsByHostId.set(hostId, new Map(versions));
+  // The same answer again keeps the stored map and its entries, so a reader
+  // that holds the map as a snapshot sees nothing new: a stream that
+  // re-handshakes (every subscribe, every reconnect) re-renders no one unless
+  // a version moved. The recording is still heard below.
+  const previous = versionsByHostId.get(hostId);
+  if (previous === undefined || !sameVersions(previous, versions)) {
+    versionsByHostId.set(hostId, new Map(versions));
+  }
   // Guarded per listener: this runs inside a transport's handshake handling,
   // and a throwing listener must break neither that handshake nor the
   // listeners after it.
@@ -94,6 +101,24 @@ export function recordNegotiatedStreamMethodVersions(
       );
     }
   }
+}
+
+function sameVersions(
+  stored: ReadonlyMap<string, SchemaVersion>,
+  incoming: ReadonlyMap<string, SchemaVersion>,
+): boolean {
+  if (stored.size !== incoming.size) return false;
+  for (const [method, version] of incoming) {
+    const kept = stored.get(method);
+    if (
+      kept === undefined ||
+      kept.major !== version.major ||
+      kept.minor !== version.minor
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

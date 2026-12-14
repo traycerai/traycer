@@ -1,5 +1,10 @@
 import { useBrowserHostCommandGuard } from "@/components/command-palette/use-browser-host-command-guard";
+import { seededOpenerPaneId } from "@/stores/epics/canvas/tile-tree";
+import { commitOpeningPane } from "@/lib/perf/task-open";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { SnapshotLoadingContext } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import { registerPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
+import { usePaneDispatch } from "../opening/selected-pane";
 /**
  * Inline opener rendered directly inside an empty tile pane (no modal). The
  * empty pane IS the opener: it shows the search input + categorized two-column
@@ -14,6 +19,8 @@ import { registerPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
  * the pane renders within the app provider stack (unlike the app-root modal).
  */
 import {
+  use,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -668,8 +675,41 @@ export function PaneOpener(props: PaneOpenerProps) {
   return <AvailablePaneOpener {...props} />;
 }
 
+function useOpeningMeasurement(props: PaneOpenerProps) {
+  const { epicId, tabId, groupId, active } = props;
+  const focused = usePaneFocused();
+  const snapshot = use(SnapshotLoadingContext);
+  const confirmed =
+    snapshot?.snapshotLoaded === true && snapshot.snapshotFetchError === null;
+  const measureEmpty = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (
+        !element ||
+        !active ||
+        !focused ||
+        !confirmed ||
+        element.closest("[data-tile-find-scope], [data-open-bound]")
+      )
+        return undefined;
+      return commitOpeningPane({
+        epicId,
+        tabId,
+        element,
+        seeded:
+          seededOpenerPaneId(
+            useEpicCanvasStore.getState().canvasByTabId[tabId]?.root ?? null,
+          ) === groupId,
+        node: { type: "blank", id: groupId, instanceId: groupId },
+      });
+    },
+    [active, confirmed, epicId, focused, tabId, groupId],
+  );
+  return { confirmed: confirmed && active, measureEmpty };
+}
+
 function AvailablePaneOpener(props: PaneOpenerProps) {
   const { epicId, tabId, groupId, active } = props;
+  const { confirmed, measureEmpty } = useOpeningMeasurement(props);
   const router = useCommandPaletteRouter();
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -728,6 +768,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
     return orderOpenerRootItems(withRecovery);
   }, [ctx, deletedArtifactsAvailable, epicHostId]);
   const { activeSubpage, runItem, popSubpage } = controller;
+  const dispatch = usePaneDispatch();
 
   const handleBack = () => {
     popSubpage();
@@ -737,6 +778,13 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   };
 
   const handleSelectItem = (item: CommandItemShape) => {
+    if (
+      dispatch &&
+      item.subpage === null &&
+      !item.openerNavigation &&
+      !dispatch.allows(dispatch.begin())
+    )
+      return;
     runItem(item);
     // Clicking a category option moves focus onto `[cmdk-list][tabIndex=-1]`;
     // return it to the search box on fine pointers so immediate typing filters
@@ -828,6 +876,8 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
 
   return (
     <div
+      ref={measureEmpty}
+      data-confirmed-opener={String(confirmed)}
       data-testid="pane-opener"
       data-group-id={groupId}
       className="flex h-full min-h-0 w-full flex-col"
@@ -851,6 +901,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
           <OpenerRowsProvider value={openerRows}>
             <PaletteQueryProvider value={query}>
               <CommandInput
+                data-pane-navigation=""
                 ref={inputRef}
                 value={query}
                 onValueChange={handleQueryChange}
@@ -860,6 +911,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
                       size="icon-xs"
                       aria-label="Back"
                       data-opener-back-button="true"
+                      data-pane-navigation=""
                       data-own-hit-area=""
                       onClick={handleBack}
                       onKeyDown={(event) => {
@@ -883,6 +935,7 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
               {/* `max-h-none` overrides the primitive's `max-h-72` cap so the list
                   fills the full pane height instead of clipping mid-way. */}
               <CommandList
+                data-pane-navigation=""
                 ref={listRef}
                 data-pane-opener-list=""
                 data-opener-layout={rootGridActive ? "grid" : "list"}

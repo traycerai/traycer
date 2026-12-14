@@ -321,7 +321,12 @@ function LiveDockChips(): ReactNode {
       }}
     >
       <HostContextFrame host="chip-strip">
-        <ChatDockCompactStrip snapshotLoaded onSettled={() => undefined} />
+        <ChatDockCompactStrip
+          workerSections={[]}
+          join="composer"
+          snapshotLoaded
+          onSettled={() => undefined}
+        />
       </HostContextFrame>
     </ChatDockCompactStripProvider>
   );

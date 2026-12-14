@@ -352,15 +352,17 @@ describe("TAB_KINDS surface exhaustiveness", () => {
       {
         tab: historyTabModule.build(HISTORY_SOURCE),
         surface: historyTabModule.descriptor.surface,
-        expectedNewWindow: "copy",
+        expectedNewWindow: "none",
       },
+      // History and Settings are the phone's pages, and a window of its own
+      // would open as the modal over a page, so they answer `none` too.
       {
         tab: settingsTabModule.build(SETTINGS_SOURCE),
         surface: settingsTabModule.descriptor.surface,
-        expectedNewWindow: "copy",
+        expectedNewWindow: "none",
       },
-      // The only kind that answers `none`: Home is fixed to its window, so
-      // both halves of the capability pair have to say so.
+      // Home is fixed to its window, so both halves of the capability pair
+      // have to say so.
       {
         tab: homeTabModule.build(null),
         surface: homeTabModule.descriptor.surface,

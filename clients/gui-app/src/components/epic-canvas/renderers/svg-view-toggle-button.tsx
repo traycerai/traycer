@@ -20,6 +20,7 @@ export function SvgViewToggleButton(props: {
         type="button"
         variant="ghost"
         size="icon-sm"
+        data-pane-read=""
         onClick={props.onClick}
         aria-label={label}
       >

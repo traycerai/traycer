@@ -11,6 +11,11 @@ import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-s
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { epicLaneTextFrameFields } from "@traycer/protocol/host/epic/lane-cursor";
 import {
+  openViewBindingSchema,
+  openViewConfirmationSchema,
+  type OpenViewCut,
+} from "@traycer/protocol/host/open-view";
+import {
   canvasBoardFrameSchema,
   canvasLayoutSnapshotSchema,
   canvasNoteSchema,
@@ -326,5 +331,36 @@ export const canvasSubscribeV10 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   openRequestSchema: canvasSubscribeOpenRequestSchemaV10,
   serverFrameSchema: canvasSubscribeServerFrameSchemaV10,
+  clientFrameSchema: canvasSubscribeClientFrameSchemaV10,
+});
+
+// A revision belongs to one ordered canvas session. The confirmation also
+// names the subscriber and binding, so it cannot certify a different stream.
+export function canvasOpeningCut(
+  frame: Extract<CanvasSubscribeServerFrameV10, { kind: "snapshot" }>,
+): OpenViewCut {
+  return {
+    revision: JSON.stringify([frame.artifactId, frame.revision]),
+    anchor: "canvas",
+    window: 0,
+    empty:
+      !frame.snapshot.order.length && !Object.keys(frame.snapshot.notes).length,
+  };
+}
+
+export const canvasSubscribeV11 = defineStreamRpcContract({
+  method: CANVAS_SUBSCRIBE_METHOD,
+  schemaVersion: { major: 1, minor: 1 } as const,
+  openRequestSchema: lazySchema(() =>
+    canvasSubscribeOpenRequestSchemaV10.extend({
+      opening: openViewBindingSchema.optional(),
+    }),
+  ),
+  serverFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      ...canvasSubscribeServerFrameSchemaV10.options,
+      openViewConfirmationSchema,
+    ]),
+  ),
   clientFrameSchema: canvasSubscribeClientFrameSchemaV10,
 });

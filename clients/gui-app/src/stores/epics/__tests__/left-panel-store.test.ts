@@ -137,6 +137,7 @@ function resetStore(): void {
   useSidebarRailWidthStore.setState({ naturalWidthPxByTabId: {} });
   useLeftPanelStore.setState({
     activePanelIdByTabId: {},
+    commentsActiveByTabId: {},
     mainCollapsedByTabId: {},
     sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
     panelSectionCollapsedByPanelId: {},
@@ -264,6 +265,28 @@ describe("useLeftPanelStore", () => {
         artifactSortByEpicId: {},
       },
       version: 4,
+    });
+  });
+
+  it("keeps the durable panel through a comments reveal and a sidebar resize", () => {
+    useLeftPanelStore.getState().setActivePanelId("tab-a", "artifacts");
+    useLeftPanelStore.getState().setActivePanelIdAndExpand("tab-a", "comments");
+    useLeftPanelStore.getState().setActivePanelIdAndExpand("tab-b", "comments");
+
+    expect(useLeftPanelStore.getState().getActivePanelId("tab-a")).toBe(
+      "comments",
+    );
+    expect(useLeftPanelStore.getState().getActivePanelId("tab-b")).toBe(
+      "comments",
+    );
+    expect(readPersistedLeftPanelState().state.activePanelIdByTabId).toEqual({
+      "tab-a": "artifacts",
+    });
+
+    useLeftPanelStore.getState().setSidebarWidthPx(400);
+
+    expect(readPersistedLeftPanelState().state.activePanelIdByTabId).toEqual({
+      "tab-a": "artifacts",
     });
   });
 

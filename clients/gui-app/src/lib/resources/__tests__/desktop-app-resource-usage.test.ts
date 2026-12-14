@@ -39,6 +39,24 @@ describe("getDesktopDiagnosticsBridge", () => {
     expect(getDesktopDiagnosticsBridge()).toEqual({ getMetrics });
   });
 
+  it("reads the per-process figures alone when the shell offers them, and the full snapshot only when it does not", async () => {
+    const getAppMetrics = vi.fn(() => Promise.resolve(snapshot([])));
+    const getMetrics = vi.fn(() => Promise.resolve(snapshot([])));
+    setRunnerHost({ platform: { diagnostics: { getAppMetrics, getMetrics } } });
+
+    await getDesktopDiagnosticsBridge()?.getMetrics();
+
+    expect(getAppMetrics).toHaveBeenCalledOnce();
+    expect(getMetrics).not.toHaveBeenCalled();
+
+    // A shell that predates the per-process channel.
+    setRunnerHost({ platform: { diagnostics: { getMetrics } } });
+
+    await getDesktopDiagnosticsBridge()?.getMetrics();
+
+    expect(getMetrics).toHaveBeenCalledOnce();
+  });
+
   it("returns null when runnerHost is missing", () => {
     expect(getDesktopDiagnosticsBridge()).toBeNull();
   });

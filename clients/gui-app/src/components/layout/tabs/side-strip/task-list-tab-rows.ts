@@ -103,7 +103,7 @@ function listingRowFor(
  * Whether open task `id`, served by `hostId`, is read on that host: when no
  * listing row that may speak for it names its kind.
  */
-export function readsOnServingHost(
+function readsOnServingHost(
   listing: TaskListing,
   id: string,
   hostId: string | null,
@@ -129,7 +129,7 @@ export function readsOnServingHost(
  * it. Before the listing has loaded, which computer is the list's is not
  * known, and such a task stands under Personal as before.
  */
-export function placedOpenTask(input: {
+function placedOpenTask(input: {
   readonly id: string;
   readonly hostId: string | null;
   readonly listing: TaskListing;

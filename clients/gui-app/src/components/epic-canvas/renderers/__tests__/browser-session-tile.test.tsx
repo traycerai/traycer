@@ -29,6 +29,7 @@ import {
   sessionInfo,
   tabInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
+import { BrowserTabTile } from "@/components/browser-tile/browser-tab-tile";
 import { BrowserSessionTile } from "@/components/epic-canvas/renderers/browser-session-tile";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import type { BrowserPeekCompleteMeaning } from "@/components/browser-tile/browser-peek-tile";
@@ -961,7 +962,7 @@ describe("BrowserSessionTile lifecycle projection", () => {
     expect(screen.queryByTestId("browser-runtime-demotion-note")).toBeNull();
   });
 
-  it("keeps the placeholder's greyed frame stable across a re-render even if the cache changes underneath it", () => {
+  it("keeps an independent cached frame out of a task placeholder across re-renders", () => {
     harness.items = [session("ready", "headless")];
     reachabilityHarness.status = "unreachable";
     peekFrameHarness.frame = {
@@ -969,38 +970,60 @@ describe("BrowserSessionTile lifecycle projection", () => {
       sequence: 1,
     };
 
-    const view = render(
-      <BrowserSessionTile
+    const view = render(tileElement("pane-1"));
+    const placeholder = screen.getByTestId(
+      "browser-session-dormant-placeholder",
+    );
+    expect(placeholder.querySelector("img")).toBeNull();
+
+    peekFrameHarness.frame = {
+      src: "data:image/jpeg;base64,replacement",
+      sequence: 2,
+    };
+    view.rerender(tileElement("pane-1"));
+    expect(screen.getByTestId("browser-session-dormant-placeholder")).toBe(
+      placeholder,
+    );
+    expect(placeholder.querySelector("img")).toBeNull();
+  });
+
+  it("shows the cached frame on the Start Page until it is cleared", () => {
+    harness.items = [session("ready", "headless")];
+    reachabilityHarness.status = "unreachable";
+    peekFrameHarness.frame = {
+      src: "data:image/jpeg;base64,seed",
+      sequence: 1,
+    };
+    const landingTile = () => (
+      <BrowserTabTile
+        placement={{ kind: "landing", landingPageId: "landing-1" }}
         node={NODE}
-        viewTabId="view-1"
-        paneId="pane-1"
-        epicId="epic-1"
-        isActive
-      />,
+        visible
+        pageSessionId="page-1"
+        onRequestClose={vi.fn()}
+        persistViewportPreset={null}
+        onOpenLinkInNewTile={null}
+        onRequestNewTab={null}
+        onNativeTileFocused={null}
+        onConvertToPip={null}
+      />
     );
 
-    const img = screen
-      .getByTestId("browser-session-dormant-placeholder")
-      .querySelector("img");
-    expect(img?.getAttribute("src")).toBe("data:image/jpeg;base64,seed");
+    const view = render(landingTile());
+    const placeholder = screen.getByTestId(
+      "browser-session-dormant-placeholder",
+    );
+    const image = placeholder.querySelector("img");
+    expect(image?.getAttribute("src")).toBe("data:image/jpeg;base64,seed");
+    view.rerender(landingTile());
+    expect(placeholder.querySelector("img")).toBe(image);
 
-    // The peek tile's own cache can change (or empty out) underneath an
-    // already-mounted placeholder - it must not re-read it.
     peekFrameHarness.frame = null;
-    view.rerender(
-      <BrowserSessionTile
-        node={NODE}
-        viewTabId="view-1"
-        paneId="pane-1"
-        epicId="epic-1"
-        isActive
-      />,
+    view.rerender(landingTile());
+    expect(screen.getByTestId("browser-session-dormant-placeholder")).toBe(
+      placeholder,
     );
-
-    const imgAfter = screen
-      .getByTestId("browser-session-dormant-placeholder")
-      .querySelector("img");
-    expect(imgAfter?.getAttribute("src")).toBe("data:image/jpeg;base64,seed");
+    expect(placeholder.querySelector("img")).toBeNull();
   });
 
   it("clears the runtime-demotion note once the session is re-promoted back to electron", () => {

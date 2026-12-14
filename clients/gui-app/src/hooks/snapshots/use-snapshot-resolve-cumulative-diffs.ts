@@ -63,6 +63,8 @@ export function useSnapshotResolveCumulativeDiffs(args: {
   readonly inlineChanges: ReadonlyArray<ChatAccumulatedFileChange>;
   /** False for a hash-backed tile, whose contents come from the hash query. */
   readonly enabled: boolean;
+  readonly attemptId?: string | undefined;
+  readonly preflight?: (() => void) | undefined;
 }): CumulativeDiffResolution {
   const {
     chatId,
@@ -122,13 +124,14 @@ export function useSnapshotResolveCumulativeDiffs(args: {
         })),
       [chatId, epicId, fetchable],
     ),
-    cacheKeyIdentity: undefined,
+    cacheKeyIdentity: args.attemptId,
+    ...(args.preflight ? { preflight: args.preflight } : {}),
     options: {
       // A digest names one immutable version of one file's accumulated change,
       // so a non-stale answer can never change under its own key. A `stale`
       // answer is not cached: the key it was asked under is already superseded.
       staleTime: (query) => (query.state.data?.stale === false ? Infinity : 0),
-      gcTime: 30 * 60 * 1000,
+      gcTime: args.attemptId ? 0 : 30 * 60 * 1000,
       retry: false,
     },
   });

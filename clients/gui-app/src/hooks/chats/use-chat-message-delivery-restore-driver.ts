@@ -44,12 +44,13 @@ interface ChatMessageDeliveryRestoreDriverOptions {
   readonly handle: ChatSessionStoreHandle;
   readonly nodeId: string;
   readonly profileUserId: string | null;
+  readonly waitingForFollowUps: boolean;
 }
 
 export function useChatMessageDeliveryRestoreDriver(
   options: ChatMessageDeliveryRestoreDriverOptions,
 ): void {
-  const { handle, nodeId, profileUserId } = options;
+  const { handle, nodeId, profileUserId, waitingForFollowUps } = options;
   const { canAct, connectionStatus, messageDelivery } = useStore(
     handle.store,
     useShallow((state) => ({
@@ -61,7 +62,8 @@ export function useChatMessageDeliveryRestoreDriver(
   const replaceDraft = useComposerDraftStore((state) => state.replaceDraft);
 
   useEffect(() => {
-    if (messageDelivery?.state.phase !== "withdrawn") return;
+    if (waitingForFollowUps || messageDelivery?.state.phase !== "withdrawn")
+      return;
     if (connectionStatus !== "open" || !canAct || profileUserId === null) {
       return;
     }
@@ -86,6 +88,7 @@ export function useChatMessageDeliveryRestoreDriver(
     nodeId,
     profileUserId,
     replaceDraft,
+    waitingForFollowUps,
   ]);
 }
 

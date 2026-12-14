@@ -14,9 +14,11 @@ import {
 } from "@traycer-clients/shared/preference-field-edits";
 import {
   addToDeviceList,
+  changeEnvironmentTick,
   DEVICE_PREFERENCE_LISTS,
   removeFromDeviceList,
 } from "./device-preference-lists";
+import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
 import { applyThemeLibraryOperation } from "@/lib/themes/theme-library-operations";
 import {
   addWorkspaceFolders,
@@ -148,7 +150,10 @@ function applyListOperation(
   operation: ListOperation,
 ): StateResult {
   const { field } = DEVICE_PREFERENCE_LISTS[operation.list];
-  const list = listOf(state[field]);
+  const list =
+    operation.list === "notification-categories" && !Array.isArray(state[field])
+      ? [...ALL_NOTIFICATION_CATEGORIES]
+      : listOf(state[field]);
   switch (operation.kind) {
     case "list-add": {
       const added = addToDeviceList(list, operation.item, operation.list);
@@ -181,11 +186,112 @@ function claimed(
     : { kind: "refused", reason: CLAIM_TAKEN };
 }
 
+function recordOrEmpty(
+  value: PreferenceFieldValue | undefined,
+): PreferenceFieldRecord {
+  return isFieldRecord(value) ? value : {};
+}
+
+function applyArtifactRead(
+  state: PreferenceFieldRecord,
+  {
+    epicId,
+    seedAt,
+    artifacts,
+  }: Extract<StateOperation, { kind: "artifact-read" }>,
+): StateResult {
+  const seeds = recordOrEmpty(state.seedAtByEpic);
+  // Only the first window opening this task establishes its baseline.
+  if (seedAt !== null && Object.hasOwn(seeds, epicId))
+    return { kind: "state", state };
+  const seen = recordOrEmpty(state.lastSeenByArtifact);
+  const entries = { ...recordOrEmpty(seen[epicId]) };
+  for (const { id, updatedAt } of artifacts) {
+    const previous = entries[id];
+    if (typeof previous !== "number" || previous < updatedAt)
+      entries[id] = updatedAt;
+  }
+  return {
+    kind: "state",
+    state: {
+      ...state,
+      ...(seedAt !== null && { seedAtByEpic: { ...seeds, [epicId]: seedAt } }),
+      lastSeenByArtifact: { ...seen, [epicId]: entries },
+    },
+  };
+}
+
+function applyArtifactFilter(
+  state: PreferenceFieldRecord,
+  { epicId, change }: Extract<StateOperation, { kind: "artifact-filter" }>,
+): StateResult {
+  const filters = { ...recordOrEmpty(state.artifactFilterByEpicId) };
+  if (change.field === "clear") {
+    delete filters[epicId];
+    const sorts = { ...recordOrEmpty(state.artifactSortByEpicId) };
+    delete sorts[epicId];
+    return {
+      kind: "state",
+      state: {
+        ...state,
+        artifactFilterByEpicId: filters,
+        ...(change.resetSort && { artifactSortByEpicId: sorts }),
+      },
+    };
+  }
+  const current = recordOrEmpty(filters[epicId]);
+  const next: {
+    statuses: readonly PreferenceFieldValue[];
+    kinds: readonly PreferenceFieldValue[];
+    read: PreferenceFieldValue;
+  } = {
+    statuses: Array.isArray(current.statuses) ? current.statuses : [],
+    kinds: Array.isArray(current.kinds) ? current.kinds : [],
+    read: current.read ?? "all",
+  };
+  if (change.field === "read") next.read = change.read;
+  else {
+    const items = next[change.field];
+    if (change.included && !items.includes(change.item))
+      next[change.field] = [...items, change.item];
+    if (!change.included)
+      next[change.field] = items.filter(
+        (item: PreferenceFieldValue) => item !== change.item,
+      );
+  }
+  if (next.kinds.length || next.statuses.length || next.read !== "all")
+    filters[epicId] = next;
+  else delete filters[epicId];
+  return {
+    kind: "state",
+    state: { ...state, artifactFilterByEpicId: filters },
+  };
+}
+
 function applyRecordOperation(
   state: PreferenceFieldRecord,
-  operation: Exclude<StateOperation, ListOperation>,
+  operation: Exclude<
+    StateOperation,
+    ListOperation | { kind: "artifact-read" | "artifact-filter" }
+  >,
 ): StateResult {
   switch (operation.kind) {
+    case "environment-tick":
+      return withFields(state, {
+        excludedEnvironmentIds: changeEnvironmentTick(
+          listOf(state.excludedEnvironmentIds).filter(
+            (item) => typeof item === "string",
+          ),
+          operation.id,
+          operation.ticked,
+          operation.visibleIds,
+        ),
+      });
+    case "notification-filters-reset":
+      return withFields(state, {
+        unreadOnly: false,
+        categories: [...ALL_NOTIFICATION_CATEGORIES],
+      });
     case "workspace-folders-add":
       return withFields(state, {
         byHost: addWorkspaceFolders(
@@ -290,6 +396,10 @@ function applyToState(
   state: PreferenceFieldRecord,
   operation: StateOperation,
 ): StateResult {
+  if (operation.kind === "artifact-read")
+    return applyArtifactRead(state, operation);
+  if (operation.kind === "artifact-filter")
+    return applyArtifactFilter(state, operation);
   return isListOperation(operation)
     ? applyListOperation(state, operation)
     : applyRecordOperation(state, operation);

@@ -4,6 +4,7 @@ import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import { factoryAppearance } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenuCheckboxItem } from "@/components/ui/context-menu";
+import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { FactoryBadge } from "./factory-badge";
@@ -53,7 +54,7 @@ function settlePendingKind(key: string, kind: TaskKind): void {
 }
 
 /**
- * "Factory", the system label at the top of a task tab's Labels menu. It is the
+ * "Factory", the system label at the top of a task's Labels menu. It is the
  * task's kind: ticking it makes the task a factory in place, with the
  * colour a new factory in its environment takes, and unticking makes it a
  * task again, without the colour. Its bots carry on either way. A press closes
@@ -67,7 +68,12 @@ export function FactoryLabelItem(props: {
   readonly canEdit: boolean;
   /** Whether the read that says if the person may change the task failed. */
   readonly rightsUnknown: boolean;
+  /** Drawn in a dropdown menu rather than a context menu. */
+  readonly dropdown: boolean;
 }): ReactNode {
+  const CheckboxItem = props.dropdown
+    ? DropdownMenuCheckboxItem
+    : ContextMenuCheckboxItem;
   const listed = useListedTask(props.taskId);
   const hostCanChange = useHostSupportsMethod(
     listed.hostId,
@@ -96,7 +102,7 @@ export function FactoryLabelItem(props: {
     props.rightsUnknown,
   );
   return (
-    <ContextMenuCheckboxItem
+    <CheckboxItem
       checked={factory}
       disabled={blocker !== null || busy}
       onCheckedChange={() => {
@@ -151,7 +157,7 @@ export function FactoryLabelItem(props: {
       <span className="ms-auto shrink-0 ps-3 text-ui-xs whitespace-nowrap text-muted-foreground">
         System
       </span>
-    </ContextMenuCheckboxItem>
+    </CheckboxItem>
   );
 }
 
@@ -163,8 +169,11 @@ function factoryLabelBlocker(
   rightsUnknown: boolean,
 ): string | null {
   const { row } = listed;
+  // Only a fresh answer of the computer written to can enable a change.
   if (listed.reading) return "Checking this task…";
-  if (row === null || row.kind === null) return "This task couldn't be read.";
+  if (listed.failed || row === null || row.kind === null) {
+    return "This task couldn't be read.";
+  }
   if (row.taskType !== "epic") return "Only a task can be a factory.";
   if (row.homeLocal) {
     return "A task kept only on this computer can't be a factory.";

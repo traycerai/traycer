@@ -31,6 +31,8 @@ import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
  * different chats collide in the cache.
  */
 export const cloudChatQueryKeys = {
+  locate: (subscriberId: string, epoch: number, target: unknown) =>
+    ["bound-chat-locate", subscriberId, epoch, target] as const,
   scope: (hostId: string | null, viewerUserId: string) =>
     [...hostQueryKeys.scope(hostId), "cloud-chat", viewerUserId] as const,
 

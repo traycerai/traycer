@@ -40,6 +40,7 @@ import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { seedPersonalTasks } from "./personal-tasks-seed";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -58,6 +59,8 @@ import "@/index.css";
  * the user menu. `?history=1` gives the router the desktop shell's own
  * history, which draws the back and forward arrows. Until
  * `__appColumnTopProbe.openTabs` the tab strip is empty,
+ * `?home=1` turns Home on, which draws its fixed row over the task list (and
+ * its tile on the rail), and
  * `__appColumnTopProbe.setStripWidth` sets the task list's width, and
  * `__appColumnTopProbe.setNeedsYouCount` the tasks the bell counts.
  */
@@ -109,6 +112,7 @@ const REMOTE_CONNECTING_HOST: HostDirectoryEntry = {
 };
 
 const TICKED = search.get("ticked");
+const TEAM_LABEL = search.get("teamlabel");
 const REMOTE_HOSTS: readonly HostDirectoryEntry[] =
   TICKED === "computer-connecting" ? [REMOTE_CONNECTING_HOST] : [];
 
@@ -116,7 +120,9 @@ const REMOTE_HOSTS: readonly HostDirectoryEntry[] =
 // from; with `?listing=1`, `openTabs` makes the tabs Personal's tasks and
 // answers the environment directory. `?ticked=personal` ticks Personal alone,
 // `?ticked=pair` Personal and the team "acme", and `?ticked=computer-connecting`
-// ticks only a remote computer whose lease stays connecting.
+// ticks only a remote computer whose lease stays connecting, and
+// `?ticked=team` ticks only the team "acme" (it needs `?listing=1`, which
+// answers the directory); `?teamlabel=<text>` names that team <text>.
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
@@ -165,6 +171,10 @@ if (search.get("account") === "1") {
   );
 }
 
+if (search.get("home") === "1") {
+  useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+}
+
 const WINDOWS_BRIDGE = { bridge: null, hasHydrated: true } as const;
 
 const queryClient = new QueryClient({
@@ -210,6 +220,10 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 if (TICKED === "personal") {
   useSideTabStripStore.setState({
     excludedEnvironmentIds: ["local:fixture-host-workstation", "env-acme"],
+  });
+} else if (TICKED === "team") {
+  useSideTabStripStore.setState({
+    excludedEnvironmentIds: ["personal", "local:fixture-host-workstation"],
   });
 } else if (TICKED === "pair") {
   useSideTabStripStore.setState({
@@ -266,6 +280,7 @@ window.__appColumnTopProbe = {
         accountId: "fixture-user",
         hostIds: [LOCAL_HOST.hostId],
         tasks: refs.map((ref, index) => [ref.id, `Task ${String(index)}`]),
+        teamLabel: TEAM_LABEL,
       });
     }
     const items: StripItem[] = refs.map((ref) => ({

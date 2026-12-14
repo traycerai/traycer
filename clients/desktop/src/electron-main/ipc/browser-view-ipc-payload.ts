@@ -14,6 +14,7 @@ import type {
   BrowserSessionsStreamKey,
   BrowserSessionsStreamSend,
   BrowserViewAttachSurface,
+  BrowserViewGuestFrameRequest,
   BrowserViewCertificateTrust,
   BrowserViewDetachSurface,
   BrowserViewDownloadCancel,
@@ -219,11 +220,17 @@ const downloadCancelSchema: z.ZodType<BrowserViewDownloadCancel> = z.object({
 });
 const certificateTrustSchema: z.ZodType<BrowserViewCertificateTrust> =
   tileKeySchema.extend({ certificateErrorId: z.string() });
-const attachSurfaceSchema: z.ZodType<BrowserViewAttachSurface> =
-  nativeTabCapabilitySchema.extend({
-    bindingId: nonEmptyStringSchema,
-    surface: tileKeySchema,
-  });
+const attachSurfaceSchema = nativeTabCapabilitySchema.extend({
+  bindingId: nonEmptyStringSchema,
+  surface: tileKeySchema,
+}) satisfies z.ZodType<BrowserViewAttachSurface>;
+const guestFrameSchema: z.ZodType<BrowserViewGuestFrameRequest> =
+  attachSurfaceSchema
+    .extend({
+      navigationAttempt: z.number().int().nonnegative(),
+      visibleSince: z.number().positive(),
+    })
+    .strict();
 const detachSurfaceSchema: z.ZodType<BrowserViewDetachSurface> =
   nativeTabCapabilitySchema.extend({ bindingId: nonEmptyStringSchema });
 const electronTabControlSchema: z.ZodType<BrowserViewElectronTabControl> =
@@ -358,6 +365,7 @@ export const browserViewIpcPayload = {
   annotationStart: annotationStartSchema,
   annotationTargetChatLabel: annotationTargetChatLabelSchema,
   attachSurface: attachSurfaceSchema,
+  guestFrame: guestFrameSchema,
   certificateTrust: certificateTrustSchema,
   detachSurface: detachSurfaceSchema,
   downloadCancel: downloadCancelSchema,

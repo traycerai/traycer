@@ -40,7 +40,7 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting, the old-history cut) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 4;
+export const BOTS_VIEW_RULE_VERSION = 6;
 
 export type FocusedRowClass =
   | "none"
@@ -82,19 +82,19 @@ export function isRenderableSubAgentBlock(
 }
 
 /**
- * A user or steer row's class, given who wrote it. A person's message and a
- * person's answer to a request are drawn (an answer another agent delivered
- * too). A person's reaction is a decoration. Another agent's message is not
- * read.
+ * A user or steer row's class, given who wrote it, in the bots view's order
+ * (`projectRow`): a person's reaction is a decoration, whatever its id; then
+ * a person's message and an answer to a request are drawn (an answer another
+ * agent delivered too); another agent's message is not read.
  */
 export function focusedUserRowClass(input: {
   readonly rowId: string;
   readonly sentByAgent: boolean;
   readonly personReaction: boolean;
 }): FocusedRowClass {
+  if (input.personReaction) return "decoration";
   if (isRequestAnswerMessageId(input.rowId)) return "drawn";
-  if (input.sentByAgent) return "none";
-  return input.personReaction ? "decoration" : "drawn";
+  return input.sentByAgent ? "none" : "drawn";
 }
 
 /**

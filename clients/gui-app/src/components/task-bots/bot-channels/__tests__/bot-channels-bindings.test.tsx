@@ -273,6 +273,11 @@ describe("a connected bot's channels", () => {
     await user.type(handleInput(), "has space");
     expect(buttonNamed("Save").disabled).toBe(true);
     expect(pendingFields()).toBe("");
+    await screen.findByText(
+      "Start with a letter or number. Use only letters, numbers, dots, underscores and hyphens.",
+      { exact: false },
+    );
+    expect(handleInput().getAttribute("aria-describedby")).not.toBeNull();
     await user.clear(handleInput());
     await user.type(handleInput(), "@night-watch");
     expect(pendingFields()).toBe("Handle");
@@ -339,7 +344,7 @@ describe("a connected bot's channels", () => {
 
         const readsBeforeTelegram = opsOf(server, "channels.list").length;
         const telegramConnect = within(region).getByRole("button", {
-          name: "Connect",
+          name: "Connect Telegram",
         });
         await user.click(telegramConnect);
         await waitFor(() =>
@@ -385,7 +390,7 @@ describe("a connected bot's channels", () => {
     await screen.findByText("general");
 
     expect(buttonNamed("Add channel").disabled).toBe(true);
-    expect(buttonNamed("Disconnect").disabled).toBe(true);
+    expect(buttonNamed("Disconnect Slack").disabled).toBe(true);
     for (const box of checkboxes("Mention")) {
       expect(box.hasAttribute("disabled")).toBe(true);
     }
@@ -477,7 +482,7 @@ describe("the reads of a bot after a Connect", () => {
       expect(opsOf(server, "audience.get")).toHaveLength(1);
     });
     server.state.audience = { audience: "environment", updatedAt: LATER };
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Slack"));
 
     await waitFor(() => {
       expect(opsOf(server, "audience.get")).toHaveLength(2);
@@ -511,7 +516,7 @@ describe("the reads of a bot after a Connect", () => {
         expect(opsOf(server, "bindings.list")).toHaveLength(1);
         expect(opsOf(server, "audience.get")).toHaveLength(1);
       });
-      await user.click(buttonNamed("Connect"));
+      await user.click(buttonNamed("Connect Slack"));
 
       await screen.findByText(shows);
       await waitFor(() => {
@@ -543,7 +548,7 @@ describe("the picture a Connect sends", () => {
     const user = userEvent.setup();
     await mountSettled(server);
 
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Slack"));
 
     await screen.findByText("Connected");
     expect(
@@ -583,7 +588,7 @@ describe("the picture a Connect sends", () => {
     const user = userEvent.setup();
     await mountSettled(server);
 
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Slack"));
 
     await screen.findByText("Connected");
     expect(opsOf(server, "picture.stage")).toEqual([]);
@@ -604,7 +609,7 @@ describe("the picture a Connect sends", () => {
       const user = userEvent.setup();
       await mountSettled(server);
 
-      await user.click(buttonNamed("Connect"));
+      await user.click(buttonNamed("Connect Slack"));
 
       await screen.findByText("Connected");
       expect(
@@ -639,7 +644,7 @@ describe("the picture a Connect sends", () => {
     const user = userEvent.setup();
     await mountSettled(server);
 
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Slack"));
 
     await screen.findByText("Couldn't connect. Try again.");
     expect(opsOf(server, "picture.stage")).toHaveLength(1);
@@ -682,7 +687,7 @@ describe("the picture a Connect sends", () => {
       const gate = Promise.withResolvers<void>();
       server.state.pictureGates.push(gate.promise);
 
-      await user.click(buttonNamed("Connect"));
+      await user.click(buttonNamed("Connect Slack"));
       await waitFor(() => {
         expect(opsOf(server, "picture.get")).toHaveLength(2);
       });
@@ -711,7 +716,7 @@ describe("the picture a Connect sends", () => {
       });
       server.state.pictureFailure = { kind: "unavailable" };
 
-      await user.click(buttonNamed("Connect"));
+      await user.click(buttonNamed("Connect Slack"));
 
       await screen.findByText("Couldn't connect. Try again.");
       await waitFor(() => {
@@ -723,7 +728,7 @@ describe("the picture a Connect sends", () => {
       expect(sentSince(server, 0)).toEqual([]);
       server.state.pictureFailure = null;
       const before = server.requests.length;
-      await user.click(buttonNamed("Connect"));
+      await user.click(buttonNamed("Connect Slack"));
 
       await screen.findByText("Connected");
       expect(server.requests.at(before)?.op).toBe("picture.get");
@@ -745,7 +750,7 @@ describe("the picture a Connect sends", () => {
         server.moveClientIdentity("user-2");
       };
 
-      await user.click(buttonNamed("Connect"));
+      await user.click(buttonNamed("Connect Slack"));
       await waitFor(() => {
         expect(opsOf(server, "picture.get").length).toBeGreaterThan(1);
         expect(queryClient.isMutating()).toBe(0);
@@ -771,7 +776,7 @@ describe("the picture a Connect sends", () => {
         pictures: opsOf(server, "picture.get").length,
       };
 
-      await user.click(buttonNamed("Connect"));
+      await user.click(buttonNamed("Connect Slack"));
 
       await screen.findByText("Couldn't connect. Try again.");
       await advance(120_000);
@@ -786,7 +791,7 @@ describe("the picture a Connect sends", () => {
       );
       const asked = opsOf(server, "picture.get").length;
       expect(asked).toBeGreaterThan(before.pictures + 1);
-      await user.click(buttonNamed("Connect"));
+      await user.click(buttonNamed("Connect Slack"));
 
       await screen.findByText("Connected");
       expect(opsOf(server, "picture.get").length).toBeGreaterThan(asked);

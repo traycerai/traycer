@@ -1,8 +1,16 @@
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
-import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  installCrossWindowRehydrate,
+  basePersistOptions,
+  persistKey,
+  STORE_KEYS,
+} from "@/lib/persist";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
 
 /**
  * Per-device unread tracking for epic artifacts, persisted on the device so a
@@ -53,57 +61,55 @@ export const ARTIFACT_READ_STATE_PERSIST_KEY = persistKey(
 
 export const useArtifactReadStateStore = create<ArtifactReadState>()(
   persistRouted(
-    (set) => ({
+    (set, get) => ({
       seedAtByEpic: {},
       lastSeenByArtifact: {},
       markRead: (epicId, artifactId, updatedAt) => {
-        set((state) => {
-          const epicEntries = Object.hasOwn(state.lastSeenByArtifact, epicId)
-            ? state.lastSeenByArtifact[epicId]
-            : null;
-          if (
-            epicEntries !== null &&
-            Object.hasOwn(epicEntries, artifactId) &&
-            epicEntries[artifactId] >= updatedAt
-          ) {
-            return state;
-          }
-          return {
-            lastSeenByArtifact: {
-              ...state.lastSeenByArtifact,
-              [epicId]: {
-                ...(epicEntries ?? {}),
-                [artifactId]: updatedAt,
+        const { lastSeenByArtifact } = get();
+        const entries: Readonly<Record<string, number>> = Object.hasOwn(
+          lastSeenByArtifact,
+          epicId,
+        )
+          ? lastSeenByArtifact[epicId]
+          : {};
+        if (
+          Object.hasOwn(entries, artifactId) &&
+          entries[artifactId] >= updatedAt
+        )
+          return;
+        withPreferenceOperation(
+          {
+            kind: "artifact-read",
+            epicId,
+            seedAt: null,
+            artifacts: [{ id: artifactId, updatedAt }],
+          },
+          () =>
+            set({
+              lastSeenByArtifact: {
+                ...lastSeenByArtifact,
+                [epicId]: { ...entries, [artifactId]: updatedAt },
               },
-            },
-          };
-        });
+            }),
+        );
       },
       seedEpicArtifacts: (epicId, artifacts) => {
-        set((state) => {
-          if (Object.hasOwn(state.seedAtByEpic, epicId)) return state;
-          const epicEntries = Object.hasOwn(state.lastSeenByArtifact, epicId)
-            ? state.lastSeenByArtifact[epicId]
-            : {};
-          const seededEntries = artifacts.reduce<Record<string, number>>(
-            (entries, artifact) => {
-              entries[artifact.id] =
-                Object.hasOwn(entries, artifact.id) &&
-                entries[artifact.id] >= artifact.updatedAt
-                  ? entries[artifact.id]
-                  : artifact.updatedAt;
-              return entries;
-            },
-            { ...epicEntries },
-          );
-          return {
-            seedAtByEpic: { ...state.seedAtByEpic, [epicId]: Date.now() },
-            lastSeenByArtifact: {
-              ...state.lastSeenByArtifact,
-              [epicId]: seededEntries,
-            },
-          };
-        });
+        const { seedAtByEpic, lastSeenByArtifact } = get();
+        if (Object.hasOwn(seedAtByEpic, epicId)) return;
+        const seedAt = Date.now();
+        const entries = { ...lastSeenByArtifact[epicId] };
+        for (const { id, updatedAt } of artifacts) {
+          if (!Object.hasOwn(entries, id) || entries[id] < updatedAt)
+            entries[id] = updatedAt;
+        }
+        withPreferenceOperation(
+          { kind: "artifact-read", epicId, seedAt, artifacts },
+          () =>
+            set({
+              seedAtByEpic: { ...seedAtByEpic, [epicId]: seedAt },
+              lastSeenByArtifact: { ...lastSeenByArtifact, [epicId]: entries },
+            }),
+        );
       },
     }),
     {
@@ -116,6 +122,11 @@ export const useArtifactReadStateStore = create<ArtifactReadState>()(
       }),
     },
   ),
+);
+
+installCrossWindowRehydrate(
+  useArtifactReadStateStore,
+  ARTIFACT_READ_STATE_PERSIST_KEY,
 );
 
 /**

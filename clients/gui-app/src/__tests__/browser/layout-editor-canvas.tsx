@@ -794,10 +794,12 @@ function ProbeBackdrops(): ReactNode {
           contentClassName="h-1/4 w-1/4"
           dataAttributes={{}}
           headerActions={null}
-          promoteAriaLabel="Open as tab"
-          promoteTestId="probe-backdrop-promote"
+          promote={{
+            ariaLabel: "Open as tab",
+            testId: "probe-backdrop-promote",
+            onPromote: () => undefined,
+          }}
           closeTestId="probe-backdrop-close"
-          onPromote={() => undefined}
           onClose={() => {
             setOpenBackdrop(null);
           }}

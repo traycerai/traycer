@@ -1,7 +1,5 @@
-import { prepareHistoryScopeForPromotion } from "@/lib/history-scope-handoff";
 import { History } from "lucide-react";
 import { HistoryModalContent } from "@/components/epics/history-modal-content";
-import { resolveHistoryTabIntent } from "@/lib/commands/actions/open-system-tab";
 import { isHistoryPath } from "@/stores/tabs/kinds/history";
 import type { SystemOverlayModule } from "@/stores/tabs/system-overlay-registry";
 
@@ -12,7 +10,6 @@ export const historyOverlayModule: SystemOverlayModule<"history"> = {
   renderBody: (_active, onClose) => (
     <HistoryModalContent onSelectEpic={onClose} />
   ),
-  promotionIntent: () => resolveHistoryTabIntent(),
   isOverlayPath: (pathname) => isHistoryPath(pathname),
   // Radix captures Escape before the input receives it. Keep the modal open
   // for the focused desktop search; the input alone clears and consumes it.
@@ -24,8 +21,6 @@ export const historyOverlayModule: SystemOverlayModule<"history"> = {
       input.value.length > 0
     );
   },
-  prepareForPromotion: prepareHistoryScopeForPromotion,
-  // Nothing outlives a refusal: the navigation consumed the handed-over scope
-  // (`consumeHistoryScopeForPromotion`) before it was refused.
-  abandonPromotion: () => undefined,
+  // On a wide window History is only ever this modal: no "Open as tab".
+  promotion: null,
 };

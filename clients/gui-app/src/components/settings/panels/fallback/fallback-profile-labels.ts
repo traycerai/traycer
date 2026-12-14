@@ -9,7 +9,7 @@ import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
  * Names a managed profile for the Fallback settings panel.
  *
  * Takes a NON-NULL id, unlike the chat surfaces' resolver. There, `null` is
- * the ambient account and is named "Terminal account"; here it means the
+ * the ambient account and is named "Local sign-in"; here it means the
  * preview has no particular account to report, and the panel omits the clause
  * entirely rather than naming one. Same wire field, different question - which
  * is why this is a narrower signature rather than a reuse of the other.

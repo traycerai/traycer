@@ -446,7 +446,7 @@ describe("WorktreeOwnerSettingsHeader", () => {
     });
 
     expect(
-      screen.getByRole("img", { name: "Claude Code, Terminal account" }),
+      screen.getByRole("img", { name: "Claude Code, Local sign-in" }),
     ).toBeTruthy();
   });
 

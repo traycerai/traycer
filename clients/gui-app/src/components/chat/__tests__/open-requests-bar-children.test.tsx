@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { DEFAULT_THEME_PRESET } from "@/lib/theme-presets";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
@@ -25,6 +26,7 @@ import {
   questionInput,
 } from "@/stores/chats/__tests__/request-test-support";
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   EPIC,
   EpicSession,
@@ -115,16 +117,27 @@ function Surface(): ReactNode {
   );
 }
 
-function renderSurface() {
+function renderSurface(parentHandle: ChatSessionStoreHandle | undefined) {
+  const tileSession =
+    parentHandle === undefined
+      ? null
+      : {
+          epicId: EPIC,
+          hostId: "host-a",
+          address: { chatId: PARENT, tileInstanceId: "parent-bound-tile" },
+          boundHandle: parentHandle,
+        };
   return render(
     <ResolvedThemeContext.Provider
       value={{ resolvedTheme: "light", themePreset: DEFAULT_THEME_PRESET }}
     >
       <TooltipProvider>
         <EpicSession>
-          <ChatAttachmentScopeContext.Provider value={SCOPE}>
-            <Surface />
-          </ChatAttachmentScopeContext.Provider>
+          <ChatTileSessionContext value={tileSession}>
+            <ChatAttachmentScopeContext.Provider value={SCOPE}>
+              <Surface />
+            </ChatAttachmentScopeContext.Provider>
+          </ChatTileSessionContext>
         </EpicSession>
       </TooltipProvider>
     </ResolvedThemeContext.Provider>,
@@ -160,9 +173,9 @@ afterEach(() => {
 describe("OpenRequestsBar with a child agent's request", () => {
   it("counts it, draws its card for the child, and steps to it without a transcript jump", () => {
     seedRows([asking("child")]);
-    holdSession(PARENT, "host-a", [NO_PICK]);
+    const parent = holdSession(PARENT, "host-a", [NO_PICK]);
     holdSession("child", "host-b", [permissionRequest("child-perm", {})]);
-    renderSurface();
+    renderSurface(parent);
 
     expect(screen.getAllByText("2 need you")).not.toHaveLength(0);
     expect(screen.getByRole("button", { name: "Question" })).toBeDefined();
@@ -187,11 +200,11 @@ describe("OpenRequestsBar with a child agent's request", () => {
   it("on a phone draws no stack: the sheet's row for the child opens its card to decide from", () => {
     mocks.phone = true;
     seedRows([asking("child")]);
-    holdSession(PARENT, "host-a", []);
+    const parent = holdSession(PARENT, "host-a", []);
     const child = holdSession("child", "host-b", [
       permissionRequest("child-perm", {}),
     ]);
-    renderSurface();
+    renderSurface(parent);
 
     expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
 
@@ -209,9 +222,9 @@ describe("OpenRequestsBar with a child agent's request", () => {
 
   it("draws the inline bar with its steps off a phone, and only the sheet's button on one", () => {
     seedRows([asking("child")]);
-    holdSession(PARENT, "host-a", [NO_PICK]);
+    const parent = holdSession(PARENT, "host-a", [NO_PICK]);
     holdSession("child", "host-b", [permissionRequest("child-perm", {})]);
-    const view = renderSurface();
+    const view = renderSurface(parent);
 
     expect(
       screen.getByRole("button", { name: "Previous request" }),
@@ -222,7 +235,7 @@ describe("OpenRequestsBar with a child agent's request", () => {
 
     view.unmount();
     mocks.phone = true;
-    renderSurface();
+    renderSurface(parent);
 
     expect(screen.getByRole("button", { name: /2 need you/ })).toBeDefined();
     expect(
@@ -238,7 +251,7 @@ describe("OpenRequestsBar with a child agent's request", () => {
     const child = holdSession("child", "host-b", [
       permissionRequest("child-perm", {}),
     ]);
-    renderSurface();
+    renderSurface(parent);
 
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
 
@@ -250,13 +263,47 @@ describe("OpenRequestsBar with a child agent's request", () => {
     expect(parent.store.getState().decideRequest).not.toHaveBeenCalled();
   });
 
+  it("routes Allow and Deny to each sibling chat under the parent's bound surface", () => {
+    seedRows([asking("child"), asking("child-b")]);
+    const parent = holdSession(PARENT, "host-a", []);
+    const childA = holdSession("child", "host-b", [
+      permissionRequest("child-perm", {}),
+    ]);
+    const childB = holdSession("child-b", "host-c", [
+      permissionRequest("child-b-perm", {}),
+    ]);
+    renderSurface(parent);
+
+    const allowButtons = screen.getAllByRole("button", { name: "Allow once" });
+    expect(allowButtons).toHaveLength(2);
+    fireEvent.click(allowButtons[0]);
+    const denyButtons = screen.getAllByRole("button", { name: "Deny…" });
+    expect(denyButtons).toHaveLength(2);
+    fireEvent.click(denyButtons[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+
+    expect(childA.store.getState().decideRequest).toHaveBeenCalledWith(
+      "child-perm",
+      "allowOnce",
+      null,
+    );
+    expect(childB.store.getState().decideRequest).toHaveBeenCalledWith(
+      "child-b-perm",
+      "deny",
+      null,
+    );
+    expect(parent.store.getState().decideRequest).not.toHaveBeenCalled();
+    expect(childA.store.getState().decideRequest).toHaveBeenCalledTimes(1);
+    expect(childB.store.getState().decideRequest).toHaveBeenCalledTimes(1);
+  });
+
   it("draws a child's file-edit request with its paths", () => {
     seedRows([asking("child")]);
     holdSession(PARENT, "host-a", []);
     holdSession("child", "host-b", [
       fileEditPermissionRequest("child-edit", ["/repo/a.ts", "/repo/b.ts"], {}),
     ]);
-    renderSurface();
+    renderSurface(undefined);
 
     expect(screen.getByText("For Builder")).toBeDefined();
     expect(screen.getByText("a.ts")).toBeDefined();
@@ -267,7 +314,7 @@ describe("OpenRequestsBar with a child agent's request", () => {
     seedRows([asking("child")]);
     holdSession(PARENT, "host-a", []);
     holdSession("child", "host-b", [permissionRequest("child-perm", {})]);
-    renderSurface();
+    renderSurface(undefined);
 
     fireEvent.click(screen.getByRole("button", { name: "Open Builder" }));
 
@@ -287,7 +334,7 @@ describe("OpenRequestsBar with a child agent's request", () => {
       permissionRequest("earlier", {}),
       permissionRequest("later", { linkedRequestId: "earlier" }),
     ]);
-    renderSurface();
+    renderSurface(undefined);
 
     expect(
       screen.getByText(/another way to do something you have not answered/),

@@ -1,3 +1,4 @@
+import { changeEnvironmentTick } from "@/lib/persist/device-preference-lists";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
@@ -12,7 +13,10 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
 
 /**
  * The vertical tab strip's width and collapsed state. Global across windows
@@ -36,7 +40,11 @@ export interface SideTabStripState {
   /** Clamped to the strip's minimum and maximum. */
   readonly setWidthPx: (widthPx: number) => void;
   readonly setCollapsed: (collapsed: boolean) => void;
-  readonly setEnvironmentTicked: (id: string, ticked: boolean) => void;
+  readonly setEnvironmentTicked: (
+    id: string,
+    ticked: boolean,
+    visibleIds: readonly string[],
+  ) => void;
   readonly setSectionFolded: (key: string, folded: boolean) => void;
   /** Back to the default width. */
   readonly resetWidth: () => void;
@@ -98,28 +106,38 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       setCollapsed: (collapsed) => {
         set({ collapsed });
       },
-      setEnvironmentTicked: (id, ticked) => {
-        set((state) => {
-          const current = state.excludedEnvironmentIds;
-          if (ticked) {
-            return {
-              excludedEnvironmentIds: current.filter((entry) => entry !== id),
-            };
-          }
-          if (current.includes(id)) return { excludedEnvironmentIds: current };
-          return { excludedEnvironmentIds: [...current, id] };
-        });
+      setEnvironmentTicked: (id, ticked, visibleIds) => {
+        withPreferenceOperation(
+          { kind: "environment-tick", id, ticked, visibleIds },
+          () =>
+            set((state) => ({
+              excludedEnvironmentIds: changeEnvironmentTick(
+                state.excludedEnvironmentIds,
+                id,
+                ticked,
+                visibleIds,
+              ),
+            })),
+        );
       },
       setSectionFolded: (key, folded) => {
-        set((state) => {
-          const current = state.foldedSectionKeys;
-          if (current.includes(key) === folded) return state;
-          return {
-            foldedSectionKeys: folded
-              ? [...current, key]
-              : current.filter((entry) => entry !== key),
-          };
-        });
+        withPreferenceOperation(
+          {
+            kind: folded ? "list-add" : "list-remove",
+            list: "folded-sections",
+            item: key,
+          },
+          () =>
+            set((state) => {
+              const current = state.foldedSectionKeys;
+              if (current.includes(key) === folded) return state;
+              return {
+                foldedSectionKeys: folded
+                  ? [...current, key]
+                  : current.filter((entry) => entry !== key),
+              };
+            }),
+        );
       },
       resetWidth: () => {
         set({ widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX });

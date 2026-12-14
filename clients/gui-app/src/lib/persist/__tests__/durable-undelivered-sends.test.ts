@@ -577,6 +577,51 @@ describe("undelivered sends on the desktop", () => {
     expect(stored(relaunched, SENDS, id)).toMatchObject({ dispatch: null });
   });
 
+  it("keeps the original queued follow-ups when a second chat's registration is interrupted", async () => {
+    const fs = new SwitchableFs();
+    const main = await start(null, fs);
+    const window = await openWindow(main, "w1");
+    const first = handoffFor("epic-queue", "first");
+    expect(window.handoffs.registerInitialChatHandoff(first)).toBe(true);
+    const scope = { hostId: first.hostId, userId: USER, epicId: first.epicId };
+    const queue = [
+      {
+        text: "queued words",
+        messageId: "queued-message",
+        clientActionId: "queued-action",
+      },
+    ];
+    expect(
+      window.handoffs.useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(scope, first.chatId, first.messageId, queue),
+    ).toBe(true);
+    expect(stored(main, HANDOFFS, `${USER}\x1fepic-queue`)).toMatchObject({
+      chatId: first.chatId,
+      followUps: queue,
+    });
+    fs.failWrites = true;
+    try {
+      expect(
+        window.handoffs.registerInitialChatHandoff(
+          handoffFor("epic-queue", "second"),
+        ),
+      ).toBe(false);
+    } finally {
+      fs.failWrites = false;
+    }
+    expect(
+      window.handoffs.selectInitialChatHandoff(
+        window.handoffs.useInitialChatHandoffStore.getState(),
+        scope,
+      ),
+    ).toMatchObject({ chatId: first.chatId, followUps: queue });
+    expect(stored(main, HANDOFFS, `${USER}\x1fepic-queue`)).toMatchObject({
+      chatId: first.chatId,
+      followUps: queue,
+    });
+  });
+
   it("refuses a first message's handoff when main can neither prove its save nor put it back", async () => {
     // The next folder sync fails after its rename landed, and so does the
     // rollback's write; every later call works.

@@ -43,7 +43,6 @@ import {
   queuedWaitingClause,
 } from "./fallback-copy";
 import {
-  TERMINAL_ACCOUNT_LABEL,
   fallbackTupleIdentity,
   pendingFallbackHarnessSubjects,
   pendingFallbackOffersSignIn,
@@ -1020,27 +1019,27 @@ function combinedHeadline(
 }
 
 /**
- * "Personal 3's limit has reset", or the Terminal-account form, which names
+ * "Personal 3's limit has reset", or the local sign-in form, which names
  * the provider because the ambient account has no name of its own.
  */
 function resetHeadline(preferred: FallbackTupleIdentity): string {
-  if (preferred.profileLabel === TERMINAL_ACCOUNT_LABEL) {
-    return `${preferred.providerLabel}'s ${TERMINAL_ACCOUNT_LABEL} limit has reset`;
+  if (preferred.profileId === null) {
+    return `${preferred.providerLabel}'s local sign-in limit has reset`;
   }
   return `${preferred.profileLabel}'s limit has reset`;
 }
 
 /**
  * What to call one end of the return. Within one provider the account label is
- * the whole difference; across providers - or for the nameless Terminal
- * account - the provider and model are its identity.
+ * the whole difference. Across providers and for local sign-ins, use the
+ * provider and model.
  */
 function accountName(
   subject: FallbackTupleIdentity,
   other: FallbackTupleIdentity,
 ): string {
   const crossProvider = subject.providerId !== other.providerId;
-  if (crossProvider || subject.profileLabel === TERMINAL_ACCOUNT_LABEL) {
+  if (crossProvider || subject.profileId === null) {
     return `${subject.providerLabel} · ${subject.model}`;
   }
   return subject.profileLabel;

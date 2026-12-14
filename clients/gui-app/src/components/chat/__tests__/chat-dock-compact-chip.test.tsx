@@ -26,6 +26,8 @@ interface ChipProps {
   readonly pulseToken: string | null;
   readonly expanded: boolean;
   readonly controls: string | null;
+  readonly variant: "pill" | "segment";
+  readonly more: number;
   readonly testId: string;
   readonly onClick: () => void;
 }
@@ -45,6 +47,8 @@ function baseProps(): ChipProps {
     pulseToken: null,
     expanded: false,
     controls: null,
+    variant: "pill",
+    more: 0,
     testId: "chip",
     onClick: vi.fn(),
   };

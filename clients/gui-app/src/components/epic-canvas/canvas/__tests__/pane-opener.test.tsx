@@ -25,6 +25,7 @@ import {
 } from "@testing-library/react";
 import { Command, CommandInput, CommandList } from "@/components/ui/command";
 import { SubpageView } from "@/components/command-palette/palette-cmdk";
+import { PaneDispatchContext } from "@/components/epic-canvas/opening/selected-pane";
 import type {
   CommandContext,
   CommandItem,
@@ -197,6 +198,27 @@ afterEach(() => {
 });
 
 describe("PaneOpener", () => {
+  it("lets viewers browse the blank opener without running an unmarked command", () => {
+    spies.deletedArtifactsAvailable = true;
+    render(
+      <PaneDispatchContext value={{ begin: () => null, allows: () => false }}>
+        <PaneOpener
+          epicId="epic-1"
+          tabId="tab-1"
+          groupId="group-1"
+          active={false}
+        />
+      </PaneDispatchContext>,
+    );
+
+    fireEvent.click(screen.getByRole("option", { name: "Open Leaf" }));
+    expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+
+    fireEvent.change(searchInput(), { target: { value: "restore" } });
+    fireEvent.click(screen.getByRole("option", { name: "Deleted artifacts" }));
+    expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
+  });
+
   it("renders the opener categories inline in the pane", () => {
     render(
       <PaneOpener

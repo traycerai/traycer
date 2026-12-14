@@ -451,7 +451,7 @@ describe("PickerProfileDropdown pin", () => {
     expect(checkedName()).not.toContain("Not ready yet");
   });
 
-  it("keeps the Terminal pin separate from a saved row carrying its badge", () => {
+  it("keeps the local sign-in pin separate from a saved row with its computer label", () => {
     const terminal = row({
       profileId: "work-row",
       label: "Work",
@@ -469,9 +469,14 @@ describe("PickerProfileDropdown pin", () => {
       computerLabel: "North desk",
     });
 
-    expect(triggerName()).toBe("Codex profile: Terminal account, Terminal");
-    expect(checkedName()).toContain("Terminal account");
+    expect(triggerName()).toBe("Codex profile: Local sign-in on North desk");
+    expect(checkedName()).toContain("Local sign-in on North desk");
     expect(checkedName()).not.toContain("Work");
+    expect(
+      screen.getByRole("menuitem", {
+        name: "Work, Local sign-in on North desk",
+      }),
+    ).toBeDefined();
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
     ).toEqual(
@@ -507,11 +512,12 @@ describe("PickerProfileDropdown pin", () => {
 
     expect(triggerName()).toBe("Codex profile: Work");
     expect(checkedName()).toContain("Work");
-    expect(checkedName()).toContain("Terminal account");
-    expect(checkedName()).not.toContain("Terminal account on");
+    expect(
+      checkedName()?.match(/Local sign-in on Unnamed computer/g),
+    ).toHaveLength(1);
   });
 
-  it("an ambient row with the terminal flag keeps today's badge and no second line", () => {
+  it("a named ambient row has one computer-qualified local sign-in label", () => {
     const ambient = row({
       profileId: "ambient-row",
       label: "Desk login",
@@ -529,10 +535,12 @@ describe("PickerProfileDropdown pin", () => {
       computerLabel: "North desk",
     });
 
-    expect(triggerName()).toBe("Codex profile: Desk login, Terminal");
+    expect(triggerName()).toBe(
+      "Codex profile: Desk login, Local sign-in on North desk",
+    );
     expect(checkedName()).toContain("Desk login");
     expect(checkedName()).not.toContain("Terminal account");
-    expect(screen.getAllByText("Terminal")).toHaveLength(2);
+    expect(screen.getAllByText("Local sign-in on North desk")).toHaveLength(2);
     expect(screen.queryByText("Terminal account")).toBeNull();
   });
 

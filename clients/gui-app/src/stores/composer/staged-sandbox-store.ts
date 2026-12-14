@@ -6,6 +6,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxSettingsSteps } from "@traycer/protocol/host/sandbox-settings";
 import type { PendingStageRetryAction } from "@/lib/sandboxes/pending-sandbox-send-transition";
+import type { RunHistoryOverride } from "./composer-toolbar-store";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -152,7 +153,7 @@ export function stagedSandboxProvedGone(
 export interface StagedChatLaunch {
   readonly settings: ChatRunSettings;
   readonly accountChosen: boolean;
-  readonly profileIdForHistory: string | null | undefined;
+  readonly historyOverride: RunHistoryOverride | undefined;
 }
 
 export interface StagedSandbox {
@@ -1195,6 +1196,20 @@ export function holdHandoffOwner(
 }
 
 /** The stage a surface holds, or `null`. */
+/** Only the tab that submitted the send can finish the detached modal's handoff. */
+export function modalHandoffPending(
+  stage: StagedSandbox | undefined,
+  tabId: string,
+): boolean {
+  return (
+    stage !== undefined &&
+    stage.sendTaken &&
+    stage.ownerId === tabId &&
+    stage.phase !== "staged" &&
+    stage.failure === null
+  );
+}
+
 export function useStagedSandbox(surfaceKey: string): StagedSandbox | null {
   return useStagedSandboxStore((s) => s.bySurface[surfaceKey] ?? null);
 }

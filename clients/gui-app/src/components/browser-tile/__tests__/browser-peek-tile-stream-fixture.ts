@@ -1,4 +1,8 @@
 import { act } from "@testing-library/react";
+import {
+  BROWSER_SCREENCAST_FRAME_MINOR,
+  type BrowserScreencastMetadata,
+} from "@traycer/protocol/host/browser/contracts";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
@@ -29,6 +33,38 @@ export const CURRENT_SCREENCAST_LINE: SchemaVersion = {
   major: currentHostScreencast.major,
   minor: currentHostScreencast.minor,
 };
+
+export const JPEG_METADATA: BrowserScreencastMetadata = {
+  offsetTop: 0,
+  pageScaleFactor: 1,
+  deviceWidth: 800,
+  deviceHeight: 600,
+  scrollOffsetX: 0,
+  scrollOffsetY: 0,
+  timestamp: 1,
+};
+
+export function emitJpegFrame(
+  stream: FakeStreamSession,
+  sequence: number,
+  bytes: Uint8Array,
+  metadata: BrowserScreencastMetadata,
+): void {
+  const line = stream.getNegotiatedSchemaVersion();
+  // The producer must specify provenance on 2.7, and older hosts reject it.
+  const sourced =
+    line?.major === 2 && line.minor >= BROWSER_SCREENCAST_FRAME_MINOR;
+  stream.emit(
+    {
+      kind: "frame",
+      hasBinaryPayload: true,
+      sequence,
+      metadata,
+      ...(sourced ? { provenance: { replaySeed: false, reuse: null } } : {}),
+    },
+    bytes,
+  );
+}
 
 /** A sent pointer frame as its type and the JPEG frame and video epoch it names. */
 export function pointerAim(frame: Record<string, unknown>): readonly unknown[] {

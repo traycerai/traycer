@@ -135,31 +135,29 @@ describe("<SystemTabModalSurface /> Escape", () => {
   });
 });
 
-describe("<SystemTabModalSurface /> promotion", () => {
-  // Promotion unmounts the settings body before the tab's body mounts; the
-  // surface marks the reveal handoff while the body is still there.
-  it("marks a reveal handoff before promoting Settings", async () => {
-    const onPromote = vi.fn(() => {
-      expect(useSettingsSearchStore.getState().handoffPending).toBe(true);
-    });
+describe("<SystemTabModalSurface /> title bar", () => {
+  // Settings is only ever the modal on a window wider than a phone.
+  it("draws no Open as tab button on Settings, and keeps Close", async () => {
     render(
       <DialogPrimitive.Root open>
         <SystemTabModalSurface
           active={{ kind: "settings", section: null }}
           editingTheme={false}
           onClose={() => undefined}
-          onPromote={onPromote}
+          onPromote={() => undefined}
         />
       </DialogPrimitive.Root>,
     );
     await waitForDismissableLayerListener();
 
-    fireEvent.click(screen.getByTestId("system-tab-modal-promote-settings"));
-
-    expect(onPromote).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByTestId("system-tab-modal-promote-settings"),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: /as a tab/i })).toBeNull();
+    screen.getByTestId("system-tab-modal-close-settings");
   });
 
-  it("marks no handoff when promoting History", async () => {
+  it("draws no Open as tab button on History either, and keeps Close", async () => {
     render(
       <DialogPrimitive.Root open>
         <SystemTabModalSurface
@@ -172,8 +170,8 @@ describe("<SystemTabModalSurface /> promotion", () => {
     );
     await waitForDismissableLayerListener();
 
-    fireEvent.click(screen.getByTestId("system-tab-modal-promote-history"));
-
-    expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
+    expect(screen.queryByTestId("system-tab-modal-promote-history")).toBeNull();
+    expect(screen.queryByRole("button", { name: /as a tab/i })).toBeNull();
+    screen.getByTestId("system-tab-modal-close-history");
   });
 });

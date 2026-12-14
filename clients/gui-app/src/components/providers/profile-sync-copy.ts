@@ -1,17 +1,13 @@
+import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
+
 export const REMOVED_PROFILE_PIN_TEXT = "Was removed";
 
 /** What a pin with no row reads as. */
 export function unlistedProfilePinText(
   kind: "terminal" | "removed" | "unknown",
 ): string {
-  if (kind === "terminal") return "Terminal account";
+  if (kind === "terminal") return LOCAL_SIGN_IN_LABEL;
   return kind === "removed" ? REMOVED_PROFILE_PIN_TEXT : "Unavailable";
-}
-
-export function terminalAccountLineText(computerName: string | null): string {
-  return computerName === null
-    ? "Terminal account"
-    : `Terminal account on ${computerName}`;
 }
 
 export function otherNamesAccessibleText(

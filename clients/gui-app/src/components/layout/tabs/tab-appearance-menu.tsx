@@ -210,7 +210,6 @@ function EpicOrganizationMenu(props: {
       <TaskOrganizationMenu
         taskId={epicId}
         poolLabelFallback
-        factoryLabel
         rightsUnknown={failed}
         title={props.tab.name}
         canEdit={

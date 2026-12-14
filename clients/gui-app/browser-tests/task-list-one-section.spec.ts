@@ -184,18 +184,29 @@ test.describe("desktop 1280", () => {
     });
   });
 
-  test("the title band's row at the narrowest strip puts the switcher below the band with the + at the row's right end", async ({
+  test("the title band's row at the floor keeps the switcher in the band and puts the + alone at the right end of the row below it", async ({
     page,
   }) => {
     await openStrip(page, "wco=mac", 0);
     await page.evaluate(() => {
-      window.__appColumnTopProbe?.setStripWidth(268);
+      window.__appColumnTopProbe?.setStripWidth(314);
     });
     await nextFrames(page, 4);
     await expectOneSection(page);
 
+    const switcher = page.getByTestId("task-list-environment-switcher");
+    await expect(
+      page
+        .getByTestId("side-strip-title-row")
+        .getByTestId("task-list-environment-switcher"),
+    ).toBeVisible();
+    await expect(switcher).toHaveAttribute("data-form", "icon");
     const below = page.getByTestId("side-strip-list-controls-below-band");
     await expect(below).toBeVisible();
+    await expect(below.getByTestId("task-list-switcher-row-new")).toBeVisible();
+    await expect(
+      below.getByTestId("task-list-environment-switcher"),
+    ).toHaveCount(0);
     const belowBox = await boxOf(below);
     const plusBox = await boxOf(rowNew(page));
     expect(

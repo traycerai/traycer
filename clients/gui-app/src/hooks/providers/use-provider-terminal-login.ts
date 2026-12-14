@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -62,6 +63,7 @@ export type ProviderTerminalLoginStarter =
  * with no tile in front of it.
  */
 export function useProviderTerminalLogin(args: {
+  readonly canRestart?: (() => boolean) | undefined;
   readonly providerId: ProviderId;
   readonly epicId: string | null;
   readonly viewTabId: string | null;
@@ -81,7 +83,7 @@ export function useProviderTerminalLogin(args: {
     readonly close: () => void;
   } | null;
 }): ProviderTerminalLoginStarter {
-  const { providerId, epicId, viewTabId, launchedFromTile } = args;
+  const { providerId, epicId, viewTabId, launchedFromTile, canRestart } = args;
   const tabClient = useTabHostClient();
   const hostId = useTabHostId();
   // The hook needs a tab id at call time; outside an epic view there is no
@@ -162,10 +164,17 @@ export function useProviderTerminalLogin(args: {
     tabClient,
     onSuccess,
     undefined,
+    canRestart
+      ? () => guardHostDispatch(AbortSignal.any([]), canRestart)
+      : undefined,
   );
 
   const start = useCallback((): void => {
-    if (epicId === null || viewTabId === null) {
+    if (
+      epicId === null ||
+      viewTabId === null ||
+      (canRestart && !canRestart())
+    ) {
       return;
     }
     startTerminalLogin.mutate({
@@ -177,7 +186,7 @@ export function useProviderTerminalLogin(args: {
       cols: 80,
       rows: 24,
     });
-  }, [epicId, providerId, startTerminalLogin, viewTabId]);
+  }, [canRestart, epicId, providerId, startTerminalLogin, viewTabId]);
 
   return { ...startTerminalLogin, start };
 }

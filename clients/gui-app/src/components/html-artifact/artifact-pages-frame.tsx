@@ -259,6 +259,7 @@ function ArtifactPageControls(props: {
                   variant="ghost"
                   size={controlSize}
                   aria-label="Back"
+                  data-pane-navigation=""
                   disabled={!pages.canGoBack}
                   onClick={onBack}
                 >
@@ -278,6 +279,7 @@ function ArtifactPageControls(props: {
                   variant="ghost"
                   size={controlSize}
                   aria-label="Home"
+                  data-pane-navigation=""
                   disabled={!pages.canGoHome}
                   onClick={onHome}
                 >
@@ -755,7 +757,13 @@ function PageStandIn(props: {
       className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-background p-4 text-ui-sm text-muted-foreground"
     >
       <span>{props.sentence}</span>
-      <Button type="button" variant="outline" size="sm" onClick={props.onAct}>
+      <Button
+        data-pane-navigation=""
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={props.onAct}
+      >
         {props.action}
       </Button>
     </div>
@@ -782,6 +790,7 @@ function HtmlPageZoomControls(props: {
           variant="muted"
           size={controlSize}
           aria-label="Zoom out"
+          data-pane-navigation=""
           disabled={!ready || scale <= 0.25}
           onClick={() => onScale(Math.max(0.25, scale / 1.2))}
         >
@@ -805,6 +814,7 @@ function HtmlPageZoomControls(props: {
           variant="muted"
           size={controlSize}
           aria-label="Zoom in"
+          data-pane-navigation=""
           disabled={!ready || scale >= 4}
           onClick={() => onScale(Math.min(4, scale * 1.2))}
         >
@@ -841,6 +851,7 @@ function HtmlPageMoreActions(props: {
             variant="ghost"
             size={props.controlSize}
             aria-label="More actions"
+            data-pane-navigation=""
           >
             <MoreHorizontal className="size-4" />
           </Button>
@@ -849,6 +860,7 @@ function HtmlPageMoreActions(props: {
       <DropdownMenuContent align="end">
         {props.actualSize === null ? null : (
           <DropdownMenuItem
+            data-pane-navigation=""
             disabled={props.actualSize.disabled}
             onSelect={props.actualSize.onSelect}
           >

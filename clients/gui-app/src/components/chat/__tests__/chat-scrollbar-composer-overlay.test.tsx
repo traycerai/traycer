@@ -441,8 +441,16 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       );
       // Main composer: outer edge-lane only (no vertical padding / bg-canvas),
       // its gutter from the same frame as the centered child's block padding.
-      expect(source).toMatch(
-        /data-chat-composer=""\s+\{\.\.\.KEYBOARD_FOCUS_OWNER_PROPS\}\s+className=\{cn\("pointer-events-none", frame\.gutter\)\}/,
+      const composerOpening = source.match(
+        /<div\s+ref=\{guideRef\}([^>]*)>/,
+      )?.[1];
+      expect(composerOpening).toBeDefined();
+      expect(composerOpening).toContain('data-chat-composer=""');
+      expect(composerOpening).toContain("{...presentation.paneProps}");
+      expect(composerOpening).toContain("data-open-submit={String(maySubmit)}");
+      expect(composerOpening).toContain("{...KEYBOARD_FOCUS_OWNER_PROPS}");
+      expect(composerOpening).toContain(
+        'className={cn("pointer-events-none", frame.gutter)}',
       );
       // Centered backplate: relative, paint, pointer-free 1px seal with
       // after:content-[''] so the pseudo-element actually renders.
@@ -461,10 +469,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
 
       // Negative: full-width wrappers must not re-own the old paint/spacing.
       expect(source).not.toMatch(
-        /data-chat-composer="" className="[^"]*bg-canvas/,
-      );
-      expect(source).not.toMatch(
-        /data-chat-composer="" className="[^"]*\b(pt|pb|py)-/,
+        /<div\s+ref=\{guideRef\}[^>]*(?:bg-canvas|\b(?:pt|pb|py)-)/,
       );
       expect(source).not.toMatch(
         /ChatComposerBannerPortal>\s*<div className="[^"]*bg-canvas/,
@@ -484,6 +489,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
         ([, classes]) => classTokens(classes),
       );
       const overlay = [
+        "group/lower-surfaces",
         "pointer-events-none",
         "absolute",
         "inset-x-0",

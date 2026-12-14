@@ -621,7 +621,7 @@ function DelayedBranchValidationHarness() {
               serviceTier: "",
               permission: "supervised",
               accountChosen: false,
-              profileIdForHistory: undefined,
+              historyOverride: undefined,
             },
           });
         }}

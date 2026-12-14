@@ -1,6 +1,9 @@
+import { EpicSessionGate } from "@/providers/epic-session-gate";
+import { commitTaskShell } from "@/lib/perf/task-open";
 import { useMatch } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { EpicRouteSessionBody } from "@/components/epic-canvas/epic-route-session-body";
+import { EpicStagedHandoffs } from "@/components/epic-canvas/epic-staged-handoffs";
 import { MobileEpicHeaderActionsBinder } from "@/components/epic-canvas/mobile/epic-mobile-header-actions";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
@@ -29,6 +32,10 @@ interface EpicSurfaceProps {
 /** One independently retained Epic pane: sidebar and canvas share its session. */
 export function EpicSurface(props: EpicSurfaceProps) {
   const activity = useTabSurfaceActivity();
+  useLayoutEffect(() => {
+    if (activity.visible && activity.focused)
+      commitTaskShell(props.epicId, props.tabId);
+  }, [activity.visible, activity.focused, props.epicId, props.tabId]);
   // Report visibility for the agent-tab-surfacing pipeline: PiP auto-surfacing
   // only arms while this epic is the visible surface. Renderer parking rolls
   // the same per-epic set up with a debounce - see `lib/epics/epic-parking.ts`,
@@ -65,6 +72,8 @@ export function EpicSurface(props: EpicSurfaceProps) {
   // (artifact/chat/terminal tree + resize rail) is dropped below md so the
   // pane container spans the full width. Its navigation re-homes into the
   // mobile tile switcher. Desktop (>=768px) is unaffected.
+  // The column keeps its loading rail and width until the session supplies
+  // a confirmed handle. The live panel and task menu are gated inside it.
   const sidebarColumn = isMobile ? null : (
     <EpicSidebarColumn
       epicId={props.epicId}
@@ -75,8 +84,19 @@ export function EpicSurface(props: EpicSurfaceProps) {
   return (
     <PaneSurfaceActivityContext.Provider value={activity}>
       <PaneVisibilityContext.Provider value={activity.visible}>
-        <EpicSessionProvider epicId={props.epicId} tabId={props.tabId}>
-          <EpicViewTabContext.Provider value={props.tabId}>
+        <EpicViewTabContext.Provider value={props.tabId}>
+          <EpicSessionProvider
+            epicId={props.epicId}
+            tabId={props.tabId}
+            handoffs={
+              <EpicStagedHandoffs
+                {...props}
+                active={Boolean(
+                  activity.visible && activity.focused && routeMatches,
+                )}
+              />
+            }
+          >
             <BrowserSessionsProvider epicId={props.epicId}>
               <SimulatorCatalogProvider epicId={props.epicId}>
                 {/* Registers the mobile header's right actions (the tab switcher
@@ -112,11 +132,13 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   viewTabId={props.tabId}
                   surfaceVisible={activity.visible}
                 />
-                <BotSettingsDialogMount epicId={props.epicId} />
+                <EpicSessionGate fallback={null}>
+                  <BotSettingsDialogMount epicId={props.epicId} />
+                </EpicSessionGate>
               </SimulatorCatalogProvider>
             </BrowserSessionsProvider>
-          </EpicViewTabContext.Provider>
-        </EpicSessionProvider>
+          </EpicSessionProvider>
+        </EpicViewTabContext.Provider>
       </PaneVisibilityContext.Provider>
     </PaneSurfaceActivityContext.Provider>
   );

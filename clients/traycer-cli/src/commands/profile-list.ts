@@ -4,6 +4,11 @@ import {
   type ProviderProfile,
   type ProviderProfilePersonNotice,
 } from "@traycer/protocol/host/provider-schemas";
+import {
+  LOCAL_SIGN_IN_LABEL,
+  localSignInLabel,
+  localSignInOnComputer,
+} from "@traycer/protocol/host/agent/gui/profile-label";
 import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
 import { GUI_HARNESS_BY_PROVIDER_ID } from "../../../shared/providers/provider-harness-ids";
 import {
@@ -14,9 +19,6 @@ import {
   type ProviderListState,
 } from "../internal/profile-target";
 import type { CommandFn } from "../runner/runner";
-
-/** The CLI only reaches the host on its own computer, so it names no computer. */
-const TERMINAL_ACCOUNT_LINE = "Terminal account on this computer";
 
 /**
  * The last three keys are present only when the computer says something
@@ -31,7 +33,7 @@ export interface ProfileListRow {
   readonly authStatus: ProviderProfile["auth"]["status"];
   readonly rateLimitStatus: ProviderProfile["rateLimitStatus"];
   readonly personNotice?: ProviderProfilePersonNotice;
-  /** Never on the Terminal login's own row. */
+  /** Never on the local sign-in row. */
   readonly terminalOnThisComputer?: true;
   /** The names the account had before it became one row; never empty. */
   readonly otherNames?: readonly string[];
@@ -40,6 +42,7 @@ export interface ProfileListRow {
 export interface ProfileListProvider {
   readonly providerId: ProviderId;
   readonly harnessId: string;
+  readonly needsLocalSignIn?: true;
   readonly profiles: readonly ProfileListRow[];
 }
 
@@ -48,10 +51,8 @@ export interface ProfileListProvider {
  * GUI's provider settings show them: the provider's own CLI login (`ambient`)
  * and each managed profile.
  *
- * With no provider, only providers that have a profile row are listed; a
- * provider without managed profiles reports none by rule, so listing it would
- * print an empty section for most of the catalog. Limit status is the host's
- * cached reading, not a fresh probe.
+ * With no provider, only providers with an account or a sign-in action are
+ * listed. Limit status comes from the host's usage cache.
  */
 export function buildProfileListCommand(opts: {
   readonly provider: string | null;
@@ -61,7 +62,9 @@ export function buildProfileListCommand(opts: {
       opts.provider === null ? null : parseProviderArgument(opts.provider);
     const list = await readProvidersList();
     const states = list.providers.filter((state) =>
-      only === null ? state.profiles.length > 0 : state.providerId === only,
+      only === null
+        ? state.profiles.length > 0 || state.localSignIn?.needsSignIn === true
+        : state.providerId === only,
     );
     return {
       data: { providers: states.map(summarizeProvider) },
@@ -76,6 +79,9 @@ function summarizeProvider(state: ProviderListState): ProfileListProvider {
     providerId: state.providerId,
     harnessId: GUI_HARNESS_BY_PROVIDER_ID[state.providerId],
     profiles: state.profiles.map(summarizeProfile),
+    ...(state.localSignIn?.needsSignIn === true
+      ? { needsLocalSignIn: true }
+      : {}),
   };
 }
 
@@ -100,7 +106,10 @@ export function summarizeProfile(
 ): ProfileListRow {
   return {
     profileId: profile.profileId,
-    label: profile.label,
+    label:
+      profile.kind === "ambient"
+        ? localSignInLabel(profile.label)
+        : profile.label,
     kind: profile.kind,
     email: profile.identity?.email ?? null,
     enabled: isProfileEnabled(profile),
@@ -126,7 +135,13 @@ function formatProfileList(
   only: ProviderId | null,
   offersSignIns: boolean,
 ): string {
-  if (only !== null && states.every((state) => state.profiles.length === 0)) {
+  if (
+    only !== null &&
+    states.every(
+      (state) =>
+        state.profiles.length === 0 && state.localSignIn?.needsSignIn !== true,
+    )
+  ) {
     return `No profiles for ${describeProvider(only)} on this host.`;
   }
   if (states.length === 0) return "No profiles on this host.";
@@ -134,7 +149,12 @@ function formatProfileList(
     .map((state) =>
       [
         describeProvider(state.providerId),
-        ...formatRows(state.profiles, offersSignIns),
+        ...(state.profiles.length === 0
+          ? []
+          : formatRows(state.profiles, offersSignIns)),
+        ...(state.localSignIn?.needsSignIn === true
+          ? ["Not signed in on this computer."]
+          : []),
       ].join("\n"),
     )
     .join("\n\n");
@@ -142,9 +162,13 @@ function formatProfileList(
 
 /** `status` is the app's word for the account, printed in place of the raw sign-in word. */
 function cellsOf(row: ProfileListRow, status: string | null): string[] {
+  const label =
+    row.kind === "ambient" && row.label === LOCAL_SIGN_IN_LABEL
+      ? localSignInOnComputer(null)
+      : row.label;
   return [
     printable(row.profileId),
-    printable(row.label),
+    printable(label),
     row.email === null ? "-" : printable(row.email),
     row.enabled ? "enabled" : "disabled",
     status ?? row.authStatus,
@@ -158,7 +182,10 @@ function cellsOf(row: ProfileListRow, status: string | null): string[] {
  */
 function detailLinesOf(row: ProfileListRow): string[] {
   return [
-    ...(row.terminalOnThisComputer === true ? [TERMINAL_ACCOUNT_LINE] : []),
+    ...(row.terminalOnThisComputer === true ||
+    (row.kind === "ambient" && row.label !== LOCAL_SIGN_IN_LABEL)
+      ? [localSignInOnComputer(null)]
+      : []),
     ...(row.otherNames === undefined
       ? []
       : [`Also named: ${row.otherNames.map(printable).join(", ")}`]),

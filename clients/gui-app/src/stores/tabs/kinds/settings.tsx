@@ -32,9 +32,11 @@ export function settingsRouteOptions(section: SettingsSectionId) {
 }
 
 /**
- * Module for `kind: "settings"` tabs. Singleton; no duplication.
- * Route defaults to the last remembered sub-path, or the general
- * section fallback.
+ * Module for `kind: "settings"` tabs: the phone's Settings page. A window
+ * wider than a phone shows Settings only as the modal and closes this tab
+ * (`showSettingsModal` in the tab navigation controller), so it never opens
+ * in a window of its own. Singleton; no duplication. Route defaults to the
+ * last remembered sub-path, or the general section fallback.
  */
 export const settingsTabModule: TabKindModule<"settings", SystemTab> = {
   kind: "settings",
@@ -55,7 +57,7 @@ export const settingsTabModule: TabKindModule<"settings", SystemTab> = {
       icon: Settings,
       appearance: null,
       canDuplicate: false,
-      canOpenInNewWindow: true,
+      canOpenInNewWindow: false,
       lastPath: canonicalPath,
     };
   },
@@ -68,7 +70,7 @@ export const settingsTabModule: TabKindModule<"settings", SystemTab> = {
       splitEligibility: TAB_KIND_SPLIT_ELIGIBILITY.settings,
       duplication: "forbidden",
       singleton: "per-window",
-      newWindow: "copy",
+      newWindow: "none",
       readinessScope: "none",
       durableState: { owner: "tabs-store", eviction: "reconstruct" },
     },
@@ -85,9 +87,7 @@ export const settingsTabModule: TabKindModule<"settings", SystemTab> = {
       close({ kind: "settings", id: "settings" });
     },
     requiresCloseConfirm: () => false,
-    openInNewWindow: (tab, deps) => {
-      void deps.bridge.requestNew(tab.route);
-    },
+    openInNewWindow: () => undefined,
     matchesPath: (_tab, pathname) => isSettingsPath(pathname),
   },
 };

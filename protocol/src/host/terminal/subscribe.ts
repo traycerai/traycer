@@ -1,3 +1,7 @@
+import {
+  openViewBindingSchema,
+  openViewConfirmationSchema,
+} from "@traycer/protocol/host/open-view";
 /**
  * `terminal.subscribe@1.8` - versioned streaming-RPC contract for a single
  * host-owned terminal (PTY) session. `terminal.subscribe@1.0`/`@1.1`/`@1.2`
@@ -575,4 +579,21 @@ export const terminalSubscribeV10 = defineStreamRpcContract({
   openRequestSchema: terminalSubscribeOpenRequestSchema,
   serverFrameSchema: terminalSubscribeServerFrameSchemaV11,
   clientFrameSchema: terminalSubscribeClientFrameSchemaV10,
+});
+
+export const terminalSubscribeV19 = defineStreamRpcContract({
+  method: terminalSubscribeV18.method,
+  schemaVersion: { major: 1, minor: 9 } as const,
+  openRequestSchema: lazySchema(() =>
+    terminalSubscribeOpenRequestSchemaV16.extend({
+      opening: openViewBindingSchema.optional(),
+    }),
+  ),
+  serverFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      ...terminalSubscribeV18.serverFrameSchema.options,
+      openViewConfirmationSchema,
+    ]),
+  ),
+  clientFrameSchema: terminalSubscribeV18.clientFrameSchema,
 });

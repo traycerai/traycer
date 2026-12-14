@@ -676,7 +676,7 @@ export function defaultToolbar() {
     serviceTier: "" as const,
     permission: "supervised" as const,
     accountChosen: false,
-    profileIdForHistory: undefined,
+    historyOverride: undefined,
   };
 }
 

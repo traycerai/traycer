@@ -780,6 +780,7 @@ function buildFakeBridge(
           appMetrics: [],
           cpuUsage: { user: 0, system: 0 },
         }),
+        getAppMetrics: async () => ({ appMetrics: [] }),
         takeHeapSnapshot: async () => null,
         measureJsHeaps: async () => null,
         traceStart: async () => false,
@@ -856,6 +857,7 @@ function buildFakeBridge(
       onChange: (_handler) => ({ dispose: () => undefined }),
     },
     browserView: {
+      waitForGuestFrame: async () => false,
       attachSurface: async () => undefined,
       detachSurface: async () => undefined,
       controlElectronTab: async () => undefined,

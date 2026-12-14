@@ -3,6 +3,7 @@ import {
   isProfileEnabled,
   type ProviderAuthStatus,
   type ProviderMutationCliStateV21,
+  type ProviderLocalSignIn,
   type ProviderProfileKind,
 } from "@traycer/protocol/host/provider-schemas";
 
@@ -24,6 +25,7 @@ import {
  * already uses in `provider-schemas.ts`.
  */
 type AmbientAuthSources = {
+  readonly localSignIn?: ProviderLocalSignIn | undefined;
   readonly auth: { readonly status: ProviderAuthStatus };
   readonly profiles: readonly {
     readonly kind: ProviderProfileKind;
@@ -72,6 +74,8 @@ function ambientProfileAuthStatus(
 export function isProviderAmbientSignedOut(
   provider: AmbientAuthSources,
 ): boolean {
+  if (provider.localSignIn !== undefined)
+    return provider.localSignIn.status === "signed-out";
   return (
     provider.auth.status === "unauthenticated" ||
     ambientProfileAuthStatus(provider) === "unauthenticated"
@@ -182,6 +186,8 @@ export const AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS = 2_000;
 export function isProviderAmbientAuthenticated(
   provider: AmbientAuthSources,
 ): boolean {
+  if (provider.localSignIn !== undefined)
+    return provider.localSignIn.status === "signed-in";
   if (isProviderAmbientSignedOut(provider)) return false;
   return (
     provider.auth.status === "authenticated" ||
@@ -190,6 +196,7 @@ export function isProviderAmbientAuthenticated(
 }
 
 type DefaultAccountSources = {
+  readonly localSignIn?: ProviderLocalSignIn | undefined;
   readonly auth: { readonly status: ProviderAuthStatus };
   readonly profiles: readonly {
     readonly profileId: string;
@@ -210,47 +217,64 @@ function isUsableNamedAccount(
   );
 }
 
+/** Resolve a remembered id on the target computer, including a folded alias. */
+export function usableNamedProfileId(
+  provider: DefaultAccountSources,
+  profileId: string | null,
+): string | null {
+  if (profileId === null) return null;
+  const matches = provider.profiles.filter(
+    (profile) =>
+      isUsableNamedAccount(profile) &&
+      (profile.profileId === profileId || profile.aliases?.includes(profileId)),
+  );
+  return matches.length === 1 ? matches[0].profileId : null;
+}
+
 /** A new agent's automatic account, in the order of the target's profile list. */
 export function defaultProfileForSignedOutTerminal(
   provider: DefaultAccountSources,
   rememberedProfileId: string | null,
 ): string | null {
   if (!isProviderAmbientSignedOut(provider)) return null;
-  const usable = provider.profiles.filter(isUsableNamedAccount);
-  const remembered =
-    rememberedProfileId === null
-      ? []
-      : usable.filter(
-          (profile) =>
-            profile.profileId === rememberedProfileId ||
-            profile.aliases?.includes(rememberedProfileId) === true,
-        );
   return (
-    (remembered.length === 1 ? remembered[0] : usable[0])?.profileId ?? null
+    usableNamedProfileId(provider, rememberedProfileId) ??
+    provider.profiles.find(isUsableNamedAccount)?.profileId ??
+    null
   );
 }
 
 /**
- * Whether the Terminal login shows as signed out (by its own row alone) while
- * an enabled managed profile is signed in, which can run a turn: the Terminal
- * login's verdict is not the provider's.
+ * The rail can already know the ambient verdict from the harness catalog.
+ * Older callers only have the rows, including the ambient row.
  */
+export type ProviderAccountRows =
+  | DefaultAccountSources["profiles"]
+  | {
+      readonly profiles: DefaultAccountSources["profiles"];
+      readonly ambientSignedOut: boolean;
+    };
+
+function signedInProfilesBesideSignedOutLocalSignIn(
+  rows: ProviderAccountRows,
+): DefaultAccountSources["profiles"] {
+  const profiles = "profiles" in rows ? rows.profiles : rows;
+  const signedOut =
+    ("profiles" in rows && rows.ambientSignedOut) ||
+    isProviderAmbientSignedOut({ auth: { status: "unknown" }, profiles });
+  return signedOut ? profiles.filter(isUsableNamedAccount) : [];
+}
+
 export function signedOutTerminalBesideSignedInProfile(
-  profiles: DefaultAccountSources["profiles"],
+  rows: ProviderAccountRows,
 ): boolean {
-  return (
-    isProviderAmbientSignedOut({ auth: { status: "unknown" }, profiles }) &&
-    profiles.some(isUsableNamedAccount)
-  );
+  return signedInProfilesBesideSignedOutLocalSignIn(rows).length > 0;
 }
 
 /** A provider rail click may commit an account only if the row is unambiguous. */
 export function soleSignedInProfileFromRows(
-  profiles: DefaultAccountSources["profiles"],
+  rows: ProviderAccountRows,
 ): string | null {
-  if (!isProviderAmbientSignedOut({ auth: { status: "unknown" }, profiles })) {
-    return null;
-  }
-  const usable = profiles.filter(isUsableNamedAccount);
+  const usable = signedInProfilesBesideSignedOutLocalSignIn(rows);
   return usable.length === 1 ? usable[0].profileId : null;
 }

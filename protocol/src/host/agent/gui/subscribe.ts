@@ -1,4 +1,8 @@
 import {
+  openViewBindingSchema,
+  openViewConfirmationSchema,
+} from "@traycer/protocol/host/open-view";
+import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
 } from "./chat-subscribe-connector-minors";
@@ -9876,7 +9880,7 @@ const openChatSubscribeWindowedServerFrameSchemaV157 = lazySchema(() =>
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
 );
-const openChatSubscribeWindowedServerFrameSchemaV158 = lazySchema(() =>
+export const openChatSubscribeWindowedServerFrameSchemaV158 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchema.extend({
@@ -10484,3 +10488,20 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
 );
+
+export const chatSubscribeV159 = defineStreamRpcContract({
+  method: chatSubscribeV158.method,
+  schemaVersion: { major: 1, minor: 59 } as const,
+  openRequestSchema: lazySchema(() =>
+    chatSubscribeOpenRequestSchemaV149.extend({
+      opening: openViewBindingSchema.optional(),
+    }),
+  ),
+  serverFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      ...chatSubscribeV158.serverFrameSchema.options,
+      openViewConfirmationSchema,
+    ]),
+  ),
+  clientFrameSchema: chatSubscribeV158.clientFrameSchema,
+});

@@ -24,7 +24,7 @@ const profileUsageHookMock = vi.hoisted(() => ({
     readonly profiles: ReadonlyArray<ProviderProfile>;
   }>,
 }));
-// The picker's Terminal account sentence reads the fleet's rows for the run
+// The picker's local sign-in sentence reads the fleet's rows for the run
 // target's name; this suite has no fleet.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } =
@@ -151,6 +151,7 @@ import {
   PROVIDER_PROFILE_ACCENT_COLORS,
   type ProviderCliState,
   type ProviderProfile,
+  type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   useState,
@@ -191,7 +192,9 @@ function mockHostClientKey(client: MockHostClient): string {
   return client.id;
 }
 
-function providersListEnvelope(providers: readonly ProviderCliState[]) {
+type ProviderListRow = ProvidersListResponse["providers"][number];
+
+function providersListEnvelope(providers: ReadonlyArray<ProviderListRow>) {
   const removedProfiles = queryMock.removedProfiles;
   if (removedProfiles === undefined) {
     return { providers };
@@ -213,7 +216,7 @@ const queryMock = vi.hoisted(() => ({
   harnessesError: null as Error | null,
   catalogHarnessesLoading: false,
   modelsLoading: false,
-  providerStates: [] as ProviderCliState[],
+  providerStates: [] as ProviderListRow[],
   // `undefined` omits the key, as a 10.10 computer does; an array is the 10.11 key.
   removedProfiles: undefined as
     | ReadonlyArray<{
@@ -227,7 +230,7 @@ const queryMock = vi.hoisted(() => ({
   // else the raw host id). A test that never populates this map gets
   // `providerStates` for every target host, matching the pre-fix behavior
   // where the gate always read the default host's list.
-  providerStatesByClient: new Map<string, ProviderCliState[]>(),
+  providerStatesByClient: new Map<string, ProviderListRow[]>(),
   // Per-target-host overrides for the harness-catalog `…ForClient` hooks,
   // keyed by the same `useHostClientForHostId` sentinel as
   // `providerStatesByClient` above. Unpopulated (the common case): every
@@ -3015,10 +3018,10 @@ describe("<HarnessModelPicker />", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
 
     // Switching to Claude reveals its dropdown, defaulting to the ambient
-    // ("Terminal account") profile.
+    // ("Local sign-in") profile.
     expect(
       screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
+        name: "Claude Opus 4.7, Local sign-in",
       }),
     ).not.toBeNull();
     await waitFor(() => {
@@ -3030,7 +3033,7 @@ describe("<HarnessModelPicker />", () => {
     });
     expect(
       screen
-        .getByRole("menuitem", { name: "Terminal account, Terminal" })
+        .getByRole("menuitem", { name: "Local sign-in on Unnamed computer" })
         .getAttribute("aria-current"),
     ).toBe("true");
     expect(
@@ -3051,7 +3054,9 @@ describe("<HarnessModelPicker />", () => {
     // run/session-level profileId (and the composer's memory keying) use for
     // ambient - not the wire array's literal "ambient" sentinel.
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Terminal account, Terminal" }),
+      screen.getByRole("menuitem", {
+        name: "Local sign-in on Unnamed computer",
+      }),
     );
     expect(selections.at(-1)?.harnessId).toBe("claude");
     expect(selections.at(-1)?.profileId).toBeNull();
@@ -3063,7 +3068,7 @@ describe("<HarnessModelPicker />", () => {
     ).toBeNull();
   });
 
-  it("keeps a degraded provider's profile paired with that provider when profile selection commits the browse", async () => {
+  it("keeps an unavailable provider's profile paired with that provider when profile selection commits the browse", async () => {
     const codex = codexModels();
     const signedOutClaude: HarnessOption = {
       ...CLAUDE_HARNESS,
@@ -3079,14 +3084,17 @@ describe("<HarnessModelPicker />", () => {
       ["codex", codex],
       ["claude", []],
     ]);
-    const degradedClaude = providerCliStateWithProfiles({
+    const claudeState = providerCliStateWithProfiles({
       providerId: "claude-code",
-      profiles: claudeProfilesForDropdown(),
+      profiles: claudeProfilesForDropdown().filter(
+        (profile) => profile.kind === "managed",
+      ),
     });
     queryMock.providerStates = [
       {
-        ...degradedClaude,
-        auth: { ...degradedClaude.auth, status: "unauthenticated" },
+        ...claudeState,
+        auth: { ...claudeState.auth, status: "unauthenticated" },
+        localSignIn: { status: "signed-out", needsSignIn: false },
       },
     ];
     useComposerHarnessMemoryStore.getState().record(TEST_HOST_ID, {
@@ -3103,11 +3111,11 @@ describe("<HarnessModelPicker />", () => {
 
     await openPicker();
     const claudeTab = screen.getByRole("tab", { name: "Claude" });
-    expect(claudeTab.getAttribute("data-degraded")).toBe("true");
+    expect(claudeTab.getAttribute("data-degraded")).toBeNull();
     fireEvent.click(claudeTab);
 
-    // A degraded rail entry is browse-only, so Codex remains selected until
-    // the user explicitly picks one of Claude's profiles.
+    // An unavailable rail entry is browse-only, so Codex remains selected
+    // until the user explicitly picks one of Claude's profiles.
     expect(store.getState().selection.harnessId).toBe("codex");
     expect(selections).toEqual([]);
 
@@ -6396,13 +6404,13 @@ describe("<HarnessModelPicker />", () => {
     await openPicker();
 
     expect(
-      screen.getByRole("button", { name: "GPT-5.5, Terminal account" }),
+      screen.getByRole("button", { name: "GPT-5.5, Local sign-in" }),
     ).toBeDefined();
     expect(screen.getByRole("menuitem", { name: "Desk" })).toBeDefined();
     expect(screen.queryByText("Not authenticated")).toBeNull();
   });
 
-  it("shows a named 10.11 row's Terminal badge and person state beside the ambient row", async () => {
+  it("shows a named 10.11 row's local sign-in label and person state beside the ambient row", async () => {
     queryMock.providerStates = [
       providerCliStateWithProfiles({
         providerId: "claude-code",
@@ -6446,13 +6454,15 @@ describe("<HarnessModelPicker />", () => {
     ).toBeDefined();
     expect(
       screen.getByRole("menuitem", {
-        name: "Desk, Terminal account, Also named Home, Needs a sign-in",
+        name: "Desk, Local sign-in on Unnamed computer, Also named Home, Needs a sign-in",
       }),
     ).toBeDefined();
     expect(screen.getByText("Home")).toBeDefined();
     expect(screen.getByText("Needs a sign-in")).toBeDefined();
     expect(
-      screen.getByRole("menuitem", { name: "Terminal account, Terminal" }),
+      screen.getByRole("menuitem", {
+        name: "Local sign-in on Unnamed computer",
+      }),
     ).toBeDefined();
     expect(screen.queryByTestId("terminal-account-first-mention")).toBeNull();
     expect(screen.queryByText("Not authenticated")).toBeNull();
@@ -6486,9 +6496,12 @@ describe("<HarnessModelPicker />", () => {
     await openPicker();
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
 
+    const localSignIn = screen.getByRole("group", {
+      name: "Local sign-in on Unnamed computer profile controls",
+    });
     expect(
-      screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
+      within(localSignIn).getByRole("menuitem", {
+        name: "Local sign-in on Unnamed computer, Signed out",
       }),
     ).toBeDefined();
     expect(screen.queryByText("Not authenticated")).toBeNull();
@@ -6530,13 +6543,13 @@ describe("<HarnessModelPicker />", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
 
     expect(
-      screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
+      screen.getByRole("group", {
+        name: "Local sign-in on Unnamed computer profile controls",
       }),
     ).toBeDefined();
     expect(
       screen.getByRole("menuitem", {
-        name: "Terminal account, Terminal, Signed out",
+        name: "Local sign-in on Unnamed computer, Signed out",
       }),
     ).toBeDefined();
     expect(screen.getAllByText("Signed out")).toHaveLength(1);
@@ -6605,7 +6618,7 @@ describe("<HarnessModelPicker />", () => {
 
     expect(
       screen.getByRole("button", {
-        name: "Claude profile: Terminal account, Terminal",
+        name: "Claude Opus 4.7, Local sign-in",
       }),
     ).toBeDefined();
     expect(screen.queryByRole("note", { name: "Setup required" })).toBeNull();

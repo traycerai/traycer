@@ -8,6 +8,7 @@ import {
 import {
   isHarnessRowSignedOut,
   signedOutTerminalBesideSignedInProfile,
+  type ProviderAccountRows,
   soleSignedInProfileFromRows,
 } from "@/lib/providers/provider-ambient-auth";
 import {
@@ -89,6 +90,7 @@ export function railEntryKey(harnessId: GuiHarnessId): string {
 export function resolveActiveProfileForHarness(input: {
   readonly harnessId: GuiHarnessId;
   readonly profiles: ReadonlyArray<ProviderProfile>;
+  readonly ambientSignedOut?: boolean;
   readonly browsedProfileId: string | null | undefined;
   readonly selectedProfileId: string | null | undefined;
 }): string | null {
@@ -107,7 +109,10 @@ export function resolveActiveProfileForHarness(input: {
   // A provider being picked for the first time can default to its only
   // signed-in saved account when Terminal is signed out.
   if (browsedProfileId === undefined) {
-    const sole = soleSignedInProfileFromRows(profiles);
+    const sole = soleSignedInProfileFromRows({
+      profiles,
+      ambientSignedOut: input.ambientSignedOut === true,
+    });
     if (sole !== null) return sole;
   }
   if (browsedProfileId === null) return null;
@@ -354,7 +359,13 @@ export function railEntryDegraded(
   profiles: ReadonlyArray<ProviderProfile>,
 ): boolean {
   if (!harness.enabled) return false;
-  if (signedOutTerminalBesideSignedInProfile(profiles)) {
+  if (
+    signedOutTerminalBesideSignedInProfile({
+      profiles,
+      ambientSignedOut:
+        isHarnessRowSignedOut(harness) || degradedHarnessIds.has(harness.id),
+    })
+  ) {
     return !harness.available && harness.requiresApiKey;
   }
   return railHarnessDegraded(harness, degradedHarnessIds);
@@ -365,12 +376,10 @@ export function railEntryDegraded(
  * out and two or more managed profiles are signed in, so the person picks (with
  * one, the click lands on it).
  */
-export function railEntryBrowseOnly(
-  profiles: ReadonlyArray<ProviderProfile>,
-): boolean {
+export function railEntryBrowseOnly(rows: ProviderAccountRows): boolean {
   return (
-    signedOutTerminalBesideSignedInProfile(profiles) &&
-    soleSignedInProfileFromRows(profiles) === null
+    signedOutTerminalBesideSignedInProfile(rows) &&
+    soleSignedInProfileFromRows(rows) === null
   );
 }
 

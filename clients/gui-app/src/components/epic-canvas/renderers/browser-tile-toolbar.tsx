@@ -66,6 +66,7 @@ export function BrowserTileToolbar(props: {
   readonly controller: TileController;
   readonly pictureInPicture: BrowserPictureInPictureControl | null;
   readonly loading: boolean;
+  readonly navigationOnly?: boolean;
 }) {
   const controller = props.controller;
   const capabilities = controller.capabilities;
@@ -91,10 +92,13 @@ export function BrowserTileToolbar(props: {
         />
       ) : null}
       {showAddress ? (
-        <BrowserTileToolbarAddress controller={controller} />
+        <BrowserTileToolbarAddress
+          controller={controller}
+          navigationOnly={props.navigationOnly === true}
+        />
       ) : null}
       <BrowserTileComputerName name={controller.computerName} />
-      {showTrailing ? (
+      {showTrailing && !props.navigationOnly ? (
         <BrowserTileToolbarTrailing
           controller={controller}
           pictureInPicture={props.pictureInPicture}
@@ -273,6 +277,7 @@ function BrowserTileReloadOrStop(props: {
 
 function BrowserTileToolbarAddress(props: {
   readonly controller: TileController;
+  readonly navigationOnly?: boolean;
 }) {
   const {
     disabled,
@@ -285,7 +290,9 @@ function BrowserTileToolbarAddress(props: {
     onAddressRevert,
   } = props.controller;
   const canOpenExternally =
-    useRunnerHostOrNull() !== null && isWebOriginUrl(url);
+    useRunnerHostOrNull() !== null &&
+    !props.navigationOnly &&
+    isWebOriginUrl(url);
   return (
     <form className="flex min-w-0 flex-1 items-center" onSubmit={onNavigate}>
       <InputGroup className="group/address h-7 border-transparent bg-transparent shadow-none transition-[background-color,border-color,box-shadow] hover:border-input hover:bg-input/20 focus-within:bg-input/20 motion-reduce:transition-none dark:bg-transparent">

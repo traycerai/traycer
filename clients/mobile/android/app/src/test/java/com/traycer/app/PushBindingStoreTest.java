@@ -1495,7 +1495,7 @@ public class PushBindingStoreTest {
         currentSecretPointer().bytes = null;
         PushInstallationSecret secrets = new PushInstallationSecret(secretDisks, keys);
         PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, installationId());
-        assertFalse(Arrays.equals(first.secret, replacement.secret));
+        assertFalse(first.header().equals(replacement.header()));
         assertTrue(secrets.confirm(ORIGIN, installationId(), replacement.hash(), replacement.hash()));
         transport.status = 403;
 
@@ -1506,7 +1506,7 @@ public class PushBindingStoreTest {
         assertEquals(replacement.header(), transport.sent.get(1).secret);
         // A bearerless 403 on a confirmed item holds the journal; it never settles it.
         assertFalse(currentInstallationSecret().confirmed);
-        assertTrue(Arrays.equals(replacement.secret, currentInstallationSecret().secret));
+        assertTrue(replacement.header().equals(currentInstallationSecret().header()));
         assertEquals(1, disk.json().getJSONArray("removes").length());
         assertEquals(2, required[0]);
     }
@@ -2715,7 +2715,7 @@ public class PushBindingStoreTest {
         MemoryDisk scopedDisk = secretDisks.forIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID);
         MemoryDisk pointer = secretDisks.pointerForIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID);
 
-        assertEquals(32, created.secret.length);
+        assertEquals(32, Base64.getUrlDecoder().decode(created.header()).length);
         assertFalse(created.confirmed);
         assertNotNull(scopedDisk.bytes);
         assertFalse(new String(scopedDisk.bytes, StandardCharsets.UTF_8).contains(created.header()));
@@ -2724,13 +2724,12 @@ public class PushBindingStoreTest {
         assertEquals(64, created.hash().length());
         assertEquals(43, created.header().length());
         assertTrue(created.hash().matches("[0-9a-f]{64}"));
-        assertTrue(Arrays.equals(created.secret, Base64.getUrlDecoder().decode(created.header())));
 
         PushInstallationSecret.Item reopened = new PushInstallationSecret(secretDisks, keys).read(ORIGIN, SECRET_TEST_INSTALLATION_ID);
         assertNotNull(reopened);
         assertFalse(reopened.confirmed);
-        assertTrue(Arrays.equals(created.secret, reopened.secret));
-        assertTrue(Arrays.equals(created.secret, secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+        assertTrue(created.header().equals(reopened.header()));
+        assertTrue(created.header().equals(secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID).header()));
     }
 
     @Test
@@ -2751,7 +2750,7 @@ public class PushBindingStoreTest {
         // acknowledgement for the former item cannot confirm its replacement.
         secretDisks.pointerForIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes = null;
         PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID);
-        assertFalse(Arrays.equals(first.secret, replacement.secret));
+        assertFalse(first.header().equals(replacement.header()));
         assertFalse(replacement.confirmed);
         assertFalse(secrets.confirm(ORIGIN, SECRET_TEST_INSTALLATION_ID, firstHash, firstHash));
         assertFalse(secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).confirmed);
@@ -2771,12 +2770,12 @@ public class PushBindingStoreTest {
 
         assertFalse(staging.confirmed);
         assertFalse(newIdentity.confirmed);
-        assertFalse(Arrays.equals(production.secret, staging.secret));
-        assertFalse(Arrays.equals(production.secret, newIdentity.secret));
+        assertFalse(production.header().equals(staging.header()));
+        assertFalse(production.header().equals(newIdentity.header()));
         assertTrue(secrets.read(PRODUCTION_ORIGIN, SECRET_TEST_INSTALLATION_ID).confirmed);
         assertEquals(productionHash, secrets.read(PRODUCTION_ORIGIN, SECRET_TEST_INSTALLATION_ID).hash());
-        assertTrue(Arrays.equals(staging.secret, secrets.read(STAGING_ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
-        assertTrue(Arrays.equals(newIdentity.secret, secrets.read(PRODUCTION_ORIGIN, "new-installation-id").secret));
+        assertTrue(staging.header().equals(secrets.read(STAGING_ORIGIN, SECRET_TEST_INSTALLATION_ID).header()));
+        assertTrue(newIdentity.header().equals(secrets.read(PRODUCTION_ORIGIN, "new-installation-id").header()));
     }
 
     @Test
@@ -2805,12 +2804,12 @@ public class PushBindingStoreTest {
         ));
         PushInstallationSecret.Item recovered = secrets.getOrCreate(OTHER_ORIGIN, SECRET_TEST_INSTALLATION_ID);
 
-        assertFalse(Arrays.equals(original.secret, recovered.secret));
+        assertFalse(original.header().equals(recovered.header()));
         assertFalse(recovered.confirmed);
         assertFalse(Arrays.equals(pointer.bytes, malformedId.getBytes(StandardCharsets.UTF_8)));
         assertTrue(Arrays.equals(corruptBytes, misplacedItem.bytes));
         assertTrue(Arrays.equals(originalBytes, secretDisks.forIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes));
-        assertTrue(Arrays.equals(original.secret, secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+        assertTrue(original.header().equals(secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).header()));
     }
 
     @Test
@@ -2828,11 +2827,11 @@ public class PushBindingStoreTest {
         assertFalse(Arrays.equals(oldPointer, pointer.bytes));
         assertNull(secretDisks.byScope.get(oldPair));
         assertFalse(keys.installationAliases.containsKey(oldPair));
-        assertFalse(Arrays.equals(original.secret, replacement.secret));
+        assertFalse(original.header().equals(replacement.header()));
         assertFalse(replacement.confirmed);
         assertEquals(1, secretDisks.itemFiles(ORIGIN, SECRET_TEST_INSTALLATION_ID));
         keys.installationOpenPlaintext = null;
-        assertTrue(Arrays.equals(replacement.secret, secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+        assertTrue(replacement.header().equals(secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).header()));
     }
 
     @Test
@@ -2960,12 +2959,12 @@ public class PushBindingStoreTest {
         PushInstallationSecret.Item afterFailedConfirm = secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID);
         assertNotNull(afterFailedConfirm);
         assertFalse(afterFailedConfirm.confirmed);
-        assertTrue(Arrays.equals(stored.secret, afterFailedConfirm.secret));
+        assertTrue(stored.header().equals(afterFailedConfirm.header()));
         assertTrue(Arrays.equals(pointerBeforeConfirm, pointer.bytes));
 
         item.failReads = 1;
         assertThrows(PushBindingStore.BindingException.class, () -> secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID));
-        assertTrue(Arrays.equals(stored.secret, secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+        assertTrue(stored.header().equals(secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).header()));
     }
 
     @Test
@@ -3014,8 +3013,8 @@ public class PushBindingStoreTest {
         assertFalse(keys.installationAliases.containsKey(abandoned));
         assertTrue(keys.installationAliases.containsKey(productionPair));
         assertTrue(keys.installationAliases.containsKey(stagingPair));
-        assertTrue(Arrays.equals(production.secret, secrets.read(ORIGIN, identity).secret));
-        assertTrue(Arrays.equals(staging.secret, secrets.read(OTHER_ORIGIN, identity).secret));
+        assertTrue(production.header().equals(secrets.read(ORIGIN, identity).header()));
+        assertTrue(staging.header().equals(secrets.read(OTHER_ORIGIN, identity).header()));
     }
 
     @Test
@@ -3043,7 +3042,7 @@ public class PushBindingStoreTest {
         assertNull(secretDisks.byScope.get(healthyOrphan));
         assertFalse(keys.installationAliases.containsKey(healthyOrphan));
         assertTrue(keys.installationAliases.containsKey(healthyPair));
-        assertTrue(Arrays.equals(healthyLive.secret, secrets.read(OTHER_ORIGIN, "healthy-scope").secret));
+        assertTrue(healthyLive.header().equals(secrets.read(OTHER_ORIGIN, "healthy-scope").header()));
 
         PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID);
         String newPair = scope + "-" + new String(pointer.bytes, StandardCharsets.UTF_8);
@@ -3058,7 +3057,7 @@ public class PushBindingStoreTest {
         assertFalse(keys.installationAliases.containsKey(oldPair));
         assertNull(secretDisks.byScope.get(oldPair));
         assertTrue(keys.installationAliases.containsKey(newPair));
-        assertTrue(Arrays.equals(replacement.secret, secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+        assertTrue(replacement.header().equals(secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).header()));
     }
 
     @Test
@@ -3102,7 +3101,7 @@ public class PushBindingStoreTest {
         assertTrue(keys.installationAliases.containsKey(orphan));
         assertFalse(keys.installationAliases.containsKey(healthyOrphan));
         assertTrue(secretDisks.deletions.contains(healthyOrphan));
-        assertTrue(Arrays.equals(current.secret, secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+        assertTrue(current.header().equals(secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).header()));
     }
 
     @Test
@@ -3146,7 +3145,7 @@ public class PushBindingStoreTest {
 
         assertNull(secretDisks.byScope.get(staging));
         assertTrue(Arrays.equals(itemBytes, currentItem.bytes));
-        assertTrue(Arrays.equals(current.secret, secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+        assertTrue(current.header().equals(secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).header()));
     }
 
     @Test
@@ -3299,7 +3298,7 @@ public class PushBindingStoreTest {
         assertEquals(2, secretDisks.itemFiles(ORIGIN, SECRET_TEST_INSTALLATION_ID));
 
         keys.installationOpenFailure = null;
-        assertTrue(Arrays.equals(original.secret, secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+        assertTrue(original.header().equals(secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).header()));
         assertTrue(Arrays.equals(oldPointer, pointer.bytes));
     }
 
@@ -3581,7 +3580,7 @@ public class PushBindingStoreTest {
         assertEquals(firstRemoveId, removes.getJSONObject(0).getString("requestId"));
         assertFalse(removes.getJSONObject(0).has("bearer"));
         keys.installationOpenFailure = null;
-        assertTrue(Arrays.equals(item.secret, currentInstallationSecret().secret));
+        assertTrue(item.header().equals(currentInstallationSecret().header()));
         assertTrue(currentInstallationSecret().confirmed);
     }
 
@@ -3771,7 +3770,7 @@ public class PushBindingStoreTest {
         assertTrue(Arrays.equals(oldPointerBytes, currentSecretPointer().bytes));
         assertTrue(Arrays.equals(oldItemBytes, currentSecretDisk().bytes));
         assertTrue(keys.installationAliases.containsKey(oldAlias));
-        assertTrue(Arrays.equals(beforeTransient.secret, currentInstallationSecret().secret));
+        assertTrue(beforeTransient.header().equals(currentInstallationSecret().header()));
         assertEquals(1, secretDisks.itemFiles(ORIGIN, installationId()));
         assertEquals(1, disk.json().getJSONArray("removes").length());
         assertTrue(disk.json().getJSONArray("removes").getJSONObject(0).has("bearer"));
@@ -4533,7 +4532,7 @@ public class PushBindingStoreTest {
         assertTrue(keys.installationAliases.containsKey(alias));
         assertEquals(1, secretDisks.itemFiles(ORIGIN, SECRET_TEST_INSTALLATION_ID));
         PushInstallationSecret.Item later = secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID);
-        assertTrue(Arrays.equals(original.secret, later.secret));
+        assertTrue(original.header().equals(later.header()));
         assertTrue(later.confirmed);
     }
 
@@ -4690,7 +4689,7 @@ public class PushBindingStoreTest {
         assertFalse(created.confirmed);
         assertEquals(1, secretDisks.itemFiles(ORIGIN, SECRET_TEST_INSTALLATION_ID));
         assertTrue(keys.installationAliases.containsKey(currentItemAlias()));
-        assertTrue(Arrays.equals(created.secret, secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+        assertTrue(created.header().equals(secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID).header()));
         assertEquals(1, secretDisks.itemFiles(ORIGIN, SECRET_TEST_INSTALLATION_ID));
     }
 
@@ -4707,12 +4706,12 @@ public class PushBindingStoreTest {
         keys.installationOpenPlaintext = null;
 
         assertFalse(replacement.confirmed);
-        assertFalse(Arrays.equals(original.secret, replacement.secret));
+        assertFalse(original.header().equals(replacement.header()));
         assertFalse(Arrays.equals(pointerBefore, secretDisks.pointerForIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes));
         assertNull(secretDisks.byScope.get(oldAlias));
         assertFalse(keys.installationAliases.containsKey(oldAlias));
         assertEquals(1, secretDisks.itemFiles(ORIGIN, SECRET_TEST_INSTALLATION_ID));
-        assertTrue(Arrays.equals(replacement.secret, secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+        assertTrue(replacement.header().equals(secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).header()));
     }
 
     @Test
@@ -4756,7 +4755,7 @@ public class PushBindingStoreTest {
         assertFalse(failed.getBoolean("confirmed"));
         PushInstallationSecret.Item replacement = currentInstallationSecret();
         assertFalse(replacement.confirmed);
-        assertFalse(Arrays.equals(confirmed.secret, replacement.secret));
+        assertFalse(confirmed.header().equals(replacement.header()));
         assertEquals(1, disk.json().getJSONArray("removes").length());
         transport.sent.clear();
         transport.status = 403;

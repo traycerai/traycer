@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Virtuoso } from "react-virtuoso";
 import type {
   SnapshotCumulativeBundleDiffTilePayload,
@@ -47,6 +47,7 @@ import type { BundleDiffFindFileInput } from "@/stores/tile-find";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import type { SelectedPaneProps } from "../opening/selected-pane";
 export type SnapshotCumulativeBundleDiffTileRef = Omit<
   SnapshotDiffTileRef,
   "diff"
@@ -54,10 +55,41 @@ export type SnapshotCumulativeBundleDiffTileRef = Omit<
   readonly diff: SnapshotCumulativeBundleDiffTilePayload;
 };
 
+interface BundleOpening {
+  readonly onPaint: () => void;
+  readonly onPaintWhen?: SelectedPaneProps["onPaintWhen"];
+  readonly onUnavailable?: SelectedPaneProps["onUnavailable"];
+}
+
+// Virtuoso also mounts rows above and below its viewport. A drawn patch must
+// actually intersect the scroller through the pane's paint opportunity.
+function visibleSection(
+  root: HTMLElement | null,
+  selector: string,
+): HTMLElement | null {
+  if (!root) return null;
+  const bounds = root.getBoundingClientRect();
+  for (const row of root.querySelectorAll<HTMLElement>(selector)) {
+    const box = row.getBoundingClientRect();
+    const top = Math.max(0, bounds.top, box.top);
+    const bottom = Math.min(window.innerHeight, bounds.bottom, box.bottom);
+    const left = Math.max(0, bounds.left, box.left);
+    const right = Math.min(window.innerWidth, bounds.right, box.right);
+    if (bottom <= top || right <= left) continue;
+    const hit = document.elementFromPoint(
+      (left + right) / 2,
+      (top + bottom) / 2,
+    );
+    if (row.contains(hit)) return row;
+  }
+  return null;
+}
+
 export function SnapshotBundleDiffTileContent(props: {
   readonly node: SnapshotCumulativeBundleDiffTileRef;
   readonly viewTabId: string;
   readonly entries: ReadonlyArray<SnapshotBundleSectionEntry>;
+  readonly opening?: BundleOpening | undefined;
 }): ReactNode {
   const diffViewerPreferences = useSettingsStore(
     (s) => s.diffViewerPreferences,
@@ -144,21 +176,43 @@ export function SnapshotBundleDiffTileContent(props: {
     renderer: bundleFindNavigation,
     sourceOverride: null,
   });
+  const root = useRef<HTMLDivElement | null>(null);
   const setBundleFindRootElement = useCallback(
     (element: HTMLDivElement | null): void => {
+      root.current = element;
       bundleFindNavigation.setRootElement(element);
     },
     [bundleFindNavigation],
   );
+  const { onPaint, onPaintWhen, onUnavailable } = props.opening ?? {};
+  const stopPaint = useRef<(() => void) | undefined>(undefined);
+  const checkViewport = useCallback(() => {
+    if (!onPaintWhen) return;
+    const drawn = () => visibleSection(root.current, "[data-snapshot-drawn]");
+    stopPaint.current?.();
+    stopPaint.current = undefined;
+    if (drawn()) stopPaint.current = onPaintWhen(drawn);
+    else if (visibleSection(root.current, "[data-snapshot-placeholder]"))
+      onUnavailable?.();
+  }, [onPaintWhen, onUnavailable]);
+  useEffect(() => {
+    checkViewport();
+    return () => stopPaint.current?.();
+  }, [checkViewport, collapsedFilePaths, props.entries]);
 
   return (
     <BundleDiffFindRegistrationProvider value={bundleFindRegistration}>
-      <div ref={setBundleFindRootElement} className="h-full min-h-0">
+      <div
+        ref={setBundleFindRootElement}
+        className="h-full min-h-0"
+        onScrollCapture={checkViewport}
+      >
         <Virtuoso
           ref={virtuosoRef}
           restoreStateFrom={restoreStateFrom}
           isScrolling={isScrolling}
           data={props.entries}
+          itemsRendered={checkViewport}
           className="h-full min-h-0"
           overscan={6}
           computeItemKey={(_index, entry) => entry.filePath}
@@ -168,6 +222,7 @@ export function SnapshotBundleDiffTileContent(props: {
               node={props.node}
               viewTabId={props.viewTabId}
               entry={entry}
+              onDrawn={onPaintWhen ? checkViewport : onPaint}
             />
           )}
         />
@@ -180,6 +235,7 @@ function SnapshotBundleFileSection(props: {
   readonly node: SnapshotCumulativeBundleDiffTileRef;
   readonly viewTabId: string;
   readonly entry: SnapshotBundleSectionEntry;
+  readonly onDrawn: (() => void) | undefined;
 }): ReactNode {
   const bundleFindRegistration = useBundleDiffFindRegistrationContext();
   const diffViewerPreferences = useSettingsStore(
@@ -293,6 +349,7 @@ function SnapshotBundleFileSection(props: {
           entry={props.entry}
           bundleFindFileId={bundleFindFileId}
           diffViewerPreferences={diffViewerPreferences}
+          onDrawn={props.onDrawn}
         />
       )}
     </DiffBundleFileSectionFrame>
@@ -316,6 +373,13 @@ function SnapshotBundleFileRow(props: {
     >
       <button
         type="button"
+        data-snapshot-placeholder={
+          props.collapsed ||
+          props.entry.reason !== "snapshot" ||
+          isDocumentAssetPath(props.entry.filePath)
+            ? ""
+            : undefined
+        }
         onClick={props.onToggleCollapsed}
         className={cn(
           "flex min-h-7 w-full items-center gap-2 px-2 py-1 text-left text-ui-sm",
@@ -347,7 +411,12 @@ function SnapshotBundleFileSectionBody(props: {
   readonly entry: SnapshotBundleSectionEntry;
   readonly bundleFindFileId: string;
   readonly diffViewerPreferences: DiffViewerPreferences;
+  readonly onDrawn: (() => void) | undefined;
 }): ReactNode {
+  const patchBody = useRef<HTMLDivElement | null>(null);
+  const setPatchBody = useCallback((body: HTMLDivElement | null) => {
+    patchBody.current = body;
+  }, []);
   const bundleFindRegistration = useBundleDiffFindRegistrationContext();
   const patch = useMemo(
     () =>
@@ -393,7 +462,7 @@ function SnapshotBundleFileSectionBody(props: {
     <DiffContentFrame
       sizing="content"
       banner={null}
-      scrollContainerRef={null}
+      scrollContainerRef={setPatchBody}
       onScroll={null}
       fileIdentity={{
         findFilePath: props.entry.filePath,
@@ -410,6 +479,10 @@ function SnapshotBundleFileSectionBody(props: {
         indicatorStyle={props.diffViewerPreferences.indicatorStyle}
         fileHeaders={false}
         isEmptyFile={false}
+        onDrawn={() => {
+          if (patchBody.current) patchBody.current.dataset.snapshotDrawn = "";
+          props.onDrawn?.();
+        }}
       />
     </DiffContentFrame>
   );

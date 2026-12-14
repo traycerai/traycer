@@ -67,7 +67,12 @@ export interface FocusedComposerEntry {
   readonly catalogSelection: Pick<
     HarnessModelSelection,
     "harnessId" | "profileId"
-  >;
+  > & {
+    /** null while the target computer has yet to report its accounts. */
+    readonly otherProfileIds?: Readonly<
+      Partial<Record<ProviderId, string>>
+    > | null;
+  };
 }
 
 let registered: FocusedComposerEntry | null = null;

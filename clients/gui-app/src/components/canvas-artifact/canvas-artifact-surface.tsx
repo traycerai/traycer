@@ -43,6 +43,7 @@ export interface CanvasErrorAttachment extends CanvasPageError {
 interface CanvasArtifactSurfaceProps {
   readonly viewOnly?: boolean;
   readonly onAddError?: (error: CanvasErrorAttachment) => void;
+  readonly openingLayout?: CanvasLayoutStorePort | undefined;
   readonly epicId: string;
   readonly artifactId: string;
   readonly artifact: ArtifactProjection;
@@ -259,6 +260,15 @@ function FixtureCanvasSurface({
 }
 export function CanvasArtifactSurface(props: CanvasArtifactSurfaceProps) {
   const fixture = useContext(FixtureContext);
+  // The opening outline and the editor consume one records subscription.
+  if (fixture === null && props.openingLayout)
+    return (
+      <LiveCanvasEditorBody
+        {...props}
+        store={props.openingLayout}
+        awareness={null}
+      />
+    );
   return fixture === null ? (
     <LiveCanvasSurface key={props.artifactId} {...props} />
   ) : (

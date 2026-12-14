@@ -299,6 +299,7 @@ export const RunnerHostInvoke = {
   windowSetDocumentEdited: "runnerHost:window:setDocumentEdited",
   windowSetContentProtection: "runnerHost:window:setContentProtection",
   diagnosticsGetMetrics: "runnerHost:diagnostics:getMetrics",
+  diagnosticsGetAppMetrics: "runnerHost:diagnostics:getAppMetrics",
   diagnosticsTakeHeapSnapshot: "runnerHost:diagnostics:takeHeapSnapshot",
   diagnosticsMeasureJsHeaps: "runnerHost:diagnostics:measureJsHeaps",
   diagnosticsTraceStart: "runnerHost:diagnostics:trace:start",
@@ -315,6 +316,7 @@ export const RunnerHostInvoke = {
   // The person's choices kept in files by the main process
   // (`desktop-state-types.ts`): one invoke per operation. Each operation
   // that changes state runs whole, file work included, in arrival order.
+  desktopStateOpeningDraft: "runnerHost:desktopState:openingDraft",
   desktopStateOpen: "runnerHost:desktopState:open",
   desktopStateSetItem: "runnerHost:desktopState:setItem",
   desktopStateRemoveItem: "runnerHost:desktopState:removeItem",
@@ -487,6 +489,8 @@ export const RunnerHostInvoke = {
   browserViewSessionsOpen: "runnerHost:browserView:sessions:open",
   browserViewSessionsClose: "runnerHost:browserView:sessions:close",
   browserViewSessionsSend: "runnerHost:browserView:sessions:send",
+  browserViewWaitForGuestFrame:
+    "runnerHost:browserView:nativeTab:waitForGuestFrame",
   browserViewAttachSurface: "runnerHost:browserView:nativeTab:attachSurface",
   browserViewDetachSurface: "runnerHost:browserView:nativeTab:detachSurface",
   browserViewControlElectronTab: "runnerHost:browserView:nativeTab:control",

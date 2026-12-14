@@ -20,13 +20,12 @@ import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
   listOffersSignIns,
   profileCommitId,
-  profileTerminalAccountLine,
   removedProfilesForProvider,
-  resolveProfilePin,
+  resolvePickerProfilePin,
   type ProfileRowAdmission,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
-import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
+import { computerNameFromLabel } from "@/lib/host/host-name";
 
 const EMPTY_PROFILES: ReadonlyArray<ProviderProfile> = [];
 const NO_REMOVED_PROFILES: readonly RemovedProviderProfile[] = [];
@@ -36,6 +35,8 @@ interface PickerProfileDropdownProps {
   readonly providerLabel: string;
   readonly profiles: ReadonlyArray<ProviderProfile>;
   readonly activeProfileId: string | null;
+  readonly localPinLabel?: string | null;
+  readonly computerName?: string | null | undefined;
   readonly onSelectProfile: (profileId: string | null) => void;
   readonly onCreateProfile: () => void;
   readonly createProfileDisabled: boolean;
@@ -206,9 +207,7 @@ function useRunTargetComputerName(
   const runTargetClient = useHostClientForHostId(runTargetHostId);
   const hostId = runTargetClient?.getActiveHostId() ?? runTargetHostId;
   const label = useHostDirectoryEntryForHostId(hostId)?.label ?? null;
-  if (hostId === null) return null;
-  const name = hostNameFromLabel(label, hostId);
-  return name === UNNAMED_HOST_LABEL ? null : name;
+  return hostId === null ? null : computerNameFromLabel(label, hostId);
 }
 
 interface PickerProfileDropdownViewInput {
@@ -218,10 +217,18 @@ interface PickerProfileDropdownViewInput {
   readonly offersSignIns: boolean;
 }
 
-// The directory is read only when a row that is this computer's Terminal login is listed.
+// Only read the directory when a row needs to name its local sign-in's computer.
 function PickerProfileDropdownView(input: PickerProfileDropdownViewInput) {
+  if (input.props.computerName !== undefined)
+    return (
+      <PickerProfileDropdownRows
+        {...input}
+        computerName={input.props.computerName}
+      />
+    );
   return input.props.profiles.some(
-    (profile) => profileTerminalAccountLine(profile, null) !== null,
+    (profile) =>
+      profile.kind === "ambient" || profile.terminalOnThisComputer === true,
   ) ? (
     <PickerProfileDropdownWithComputerName {...input} />
   ) : (
@@ -251,10 +258,11 @@ function PickerProfileDropdownRows({
       unresolvedTriggerProfile={null}
       providerLabel={props.providerLabel}
       profiles={props.profiles}
-      pin={resolveProfilePin(
+      pin={resolvePickerProfilePin(
         props.profiles,
         removedProfiles,
         props.activeProfileId,
+        props.localPinLabel ?? null,
       )}
       onSelectProfile={props.onSelectProfile}
       onCreateProfile={props.onCreateProfile}

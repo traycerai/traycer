@@ -122,9 +122,43 @@ const ownershipHeld =
 const heldOwnershipReads: Array<(result: HostOwnershipResult) => void> = [];
 let createRequests = 0;
 
+const pendingMode =
+  new URLSearchParams(window.location.search).get("pending") === "1";
+const heldUploads = Promise.withResolvers<void>();
+let uploadCount = 0;
+let uploadReleased = false;
+declare global {
+  interface Window {
+    __instantTaskSend?: {
+      readonly uploads: () => number;
+      readonly released: () => boolean;
+      readonly release: () => void;
+    };
+  }
+}
+if (pendingMode) {
+  window.__instantTaskSend = {
+    uploads: () => uploadCount,
+    released: () => uploadReleased,
+    release: () => {
+      uploadReleased = true;
+      heldUploads.resolve();
+    },
+  };
+}
+
 let requestCounter = 0;
 const handlers: MockHandlerMap<HostRpcRegistry> = {
   ...sendableCodexHandlers,
+  ...(pendingMode
+    ? {
+        "drafts.putBlob": async () => {
+          uploadCount += 1;
+          await heldUploads.promise;
+          return { ok: true as const };
+        },
+      }
+    : {}),
   "host.status": () => ({
     ready: true,
     hostVersion: "2.0.0",
@@ -341,6 +375,22 @@ function seedStartPage(): string {
 }
 
 const firstDraftId = seedStartPage();
+if (pendingMode) {
+  useLandingDraftStore.getState().setDraftIntro(firstDraftId, {
+    kind: "task",
+    environment: {
+      id: "personal",
+      bucket: "personal",
+      ownerId: null,
+      hostId: null,
+    },
+    badgeColor: null,
+    openedAt: Date.now(),
+    accountId: "new-draft-shortcut-user",
+    hostId: localHost.hostId,
+  });
+}
+
 useSettingsStore.setState({ uiFontSize: 16 });
 
 const SIGN_IN_TOKEN = "new-draft-shortcut-token";

@@ -1068,6 +1068,7 @@ class BrowserSessionsStream {
   private rendererHeld = false;
   private tearingDown = false;
   private preparationUnavailable = false;
+  private preparationUnavailableByAttestation = false;
   private nativeDemandSupported = false;
   private readonly preparationHolds = new Set<() => void>();
   private readonly demandOnly: boolean;
@@ -1330,6 +1331,7 @@ class BrowserSessionsStream {
   start(): void {
     if (this.disposed) return;
     this.preparationUnavailable = false;
+    this.preparationUnavailableByAttestation = false;
     const userId = this.deps.userId();
     this.openedUserId = userId;
     this.emitStatus("connecting", null, null);
@@ -2128,6 +2130,7 @@ class BrowserSessionsStream {
   /** Everything `dispose` releases, minus the one-way `disposed` latch. */
   private notifyPreparationsUnavailable(): void {
     this.preparationUnavailable = true;
+    this.preparationUnavailableByAttestation = false;
     const callbacks = [...this.preparationHolds];
     this.preparationHolds.clear();
     for (const callback of callbacks) callback();
@@ -2167,6 +2170,17 @@ class BrowserSessionsStream {
   private sendClientFrame(frame: BrowserSessionsClientFrame): void {
     if (this.disposed || !this.ownerIsCurrent()) return;
     this.client?.sendClientFrame(frame);
+  }
+
+  /** Live open or held stream, current owner registry row, and a client to speak on. */
+  private canDeliverIdentityAnswer(): boolean {
+    return (
+      !this.disposed &&
+      this.ownerIsCurrent() &&
+      this.client !== null &&
+      this.connectionStatus !== "closed" &&
+      (this.connectionStatus === "open" || this.streamHeld)
+    );
   }
 
   /**
@@ -2249,6 +2263,7 @@ class BrowserSessionsStream {
     if (status === "open" && continuity !== "continued") {
       this.retireRemotePartitionAttach();
       this.preparationUnavailable = false;
+      this.preparationUnavailableByAttestation = false;
       this.remoteDesktopAcceptance = null;
       this.connectionId = randomUUID();
       // A new incarnation has been told nothing yet, so it can ack nothing
@@ -3411,50 +3426,28 @@ class BrowserSessionsStream {
     requestId: string,
     nonce: string,
   ): void {
-    const generation = this.generation;
-    const connectionId = this.connectionId;
-    const current = (): boolean =>
-      !this.disposed &&
-      generation === this.generation &&
-      connectionId === this.connectionId;
-    void this.deps.jar
-      .attestHybridDesktopIdentity({ hostId: this.hostId, nonce })
-      .then((attestation) => {
-        if (!current()) return;
-        if (attestation === null) {
-          this.notifyPreparationsUnavailable();
-          log.warn(
-            "[browser-sessions] this machine holds no hybrid browser identity; the host stays sealed",
-            {
-              hostId: this.hostId,
-            },
-          );
-          return;
-        }
-        this.sendClientFrame({
-          kind: "desktopIdentityHybridAttest",
-          hasBinaryPayload: false,
-          requestId,
-          publicKey: attestation.publicKey,
-          keystoreId: attestation.keystoreId,
-          signature: attestation.signature,
-          jarEligible: attestation.jarEligible,
-          mlDsaPublicKey: attestation.mlDsaPublicKey,
-          mlDsaSignature: attestation.mlDsaSignature,
-        });
-        if (this.openedLocally === true) this.reportDevToolsPort();
-      })
-      .catch((cause: unknown) => {
-        if (!current()) return;
-        this.notifyPreparationsUnavailable();
-        log.warn(
-          "[browser-sessions] the hybrid desktop identity attestation failed",
-          {
-            hostId: this.hostId,
-            error: describeLogError(cause),
-          },
-        );
-      });
+    this.runIdentityChallenge<DesktopHybridIdentityAttestation>({
+      attest: () =>
+        this.deps.jar.attestHybridDesktopIdentity({
+          hostId: this.hostId,
+          nonce,
+        }),
+      toFrame: (attestation) => ({
+        kind: "desktopIdentityHybridAttest",
+        hasBinaryPayload: false,
+        requestId,
+        publicKey: attestation.publicKey,
+        keystoreId: attestation.keystoreId,
+        signature: attestation.signature,
+        jarEligible: attestation.jarEligible,
+        mlDsaPublicKey: attestation.mlDsaPublicKey,
+        mlDsaSignature: attestation.mlDsaSignature,
+      }),
+      missingMessage:
+        "[browser-sessions] this machine holds no hybrid browser identity; the host stays sealed",
+      failureMessage:
+        "[browser-sessions] the hybrid desktop identity attestation failed",
+    });
   }
 
   /**
@@ -3470,42 +3463,73 @@ class BrowserSessionsStream {
    * the encrypted slice to itself.
    */
   private answerIdentityChallenge(requestId: string, nonce: string): void {
+    this.runIdentityChallenge<DesktopIdentityAttestation>({
+      attest: () =>
+        this.deps.jar.attestDesktopIdentity({ hostId: this.hostId, nonce }),
+      toFrame: (attestation) => ({
+        kind: "desktopIdentityAttest",
+        hasBinaryPayload: false,
+        requestId,
+        publicKey: attestation.publicKey,
+        keystoreId: attestation.keystoreId,
+        signature: attestation.signature,
+        jarEligible: attestation.jarEligible,
+      }),
+      missingMessage:
+        "[browser-sessions] this machine holds no browser identity; the host stays sealed",
+      failureMessage:
+        "[browser-sessions] the desktop identity attestation failed",
+    });
+  }
+
+  /** Answer one connection-bound identity challenge and restore attestation-blocked preparation on delivery. */
+  private runIdentityChallenge<T extends DesktopIdentityAttestation>(options: {
+    readonly attest: () => Promise<T | null>;
+    readonly toFrame: (attestation: T) => BrowserSessionsClientFrame;
+    readonly missingMessage: string;
+    readonly failureMessage: string;
+  }): void {
     const generation = this.generation;
     // The challenge belongs to the socket it arrived on. A reconnect while
     // signing gets a challenge of its own, and the host refuses the old answer
     // and drops the new challenge with it, so a stale one is not sent.
     const connectionId = this.connectionId;
+    if (this.disposed || connectionId === null) return;
     const current = (): boolean =>
       !this.disposed &&
       generation === this.generation &&
       connectionId === this.connectionId;
-    void this.deps.jar
-      .attestDesktopIdentity({ hostId: this.hostId, nonce })
+    const markAttestationUnavailable = (): void => {
+      const blockedByAttestation =
+        !this.preparationUnavailable ||
+        this.preparationUnavailableByAttestation;
+      this.notifyPreparationsUnavailable();
+      if (blockedByAttestation && !this.disposed) {
+        this.preparationUnavailableByAttestation = true;
+      }
+    };
+    void options
+      .attest()
       .then((attestation) => {
         if (!current()) return;
         if (attestation === null) {
-          this.notifyPreparationsUnavailable();
-          log.warn(
-            "[browser-sessions] this machine holds no browser identity; the host stays sealed",
-            { hostId: this.hostId },
-          );
+          markAttestationUnavailable();
+          log.warn(options.missingMessage, { hostId: this.hostId });
           return;
         }
-        this.sendClientFrame({
-          kind: "desktopIdentityAttest",
-          hasBinaryPayload: false,
-          requestId,
-          publicKey: attestation.publicKey,
-          keystoreId: attestation.keystoreId,
-          signature: attestation.signature,
-          jarEligible: attestation.jarEligible,
-        });
+        if (!current() || !this.canDeliverIdentityAnswer()) return;
+        this.sendClientFrame(options.toFrame(attestation));
+        if (!current() || !this.canDeliverIdentityAnswer()) return;
+        if (this.preparationUnavailableByAttestation) {
+          this.preparationUnavailable = false;
+          this.preparationUnavailableByAttestation = false;
+        }
         if (this.openedLocally === true) this.reportDevToolsPort();
       })
       .catch((cause: unknown) => {
         if (!current()) return;
-        this.notifyPreparationsUnavailable();
-        log.warn("[browser-sessions] the desktop identity attestation failed", {
+        markAttestationUnavailable();
+        log.warn(options.failureMessage, {
           hostId: this.hostId,
           error: describeLogError(cause),
         });

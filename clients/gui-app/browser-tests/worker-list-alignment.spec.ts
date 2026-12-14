@@ -714,7 +714,7 @@ test.describe("working list on a phone, touch", () => {
     });
     await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
     await page.waitForFunction("window.__lowerDock?.ready === true");
-    const group = page.getByRole("group", { name: "Workers working" });
+    const group = page.locator('[data-worker-list="working"][role="tabpanel"]');
     await expect(group).toBeVisible();
     await expect(page.locator("[data-composer-shell]")).toBeVisible();
     await nextFrames(page, 4);
@@ -851,10 +851,19 @@ function readColours(page: Page) {
       element.remove();
       return colour;
     };
+    const paintedBackground = (start: Element): string => {
+      let current: Element | null = start;
+      while (current !== null) {
+        const bg = getComputedStyle(current).backgroundColor;
+        if (bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)") return bg;
+        current = current.parentElement;
+      }
+      return getComputedStyle(document.documentElement).backgroundColor;
+    };
     const style = getComputedStyle(status);
     return {
       text: style.color,
-      background: style.backgroundColor,
+      background: paintedBackground(status),
       muted: probe("text-muted-foreground"),
       info: probe("text-info-foreground"),
       dark: document.documentElement.classList.contains("dark"),
@@ -1001,7 +1010,7 @@ function statusParts(page: Page) {
 test.describe("the working line in the real dock at 390", () => {
   test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
 
-  test("its words are whole, the dots follow them, the chips may wrap and nothing overflows sideways", async ({
+  test("its words are whole, the dots follow them, there is one chip and nothing overflows sideways", async ({
     page,
   }) => {
     await openDock(page, {});
@@ -1019,7 +1028,15 @@ test.describe("the working line in the real dock at 390", () => {
 
     const chips = page.locator(DOCK_CHIPS);
     const count = await chips.count();
-    expect(count).toBeGreaterThan(2);
+    expect(count).toBe(1);
+    const line = await page
+      .locator('[data-testid="chat-dock-chip-row"]')
+      .boundingBox();
+    const pill = await page
+      .locator('[data-testid="chat-dock-compact-strip"]')
+      .boundingBox();
+    if (line === null || pill === null) throw new Error("no dock line box");
+    expect(line.height).toBeLessThanOrEqual(pill.height + 1);
     for (let index = 0; index < count; index += 1) {
       const box = await chips.nth(index).boundingBox();
       if (box === null) throw new Error("no chip box");
@@ -1073,13 +1090,13 @@ test.describe("the working line in the real dock at 390", () => {
 test.describe("a row too narrow for the words alone", () => {
   test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
 
-  test("cuts them without an ellipsis and leaves the dots visible after them", async ({
+  test("truncates them with an ellipsis and leaves the dots visible after them", async ({
     page,
   }) => {
     await open(page, { tile: 110, doing: "messagingThread" });
     await expect(page.locator(STATUS)).toBeVisible();
     const parts = await statusParts(page);
-    expect(parts.textOverflow).toBe("clip");
+    expect(parts.textOverflow).toBe("ellipsis");
     expect(
       parts.scrollWidth,
       "the words are cut (scrollWidth against clientWidth)",
@@ -1108,10 +1125,19 @@ function dotsReading(page: Page) {
     const dots = node.lastElementChild;
     const dot = dots?.firstElementChild;
     if (dot === null || dot === undefined) throw new Error("no dots");
+    const paintedBackground = (start: Element): string => {
+      let current: Element | null = start;
+      while (current !== null) {
+        const bg = getComputedStyle(current).backgroundColor;
+        if (bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)") return bg;
+        current = current.parentElement;
+      }
+      return getComputedStyle(document.documentElement).backgroundColor;
+    };
     return {
       opacity: Number(getComputedStyle(dot).opacity),
       colour: getComputedStyle(dot).backgroundColor,
-      background: getComputedStyle(node).backgroundColor,
+      background: paintedBackground(node),
     };
   });
 }

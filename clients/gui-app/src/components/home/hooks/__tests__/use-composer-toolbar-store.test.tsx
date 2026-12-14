@@ -1160,7 +1160,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         serviceTier: "priority",
       }),
       false,
-      "profile-b",
+      null,
     );
     expect(result.current.getState().serviceTier).toBe("priority");
     expect(registeredComposerCatalogSelections.at(-1)).toEqual({
@@ -1177,7 +1177,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         profileId: "profile-b",
       }),
       false,
-      "profile-b",
+      null,
     );
   });
 
@@ -1247,7 +1247,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         serviceTier: null,
       }),
       false,
-      "profile-b",
+      null,
     );
 
     failedModelProfiles.delete("profile-b");
@@ -1274,7 +1274,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
         permissionMode: "auto_accept_edits",
       }),
       false,
-      "profile-b",
+      null,
     );
   });
 
@@ -1328,7 +1328,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
           permissionMode: "auto_accept_edits",
         }),
         false,
-        profileId,
+        null,
       );
     },
   );

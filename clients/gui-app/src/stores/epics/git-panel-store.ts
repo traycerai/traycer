@@ -4,6 +4,7 @@ import {
   type GitPanelSelectedRepo,
   defaultEpicState,
   GIT_PANEL_MIGRATION,
+  migrateGitPanelPersistedState,
 } from "./git-panel-persisted";
 export {
   type GitPanelEpicState,
@@ -38,13 +39,19 @@ type GitPanelSectionCollapseKey =
 
 export const GIT_PANEL_PERSIST_KEY = persistKey(STORE_KEYS.gitPanel);
 
-function serializeEpicState(state: GitPanelEpicState): unknown {
+// An edit in a second window that has never seen the task should write
+// only the changed fields, not the defaults of the other controls.
+function serializeEpicState(
+  state: GitPanelEpicState,
+): Partial<GitPanelEpicState> {
   return {
-    selectedRepo: state.selectedRepo,
-    listLayout: state.listLayout,
-    mergeSectionCollapsed: state.mergeSectionCollapsed,
-    stagedSectionCollapsed: state.stagedSectionCollapsed,
-    changesSectionCollapsed: state.changesSectionCollapsed,
+    ...(state.selectedRepo !== null && { selectedRepo: state.selectedRepo }),
+    ...(state.listLayout !== defaultEpicState.listLayout && {
+      listLayout: state.listLayout,
+    }),
+    ...(state.mergeSectionCollapsed && { mergeSectionCollapsed: true }),
+    ...(state.stagedSectionCollapsed && { stagedSectionCollapsed: true }),
+    ...(state.changesSectionCollapsed && { changesSectionCollapsed: true }),
   };
 }
 
@@ -113,6 +120,10 @@ export const useGitPanelStore = create<GitPanelStore>()(
       storage: createJSONStorage(() =>
         migrateOnRead(preferenceStorage, GIT_PANEL_MIGRATION),
       ),
+      merge: (persisted, current) => ({
+        ...current,
+        ...migrateGitPanelPersistedState(persisted),
+      }),
       partialize: (state) => ({
         stateByEpicId: Object.entries(state.stateByEpicId).reduce<
           Record<string, unknown>

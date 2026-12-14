@@ -1127,7 +1127,7 @@ describe("useLandingComposerActions", () => {
             profileId: "profile-home",
           },
           accountChosen: false,
-          profileIdForHistory: "profile-work",
+          historyOverride: { profileId: "profile-work" },
         },
       });
     });

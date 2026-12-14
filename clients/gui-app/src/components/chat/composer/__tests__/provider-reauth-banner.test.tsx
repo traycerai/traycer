@@ -3318,7 +3318,7 @@ describe("<ProviderReauthBanner />", () => {
       ).toBeDefined();
       expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
       fireEvent.click(
-        screen.getByRole("button", { name: "Continue on Terminal account" }),
+        screen.getByRole("button", { name: "Continue with local sign-in" }),
       );
       expect(onContinueOnAmbient).toHaveBeenCalledTimes(1);
 
@@ -3359,7 +3359,7 @@ describe("<ProviderReauthBanner />", () => {
 
       expect(screen.getByText('"Work" is signed out.')).toBeDefined();
       fireEvent.click(
-        screen.getByRole("button", { name: "Continue on Terminal account" }),
+        screen.getByRole("button", { name: "Continue with local sign-in" }),
       );
       expect(onContinueOnAmbient).toHaveBeenCalledTimes(1);
 

@@ -10,7 +10,7 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 /**
  * Hook for probing git.getCapabilities on a running directory.
  * Returns { available, gitVersion, reason, repoMode? } (Q5 lock).
- * Caches for 5 minutes with no retries - capability failures are stable.
+ * Cache a usable root for five minutes. Recheck an unavailable root when it returns.
  */
 export function useGitCapabilitiesQuery(args: {
   readonly hostId: string | null;
@@ -39,7 +39,8 @@ export function useGitCapabilitiesQuery(args: {
     },
     options: {
       enabled: args.enabled && args.hostId !== null,
-      staleTime: 5 * 60 * 1000,
+      staleTime: (query) =>
+        query.state.data?.available === false ? 0 : 5 * 60 * 1000,
       retry: false,
       gcTime: 30 * 60 * 1000,
     },

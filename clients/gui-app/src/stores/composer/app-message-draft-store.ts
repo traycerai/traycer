@@ -1,3 +1,4 @@
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { create } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
@@ -71,16 +72,6 @@ function setRecord(
   });
 }
 
-function paragraphs(text: string): JsonContent[] {
-  return text
-    .split(/\r\n?|\n/)
-    .map((line) =>
-      line.length === 0
-        ? { type: "paragraph" }
-        : { type: "paragraph", content: [{ type: "text", text: line }] },
-    );
-}
-
 /** Puts an app's message into the chat's composer (see the module note). */
 export function insertAppMessageDraft(
   address: ChatDraftAddress,
@@ -98,7 +89,7 @@ export function insertAppMessageDraft(
     .getState()
     .replaceDraft(
       address,
-      appendBlocks(before.content, paragraphs(text)),
+      appendBlocks(before.content, plainTextParagraphs(text)),
       null,
     );
   setRecord(address, {

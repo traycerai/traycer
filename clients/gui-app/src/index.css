@@ -226,7 +226,7 @@
    is what takes `data-pulse` back off. `animation: none` would suppress it and
    leave the attribute set for good, so the chip could never pulse again.
 
-   Two knobs, both read off the animated element so a variant can set them with
+   Knobs, each read off the animated element so a variant can set it with
    one declaration. `--dock-chip-ring-duration` is the decay this ring is
    allowed: 620ms is the value the whole app's timing family tops out at, and a
    longer glow keeps a running animation beside the composer for that much
@@ -240,7 +240,7 @@
    is the one arrival on this strip that is not simply news. */
 @keyframes chat-dock-chip-pulse {
   from {
-    box-shadow: 0 0 0 0
+    box-shadow: var(--dock-chip-ring-inset,) 0 0 0 0
       color-mix(
         in srgb,
         var(--dock-chip-ring-color, var(--color-primary)) 55%,
@@ -248,7 +248,7 @@
       );
   }
   to {
-    box-shadow: 0 0 0 5px transparent;
+    box-shadow: var(--dock-chip-ring-inset,) 0 0 0 5px transparent;
   }
 }
 
@@ -273,6 +273,12 @@
   [data-composer-shell] {
   border-top-left-radius: var(--radius-lg);
   border-top-right-radius: var(--radius-lg);
+}
+
+/* A segment of the joined pill rings inward: the pill clips what lies outside
+   its outline, and a ring outside a segment would land on its neighbours. */
+[data-chat-dock-chip][data-chip-segment] {
+  --dock-chip-ring-inset: inset;
 }
 
 /* The side strip's meter: a running agent's pip breathes. The component sets

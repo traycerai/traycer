@@ -1,5 +1,4 @@
 import { useMemo } from "react";
-import { Monitor } from "lucide-react";
 import {
   backEntry,
   scoreLabelAndId,
@@ -12,7 +11,7 @@ import {
   type RankedRootSearch,
   type RootSearchCandidate,
 } from "@/lib/composer/mentions/root-search-ranking";
-import { MENU_ICON_CLASS } from "@/lib/composer/mentions/mention-entry-display";
+import { hostCategoryIcon } from "@/lib/composer/mentions/mention-entry-display";
 
 export interface MentionHost {
   readonly hostId: string;
@@ -33,6 +32,9 @@ export function useHostMentionEntries(
   return useMemo(() => {
     const inHosts = step.kind === "provider" && step.providerId === "hosts";
     if (step.kind !== "root" && !inHosts) return existing;
+    // The unsearched root list already offers the Hosts category in its place
+    // among the others: the registry builds that row from the host count.
+    if (!inHosts && query.trim().length === 0) return existing;
     const hostEntries: MentionMenuEntry[] = hosts
       .flatMap((host) => {
         const score = scoreLabelAndId(
@@ -49,7 +51,7 @@ export function useHostMentionEntries(
           description: host.hostId,
           searchText: host.hostId,
           disabledReason: null,
-          icon: <Monitor className={MENU_ICON_CLASS} aria-hidden />,
+          icon: hostCategoryIcon(),
           action: {
             kind: "complete",
             mention: {
@@ -88,7 +90,7 @@ export function useHostMentionEntries(
       description: "Hosts",
       searchText: hostEntries.length > 0 ? query : null,
       disabledReason: null,
-      icon: <Monitor className={MENU_ICON_CLASS} aria-hidden />,
+      icon: hostCategoryIcon(),
       action: {
         kind: "navigate",
         step: {
@@ -97,7 +99,7 @@ export function useHostMentionEntries(
           stepId: "root",
           workspacePath: null,
         },
-        clearQuery: query.trim().length > 0 && hostEntries.length === 0,
+        clearQuery: hostEntries.length === 0,
       },
       updatedAt: null,
       archived: false,
@@ -105,7 +107,6 @@ export function useHostMentionEntries(
       preview: null,
     };
     const categoryMatches =
-      query.trim().length === 0 ||
       hostEntries.length > 0 ||
       scoreLabelAndId("Hosts", "hosts", query.trim().toLowerCase()) !== null;
     const candidates: RootSearchCandidate[] =
@@ -119,11 +120,6 @@ export function useHostMentionEntries(
               pickedAt: null,
             },
           ];
-    if (query.trim().length === 0)
-      return {
-        entries: [...candidates.map(({ entry }) => entry), ...existing.entries],
-        matchedCount: null,
-      };
     const ranked = rankRootSearchEntries(
       [...(existing.candidates ?? []), ...candidates],
       rootRankingQuery(query),

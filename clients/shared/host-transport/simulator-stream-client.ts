@@ -1,5 +1,9 @@
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import type { OpenViewBinding } from "@traycer/protocol/host/open-view";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
+  simulatorStreamServerFrameSchemaV11,
+  SIMULATOR_STREAM_FRAME_MINOR,
   simulatorStreamServerFrameSchemaV10,
   type SimulatorStreamClientFrame,
   type SimulatorStreamOpenRequest,
@@ -28,6 +32,7 @@ export interface SimulatorStreamCallbacks {
 }
 
 export type SimulatorStreamClientOptions = SimulatorStreamOpenRequest & {
+  readonly opening?: { binding: OpenViewBinding; canAct: () => boolean };
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
   readonly callbacks: SimulatorStreamCallbacks;
 };
@@ -39,20 +44,33 @@ export type SimulatorStreamClientOptions = SimulatorStreamOpenRequest & {
  * session through it; a transport drop re-declares the subscription like any
  * other stream.
  *
- * Served on the `@1.0` line only, whose server frames this parses with
- * `simulatorStreamServerFrameSchemaV10`; a later minor moves that pin
- * (`protocol/README.md`, "Opening a new minor on a stream").
+ * Bound viewers pin the provenance-aware line. Ordinary viewers negotiate
+ * independently and continue to parse released 1.0 frames.
  */
 export class SimulatorStreamClient {
   private readonly session: IStreamSession;
   private readonly callbacks: SimulatorStreamCallbacks;
   private closed: boolean;
+  private readonly canAct: (() => boolean) | undefined;
+  private inputGeneration = 0;
 
   constructor(options: SimulatorStreamClientOptions) {
-    const { wsStreamClient, callbacks, ...openRequest } = options;
+    const { wsStreamClient, callbacks, opening, ...openRequest } = options;
     this.callbacks = callbacks;
+    this.canAct = opening?.canAct;
     this.closed = false;
-    this.session = wsStreamClient.subscribe("simulator.stream", openRequest);
+    if (opening === undefined) {
+      this.session = wsStreamClient.subscribe("simulator.stream", openRequest);
+    } else {
+      if (wsStreamClient.subscribeAtVersion === undefined)
+        throw new Error("This connection cannot bind the viewer.");
+      const params = { ...openRequest, opening: opening.binding };
+      this.session = wsStreamClient.subscribeAtVersion(
+        "simulator.stream",
+        { major: 1, minor: SIMULATOR_STREAM_FRAME_MINOR },
+        params,
+      );
+    }
     this.session.onServerFrame((envelope, binaryPayload) => {
       this.handleServerFrame(envelope, binaryPayload);
     });
@@ -68,6 +86,21 @@ export class SimulatorStreamClient {
    */
   sendClientFrame(frame: SimulatorStreamClientFrame): void {
     if (this.closed) return;
+    if (
+      this.canAct !== undefined &&
+      frame.kind !== "preferMjpeg" &&
+      frame.kind !== "requestKeyframe"
+    ) {
+      if (!this.canAct()) return;
+      const generation = this.inputGeneration;
+      guardHostDispatch(
+        frame,
+        () =>
+          generation === this.inputGeneration &&
+          !this.closed &&
+          this.canAct?.() === true,
+      );
+    }
     this.session.sendClientFrame(frame, null);
   }
 
@@ -81,8 +114,32 @@ export class SimulatorStreamClient {
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    const parsed = simulatorStreamServerFrameSchemaV10.safeParse(envelope);
+    if (this.closed) return;
+    const version = this.session.getNegotiatedSchemaVersion();
+    const sourced =
+      version?.major === 1 && version.minor >= SIMULATOR_STREAM_FRAME_MINOR;
+    if (
+      this.canAct !== undefined &&
+      (!sourced ||
+        version.minor !== SIMULATOR_STREAM_FRAME_MINOR ||
+        envelope.hasBinaryPayload !== (binaryPayload !== null))
+    ) {
+      this.callbacks.onServerFrame(
+        { kind: "frameInvalidated", hasBinaryPayload: false },
+        null,
+      );
+      return;
+    }
+    const schema = sourced
+      ? simulatorStreamServerFrameSchemaV11
+      : simulatorStreamServerFrameSchemaV10;
+    const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
+      if (this.canAct !== undefined)
+        this.callbacks.onServerFrame(
+          { kind: "frameInvalidated", hasBinaryPayload: false },
+          null,
+        );
       const issuePaths = parsed.error.issues
         .map((issue) =>
           issue.path.length > 0 ? issue.path.join(".") : "(root)",
@@ -93,6 +150,13 @@ export class SimulatorStreamClient {
       );
       return;
     }
-    this.callbacks.onServerFrame(parsed.data, binaryPayload);
+    const frame = parsed.data;
+    if (
+      frame.kind === "frameInvalidated" ||
+      frame.kind === "streamConfig" ||
+      (frame.kind === "inputState" && !frame.connected)
+    )
+      this.inputGeneration++;
+    this.callbacks.onServerFrame(frame, binaryPayload);
   }
 }
