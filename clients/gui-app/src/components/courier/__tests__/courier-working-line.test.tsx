@@ -391,6 +391,7 @@ describe("CourierWorkingLine", () => {
     it("close on Escape pressed on the chip itself", () => {
       render(line({ doing: "thinking", working: true, count: 2, failed: 0 }));
       const chip = screen.getByRole("button", { name: "2 working" });
+      chip.focus();
       fireEvent.click(chip);
 
       fireEvent.keyDown(chip, { key: "Escape" });

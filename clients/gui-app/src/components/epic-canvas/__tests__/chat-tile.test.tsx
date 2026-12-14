@@ -11317,7 +11317,7 @@ describe("<ChatTile />", () => {
     expect(screen.queryByText("Assistant turn")).toBeNull();
     // A bot's conversation says its turn is running on the working line above
     // the message box, whose verb and timer move, so its test id is asserted.
-    expect(screen.getByTestId("courier-working-line")).not.toBeNull();
+    expect(screen.getByTestId("courier-working-status")).not.toBeNull();
 
     const stopButton = screen.getByRole("button", { name: "Stop" });
     expect(stopButton).toBe(screen.getByTestId("chat-stop-button"));

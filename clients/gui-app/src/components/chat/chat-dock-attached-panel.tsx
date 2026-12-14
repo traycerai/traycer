@@ -36,12 +36,12 @@ import {
 import { cn } from "@/lib/utils";
 
 /**
- * The node an OPEN pill's actions are portalled into: a slim bar at the
+ * The node an OPEN segment's actions are portalled into: a slim bar at the
  * top right of the open list, under the pill.
  *
  * "Review all / Undo all" and "Stop all" stand there rather than in the
- * panel's own header, which an attached panel drops (its pill is its
- * header). A portal rather than a prop because the
+ * panel's own header, which an attached panel drops (the pill's segment is
+ * its header). A portal rather than a prop because the
  * actions are made of the panel's own state - pending mutations, gates,
  * confirm dialogs - and lifting them into the slot would mean lifting all of
  * that with them, or duplicating it.

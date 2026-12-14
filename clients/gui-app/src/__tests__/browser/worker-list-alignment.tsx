@@ -244,7 +244,7 @@ export function WorkerListAlignmentFixture(): ReactNode {
     >
       <EpicSessionContext value={SESSION}>
         <TabHostContext value={HOST_ID}>
-          <div className="flex h-safe-dvh w-full flex-col justify-end bg-background text-foreground">
+          <div className="flex h-safe-dvh w-full flex-col justify-end bg-canvas text-foreground">
             <div
               data-testid="wla-tile"
               className="flex flex-wrap items-center gap-1 px-2 pb-2"
