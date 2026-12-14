@@ -24,6 +24,11 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   callEnvironmentIdOf,
@@ -820,7 +825,18 @@ export interface UseHostMutationOptions<
   readonly dispatchSignalFor?:
     | ((variables: TVariables) => AbortSignal | undefined)
     | null;
+  /** A verified authority held until the request leaves the queue and settles. */
+  readonly admitDispatch?: HostDispatchAdmissionFor<TVariables> | undefined;
 }
+
+export interface HostDispatchAdmission {
+  readonly signal: AbortSignal;
+  readonly release: () => void;
+}
+
+export type HostDispatchAdmissionFor<TVariables> = (
+  variables: TVariables,
+) => Promise<HostDispatchAdmission>;
 
 type FollowSettingsSave<
   Registry extends VersionedRpcRegistry,
@@ -984,9 +1000,19 @@ function dispatchOnPress<
     const requirement = args.requiredHostMethodVersion?.(variables) ?? null;
     const idempotencyKey = args.idempotencyKey?.(variables) ?? null;
     // A keyed dispatch carries both retry identity and version floor.
-    const dispatch = (): Promise<ResponseOfMethod<Registry, Method>> => {
+    const dispatchWithAdmission = (
+      admission: AbortSignal | undefined,
+    ): Promise<ResponseOfMethod<Registry, Method>> => {
       const signal = args.signalFor?.(variables) ?? undefined;
-      const dispatchSignal = args.dispatchSignalFor?.(variables) ?? undefined;
+      const queued = args.dispatchSignalFor?.(variables) ?? undefined;
+      let dispatchSignal = queued ?? admission;
+      if (queued !== undefined && admission !== undefined) {
+        dispatchSignal = guardHostDispatch(
+          anyAbortSignal([queued, admission]),
+          () =>
+            hostDispatchIsCurrent(queued) && hostDispatchIsCurrent(admission),
+        );
+      }
       signal?.throwIfAborted();
       if (idempotencyKey !== null || dispatchSignal !== undefined) {
         return client.requestWithOptions(args.method, params, {
@@ -1012,6 +1038,21 @@ function dispatchOnPress<
         ? client.request(args.method, params)
         : client.requestWithSignal(args.method, params, signal);
     };
+    const admitDispatch = args.admitDispatch;
+    const dispatch =
+      admitDispatch === undefined
+        ? () => dispatchWithAdmission(undefined)
+        : async () => {
+            const admission = await admitDispatch(variables);
+            try {
+              admission.signal.throwIfAborted();
+              const response = await dispatchWithAdmission(admission.signal);
+              admission.signal.throwIfAborted();
+              return response;
+            } finally {
+              admission.release();
+            }
+          };
     const mapDispatchError = args.mapDispatchError;
     // `.catch` directly on the dispatch, never chained after a `.then`: a
     // catch downstream of a success arm also catches what that arm throws,

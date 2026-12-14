@@ -137,7 +137,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  * either `hostId:` below and it reddens; that is the only guard there is.
  */
 export function useScopedHostBinding(
-  scope: HostScope,
+  scope: Pick<HostScope, "status" | "client" | "hostId">,
 ): HostRuntimeBinding<HostRpcRegistry> | null {
   const realBinding = useHostBinding();
   return useMemo(() => {

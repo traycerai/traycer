@@ -1386,12 +1386,13 @@ export function mountSignedInTeamPage(
 export function mountVerifiedTeamProvidersPage(
   source: ConfigurationSource,
   handlers: MockHandlerMap<HostRpcRegistry>,
+  negotiated: Readonly<Record<string, { major: number; minor: number }>> | null = null,
 ): TeamPageHarness {
   return buildVerifiedTeamProvidersPage(
     {
       source,
       handlers,
-      negotiated: null,
+      negotiated,
       withPool: false,
       boundarySection: null,
       boundaryTarget: null,
@@ -2150,16 +2151,29 @@ class TeamPageHostDirectory extends HostDirectoryService {
   private readonly withPool: boolean;
 
   override list(): Promise<readonly HostDirectoryEntry[]> {
-    return Promise.resolve([mockLocalHostEntry, mockRemoteHostEntry]);
+    return Promise.resolve([
+      mockLocalHostEntry,
+      mockRemoteHostEntry,
+      ...environmentProviderHostEntries,
+    ]);
   }
 
   override findById(hostId: string): HostDirectoryEntry | null {
     if (hostId === mockLocalHostEntry.hostId) return mockLocalHostEntry;
     if (hostId === mockRemoteHostEntry.hostId) return mockRemoteHostEntry;
+    const providerHost = environmentProviderHostEntries.find(
+      (entry) => entry.hostId === hostId,
+    );
+    if (providerHost !== undefined) return providerHost;
     if (this.withPool && hostId === poolEntry.hostId) return poolEntry;
     return null;
   }
 }
+
+const environmentProviderHostEntries: readonly HostDirectoryEntry[] = [
+  { ...mockRemoteHostEntry, hostId: "host-a", label: "Traycer test host A" },
+  { ...mockRemoteHostEntry, hostId: "host-b", label: "Traycer test host B" },
+];
 
 export function authnAnswer(
   status: number,

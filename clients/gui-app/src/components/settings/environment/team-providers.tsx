@@ -15,7 +15,11 @@ import {
   type CloudProviderKeyScope,
 } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { CloudProviderApiKeySection } from "./cloud-provider-api-key-section";
-import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderId,
+  ProviderProfile,
+} from "@traycer/protocol/host/provider-schemas";
+import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type {
   EnvironmentOs,
   EnvironmentSecret,
@@ -25,14 +29,18 @@ import type {
   EnvironmentPlan,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import { providerSupportsManagedProfiles } from "@/components/settings/panels/provider-settings-tabs";
 import { SettingsMasterSelect } from "@/components/settings/settings-master-detail";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
-import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
-  useTeamViewingHost,
+  useTeamViewingHostWithInventoryRetention,
   type TeamViewingHost,
 } from "@/hooks/environment/team/use-team-viewing-host";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import {
+  PersonalProviderProfileLogin,
+  type PersonalProfileLoginRequest,
+} from "./personal-provider-profile-login";
 import { Tabs, TabsList, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
@@ -68,12 +76,14 @@ import { ConfigurationProfiles } from "./team-configuration-profiles";
 import {
   TeamProviderRecordsContext,
   useTeamProviderRecordsRead,
+  type TeamProviderRecords,
 } from "./team-provider-records";
 import { TeamSyncedProviderProfiles } from "./team-synced-provider-profiles";
 import {
   accountProfileRows,
   answeredProfileRecords,
   type AnsweredProfileRecords,
+  type AccountProfileRow,
 } from "./account-profile-rows";
 import { ProviderRowDetails } from "@/components/settings/details/provider-row-details";
 import {
@@ -85,9 +95,26 @@ import { ConfigurationReadFailed } from "./team-read-failed";
 import { PROVIDER_ENV_TAB_SUBTITLE } from "@/components/settings/panels/provider-env-subtitle";
 import {
   canManageTeamProviderAccounts,
+  mayChangeConfiguration,
   useConfigurationIsPersonal,
   useConfigurationSource,
+  type ConfigurationSource,
 } from "./configuration-source";
+import {
+  EnvironmentLocalSignInDialog,
+  EnvironmentLocalSignIns,
+  type EnvironmentAccountDropdown,
+} from "./environment-local-sign-ins";
+import {
+  computerProviderState,
+  environmentLocalSignInStatus,
+  environmentProviderAccounts,
+} from "./environment-provider-accounts";
+import {
+  OFFLINE_REPORT_CACHE_MS,
+  useEnvironmentProviderComputers,
+  type EnvironmentProviderComputer,
+} from "./use-environment-provider-computers";
 
 type RailClass = "configured" | "unconfigured" | "unknown";
 
@@ -106,6 +133,7 @@ interface TeamSignInRequest {
 
 function useTeamSignInIntent(
   scope: TeamViewingHost,
+  personal: boolean,
   onIntent: (request: TeamSignInRequest) => void,
 ): void {
   const harnessId = useProvidersFocusStore((state) => state.focusHarnessId);
@@ -123,7 +151,11 @@ function useTeamSignInIntent(
       providerId === null
     )
       return;
-    if (viewedHostId !== hostId) {
+    if (
+      !personal &&
+      profileId !== AMBIENT_PROFILE_ID_SENTINEL &&
+      viewedHostId !== hostId
+    ) {
       if (scope.canSelectHost(hostId)) scope.selectHost(hostId);
       return;
     }
@@ -135,6 +167,7 @@ function useTeamSignInIntent(
     profileId,
     hostId,
     providerId,
+    personal,
     viewedHostId,
     scope,
     onIntent,
@@ -149,20 +182,26 @@ export function TeamProviders(): ReactNode {
   const keyQuery = useCloudProviderApiKeyQuery(keyScope);
   const query = useConfigurationProviderItemsQuery();
   const read = useBoundedRead(query);
-  const scope = useTeamViewingHost();
+  const scope = useTeamViewingHostWithInventoryRetention(
+    OFFLINE_REPORT_CACHE_MS,
+  );
   const records = useTeamProviderRecordsRead();
-  const catalog = useProvidersListForClient(scope.client, {
-    enabled: scope.client !== null,
-    subscribed: true,
-  });
-  const plansQuery = useConfigurationPlansQuery();
-  const secretsQuery = useEnvironmentSecretsQuery(useHostClient());
+  const computers = useEnvironmentProviderComputers(
+    scope.hosts,
+    keyScope,
+    personal,
+  );
+  const canEditLocalSignIns =
+    source.kind === "pool" && mayChangeConfiguration(source.effectiveRole);
   const items = query.data ?? [];
   const [providerId, setProviderId] = useState<ProviderId>("claude-code");
   const [activeTab, setActiveTab] = useState("plans");
   const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
     null,
   );
+  const [personalLogin, setPersonalLogin] =
+    useState<PersonalProfileLoginRequest | null>(null);
+  const [personalFocus, setPersonalFocus] = useState<string | null>(null);
   const [os, setOs] = useState<EnvironmentOs>("any");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const writes = useConfigurationItemWrites(query, (result) =>
@@ -174,23 +213,27 @@ export function TeamProviders(): ReactNode {
       setUserPicked(true);
       setProviderId(request.providerId);
       setActiveTab("plans");
-      setSignInRequest(canSignIn ? request : null);
+      if (personal && request.profileId !== AMBIENT_PROFILE_ID_SENTINEL) {
+        if (canEditLocalSignIns) setPersonalLogin(request);
+        return;
+      }
+      const allowed =
+        request.profileId === AMBIENT_PROFILE_ID_SENTINEL
+          ? canEditLocalSignIns
+          : canSignIn;
+      setSignInRequest(allowed ? request : null);
     },
-    [canSignIn],
+    [canSignIn, canEditLocalSignIns, personal],
   );
-  useTeamSignInIntent(scope, onSignInIntent);
+  useTeamSignInIntent(scope, personal, onSignInIntent);
   const [seenRailKey, setSeenRailKey] = useState<string | null>(null);
+  const answeredRecords = answeredProfileRecords(keyQuery);
   const listing = accountProfileListing({
     items: query.data,
-    records: answeredProfileRecords(keyQuery),
+    records: answeredRecords,
     personal,
   });
-  const rows = providerRailRows({
-    items: listing.railItems,
-    plans: plansQuery.data?.plans ?? null,
-    secrets: secretsQuery.data?.secrets ?? null,
-    keyRecords: keyQuery.isError ? null : (keyQuery.data ?? null),
-  });
+  const rows = useProviderRailRows(listing.railItems, keyQuery, computers);
   const railKey = rows
     .map((row) => `${row.providerId}:${row.railClass}`)
     .join("|");
@@ -215,32 +258,60 @@ export function TeamProviders(): ReactNode {
     setUserPicked(true);
     setProviderId(next);
     setActiveTab("plans");
+    setSignInRequest(null);
+    setPersonalLogin(null);
+    setPersonalFocus(null);
   };
   useProvidersDeepLinkSelection({
     providerId,
     userPicked,
     selectProvider,
     scope,
+    personal,
   });
   const harness = providerIdToGuiHarnessId(providerId);
-  const profiles = listing.rows.filter(
-    (item) =>
+  const profileRows = listing.rows.filter(
+    ({ item }) =>
       configurationProfileValueSchema.parse(item.value).harnessId === harness,
   );
-  const savedPacks = items.filter((item) => item.kind === "pack_policy");
-  const packId =
-    catalog.data?.providers.find(
-      (provider) => provider.providerId === providerId,
-    )?.packId ?? null;
-  const packs = savedPacks.filter(
-    (item) => packId === null || item.key === packId,
+  const profileRowsById = environmentProfileRowIds(
+    profileRows,
+    records,
+    answeredRecords.list,
+    providerId,
   );
-  const packIds = [
-    ...new Set([
-      ...packs.map((item) => item.key),
-      ...(packId === null ? [] : [packId]),
-    ]),
-  ];
+  const accounts = environmentProviderAccounts(
+    computers,
+    providerId,
+    profileRowsById,
+  );
+  const personalFocusKey =
+    personalFocus === null
+      ? null
+      : (profileRowsById.get(personalFocus) ?? `${harness}:${personalFocus}`);
+  const requestLocalSignIn = (hostId: string): void =>
+    setSignInRequest({
+      providerId,
+      profileId: AMBIENT_PROFILE_ID_SENTINEL,
+      hostId,
+    });
+  const localSignIns = {
+    rows: accounts.localSignIns,
+    canEdit: canEditLocalSignIns,
+    onSignIn: requestLocalSignIn,
+  };
+  const accountDropdown = {
+    accountDetails: accounts.profileDetails,
+    localSignIns: <EnvironmentLocalSignIns {...localSignIns} inMenu />,
+    standaloneLocalSignIns: (
+      <EnvironmentLocalSignIns {...localSignIns} inMenu={false} />
+    ),
+  };
+  const viewingComputer =
+    computers.find(
+      (computer) => computer.hostId === scope.viewingHost?.hostId,
+    ) ?? null;
+  const { packs, packIds } = providerPacks(items, viewingComputer, providerId);
   return (
     <TeamProviderRecordsContext.Provider value={records}>
       <TeamProvidersView
@@ -263,21 +334,117 @@ export function TeamProviders(): ReactNode {
           focus.clearFocusTab();
           selectProvider(next);
         }}
-        profiles={profiles}
+        profiles={profileRows.map(({ item }) => item)}
+        accounts={accountDropdown}
+        personalFocusKey={personalFocusKey}
+        onPersonalProfileSignIn={
+          personal &&
+          canEditLocalSignIns &&
+          providerSupportsManagedProfiles(providerId)
+            ? (profileId) =>
+                setPersonalLogin({ providerId, profileId, hostId: null })
+            : undefined
+        }
+        viewingComputer={viewingComputer}
         packIds={packIds}
         packs={packs}
         items={items}
         writes={writes}
         harness={harness}
         onOutcome={(result) => setIssue(configurationWriteIssue(result))}
-        signInRequest={signInRequest}
+        signInRequest={
+          signInRequest?.profileId === AMBIENT_PROFILE_ID_SENTINEL
+            ? null
+            : signInRequest
+        }
         onSignInHandled={() => setSignInRequest(null)}
         onSignInProfile={(profileId, hostId) =>
           setSignInRequest({ providerId, profileId, hostId })
         }
       />
+      <ProviderSignInDialogs
+        computers={computers}
+        source={source}
+        personal={personal}
+        canEdit={canEditLocalSignIns}
+        signInRequest={signInRequest}
+        personalLogin={personalLogin}
+        profileRowsById={profileRowsById}
+        onCloseLocal={() => setSignInRequest(null)}
+        onClosePersonal={() => setPersonalLogin(null)}
+        onAddAsNew={(hostId) =>
+          setPersonalLogin({ providerId, profileId: null, hostId })
+        }
+        onSignedIn={(profileId) => {
+          setPersonalFocus(profileId);
+          setPersonalLogin(null);
+          void query.refetch();
+          void keyQuery.refetch();
+        }}
+      />
     </TeamProviderRecordsContext.Provider>
   );
+}
+
+function ProviderSignInDialogs(props: {
+  readonly computers: readonly EnvironmentProviderComputer[];
+  readonly source: ConfigurationSource;
+  readonly personal: boolean;
+  readonly canEdit: boolean;
+  readonly signInRequest: TeamSignInRequest | null;
+  readonly personalLogin: PersonalProfileLoginRequest | null;
+  readonly profileRowsById: ReadonlyMap<string, string>;
+  readonly onCloseLocal: () => void;
+  readonly onClosePersonal: () => void;
+  readonly onAddAsNew: (hostId: string) => void;
+  readonly onSignedIn: (profileId: string) => void;
+}): ReactNode {
+  const { computers, source, personal, canEdit, signInRequest, personalLogin } =
+    props;
+  if (!canEdit) return null;
+  return (
+    <>
+      {signInRequest?.profileId === AMBIENT_PROFILE_ID_SENTINEL ? (
+        <EnvironmentLocalSignInDialog
+          key={`${signInRequest.hostId}:${signInRequest.providerId}`}
+          computers={computers}
+          request={signInRequest}
+          onClose={props.onCloseLocal}
+        />
+      ) : null}
+      {personal && source.kind === "pool" && personalLogin !== null ? (
+        <PersonalProviderProfileLogin
+          key={`${personalLogin.providerId}:${personalLogin.profileId}:${personalLogin.hostId}`}
+          computers={computers}
+          request={personalLogin}
+          environmentId={source.environmentId}
+          profileRowsById={props.profileRowsById}
+          onClose={props.onClosePersonal}
+          onAddAsNew={props.onAddAsNew}
+          onSignedIn={props.onSignedIn}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function providerPacks(
+  items: readonly ConfigurationItem[],
+  viewingComputer: EnvironmentProviderComputer | null,
+  providerId: ProviderId,
+): {
+  readonly packs: readonly ConfigurationItem[];
+  readonly packIds: readonly string[];
+} {
+  const packId =
+    computerProviderState(viewingComputer, providerId)?.packId ?? null;
+  const packs = items.filter(
+    (item) =>
+      item.kind === "pack_policy" && (packId === null || item.key === packId),
+  );
+  const packIds = new Set(packs.map((item) => item.key));
+  if (packId !== null) packIds.add(packId);
+  return { packs, packIds: [...packIds] };
 }
 
 /**
@@ -289,6 +456,7 @@ function useProvidersDeepLinkSelection(input: {
   readonly userPicked: boolean;
   readonly selectProvider: (providerId: ProviderId) => void;
   readonly scope: TeamViewingHost;
+  readonly personal: boolean;
 }): void {
   const focusHarnessId = useProvidersFocusStore((s) => s.focusHarnessId);
   const focused =
@@ -305,7 +473,9 @@ function useProvidersDeepLinkSelection(input: {
       focus.focusProfileId !== null &&
       target !== null &&
       providerCliIdForHarness(focusHarnessId) !== null &&
-      (!input.scope.hosts.isFetchedAfterMount ||
+      (input.personal ||
+        focus.focusProfileId === AMBIENT_PROFILE_ID_SENTINEL ||
+        !input.scope.hosts.isFetchedAfterMount ||
         input.scope.hosts.isFetching ||
         input.scope.viewingHost?.hostId === target ||
         input.scope.canSelectHost(target))
@@ -313,7 +483,7 @@ function useProvidersDeepLinkSelection(input: {
       return;
     focus.clearFocusHarnessId();
     focus.clearFocusTab();
-  }, [focusHarnessId, input.scope]);
+  }, [focusHarnessId, input.scope, input.personal]);
 }
 
 function TeamProvidersView(props: {
@@ -339,6 +509,12 @@ function TeamProvidersView(props: {
   readonly rows: readonly ProviderRailRow[];
   readonly onSelect: (providerId: ProviderId) => void;
   readonly profiles: readonly ConfigurationItem[];
+  readonly accounts: EnvironmentAccountDropdown;
+  readonly personalFocusKey: string | null;
+  readonly onPersonalProfileSignIn:
+    | ((profileId: string | null) => void)
+    | undefined;
+  readonly viewingComputer: EnvironmentProviderComputer | null;
   readonly packIds: readonly string[];
   readonly packs: readonly ConfigurationItem[];
   readonly items: readonly ConfigurationItem[];
@@ -429,6 +605,7 @@ function TeamProvidersView(props: {
                 {source.kind === "pool" && source.configuration === "team" ? (
                   <TeamSyncedProviderProfiles
                     providerId={providerId}
+                    accounts={props.accounts}
                     signInRequest={
                       props.signInRequest?.providerId === providerId
                         ? props.signInRequest
@@ -440,14 +617,19 @@ function TeamProvidersView(props: {
                       <ConfigurationProfiles
                         providerLabel={providerDisplayName(providerId)}
                         profiles={profiles}
+                        accounts={props.accounts}
                         onOutcome={onOutcome}
                       />
                     }
                   />
                 ) : (
                   <ConfigurationProfiles
+                    key={props.personalFocusKey ?? undefined}
                     providerLabel={providerDisplayName(providerId)}
                     profiles={profiles}
+                    accounts={props.accounts}
+                    focusProfileKey={props.personalFocusKey}
+                    onProfileSignIn={props.onPersonalProfileSignIn}
                     onOutcome={onOutcome}
                   />
                 )}
@@ -463,6 +645,7 @@ function TeamProvidersView(props: {
                 )}
                 <TeamProviderLiveFacts
                   providerId={providerId}
+                  computer={props.viewingComputer}
                   onSignInProfile={props.onSignInProfile}
                 />
               </TabsContent>
@@ -580,7 +763,7 @@ function accountProfileListing(input: {
   readonly records: AnsweredProfileRecords;
   readonly personal: boolean;
 }): {
-  readonly rows: readonly ConfigurationItem[];
+  readonly rows: readonly AccountProfileRow<ConfigurationItem>[];
   /** Undefined until the items read answers, as the rail reads it. */
   readonly railItems: readonly ConfigurationItem[] | undefined;
   readonly waiting: boolean;
@@ -588,11 +771,75 @@ function accountProfileListing(input: {
 } {
   if (input.items === undefined)
     return { rows: [], railItems: undefined, waiting: false, ready: false };
-  const rows = accountProfileRows(input.items, input.records.list).map(
-    (row) => row.item,
-  );
+  const rows = accountProfileRows(input.items, input.records.list);
   const waiting = input.personal && input.records.waiting;
-  return { rows, railItems: rows, waiting, ready: !waiting };
+  return {
+    rows,
+    railItems: rows.map(({ item }) => item),
+    waiting,
+    ready: !waiting,
+  };
+}
+
+function environmentProfileRowIds(
+  rows: readonly AccountProfileRow<ConfigurationItem>[],
+  renderedRecords: TeamProviderRecords | null,
+  records: AnsweredProfileRecords["list"],
+  providerId: ProviderId,
+): ReadonlyMap<string, string> {
+  const byId = new Map<string, string>();
+  if (
+    renderedRecords?.readPending === true ||
+    renderedRecords?.readFailed === true
+  )
+    return byId;
+  if (renderedRecords === null) {
+    for (const row of rows) {
+      for (const id of row.profileIds) byId.set(id, row.item.key);
+    }
+  }
+  const profiles =
+    (renderedRecords ?? records)?.providers.find(
+      (row) => row.providerId === providerId,
+    )?.profiles ?? [];
+  for (const profile of profiles) {
+    const ids = environmentProfileIds(profile, records, providerId);
+    const displayRow =
+      renderedRecords === null
+        ? ids.map((id) => byId.get(id)).find((key) => key !== undefined)
+        : profile.profileId;
+    if (displayRow === undefined) continue;
+    for (const id of ids) byId.set(id, displayRow);
+  }
+  return byId;
+}
+
+function environmentProfileIds(
+  profile: ProviderProfile,
+  records: AnsweredProfileRecords["list"],
+  providerId: ProviderId,
+): readonly string[] {
+  const ids = [profile.profileId, ...(profile.aliases ?? [])];
+  for (const alias of records?.accountAliases ?? []) {
+    if (
+      alias.providerId === providerId &&
+      alias.profileId === profile.profileId
+    )
+      ids.push(alias.oldProfileId);
+  }
+  return ids;
+}
+
+function useProviderRailRows(
+  items: readonly ConfigurationItem[] | undefined,
+  keyQuery: UseQueryResult<EnvironmentProfileRecords, HostRpcError>,
+  computers: readonly EnvironmentProviderComputer[],
+): readonly ProviderRailRow[] {
+  const plans = useConfigurationPlansQuery().data?.plans ?? null;
+  const secrets =
+    useEnvironmentSecretsQuery(useHostClient()).data?.secrets ?? null;
+  const keyRecords = keyQuery.isError ? null : (keyQuery.data ?? null);
+  return providerRailRows({ items, plans, secrets, keyRecords, computers });
 }
 
 function providerRailRows(input: {
@@ -600,6 +847,7 @@ function providerRailRows(input: {
   readonly items: readonly ConfigurationItem[] | undefined;
   readonly plans: readonly EnvironmentPlan[] | null;
   readonly secrets: readonly EnvironmentSecret[] | null;
+  readonly computers: readonly EnvironmentProviderComputer[];
 }): readonly ProviderRailRow[] {
   return ORDERED_PROVIDERS.map((provider) => {
     const count =
@@ -648,11 +896,18 @@ function providerRailRows(input: {
         secrets: input.secrets,
       });
     }
+    const localStatus =
+      count === 0 && word !== "key" && !linkedPlan
+        ? environmentLocalSignInStatus(input.computers, provider.providerId)
+        : null;
     return {
       providerId: provider.providerId,
       harnessId: provider.harnessId,
-      railClass: providerRailClass(standing),
-      subtitle: word === "key" ? "key" : null,
+      railClass:
+        localStatus === "local sign-in"
+          ? "configured"
+          : providerRailClass(standing),
+      subtitle: word === "key" ? "key" : localStatus,
     };
   });
 }

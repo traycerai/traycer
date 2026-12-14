@@ -401,9 +401,9 @@ describe("Settings profile pin", () => {
       methods: [],
     });
     await waitFor(() => {
-      expect(
-        screen.getAllByText("Local sign-in on North desk"),
-      ).toHaveLength(2);
+      expect(screen.getAllByText("Local sign-in on North desk")).toHaveLength(
+        2,
+      );
     });
     expect(triggerName()).toBe("OpenCode profile: Work");
     expect(
@@ -432,7 +432,9 @@ describe("Settings profile pin", () => {
       methods: [],
     });
     await waitFor(() => {
-      expect(screen.getAllByText("Local sign-in on this computer")).toHaveLength(2);
+      expect(
+        screen.getAllByText("Local sign-in on this computer"),
+      ).toHaveLength(2);
     });
     expect(screen.queryByText(/North desk/)).toBeNull();
   });
@@ -460,7 +462,9 @@ describe("Settings profile pin", () => {
     await screen.findByRole("button", {
       name: "OpenCode profile: Local sign-in on this computer",
     });
-    expect(screen.getAllByText("Local sign-in on this computer")).toHaveLength(2);
+    expect(screen.getAllByText("Local sign-in on this computer")).toHaveLength(
+      2,
+    );
   });
 
   it("one other name asks for a pick and the current name is pressed", async () => {

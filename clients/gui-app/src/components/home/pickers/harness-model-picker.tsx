@@ -607,7 +607,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // through `useHostClient()` instead would bind the retry to whatever host
   // the surrounding tree happens to provide - a different host than the row
   // the user clicked.
-  const ensurePack = useProvidersEnsurePackForClient(runTargetClient);
+  const ensurePack = useProvidersEnsurePackForClient(
+    runTargetClient,
+    undefined,
+  );
   const ensurePackMutate = ensurePack.mutate;
   // A real user gesture on a failed provider tab. This is the ONLY caller, and
   // it must stay that way: reaching the host through `providers.ensurePack` is

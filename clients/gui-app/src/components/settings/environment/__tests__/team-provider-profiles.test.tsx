@@ -10,6 +10,9 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { describe, expect, it } from "vitest";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
+import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -250,29 +253,33 @@ describe("TeamProviders profiles", () => {
       body: { enabled: false },
     };
     negotiateMethods({ "providers.list": { major: 10, minor: 11 } });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [profile(true, 4)]),
-      "environment.host.list": () => ({
-        hosts: [{ ...reachableHost, hostId: WINDOW_HOST_ID }],
-      }),
-      "providers.list": () => ({
-        providers: [
-          {
-            ...claudeLoginProviderRow(),
-            profiles: [
-              teamProviderProfile({
-                profileId: "computer-profile",
-                label: "Computer profile",
-                authStatus: "authenticated",
-                personNotice: null,
-                apiKeyConfigured: false,
-              }),
-            ],
-          },
-        ],
-        native: null,
-      }),
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        ...handlers(() => [profile(true, 4)]),
+        "environment.host.list": () => ({
+          hosts: [{ ...reachableHost, hostId: WINDOW_HOST_ID }],
+        }),
+        "providers.list": () => ({
+          providers: [
+            {
+              ...claudeLoginProviderRow(),
+              profiles: [
+                teamProviderProfile({
+                  profileId: "computer-profile",
+                  label: "Computer profile",
+                  authStatus: "authenticated",
+                  personNotice: null,
+                  apiKeyConfigured: false,
+                }),
+              ],
+            },
+          ],
+          native: null,
+        }),
+      },
+      { "providers.list": { major: 10, minor: 11 } },
+    );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
     expect(
@@ -281,7 +288,7 @@ describe("TeamProviders profiles", () => {
       }),
     ).toBeTruthy();
     expect(screen.queryByText("Computer profile")).toBeNull();
-    expect(harness.paramsOf("providers.list")).toEqual([{ native: null }]);
+    expect(harness.paramsOf("providers.list")).toEqual([]);
     expect(
       harness.messenger.calls.filter(
         (call) => call.method === "environment.providers.list",
@@ -323,13 +330,20 @@ describe("TeamProviders profiles", () => {
     const harness = mountPersonalProvidersThroughBoundary({
       ...handlers(() => [profile(true, 4)]),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    render(
+      <PersonalPageFrame section="providers">
+        <ProvidersSettingsPanel />
+      </PersonalPageFrame>,
+      { wrapper: harness.Wrapper },
+    );
 
     expect(
       await screen.findByRole("button", {
         name: profileTriggerName("Work", false),
       }),
     ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add a profile" })).toBeTruthy();
     await waitFor(() => {
       expect(
         teamProfileRecordHttpBoundary.calls.filter((call) =>

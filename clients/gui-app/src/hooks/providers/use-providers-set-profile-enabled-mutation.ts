@@ -10,7 +10,10 @@ import {
   useMutationStateOf,
   selectMutationVariables,
 } from "@/hooks/use-mutation-state-of";
-import { useHostMutation } from "@/hooks/host/use-host-query";
+import {
+  useHostMutation,
+  type HostDispatchAdmission,
+} from "@/hooks/host/use-host-query";
 import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -29,6 +32,7 @@ interface SetProfileEnabledContext {
 export function useProvidersSetProfileEnabledForClient(
   client: HostClient<HostRpcRegistry> | null,
   providerId: string | null,
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "providers.setProfileEnabled">,
   HostRpcError,
@@ -44,6 +48,7 @@ export function useProvidersSetProfileEnabledForClient(
   >({
     client,
     method: "providers.setProfileEnabled",
+    admitDispatch,
     mapVariables: (variables) => variables,
     options: {
       mutationKey: providersMutationKeys.setProfileEnabled(hostId, providerId),
