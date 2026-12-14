@@ -187,9 +187,15 @@ useAuthStore.getState().setSignedIn(
   { userId: FIXTURE_ORGANIZATION_OWNER_ID, username: "sample.person" },
   [],
 );
-// The task's computer, and the pool, can change a task's kind.
+// What the computer advertises. A recorded manifest is the host's whole
+// method set, so it names every method the fixture answers: the Factory
+// row's read, which carries the task's kind from `epic.getTaskContexts@1.5`,
+// and the change of kind, on the computer and on the pool.
 for (const hostId of [LOCAL_HOST.hostId, POOL_HOST_ID]) {
   recordNegotiatedHostManifest(hostId, {
+    "host.status": { major: 1, minor: 0 },
+    "host.notifications.indicatorState": { major: 1, minor: 0 },
+    "epic.getTaskContexts": { major: 1, minor: 5 },
     "epic.setTaskKind": { major: 1, minor: 0 },
   });
 }
