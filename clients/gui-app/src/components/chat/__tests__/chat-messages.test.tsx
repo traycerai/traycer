@@ -1,3 +1,4 @@
+import { appLogger } from "@/lib/logger";
 import { OpeningSlot } from "@/components/epic-canvas/opening/opening-slot";
 import type { PanePreparation } from "@/components/epic-canvas/opening/selected-pane";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
@@ -4356,6 +4357,159 @@ describe("ChatMessages scroll policy", () => {
 
       expect(onScrollRequestSettled).not.toHaveBeenCalledWith(61, "landed");
     });
+
+    it.each([
+      {
+        kind: "ordinary intersection",
+        top: 630,
+        height: 110,
+        expected: "landed",
+      },
+      {
+        kind: "oversized intersection",
+        top: -200,
+        height: 1200,
+        expected: "landed",
+      },
+      { kind: "mounted above", top: -110, height: 90, expected: "exhausted" },
+      {
+        kind: "reader cancellation",
+        top: -110,
+        height: 90,
+        expected: "cancelled",
+      },
+    ] as const)(
+      "settles the bounded scroll request for $kind",
+      async ({ top, height, expected }) => {
+        const messages = makeCompletedTranscript(30);
+        const target = messages[24];
+        const order: string[] = [];
+        const offsetsAtReport: number[] = [];
+        const onScrollRequestSettled = vi.fn(
+          (_requestId: number, outcome: ChatScrollRequestOutcome) => {
+            offsetsAtReport.push(getScrollNode().scrollTop);
+            order.push(outcome);
+          },
+        );
+        const { rerenderWith } = renderChatMessages({
+          messages,
+          scrollStateKey: "limited-jump-" + expected + "-" + height,
+          onScrollRequestSettled,
+        });
+        if (expected !== "cancelled")
+          setLegendListScrollContainerScrollHeightOverride(3_000);
+        await settleLegendList();
+        const scroller = getScrollNode();
+        const end = scroller.scrollHeight - scroller.clientHeight;
+        act(() => {
+          fireEvent.wheel(scroller, { deltaY: -70 });
+        });
+        await fireScrollTopAndFlush(end - 70);
+        expect(scroller.dataset.scrollMode).toBe("free-scrolling");
+        const row = Array.from(
+          scroller.querySelectorAll<HTMLElement>("[data-row-key]"),
+        ).find((candidate) => candidate.dataset.rowKey === target.id);
+        if (!row) throw new Error("Expected an actual mounted overscan row");
+        Object.defineProperty(scroller, "getBoundingClientRect", {
+          configurable: true,
+          value: () => new DOMRect(0, 0, VIEWPORT_WIDTH_PX, VIEWPORT_HEIGHT_PX),
+        });
+        Object.defineProperty(row, "getBoundingClientRect", {
+          configurable: true,
+          value: () => new DOMRect(40, top, 660, height),
+        });
+        const list = requireList();
+        const getState = list.getState.bind(list);
+        const sizes = vi.spyOn(list, "getState").mockImplementation(() => {
+          const state = getState();
+          return {
+            ...state,
+            positionAtIndex: (index) =>
+              index === 24 ? 1_250 : state.positionAtIndex(index),
+          };
+        });
+        const commands = holdListCommands();
+        const writes = vi
+          .spyOn(list, "scrollToOffset")
+          .mockImplementation(commands.hold);
+        const log = vi
+          .spyOn(appLogger, "info")
+          .mockImplementation((message, fields) => {
+            if (
+              message === "[transcript] follow granted" &&
+              fields.cause === "free-navigation-landed-at-end"
+            )
+              order.push("follow granted");
+          });
+        try {
+          rerenderWith({
+            scrollRequest: {
+              kind: "message",
+              messageId: target.id,
+              blockId: null,
+              requestId: 319,
+            },
+          });
+          expect(writes).toHaveBeenCalledTimes(1);
+          expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+          const atEnd = scroller.scrollHeight - scroller.clientHeight;
+          await fireScrollTopAndFlush(atEnd);
+          expect(scroller.scrollTop).toBe(atEnd);
+          expect(scroller.dataset.scrollMode).toBe("free-scrolling");
+          expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+          if (expected === "cancelled") {
+            act(() => {
+              fireEvent.pointerDown(scroller);
+            });
+            await fireScrollTopAndFlush(atEnd - 800);
+            const readerTop = scroller.scrollTop;
+            expect(readerTop).toBeLessThan(atEnd);
+            await act(async () => {
+              commands.settleAll();
+              await advanceLegendListFrames(3);
+            });
+            expect(onScrollRequestSettled.mock.calls).toEqual([
+              [319, "cancelled"],
+            ]);
+            expect(scroller.scrollTop).toBe(readerTop);
+            expect(scroller.dataset.scrollMode).toBe("free-scrolling");
+            expect(writes).toHaveBeenCalledTimes(1);
+            expect(order).toEqual(["cancelled"]);
+            expect(offsetsAtReport).toEqual([readerTop]);
+            return;
+          }
+
+          for (const attempt of [1, 2, 3, 4]) {
+            expect(writes).toHaveBeenCalledTimes(attempt);
+            await act(async () => {
+              commands.settleAll();
+              await advanceLegendListFrames(3);
+            });
+          }
+          expect(row.isConnected).toBe(true);
+          expect
+            .soft(onScrollRequestSettled.mock.calls)
+            .toEqual([[319, expected]]);
+          expect(offsetsAtReport).toEqual([atEnd]);
+          expect(scroller.scrollTop).toBe(atEnd);
+          if (expected === "exhausted") {
+            expect.soft(order).toEqual(["exhausted"]);
+            expect(scroller.dataset.scrollMode).toBe("free-scrolling");
+          } else {
+            expect(order).toEqual(["follow granted", "landed"]);
+          }
+        } finally {
+          log.mockRestore();
+          writes.mockRestore();
+          sizes.mockRestore();
+          commands.settleAll();
+          Reflect.deleteProperty(row, "getBoundingClientRect");
+          Reflect.deleteProperty(scroller, "getBoundingClientRect");
+        }
+      },
+    );
 
     it("reports cancelled when a reader gesture interrupts the landing", async () => {
       const messages = makeCompletedTranscript(30);

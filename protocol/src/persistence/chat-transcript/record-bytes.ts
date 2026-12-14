@@ -90,7 +90,11 @@ export interface RecordFingerprint {
 export function fingerprintRecord(
   record: FingerprintedRecord,
 ): RecordFingerprint {
-  const encoded = encodeRecord(record);
+  return fingerprintRecordEncoding(encodeRecord(record));
+}
+
+/** Fingerprint a record's JSON before a wire decoder reconstructs its keys. */
+export function fingerprintRecordEncoding(encoded: string): RecordFingerprint {
   const state = startContentFingerprint();
   pushContentFingerprint(state, encoded);
   return {

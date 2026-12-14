@@ -6094,7 +6094,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           settleScrollRequest(requestId, "landed");
         },
         onSettledInvalid: () => {
-          acceptLanding();
           acceptExhaustedPersistedRestoreFallback(
             restorePersistencePendingRef,
             pendingMeasuredFreeRestoreRef,
@@ -6103,8 +6102,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           // viewport, or a target in the last screenful - while the row is
           // nonetheless mounted where the browser clamped. That is a landing
           // the reader can see, so it still rings and reveals its card; only
-          // a row that never mounted is a genuine miss.
-          if (queryMountedChatRowRoot(scrollNode, rowKey()) !== null) {
+          // Overscan can keep a row mounted far outside the viewport.
+          const row = queryMountedChatRowRoot(scrollNode, rowKey());
+          const viewport = scrollNode.getBoundingClientRect();
+          const bounds = row?.getBoundingClientRect();
+          if (
+            bounds !== undefined &&
+            Math.max(bounds.top, viewport.top) <
+              Math.min(bounds.bottom, viewport.bottom) &&
+            Math.max(bounds.left, viewport.left) <
+              Math.min(bounds.right, viewport.right)
+          ) {
+            acceptLanding();
             if (request.kind === "message")
               showNavigationHighlight(messageId, blockId);
             if (blockId !== null) blockReveal.requestReveal(messageId, blockId);
@@ -6116,6 +6125,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             );
             settleScrollRequest(requestId, "landed");
             return;
+          }
+          finish(false);
+          if (navigationRestoreRecoveryRef.current === inheritedRestore) {
+            navigationRestoreRecoveryRef.current = null;
           }
           settleScrollRequest(requestId, "exhausted");
         },

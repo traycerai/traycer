@@ -18,6 +18,7 @@ import {
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
   type ChatOpenExpectation,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { TranscriptWireFingerprints } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -382,6 +383,7 @@ export type ChatStreamClientOptions = {
   readonly chatId: string;
   readonly callbacks: ChatStreamCallbacks;
   readonly opening?: OpenViewClient;
+  readonly openingBodyFingerprints?: TranscriptWireFingerprints;
 } & (
   | ChatStreamOpenExpectation
   | {
@@ -437,6 +439,9 @@ export class ChatStreamClient {
   private readonly session: IStreamSession;
   private readonly callbacks: ChatStreamCallbacks;
   private readonly opening: OpenViewClient | undefined;
+  private readonly openingBodyFingerprints:
+    | TranscriptWireFingerprints
+    | undefined;
   private readonly epicId: string;
   private readonly chatId: string;
   private closed: boolean;
@@ -462,6 +467,7 @@ export class ChatStreamClient {
     }
     const { opening } = options;
     this.opening = opening;
+    this.openingBodyFingerprints = options.openingBodyFingerprints;
     const binding = opening?.binding;
     if (opening && !binding) throw new Error("Missing opening reservation");
     this.callbacks = options.callbacks;
@@ -832,6 +838,29 @@ export class ChatStreamClient {
    * builds both unions' members. Only the five transcript frames are new, and
    * only the `snapshot` differs in shape between the lines.
    */
+  private rememberOpeningBody(
+    frame: OpenChatSubscribeWindowedServerFrame,
+    envelope: StreamFrameEnvelope,
+  ): void {
+    const { opening, openingBodyFingerprints } = this;
+    if (
+      openingBodyFingerprints === undefined ||
+      !opening?.permits() ||
+      opening.hasPainted()
+    )
+      return;
+    if (frame.kind === "range") {
+      openingBodyFingerprints.remember(frame.range, envelope.range);
+    } else if (frame.kind === "snapshot") {
+      const snapshot = envelope.snapshot;
+      if (typeof snapshot === "object" && snapshot !== null)
+        openingBodyFingerprints.remember(
+          frame.snapshot.tail,
+          Reflect.get(snapshot, "tail"),
+        );
+    }
+  }
+
   private handleWindowedFrame(envelope: StreamFrameEnvelope): void {
     const parsed =
       openChatSubscribeWindowedServerFrameSchema.safeParse(envelope);
@@ -851,6 +880,7 @@ export class ChatStreamClient {
       return;
     }
     const frame: OpenChatSubscribeWindowedServerFrame = parsed.data;
+    this.rememberOpeningBody(frame, envelope);
     switch (frame.kind) {
       case "snapshot": {
         this.callbacks.onWindowedSnapshot(frame);

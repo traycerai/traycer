@@ -1,5 +1,6 @@
 import { chatBoundAtRestV10 } from "@traycer/protocol/host/chat/bound-at-rest";
 import type {
+  ChatWindowTarget,
   OpenViewConfirmation,
   OpenViewRequest,
 } from "@traycer/protocol/host/open-view";
@@ -43,8 +44,15 @@ import type {
   InterviewAnswerability,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import { createImageResolutionUpdatedFrame } from "@traycer/protocol/host/agent/gui/subscribe";
-import { accumulateTurnContent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import {
+  createImageResolutionUpdatedFrame,
+  openChatSubscribeWindowedServerFrameSchema,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  accumulateEvent,
+  accumulateTurnContent,
+} from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import { messageSchema } from "@traycer/protocol/persistence/epic/schemas";
 import {
   assistantRowId,
   assistantSliceRowId,
@@ -8537,9 +8545,11 @@ describe("indexed positional turn repair", () => {
       return transcript(
         [
           userMessage("opening-reader", 1),
-          assistantWithBlocks(assistantId, 2, turnId, [
-            textBlock(blockId, text),
-          ]),
+          openAssistantMessageSchema.parse(
+            assistantWithBlocks(assistantId, 2, turnId, [
+              textBlock(blockId, text),
+            ]),
+          ),
           ...Array.from({ length: 18 }, (_unused, index) =>
             userMessage(`opening-history-${index}`, index + 3),
           ),
@@ -9083,6 +9093,14 @@ describe("indexed positional turn repair", () => {
       pool: boolean,
       preview: OpenViewRequest["preview"],
     ): OpeningTransportReplay {
+      return beginOpeningAt(pool, preview, { kind: "tail" });
+    }
+
+    function beginOpeningAt(
+      pool: boolean,
+      preview: OpenViewRequest["preview"],
+      target: ChatWindowTarget,
+    ): OpeningTransportReplay {
       const auth = useAuthStore.getState();
       useAuthStore.setState({
         status: "signed-in",
@@ -9121,7 +9139,7 @@ describe("indexed positional turn repair", () => {
           ownerUserId: OWNER_ID,
           ownerHostId: hostId,
           publicId: null,
-          target: { kind: "tail" },
+          target,
         },
         preview,
       };
@@ -9452,6 +9470,66 @@ describe("indexed positional turn repair", () => {
     );
 
     it.each([false, true])(
+      "keeps the correlated computer opening wait through an aux-only snapshot (aux: %s)",
+      async (aux) => {
+        const pane = beginOpening(false, null);
+        try {
+          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          const { stream, control } = pane;
+          const old = view("Superseded historical anchor");
+          const current = view("Current historical anchor");
+          streamOpeningSnapshot(stream, old, false, 1);
+          streamOpeningSnapshot(stream, current, false, 1);
+          streamOpeningRead(stream, old, occurrence);
+          const initialReads = stream.framesOfKind("loadRange");
+          expect(initialReads).toHaveLength(1);
+          const fresh = chatLoadRangeRequestSchema.parse(
+            initialReads[0].request,
+          );
+          expect(fresh).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+
+          const confirmation = openingConfirmation(current, false);
+          stream.emit(confirmation, null);
+          expect(pane.surface().phase).toBe("waiting");
+          if (aux) {
+            // A held revision sends the same epoch, index and tail with no
+            // skeleton restream. Host snapshots carry their aux on that frame.
+            const frame = openingSnapshot(current);
+            stream.emit(
+              { ...frame, snapshot: { ...frame.snapshot, indexRevision: 0 } },
+              null,
+            );
+            expect(pane.surface().phase).toBe("waiting");
+          }
+          const pendingPaint = pane.surface().onPaint;
+          pendingPaint();
+          expect(control.framesOfKind("painted")).toEqual([]);
+
+          streamOpeningRead(stream, current, fresh);
+          const confirmed = pane.surface();
+          expect(confirmed.phase).toBe("confirmed");
+          const payload = confirmed.authoritative;
+          if (!(payload instanceof AppliedChat))
+            throw new Error("Expected applied chat material");
+          expect(payload.covers(confirmation.cut, OWNER_ID)).toBe(true);
+          expect(
+            blockOf(
+              payload.handle.store
+                .getState()
+                .messages.find((entry) => entry.messageId === assistantId),
+              blockId,
+            ),
+          ).toMatchObject({ text: "Current historical anchor" });
+          expect(stream.framesOfKind("loadRange")).toEqual(initialReads);
+          confirmed.onPaint();
+          expect(control.framesOfKind("painted")).toHaveLength(1);
+        } finally {
+          pane.dispose();
+        }
+      },
+    );
+
+    it.each([false, true])(
       "discards a pre-paint anchor after the transport moves (already applied: %s)",
       async (applied) => {
         const pane = beginOpening(true, 1);
@@ -9584,6 +9662,946 @@ describe("indexed positional turn repair", () => {
         }
       },
     );
+
+    it.each([false, true])(
+      "rejects an older historical range after a changed held-revision tail seats its sibling (growing: %s)",
+      (growing) => {
+        const harness = createHarnessWith(IMMEDIATE_STREAM_FLUSH_COORDINATOR, {
+          canAct: () => false,
+          canSeatInitialRange: () => true,
+          pendingOpeningPrefix: () =>
+            growing ? { epoch: 1, revision: 0, rowCount: 4 } : null,
+        });
+        try {
+          const state = harness.handle.store.getState;
+          const cb = harness.callbacks();
+          const steer = userMessage("opening-tail-steer", 3);
+          function shared(text: string): PublishedTranscript {
+            return transcript(
+              [
+                userMessage("opening-tail-owner", 1),
+                assistantWithBlocks(assistantId, 2, turnId, [
+                  textBlock("opening-earlier-slice", "Historical anchor"),
+                  steerBlock(steer.messageId, 3),
+                  { ...textBlock(blockId, text), timestamp: 4 },
+                ]),
+                steer,
+              ],
+              null,
+            );
+          }
+          const old = shared("Old sibling from the outstanding read");
+          const changed = shared("New sibling from the held-revision tail");
+          expect(old.entries).toHaveLength(4);
+          open(harness, old);
+          open(harness, old);
+          answerDecodedRange(cb, old, occurrence);
+          expect(harness.rangeRequests).toHaveLength(1);
+          const requested = latestRequest(harness);
+          expect(requested).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+
+          const frame = openingSnapshot(changed);
+          expect(frame.snapshot.tail.fromOrdinal).toBe(3);
+          const appended = transcript(
+            [userMessage("opening-tail-future", 5)],
+            null,
+          );
+          cb.onWindowedSnapshot({
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              indexRevision: 0,
+              rowCount: changed.entries.length + (growing ? 1 : 0),
+              tail: growing
+                ? {
+                    ...frame.snapshot.tail,
+                    rowIds: [
+                      changed.entries[3].rowId,
+                      appended.entries[0].rowId,
+                    ],
+                    messages: [
+                      ...frame.snapshot.tail.messages,
+                      ...appended.lookup.messagesById.values(),
+                    ],
+                  }
+                : frame.snapshot.tail,
+            },
+          });
+          expect(installed(harness)).toMatchObject({
+            text: "New sibling from the held-revision tail",
+          });
+          expect(state().transcriptWindow.skeletonComplete).toBe(!growing);
+          const before = state().transcriptHydrationSequence;
+          answerDecodedRange(cb, old, requested);
+          expect(installed(harness)).toMatchObject({
+            text: "New sibling from the held-revision tail",
+          });
+          expect(state().transcriptHydrationSequence).toBe(before);
+          expect(proves(harness, changed, 1)).toBe(false);
+
+          cb.onIndexChanged({
+            kind: "indexChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            epoch: 1,
+            indexRevision: 1,
+            rowCount: changed.entries.length + (growing ? 1 : 0),
+            changes: [
+              {
+                type: "updated",
+                entries: [{ ordinal: 1, entry: changed.entries[1] }],
+              },
+              ...(growing
+                ? [
+                    {
+                      type: "appended" as const,
+                      entries: [...appended.entries],
+                    },
+                  ]
+                : []),
+            ],
+          });
+          answerDecodedRange(cb, changed, {
+            ...occurrence,
+            requestId: "opening-after-sibling-change",
+          });
+          const current = latestRequest(harness);
+          expect(current.requestId).not.toBe(requested.requestId);
+          answerDecodedRange(cb, changed, current);
+          expect(installed(harness)).toMatchObject({
+            text: "New sibling from the held-revision tail",
+          });
+          expect(
+            freshSpanNamesRow(
+              state().transcriptWindow,
+              1,
+              changed.entries[1].rowId,
+            ),
+          ).toBe(true);
+        } finally {
+          harness.handle.dispose();
+        }
+      },
+    );
+
+    it.each(["first card", "later card", "changed card"] as const)(
+      "checks a setup-card body after an opening append (%s)",
+      async (scenario) => {
+        const pane = beginOpening(false, null);
+        try {
+          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          const event: OpenChatEvent = {
+            ...appendedEvent("setup-on-opening").event,
+            type: "setup.running",
+            timestamp: 5,
+            turnId: null,
+            metadata: { workspacePath: "/opening-ws" },
+          };
+          const later = scenario === "later card";
+          const earlier: OpenChatEvent[] = later
+            ? [
+                { ...event, eventId: "opening-first-setup", timestamp: 1 },
+                {
+                  ...event,
+                  eventId: "opening-missing-worktree",
+                  type: "worktree.missing",
+                  timestamp: 2,
+                },
+              ]
+            : [];
+          const source = transcriptWithEvents([], null, [...earlier, event]);
+          const ordinal = source.entries.length - 1;
+          const rowId = `setup-card:chat-w:${later ? 1 : 0}:5`;
+          expect(source.entries[ordinal]?.rowId).toBe(rowId);
+          const changed = scenario === "changed card";
+          const served = changed
+            ? {
+                ...source,
+                lookup: buildTranscriptRecordLookup(
+                  [],
+                  [
+                    {
+                      ...event,
+                      metadata: { workspacePath: "/other-worktree" },
+                    },
+                  ],
+                ),
+              }
+            : source;
+          const snapshot = openingSnapshot(source);
+          const clipped = {
+            ...snapshot,
+            snapshot: {
+              ...snapshot.snapshot,
+              tail: {
+                ...snapshot.snapshot.tail,
+                fromOrdinal: source.entries.length,
+                rowIds: [],
+                messages: [],
+                events: [],
+                rowContext: {},
+              },
+            },
+          };
+          pane.stream.emit(clipped, null);
+          pane.stream.emit(
+            {
+              kind: "skeletonChunk",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              chunk: {
+                epoch: 1,
+                fromOrdinal: 0,
+                entries: [...source.entries],
+                isFinal: true,
+              },
+            },
+            null,
+          );
+          const original = openingConfirmation(source, false);
+          const confirmation = {
+            ...original,
+            cut: {
+              ...original.cut,
+              anchor: JSON.stringify({ kind: "tail" }),
+              anchorOrdinal: ordinal,
+            },
+          };
+          pane.stream.emit(confirmation, null);
+          expect(pane.surface().phase).toBe("waiting");
+
+          const appended = userMessage("opening-new-workspace-message", 20);
+          const complete = transcriptWithEvents([appended], null, [
+            ...earlier,
+            event,
+          ]);
+          expect(complete.entries.slice(0, source.entries.length)).toEqual(
+            source.entries,
+          );
+          appendOpeningRow(pane.stream, appended, complete.entries.length, 1);
+          const tail = sliceTranscriptRange(
+            complete.rows,
+            changed
+              ? { ...served.lookup, messagesById: complete.lookup.messagesById }
+              : complete.lookup,
+            {
+              fromOrdinal: ordinal,
+              toOrdinal: complete.entries.length - 1,
+              maxBytes: TRANSCRIPT_TAIL_MAX_BYTES,
+            },
+            null,
+          );
+          expect(tail.rowIds).toEqual([rowId, appended.messageId]);
+          pane.stream.emit(
+            {
+              ...snapshot,
+              snapshot: {
+                ...snapshot.snapshot,
+                indexRevision: 1,
+                rowCount: complete.entries.length,
+                tail: { ...snapshot.snapshot.tail, ...tail },
+              },
+            },
+            null,
+          );
+          const phase = pane.surface();
+          if (changed) {
+            expect(phase.phase).toBe("waiting");
+            expect(pane.control.framesOfKind("painted")).toEqual([]);
+            return;
+          }
+          expect(phase.phase).toBe("confirmed");
+          const applied = phase.authoritative;
+          if (!(applied instanceof AppliedChat))
+            throw new Error("Expected applied pane");
+          const window = applied.handle.store.getState().transcriptWindow;
+          expect(freshSpanNamesRow(window, ordinal, rowId)).toBe(true);
+          expect(window.spans.at(-1)?.setupEventIdsByRow?.get(rowId)).toEqual([
+            "setup-on-opening",
+          ]);
+          expect(
+            window.records.events.get(event.eventId)?.record,
+          ).toMatchObject({
+            metadata: { workspacePath: "/opening-ws" },
+          });
+          phase.onPaint();
+          expect(pane.control.framesOfKind("painted")).toMatchObject([
+            { confirmation },
+          ]);
+        } finally {
+          pane.dispose();
+        }
+      },
+    );
+
+    async function beginPendingAnchor(pool: boolean) {
+      const pane = beginOpening(pool, null);
+      try {
+        await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+        const { stream } = pane;
+        const source = view("Current historical anchor after append");
+        streamOpeningSnapshot(stream, source, pool, 1);
+        streamOpeningSnapshot(stream, source, pool, 1);
+        streamOpeningRead(stream, source, occurrence);
+        const first = stream.framesOfKind("loadRange");
+        expect(first).toHaveLength(1);
+        const request = chatLoadRangeRequestSchema.parse(first[0].request);
+        const confirmation = openingConfirmation(source, pool);
+        stream.emit(confirmation, null);
+        expect(pane.surface().phase).toBe("waiting");
+        return { pane, source, request, confirmation };
+      } catch (error) {
+        pane.dispose();
+        throw error;
+      }
+    }
+
+    it.each([
+      "unchanged",
+      "two appends",
+      "snapshot then append",
+      "two snapshots and appends",
+    ] as const)(
+      "paints the original computer anchor after %s",
+      async (schedule) => {
+        const { pane, source, request, confirmation } =
+          await beginPendingAnchor(false);
+        try {
+          const { stream, control } = pane;
+          const appended: OpenMessage[] = [];
+          if (schedule !== "unchanged")
+            appended.push(userMessage("opening-appended-suffix", 40));
+          if (schedule !== "unchanged" && schedule !== "snapshot then append")
+            appended.push(userMessage("opening-appended-second", 41));
+          const snapshotLed =
+            schedule === "snapshot then append" ||
+            schedule === "two snapshots and appends";
+          for (const [offset, message] of appended.entries()) {
+            if (snapshotLed) {
+              const frame = openingSnapshot(source);
+              stream.emit(
+                {
+                  ...frame,
+                  snapshot: {
+                    ...frame.snapshot,
+                    indexRevision: offset,
+                    rowCount: source.entries.length + offset + 1,
+                    tail: {
+                      ...frame.snapshot.tail,
+                      fromOrdinal: source.entries.length + offset,
+                      rowIds: [message.messageId],
+                      messages: [message],
+                    },
+                  },
+                },
+                null,
+              );
+              expect(pane.surface().phase).toBe("waiting");
+            }
+            appendOpeningRow(
+              stream,
+              message,
+              source.entries.length + offset + 1,
+              offset + 1,
+            );
+          }
+          control.emit(
+            {
+              kind: "resync",
+              hasBinaryPayload: false,
+              binding: openingBinding,
+              confirmationId: confirmation.confirmationId,
+            },
+            null,
+          );
+          expect(control.framesOfKind("received")).toHaveLength(1);
+          expect(control.framesOfKind("painted")).toEqual([]);
+
+          const historical = stream
+            .framesOfKind("loadRange")
+            .map(({ request }) => chatLoadRangeRequestSchema.parse(request))
+            .filter(({ fromOrdinal }) => fromOrdinal === 1);
+          expect(historical).toHaveLength(1);
+          const current = historical.at(-1);
+          if (current === undefined)
+            throw new Error("Expected historical range");
+          if (current.requestId !== request.requestId) {
+            streamOpeningRead(stream, source, request);
+            expect(pane.surface().phase).toBe("waiting");
+          }
+          streamOpeningRead(stream, source, current);
+          const confirmed = pane.surface();
+          expect(confirmed.phase).toBe("confirmed");
+          expect(confirmed.cut).toEqual(confirmation.cut);
+          const payload = confirmed.authoritative;
+          if (!(payload instanceof AppliedChat))
+            throw new Error("Expected applied chat");
+          expect(
+            blockOf(
+              payload.handle.store
+                .getState()
+                .messages.find(({ messageId }) => messageId === assistantId),
+              blockId,
+            ),
+          ).toMatchObject({ text: "Current historical anchor after append" });
+          expect(
+            payload.handle.store.getState().transcriptWindow.rowCount,
+          ).toBe(source.entries.length + appended.length);
+          expect(payload.covers(confirmation.cut, OWNER_ID)).toBe(true);
+          confirmed.onPaint();
+          expect(control.framesOfKind("painted")).toMatchObject([
+            { confirmation },
+          ]);
+          control.emit(
+            {
+              kind: "ready",
+              hasBinaryPayload: false,
+              binding: openingBinding,
+              confirmationId: confirmation.confirmationId,
+              canWrite: true,
+            },
+            null,
+          );
+          expect(pane.surface().phase).toBe("live");
+        } finally {
+          pane.dispose();
+        }
+      },
+    );
+
+    it.each([
+      "streaming overlay",
+      "decoded durable body",
+      "changed live body",
+    ] as const)(
+      "checks the running anchor after an unrelated refused steer appends (%s)",
+      async (sourceKind) => {
+        const pane = beginOpeningAt(false, null, {
+          kind: "message",
+          messageId: assistantId,
+        });
+        try {
+          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          const { stream, control } = pane;
+          const prompt = userMessage("active-append-prompt", 1);
+          const blocks = accumulateEvent([], {
+            type: "text.delta",
+            blockId,
+            timestamp: 2,
+            delta: "Already shown live text",
+          });
+          const row = assistantWithBlocks(assistantId, 2, turnId, blocks);
+          if (row.role !== "assistant")
+            throw new Error("Expected assistant row");
+          const active = { ...row, blocksVersion: 1 };
+          const assistant =
+            sourceKind === "decoded durable body"
+              ? messageSchema.parse(active)
+              : active;
+          const refused = (timestamp: number): OpenChatEvent => ({
+            type: "send.failed",
+            eventId: "active-steer-refusal-" + timestamp,
+            timestamp,
+            actor: prompt.sender,
+            messageId: "rejected-steer-" + timestamp,
+            queueItemId: "rejected-queue-item-" + timestamp,
+            clientActionId: null,
+            turnId,
+            approvalId: null,
+            blockId: null,
+            message: "Follow-up was refused",
+            severity: "warning",
+            metadata: {
+              code: "SESSION_RESET_COMMAND_UNSUPPORTED",
+              notificationAnchor: true,
+            },
+          });
+
+          const priorNotice = refused(10);
+          const nextNotice = refused(11);
+          const source = transcriptWithEvents([prompt, assistant], turnId, [
+            priorNotice,
+          ]);
+          const successor = transcriptWithEvents([prompt, assistant], turnId, [
+            priorNotice,
+            nextNotice,
+          ]);
+          expect(source.entries).toHaveLength(3);
+          expect(successor.entries).toHaveLength(4);
+          expect(successor.entries.slice(0, -1)).toEqual(source.entries);
+          const emitSnapshot = (
+            material: PublishedTranscript,
+            revision: number | null,
+          ) => {
+            const frame = openingSnapshot(material);
+            const ordinal = material.entries.length - 1;
+            const tail = sliceTranscriptRange(
+              material.rows,
+              material.lookup,
+              {
+                fromOrdinal: ordinal,
+                toOrdinal: ordinal,
+                maxBytes: TRANSCRIPT_TAIL_MAX_BYTES,
+              },
+              null,
+            );
+            const snapshot = {
+              ...frame,
+              snapshot: {
+                ...frame.snapshot,
+                tail: { ...frame.snapshot.tail, ...tail },
+                indexRevision: revision,
+                activeTurn: runningTurn(turnId),
+                runStatus: "running",
+                turnInProgress: true,
+              },
+            };
+            openChatSubscribeWindowedServerFrameSchema.parse(snapshot);
+            stream.emit(snapshot, null);
+          };
+
+          emitSnapshot(source, null);
+          stream.emit(
+            {
+              kind: "skeletonChunk",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              chunk: {
+                epoch: 1,
+                fromOrdinal: 0,
+                entries: [...source.entries],
+                isFinal: true,
+              },
+            },
+            null,
+          );
+          emitSnapshot(source, 0);
+          streamOpeningRead(stream, source, occurrence);
+          const initial = stream.framesOfKind("loadRange");
+          expect(initial).toHaveLength(1);
+          const originalRead = chatLoadRangeRequestSchema.parse(
+            initial[0].request,
+          );
+          const confirmation = openingConfirmation(source, false);
+          stream.emit(confirmation, null);
+          expect(pane.surface().phase).toBe("waiting");
+
+          // Normal producer order. The fitted snapshot can lead its append
+          // marker, while the original historical reply is still in flight.
+          emitSnapshot(successor, 0);
+          stream.emit(
+            {
+              kind: "indexChanged",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              epoch: 1,
+              indexRevision: 1,
+              rowCount: successor.entries.length,
+              changes: [
+                { type: "appended", entries: successor.entries.slice(-1) },
+              ],
+            },
+            null,
+          );
+          streamOpeningRead(stream, source, originalRead);
+          expect(pane.surface().phase).toBe("waiting");
+          const reads = stream
+            .framesOfKind("loadRange")
+            .map((frame) => chatLoadRangeRequestSchema.parse(frame.request));
+          expect(reads).toHaveLength(2);
+          expect(reads[1].requestId).not.toBe(originalRead.requestId);
+          if (sourceKind === "changed live body") {
+            const edited = {
+              ...active,
+              blocks: accumulateEvent(blocks, {
+                type: "text.delta",
+                blockId,
+                timestamp: 12,
+                delta: " plus a newer write",
+              }),
+              blocksVersion: 2,
+            };
+            streamOpeningRead(
+              stream,
+              {
+                ...successor,
+                lookup: buildTranscriptRecordLookup(
+                  [prompt, edited],
+                  [priorNotice, nextNotice],
+                ),
+              },
+              reads[1],
+            );
+            expect(pane.surface().phase).toBe("waiting");
+            expect(control.framesOfKind("painted")).toEqual([]);
+            return;
+          }
+          streamOpeningRead(stream, successor, reads[1]);
+
+          const confirmed = pane.surface();
+          expect(confirmed.phase).toBe("confirmed");
+          expect(confirmed.cut).toEqual(confirmation.cut);
+          const material = confirmed.authoritative;
+          if (!(material instanceof AppliedChat))
+            throw new Error("Expected applied material");
+          expect(material.covers(confirmation.cut, OWNER_ID)).toBe(true);
+          expect(
+            blockOf(
+              material.handle.store
+                .getState()
+                .messages.find((m) => m.messageId === assistantId),
+              blockId,
+            ),
+          ).toMatchObject({ text: "Already shown live text" });
+          confirmed.onPaint();
+          expect(control.framesOfKind("painted")).toMatchObject([
+            { confirmation },
+          ]);
+        } finally {
+          pane.dispose();
+        }
+      },
+    );
+
+    function appendOpeningRow(
+      stream: FakeStreamSession,
+      message: OpenMessage,
+      rowCount: number,
+      revision: number,
+    ): void {
+      stream.emit(
+        {
+          kind: "indexChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          epoch: 1,
+          indexRevision: revision,
+          rowCount,
+          changes: [
+            {
+              type: "appended",
+              entries: [...transcript([message], null).entries],
+            },
+          ],
+        },
+        null,
+      );
+    }
+
+    it.each(["streaming overlay", "decoded durable body"] as const)(
+      "confirms the original computer tail for a %s without requiring an append",
+      async (sourceKind) => {
+        const pane = beginOpening(false, null);
+        try {
+          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          const { stream, control } = pane;
+          const blocks = accumulateEvent([], {
+            type: "text.delta",
+            blockId,
+            timestamp: 2,
+            delta: "The active transcript body",
+          });
+          const row = assistantWithBlocks(assistantId, 2, turnId, blocks);
+          if (row.role !== "assistant")
+            throw new Error("Expected assistant row");
+          const live = { ...row, blocksVersion: 1 };
+          const source = transcript(
+            [
+              userMessage("opening-live-prompt", 1),
+              sourceKind === "streaming overlay"
+                ? live
+                : messageSchema.parse(live),
+            ],
+            turnId,
+          );
+          expect(source.entries).toHaveLength(2);
+          const tail = sliceTranscriptRange(
+            source.rows,
+            source.lookup,
+            {
+              fromOrdinal: 0,
+              toOrdinal: 1,
+              maxBytes: TRANSCRIPT_TAIL_MAX_BYTES,
+            },
+            null,
+          );
+          expect(tail.rowIds).toHaveLength(2);
+          const frame = windowedSnapshot({
+            epoch: 1,
+            rowCount: 2,
+            tailFromOrdinal: 0,
+            tailMessages: tail.messages,
+            accumulatedFileChangeCount: 0,
+          });
+          const snapshot = {
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              tail: {
+                ...frame.snapshot.tail,
+                ...tail,
+                rowIds: [...tail.rowIds],
+                messages: [...tail.messages],
+                events: [...tail.events],
+              },
+              activeTurn: runningTurn(turnId),
+              runStatus: "running",
+              turnInProgress: true,
+            },
+          };
+          stream.emit(snapshot, null);
+          stream.emit(
+            {
+              kind: "skeletonChunk",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              chunk: {
+                epoch: 1,
+                fromOrdinal: 0,
+                entries: [...source.entries],
+                isFinal: true,
+              },
+            },
+            null,
+          );
+          stream.emit(
+            {
+              ...snapshot,
+              snapshot: { ...snapshot.snapshot, indexRevision: 0 },
+            },
+            null,
+          );
+          const confirmed = openingConfirmation(source, false);
+          const confirmation = {
+            ...confirmed,
+            cut: { ...confirmed.cut, anchor: JSON.stringify({ kind: "tail" }) },
+          };
+          stream.emit(confirmation, null);
+
+          const settled = pane.surface();
+          const material = settled.authoritative;
+          const installed =
+            material instanceof AppliedChat
+              ? material.handle.store
+                  .getState()
+                  .messages.find((m) => m.messageId === assistantId)
+              : undefined;
+          settled.onPaint();
+          expect({
+            phase: settled.phase,
+            installed: blockOf(installed, blockId),
+            painted: control
+              .framesOfKind("painted")
+              .map((frame) => frame.confirmation),
+          }).toMatchObject({
+            phase: "confirmed",
+            installed: { text: "The active transcript body" },
+            painted: [confirmation],
+          });
+        } finally {
+          pane.dispose();
+        }
+      },
+    );
+
+    it.each([false, true])(
+      "checks an anchor body included by a held snapshot after an append (changed: %s)",
+      async (changed) => {
+        const { pane, source, confirmation } = await beginPendingAnchor(false);
+        try {
+          const { stream, control } = pane;
+          const appended = userMessage("opening-appended-after-cut", 40);
+          const rowCount = source.entries.length + 1;
+          appendOpeningRow(stream, appended, rowCount, 1);
+          expect(pane.surface().phase).toBe("waiting");
+
+          const anchorSource = changed
+            ? view("Edited after the append")
+            : source;
+          const tail = sliceTranscriptRange(
+            anchorSource.rows,
+            anchorSource.lookup,
+            {
+              fromOrdinal: 1,
+              toOrdinal: rowCount - 2,
+              maxBytes: TRANSCRIPT_TAIL_MAX_BYTES,
+            },
+            null,
+          );
+          expect(tail.rowIds.length).toBe(source.entries.length - 1);
+          const frame = openingSnapshot(source);
+          stream.emit(
+            {
+              ...frame,
+              snapshot: {
+                ...frame.snapshot,
+                indexRevision: 1,
+                rowCount,
+                tail: {
+                  fromOrdinal: 1,
+                  rowIds: [...tail.rowIds, appended.messageId],
+                  messages: [...tail.messages, appended],
+                  events: [...tail.events],
+                  rowContext: tail.rowContext,
+                },
+              },
+            },
+            null,
+          );
+
+          const settled = pane.surface();
+          const material = settled.authoritative;
+          const record =
+            material instanceof AppliedChat
+              ? material.handle.store
+                  .getState()
+                  .messages.find((message) => message.messageId === assistantId)
+              : undefined;
+          settled.onPaint();
+          expect({
+            applied: settled.phase === "confirmed",
+            body: blockOf(record, blockId),
+            painted: control
+              .framesOfKind("painted")
+              .map((frame) => frame.confirmation),
+          }).toMatchObject(
+            changed
+              ? { applied: false, body: undefined, painted: [] }
+              : {
+                  applied: true,
+                  body: { text: "Current historical anchor after append" },
+                  painted: [confirmation],
+                },
+          );
+        } finally {
+          pane.dispose();
+        }
+      },
+    );
+
+    it.each(["edit", "reindex", "removal", "pool revision"] as const)(
+      "retires an unapplied historical cut after %s",
+      async (boundary) => {
+        const pool = boundary === "pool revision";
+        const { pane, source, request } = await beginPendingAnchor(pool);
+        try {
+          const { stream, control } = pane;
+          const previous = pane.surface();
+          if (boundary === "pool revision" || boundary === "removal") {
+            const frame = openingSnapshot(source);
+            const newTail = pool
+              ? [userMessage("opening-pool-appended-row", 40)]
+              : [];
+            stream.emit(
+              {
+                ...frame,
+                ...(pool ? { revision: "advanced-pool-revision" } : {}),
+                snapshot: {
+                  ...frame.snapshot,
+                  indexRevision: pool ? null : 0,
+                  rowCount: source.entries.length + (pool ? 1 : -1),
+                  ...(pool
+                    ? {
+                        access: {
+                          role: "viewer",
+                          ownerUserId: OWNER_ID,
+                          canAct: false,
+                        },
+                        turnInProgress: false,
+                      }
+                    : {}),
+                  tail: {
+                    fromOrdinal: source.entries.length - (pool ? 0 : 1),
+                    rowIds: newTail.map(({ messageId }) => messageId),
+                    events: [],
+                    messages: newTail,
+                  },
+                },
+              },
+              null,
+            );
+          } else {
+            const changed = view("Edited historical anchor");
+            stream.emit(
+              {
+                kind: "indexChanged",
+                hasBinaryPayload: false,
+                epicId: EPIC_ID,
+                chatId: CHAT_ID,
+                epoch: 1,
+                indexRevision: 1,
+                rowCount: source.entries.length,
+                changes:
+                  boundary === "reindex"
+                    ? [{ type: "reindexed" }]
+                    : [
+                        {
+                          type: "updated",
+                          entries: [{ ordinal: 1, entry: changed.entries[1] }],
+                        },
+                      ],
+              },
+              null,
+            );
+          }
+          expect(stream.closed).toBe(true);
+          streamOpeningRead(stream, source, request);
+          previous.onPaint();
+          expect(control.framesOfKind("painted")).toEqual([]);
+        } finally {
+          pane.dispose();
+        }
+      },
+    );
+
+    it("retires a tracked opening range when its index entry changes", () => {
+      const harness = boundHarness(() => true, undefined);
+      try {
+        const old = view("Old indexed anchor");
+        const current = view("New indexed anchor");
+        const state = harness.handle.store.getState;
+        const cb = harness.callbacks();
+        open(harness, old);
+        open(harness, old);
+        answerDecodedRange(cb, old, occurrence);
+        expect(harness.rangeRequests).toHaveLength(1);
+        const requested = latestRequest(harness);
+        expect(requested).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+
+        deliverUpdate(cb, current.entries.length, 1, current.entries[1]);
+        const hydration = state().transcriptHydrationSequence;
+        answerDecodedRange(cb, old, requested);
+        expect(state().transcriptHydrationSequence).toBe(hydration);
+        expect(installed(harness)).toBeUndefined();
+
+        answerDecodedRange(cb, current, {
+          ...occurrence,
+          requestId: "opening-after-index-change",
+        });
+        expect(harness.rangeRequests).toHaveLength(2);
+        const fresh = latestRequest(harness);
+        expect(fresh.requestId).not.toBe(requested.requestId);
+        answerDecodedRange(cb, current, fresh);
+        expect(installed(harness)).toMatchObject({
+          text: "New indexed anchor",
+        });
+        expect(
+          freshSpanNamesRow(
+            state().transcriptWindow,
+            1,
+            current.entries[1].rowId,
+          ),
+        ).toBe(true);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
 
     it("reuses a tracked read and starts fresh after a mismatched reply extent", () => {
       const harness = boundHarness(() => true, undefined);

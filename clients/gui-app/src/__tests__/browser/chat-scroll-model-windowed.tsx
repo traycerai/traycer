@@ -95,6 +95,7 @@ import {
   scrollNode,
   setInstanceLive,
   TASK_ID,
+  type ChatScrollGeometry,
   type HideKind,
 } from "./chat-scroll-model-support";
 import { BotsViewProviders } from "./chat-scroll-model-bots";
@@ -1940,6 +1941,21 @@ function BotsScope(props: {
   );
 }
 
+const REVIEW_JUMP_REQUEST_ID = 701;
+
+interface ReviewJumpIssue {
+  readonly targetTop: number;
+  readonly geometry: ChatScrollGeometry;
+}
+
+interface ReviewJumpPlacement {
+  readonly native: (options: ScrollToOptions) => void;
+  readonly node: HTMLElement;
+  pending: ScrollToOptions | null;
+  issued: ReviewJumpIssue | null;
+  resumeSettlement: (() => void) | null;
+}
+
 function WindowedFixtureBody(): ReactElement {
   const state = useStore(handle.store);
   const [hideKind, setHideKind] = useState<HideKind>("none");
@@ -1956,11 +1972,8 @@ function WindowedFixtureBody(): ReactElement {
       heldOrdinal: number | null;
     }[]
   >([]);
-  const reviewPlacement = useRef<{
-    native: (options: ScrollToOptions) => void;
-    node: HTMLElement;
-    pending: ScrollToOptions | null;
-  } | null>(null);
+  const reviewPlacement = useRef<ReviewJumpPlacement | null>(null);
+  const reviewIndexCommitted = useRef(false);
 
   const [view, setView] = useState<FixtureView>(INITIAL_VIEW);
   const streamTimer = useRef<number | null>(null);
@@ -2060,6 +2073,11 @@ function WindowedFixtureBody(): ReactElement {
     [painted, derived, activeTurnId],
   );
 
+  const indexComplete = state.transcriptWindow.skeletonComplete;
+  useLayoutEffect(() => {
+    reviewIndexCommitted.current = indexComplete;
+  }, [indexComplete]);
+
   useLayoutEffect(() => {
     setInstanceLive(instance.id, true);
   }, [instance.id]);
@@ -2097,6 +2115,22 @@ function WindowedFixtureBody(): ReactElement {
         ),
       };
     };
+    Reflect.set(
+      window,
+      "__holdChatJumpSettlement",
+      (node: HTMLElement, requestId: number, resume: () => void): boolean => {
+        const placement = reviewPlacement.current;
+        if (
+          placement === null ||
+          node !== placement.node ||
+          requestId !== REVIEW_JUMP_REQUEST_ID
+        ) {
+          return false;
+        }
+        placement.resumeSettlement = resume;
+        return true;
+      },
+    );
     Reflect.set(window, "__jumpLandingReview", {
       canIssue: (messageId: string) =>
         handle.store
@@ -2105,10 +2139,12 @@ function WindowedFixtureBody(): ReactElement {
       issue: (messageId: string): void => {
         const node = scrollNode();
         if (node === null) throw new Error("Missing transcript scroll node");
-        const placement = {
+        const placement: ReviewJumpPlacement = {
           node,
           native: node.scrollTo.bind(node),
-          pending: null as ScrollToOptions | null,
+          pending: null,
+          issued: null,
+          resumeSettlement: null,
         };
         reviewPlacement.current = placement;
         Object.defineProperty(node, "scrollTo", {
@@ -2118,6 +2154,11 @@ function WindowedFixtureBody(): ReactElement {
               options.top !== undefined &&
               node.scrollTop - options.top > 10_000
             ) {
+              if (placement.issued === null) {
+                const geometry = readGeometry();
+                if (geometry === null) throw new Error("Missing jump geometry");
+                placement.issued = { targetTop: options.top, geometry };
+              }
               placement.pending = options;
             } else {
               placement.native(options);
@@ -2130,7 +2171,7 @@ function WindowedFixtureBody(): ReactElement {
             kind: "message",
             messageId,
             blockId: null,
-            requestId: 701,
+            requestId: REVIEW_JUMP_REQUEST_ID,
           }),
         );
       },
@@ -2141,12 +2182,21 @@ function WindowedFixtureBody(): ReactElement {
         reviewPlacement.current = null;
         if (apply && placement.pending !== null)
           placement.native(placement.pending);
+        const resume = placement.resumeSettlement;
+        if (resume !== null) {
+          // Releasing a native placement begins a fresh layout quiet window
+          // before the app samples it, as an ordinary scroll settle would.
+          requestAnimationFrame(() => requestAnimationFrame(resume));
+        }
       },
       follow: (): void => {
         setReviewRequest({ kind: "end", animated: false, requestId: 702 });
       },
       state: () => ({
-        issued: reviewPlacement.current?.pending?.top ?? null,
+        issued: reviewPlacement.current?.issued ?? null,
+        settlementHeld:
+          (reviewPlacement.current?.resumeSettlement ?? null) !== null,
+        indexCommitted: reviewIndexCommitted.current,
         reports: reviewResults.current.slice(),
         heldOrdinal: handle.store.getState().jumpTargetOrdinal,
         readerMoves: readerMovedReports,

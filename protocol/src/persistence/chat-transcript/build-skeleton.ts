@@ -10,6 +10,7 @@ import { extractPlainTextFromComposerJSONContent } from "@traycer/protocol/commo
 import {
   encodeRecord,
   fingerprintRecord,
+  fingerprintRecordEncoding,
   type FingerprintedRecord,
   type RecordFingerprint,
   RecordFingerprintMemo,
@@ -297,7 +298,9 @@ const ABSENT_RECORD_MARKER = "\0absent";
  * answer here - "the projection declines to speak" - and has to stay
  * distinguishable from a value.
  */
-function contextFingerprint(context: TranscriptRowContext): string {
+function contextFingerprint(
+  context: Readonly<Partial<Record<keyof TranscriptRowContext, unknown>>>,
+): string {
   const fields: {
     readonly [K in keyof Required<TranscriptRowContext>]: unknown;
   } = {
@@ -434,7 +437,9 @@ type FoldedAssistantKey = {
  * literal order makes the digest independent of the order a writer built the
  * record's keys in.
  */
-function assistantFieldsFingerprint(message: OpenMessage): string | null {
+function assistantFieldsFingerprint(
+  message: Readonly<Partial<Record<FoldedAssistantKey | "role", unknown>>>,
+): string | null {
   if (message.role !== "assistant") return null;
   const fields: { readonly [K in FoldedAssistantKey]: unknown } = {
     announcement: message.announcement ?? null,
@@ -683,17 +688,160 @@ function rowBodyFingerprint(
   return { byteLength, bodyDigest: finishContentFingerprint(digest) };
 }
 
+interface TranscriptBodyRecords {
+  readonly messages: readonly OpenMessage[];
+  readonly events: readonly OpenChatEvent[];
+}
+
+type WireRecord = Readonly<Record<string, unknown>>;
+
+function transcriptWireObject(value: unknown): value is WireRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function* matchWireRecords<T extends object>(
+  decoded: readonly T[],
+  wire: unknown,
+  id: keyof T & string,
+): Iterable<readonly [T, WireRecord]> {
+  if (!Array.isArray(wire) || wire.length !== decoded.length) return;
+  for (const [index, record] of decoded.entries()) {
+    const original: unknown = wire[index];
+    if (transcriptWireObject(original) && original[id] === record[id])
+      yield [record, original];
+  }
+}
+
+/**
+ * The host may fingerprint live records before they go through a schema
+ * parser. Keep that encoding's fingerprints on the corresponding decoded
+ * objects so an opening can verify even when decoding changed key order.
+ */
+export class TranscriptWireFingerprints extends RecordFingerprintMemo {
+  private readonly wireRecords = new WeakMap<
+    FingerprintedRecord,
+    RecordFingerprint
+  >();
+  private readonly wireContexts = new WeakMap<TranscriptRowContext, string>();
+  private readonly wireAssistantFields = new WeakMap<
+    OpenMessage,
+    string | null
+  >();
+
+  remember(
+    records: TranscriptBodyRecords & {
+      readonly rowContext?:
+        | Readonly<Record<string, TranscriptRowContext>>
+        | undefined;
+    },
+    wire: unknown,
+  ): void {
+    if (!transcriptWireObject(wire)) return;
+    for (const [message, original] of matchWireRecords(
+      records.messages,
+      wire.messages,
+      "messageId",
+    )) {
+      if (original.role !== message.role) continue;
+      if (message.role === "assistant")
+        this.rememberAssistant(message, original);
+      else this.rememberEncoding(message, original);
+    }
+    for (const [event, original] of matchWireRecords(
+      records.events,
+      wire.events,
+      "eventId",
+    )) {
+      if (original.type === event.type) this.rememberEncoding(event, original);
+    }
+    if (records.rowContext !== undefined)
+      this.rememberContexts(records.rowContext, wire.rowContext);
+  }
+
+  private rememberEncoding(
+    record: FingerprintedRecord,
+    original: object,
+  ): void {
+    this.wireRecords.set(
+      record,
+      fingerprintRecordEncoding(JSON.stringify(original)),
+    );
+  }
+
+  private rememberAssistant(
+    message: Extract<OpenMessage, { readonly role: "assistant" }>,
+    original: WireRecord,
+  ): void {
+    this.wireAssistantFields.set(message, assistantFieldsFingerprint(original));
+    for (const [block, raw] of matchWireRecords(
+      message.blocks,
+      original.blocks,
+      "blockId",
+    )) {
+      if (raw.type === block.type) this.rememberEncoding(block, raw);
+    }
+    if (Array.isArray(original.imageResolutions))
+      this.rememberEncoding(
+        message.imageResolutions,
+        original.imageResolutions,
+      );
+  }
+
+  private rememberContexts(
+    rowContext: Readonly<Record<string, TranscriptRowContext>>,
+    wire: unknown,
+  ): void {
+    if (!transcriptWireObject(wire)) return;
+    for (const [rowId, context] of Object.entries(rowContext)) {
+      const original = wire[rowId];
+      if (transcriptWireObject(original))
+        this.wireContexts.set(context, contextFingerprint(original));
+    }
+  }
+
+  override lookup(record: FingerprintedRecord): RecordFingerprint {
+    return this.wireRecords.get(record) ?? super.lookup(record);
+  }
+
+  override lookupContext(
+    context: TranscriptRowContext,
+    compute: (context: TranscriptRowContext) => string,
+  ): string {
+    return (
+      this.wireContexts.get(context) ?? super.lookupContext(context, compute)
+    );
+  }
+
+  override lookupAssistantFields(
+    message: OpenMessage,
+    compute: (message: OpenMessage) => string | null,
+  ): string | null {
+    const remembered = this.wireAssistantFields.get(message);
+    return remembered === undefined
+      ? super.lookupAssistantFields(message, compute)
+      : remembered;
+  }
+}
+
 /** Fingerprint already-projected rows with the context their serve supplied. */
 export function transcriptRowBodyDigests(
   rows: readonly TranscriptRowDescriptor[],
-  records: {
-    readonly messages: readonly OpenMessage[];
-    readonly events: readonly OpenChatEvent[];
-  },
+  records: TranscriptBodyRecords,
+): ReadonlyMap<string, string> {
+  return transcriptRowBodyDigestsWithMemo(
+    rows,
+    records,
+    new RecordFingerprintMemo(),
+  );
+}
+
+export function transcriptRowBodyDigestsWithMemo(
+  rows: readonly TranscriptRowDescriptor[],
+  records: TranscriptBodyRecords,
+  memo: RecordFingerprintMemo,
 ): ReadonlyMap<string, string> {
   const lookup = buildTranscriptRecordLookup(records.messages, records.events);
   const blocks = blocksByIdFrom(records.messages);
-  const memo = new RecordFingerprintMemo();
   return new Map(
     rows.map((row) => [
       row.rowId,

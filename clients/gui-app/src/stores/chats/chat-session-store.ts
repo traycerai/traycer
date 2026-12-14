@@ -122,6 +122,8 @@ import {
   MAX_OPENING_RANGE_SCOPES,
   nextOpeningRecoveryRange,
   openingRangeKeys,
+  openingSnapshotPreservesRead,
+  openingSnapshotChangedKeys,
 } from "@/stores/chats/opening-range-recovery";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type {
@@ -2794,6 +2796,12 @@ export interface ChatSessionStoreOptions {
     readonly canAct: () => boolean;
     readonly canSeatInitialRange: () => boolean;
     readonly window?: () => number;
+    readonly pendingAppendAnchor?: (window: TranscriptWindow) => number | null;
+    readonly pendingOpeningPrefix?: () => {
+      readonly epoch: number;
+      readonly revision: number;
+      readonly rowCount: number;
+    } | null;
   };
   readonly hostId: string;
   readonly epicId: string;
@@ -6906,6 +6914,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly deadline: number;
       writtenTurns: Set<string> | null;
       partialRewrites: Set<number> | null;
+      openingSnapshotKeys?: Set<string> | "all" | undefined;
       wait: HydrationRequest | null;
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
@@ -8349,6 +8358,14 @@ export function createChatSessionStoreWithNotificationDependencies(
         pending.sends >= MAX_OPENING_RANGE_SCOPES * MAX_OPENING_RANGE_ATTEMPTS
       )
         return;
+      const appendAnchor =
+        options.opening?.pendingAppendAnchor?.(transcript) ?? null;
+      if (appendAnchor !== null) {
+        pending.scopes = addOpeningRangeScope(pending.scopes, {
+          fromOrdinal: appendAnchor,
+          toOrdinal: appendAnchor + 1,
+        });
+      }
       const next = nextOpeningRecoveryRange(
         transcript,
         pending.scopes,
@@ -8572,7 +8589,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       });
     };
 
-    const noteOpeningRangeCut = (accepted: boolean, epoch: number): void => {
+    const noteOpeningRangeCut = (
+      accepted: boolean,
+      epoch: number,
+      keepTrackedOpeningRead: boolean,
+    ): void => {
       if (!accepted) return;
       if (openingRangeCut === undefined) {
         openingRangeCut = {
@@ -8584,9 +8605,75 @@ export function createChatSessionStoreWithNotificationDependencies(
         };
       } else {
         openingRangeCut = null;
-        releaseOpeningRead();
-        if (openingRecovery !== null) openingRecovery.scopes = [];
+        if (!keepTrackedOpeningRead) {
+          releaseOpeningRead();
+          if (openingRecovery !== null) openingRecovery.scopes = [];
+        }
       }
+    };
+
+    const noteOpeningSnapshotOverlaps = (
+      changed: ReadonlySet<string>,
+    ): void => {
+      if (changed.size === 0) return;
+      for (const mark of hydrationRequestMarks.values()) {
+        if (mark.openingSnapshotKeys === "all") continue;
+        const keys = mark.openingSnapshotKeys ?? new Set<string>();
+        for (const key of changed) keys.add(key);
+        mark.openingSnapshotKeys =
+          keys.size > MAX_OPENING_OVERLAP_KEYS ? "all" : keys;
+      }
+    };
+
+    const noteOpeningSnapshot = ({
+      accepted,
+      indexRevision,
+      before,
+      seated,
+      epoch,
+      tail,
+    }: {
+      accepted: boolean;
+      indexRevision: number | null;
+      before: TranscriptWindow;
+      seated: TranscriptWindow;
+      epoch: number;
+      tail: ChatWindowedSnapshotFrame["snapshot"]["tail"];
+    }): void => {
+      if (!accepted) return;
+      const prefix = options.opening?.pendingOpeningPrefix?.() ?? null;
+      if (
+        prefix !== null &&
+        indexRevision === prefix.revision &&
+        prefix.epoch === seated.epoch &&
+        seated.rowCount > prefix.rowCount &&
+        !seated.invalidated &&
+        tail.rowIds !== undefined
+      ) {
+        // The following index frame still needs to prove the append. Until
+        // then, reject replies carrying records re-seated by this snapshot.
+        noteOpeningSnapshotOverlaps(
+          openingSnapshotChangedKeys(before, seated, tail),
+        );
+        noteOpeningRangeCut(true, epoch, true);
+        return;
+      }
+      noteOpeningRangeCut(
+        true,
+        epoch,
+        indexRevision !== null &&
+          openingRecovery !== null &&
+          openingRecovery.scopes.length > 0 &&
+          openingSnapshotPreservesRead(before, seated),
+      );
+    };
+
+    const noteOpeningIndexChange = (window: TranscriptWindow): void => {
+      openingRangeCut = null;
+      if ((options.opening?.pendingAppendAnchor?.(window) ?? null) !== null)
+        return;
+      releaseOpeningRead();
+      openingRecovery = null;
     };
 
     const rememberOpeningReply = (requestId: string): boolean => {
@@ -8697,6 +8784,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         return true;
       const mark = hydrationRequestMarks.get(response.requestId);
       if (mark === undefined) return true;
+      const snapshotKeys = mark.openingSnapshotKeys;
+      if (
+        snapshotKeys === "all" ||
+        (snapshotKeys !== undefined &&
+          [...openingRangeKeys(response)].some((key) => snapshotKeys.has(key)))
+      )
+        return true;
       // Once this turn settles, the streaming catch-up path no longer
       // repairs a body that missed writes while its range was in flight.
       if (mark.writtenTurns !== null) {
@@ -12050,7 +12144,14 @@ export function createChatSessionStoreWithNotificationDependencies(
           forgetCatchUpBudget();
           imageWitnesses.invalidateAll();
         }
-        noteOpeningRangeCut(snapshotAccepted, window.epoch);
+        noteOpeningSnapshot({
+          accepted: snapshotAccepted,
+          indexRevision: frame.snapshot.indexRevision,
+          before: windowBeforeSnapshot,
+          seated,
+          epoch: window.epoch,
+          tail: frame.snapshot.tail,
+        });
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
         }
@@ -12280,9 +12381,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           activeTurnId,
         });
         if (window !== beforeFold) {
-          openingRangeCut = null;
-          releaseOpeningRead();
-          openingRecovery = null;
+          noteOpeningIndexChange(window);
           if (!streamingEcho) supersedeInFlightHydration(frame, window);
         }
         if (streamingEcho && window !== beforeFold && activeTurnId !== null) {

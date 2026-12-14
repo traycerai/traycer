@@ -1,7 +1,13 @@
-import type { OpenChatRangeResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import type {
+  OpenChatRangeResponse,
+  OpenChatTranscriptWindow,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
+  hydratedRecords,
+  hydratedRowContext,
   planPassiveFollowBodyRefresh,
   transcriptHydrationGaps,
   type OrdinalRange,
@@ -13,8 +19,31 @@ export const MAX_OPENING_RANGE_SCOPES = 52;
 export const MAX_OPENING_RANGE_ATTEMPTS = 2;
 export const MAX_OPENING_OVERLAP_KEYS = MAX_OPENING_RANGE_SCOPES * 16;
 
+/** A held index can accompany a newer tail, including records shared by slices. */
+export function openingSnapshotPreservesRead(
+  before: TranscriptWindow,
+  seated: TranscriptWindow,
+): boolean {
+  return (
+    before.epoch === seated.epoch &&
+    before.rowCount === seated.rowCount &&
+    before.skeletonComplete &&
+    seated.skeletonComplete &&
+    !seated.invalidated &&
+    before.skeleton === seated.skeleton &&
+    (before.indexRevisionRebuilding ||
+      before.indexRevision === seated.indexRevision) &&
+    jsonValuesEqual(hydratedRecords(before), hydratedRecords(seated))
+  );
+}
+
 /** Context and records can extend outside a range's served ordinals. */
-export function openingRangeKeys(range: OpenChatRangeResponse): Set<string> {
+type OpeningRangeMaterial = Pick<
+  OpenChatRangeResponse,
+  "rowIds" | "rowContext" | "messages" | "events"
+>;
+
+export function openingRangeKeys(range: OpeningRangeMaterial): Set<string> {
   const keys = new Set<string>();
   for (const id of [...range.rowIds, ...Object.keys(range.rowContext)]) {
     keys.add(`row:${id}`);
@@ -32,6 +61,38 @@ export function openingRangeKeys(range: OpenChatRangeResponse): Set<string> {
       keys.add(`turn:${event.turnId}`);
   }
   return keys;
+}
+
+/** Changes an overtaking snapshot can put on the same durable read. */
+export function openingSnapshotChangedKeys(
+  before: TranscriptWindow,
+  seated: TranscriptWindow,
+  tail: OpenChatTranscriptWindow,
+): Set<string> {
+  const beforeContext = hydratedRowContext(before);
+  const seatedContext = hydratedRowContext(seated);
+  const rowIds = new Set(tail.incompleteRowIds);
+  for (const id of tail.rowIds ?? []) {
+    if (!jsonValuesEqual(beforeContext[id], seatedContext[id])) rowIds.add(id);
+  }
+  return openingRangeKeys({
+    rowIds: [...rowIds],
+    rowContext: {},
+    messages: tail.messages.filter(
+      ({ messageId }) =>
+        !jsonValuesEqual(
+          before.records.messages.get(messageId)?.record,
+          seated.records.messages.get(messageId)?.record,
+        ),
+    ),
+    events: tail.events.filter(
+      ({ eventId }) =>
+        !jsonValuesEqual(
+          before.records.events.get(eventId)?.record,
+          seated.records.events.get(eventId)?.record,
+        ),
+    ),
+  });
 }
 
 /** Overlapping offers share one obligation, even when their reply IDs differ. */

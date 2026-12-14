@@ -16,8 +16,19 @@ interface ParkedIndexProbe {
   };
 }
 
+interface JumpViewport {
+  readonly scrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+}
+
 interface JumpLandingState {
-  readonly issued: number | null;
+  readonly issued: {
+    readonly targetTop: number;
+    readonly geometry: JumpViewport;
+  } | null;
+  readonly settlementHeld: boolean;
+  readonly indexCommitted: boolean;
   readonly reports: readonly {
     requestId: number;
     outcome: string;
@@ -25,11 +36,7 @@ interface JumpLandingState {
   }[];
   readonly heldOrdinal: number | null;
   readonly readerMoves: number;
-  readonly geometry: {
-    scrollTop: number;
-    scrollHeight: number;
-    clientHeight: number;
-  } | null;
+  readonly geometry: JumpViewport | null;
 }
 
 interface JumpLandingReview {
@@ -58,16 +65,7 @@ async function jumpState(page: Page): Promise<JumpLandingState> {
   return page.evaluate(() => window.__jumpLandingReview.state());
 }
 
-interface IssuedJump {
-  readonly targetOrdinal: number;
-  readonly beforeIndexHeight: number;
-}
-
-async function issueHeldJump(
-  page: Page,
-  target: string,
-  priorOffset: number,
-): Promise<IssuedJump> {
+async function issueHeldJump(page: Page, target: string): Promise<number> {
   const targetOrdinal = await page.evaluate((target) => {
     const probe = window.__chatScrollProbe;
     const ordinal = probe.ordinalOf(target);
@@ -93,39 +91,38 @@ async function issueHeldJump(
   const issued = await jumpState(page);
   expect(issued.reports).toEqual([]);
   expect(issued.heldOrdinal).toBe(targetOrdinal);
-  const geometry = issued.geometry;
-  if (geometry === null) throw new Error("Missing issued jump geometry");
-  expect(geometry.scrollTop).toBe(priorOffset);
-  return { targetOrdinal, beforeIndexHeight: geometry.scrollHeight };
+  const sample = issued.issued;
+  if (sample === null) throw new Error("Missing issued jump geometry");
+  expect(sample.geometry.clientHeight).toBeGreaterThan(0);
+  expect(sample.geometry.scrollTop - sample.targetTop).toBeGreaterThan(
+    sample.geometry.clientHeight,
+  );
+  return targetOrdinal;
 }
 
-async function waitForMeasuredJumpEnd(
-  page: Page,
-  beforeIndexHeight: number,
-): Promise<JumpLandingState> {
+async function waitForMeasuredJumpEnd(page: Page): Promise<JumpLandingState> {
   const previous = await page.evaluateHandle(() => ({
     scrollHeight: 0,
     clientHeight: 0,
   }));
   try {
     const ready = await page.waitForFunction(
-      ({ beforeIndexHeight, previous }) => {
+      (previous) => {
         const measured = window.__jumpLandingReview.state();
         const geometry = measured.geometry;
-        const stableExtent =
-          geometry !== null &&
-          geometry.scrollHeight === previous.scrollHeight &&
-          geometry.clientHeight === previous.clientHeight;
-        previous.scrollHeight = geometry?.scrollHeight ?? 0;
-        previous.clientHeight = geometry?.clientHeight ?? 0;
-        // Finishing the index expands the partial list in this fixture. Its
-        // store can report completion before the list commits that layout.
+        // The pending jump can expand the list before the final index marker.
+        // Wait for the completed index to commit, then measure the live end.
         if (
+          !measured.indexCommitted ||
           geometry === null ||
-          geometry.scrollHeight === beforeIndexHeight ||
           geometry.clientHeight === 0
         )
           return null;
+        const stableExtent =
+          geometry.scrollHeight === previous.scrollHeight &&
+          geometry.clientHeight === previous.clientHeight;
+        previous.scrollHeight = geometry.scrollHeight;
+        previous.clientHeight = geometry.clientHeight;
         const end = geometry.scrollHeight - geometry.clientHeight;
         if (stableExtent && end - geometry.scrollTop <= 1) return measured;
         const node = document.querySelector(
@@ -134,7 +131,7 @@ async function waitForMeasuredJumpEnd(
         if (node instanceof HTMLElement) node.scrollTop = end;
         return null;
       },
-      { beforeIndexHeight, previous },
+      previous,
       { polling: "raf", timeout: 10_000 },
     );
     const measured = await ready.jsonValue();
@@ -146,8 +143,9 @@ async function waitForMeasuredJumpEnd(
   }
 }
 
-interface IssuedJumpControl extends IssuedJump {
+interface IssuedJumpControl {
   readonly target: string;
+  readonly targetOrdinal: number;
   readonly navigations: readonly string[];
   readonly passiveGrants: readonly string[];
   readonly explicitEnd: readonly string[];
@@ -159,13 +157,16 @@ async function checkJumpLanding(
   {
     target,
     targetOrdinal,
-    beforeIndexHeight,
     navigations,
     passiveGrants,
     explicitEnd,
   }: IssuedJumpControl,
 ): Promise<void> {
-  const beforeLanding = await waitForMeasuredJumpEnd(page, beforeIndexHeight);
+  await page.waitForFunction(
+    () => window.__jumpLandingReview.state().settlementHeld,
+  );
+  const beforeLanding = await waitForMeasuredJumpEnd(page);
+  expect(beforeLanding.settlementHeld).toBe(true);
   const before = beforeLanding.geometry;
   if (before === null) throw new Error("Missing measured viewport");
   const beforeFromEnd =
@@ -178,19 +179,40 @@ async function checkJumpLanding(
   if (action === "cancel-issued") {
     await page.mouse.move(200, 300);
     await page.mouse.wheel(0, -700);
+    await page.waitForFunction(
+      ({ moves, minFromEnd }) => {
+        const state = window.__jumpLandingReview.state();
+        const geometry = state.geometry;
+        return (
+          state.readerMoves > moves &&
+          geometry !== null &&
+          geometry.scrollHeight - geometry.clientHeight - geometry.scrollTop >
+            minFromEnd
+        );
+      },
+      { moves: beforeLanding.readerMoves, minFromEnd: beforeFromEnd + 100 },
+    );
+    expect((await jumpState(page)).reports).toEqual([]);
   } else if (action === "explicit-end") {
     await page.evaluate(() => {
       const jump = window.__jumpLandingReview;
       jump.follow();
     });
+    await page.waitForFunction(() =>
+      window.__jumpLandingReview
+        .state()
+        .reports.some(
+          ({ requestId, outcome }) =>
+            requestId === 701 && outcome === "cancelled",
+        ),
+    );
   }
   await page.evaluate((apply) => {
     const jump = window.__jumpLandingReview;
     jump.finishPlacement(apply);
   }, action === "land");
   await page.waitForFunction(() => {
-    const jump = window.__jumpLandingReview;
-    return jump.state().reports.length > 0;
+    return window.__jumpLandingReview.state().reports.length > 0;
   });
   const after = await settle(page, 20);
   const result = await jumpState(page);
@@ -265,7 +287,9 @@ for (const action of [
       const log = message.text();
       if (
         log.includes("[transcript] follow granted") &&
-        log.includes('"cause":"strict-bottom')
+        (log.includes('"cause":"strict-bottom') ||
+          (action !== "explicit-end" &&
+            log.includes('"cause":"free-navigation-landed-at-end"')))
       ) {
         passiveGrants.push(log);
       }
@@ -386,8 +410,8 @@ for (const action of [
         () => window.__chatScrollProbe.pendingRestore() === null,
       );
     }
-    const issuedJump = isIssuedJump(action)
-      ? await issueHeldJump(page, target, afterAbsence.scrollTop)
+    const targetOrdinal = isIssuedJump(action)
+      ? await issueHeldJump(page, target)
       : null;
     await page.evaluate(() => {
       const index: ParkedIndexProbe = Reflect.get(
@@ -399,10 +423,12 @@ for (const action of [
     await page.waitForFunction(
       () => window.__chatScrollProbe.windowState()?.skeletonComplete === true,
     );
-    if (isIssuedJump(action) && issuedJump !== null) {
+    if (isIssuedJump(action)) {
+      if (targetOrdinal === null)
+        throw new Error("Missing held jump before index completion");
       await checkJumpLanding(page, action, {
         target,
-        ...issuedJump,
+        targetOrdinal,
         navigations,
         passiveGrants,
         explicitEnd,
