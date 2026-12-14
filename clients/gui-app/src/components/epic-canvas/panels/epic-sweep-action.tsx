@@ -202,7 +202,7 @@ function EpicSweepIconButtonBody(props: {
             <span
               id={countId}
               data-testid="epic-sweep-icon-count"
-              className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-muted px-0.5 text-[0.625rem] leading-none text-foreground tabular-nums"
+              className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-foreground/10 px-0.5 text-[0.625rem] leading-none text-foreground tabular-nums"
             >
               {sweep.entryCount}
             </span>
