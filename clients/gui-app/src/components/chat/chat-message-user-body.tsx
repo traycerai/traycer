@@ -1024,7 +1024,7 @@ function userMessageColumnClass(
 
 /** A reply's quote in the person's bubble in a bot's conversation. */
 const USER_BUBBLE_QUOTE =
-  "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
+  "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-0 [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
 
 /**
  * The frame around the person's bubble. In a bot's conversation it narrows the

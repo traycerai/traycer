@@ -15,11 +15,11 @@ const REPLY_BAR = '[data-testid="courier-reply-bar"]';
 /**
  * Both `courier-quote-jump-chat` and `thread-header-bot` hash to the Red
  * mascot colour `#f08a7a`, whose clamped `courierQuoteColorPair` is
- * `{ light: "#882c21", dark: "#ffab9d" }`.
+ * `{ light: "#85291f", dark: "#ffbaae" }`.
  */
 const EXPECTED_AUTHOR_RGB = {
-  light: "rgb(136, 44, 33)",
-  dark: "rgb(255, 171, 157)",
+  light: "rgb(133, 41, 31)",
+  dark: "rgb(255, 186, 174)",
 } as const;
 
 interface QuoteBoxStyles {
@@ -136,6 +136,40 @@ for (const colorScheme of ["light", "dark"] as const) {
         ":scope > span.truncate",
       );
       expectNoBarWithColouredAuthor(styles, colorScheme);
+    });
+
+    test("a plain markdown blockquote in a person bubble draws no left border and keeps its inset box", async ({
+      page,
+    }) => {
+      await page.goto(`${fixture("courier-quote-jump")}?blockquote=1`);
+      await page.waitForFunction(() => window.__quoteJumpProbe?.ready === true);
+      await expect(page.locator(SCROLLER)).toBeVisible();
+      const blockquote = page
+        .locator("[data-courier-bubble-box] blockquote")
+        .first();
+      await expect(blockquote).toBeVisible();
+      await nextFrames(page, 4);
+
+      await expect(page.locator("html")).toHaveClass(
+        new RegExp(`(^|\\s)${colorScheme}(\\s|$)`, "u"),
+      );
+
+      const boxStyles = await blockquote.evaluate((node) => {
+        if (!(node instanceof HTMLElement)) {
+          throw new Error("expected an HTMLElement for the blockquote");
+        }
+        const computed = getComputedStyle(node);
+        return {
+          borderLeftWidth: computed.borderLeftWidth,
+          backgroundColor: computed.backgroundColor,
+          borderRadius: computed.borderRadius,
+        };
+      });
+
+      expect(boxStyles.borderLeftWidth).toBe("0px");
+      expect(boxStyles.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+      expect(boxStyles.backgroundColor).not.toBe("transparent");
+      expect(Number.parseFloat(boxStyles.borderRadius)).toBeGreaterThan(0);
     });
   });
 }

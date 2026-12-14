@@ -227,8 +227,13 @@ describe("UserMessageBody plain markdown blockquote in courier skin", () => {
     if (bubbleBox === null) throw new Error("expected courier bubble box");
 
     const tokens = classTokens(bubbleBox);
+    expect(tokens).toContain("[&_blockquote]:border-l-0");
     expect(
-      tokens.some((token) => /^\[&_blockquote\]:border-l-/.test(token)),
+      tokens.some(
+        (token) =>
+          /^\[&_blockquote\]:border-l-/.test(token) &&
+          token !== "[&_blockquote]:border-l-0",
+      ),
     ).toBe(false);
     expect(tokens).not.toContain("[&_blockquote]:border-(--qc)");
     expect(tokens).toEqual(

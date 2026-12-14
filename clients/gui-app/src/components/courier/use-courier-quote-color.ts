@@ -4,11 +4,14 @@ import { chatMascotColor } from "@/lib/task-bots/mascot-mark";
 
 /**
  * OKLab lightness ceilings/floors that keep any sRGB hue at least 4.5:1
- * against all three reply-quote grounds (`bg-foreground/6` on `--card` and
- * `--background`, and `--background`) in every built-in theme preset.
+ * against all reply-quote grounds — bot strip (`bg-foreground/6` on `--card`),
+ * bot hover (`bg-foreground/8` on `--card`), composer reply bar (`bg-foreground/6`
+ * over the `bg-foreground/3` composer shell on `--card`/`--background`), person
+ * strip (`--background`), and person hover (`--muted`) — in every built-in
+ * theme preset.
  */
-const LIGHT_MAX_L = 0.43;
-const DARK_MIN_L = 0.82;
+const LIGHT_MAX_L = 0.42;
+const DARK_MIN_L = 0.85;
 const CHROMA_SEARCH_STEPS = 24;
 const MAX_CACHE = 256;
 
@@ -105,7 +108,7 @@ function clampLightnessToHex(
 /**
  * The light and dark text-safe sRGB hex pair for a bot's `#rrggbb` mascot
  * colour: keeps its OKLCH hue and the highest in-gamut chroma while clamping
- * lightness (`L <= 0.43` for light, `L >= 0.82` for dark) so the author's name
+ * lightness (`L <= 0.42` for light, `L >= 0.85` for dark) so the author's name
  * stays at least 4.5:1 on every quote strip ground in every built-in preset.
  * Memoised per colour so rows do not recompute on render.
  */
