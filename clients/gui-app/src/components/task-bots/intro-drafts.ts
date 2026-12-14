@@ -3,10 +3,7 @@ import type { UseNavigateResult } from "@tanstack/react-router";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
-import {
-  computerGroupName,
-  type TaskListBadgeColor,
-} from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { computerGroupName } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
 import { isMobileApp } from "@/lib/mobile-app";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
@@ -30,25 +27,19 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 
-export type IntroDraftKind = LandingDraftIntro["kind"];
-
 /** The list environment a draft was started under. */
 export type IntroDraftEnvironment = LandingDraftIntro["environment"];
 
-/** What a new task or factory starts with, before its first message. */
+/** Where a new task starts, before its first message. */
 export interface IntroDraftSpec {
-  readonly kind: IntroDraftKind;
   readonly environment: IntroDraftEnvironment;
-  /** The colour the factory takes once it exists; `null` for a task. */
-  readonly badgeColor: TaskListBadgeColor | null;
 }
 
 /**
- * A Start Page draft opened from the list's New task or New factory, under
- * the environment it was opened for; a new factory opens with the bot's
- * greeting above its composer. Its marker rides
- * on the draft's own row (`LandingDraftTab.intro`), so it is stored, restored
- * and moved with the text, and stays on this device.
+ * A Start Page draft opened as a new task, under the environment it was
+ * opened for. Its marker rides on the draft's own row
+ * (`LandingDraftTab.intro`), so it is stored, restored and moved with the
+ * text, and stays on this device.
  */
 export interface IntroDraft extends LandingDraftIntro {
   readonly draftId: string;
@@ -120,10 +111,9 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
 }
 
 /**
- * Open the person's new task or factory: the open draft of that kind when
- * there is one, else a fresh draft marked with `spec`: `provisional` when
- * `spec` is the window's default read before the environment directory
- * answered. An open draft moves to `spec`'s environment only while it is
+ * Open the person's new task: the open one when there is one, else a fresh
+ * draft marked with `spec`: `provisional` when `spec` is the window's default
+ * read before the environment directory answered. An open draft moves to `spec`'s environment only while it is
  * untouched: nothing in it, stored or still being written, and nothing on
  * its way into it (an upload, a dictation, a send). Otherwise it keeps its
  * environment and opens as it is. One picked for its environment stays there,
@@ -135,7 +125,7 @@ export function openIntroDraft(
   options: { readonly replace: boolean } | undefined,
   provisional: boolean,
 ): void {
-  const existing = openIntroDraftId(spec.kind);
+  const existing = openNewTaskDraftId();
   if (existing !== null) {
     const draft = useLandingDraftStore
       .getState()
@@ -387,16 +377,16 @@ export function introDraftMarkedAs(
 }
 
 /**
- * The open draft of `kind` a press of that kind opens again, `null` for none.
- * Not one the mirror holds with nothing in it (`landingDraftLeftToMirror`, a
- * marked draft an older version saved after syncing it): it cannot take the
- * press's environment, so the press opens a fresh draft instead, as a press
- * of the other kind does, and the mirror keeps that one.
+ * The open new task a press of New task opens again, `null` for none. Not one
+ * the mirror holds with nothing in it (`landingDraftLeftToMirror`, a marked
+ * draft an older version saved after syncing it): it cannot take the press's
+ * environment, so the press opens a fresh draft instead, and the mirror keeps
+ * that one.
  */
-function openIntroDraftId(kind: IntroDraftKind): string | null {
+function openNewTaskDraftId(): string | null {
   const userId = signedInUserId();
   for (const draft of useLandingDraftStore.getState().drafts) {
-    if (!isOpenLandingDraft(draft) || draft.intro?.kind !== kind) continue;
+    if (!isOpenLandingDraft(draft) || draft.intro === undefined) continue;
     if (landingDraftLeftToMirror(draft)) continue;
     if (landingDraftIntroShown(draft.intro, userId)) return draft.id;
   }
@@ -420,8 +410,8 @@ function untouched(draft: LandingDraftTab): boolean {
 }
 
 /**
- * The only way a draft is made a new task or factory, or moved to another
- * environment or kind, a draft just opened as well: only while it is
+ * The only way a draft is made a new task, or moved to another environment,
+ * a draft just opened as well: only while it is
  * untouched, so nothing the person wrote or is adding goes somewhere they did
  * not put it. A draft just minted holds nothing and passes; one restored with
  * something in it does not. Marks in one write, with the account signed in
@@ -438,9 +428,9 @@ function markUntouchedDraft(
     .drafts.find((candidate) => candidate.id === draftId);
   if (draft === undefined || !untouched(draft)) return false;
   useLandingDraftStore.getState().setDraftIntro(draftId, {
-    kind: spec.kind,
+    kind: "task",
     environment: spec.environment,
-    badgeColor: spec.badgeColor,
+    badgeColor: null,
     openedAt: Date.now(),
     accountId: signedInUserId(),
     hostId: readComposerHostIdSnapshot(),
@@ -478,7 +468,7 @@ export function confirmProvisionalNewTasks(spec: IntroDraftSpec): void {
   for (const draft of store.drafts) {
     const intro = draft.intro;
     if (
-      intro?.kind !== "task" ||
+      intro === undefined ||
       intro.provisional !== true ||
       !isOpenLandingDraft(draft)
     ) {
