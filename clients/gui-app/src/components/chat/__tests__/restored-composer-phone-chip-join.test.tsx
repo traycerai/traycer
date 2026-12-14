@@ -260,7 +260,9 @@ describe("restored draft composer under the phone's single chip", () => {
         ?.getAttribute("data-dock-phone-chip"),
     ).toBe("filesChanged");
 
-    const restoredDock = document.querySelector("[data-restored-chat-composer]");
+    const restoredDock = document.querySelector(
+      "[data-restored-chat-composer]",
+    );
     expect(restoredDock).not.toBeNull();
     const shell = restoredDock?.querySelector("[data-composer-shell]");
     if (!(shell instanceof HTMLElement)) {

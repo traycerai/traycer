@@ -406,9 +406,9 @@ describe("phone single chip and switcher", () => {
         .getByTestId("chat-dock-switcher-filesChanged")
         .getAttribute("aria-pressed"),
     ).toBe("false");
-    expect(document.querySelectorAll('[data-worker-list="failed"]')).toHaveLength(
-      1,
-    );
+    expect(
+      document.querySelectorAll('[data-worker-list="failed"]'),
+    ).toHaveLength(1);
     expect(
       document.querySelectorAll('[data-testid="chat-dock-attached-panel"]'),
     ).toHaveLength(0);
