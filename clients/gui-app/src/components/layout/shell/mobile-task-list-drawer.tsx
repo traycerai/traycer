@@ -22,7 +22,10 @@ import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/tas
 import { useTabStripController } from "@/components/layout/tabs/tab-strip-controller";
 import { TabStripIndicatorScope } from "@/components/layout/tabs/tab-strip-indicator-scope";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
-import { HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -143,7 +146,7 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
   return (
     <TaskListInDrawerContext value>
       <DrawerScope>
-        <HoverCardGroup openDelayMs={0}>
+        <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
           <div
             data-testid="mobile-task-list"
             className="flex h-full min-h-0 flex-col bg-shell-ground text-canvas-foreground"

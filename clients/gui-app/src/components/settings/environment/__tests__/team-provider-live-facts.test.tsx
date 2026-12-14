@@ -203,6 +203,38 @@ describe("TeamProviderLiveFacts", () => {
     expect(reads.cards.some((card) => card.profileId === null)).toBe(false);
   });
 
+  it("shows the selected offline computer without stale limits or Retry", () => {
+    reads.plans = [linkedPlan];
+    reads.providers = [
+      claude(
+        [profile("team-plan", "managed", "authenticated")],
+        "authenticated",
+      ),
+    ];
+    const computer = providerComputer("host-b", "Studio", {
+      providers: reads.providers,
+      native: null,
+    });
+    render(
+      <ConfigurationSourceContext.Provider value={POOL}>
+        <TeamProviderLiveFacts
+          providerId="claude-code"
+          computer={{
+            ...computer,
+            offline: true,
+            query: { ...computer.query, isError: true, refetch: null },
+          }}
+        />
+      </ConfigurationSourceContext.Provider>,
+    );
+
+    expect(screen.getByText("Can't reach Studio from here.")).toBeTruthy();
+    const section = rateCard();
+    expect(within(section).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByTestId("team-viewing-host-picker")).toBeTruthy();
+    expect(reads.cards).toEqual([]);
+  });
+
   it("keeps the rate limits card and viewing controls for a team without a linked plan", () => {
     reads.providers = [
       {

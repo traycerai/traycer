@@ -8,6 +8,7 @@ import type {
 import { useConfigurationPlansQuery } from "@/hooks/environment/team/use-plans-query";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
+import { unreachableNoticeTitle } from "@/components/settings/host-scope/host-scope-status";
 import { ProviderRateLimitForProvider } from "@/components/settings/panels/provider-rate-limit-section";
 import {
   isRateLimitProfileFetchEligible,
@@ -38,7 +39,7 @@ export function TeamProviderLiveFacts(props: {
   readonly providerId: ProviderId;
   readonly computer: Pick<
     EnvironmentProviderComputer,
-    "offline" | "list" | "query"
+    "name" | "offline" | "list" | "query"
   > | null;
   readonly onSignInProfile?: (profileId: string, hostId: string) => void;
 }): ReactNode {
@@ -48,20 +49,31 @@ export function TeamProviderLiveFacts(props: {
   const name =
     usePickedTeamLabel(source.kind === "pool" ? source.environmentId : "") ??
     "this team";
-  const query = props.computer?.query;
+  const { computer } = props;
   const linkedProfileIds = linkedPlanProfileIds(
     useConfigurationPlansQuery().data?.plans ?? [],
     props.providerId,
   );
   const [picking, setPicking] = useState(false);
   const state =
-    props.computer?.offline === false
-      ? props.computer.list?.providers.find(
+    computer?.offline === false
+      ? computer.list?.providers.find(
           (provider) => provider.providerId === props.providerId,
         )
       : undefined;
-  const hostName = scope.viewingHost?.hostLabel ?? "This host";
-  const viewingHostId = scope.viewingHost?.hostId ?? null;
+  const { hostLabel, hostId: viewingHostId } = scope.viewingHost ?? {
+    hostLabel: null,
+    hostId: null,
+  };
+  const offlineNotice =
+    computer?.offline === true ? (
+      <p
+        role="status"
+        className="wrap-anywhere text-ui-sm text-muted-foreground"
+      >
+        {unreachableNoticeTitle(computer)}.
+      </p>
+    ) : null;
   const noHost = (
     <TeamContentNeedsHost
       content="rate-limits"
@@ -80,20 +92,14 @@ export function TeamProviderLiveFacts(props: {
             configurationName={name}
           />
         </div>
-        <TeamViewingHostBinding unavailable={noHost}>
-          {query?.isError === true ? (
-            <TeamReadFailed
-              message="Couldn't read this host's providers."
-              onRetry={() => {
-                const hostId = scope.viewingHost?.hostId ?? null;
-                if (hostId !== null) redialHostForRetry(hostId);
-                void query.refetch();
-              }}
-            />
-          ) : null}
+        <TeamViewingHostBinding unavailable={offlineNotice ?? noHost}>
+          {teamProviderListFailure(computer, viewingHostId) ?? offlineNotice}
           {state === undefined ? null : (
             <>
-              <NextRunBinaryLine state={state} hostName={hostName} />
+              <NextRunBinaryLine
+                state={state}
+                hostName={hostLabel ?? "This host"}
+              />
               <TeamPlanLimits
                 providerId={props.providerId}
                 state={state}
@@ -110,6 +116,24 @@ export function TeamProviderLiveFacts(props: {
         </TeamViewingHostBinding>
       </section>
     </div>
+  );
+}
+
+function teamProviderListFailure(
+  computer: Pick<EnvironmentProviderComputer, "query"> | null,
+  hostId: string | null,
+): ReactNode {
+  const query = computer?.query;
+  if (query?.isError !== true || query.refetch === null) return null;
+  const { refetch } = query;
+  return (
+    <TeamReadFailed
+      message="Couldn't read this host's providers."
+      onRetry={() => {
+        if (hostId !== null) redialHostForRetry(hostId);
+        void refetch();
+      }}
+    />
   );
 }
 

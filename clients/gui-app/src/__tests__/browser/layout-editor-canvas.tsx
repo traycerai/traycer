@@ -1603,7 +1603,11 @@ function EpicSurfaceStandIn(): ReactNode {
   const canvasSeam = stripEdge === sidebarSide ? null : stripEdge;
   const statusBarShown = useStatusBarVisible();
   const handle = (
-    <SidebarWidthResizeHandle side={sidebarSide} hidden={mainCollapsed} />
+    <SidebarWidthResizeHandle
+      tabId={EPIC_SURFACE_ID}
+      side={sidebarSide}
+      hidden={mainCollapsed}
+    />
   );
   const panel = (
     <div

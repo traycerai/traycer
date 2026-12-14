@@ -15,6 +15,13 @@ import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useConfigurationSource } from "./configuration-source";
 import { TeamReadFailed } from "./team-read-failed";
 
+function shouldShowHostListRetry(scope: TeamViewingHost): boolean {
+  return (
+    scope.hosts.isError &&
+    environmentReadData({ data: true, error: scope.hosts.error }) === true
+  );
+}
+
 /**
  * Every team live-fact card selects the same viewing host, and names it the
  * same way: `as reported by <host> · Use another host`, the verb only while
@@ -32,7 +39,8 @@ export function TeamViewingHostPicker(props: {
 }): ReactNode {
   const scope = useTeamViewingHost();
   const viewing = scope.viewingHost;
-  if (viewing === null && !scope.hosts.isError) return null;
+  const showRetry = shouldShowHostListRetry(scope);
+  if (viewing === null && !showRetry) return null;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-xs text-muted-foreground">
       {viewing === null ? null : (
@@ -62,7 +70,7 @@ export function TeamViewingHostPicker(props: {
           ) : null}
         </>
       )}
-      {scope.hosts.isError ? (
+      {showRetry ? (
         <TeamReadFailed
           message="Couldn't refresh hosts."
           onRetry={() => void scope.hosts.refetch()}
