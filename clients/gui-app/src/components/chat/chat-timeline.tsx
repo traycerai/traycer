@@ -86,10 +86,7 @@ import { useFullscreenPinnedRowKeys } from "@/lib/sandbox/overlay-owner";
 import { ChatTranscriptPlaceholderRow } from "./chat-transcript-placeholder-row";
 import type { ChatTranscriptRowHeightMemory } from "./chat-transcript-row-height-memory";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import {
-  assistantTurnPartLastSegment,
-  type TranscriptRowPart,
-} from "@/stores/chats/assistant-turn-parts";
+import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
 import {
   useChatTimelineFollowLatch,
   type ChatTimelineFollowLatch,
@@ -1202,42 +1199,19 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 });
 
 /**
- * What a row of a bot's conversation ends on: a bubble, whose line shows
- * nothing at rest and opens over the gap below it, or anything else. A
- * bubble's time is inside the bubble.
- */
-type CourierRowEnding = "closed-line" | "other";
-
-function courierRowEnding(input: {
-  readonly message: ChatMessageModel;
-  readonly part: TranscriptRowPart | null;
-}): CourierRowEnding {
-  const { message } = input;
-  if (message.role === "user") return "closed-line";
-  if (message.role !== "assistant" || message.runState !== null) {
-    return "other";
-  }
-  const last = assistantTurnPartLastSegment(message.segments, input.part);
-  return last?.kind === "text" && last.browserSession === undefined
-    ? "closed-line"
-    : "other";
-}
-
-/**
  * The gap below a row of a bot's conversation: a run's end stands apart, and
  * anything else, a split turn's inner boundary included, is the `gap-2` the
  * turn has between items when it is drawn whole. A run never ends mid-turn.
- * Off a phone, a row ending on a closed line keeps the line's height instead,
- * for the line to open in: a list item paints nothing outside its own box. A
- * phone's rows stand closer.
+ * A row ending on a bubble takes the same gap: a bubble's actions take no
+ * room off a touch screen, and the float on its bottom edge hangs into the
+ * 8px under it, inside its own row, which paints nothing outside its box.
+ * A phone's rows stand closer.
  */
 function courierRowBottomPaddingClassName(
   endsRun: boolean,
-  ending: CourierRowEnding,
   phone: boolean,
 ): string {
   if (phone) return endsRun ? "pb-3.75" : "pb-2";
-  if (ending === "closed-line") return "pb-6.5";
   return endsRun ? "pb-4.5" : "pb-2";
 }
 
@@ -1355,10 +1329,6 @@ function CourierTimelineRow({
     : null;
   const cards = rowPullRequestCards(pullRequestCards, message.id, part);
   const { actions } = share;
-  const ending =
-    cards.below === null && cardRunTime === null
-      ? courierRowEnding({ message, part })
-      : "other";
   return (
     <div
       data-message-id={message.id}
@@ -1366,11 +1336,7 @@ function CourierTimelineRow({
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         "mx-auto box-content flex w-[calc(100%-2rem)] flex-col rounded-lg px-4 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
-        courierRowBottomPaddingClassName(
-          marks.runEnd.has(rowKey),
-          ending,
-          phone,
-        ),
+        courierRowBottomPaddingClassName(marks.runEnd.has(rowKey), phone),
         readingWidth.className,
         highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
         chatTimelineRowSizeHintClassName(message.role),
