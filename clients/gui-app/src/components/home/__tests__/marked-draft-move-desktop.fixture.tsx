@@ -56,7 +56,12 @@ export const PICK: LandingDraftRunSelection = {
 export const INITIAL = jsonContentForPrompt("original marked draft");
 export const MARKED_INTRO = {
   kind: "task" as const,
-  environment: { id: "personal", bucket: "personal" as const, ownerId: null, hostId: null },
+  environment: {
+    id: "personal",
+    bucket: "personal" as const,
+    ownerId: null,
+    hostId: null,
+  },
   badgeColor: null,
   openedAt: 7,
   accountId: ACCOUNT,
@@ -64,7 +69,9 @@ export const MARKED_INTRO = {
 };
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
-type RequestMove = NonNullable<DesktopWindowsBridge["requestOpenDraftInNewWindow"]>;
+type RequestMove = NonNullable<
+  DesktopWindowsBridge["requestOpenDraftInNewWindow"]
+>;
 type FinishMove = NonNullable<DesktopWindowsBridge["finishMarkedDraftMove"]>;
 export type Owned = <T>(work: Promise<T>) => Promise<T>;
 
@@ -93,7 +100,8 @@ export interface MoveAttempt {
 export function guardPhases(signal: AbortSignal): (phase: string) => void {
   let phase = "open";
   onTestFinished(() => {
-    if (phase !== "done" || signal.aborted) throw new Error(`Marked draft move interrupted at ${phase}`);
+    if (phase !== "done" || signal.aborted)
+      throw new Error(`Marked draft move interrupted at ${phase}`);
   });
   return (next) => {
     phase = next;
@@ -110,25 +118,35 @@ export function ownedBy(bound: BoundLandingWindow, signal: AbortSignal): Owned {
 
 /** `marked.end()` runs last in the hook's settle, and releases the runtime's move through the registry. */
 export function watchMoveEnds(): readonly [Promise<void>, Promise<void>] {
-  const ends = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+  const ends = [
+    Promise.withResolvers<void>(),
+    Promise.withResolvers<void>(),
+  ] as const;
   let ended = 0;
   const release = draftRuntimeRegistry.releaseMove.bind(draftRuntimeRegistry);
-  const spy = vi.spyOn(draftRuntimeRegistry, "releaseMove").mockImplementation((runtime) => {
-    release(runtime);
-    const end = ends.at(ended);
-    ended += 1;
-    end?.resolve();
-  });
+  const spy = vi
+    .spyOn(draftRuntimeRegistry, "releaseMove")
+    .mockImplementation((runtime) => {
+      release(runtime);
+      const end = ends.at(ended);
+      ended += 1;
+      end?.resolve();
+    });
   onTestFinished(() => spy.mockRestore());
   return [ends[0].promise, ends[1].promise];
 }
 
 /** Control window creation and IPC delivery. Both receipts come from the installed main handlers. */
-export function attachMoves(bound: BoundLandingWindow, plans: readonly CreatePlan[]) {
+export function attachMoves(
+  bound: BoundLandingWindow,
+  plans: readonly CreatePlan[],
+) {
   const { desktop, preferences, document } = bound;
   const sender = { sender: document, senderFrame: document.mainFrame };
   const handlers = new Map<string, Handler>();
-  const creationFailure = new Error("destination failed after the forward publication");
+  const creationFailure = new Error(
+    "destination failed after the forward publication",
+  );
   const disposers: Array<() => void> = [];
   const controls = plans.map((plan) => {
     const accepted = Promise.withResolvers<void>();
@@ -158,7 +176,10 @@ export function attachMoves(bound: BoundLandingWindow, plans: readonly CreatePla
     },
     handleSync: vi.fn(),
     resolveSenderWindowId(event: typeof sender) {
-      return desktop.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ?? null;
+      return (
+        desktop.windowRegistry.getRecordByWebContentsId(event.sender.id)
+          ?.windowId ?? null
+      );
     },
     windowRegistry: {
       ...desktop.windowRegistry,
@@ -169,7 +190,8 @@ export function attachMoves(bound: BoundLandingWindow, plans: readonly CreatePla
         const control = controls.at(requests.length - 1);
         if (control === undefined) throw new Error("unplanned window creation");
         const { window } = control.plan;
-        if (control.plan.failsBeforeLoad) throw new Error("destination failed before it loaded");
+        if (control.plan.failsBeforeLoad)
+          throw new Error("destination failed before it loaded");
         desktop.openWindow(window);
         await options.beforeLoad(window);
         control.accepted.resolve();
@@ -189,7 +211,10 @@ export function attachMoves(bound: BoundLandingWindow, plans: readonly CreatePla
     fanOut: vi.fn(),
     flushPendingAuthReturnSignal: vi.fn(),
   };
-  const port: Pick<RunnerIpcBridge, "perWindowState" | "disposeFns" | "beginMarkedDraftMove"> = shell;
+  const port: Pick<
+    RunnerIpcBridge,
+    "perWindowState" | "disposeFns" | "beginMarkedDraftMove"
+  > = shell;
   const runner = port as RunnerIpcBridge;
   // A handler suspended at a test gate must settle before its handlers go.
   bound.beforeClose(async () => {
@@ -197,11 +222,15 @@ export function attachMoves(bound: BoundLandingWindow, plans: readonly CreatePla
       control.created.resolve();
       control.gate.resolve();
     }
-    await Promise.all([...byAttemptId.values()].map((control) => control.replied.promise));
+    await Promise.all(
+      [...byAttemptId.values()].map((control) => control.replied.promise),
+    );
     for (const dispose of disposers.splice(0).reverse()) dispose();
   });
   runner.beginMarkedDraftMove = registerMarkedDraftMoves(
-    runner, preferences.admissions, preferences.service,
+    runner,
+    preferences.admissions,
+    preferences.service,
   );
   registerWindowsIpc(runner);
   const call = (channel: string, ...args: unknown[]): unknown => {
@@ -217,20 +246,32 @@ export function attachMoves(bound: BoundLandingWindow, plans: readonly CreatePla
     byAttemptId.set(marked.attemptId, control);
     let reply: unknown;
     try {
-      reply = await call(RunnerHostInvoke.windowsRequestOpenDraftInNewWindow, id, admission, marked);
+      reply = await call(
+        RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
+        id,
+        admission,
+        marked,
+      );
     } finally {
       control.replied.resolve();
     }
     await control.gate.promise;
     return reply as DesktopOpenDraftInNewWindowResult;
   };
-  const finishes: Array<{ completion: DesktopMarkedDraftMoveCompletion | null; saved: boolean }> = [];
+  const finishes: Array<{
+    completion: DesktopMarkedDraftMoveCompletion | null;
+    saved: boolean;
+  }> = [];
   const finish: FinishMove = async (attemptId, completion) => {
     const control = byAttemptId.get(attemptId);
     if (control === undefined) throw new Error("finish names no move");
     // Let the create return or roll the owner back before proving the fresh row.
     await control.replied.promise;
-    const saved = await call(RunnerHostInvoke.windowsFinishMarkedDraftMove, attemptId, completion);
+    const saved = await call(
+      RunnerHostInvoke.windowsFinishMarkedDraftMove,
+      attemptId,
+      completion,
+    );
     if (typeof saved !== "boolean") throw new Error("missing move verdict");
     finishes.push({ completion, saved });
     return saved;
@@ -296,21 +337,39 @@ export function windowsBridge(
   };
 }
 
-export function verifyPick(bound: BoundLandingWindow, key: string, expected: LandingDraftRunSelection) {
-  expect(bound.preferences.service.checkPendingLandingRunPick(
-    ACCOUNT, key, 0, (value) => isDeepStrictEqual(value, expected),
-  )).toBe("match");
+export function verifyPick(
+  bound: BoundLandingWindow,
+  key: string,
+  expected: LandingDraftRunSelection,
+) {
+  expect(
+    bound.preferences.service.checkPendingLandingRunPick(
+      ACCOUNT,
+      key,
+      0,
+      (value) => isDeepStrictEqual(value, expected),
+    ),
+  ).toBe("match");
 }
 
-export async function choose(bound: BoundLandingWindow, key: string, pick: LandingDraftRunSelection) {
+export async function choose(
+  bound: BoundLandingWindow,
+  key: string,
+  pick: LandingDraftRunSelection,
+) {
   const write = vi.spyOn(bound.preferenceBridge, "setItem");
   try {
-    act(() => useComposerRunSettingsStore.getState().setLandingDraftRunSelection(key, pick));
-    const index = write.mock.calls.findIndex(([request]) =>
-      request.id.key === "traycer-gui-app:composer-run-settings",
+    act(() =>
+      useComposerRunSettingsStore
+        .getState()
+        .setLandingDraftRunSelection(key, pick),
+    );
+    const index = write.mock.calls.findIndex(
+      ([request]) => request.id.key === "traycer-gui-app:composer-run-settings",
     );
     const result = write.mock.results.at(index);
-    if (result?.type !== "return") throw new Error("run selection did not reach main");
+    if (result?.type !== "return")
+      throw new Error("run selection did not reach main");
     expect((await result.value).outcome).toBe("applied");
     await bound.preferences.service.flush();
     verifyPick(bound, key, pick);
@@ -326,19 +385,32 @@ export async function seedMarkedDraft(bound: BoundLandingWindow, owned: Owned) {
   drafts.setDraftIntro(id, MARKED_INTRO);
   drafts.setDraftContent(id, INITIAL, null);
   await owned(flushLandingDraftProjection());
-  const original = bound.desktop.windows.get(SOURCE).landingDrafts.find((draft) => draft.id === id);
+  const original = bound.desktop.windows
+    .get(SOURCE)
+    .landingDrafts.find((draft) => draft.id === id);
   if (!original) throw new Error("missing source");
-  expect(original).toMatchObject({ content: null, deviceOnly: { content: INITIAL, intro: MARKED_INTRO } });
+  expect(original).toMatchObject({
+    content: null,
+    deviceOnly: { content: INITIAL, intro: MARKED_INTRO },
+  });
   return { id, runKey: original.runSettingsKey ?? id };
 }
 
 /** The draft's real prompt editor, attached to its runtime and released with the window. */
-export async function mountMarkedEditor(bound: BoundLandingWindow, signal: AbortSignal, id: string) {
+export async function mountMarkedEditor(
+  bound: BoundLandingWindow,
+  signal: AbortSignal,
+  id: string,
+) {
   const runtime = draftRuntimeRegistry.attach(id);
   if (runtime === null) throw new Error("missing runtime");
-  const query = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const query = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
   const ready = Promise.withResolvers<void>();
-  const handle: { current: ComposerPromptEditorHandle | null } = { current: null };
+  const handle: { current: ComposerPromptEditorHandle | null } = {
+    current: null,
+  };
   let unmount = (): void => undefined;
   let detach: Promise<void> | null = null;
   const releaseEditor = () => {
@@ -352,7 +424,9 @@ export async function mountMarkedEditor(bound: BoundLandingWindow, signal: Abort
   bound.beforeClose(releaseEditor);
   const view = render(
     <ComposerPromptEditor
-      ref={(value) => { handle.current = value; }}
+      ref={(value) => {
+        handle.current = value;
+      }}
       initialContent={INITIAL}
       initialSelection={null}
       pickerStore={createComposerPickerStore()}
@@ -365,7 +439,9 @@ export async function mountMarkedEditor(bound: BoundLandingWindow, signal: Abort
       hasPastedImageBytes={null}
       ingestPastedComposerImages={null}
       onDocumentChange={(content, caret) => runtime.setSnapshot(content, caret)}
-      onSelectionChange={(caret, changed) => { if (!changed) runtime.setSelection(caret); }}
+      onSelectionChange={(caret, changed) => {
+        if (!changed) runtime.setSelection(caret);
+      }}
       onSubmit={() => undefined}
       onPaste={() => undefined}
       onDragOver={() => undefined}
@@ -381,7 +457,9 @@ export async function mountMarkedEditor(bound: BoundLandingWindow, signal: Abort
   await untilAborted(ready.promise, signal);
   const editor = handle.current;
   if (editor === null || !editor.isReady()) throw new Error("missing editor");
-  expect(view.getByTestId("composer-editor").getAttribute("contenteditable")).toBe("true");
+  expect(
+    view.getByTestId("composer-editor").getAttribute("contenteditable"),
+  ).toBe("true");
   const incarnation = editor.getEditorIncarnation();
   expect(incarnation).not.toBeNull();
   return { runtime, editor, incarnation, releaseEditor };

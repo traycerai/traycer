@@ -372,20 +372,18 @@ async function openDraftInNewWindow(
   const attempt =
     marked === undefined
       ? null
-      : bridge.beginMarkedDraftMove?.(
+      : (bridge.beginMarkedDraftMove?.(
           event,
           sourceWindowId,
           marked,
           bound,
           lifetime,
           sourceRetired,
-        ) ?? null;
+        ) ?? null);
   if (attempt === "declined") return notTransferred;
   if (marked !== undefined && attempt === null) return refused;
   const current = (): boolean =>
-    attempt === null
-      ? bound()
-      : !lifetime.signal.aborted && attempt.current();
+    attempt === null ? bound() : !lifetime.signal.aborted && attempt.current();
   const request = {
     draftId,
     current,
@@ -506,7 +504,7 @@ async function openDraftInNewWindow(
           ? Promise.resolve()
           : forward === undefined
             ? state.rollbackLandingDraftMove(move.transfer)
-            : witnessed?.accepted ?? null;
+            : (witnessed?.accepted ?? null);
       if (rollback !== null) {
         // A witnessed rollback stays applied when its first write fails, and
         // the store retries that write, so it still answers `rolled-back`.

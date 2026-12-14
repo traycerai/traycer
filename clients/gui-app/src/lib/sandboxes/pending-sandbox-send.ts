@@ -96,8 +96,14 @@ import {
 import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import { pendingLandingIntroAdmitted } from "@/lib/sandboxes/pending-landing-marker";
 import { pendingLandingReturnRecord } from "@/lib/sandboxes/pending-landing-return-record";
-import { parsePendingLandingSourceRef, type PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
-import { captureRecordedReturnAuthority, finishRecordedPendingLandingReturn } from "@/lib/sandboxes/pending-landing-return-client";
+import {
+  parsePendingLandingSourceRef,
+  type PendingLandingSourceRef,
+} from "@/lib/sandboxes/pending-landing-source-ref";
+import {
+  captureRecordedReturnAuthority,
+  finishRecordedPendingLandingReturn,
+} from "@/lib/sandboxes/pending-landing-return-client";
 import { pendingLandingIssueRecord } from "@/lib/sandboxes/pending-landing-issue-record";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
@@ -123,7 +129,11 @@ import {
   type DraftTakeSource,
 } from "@traycer-clients/shared/draft-take-operations";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
-import { currentDesktopClearRevision, desktopWriteAdmission, saveDurableDeviceEdit } from "@/lib/persist/preference-storage";
+import {
+  currentDesktopClearRevision,
+  desktopWriteAdmission,
+  saveDurableDeviceEdit,
+} from "@/lib/persist/preference-storage";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import {
   landingDraftContentFingerprint,
@@ -154,7 +164,10 @@ import {
   type PendingSendFacts,
   type PendingSendTransition,
 } from "@/lib/sandboxes/pending-sandbox-send-transition";
-import { captureMarkedRecordProof, type MarkedReturnReason } from "@/lib/sandboxes/marked-pending-driver-proof";
+import {
+  captureMarkedRecordProof,
+  type MarkedReturnReason,
+} from "@/lib/sandboxes/marked-pending-driver-proof";
 import { pendingDispatchInFlight } from "@/lib/sandboxes/pending-sandbox-dispatch";
 
 /** Whether the agent the person asked for can take the message on the sandbox. */
@@ -307,7 +320,11 @@ export interface PendingSandboxSendInput {
   readonly recoveryCurrent?: () => boolean;
   /** A synchronous, callback-free check of the captured source and write lifetime. */
   readonly landingSourceCurrent?: () => boolean;
-  readonly capturePreConsumeUnwind?: (unwind: () => boolean, storedText: string, clearRevision: number) => void;
+  readonly capturePreConsumeUnwind?: (
+    unwind: () => boolean,
+    storedText: string,
+    clearRevision: number,
+  ) => void;
   readonly captureIssueOwnership?: (current: () => boolean) => void;
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
@@ -332,19 +349,29 @@ export interface PendingSandboxSendInput {
 
 /** Whether serializing a pending send would omit an inline image. */
 export function pendingSendLosesInlineImage(content: JsonContent): boolean {
-  return (content.type === "imageAttachment" &&
-    typeof content.attrs?.b64content === "string") ||
-    (content.content?.some(pendingSendLosesInlineImage) ?? false);
+  return (
+    (content.type === "imageAttachment" &&
+      typeof content.attrs?.b64content === "string") ||
+    (content.content?.some(pendingSendLosesInlineImage) ?? false)
+  );
 }
 
 /** Refuse a handoff if its stored document would change the message's displayed text. */
-export function pendingSendLosesDisplayText(content: JsonContent, text: string, marked: boolean): boolean {
+export function pendingSendLosesDisplayText(
+  content: JsonContent,
+  text: string,
+  marked: boolean,
+): boolean {
   try {
-    const encoded = JSON.stringify(stripBase64ImageNodes(content)) as string | undefined;
+    const encoded = JSON.stringify(stripBase64ImageNodes(content)) as
+      | string
+      | undefined;
     if (encoded === undefined) return true;
     const persisted: unknown = JSON.parse(encoded);
     return !pendingLandingDisplayMatches(persisted, text, marked);
-  } catch { return true; }
+  } catch {
+    return true;
+  }
 }
 
 type SandboxDraftSource = Pick<
@@ -420,7 +447,10 @@ interface HandContext extends HandLanding {
   readonly stage: StagedSandbox;
   readonly id: string;
   readonly surfaceKey: string;
-  readonly ownership: { readonly isCurrent: () => boolean; readonly release: () => void };
+  readonly ownership: {
+    readonly isCurrent: () => boolean;
+    readonly release: () => void;
+  };
   readonly clientRequestId: string;
   readonly userId: string | null;
   readonly draftSource: SandboxDraftSource;
@@ -443,9 +473,15 @@ function guardedLandingRefused(
   landingSource: PendingLandingSourceRef | undefined,
   sourceCapability: (() => boolean) | null,
 ): boolean {
-  return !desktopUndeliveredSends() || landingSource === undefined ||
-    input.unwindCurrent === undefined || input.capturePreConsumeUnwind === undefined ||
-    input.landingSourceCurrent?.() !== true || sourceCapability === null || !sourceCapability();
+  return (
+    !desktopUndeliveredSends() ||
+    landingSource === undefined ||
+    input.unwindCurrent === undefined ||
+    input.capturePreConsumeUnwind === undefined ||
+    input.landingSourceCurrent?.() !== true ||
+    sourceCapability === null ||
+    !sourceCapability()
+  );
 }
 
 /** A pre-consume unwind needs a landing mode, and only a desktop landing carries a source. */
@@ -453,30 +489,62 @@ function handLandingModeRefused(
   input: PendingSandboxSendInput,
   landingSource: PendingLandingSourceRef | undefined,
 ): boolean {
-  if (input.capturePreConsumeUnwind !== undefined && input.landingMode === undefined) return true;
-  return input.landingMode !== "desktop" && (landingSource !== undefined ||
-    (input.landingMode === "browser" && desktopUndeliveredSends()));
+  if (
+    input.capturePreConsumeUnwind !== undefined &&
+    input.landingMode === undefined
+  )
+    return true;
+  return (
+    input.landingMode !== "desktop" &&
+    (landingSource !== undefined ||
+      (input.landingMode === "browser" && desktopUndeliveredSends()))
+  );
 }
 
 function admitHandLanding(input: PendingSandboxSendInput): HandLanding | null {
   const guarded = input.landingMode === "desktop";
-  const landingSource = input.landingSource === undefined ? undefined : parsePendingLandingSourceRef(input.landingSource);
-  if (landingSource === null || handLandingModeRefused(input, landingSource)) return null;
-  const sourceCapability = guarded ? captureDesktopStagedLandingRemovalCapability() : null;
-  if (guarded && guardedLandingRefused(input, landingSource, sourceCapability)) return null;
-  const sourceAccount = guarded ? (useAuthStore.getState().profile?.userId ?? null) : null;
+  const landingSource =
+    input.landingSource === undefined
+      ? undefined
+      : parsePendingLandingSourceRef(input.landingSource);
+  if (landingSource === null || handLandingModeRefused(input, landingSource))
+    return null;
+  const sourceCapability = guarded
+    ? captureDesktopStagedLandingRemovalCapability()
+    : null;
+  if (guarded && guardedLandingRefused(input, landingSource, sourceCapability))
+    return null;
+  const sourceAccount = guarded
+    ? (useAuthStore.getState().profile?.userId ?? null)
+    : null;
   if (guarded && sourceAccount === null) return null;
-  const sourceStillCurrent = (): boolean => !guarded ||
-    (sourceCapability?.() === true && input.landingSourceCurrent?.() === true &&
-     (useAuthStore.getState().profile?.userId ?? null) === sourceAccount);
-  return { guarded, landingSource, sourceCapability, sourceAccount, sourceStillCurrent };
+  const sourceStillCurrent = (): boolean =>
+    !guarded ||
+    (sourceCapability?.() === true &&
+      input.landingSourceCurrent?.() === true &&
+      (useAuthStore.getState().profile?.userId ?? null) === sourceAccount);
+  return {
+    guarded,
+    landingSource,
+    sourceCapability,
+    sourceAccount,
+    sourceStillCurrent,
+  };
 }
 
 function admitHandStage(input: PendingSandboxSendInput): StagedSandbox | null {
   // This landing transfer can consume its source only when the durable
   // pending record can carry the entire message it is replacing.
-  if (desktopUndeliveredSends() && input.capturePreConsumeUnwind !== undefined &&
-      (pendingSendLosesInlineImage(input.content) || pendingSendLosesDisplayText(input.content, input.text, input.intro !== undefined)))
+  if (
+    desktopUndeliveredSends() &&
+    input.capturePreConsumeUnwind !== undefined &&
+    (pendingSendLosesInlineImage(input.content) ||
+      pendingSendLosesDisplayText(
+        input.content,
+        input.text,
+        input.intro !== undefined,
+      ))
+  )
     return null;
   const stage = readStagedSandbox(input.fromSurfaceKey);
   if (
@@ -490,7 +558,11 @@ function admitHandStage(input: PendingSandboxSendInput): StagedSandbox | null {
   return stage;
 }
 
-function openHand(input: PendingSandboxSendInput, landing: HandLanding, stage: StagedSandbox): HandContext {
+function openHand(
+  input: PendingSandboxSendInput,
+  landing: HandLanding,
+  stage: StagedSandbox,
+): HandContext {
   const id = uuidv4();
   const surfaceKey = pendingSendSurfaceKey(id);
   const ownership = reservePendingSandboxSendOwnership(id);
@@ -499,20 +571,45 @@ function openHand(input: PendingSandboxSendInput, landing: HandLanding, stage: S
   const clientRequestId = stage.clientRequestId ?? id;
   const userId = useAuthStore.getState().profile?.userId ?? null;
   const draftSource = sandboxDraftSource(input, id, landing.landingSource);
-  return { ...landing, input, stage, id, surfaceKey, ownership, clientRequestId, userId, draftSource,
-    claim: { restoreStage: null, transfer: null, record: null } };
+  return {
+    ...landing,
+    input,
+    stage,
+    id,
+    surfaceKey,
+    ownership,
+    clientRequestId,
+    userId,
+    draftSource,
+    claim: { restoreStage: null, transfer: null, record: null },
+  };
 }
 
 /** Put a desktop landing's stage back while its source still holds; `false` leaves custody as it is. */
-function restoreGuardedStage(context: HandContext, transfer: StageTransferClaim): boolean {
+function restoreGuardedStage(
+  context: HandContext,
+  transfer: StageTransferClaim,
+): boolean {
   const { input, landingSource, ownership } = context;
-  if (landingSource === undefined || input.unwindCurrent?.() !== true ||
-      !context.sourceStillCurrent() || !ownership.isCurrent() ||
-      currentDesktopClearRevision() !== landingSource.clearRevision ||
-      !input.unwindCurrent() || !context.sourceStillCurrent() ||
-      !ownership.isCurrent() || !transfer.canRestore() || !transfer.restore()) return false;
-  return currentDesktopClearRevision() === landingSource.clearRevision &&
-    input.unwindCurrent() && context.sourceStillCurrent() && ownership.isCurrent();
+  if (
+    landingSource === undefined ||
+    input.unwindCurrent?.() !== true ||
+    !context.sourceStillCurrent() ||
+    !ownership.isCurrent() ||
+    currentDesktopClearRevision() !== landingSource.clearRevision ||
+    !input.unwindCurrent() ||
+    !context.sourceStillCurrent() ||
+    !ownership.isCurrent() ||
+    !transfer.canRestore() ||
+    !transfer.restore()
+  )
+    return false;
+  return (
+    currentDesktopClearRevision() === landingSource.clearRevision &&
+    input.unwindCurrent() &&
+    context.sourceStillCurrent() &&
+    ownership.isCurrent()
+  );
 }
 
 function releaseGuardedHand(context: HandContext, notify: boolean): boolean {
@@ -521,12 +618,17 @@ function releaseGuardedHand(context: HandContext, notify: boolean): boolean {
   // threw. It is withdrawn only while main holds exactly this record, under
   // the checks the caller's unwind uses; any other copy is main's to settle.
   if (record !== null) {
-    const withdrawn = transfer !== null && withdrawGuardedPublication(context, { transfer, record });
+    const withdrawn =
+      transfer !== null &&
+      withdrawGuardedPublication(context, { transfer, record });
     if (!withdrawn) {
       forgetPendingSandboxSendHanded(context.id);
       context.ownership.release();
       // A composer whose stage did not come back cannot say so.
-      if (notify && readStagedSandbox(context.input.fromSurfaceKey) !== context.stage)
+      if (
+        notify &&
+        readStagedSandbox(context.input.fromSurfaceKey) !== context.stage
+      )
         notifyHandFailure(context.input.request.kind);
     }
     return false;
@@ -582,14 +684,24 @@ function abandonHand(context: HandContext, notify: boolean): null {
   return null;
 }
 
-function guardedTransferRefused(context: HandContext, transfer: StageTransferClaim): boolean {
+function guardedTransferRefused(
+  context: HandContext,
+  transfer: StageTransferClaim,
+): boolean {
   const { input, landingSource, ownership, sourceAccount } = context;
-  return landingSource === undefined || context.userId !== sourceAccount ||
-    input.landingSourceCurrent?.() !== true || !ownership.isCurrent() || !transfer.isCurrent() ||
-    context.sourceCapability?.() !== true || currentDesktopClearRevision() !== landingSource.clearRevision ||
+  return (
+    landingSource === undefined ||
+    context.userId !== sourceAccount ||
+    input.landingSourceCurrent?.() !== true ||
+    !ownership.isCurrent() ||
+    !transfer.isCurrent() ||
+    context.sourceCapability?.() !== true ||
+    currentDesktopClearRevision() !== landingSource.clearRevision ||
     !input.landingSourceCurrent() ||
     (useAuthStore.getState().profile?.userId ?? null) !== sourceAccount ||
-    !ownership.isCurrent() || !transfer.isCurrent();
+    !ownership.isCurrent() ||
+    !transfer.isCurrent()
+  );
 }
 
 function handedSendRecord(context: HandContext): PendingSandboxSend {
@@ -610,15 +722,21 @@ function handedSendRecord(context: HandContext): PendingSandboxSend {
   };
 }
 
-function publishHandedSendUnchecked(context: HandContext): HandPublication | null {
+function publishHandedSendUnchecked(
+  context: HandContext,
+): HandPublication | null {
   const { input, id, ownership } = context;
   const transfer = handOverStagedSandbox({
     fromSurfaceKey: input.fromSurfaceKey,
     toSurfaceKey: context.surfaceKey,
     userId: context.userId,
     stage: context.stage,
-    current: () => context.sourceStillCurrent() && ownership.isCurrent() && input.stageCurrent?.() !== false &&
-      context.sourceStillCurrent() && ownership.isCurrent() &&
+    current: () =>
+      context.sourceStillCurrent() &&
+      ownership.isCurrent() &&
+      input.stageCurrent?.() !== false &&
+      context.sourceStillCurrent() &&
+      ownership.isCurrent() &&
       !Object.hasOwn(usePendingSandboxSendStore.getState().sends, id),
     patch: {
       clientRequestId: context.clientRequestId,
@@ -627,7 +745,10 @@ function publishHandedSendUnchecked(context: HandContext): HandPublication | nul
       openTerminal: input.request.kind === "terminal",
     },
     restoreCurrent: context.guarded
-      ? () => input.unwindCurrent?.() === true && context.sourceStillCurrent() && ownership.isCurrent()
+      ? () =>
+          input.unwindCurrent?.() === true &&
+          context.sourceStillCurrent() &&
+          ownership.isCurrent()
       : null,
   });
   if (transfer === null) {
@@ -638,19 +759,33 @@ function publishHandedSendUnchecked(context: HandContext): HandPublication | nul
   context.claim.restoreStage = transfer.restore;
   context.claim.transfer = transfer;
   if (transfer.uncertain) return null;
-  if (context.guarded && guardedTransferRefused(context, transfer)) return abandonHand(context, false);
+  if (context.guarded && guardedTransferRefused(context, transfer))
+    return abandonHand(context, false);
   // Publish the stage first: a different window must never see a send with
   // its stage missing, nor mint a different sandbox create key for it.
   const send = handedSendRecord(context);
   usePendingSandboxSendStore.setState((state) => {
-    if (!ownership.isCurrent() || !transfer.isCurrent() || Object.hasOwn(state.sends, id) ||
-        (context.guarded && (context.sourceCapability?.() !== true || input.landingSourceCurrent?.() !== true ||
-          (useAuthStore.getState().profile?.userId ?? null) !== context.sourceAccount))) return state;
+    if (
+      !ownership.isCurrent() ||
+      !transfer.isCurrent() ||
+      Object.hasOwn(state.sends, id) ||
+      (context.guarded &&
+        (context.sourceCapability?.() !== true ||
+          input.landingSourceCurrent?.() !== true ||
+          (useAuthStore.getState().profile?.userId ?? null) !==
+            context.sourceAccount))
+    )
+      return state;
     context.claim.record = send;
     return { sends: { ...state.sends, [id]: send } };
   });
-  if (context.claim.record !== send || usePendingSandboxSendStore.getState().sends[id] !== send ||
-      !ownership.isCurrent() || !transfer.isCurrent()) return abandonHand(context, false);
+  if (
+    context.claim.record !== send ||
+    usePendingSandboxSendStore.getState().sends[id] !== send ||
+    !ownership.isCurrent() ||
+    !transfer.isCurrent()
+  )
+    return abandonHand(context, false);
   return { transfer, record: send };
 }
 
@@ -669,27 +804,54 @@ interface CapturedPublication {
   readonly published: HandPublication;
   readonly key: string;
   readonly expected: string;
-  readonly captured: { readonly value: string | null; readonly revision: number };
+  readonly captured: {
+    readonly value: string | null;
+    readonly revision: number;
+  };
 }
 
-function tombstoneCapturedPublication(unwind: CapturedPublication, exact: () => boolean): boolean {
+function tombstoneCapturedPublication(
+  unwind: CapturedPublication,
+  exact: () => boolean,
+): boolean {
   const { key, expected, captured } = unwind;
   const before = readUndeliveredSendAt(key);
-  if (before.revision !== captured.revision || before.value !== expected || !exact() ||
-      currentDesktopClearRevision() !== captured.revision || !exact()) return false;
+  if (
+    before.revision !== captured.revision ||
+    before.value !== expected ||
+    !exact() ||
+    currentDesktopClearRevision() !== captured.revision ||
+    !exact()
+  )
+    return false;
   const result = writeUndeliveredSends(
     [{ kind: "put", key, expected, value: UNDELIVERED_SEND_TOMBSTONE }],
     captured.revision,
   );
-  if (result.kind !== "written" || result.revision !== captured.revision ||
-      result.outcomes[0] !== "written") return false;
+  if (
+    result.kind !== "written" ||
+    result.revision !== captured.revision ||
+    result.outcomes[0] !== "written"
+  )
+    return false;
   const after = readUndeliveredSendAt(key);
-  if (after.revision !== captured.revision || after.value !== UNDELIVERED_SEND_TOMBSTONE || !exact())
+  if (
+    after.revision !== captured.revision ||
+    after.value !== UNDELIVERED_SEND_TOMBSTONE ||
+    !exact()
+  )
     return false;
   if (unwind.published.transfer.restore()) return true;
   // The stage stayed with the pending send, so its durable record comes back too.
   writeUndeliveredSends(
-    [{ kind: "put", key, expected: UNDELIVERED_SEND_TOMBSTONE, value: expected }],
+    [
+      {
+        kind: "put",
+        key,
+        expected: UNDELIVERED_SEND_TOMBSTONE,
+        value: expected,
+      },
+    ],
     captured.revision,
   );
   return false;
@@ -698,19 +860,32 @@ function tombstoneCapturedPublication(unwind: CapturedPublication, exact: () => 
 function withdrawRestoredPublication(unwind: CapturedPublication): boolean {
   const { context, published, captured } = unwind;
   const { input, id, ownership, stage, surfaceKey } = context;
-  const restored = (): boolean => context.sourceStillCurrent() && input.unwindCurrent?.() === true &&
-    ownership.isCurrent() && usePendingSandboxSendStore.getState().sends[id] === published.record &&
-    readStagedSandbox(input.fromSurfaceKey) === stage && readStagedSandbox(surfaceKey) === null;
-  if (!restored() || currentDesktopClearRevision() !== captured.revision || !restored()) return false;
+  const restored = (): boolean =>
+    context.sourceStillCurrent() &&
+    input.unwindCurrent?.() === true &&
+    ownership.isCurrent() &&
+    usePendingSandboxSendStore.getState().sends[id] === published.record &&
+    readStagedSandbox(input.fromSurfaceKey) === stage &&
+    readStagedSandbox(surfaceKey) === null;
+  if (
+    !restored() ||
+    currentDesktopClearRevision() !== captured.revision ||
+    !restored()
+  )
+    return false;
   usePendingSandboxSendStore.setState((state) => {
     if (state.sends[id] !== published.record || !restored()) return state;
     const sends = { ...state.sends };
     delete sends[id];
     return { sends };
   });
-  if (Object.hasOwn(usePendingSandboxSendStore.getState().sends, id) ||
-      !context.sourceStillCurrent() || input.unwindCurrent?.() !== true ||
-      readStagedSandbox(input.fromSurfaceKey) !== stage || readStagedSandbox(surfaceKey) !== null)
+  if (
+    Object.hasOwn(usePendingSandboxSendStore.getState().sends, id) ||
+    !context.sourceStillCurrent() ||
+    input.unwindCurrent?.() !== true ||
+    readStagedSandbox(input.fromSurfaceKey) !== stage ||
+    readStagedSandbox(surfaceKey) !== null
+  )
     return false;
   forgetPendingSandboxSendHanded(id);
   ownership.release();
@@ -719,31 +894,53 @@ function withdrawRestoredPublication(unwind: CapturedPublication): boolean {
 
 function unwindCapturedPublication(unwind: CapturedPublication): boolean {
   const { context, published } = unwind;
-  const exact = (): boolean => context.sourceStillCurrent() && context.input.unwindCurrent?.() === true &&
-    context.ownership.isCurrent() && published.transfer.canRestore() &&
-    usePendingSandboxSendStore.getState().sends[context.id] === published.record;
+  const exact = (): boolean =>
+    context.sourceStillCurrent() &&
+    context.input.unwindCurrent?.() === true &&
+    context.ownership.isCurrent() &&
+    published.transfer.canRestore() &&
+    usePendingSandboxSendStore.getState().sends[context.id] ===
+      published.record;
   if (!exact()) return false;
   try {
-    return tombstoneCapturedPublication(unwind, exact) && withdrawRestoredPublication(unwind);
+    return (
+      tombstoneCapturedPublication(unwind, exact) &&
+      withdrawRestoredPublication(unwind)
+    );
   } catch {
     return false;
   }
 }
 
 /** Main's copy of this publication, read for its unwind; `null` when main holds anything else. */
-function readCapturedPublication(context: HandContext, published: HandPublication): CapturedPublication | null {
+function readCapturedPublication(
+  context: HandContext,
+  published: HandPublication,
+): CapturedPublication | null {
   const { landingSource } = context;
-  const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), context.id);
+  const key = recordMapStorageKey(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+    context.id,
+  );
   const captured = readUndeliveredSendAt(key);
   // Main's put compares text: an unwind expects the text main serves.
   const expected = captured.value;
-  if (expected === null || !pendingSandboxSendRecordMatches(expected, published.record) || (context.guarded &&
-      (landingSource === undefined || captured.revision !== landingSource.clearRevision))) return null;
+  if (
+    expected === null ||
+    !pendingSandboxSendRecordMatches(expected, published.record) ||
+    (context.guarded &&
+      (landingSource === undefined ||
+        captured.revision !== landingSource.clearRevision))
+  )
+    return null;
   return { context, published, key, expected, captured };
 }
 
 /** Withdraw a refused desktop landing's own publication and give its stage back; `false` leaves both. */
-function withdrawGuardedPublication(context: HandContext, published: HandPublication): boolean {
+function withdrawGuardedPublication(
+  context: HandContext,
+  published: HandPublication,
+): boolean {
   try {
     const unwind = readCapturedPublication(context, published);
     return unwind !== null && unwindCapturedPublication(unwind);
@@ -754,18 +951,32 @@ function withdrawGuardedPublication(context: HandContext, published: HandPublica
 }
 
 /** The source of this window's own unconfirmed marked send that nothing runs or returns; `null` otherwise. */
-function idleMarkedSendSource(send: PendingSandboxSend): PendingLandingSourceRef | null {
+function idleMarkedSendSource(
+  send: PendingSandboxSend,
+): PendingLandingSourceRef | null {
   const { id, landingSource } = send;
-  if (landingSource === undefined || send.epicConfirmed || (send.dispatch ?? null) !== null ||
-      send.returnRequested !== undefined || pendingDispatchInFlight(id) || readPendingSandboxSend(id) !== send ||
-      landingSource.windowId !== landingImagePartition()) return null;
+  if (
+    landingSource === undefined ||
+    send.epicConfirmed ||
+    (send.dispatch ?? null) !== null ||
+    send.returnRequested !== undefined ||
+    pendingDispatchInFlight(id) ||
+    readPendingSandboxSend(id) !== send ||
+    landingSource.windowId !== landingImagePartition()
+  )
+    return null;
   return landingSource;
 }
 
 /** Whether this window writes for the send's account, on the drafts main projects to it. */
 function markedSendAccountCurrent(userId: string | null): boolean {
-  return userId !== null && desktopUndeliveredSends() && landingDraftsUseDesktopProjection() &&
-    desktopWriteAdmission()?.accountId === userId && (useAuthStore.getState().profile?.userId ?? null) === userId;
+  return (
+    userId !== null &&
+    desktopUndeliveredSends() &&
+    landingDraftsUseDesktopProjection() &&
+    desktopWriteAdmission()?.accountId === userId &&
+    (useAuthStore.getState().profile?.userId ?? null) === userId
+  );
 }
 
 /**
@@ -777,12 +988,27 @@ function markedSendAccountCurrent(userId: string | null): boolean {
 export function markedSourceStillPresent(send: PendingSandboxSend): boolean {
   try {
     const source = idleMarkedSendSource(send);
-    if (source === null || !markedSendAccountCurrent(send.userId) ||
-        source.clearRevision !== currentDesktopClearRevision()) return false;
-    const served = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id));
-    if (!pendingSandboxSendRecordMatches(served.value, send) || served.revision !== source.clearRevision) return false;
-    const rows = useLandingDraftStore.getState().drafts.filter((draft) => draft.id === source.draftId);
-    return rows.length === 1 && (rows[0].ownershipEpoch ?? null) === source.ownershipEpoch;
+    if (
+      source === null ||
+      !markedSendAccountCurrent(send.userId) ||
+      source.clearRevision !== currentDesktopClearRevision()
+    )
+      return false;
+    const served = readUndeliveredSendAt(
+      recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id),
+    );
+    if (
+      !pendingSandboxSendRecordMatches(served.value, send) ||
+      served.revision !== source.clearRevision
+    )
+      return false;
+    const rows = useLandingDraftStore
+      .getState()
+      .drafts.filter((draft) => draft.id === source.draftId);
+    return (
+      rows.length === 1 &&
+      (rows[0].ownershipEpoch ?? null) === source.ownershipEpoch
+    );
   } catch {
     return false;
   }
@@ -795,18 +1021,33 @@ export function markedSourceStillPresent(send: PendingSandboxSend): boolean {
  * composer stages when it shows the draft on an empty surface. `true` once
  * the send is gone; `false` leaves it as it was, or gone from main only.
  */
-export async function dropSourcePresentMarkedSend(id: string, current: () => boolean): Promise<boolean> {
+export async function dropSourcePresentMarkedSend(
+  id: string,
+  current: () => boolean,
+): Promise<boolean> {
   const reservationCurrent = await waitPendingSandboxSendReservation(id);
-  return reservationCurrent !== null && dropReservedSourcePresentSend(id, reservationCurrent, current, true);
+  return (
+    reservationCurrent !== null &&
+    dropReservedSourcePresentSend(id, reservationCurrent, current, true)
+  );
 }
 
 function dropReservedSourcePresentSend(
-  id: string, reservationCurrent: () => boolean, current: () => boolean, keepSandbox: boolean,
+  id: string,
+  reservationCurrent: () => boolean,
+  current: () => boolean,
+  keepSandbox: boolean,
 ): boolean {
   const send = readPendingSandboxSend(id);
   try {
-    return send !== null && current() && reservationCurrent() && !pendingSandboxLandingInFlight(id) &&
-      markedSourceStillPresent(send) && tombstoneMarkedSend(send, keepSandbox);
+    return (
+      send !== null &&
+      current() &&
+      reservationCurrent() &&
+      !pendingSandboxLandingInFlight(id) &&
+      markedSourceStillPresent(send) &&
+      tombstoneMarkedSend(send, keepSandbox)
+    );
   } catch {
     return false;
   }
@@ -814,9 +1055,14 @@ function dropReservedSourcePresentSend(
 
 /** This window's unconfirmed, undispatched marked sends of `draftId` that no landing or return holds. */
 function leftMarkedSendsForDraft(draftId: string): PendingSandboxSend[] {
-  return Object.values(usePendingSandboxSendStore.getState().sends).filter((send) =>
-    send.landingSource?.draftId === draftId && !send.epicConfirmed && (send.dispatch ?? null) === null &&
-    send.returnRequested === undefined && !pendingSandboxLandingInFlight(send.id));
+  return Object.values(usePendingSandboxSendStore.getState().sends).filter(
+    (send) =>
+      send.landingSource?.draftId === draftId &&
+      !send.epicConfirmed &&
+      (send.dispatch ?? null) === null &&
+      send.returnRequested === undefined &&
+      !pendingSandboxLandingInFlight(send.id),
+  );
 }
 
 /**
@@ -829,7 +1075,12 @@ export function dropLeftMarkedSendsForDraft(draftId: string): boolean {
   for (const send of leftMarkedSendsForDraft(draftId)) {
     const reservation = capturePendingSandboxSendReservation(send.id);
     if (reservation !== null)
-      dropReservedSourcePresentSend(send.id, reservation, () => markedSendAccountCurrent(send.userId), false);
+      dropReservedSourcePresentSend(
+        send.id,
+        reservation,
+        () => markedSendAccountCurrent(send.userId),
+        false,
+      );
   }
   return leftMarkedSendsForDraft(draftId).length === 0;
 }
@@ -843,20 +1094,53 @@ function markedSourceTakenByAnotherSend(send: PendingSandboxSend): boolean {
   try {
     const port = desktopPendingLandingReturn();
     const admission = desktopWriteAdmission();
-    const writeAdmissionId = admission?.writeAdmissionId ?? admission?.admissionId;
+    const writeAdmissionId =
+      admission?.writeAdmissionId ?? admission?.admissionId;
     const draftId = send.landingSource?.draftId;
     const accountId = send.userId;
-    if (port === null || accountId === null || draftId === undefined || writeAdmissionId === undefined ||
-        admission?.accountId !== accountId) return false;
-    return Object.values(usePendingSandboxSendStore.getState().sends).some((other) => {
-      if (other.id === send.id || other.userId !== accountId || other.landingSource?.draftId !== draftId) return false;
-      const record = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), other.id));
-      const stage = readUndeliveredSendAt(
-        recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), pendingSendSurfaceKey(other.id)));
-      return record.value !== null && stage.value !== null && port.sourceRetired({ kind: "source-retired",
-        pendingId: other.id, accountId, clearRevision: other.landingSource.clearRevision, expectedRaw: record.value,
-        expectedStageRaw: stage.value, writeAdmissionId });
-    });
+    if (
+      port === null ||
+      accountId === null ||
+      draftId === undefined ||
+      writeAdmissionId === undefined ||
+      admission?.accountId !== accountId
+    )
+      return false;
+    return Object.values(usePendingSandboxSendStore.getState().sends).some(
+      (other) => {
+        if (
+          other.id === send.id ||
+          other.userId !== accountId ||
+          other.landingSource?.draftId !== draftId
+        )
+          return false;
+        const record = readUndeliveredSendAt(
+          recordMapStorageKey(
+            persistKey(STORE_KEYS.pendingSandboxSend),
+            other.id,
+          ),
+        );
+        const stage = readUndeliveredSendAt(
+          recordMapStorageKey(
+            persistKey(STORE_KEYS.stagedSandboxSend),
+            pendingSendSurfaceKey(other.id),
+          ),
+        );
+        return (
+          record.value !== null &&
+          stage.value !== null &&
+          port.sourceRetired({
+            kind: "source-retired",
+            pendingId: other.id,
+            accountId,
+            clearRevision: other.landingSource.clearRevision,
+            expectedRaw: record.value,
+            expectedStageRaw: stage.value,
+            writeAdmissionId,
+          })
+        );
+      },
+    );
   } catch {
     return false;
   }
@@ -866,35 +1150,66 @@ function markedSourceTakenByAnotherSend(send: PendingSandboxSend): boolean {
  * Drop an unconfirmed marked send whose draft main proves another send took,
  * instead of giving its message back as a second copy. `true` once it is gone.
  */
-export async function dropTakenSourceMarkedSend(id: string, current: () => boolean): Promise<boolean> {
+export async function dropTakenSourceMarkedSend(
+  id: string,
+  current: () => boolean,
+): Promise<boolean> {
   const reservationCurrent = await waitPendingSandboxSendReservation(id);
   const send = readPendingSandboxSend(id);
   try {
-    return reservationCurrent !== null && send !== null && current() && reservationCurrent() &&
-      !pendingSandboxLandingInFlight(id) && !send.epicConfirmed && (send.dispatch ?? null) === null &&
-      markedSourceTakenByAnotherSend(send) && tombstoneMarkedSend(send, false);
+    return (
+      reservationCurrent !== null &&
+      send !== null &&
+      current() &&
+      reservationCurrent() &&
+      !pendingSandboxLandingInFlight(id) &&
+      !send.epicConfirmed &&
+      (send.dispatch ?? null) === null &&
+      markedSourceTakenByAnotherSend(send) &&
+      tombstoneMarkedSend(send, false)
+    );
   } catch {
     return false;
   }
 }
 
 /** Tombstone main's record while it is exactly this send's, then drop it here; `keepSandbox` hands its draft the sandbox. */
-function tombstoneMarkedSend(send: PendingSandboxSend, keepSandbox: boolean): boolean {
+function tombstoneMarkedSend(
+  send: PendingSandboxSend,
+  keepSandbox: boolean,
+): boolean {
   const { id, landingSource: source } = send;
   if (source === undefined) return false;
   const { draftId, clearRevision } = source;
   try {
-    const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      id,
+    );
     // Main's put compares text: expect the text it serves, which `markedSourceStillPresent` matched.
     const written = writeUndeliveredSends(
-      [{ kind: "put", key, expected: readUndeliveredSendAt(key).value, value: UNDELIVERED_SEND_TOMBSTONE }],
+      [
+        {
+          kind: "put",
+          key,
+          expected: readUndeliveredSendAt(key).value,
+          value: UNDELIVERED_SEND_TOMBSTONE,
+        },
+      ],
       clearRevision,
     );
-    if (written.kind !== "written" || written.revision !== clearRevision || written.outcomes[0] !== "written" ||
-        readUndeliveredSendAt(key).value !== UNDELIVERED_SEND_TOMBSTONE) return false;
+    if (
+      written.kind !== "written" ||
+      written.revision !== clearRevision ||
+      written.outcomes[0] !== "written" ||
+      readUndeliveredSendAt(key).value !== UNDELIVERED_SEND_TOMBSTONE
+    )
+      return false;
     const stage = readStagedSandbox(pendingSendSurfaceKey(id));
     if (keepSandbox && stage !== null)
-      useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, stagedSandboxDestination(stage));
+      useLandingDraftStore
+        .getState()
+        .setDraftReturnedSandbox(draftId, stagedSandboxDestination(stage));
     usePendingSandboxSendStore.setState((state) => {
       if (state.sends[id] !== send) return state;
       const sends = { ...state.sends };
@@ -909,38 +1224,69 @@ function tombstoneMarkedSend(send: PendingSandboxSend, keepSandbox: boolean): bo
 }
 
 /** Hand the caller an unwind of the durable copy; `true` once it is captured and still current. */
-function captureHandUnwind(context: HandContext, published: HandPublication): boolean {
+function captureHandUnwind(
+  context: HandContext,
+  published: HandPublication,
+): boolean {
   const { input, id } = context;
-  if (input.capturePreConsumeUnwind === undefined || !desktopUndeliveredSends()) return false;
+  if (input.capturePreConsumeUnwind === undefined || !desktopUndeliveredSends())
+    return false;
   try {
     const unwind = readCapturedPublication(context, published);
     if (unwind === null) return false;
     const { revision } = unwind.captured;
-    input.capturePreConsumeUnwind(() => unwindCapturedPublication(unwind), unwind.expected, revision);
-    return !context.guarded ||
-      (context.sourceStillCurrent() && currentDesktopClearRevision() === revision &&
-       context.sourceStillCurrent() && context.ownership.isCurrent() && published.transfer.isCurrent() &&
-       usePendingSandboxSendStore.getState().sends[id] === published.record);
+    input.capturePreConsumeUnwind(
+      () => unwindCapturedPublication(unwind),
+      unwind.expected,
+      revision,
+    );
+    return (
+      !context.guarded ||
+      (context.sourceStillCurrent() &&
+        currentDesktopClearRevision() === revision &&
+        context.sourceStillCurrent() &&
+        context.ownership.isCurrent() &&
+        published.transfer.isCurrent() &&
+        usePendingSandboxSendStore.getState().sends[id] === published.record)
+    );
   } catch {
     // A failed read cannot prove that the pending copy is safe to withdraw.
     return false;
   }
 }
 
-function handPublicationLost(context: HandContext, published: HandPublication, captured: boolean): boolean {
+function handPublicationLost(
+  context: HandContext,
+  published: HandPublication,
+  captured: boolean,
+): boolean {
   const { input, ownership } = context;
-  return input.capturePreConsumeUnwind !== undefined && (context.guarded || desktopUndeliveredSends()) &&
-    (!captured || !context.sourceStillCurrent() || !ownership.isCurrent() || !published.transfer.isCurrent() ||
-      usePendingSandboxSendStore.getState().sends[context.id] !== published.record);
+  return (
+    input.capturePreConsumeUnwind !== undefined &&
+    (context.guarded || desktopUndeliveredSends()) &&
+    (!captured ||
+      !context.sourceStillCurrent() ||
+      !ownership.isCurrent() ||
+      !published.transfer.isCurrent() ||
+      usePendingSandboxSendStore.getState().sends[context.id] !==
+        published.record)
+  );
 }
 
 /** Whether main refuses what was just published: its stage key, its record or its draft take. */
 function handPublicationRefused(context: HandContext): boolean {
   const { input, id } = context;
   try {
-    return !stagedCreateKeySaved(context.surfaceKey, context.clientRequestId) ||
+    return (
+      !stagedCreateKeySaved(context.surfaceKey, context.clientRequestId) ||
       pendingSandboxSendWithdrawalState(id) === "gone" ||
-      !reserveDesktopSandboxDraft(id, input.epicId, context.userId, context.draftSource.draftDeliveries);
+      !reserveDesktopSandboxDraft(
+        id,
+        input.epicId,
+        context.userId,
+        context.draftSource.draftDeliveries,
+      )
+    );
   } catch (error) {
     if (!context.guarded) throw error;
     return true;
@@ -967,7 +1313,8 @@ export function handPendingSandboxSend(
   if (published === null) return null;
   if (handPublicationRefused(context)) return abandonHand(context, true);
   const captured = captureHandUnwind(context, published);
-  if (handPublicationLost(context, published, captured)) return abandonHand(context, false);
+  if (handPublicationLost(context, published, captured))
+    return abandonHand(context, false);
   return context.id;
 }
 
@@ -1035,11 +1382,15 @@ async function recoverTaskLostSend(id: string): Promise<void> {
     // Its task is gone: main ends any claim with the return, on its sandbox.
     const stage = readStagedSandbox(pendingSendSurfaceKey(id));
     const accountId = marked.userId;
-    await returnMarkedPendingSandboxSend(id, {
-      ended: null,
-      reason: "task-deleted",
-      destination: stage === null ? null : stagedSandboxDestination(stage),
-    }, () => (useAuthStore.getState().profile?.userId ?? null) === accountId);
+    await returnMarkedPendingSandboxSend(
+      id,
+      {
+        ended: null,
+        reason: "task-deleted",
+        destination: stage === null ? null : stagedSandboxDestination(stage),
+      },
+      () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
+    );
     return;
   }
   let recovery = taskLossRecovery(id);
@@ -1106,8 +1457,13 @@ export function canCancelMarkedPendingSandboxSend(id: string): boolean {
   const { sends } = usePendingSandboxSendStore.getState();
   if (!Object.hasOwn(sends, id)) return false;
   const send = sends[id];
-  if (!Object.hasOwn(send, "landingSource") || (send.dispatch ?? null) !== null ||
-      send.returnRequested !== undefined || pendingDispatchInFlight(id)) return false;
+  if (
+    !Object.hasOwn(send, "landingSource") ||
+    (send.dispatch ?? null) !== null ||
+    send.returnRequested !== undefined ||
+    pendingDispatchInFlight(id)
+  )
+    return false;
   // Before confirmation the landing still owns its source: only once main
   // proves that source gone may a Cancel take the message back.
   if (!send.epicConfirmed && !markedUnconfirmedSourceAbsent(send)) return false;
@@ -1123,7 +1479,10 @@ export function canCancelMarkedPendingSandboxSend(id: string): boolean {
  * proved to exist, so its driver runs it. Whatever main may have written,
  * this window then takes what main serves.
  */
-export async function confirmExistingMarkedSend(id: string, current: () => boolean): Promise<boolean> {
+export async function confirmExistingMarkedSend(
+  id: string,
+  current: () => boolean,
+): Promise<boolean> {
   const port = desktopPendingLandingReturn();
   if (port === null) return false;
   const reservationCurrent = await waitPendingSandboxSendReservation(id);
@@ -1137,20 +1496,45 @@ export async function confirmExistingMarkedSend(id: string, current: () => boole
 }
 
 /** The confirmation of the record and stage main serves, while this window's copy is that record. */
-function confirmExistingRequest(id: string): PendingLandingConfirmExistingRequest | null {
+function confirmExistingRequest(
+  id: string,
+): PendingLandingConfirmExistingRequest | null {
   const admission = desktopWriteAdmission();
-  const writeAdmissionId = admission?.writeAdmissionId ?? admission?.admissionId;
+  const writeAdmissionId =
+    admission?.writeAdmissionId ?? admission?.admissionId;
   const send = readPendingSandboxSend(id);
-  if (send === null || send.userId === null || send.landingSource === undefined ||
-      writeAdmissionId === undefined || admission?.accountId !== send.userId) return null;
-  const record = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id));
-  const stage = readUndeliveredSendAt(
-    recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), pendingSendSurfaceKey(id)));
-  if (record.value === null || !pendingSandboxSendRecordMatches(record.value, send) || stage.value === null)
+  if (
+    send === null ||
+    send.userId === null ||
+    send.landingSource === undefined ||
+    writeAdmissionId === undefined ||
+    admission?.accountId !== send.userId
+  )
     return null;
-  return { kind: "confirm-existing", pendingId: id, accountId: send.userId,
-    clearRevision: send.landingSource.clearRevision, expectedRaw: record.value, expectedStageRaw: stage.value,
-    writeAdmissionId };
+  const record = readUndeliveredSendAt(
+    recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id),
+  );
+  const stage = readUndeliveredSendAt(
+    recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      pendingSendSurfaceKey(id),
+    ),
+  );
+  if (
+    record.value === null ||
+    !pendingSandboxSendRecordMatches(record.value, send) ||
+    stage.value === null
+  )
+    return null;
+  return {
+    kind: "confirm-existing",
+    pendingId: id,
+    accountId: send.userId,
+    clearRevision: send.landingSource.clearRevision,
+    expectedRaw: record.value,
+    expectedStageRaw: stage.value,
+    writeAdmissionId,
+  };
 }
 
 /** Main's proof that an unconfirmed marked send's landing source is gone, for its served record. */
@@ -1158,13 +1542,32 @@ function markedUnconfirmedSourceAbsent(send: PendingSandboxSend): boolean {
   try {
     const port = desktopPendingLandingReturn();
     const admission = desktopWriteAdmission();
-    const writeAdmissionId = admission?.writeAdmissionId ?? admission?.admissionId;
-    if (port === null || send.userId === null || send.landingSource === undefined || writeAdmissionId === undefined ||
-        admission?.accountId !== send.userId) return false;
-    const read = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id));
-    if (read.value === null || !pendingSandboxSendRecordMatches(read.value, send)) return false;
-    return port.unclaimedSourceAbsent({ kind: "unclaimed-source-absence", pendingId: send.id, accountId: send.userId,
-      clearRevision: send.landingSource.clearRevision, expectedRaw: read.value, writeAdmissionId });
+    const writeAdmissionId =
+      admission?.writeAdmissionId ?? admission?.admissionId;
+    if (
+      port === null ||
+      send.userId === null ||
+      send.landingSource === undefined ||
+      writeAdmissionId === undefined ||
+      admission?.accountId !== send.userId
+    )
+      return false;
+    const read = readUndeliveredSendAt(
+      recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id),
+    );
+    if (
+      read.value === null ||
+      !pendingSandboxSendRecordMatches(read.value, send)
+    )
+      return false;
+    return port.unclaimedSourceAbsent({
+      kind: "unclaimed-source-absence",
+      pendingId: send.id,
+      accountId: send.userId,
+      clearRevision: send.landingSource.clearRevision,
+      expectedRaw: read.value,
+      writeAdmissionId,
+    });
   } catch {
     return false;
   }
@@ -1248,7 +1651,9 @@ export interface MarkedPendingReturn {
 }
 
 /** Return a create proven unissued without replacing a newer composer choice. */
-export function returnUnissuedLandingSandboxSend(request: UnissuedLandingReturn): Promise<boolean> {
+export function returnUnissuedLandingSandboxSend(
+  request: UnissuedLandingReturn,
+): Promise<boolean> {
   return returnLandingSandboxSend({ ...request, marked: null });
 }
 
@@ -1260,10 +1665,19 @@ export function returnUnissuedLandingSandboxSend(request: UnissuedLandingReturn)
 export function landingGiveBackShape(send: PendingSandboxSend): boolean {
   const { request, returnRequested } = send;
   const marked = Object.hasOwn(send, "landingSource");
-  return request.kind === "chat" && request.parentId === null && request.placement === null &&
-    (request.browserAnnotations?.length ?? 0) === 0 && returnRequested?.saveInDrafts === true &&
-    (marked || (returnRequested.destination !== undefined && returnRequested.destination !== null)) &&
-    (!send.epicConfirmed || marked) && send.delivery === null && send.dispatch === null;
+  return (
+    request.kind === "chat" &&
+    request.parentId === null &&
+    request.placement === null &&
+    (request.browserAnnotations?.length ?? 0) === 0 &&
+    returnRequested?.saveInDrafts === true &&
+    (marked ||
+      (returnRequested.destination !== undefined &&
+        returnRequested.destination !== null)) &&
+    (!send.epicConfirmed || marked) &&
+    send.delivery === null &&
+    send.dispatch === null
+  );
 }
 
 /**
@@ -1284,7 +1698,9 @@ interface LandingReturnRequest {
 /** An unissued create's give-back: never marked. */
 export type UnissuedLandingReturn = Omit<LandingReturnRequest, "marked">;
 
-function returnLandingSandboxSend(request: LandingReturnRequest): Promise<boolean> {
+function returnLandingSandboxSend(
+  request: LandingReturnRequest,
+): Promise<boolean> {
   const { id } = request;
   if (messageReturnsInFlight.has(id)) return Promise.resolve(false);
   // Install the same claim the reload driver uses before publishing its
@@ -1293,17 +1709,26 @@ function returnLandingSandboxSend(request: LandingReturnRequest): Promise<boolea
   const returning: Promise<PendingReturnOutcome> = Promise.resolve()
     .then(() => finishUnissuedLandingSandboxSend(request, settlement))
     .then((outcome): PendingReturnOutcome => ({
-      result: outcome === "committed"
-        ? { kind: "landing-draft", draftId: pendingSandboxRecoveryDraftId(id) }
-        : { kind: "none" },
+      result:
+        outcome === "committed"
+          ? {
+              kind: "landing-draft",
+              draftId: pendingSandboxRecoveryDraftId(id),
+            }
+          : { kind: "none" },
       handoff: typeof outcome === "object" ? outcome : null,
     }));
   messageReturnsInFlight.set(id, returning);
-  void returning.finally(() => {
-    if (messageReturnsInFlight.get(id) !== returning) return;
-    messageReturnsInFlight.delete(id);
-    if (settlement.reload) requestUndeliveredSendsReload(persistKey(STORE_KEYS.pendingSandboxSend));
-  }).catch(() => undefined);
+  void returning
+    .finally(() => {
+      if (messageReturnsInFlight.get(id) !== returning) return;
+      messageReturnsInFlight.delete(id);
+      if (settlement.reload)
+        requestUndeliveredSendsReload(
+          persistKey(STORE_KEYS.pendingSandboxSend),
+        );
+    })
+    .catch(() => undefined);
   return returning.then(({ result }) => result.kind === "landing-draft");
 }
 
@@ -1312,17 +1737,34 @@ async function finishUnissuedLandingSandboxSend(
   settlement: { reload: boolean },
 ): Promise<"committed" | "held" | PendingReturnHandoff> {
   const { id, accountId, current } = request;
-  if (!desktopUndeliveredSends() || accountId === null || !current()) return heldUnissued("finish-unissued-held", id, 1);
+  if (!desktopUndeliveredSends() || accountId === null || !current())
+    return heldUnissued("finish-unissued-held", id, 1);
   try {
     const reservationCurrent = await waitPendingSandboxSendReservation(id);
-    if (reservationCurrent === null || !current()) return heldUnissued("finish-unissued-held", id, 2);
+    if (reservationCurrent === null || !current())
+      return heldUnissued("finish-unissued-held", id, 2);
     const send = readPendingSandboxSend(id);
     const stage = readStagedSandbox(pendingSendSurfaceKey(id));
-    if (send === null || !landingReturnAdmitted(send, stage, request) ||
-        !pendingLandingIntroAdmitted(send.intro, accountId)) return heldUnissued("finish-unissued-held", id, 3);
+    if (
+      send === null ||
+      !landingReturnAdmitted(send, stage, request) ||
+      !pendingLandingIntroAdmitted(send.intro, accountId)
+    )
+      return heldUnissued("finish-unissued-held", id, 3);
     if (send.epicConfirmed)
-      return await finishConfirmedMarkedReturn({ send, stage, accountId, request, reservationCurrent, settlement });
-    return await recordUnissuedReturn(request, { send, stage, accountId, reservationCurrent }, settlement);
+      return await finishConfirmedMarkedReturn({
+        send,
+        stage,
+        accountId,
+        request,
+        reservationCurrent,
+        settlement,
+      });
+    return await recordUnissuedReturn(
+      request,
+      { send, stage, accountId, reservationCurrent },
+      settlement,
+    );
   } catch {
     return heldUnissued("finish-unissued-held", id, 4);
   }
@@ -1372,28 +1814,60 @@ function prepareUnissuedReturn(
   const guarded = Object.hasOwn(send, "landingSource");
   // A marked send's stage may be gone: its message goes back with no sandbox.
   if (stage === null && !guarded) return unprepared(id, 1);
-  const unchanged = (): boolean => current() && reservationCurrent() &&
+  const unchanged = (): boolean =>
+    current() &&
+    reservationCurrent() &&
     usePendingSandboxSendStore.getState().sends[id] === send &&
     readStagedSandbox(pendingSendSurfaceKey(id)) === stage;
-  const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
+  const key = recordMapStorageKey(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+    id,
+  );
   const before = readUndeliveredSendAt(key);
   // Main's put compares text: expect the text it serves for this record.
   const expected = before.value;
-  if (expected === null || before.revision !== originalRevision || !pendingSandboxSendRecordMatches(expected, send) ||
-      expected !== request.originalText || !unchanged()) return unprepared(id, 2);
-  if (guarded && pendingLandingIssueRecord(expected, id, accountId, originalRevision) === null) {
-    appLogger.errorWithFields("[pending-send] unconfirmed marked record is not an issue record", { pendingId: id });
+  if (
+    expected === null ||
+    before.revision !== originalRevision ||
+    !pendingSandboxSendRecordMatches(expected, send) ||
+    expected !== request.originalText ||
+    !unchanged()
+  )
+    return unprepared(id, 2);
+  if (
+    guarded &&
+    pendingLandingIssueRecord(expected, id, accountId, originalRevision) ===
+      null
+  ) {
+    appLogger.errorWithFields(
+      "[pending-send] unconfirmed marked record is not an issue record",
+      { pendingId: id },
+    );
     return unprepared(id, 3);
   }
   // The marked record is withheld from generic transitions. Only this
   // original, proven-unissued operation may record its return intent.
   const facts = pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS);
-  if (!transitionPendingSend(pendingSendState(send, "none"), "return",
-      guarded ? { ...facts, current: true } : facts).effects.includes("remove") || !unchanged()) return unprepared(id, 4);
+  if (
+    !transitionPendingSend(
+      pendingSendState(send, "none"),
+      "return",
+      guarded ? { ...facts, current: true } : facts,
+    ).effects.includes("remove") ||
+    !unchanged()
+  )
+    return unprepared(id, 4);
   const intent = unissuedReturnIntent(send, stage, request.marked, accountId);
   return intent === null
     ? unprepared(id, 5)
-    : { key, revision: before.revision, expected, next: intent.next, nextRaw: intent.raw, unchanged };
+    : {
+        key,
+        revision: before.revision,
+        expected,
+        next: intent.next,
+        nextRaw: intent.raw,
+        unchanged,
+      };
 }
 
 /** Show the written intent in this window, while the give-back still holds the send. */
@@ -1405,12 +1879,20 @@ function publishUnissuedIntent(
   const { id, current } = request;
   const { send, stage, reservationCurrent } = scope;
   usePendingSandboxSendStore.setState((state) =>
-    state.sends[id] === send ? { sends: { ...state.sends, [id]: next } } : state,
+    state.sends[id] === send
+      ? { sends: { ...state.sends, [id]: next } }
+      : state,
   );
   const returnFacts = pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS);
-  return usePendingSandboxSendStore.getState().sends[id] === next && reservationCurrent() && current() &&
-    (Object.hasOwn(send, "landingSource") ? returnFacts.accountActive && returnFacts.owns : boundReturnCurrent(next)) &&
-    readStagedSandbox(pendingSendSurfaceKey(id)) === stage;
+  return (
+    usePendingSandboxSendStore.getState().sends[id] === next &&
+    reservationCurrent() &&
+    current() &&
+    (Object.hasOwn(send, "landingSource")
+      ? returnFacts.accountActive && returnFacts.owns
+      : boundReturnCurrent(next)) &&
+    readStagedSandbox(pendingSendSurfaceKey(id)) === stage
+  );
 }
 
 /** Record an unconfirmed send's return intent in main, then finish it there. */
@@ -1427,17 +1909,31 @@ async function recordUnissuedReturn(
   let intentWritten = false;
   let locallyPublished = false;
   try {
-    const written = writeUndeliveredSends([{ kind: "put", key, expected, value: nextRaw }], revision);
-    if (written.kind !== "written" || written.revision !== revision || written.outcomes[0] !== "written")
+    const written = writeUndeliveredSends(
+      [{ kind: "put", key, expected, value: nextRaw }],
+      revision,
+    );
+    if (
+      written.kind !== "written" ||
+      written.revision !== revision ||
+      written.outcomes[0] !== "written"
+    )
       return heldUnissued("record-unissued-held", id, 1);
     intentWritten = true;
     const after = readUndeliveredSendAt(key);
     if (after.revision !== revision || after.value !== nextRaw || !unchanged())
       return heldUnissued("record-unissued-held", id, 2);
-    if (!publishUnissuedIntent(request, scope, next)) return heldUnissued("record-unissued-held", id, 3);
+    if (!publishUnissuedIntent(request, scope, next))
+      return heldUnissued("record-unissued-held", id, 3);
     locallyPublished = true;
-    const result = await finishRecordedPendingLandingReturn({ id, reservationCurrent, priorCurrent: current,
-      expectedRaw: nextRaw, expectedRevision: revision, expectedSend: next });
+    const result = await finishRecordedPendingLandingReturn({
+      id,
+      reservationCurrent,
+      priorCurrent: current,
+      expectedRaw: nextRaw,
+      expectedRevision: revision,
+      expectedSend: next,
+    });
     return result === "initiator-ended"
       ? { raw: nextRaw, revision, accountId, claimed: false }
       : result;
@@ -1458,15 +1954,27 @@ function unissuedReturnIntent(
 ): { readonly next: PendingSandboxSend; readonly raw: string } | null {
   // The landing unwind keeps the stage's own destination; a marked action
   // before confirmation (Change shape, Choose another host, a Stop) names its own.
-  let named: ReturnedSandbox | null = stage === null ? null : stagedSandboxDestination(stage);
-  if (marked !== null && marked.destination !== undefined) named = marked.destination;
-  const destinations = Object.hasOwn(send, "landingSource") && named !== null ? [named, null] : [named];
+  let named: ReturnedSandbox | null =
+    stage === null ? null : stagedSandboxDestination(stage);
+  if (marked !== null && marked.destination !== undefined)
+    named = marked.destination;
+  const destinations =
+    Object.hasOwn(send, "landingSource") && named !== null
+      ? [named, null]
+      : [named];
   for (const destination of destinations) {
-    const next: PendingSandboxSend = { ...send, returnRequested: { saveInDrafts: true, destination } };
+    const next: PendingSandboxSend = {
+      ...send,
+      returnRequested: { saveInDrafts: true, destination },
+    };
     const raw = JSON.stringify(pendingSandboxSendStorageRecord(next));
-    if (pendingLandingReturnRecord(raw, send.id, accountId) !== null) return { next, raw };
+    if (pendingLandingReturnRecord(raw, send.id, accountId) !== null)
+      return { next, raw };
   }
-  appLogger.errorWithFields("[pending-send] unconfirmed send has no admissible return", { pendingId: send.id });
+  appLogger.errorWithFields(
+    "[pending-send] unconfirmed send has no admissible return",
+    { pendingId: send.id },
+  );
   return null;
 }
 
@@ -1480,9 +1988,15 @@ function landingReturnAdmitted(
   stage: StagedSandbox | null,
   request: LandingReturnRequest,
 ): boolean {
-  return send.id === request.id && send.epicId === request.epicId && send.userId === request.accountId &&
-    send.request.kind === "chat" && send.delivery === null && send.returnRequested === undefined &&
-    landingReturnClaimAdmitted(send, stage, request.marked);
+  return (
+    send.id === request.id &&
+    send.epicId === request.epicId &&
+    send.userId === request.accountId &&
+    send.request.kind === "chat" &&
+    send.delivery === null &&
+    send.returnRequested === undefined &&
+    landingReturnClaimAdmitted(send, stage, request.marked)
+  );
 }
 
 function landingReturnClaimAdmitted(
@@ -1491,9 +2005,20 @@ function landingReturnClaimAdmitted(
   marked: MarkedPendingReturn | null,
 ): boolean {
   if (!send.epicConfirmed)
-    return (stage !== null || Object.hasOwn(send, "landingSource")) && send.dispatch === null;
-  if (!Object.hasOwn(send, "landingSource") || (stage === null && marked?.destination !== null)) return false;
-  return send.dispatch === null || (marked !== null && (marked.ended !== null || marked.reason === "task-deleted"));
+    return (
+      (stage !== null || Object.hasOwn(send, "landingSource")) &&
+      send.dispatch === null
+    );
+  if (
+    !Object.hasOwn(send, "landingSource") ||
+    (stage === null && marked?.destination !== null)
+  )
+    return false;
+  return (
+    send.dispatch === null ||
+    (marked !== null &&
+      (marked.ended !== null || marked.reason === "task-deleted"))
+  );
 }
 
 interface ConfirmedMarkedReturn {
@@ -1527,12 +2052,36 @@ function markedReturnPlan(
   const ended = marked?.ended ?? null;
   const taskDeleted = marked?.reason === "task-deleted";
   const claimed = (send.dispatch ?? null) !== null;
-  if ((claimed && ended === null && !taskDeleted) || pendingDispatchInFlight(send.id)) return null;
+  if (
+    (claimed && ended === null && !taskDeleted) ||
+    pendingDispatchInFlight(send.id)
+  )
+    return null;
   if (stage === null && (claimed || marked?.destination !== null)) return null;
   const destination = markedReturnDestination(stage, marked, ended);
-  if (taskDeleted) return { claimed, ended, destination, event: "task-deleted", reason: "task-deleted" };
-  if (claimed) return { claimed, ended, destination, event: "terminal-row", reason: "sandbox-ended" };
-  return { claimed, ended, destination, event: stage === null ? "stage-lost" : "return", reason: "cancel" };
+  if (taskDeleted)
+    return {
+      claimed,
+      ended,
+      destination,
+      event: "task-deleted",
+      reason: "task-deleted",
+    };
+  if (claimed)
+    return {
+      claimed,
+      ended,
+      destination,
+      event: "terminal-row",
+      reason: "sandbox-ended",
+    };
+  return {
+    claimed,
+    ended,
+    destination,
+    event: stage === null ? "stage-lost" : "return",
+    reason: "cancel",
+  };
 }
 
 function markedReturnDestination(
@@ -1540,9 +2089,12 @@ function markedReturnDestination(
   marked: MarkedPendingReturn | null,
   ended: PendingSendFacts | null,
 ): ReturnedSandbox | null {
-  if (marked !== null && marked.destination !== undefined) return marked.destination;
+  if (marked !== null && marked.destination !== undefined)
+    return marked.destination;
   if (stage === null) return null;
-  return ended === null ? stagedSandboxDestination(stage) : endedSandboxDestination(stage);
+  return ended === null
+    ? stagedSandboxDestination(stage)
+    : endedSandboxDestination(stage);
 }
 
 /**
@@ -1553,15 +2105,25 @@ function markedReturnDestination(
 async function finishConfirmedMarkedReturn(
   input: ConfirmedMarkedReturn,
 ): Promise<"committed" | "held" | PendingReturnHandoff> {
-  const { send, stage, accountId, request, reservationCurrent, settlement } = input;
+  const { send, stage, accountId, request, reservationCurrent, settlement } =
+    input;
   const plan = markedReturnPlan(send, stage, request.marked);
   if (plan === null) return "held";
-  const stillSelected = (): boolean => request.current() && reservationCurrent() &&
+  const stillSelected = (): boolean =>
+    request.current() &&
+    reservationCurrent() &&
     usePendingSandboxSendStore.getState().sends[send.id] === send &&
     readStagedSandbox(pendingSendSurfaceKey(send.id)) === stage;
-  const before = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id));
-  if (before.revision !== request.originalRevision || before.value !== request.originalText ||
-      !pendingSandboxSendRecordMatches(before.value, send) || !stillSelected()) return "held";
+  const before = readUndeliveredSendAt(
+    recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id),
+  );
+  if (
+    before.revision !== request.originalRevision ||
+    before.value !== request.originalText ||
+    !pendingSandboxSendRecordMatches(before.value, send) ||
+    !stillSelected()
+  )
+    return "held";
   // The Retry mailbox is not the record: the returned record carries none.
   const { retryRequest: _retryRequest, ...record } = send;
   const next: PendingSandboxSend = {
@@ -1570,21 +2132,33 @@ async function finishConfirmedMarkedReturn(
     returnRequested: { saveInDrafts: true, destination: plan.destination },
   };
   const nextRaw = pendingSandboxSendRecordText(next);
-  if (pendingLandingReturnRecord(nextRaw, send.id, accountId) === null) return "held";
+  if (pendingLandingReturnRecord(nextRaw, send.id, accountId) === null)
+    return "held";
   const written = recordMarkedReturnIntent(input, plan, nextRaw, stillSelected);
   if (written === "held") return "held";
   // Recorded or uncertain: unless this window publishes the intent itself, a
   // reload shows what main kept, and the return driver finishes a recorded one.
   let published = false;
   try {
-    published = written === "recorded" &&
-      publishMarkedReturn(input, { next, raw: nextRaw, revision: before.revision }, stillSelected);
+    published =
+      written === "recorded" &&
+      publishMarkedReturn(
+        input,
+        { next, raw: nextRaw, revision: before.revision },
+        stillSelected,
+      );
   } finally {
     if (!published) settlement.reload = true;
   }
   if (!published) return "held";
-  const result = await finishRecordedPendingLandingReturn({ id: send.id, reservationCurrent,
-    priorCurrent: request.current, expectedRaw: nextRaw, expectedRevision: before.revision, expectedSend: next });
+  const result = await finishRecordedPendingLandingReturn({
+    id: send.id,
+    reservationCurrent,
+    priorCurrent: request.current,
+    expectedRaw: nextRaw,
+    expectedRevision: before.revision,
+    expectedSend: next,
+  });
   return result === "initiator-ended"
     ? { raw: nextRaw, revision: before.revision, accountId, claimed: false }
     : result;
@@ -1598,7 +2172,11 @@ function recordMarkedReturnIntent(
   stillSelected: () => boolean,
 ): "recorded" | "held" | "uncertain" {
   const { send, request, reservationCurrent } = input;
-  const proof = captureMarkedRecordProof(send, () => request.current() && reservationCurrent(), !plan.claimed);
+  const proof = captureMarkedRecordProof(
+    send,
+    () => request.current() && reservationCurrent(),
+    !plan.claimed,
+  );
   if (proof === null) return "held";
   try {
     const decision = transitionPendingSend(
@@ -1606,10 +2184,18 @@ function recordMarkedReturnIntent(
       plan.event,
       // The row facts decode their own host; an observation that cannot
       // prove the end proves nothing here.
-      markedPendingSendFacts(send.id, plan.ended ?? UNKNOWN_PENDING_SEND_FACTS,
-        { state: proof.state, current: proof.proved }),
+      markedPendingSendFacts(
+        send.id,
+        plan.ended ?? UNKNOWN_PENDING_SEND_FACTS,
+        { state: proof.state, current: proof.proved },
+      ),
     );
-    if (!decision.effects.includes(plan.reason === "cancel" ? "remove" : "end-host") || !stillSelected())
+    if (
+      !decision.effects.includes(
+        plan.reason === "cancel" ? "remove" : "end-host",
+      ) ||
+      !stillSelected()
+    )
       return "held";
     return proof.returnIntent(plan.reason, nextRaw);
   } finally {
@@ -1620,20 +2206,38 @@ function recordMarkedReturnIntent(
 /** Publish main's recorded intent in this window, which main does not tell of its own write. */
 function publishMarkedReturn(
   input: ConfirmedMarkedReturn,
-  intent: { readonly next: PendingSandboxSend; readonly raw: string; readonly revision: number },
+  intent: {
+    readonly next: PendingSandboxSend;
+    readonly raw: string;
+    readonly revision: number;
+  },
   stillSelected: () => boolean,
 ): boolean {
   const { send, stage, request, reservationCurrent } = input;
   const { next } = intent;
-  const after = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id));
-  if (after.revision !== intent.revision || after.value !== intent.raw || !stillSelected()) return false;
+  const after = readUndeliveredSendAt(
+    recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id),
+  );
+  if (
+    after.revision !== intent.revision ||
+    after.value !== intent.raw ||
+    !stillSelected()
+  )
+    return false;
   usePendingSandboxSendStore.setState((state) =>
-    state.sends[send.id] === send ? { sends: { ...state.sends, [send.id]: next } } : state,
+    state.sends[send.id] === send
+      ? { sends: { ...state.sends, [send.id]: next } }
+      : state,
   );
   const facts = pendingSandboxSendFacts(send.id, UNKNOWN_PENDING_SEND_FACTS);
-  return usePendingSandboxSendStore.getState().sends[send.id] === next && reservationCurrent() &&
-    request.current() && facts.accountActive && facts.owns &&
-    readStagedSandbox(pendingSendSurfaceKey(send.id)) === stage;
+  return (
+    usePendingSandboxSendStore.getState().sends[send.id] === next &&
+    reservationCurrent() &&
+    request.current() &&
+    facts.accountActive &&
+    facts.owns &&
+    readStagedSandbox(pendingSendSurfaceKey(send.id)) === stage
+  );
 }
 
 /**
@@ -1653,16 +2257,29 @@ export function holdMarkedPendingStop(id: string): boolean {
   try {
     const send = readPendingSandboxSend(id);
     const reservation = capturePendingSandboxSendReservation(id);
-    if (send === null || !Object.hasOwn(send, "landingSource") || (send.dispatch ?? null) !== null ||
-        reservation === null || pendingDispatchInFlight(id)) return false;
+    if (
+      send === null ||
+      !Object.hasOwn(send, "landingSource") ||
+      (send.dispatch ?? null) !== null ||
+      reservation === null ||
+      pendingDispatchInFlight(id)
+    )
+      return false;
     const proof = captureMarkedRecordProof(send, reservation, true);
     if (proof === null) return false;
     let written: "recorded" | "held" | "uncertain";
-    try { written = proof.stop(); } finally { proof.release(); }
+    try {
+      written = proof.stop();
+    } finally {
+      proof.release();
+    }
     if (written === "held") return false;
     // An uncertain answer stands if main kept the intent: the reload shows it.
     void usePendingSandboxSendStore.persist.rehydrate();
-    return written === "recorded" || readPendingSandboxSend(id)?.stopRequested === true;
+    return (
+      written === "recorded" ||
+      readPendingSandboxSend(id)?.stopRequested === true
+    );
   } catch {
     return false;
   }
@@ -1680,17 +2297,31 @@ export function returnMarkedPendingSandboxSend(
 ): Promise<boolean> {
   try {
     const send = readPendingSandboxSend(id);
-    if (send === null || send.userId === null || !Object.hasOwn(send, "landingSource"))
+    if (
+      send === null ||
+      send.userId === null ||
+      !Object.hasOwn(send, "landingSource")
+    )
       return Promise.resolve(false);
-    const before = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id));
+    const before = readUndeliveredSendAt(
+      recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id),
+    );
     if (before.value === null) return Promise.resolve(false);
     // Before its task is confirmed, a marked send goes back by the landing's
     // own unissued return, to the destination its action names.
-    const unconfirmed: MarkedPendingReturn = marked.destination === undefined
-      ? { ended: null }
-      : { ended: null, destination: marked.destination };
-    return returnLandingSandboxSend({ id, epicId: send.epicId, accountId: send.userId, originalText: before.value,
-      originalRevision: before.revision, current, marked: send.epicConfirmed ? marked : unconfirmed });
+    const unconfirmed: MarkedPendingReturn =
+      marked.destination === undefined
+        ? { ended: null }
+        : { ended: null, destination: marked.destination };
+    return returnLandingSandboxSend({
+      id,
+      epicId: send.epicId,
+      accountId: send.userId,
+      originalText: before.value,
+      originalRevision: before.revision,
+      current,
+      marked: send.epicConfirmed ? marked : unconfirmed,
+    });
   } catch {
     return Promise.resolve(false);
   }
@@ -2003,30 +2634,64 @@ export interface PendingLandingReturnWake {
 }
 
 /** Bind an account wake to this exact record, Clear and exclusive reservation. */
-export function capturePendingLandingReturnWake(id: string, accountId: string): PendingLandingReturnWake | null {
+export function capturePendingLandingReturnWake(
+  id: string,
+  accountId: string,
+): PendingLandingReturnWake | null {
   try {
     const reservation = capturePendingSandboxSendReservation(id);
     const send = ownValue(usePendingSandboxSendStore.getState().sends, id);
-    if (reservation === null || send === undefined || send.userId !== accountId) return null;
-    const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
+    if (reservation === null || send === undefined || send.userId !== accountId)
+      return null;
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      id,
+    );
     const initial = readUndeliveredSendAt(key);
-    if (initial.value === null || pendingLandingReturnRecord(initial.value, id, accountId) === null ||
-        !pendingSandboxSendRecordMatches(initial.value, send)) return null;
+    if (
+      initial.value === null ||
+      pendingLandingReturnRecord(initial.value, id, accountId) === null ||
+      !pendingSandboxSendRecordMatches(initial.value, send)
+    )
+      return null;
     const raw = initial.value;
-    const authority = captureRecordedReturnAuthority(accountId, initial.revision);
+    const authority = captureRecordedReturnAuthority(
+      accountId,
+      initial.revision,
+    );
     if (authority === null || !authority() || !reservation()) return null;
     const authorityCurrent = (): boolean => authority() && reservation();
     const sourceCurrent = (): boolean => {
       try {
         const live = ownValue(usePendingSandboxSendStore.getState().sends, id);
-        if (live === undefined || live.userId !== accountId || !authorityCurrent()) return false;
+        if (
+          live === undefined ||
+          live.userId !== accountId ||
+          !authorityCurrent()
+        )
+          return false;
         const stored = readUndeliveredSendAt(key);
-        return stored.revision === initial.revision && stored.value === raw && pendingSandboxSendRecordMatches(raw, live) &&
-          usePendingSandboxSendStore.getState().sends[id] === live && authorityCurrent();
-      } catch { return false; }
+        return (
+          stored.revision === initial.revision &&
+          stored.value === raw &&
+          pendingSandboxSendRecordMatches(raw, live) &&
+          usePendingSandboxSendStore.getState().sends[id] === live &&
+          authorityCurrent()
+        );
+      } catch {
+        return false;
+      }
     };
-    return { raw, revision: initial.revision, accountId, authorityCurrent, sourceCurrent };
-  } catch { return null; }
+    return {
+      raw,
+      revision: initial.revision,
+      accountId,
+      authorityCurrent,
+      sourceCurrent,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** A real account-install wake can recheck once after an older return. */
@@ -2035,12 +2700,19 @@ export function resumePendingSandboxMessageReturnAfterCurrent(
   witness: PendingLandingReturnWake,
   stillOwned: () => boolean,
 ): Promise<ReturnedPendingSandboxSend> {
-  if (!stillOwned() || !witness.sourceCurrent()) return Promise.resolve({ kind: "none" });
+  if (!stillOwned() || !witness.sourceCurrent())
+    return Promise.resolve({ kind: "none" });
   const previous = messageReturnsInFlight.get(id);
-  if (previous === undefined) return resumeWitnessedPendingLandingReturn(id, witness, stillOwned);
-  return previous.catch(() => null).then((): Promise<ReturnedPendingSandboxSend> | ReturnedPendingSandboxSend =>
-    stillOwned() && witness.sourceCurrent()
-      ? resumeWitnessedPendingLandingReturn(id, witness, stillOwned) : { kind: "none" });
+  if (previous === undefined)
+    return resumeWitnessedPendingLandingReturn(id, witness, stillOwned);
+  return previous
+    .catch(() => null)
+    .then(
+      (): Promise<ReturnedPendingSandboxSend> | ReturnedPendingSandboxSend =>
+        stillOwned() && witness.sourceCurrent()
+          ? resumeWitnessedPendingLandingReturn(id, witness, stillOwned)
+          : { kind: "none" },
+    );
 }
 
 /** Mount can take over only an exact intent whose initiator ended before prepare. */
@@ -2051,15 +2723,29 @@ export function resumePendingSandboxMessageReturnOnMount(
   if (!stillOwned()) return Promise.resolve({ kind: "none" });
   const previous = messageReturnsInFlight.get(id);
   if (previous === undefined) return resumePendingSandboxMessageReturn(id);
-  return previous.catch(() => null).then((outcome): Promise<ReturnedPendingSandboxSend> | ReturnedPendingSandboxSend => {
-    const handoff = outcome?.handoff ?? null;
-    if (handoff === null || handoff.claimed || !stillOwned()) return { kind: "none" };
-    const witness = capturePendingLandingReturnWake(id, handoff.accountId);
-    if (witness === null || witness.raw !== handoff.raw || witness.revision !== handoff.revision ||
-        !witness.sourceCurrent() || !stillOwned() || messageReturnsInFlight.has(id)) return { kind: "none" };
-    handoff.claimed = true;
-    return resumeWitnessedPendingLandingReturn(id, witness, stillOwned);
-  });
+  return previous
+    .catch(() => null)
+    .then(
+      (
+        outcome,
+      ): Promise<ReturnedPendingSandboxSend> | ReturnedPendingSandboxSend => {
+        const handoff = outcome?.handoff ?? null;
+        if (handoff === null || handoff.claimed || !stillOwned())
+          return { kind: "none" };
+        const witness = capturePendingLandingReturnWake(id, handoff.accountId);
+        if (
+          witness === null ||
+          witness.raw !== handoff.raw ||
+          witness.revision !== handoff.revision ||
+          !witness.sourceCurrent() ||
+          !stillOwned() ||
+          messageReturnsInFlight.has(id)
+        )
+          return { kind: "none" };
+        handoff.claimed = true;
+        return resumeWitnessedPendingLandingReturn(id, witness, stillOwned);
+      },
+    );
 }
 
 /** A continuation keeps its own source, lifetime and reservation across the wait. */
@@ -2068,32 +2754,66 @@ function resumeWitnessedPendingLandingReturn(
   witness: PendingLandingReturnWake,
   stillOwned: () => boolean,
 ): Promise<ReturnedPendingSandboxSend> {
-  if (messageReturnsInFlight.has(id) || !witness.sourceCurrent() || !stillOwned())
+  if (
+    messageReturnsInFlight.has(id) ||
+    !witness.sourceCurrent() ||
+    !stillOwned()
+  )
     return Promise.resolve({ kind: "none" });
   const held = holdPendingSandboxSendOwnership(id);
   const waiting = waitPendingSandboxSendReservation(id);
-  const operation = waiting.then(async (reservation): Promise<ReturnedPendingSandboxSend> => {
-    if (reservation === null || !reservation() || !witness.sourceCurrent() || !stillOwned()) return { kind: "none" };
-    try {
-      const send = ownValue(usePendingSandboxSendStore.getState().sends, id);
-      if (send === undefined || send.userId !== witness.accountId ||
+  const operation = waiting.then(
+    async (reservation): Promise<ReturnedPendingSandboxSend> => {
+      if (
+        reservation === null ||
+        !reservation() ||
+        !witness.sourceCurrent() ||
+        !stillOwned()
+      )
+        return { kind: "none" };
+      try {
+        const send = ownValue(usePendingSandboxSendStore.getState().sends, id);
+        if (
+          send === undefined ||
+          send.userId !== witness.accountId ||
           !pendingSandboxSendRecordMatches(witness.raw, send) ||
-          !reservation() || !witness.sourceCurrent() || !stillOwned()) return { kind: "none" };
-      const result = await finishRecordedPendingLandingReturn({ id,
-        reservationCurrent: () => reservation() && witness.authorityCurrent() && stillOwned(),
-        priorCurrent: witness.authorityCurrent, expectedRaw: witness.raw, expectedRevision: witness.revision,
-        expectedSend: send });
-      return result === "committed"
-        ? { kind: "landing-draft", draftId: pendingSandboxRecoveryDraftId(id) }
-        : { kind: "none" };
-    } catch { return { kind: "none" }; }
-  });
-  const returning = operation.then((result): PendingReturnOutcome => ({ result, handoff: null }));
+          !reservation() ||
+          !witness.sourceCurrent() ||
+          !stillOwned()
+        )
+          return { kind: "none" };
+        const result = await finishRecordedPendingLandingReturn({
+          id,
+          reservationCurrent: () =>
+            reservation() && witness.authorityCurrent() && stillOwned(),
+          priorCurrent: witness.authorityCurrent,
+          expectedRaw: witness.raw,
+          expectedRevision: witness.revision,
+          expectedSend: send,
+        });
+        return result === "committed"
+          ? {
+              kind: "landing-draft",
+              draftId: pendingSandboxRecoveryDraftId(id),
+            }
+          : { kind: "none" };
+      } catch {
+        return { kind: "none" };
+      }
+    },
+  );
+  const returning = operation.then((result): PendingReturnOutcome => ({
+    result,
+    handoff: null,
+  }));
   messageReturnsInFlight.set(id, returning);
-  void returning.finally(() => {
-    if (messageReturnsInFlight.get(id) === returning) messageReturnsInFlight.delete(id);
-    held.release();
-  }).catch(() => undefined);
+  void returning
+    .finally(() => {
+      if (messageReturnsInFlight.get(id) === returning)
+        messageReturnsInFlight.delete(id);
+      held.release();
+    })
+    .catch(() => undefined);
   return returning.then(({ result }) => result);
 }
 
@@ -2125,9 +2845,16 @@ function returnBoundMessageOnce(
       if (current === null) return { kind: "none" } as const;
       let storedMarked = false;
       try {
-        const selected = ownValue(usePendingSandboxSendStore.getState().sends, id);
-        if (selected === undefined || selected.userId === null) return { kind: "none" } as const;
-        const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
+        const selected = ownValue(
+          usePendingSandboxSendStore.getState().sends,
+          id,
+        );
+        if (selected === undefined || selected.userId === null)
+          return { kind: "none" } as const;
+        const key = recordMapStorageKey(
+          persistKey(STORE_KEYS.pendingSandboxSend),
+          id,
+        );
         const stored = readUndeliveredSendAt(key);
         const raw = stored.value;
         if (raw !== null) {
@@ -2135,14 +2862,30 @@ function returnBoundMessageOnce(
           if (!isFieldRecord(parsed)) return { kind: "none" } as const;
           storedMarked = Object.hasOwn(parsed, "landingSource");
         }
-        if (raw !== null && pendingLandingReturnRecord(raw, id, selected.userId) !== null) {
-          return await finishRecordedPendingLandingReturn({ id, reservationCurrent: current, priorCurrent: () => true,
-            expectedRaw: raw, expectedRevision: stored.revision, expectedSend: selected }) === "committed"
-            ? { kind: "landing-draft", draftId: pendingSandboxRecoveryDraftId(id) } as const
-            : { kind: "none" } as const;
+        if (
+          raw !== null &&
+          pendingLandingReturnRecord(raw, id, selected.userId) !== null
+        ) {
+          return (await finishRecordedPendingLandingReturn({
+            id,
+            reservationCurrent: current,
+            priorCurrent: () => true,
+            expectedRaw: raw,
+            expectedRevision: stored.revision,
+            expectedSend: selected,
+          })) === "committed"
+            ? ({
+                kind: "landing-draft",
+                draftId: pendingSandboxRecoveryDraftId(id),
+              } as const)
+            : ({ kind: "none" } as const);
         }
-      } catch { return { kind: "none" } as const; }
-      return marked || storedMarked ? { kind: "none" } as const : returnCapturedChat(id);
+      } catch {
+        return { kind: "none" } as const;
+      }
+      return marked || storedMarked
+        ? ({ kind: "none" } as const)
+        : returnCapturedChat(id);
     });
   };
   const operation = ownsPendingSandboxSend(id)
@@ -2153,7 +2896,10 @@ function returnBoundMessageOnce(
         ): Promise<ReturnedPendingSandboxSend> | ReturnedPendingSandboxSend =>
           granted ? giveBack() : { kind: "dispatching" },
       );
-  const returning = operation.then((result): PendingReturnOutcome => ({ result, handoff: null }));
+  const returning = operation.then((result): PendingReturnOutcome => ({
+    result,
+    handoff: null,
+  }));
   messageReturnsInFlight.set(id, returning);
   void returning
     .finally(() => {
@@ -2429,7 +3175,6 @@ function restoredDraftWasSaved(
     expected !== null && serializeUnstampedMirroredDraft(stored) === expected
   );
 }
-
 
 async function returnCapturedChat(
   id: string,

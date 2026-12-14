@@ -69,11 +69,14 @@ export type BeginMarkedDraftMove = (
   bound: () => boolean,
   lifetime: AbortController,
   sourceRetired: boolean,
-) => {
-  readonly current: () => boolean;
-  readonly witness: (source: "notice" | "reply") => string | null;
-  readonly returned: () => void;
-} | "declined" | null;
+) =>
+  | {
+      readonly current: () => boolean;
+      readonly witness: (source: "notice" | "reply") => string | null;
+      readonly returned: () => void;
+    }
+  | "declined"
+  | null;
 
 function validSelection(value: unknown): boolean {
   if (!isFieldRecord(value) || typeof value.followsDefault !== "boolean")
@@ -159,8 +162,7 @@ async function finishMove(
       );
 
     const initial = checkPick();
-    if (runSelection === null)
-      return initial === "absent" && attempt.current();
+    if (runSelection === null) return initial === "absent" && attempt.current();
     if (initial !== "absent") return initial === "match" && attempt.current();
 
     // The allocator did not reserve the settings key. An intervening pick

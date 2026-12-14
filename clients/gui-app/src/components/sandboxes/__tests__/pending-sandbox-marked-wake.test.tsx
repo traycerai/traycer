@@ -91,7 +91,9 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
     mount();
 
     await untilBoundaryPassed(row);
-    fireEvent.click(await screen.findByTestId("pending-sandbox-dispatch-retry"));
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
 
     await waitFor(() => {
       expect(syncCount("wake-failed-driver")).toBe(1);
@@ -100,7 +102,8 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
     await waitFor(() => {
       expect(
         within(line).getByText(
-          sandboxWakeCapacityRefusalMessage(SANDBOX_START_SLOT_UNAVAILABLE) ?? "",
+          sandboxWakeCapacityRefusalMessage(SANDBOX_START_SLOT_UNAVAILABLE) ??
+            "",
         ),
       ).toBeDefined();
     });
@@ -115,7 +118,9 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
       return Promise.resolve({ kind: "awake" });
     });
     await untilBoundaryPassed(row);
-    fireEvent.click(await screen.findByTestId("pending-sandbox-dispatch-retry"));
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
 
     await waitForCreateChats(1);
     await waitFor(() => {

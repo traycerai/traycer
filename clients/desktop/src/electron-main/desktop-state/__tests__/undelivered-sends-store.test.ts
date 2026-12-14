@@ -1,7 +1,15 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   UNDELIVERED_SEND_TOMBSTONE as UNDELIVERED_TOMBSTONE,
   undeliveredSendRecordKey,
@@ -361,8 +369,12 @@ async function openProofFixture(signal: AbortSignal) {
   const track = <T>(work: Promise<T>): Promise<T> => {
     pending.add(work);
     void work.then(
-      () => { pending.delete(work); },
-      () => { pending.delete(work); },
+      () => {
+        pending.delete(work);
+      },
+      () => {
+        pending.delete(work);
+      },
     );
     return work;
   };
@@ -375,7 +387,10 @@ async function openProofFixture(signal: AbortSignal) {
     let timer: NodeJS.Timeout | null = null;
     let abort: (() => void) | null = null;
     const stop = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label}: incomplete`)), 3_000);
+      timer = setTimeout(
+        () => reject(new Error(`${label}: incomplete`)),
+        3_000,
+      );
       abort = () => reject(new Error(`${label}: interrupted`));
       signal.addEventListener("abort", abort, { once: true });
     });
@@ -390,7 +405,11 @@ async function openProofFixture(signal: AbortSignal) {
     owner.closing = true;
     const failures: unknown[] = [];
     for (const store of stores) {
-      try { store.dispose(); } catch (error) { failures.push(error); }
+      try {
+        store.dispose();
+      } catch (error) {
+        failures.push(error);
+      }
     }
     // Do not queue another operation behind a setup that may still be running.
     if (pending.size !== 0) {
@@ -399,38 +418,57 @@ async function openProofFixture(signal: AbortSignal) {
       // Both services use the same directory; never overlap their flushes.
       for (const service of services) {
         if (pending.size !== 0 || signal.aborted) {
-          failures.push(new Error("send-store service drain skipped while work remains"));
+          failures.push(
+            new Error("send-store service drain skipped while work remains"),
+          );
           break;
         }
         try {
           await bounded(track(service.flush()), "send-store service drain");
           if (service.unsavedStores().length !== 0)
             failures.push(new Error("send-store service has unsaved stores"));
-        } catch (error) { failures.push(error); }
+        } catch (error) {
+          failures.push(error);
+        }
       }
     }
     if (signal.aborted || setupFailed || pending.size !== 0)
       failures.push(new Error("send-store teardown interrupted or incomplete"));
     if (failures.length !== 0 || owner.directory === null)
-      throw new AggregateError(failures, "send-store fixture incomplete; directory retained");
+      throw new AggregateError(
+        failures,
+        "send-store fixture incomplete; directory retained",
+      );
     try {
-      await bounded(track(rm(owner.directory, { recursive: true, force: true })), "send-store removal");
+      await bounded(
+        track(rm(owner.directory, { recursive: true, force: true })),
+        "send-store removal",
+      );
     } catch (error) {
-      throw new AggregateError([error], "send-store directory removal incomplete");
+      throw new AggregateError(
+        [error],
+        "send-store directory removal incomplete",
+      );
     }
   });
 
-  const directory = await track(mkdtemp(join(tmpdir(), "traycer-send-store-")).then((value) => {
-    owner.directory = value;
-    return value;
-  }));
+  const directory = await track(
+    mkdtemp(join(tmpdir(), "traycer-send-store-")).then((value) => {
+      owner.directory = value;
+      return value;
+    }),
+  );
   current();
   const launch = async (): Promise<Launch> => {
     current();
     try {
-      const started = await track(openStore(1_000, directory, ownedFs, nodeDesktopStateFs, {
-        services, stores, current,
-      }));
+      const started = await track(
+        openStore(1_000, directory, ownedFs, nodeDesktopStateFs, {
+          services,
+          stores,
+          current,
+        }),
+      );
       current();
       return started;
     } catch (error) {
@@ -442,14 +480,22 @@ async function openProofFixture(signal: AbortSignal) {
 }
 
 describe("UndeliveredSendsStore record proofs", () => {
-  it("proves only the exact dispatch and stage after the current file is synced", async ({ signal }) => {
+  it("proves only the exact dispatch and stage after the current file is synced", async ({
+    signal,
+  }) => {
     const { launch, fs } = await openProofFixture(signal);
     const first = await launch();
     const pendingKey = sendKey("durable-claim");
-    const stageKey = undeliveredSendRecordKey(STAGES, "pending-send:durable-claim");
+    const stageKey = undeliveredSendRecordKey(
+      STAGES,
+      "pending-send:durable-claim",
+    );
     const stage = JSON.stringify({ phase: "handoff" });
     const original = send("durable-claim", { epicConfirmed: true });
-    const claim = send("durable-claim", { epicConfirmed: true, dispatch: { id: "fixed-request" } });
+    const claim = send("durable-claim", {
+      epicConfirmed: true,
+      dispatch: { id: "fixed-request" },
+    });
     expect(put(first, stageKey, stage, null).kind).toBe("written");
     expect(put(first, pendingKey, original, null).kind).toBe("written");
     const revision = revisionOf(first);
@@ -462,40 +508,103 @@ describe("UndeliveredSendsStore record proofs", () => {
     fs.failSyncs = 1;
     try {
       expect(put(first, pendingKey, claim, original).kind).toBe("undecided");
-    } finally { rename.mockRestore(); }
-    expect(first.store.matchesServedRecord(pendingKey, claim, revision)).toBe(true);
+    } finally {
+      rename.mockRestore();
+    }
+    expect(first.store.matchesServedRecord(pendingKey, claim, revision)).toBe(
+      true,
+    );
     fs.failSyncs = 1;
-    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(false);
-    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, `${stage} `, revision)).toBe(false);
-    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision + 1)).toBe(false);
-    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(true);
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        stage,
+        revision,
+      ),
+    ).toBe(false);
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        `${stage} `,
+        revision,
+      ),
+    ).toBe(false);
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        stage,
+        revision + 1,
+      ),
+    ).toBe(false);
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        stage,
+        revision,
+      ),
+    ).toBe(true);
     first.store.dispose();
     const reopened = await launch();
     expect(read(reopened, pendingKey)).toBe(claim);
     expect(read(reopened, stageKey)).toBe(stage);
   });
 
-  it("proves a dispatch beside an unparsable held journal that replay keeps", async ({ signal }) => {
+  it("proves a dispatch beside an unparsable held journal that replay keeps", async ({
+    signal,
+  }) => {
     const { launch, directory } = await openProofFixture(signal);
     const first = await launch();
     const pendingKey = sendKey("kept-journal");
-    const stageKey = undeliveredSendRecordKey(STAGES, "pending-send:kept-journal");
+    const stageKey = undeliveredSendRecordKey(
+      STAGES,
+      "pending-send:kept-journal",
+    );
     const stage = JSON.stringify({ phase: "handoff" });
-    const claim = send("kept-journal", { epicConfirmed: true, dispatch: { id: "fixed-request" } });
+    const claim = send("kept-journal", {
+      epicConfirmed: true,
+      dispatch: { id: "fixed-request" },
+    });
     expect(put(first, stageKey, stage, null).kind).toBe("written");
     expect(put(first, pendingKey, claim, null).kind).toBe("written");
-    await writeFile(join(directory, "undelivered-sends.held-kept.json"), "not a journal");
-    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revisionOf(first))).toBe(true);
+    await writeFile(
+      join(directory, "undelivered-sends.held-kept.json"),
+      "not a journal",
+    );
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        stage,
+        revisionOf(first),
+      ),
+    ).toBe(true);
   });
 
-  it("refuses the sampled proof if a stage changes during directory sync", async ({ signal }) => {
+  it("refuses the sampled proof if a stage changes during directory sync", async ({
+    signal,
+  }) => {
     const { launch, fs } = await openProofFixture(signal);
     const first = await launch();
     const pendingKey = sendKey("changed-claim");
-    const stageKey = undeliveredSendRecordKey(STAGES, "pending-send:changed-claim");
+    const stageKey = undeliveredSendRecordKey(
+      STAGES,
+      "pending-send:changed-claim",
+    );
     const stage = JSON.stringify({ phase: "handoff" });
     const nextStage = JSON.stringify({ phase: "handoff", changed: true });
-    const claim = send("changed-claim", { epicConfirmed: true, dispatch: { id: "fixed-request" } });
+    const claim = send("changed-claim", {
+      epicConfirmed: true,
+      dispatch: { id: "fixed-request" },
+    });
     expect(put(first, stageKey, stage, null).kind).toBe("written");
     expect(put(first, pendingKey, claim, null).kind).toBe("written");
     const revision = revisionOf(first);
@@ -509,27 +618,66 @@ describe("UndeliveredSendsStore record proofs", () => {
       }
     });
     try {
-      expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(false);
-    } finally { sync.mockRestore(); }
-    expect(responses).toMatchObject([{ kind: "written", outcomes: ["written"] }]);
-    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, nextStage, revision)).toBe(true);
+      expect(
+        first.store.provePendingDispatchDurable(
+          pendingKey,
+          claim,
+          stageKey,
+          stage,
+          revision,
+        ),
+      ).toBe(false);
+    } finally {
+      sync.mockRestore();
+    }
+    expect(responses).toMatchObject([
+      { kind: "written", outcomes: ["written"] },
+    ]);
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        nextStage,
+        revision,
+      ),
+    ).toBe(true);
   });
 
-  it("does not certify old entries when a failed rollback leaves an unreadable file", async ({ signal }) => {
+  it("does not certify old entries when a failed rollback leaves an unreadable file", async ({
+    signal,
+  }) => {
     const { launch, fs } = await openProofFixture(signal);
     const first = await launch();
     const pendingKey = sendKey("invalid-proof");
-    const stageKey = undeliveredSendRecordKey(STAGES, "pending-send:invalid-proof");
+    const stageKey = undeliveredSendRecordKey(
+      STAGES,
+      "pending-send:invalid-proof",
+    );
     const stage = JSON.stringify({ phase: "handoff" });
-    const old = send("invalid-proof", { epicConfirmed: true, dispatch: { id: "fixed-request" } });
+    const old = send("invalid-proof", {
+      epicConfirmed: true,
+      dispatch: { id: "fixed-request" },
+    });
     const unrelatedKey = sendKey("another-send");
     const unrelated = send("another-send", {});
     expect(put(first, stageKey, stage, null).kind).toBe("written");
     expect(put(first, pendingKey, old, null).kind).toBe("written");
     const revision = revisionOf(first);
     const identity = first.store.dispatchProofIdentity();
-    expect(first.store.provePendingDispatchDurable(pendingKey, old, stageKey, stage, revision)).toBe(true);
-    expect(put(first, unrelatedKey, unrelated, null)).toMatchObject({ kind: "written", outcomes: ["written"] });
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        old,
+        stageKey,
+        stage,
+        revision,
+      ),
+    ).toBe(true);
+    expect(put(first, unrelatedKey, unrelated, null)).toMatchObject({
+      kind: "written",
+      outcomes: ["written"],
+    });
     expect(first.store.dispatchProofIdentity()).toBe(identity);
     let renameCount = 0;
     const rename = vi.spyOn(fs, "rename").mockImplementation((from, to) => {
@@ -543,43 +691,113 @@ describe("UndeliveredSendsStore record proofs", () => {
     fs.failSyncs = 1;
     try {
       const updated = send("another-send", { epicConfirmed: true });
-      expect(put(first, unrelatedKey, updated, unrelated).kind).toBe("unavailable");
-    } finally { rename.mockRestore(); }
+      expect(put(first, unrelatedKey, updated, unrelated).kind).toBe(
+        "unavailable",
+      );
+    } finally {
+      rename.mockRestore();
+    }
     expect(renameCount).toBe(2);
     expect(first.store.dispatchProofIdentity()).not.toBe(identity);
-    expect(first.store.matchesServedRecord(pendingKey, old, revision)).toBe(true);
-    expect(first.store.provePendingDispatchDurable(pendingKey, old, stageKey, stage, revision)).toBe(false);
+    expect(first.store.matchesServedRecord(pendingKey, old, revision)).toBe(
+      true,
+    );
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        old,
+        stageKey,
+        stage,
+        revision,
+      ),
+    ).toBe(false);
   });
 
-  it("holds an exact dispatch proof while a journal or unreadable file remains", async ({ signal }) => {
-    const { launch, fs, directory, track, current } = await openProofFixture(signal);
+  it("holds an exact dispatch proof while a journal or unreadable file remains", async ({
+    signal,
+  }) => {
+    const { launch, fs, directory, track, current } =
+      await openProofFixture(signal);
     const first = await launch();
     const pendingKey = sendKey("held-claim");
-    const stageKey = undeliveredSendRecordKey(STAGES, "pending-send:held-claim");
+    const stageKey = undeliveredSendRecordKey(
+      STAGES,
+      "pending-send:held-claim",
+    );
     const stage = JSON.stringify({ phase: "handoff" });
-    const claim = send("held-claim", { epicConfirmed: true, dispatch: { id: "fixed-request" } });
+    const claim = send("held-claim", {
+      epicConfirmed: true,
+      dispatch: { id: "fixed-request" },
+    });
     expect(put(first, stageKey, stage, null).kind).toBe("written");
     expect(put(first, pendingKey, claim, null).kind).toBe("written");
     const revision = revisionOf(first);
     const journal = "undelivered-sends.held-0000000000000001-proof.json";
     await track(writeHeldJournal(directory, journal, 1, {}));
     current();
-    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(false);
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        stage,
+        revision,
+      ),
+    ).toBe(false);
     await track(rm(join(directory, journal)));
     current();
-    await track(writeFile(join(directory, "undelivered-sends.recovery-another-account.json"), "archived"));
+    await track(
+      writeFile(
+        join(directory, "undelivered-sends.recovery-another-account.json"),
+        "archived",
+      ),
+    );
     current();
-    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(true);
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        stage,
+        revision,
+      ),
+    ).toBe(true);
     await track(writeFile(join(directory, journal + ".tmp"), "unfinished"));
     current();
-    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(true);
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        stage,
+        revision,
+      ),
+    ).toBe(true);
     fs.failRead = ioError("EIO");
-    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(false);
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        stage,
+        revision,
+      ),
+    ).toBe(false);
     fs.failRead = null;
-    expect(first.store.provePendingDispatchDurable(pendingKey, claim, stageKey, stage, revision)).toBe(true);
+    expect(
+      first.store.provePendingDispatchDurable(
+        pendingKey,
+        claim,
+        stageKey,
+        stage,
+        revision,
+      ),
+    ).toBe(true);
   });
 
-  it("only matches served exact bytes without retrying an unreadable store", async ({ signal }) => {
+  it("only matches served exact bytes without retrying an unreadable store", async ({
+    signal,
+  }) => {
     const { launch, fs } = await openProofFixture(signal);
     const first = await launch();
     const key = sendKey("source-proof");
@@ -587,8 +805,12 @@ describe("UndeliveredSendsStore record proofs", () => {
     expect(put(first, key, value, null).kind).toBe("written");
     const revision = revisionOf(first);
     expect(first.store.matchesServedRecord(key, value, revision)).toBe(true);
-    expect(first.store.matchesServedRecord(key, `${value} `, revision)).toBe(false);
-    expect(first.store.matchesServedRecord(key, value, revision + 1)).toBe(false);
+    expect(first.store.matchesServedRecord(key, `${value} `, revision)).toBe(
+      false,
+    );
+    expect(first.store.matchesServedRecord(key, value, revision + 1)).toBe(
+      false,
+    );
     first.store.dispose();
 
     fs.failRead = ioError("EIO");
@@ -602,7 +824,10 @@ describe("UndeliveredSendsStore record proofs", () => {
     try {
       expect(held.store.matchesServedRecord(key, value, revision)).toBe(false);
       expect(reads).not.toHaveBeenCalled();
-      expect(held.call({ kind: "get", key })).toMatchObject({ kind: "value", value });
+      expect(held.call({ kind: "get", key })).toMatchObject({
+        kind: "value",
+        value,
+      });
       expect(held.store.matchesServedRecord(key, value, revision)).toBe(true);
     } finally {
       reads.mockRestore();

@@ -113,10 +113,7 @@ export function holdMarkedWakeBoundary(
 }
 
 /** Log a boundary main did not write, and answer none. */
-function boundaryHeld(
-  pendingId: string,
-  fields: LandingSendStopFields,
-): null {
+function boundaryHeld(pendingId: string, fields: LandingSendStopFields): null {
   logLandingSendStop("boundary-held", { pendingId, ...fields });
   return null;
 }

@@ -7,7 +7,11 @@ import type {
   PendingLandingPrepareCommand,
   PendingLandingReturnSync,
 } from "@traycer-clients/shared/pending-landing-return-operations";
-import { RunnerHostEvent, RunnerHostInvoke, RunnerHostSync } from "../ipc-contracts/ipc-channels";
+import {
+  RunnerHostEvent,
+  RunnerHostInvoke,
+  RunnerHostSync,
+} from "../ipc-contracts/ipc-channels";
 import { subscribe, type Disposable, type Listener } from "./subscribe";
 
 /** `window.runnerHost.undeliveredSends`: `undelivered-sends-store.ts` in main. */
@@ -15,7 +19,9 @@ export interface UndeliveredSendsBridge {
   /** Synchronous: answered once main has it on disk. */
   call(request: UndeliveredSendsRequest): UndeliveredSendsResponse;
   onChange(handler: Listener<readonly string[]>): Disposable;
-  prepareLandingReturn?(request: PendingLandingPrepareCommand): Promise<unknown>;
+  prepareLandingReturn?(
+    request: PendingLandingPrepareCommand,
+  ): Promise<unknown>;
   finishLandingReturn?(request: PendingLandingReturnSync): unknown;
 }
 

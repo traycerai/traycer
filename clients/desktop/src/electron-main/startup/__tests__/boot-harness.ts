@@ -766,12 +766,9 @@ export const UNTIL_SETTLED = { timeout: BOOT_CASE_BUDGET_MS - 5_000 } as const;
 
 /** What the person ends up with once the quit has been decided. */
 export async function quitOutcome(): Promise<"app quit" | "app stayed open"> {
-  await vi.waitFor(
-    () => {
-      expect(shell.quitCompleted + shell.quitStayedOpen).toBeGreaterThan(0);
-    },
-    UNTIL_SETTLED,
-  );
+  await vi.waitFor(() => {
+    expect(shell.quitCompleted + shell.quitStayedOpen).toBeGreaterThan(0);
+  }, UNTIL_SETTLED);
   return shell.quitCompleted > 0 ? "app quit" : "app stayed open";
 }
 

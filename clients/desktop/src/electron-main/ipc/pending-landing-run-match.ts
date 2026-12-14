@@ -18,9 +18,7 @@ const settingsFields = {
 } satisfies Record<keyof ChatRunSettings, true>;
 
 /** A pending send's settings, normalized only as the landing draft does. */
-export function pendingLandingRunExpectation(
-  pendingSettings: unknown,
-): {
+export function pendingLandingRunExpectation(pendingSettings: unknown): {
   readonly selection: {
     readonly settings: ChatRunSettings;
     readonly followsDefault: false;
