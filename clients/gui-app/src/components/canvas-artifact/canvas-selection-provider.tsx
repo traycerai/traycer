@@ -38,9 +38,11 @@ import type {
   CanvasPageError,
   CanvasElementLocator,
 } from "@/lib/sandbox/canvas-bridge";
+import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
+import type { CanvasBoardDocument } from "./canvas-board-document";
 import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
-import { CanvasFrameRegistry } from "./canvas-frame-registry";
+import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
 import {
   CanvasEditingPanel,
@@ -79,6 +81,42 @@ function sameSelectedBoard(
     selection.boardPath === path &&
     selection.servedSha256 === sha256
   );
+}
+
+async function computeAdoptedText(
+  before: string,
+  splices: AnchoredDraftTidInsertion["splices"],
+  expectedSha256: string,
+): Promise<{ readonly sha256: string; readonly text: string } | null> {
+  let text = before;
+  let upperBound = before.length;
+  for (const splice of splices.toSorted(
+    (a, b) => b.start - a.start || b.end - a.end,
+  )) {
+    if (
+      !(
+        splice.start >= 0 &&
+        splice.end >= splice.start &&
+        splice.end <= upperBound
+      )
+    )
+      return null;
+    text =
+      text.slice(0, splice.start) + splice.replacement + text.slice(splice.end);
+    upperBound = splice.start;
+  }
+  try {
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(text),
+    );
+    const sha256 = Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    return sha256 === expectedSha256 ? { sha256, text } : null;
+  } catch {
+    return null;
+  }
 }
 
 export function CanvasSelectionProvider(
@@ -194,6 +232,28 @@ export function CanvasSelectionProvider(
           .catch(() => false);
         if (!shifted) return;
       }
+      // Compute the adopted revision's text locally so pins and the comment
+      // index see the new id immediately rather than waiting for the host to
+      // report and serve the edited file.
+      const beforeText =
+        adoptedFrameText(entry) ??
+        queryClient.getQueryData<CanvasBoardDocument>(
+          canvasQueryKeys.source(
+            artifactId,
+            insertion.boardPath,
+            insertion.sha256Before,
+            entry.source,
+          ),
+        )?.text ??
+        null;
+      const adoptedText =
+        beforeText === null
+          ? null
+          : await computeAdoptedText(
+              beforeText,
+              insertion.splices,
+              insertion.sha256After,
+            );
       // Revalidate against the live frame: a replacement document that
       // mounted during the awaits above owns the registry now.
       const current = registry.get(insertion.boardPath);
@@ -210,9 +270,10 @@ export function CanvasSelectionProvider(
       });
       registry.update(insertion.boardPath, {
         sha256: insertion.sha256After,
+        adoptedText,
       });
     },
-    [registry],
+    [artifactId, queryClient, registry],
   );
   const [errorAttachment, setErrorAttachment] = useState<{
     path: string;

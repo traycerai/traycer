@@ -33,9 +33,10 @@ import { useOrderedFrameThreads } from "@/components/comments/use-ordered-frame-
 import { ToolbarActionButton } from "@/editor-core/toolbar/toolbar-action-button";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
-import type {
-  CanvasCommentView,
-  CanvasFrameRegistry,
+import {
+  adoptedFrameText,
+  type CanvasCommentView,
+  type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
@@ -185,7 +186,8 @@ export function CanvasCommentPins(props: {
     props.registry,
     threads.length > 0,
   );
-  const source = useLastBoardText(document.data?.text ?? null);
+  const lastBoardText = useLastBoardText(document.data?.text ?? null);
+  const source = adoptedFrameText(entry) ?? lastBoardText;
   const ordered = useOrderedFrameThreads(
     props.scope.epicId,
     props.scope.artifactId,
@@ -362,6 +364,10 @@ export function CanvasCommentIndex(props: {
   const { scope, registry } = props;
   const editorId = useId();
   const view = useSyncExternalStore(registry.subscribe, () => registry.view);
+  const adoptedTexts = useSyncExternalStore(
+    registry.subscribe,
+    registry.getAdoptedTexts,
+  );
   const threads = useFrameCommentThreads(
     scope.epicId,
     scope.artifactId,
@@ -402,7 +408,10 @@ export function CanvasCommentIndex(props: {
   );
   const positions = deriveFrameCommentPositions(
     threads ?? [],
-    paths.map((path) => ({ path, text: texts.get(path) ?? null })),
+    paths.map((path) => ({
+      path,
+      text: adoptedTexts.get(path) ?? texts.get(path) ?? null,
+    })),
   );
   // A surface with no view yet, or showing a page comments do not anchor to
   // (an older version), indexes nothing: what it would publish is the

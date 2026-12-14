@@ -15,6 +15,14 @@ export interface CanvasSelectionFrame {
   readonly bridge: SandboxBridgeHost | null;
   readonly frame: HTMLIFrameElement | null;
   readonly sha256: string | null;
+  /**
+   * The page's text at a revision the live document adopted in place, known
+   * before the host reports the file. Valid only while `sha256` matches.
+   */
+  readonly adoptedText: {
+    readonly sha256: string;
+    readonly text: string;
+  } | null;
   readonly page: string | null;
   readonly size: SandboxSize | null;
 }
@@ -24,9 +32,20 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
   bridge: null,
   frame: null,
   sha256: null,
+  adoptedText: null,
   page: null,
   size: null,
 };
+
+/**
+ * The board's adopted text while its revision matches the served `sha256`,
+ * else null. Checking against `sha256` retires stale text without clearing it.
+ */
+export function adoptedFrameText(frame: CanvasSelectionFrame): string | null {
+  return frame.adoptedText !== null && frame.adoptedText.sha256 === frame.sha256
+    ? frame.adoptedText.text
+    : null;
+}
 
 export interface CanvasCommentView {
   readonly tool: CanvasTool;
@@ -55,6 +74,7 @@ export interface CanvasCommentView {
 /** The mounted frame's immutable source identity and current DOM geometry. */
 export class CanvasFrameRegistry {
   private readonly frames = new Map<string, CanvasSelectionFrame>();
+  private adoptedTexts: ReadonlyMap<string, string> = new Map();
   private readonly listeners = new Set<() => void>();
   private version = 0;
   boardPath: string | null = null;
@@ -68,6 +88,8 @@ export class CanvasFrameRegistry {
     return () => this.listeners.delete(listener);
   };
   readonly getSnapshot = (): number => this.version;
+  readonly getAdoptedTexts = (): ReadonlyMap<string, string> =>
+    this.adoptedTexts;
   get(path: string): CanvasSelectionFrame {
     return this.frames.get(path) ?? EMPTY_FRAME;
   }
@@ -82,6 +104,14 @@ export class CanvasFrameRegistry {
     )
       next.retype = null;
     this.frames.set(path, next);
+    const previousAdopted = adoptedFrameText(previous);
+    const nextAdopted = adoptedFrameText(next);
+    if (nextAdopted !== previousAdopted) {
+      const updated = new Map(this.adoptedTexts);
+      if (nextAdopted === null) updated.delete(path);
+      else updated.set(path, nextAdopted);
+      this.adoptedTexts = updated;
+    }
     this.changed();
   }
   selectBoard(path: string | null): void {
