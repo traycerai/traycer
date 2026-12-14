@@ -32,7 +32,10 @@ import {
 } from "@/lib/tab-navigation";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
-import { beginRulesEditHandoff } from "@/components/settings/panels/permissions/rules-edit-store";
+import {
+  abandonRulesEditHandoff,
+  beginRulesEditHandoff,
+} from "@/components/settings/panels/permissions/rules-edit-store";
 import {
   parseSystemTabOverlayView,
   withOverlayCleared,
@@ -438,7 +441,8 @@ export function useSystemPageBecomesModal(): void {
   const appUp = useSystemModalsAvailable();
   const router = useRouter();
   const wasMobileRef = useRef(isMobile);
-  // A hand-over waiting for its step back to land; dropped if this unmounts.
+  // A hand-over waiting for its step back to land. Cancelled if this unmounts
+  // or a newer one starts, which also ends what it handed over.
   const pendingHandOverRef = useRef<(() => void) | null>(null);
   useEffect(
     () => () => {
@@ -456,6 +460,8 @@ export function useSystemPageBecomesModal(): void {
     if (!onSettings && settingsPageHeld) dropSystemTab("settings");
     if (!onHistory && historyPageHeld) dropSystemTab("history");
     if (!onSettings && !onHistory) return;
+    pendingHandOverRef.current?.();
+    pendingHandOverRef.current = null;
     // Settings' search reveal and unsaved Rules edit belong to the modal the
     // page becomes: the page unmounting on the way is not a close.
     if (onSettings) {
@@ -477,16 +483,26 @@ export function useSystemPageBecomesModal(): void {
     // What the modal shows is taken from the page now, before stepping back
     // leaves it.
     const kind = prepareSystemPageModal(page);
-    pendingHandOverRef.current?.();
+    // A modal that never opens ends the hand-over: the step back has left the
+    // page, so its search reveal and Rules edit go with it.
+    const abandon = (): void => {
+      if (kind === "settings") abandonSettingsHandOver();
+    };
     const unsubscribe = router.subscribe("onResolved", () => {
       unsubscribe();
       pendingHandOverRef.current = null;
       // The window may have stopped showing modals while the step landed
-      // (narrowed to a phone, the gate closed): then the page stays a page.
-      if (!systemModalsShowAsModals()) return;
+      // (narrowed to a phone, the gate closed): then no modal opens.
+      if (!systemModalsShowAsModals()) {
+        abandon();
+        return;
+      }
       tabNavigationController.showPreparedSystemModal(router.navigate, kind);
     });
-    pendingHandOverRef.current = unsubscribe;
+    pendingHandOverRef.current = () => {
+      unsubscribe();
+      abandon();
+    };
     router.history.go(-steps);
   }, [
     appUp,
@@ -517,6 +533,16 @@ function stepsBackBehindSystemPages(history: RouterHistory): number | null {
   }
   if (first === 0) return null;
   return index - first + 1;
+}
+
+/** Ends Settings' hand-over to a modal that will not open (see `abandon`). */
+function abandonSettingsHandOver(): void {
+  const search = useSettingsSearchStore.getState();
+  if (search.handoffPending) {
+    search.endRevealHandoff();
+    search.clearReveal();
+  }
+  abandonRulesEditHandoff();
 }
 
 function isSystemPagePath(pathname: string): boolean {

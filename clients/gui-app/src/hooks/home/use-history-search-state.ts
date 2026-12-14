@@ -19,7 +19,8 @@ import {
   type HistorySearchState,
 } from "@/lib/history-search";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
-import { systemModalsShowAsModals } from "@/lib/tab-navigation";
+import { useDefaultHostGateOpen } from "@/components/layout/use-default-host-gate-open";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 export interface HistorySearchController {
   readonly search: HistorySearchState;
@@ -189,11 +190,16 @@ export function useRouteHistorySearchState(
   // Not while the window shows History as a modal: the route then only
   // flashes on the way to the modal that replaces it, and its search is the
   // link's, which the modal already took (`prepareSystemPageModal`); a plain
-  // link's empty search would wipe the memory the modal opens with.
+  // link's empty search would wipe the memory the modal opens with. Read from
+  // the gate and the viewport here, not from the flag the modal host
+  // publishes, which a sibling mounted before it would not see yet.
+  const gateOpen = useDefaultHostGateOpen();
+  const isMobile = useIsMobileViewport();
+  const historyShowsAsModal = gateOpen && !isMobile;
   useEffect(() => {
-    if (systemModalsShowAsModals()) return;
+    if (historyShowsAsModal) return;
     useHistorySearchStore.getState().update({ ...routeSearch });
-  }, [routeSearch]);
+  }, [historyShowsAsModal, routeSearch]);
 
   const dispatchRouteSearch = useCallback(
     (trackedQuery: string | null, action: RouteSearchAction): void => {

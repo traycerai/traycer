@@ -188,6 +188,16 @@ export function beginRulesEditHandoff(): void {
 }
 
 /**
+ * Ends a hand-over whose modal never opened (the window narrowed, the gate
+ * closed or the app unmounted while the page was stepping back): the page is
+ * gone, so its edit goes too, as a close would.
+ */
+export function abandonRulesEditHandoff(): void {
+  if (!useRulesEditStore.getState().handoffPending) return;
+  useRulesEditStore.setState({ edit: EMPTY_EDIT, handoffPending: false });
+}
+
+/**
  * Ties the edit to the life of this window's Settings: reset on the
  * transition from open to closed, and never while the page is handing over
  * to the modal. Mounted once, in `SystemTabModalHost`, which WRITES the store
