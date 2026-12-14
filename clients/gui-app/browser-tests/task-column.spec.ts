@@ -1219,3 +1219,95 @@ test.describe("column header upkeep icons and container fold", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
   });
 });
+
+test.describe("right-edge column drag-to-collapse", () => {
+  async function openRightColumn(page: Page): Promise<void> {
+    await page.goto(`${fixture("task-column")}?side=right`);
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    await expect(page.getByTestId("epic-sidebar-rail")).toBeVisible();
+    await nextFrames(page, 4);
+  }
+
+  test("dims at the floor while dragged past the collapse point, collapses on release, and reopens at the pre-drag width", async ({
+    page,
+  }) => {
+    await openRightColumn(page);
+
+    const column = page.getByTestId("epic-sidebar-column");
+    const handle = page.getByTestId("epic-sidebar-resize-handle");
+    const rail = page.getByTestId("epic-sidebar-rail");
+
+    const beforeBox = await column.boundingBox();
+    const handleBox = await handle.boundingBox();
+    const floorPx = Number(await handle.getAttribute("aria-valuemin"));
+    if (beforeBox === null || handleBox === null) {
+      throw new Error("no layout for right sidebar");
+    }
+    expect(floorPx).toBeGreaterThanOrEqual(200);
+
+    const startX = handleBox.x + handleBox.width / 2;
+    const startY = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 480, startY, { steps: 10 });
+
+    await expect(column).toBeVisible();
+    await expect
+      .poll(() => column.evaluate((el) => Number(getComputedStyle(el).opacity)))
+      .toBe(0.5);
+    await expect
+      .poll(async () => Math.round((await column.boundingBox())?.width ?? 0))
+      .toBe(floorPx);
+
+    await page.mouse.up();
+    await expect(column).toBeHidden();
+    await expect(rail).toHaveAttribute("data-orientation", "vertical");
+
+    await page.getByTestId("epic-rail-bots").click();
+    await expect(column).toBeVisible();
+    await expect(rail).toHaveAttribute("data-orientation", "horizontal");
+    await expect
+      .poll(async () => Math.round((await column.boundingBox())?.width ?? 0))
+      .toBe(Math.round(beforeBox.width));
+  });
+
+  test("stops at the floor without collapsing when released above the collapse point", async ({
+    page,
+  }) => {
+    await openRightColumn(page);
+
+    const column = page.getByTestId("epic-sidebar-column");
+    const handle = page.getByTestId("epic-sidebar-resize-handle");
+    const rail = page.getByTestId("epic-sidebar-rail");
+
+    const handleBox = await handle.boundingBox();
+    const floorPx = Number(await handle.getAttribute("aria-valuemin"));
+    if (handleBox === null) {
+      throw new Error("no layout for right sidebar handle");
+    }
+    expect(floorPx).toBeGreaterThanOrEqual(200);
+
+    const startX = handleBox.x + handleBox.width / 2;
+    const startY = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    // 230px toward the right edge from 400px leaves 170px: below the 200px
+    // floor and above the 124px collapse midpoint.
+    await page.mouse.move(startX + 230, startY, { steps: 10 });
+
+    await expect(column).toBeVisible();
+    await expect
+      .poll(() => column.evaluate((el) => Number(getComputedStyle(el).opacity)))
+      .toBe(1);
+    await expect
+      .poll(async () => Math.round((await column.boundingBox())?.width ?? 0))
+      .toBe(floorPx);
+
+    await page.mouse.up();
+    await expect(column).toBeVisible();
+    await expect(rail).toHaveAttribute("data-orientation", "horizontal");
+    await expect
+      .poll(async () => Math.round((await column.boundingBox())?.width ?? 0))
+      .toBe(floorPx);
+  });
+});
