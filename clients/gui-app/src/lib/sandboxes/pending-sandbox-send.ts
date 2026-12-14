@@ -497,11 +497,19 @@ function restoreGuardedStage(context: HandContext, transfer: StageTransferClaim)
 }
 
 function releaseGuardedHand(context: HandContext): boolean {
+  const { record, transfer } = context.claim;
   // A publication may have progressed or persisted even when its write
-  // threw. Do not restore the source over a send whose custody is uncertain.
-  if (context.claim.record !== null) return false;
+  // threw. It is withdrawn only while main holds exactly this record, under
+  // the checks the caller's unwind uses; any other copy is main's to settle.
+  if (record !== null) {
+    const withdrawn = transfer !== null && withdrawGuardedPublication(context, { transfer, record });
+    if (!withdrawn) {
+      forgetPendingSandboxSendHanded(context.id);
+      context.ownership.release();
+    }
+    return false;
+  }
   try {
-    const transfer = context.claim.transfer;
     return transfer === null || restoreGuardedStage(context, transfer);
   } catch {
     return false;
@@ -538,7 +546,8 @@ function notifyHandFailure(kind: PendingSandboxSendRequest["kind"]): void {
 }
 
 // On the desktop a send main did not save stays the surface's: its stage
-// goes back, nothing is created, and the caller keeps the draft.
+// goes back, nothing is created, and the caller keeps the draft. A desktop
+// landing's own composer says the message was not sent.
 function abandonHand(context: HandContext, notify: boolean): null {
   if (context.guarded) {
     if (!releaseGuardedHand(context)) return null;
@@ -547,7 +556,7 @@ function abandonHand(context: HandContext, notify: boolean): null {
   }
   forgetPendingSandboxSendHanded(context.id);
   context.ownership.release();
-  if (notify) notifyHandFailure(context.input.request.kind);
+  if (notify && !context.guarded) notifyHandFailure(context.input.request.kind);
   return null;
 }
 
@@ -699,20 +708,39 @@ function unwindCapturedPublication(unwind: CapturedPublication): boolean {
   }
 }
 
+/** Main's copy of this publication, read for its unwind; `null` when main holds anything else. */
+function readCapturedPublication(context: HandContext, published: HandPublication): CapturedPublication | null {
+  const { landingSource } = context;
+  const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), context.id);
+  const captured = readUndeliveredSendAt(key);
+  const expected = JSON.stringify(pendingSandboxSendStorageRecord(published.record));
+  if (captured.value !== expected || (context.guarded &&
+      (landingSource === undefined || captured.revision !== landingSource.clearRevision))) return null;
+  return { context, published, key, expected, captured };
+}
+
+/** Withdraw a refused desktop landing's own publication and give its stage back; `false` leaves both. */
+function withdrawGuardedPublication(context: HandContext, published: HandPublication): boolean {
+  try {
+    const unwind = readCapturedPublication(context, published);
+    return unwind !== null && unwindCapturedPublication(unwind);
+  } catch {
+    // A failed read cannot prove that the pending copy is safe to withdraw.
+    return false;
+  }
+}
+
 /** Hand the caller an unwind of the durable copy; `true` once it is captured and still current. */
 function captureHandUnwind(context: HandContext, published: HandPublication): boolean {
-  const { input, landingSource, id } = context;
+  const { input, id } = context;
   if (input.capturePreConsumeUnwind === undefined || !desktopUndeliveredSends()) return false;
-  const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
   try {
-    const captured = readUndeliveredSendAt(key);
-    const expected = JSON.stringify(pendingSandboxSendStorageRecord(published.record));
-    if (captured.value !== expected || (context.guarded &&
-        (landingSource === undefined || captured.revision !== landingSource.clearRevision))) return false;
-    const unwind: CapturedPublication = { context, published, key, expected, captured };
-    input.capturePreConsumeUnwind(() => unwindCapturedPublication(unwind), expected, captured.revision);
+    const unwind = readCapturedPublication(context, published);
+    if (unwind === null) return false;
+    const { revision } = unwind.captured;
+    input.capturePreConsumeUnwind(() => unwindCapturedPublication(unwind), unwind.expected, revision);
     return !context.guarded ||
-      (context.sourceStillCurrent() && currentDesktopClearRevision() === captured.revision &&
+      (context.sourceStillCurrent() && currentDesktopClearRevision() === revision &&
        context.sourceStillCurrent() && context.ownership.isCurrent() && published.transfer.isCurrent() &&
        usePendingSandboxSendStore.getState().sends[id] === published.record);
   } catch {
@@ -726,6 +754,19 @@ function handPublicationLost(context: HandContext, published: HandPublication, c
   return input.capturePreConsumeUnwind !== undefined && (context.guarded || desktopUndeliveredSends()) &&
     (!captured || !context.sourceStillCurrent() || !ownership.isCurrent() || !published.transfer.isCurrent() ||
       usePendingSandboxSendStore.getState().sends[context.id] !== published.record);
+}
+
+/** Whether main refuses what was just published: its stage key, its record or its draft take. */
+function handPublicationRefused(context: HandContext): boolean {
+  const { input, id } = context;
+  try {
+    return !stagedCreateKeySaved(context.surfaceKey, context.clientRequestId) ||
+      pendingSandboxSendWithdrawalState(id) === "gone" ||
+      !reserveDesktopSandboxDraft(id, input.epicId, context.userId, context.draftSource.draftDeliveries);
+  } catch (error) {
+    if (!context.guarded) throw error;
+    return true;
+  }
 }
 
 /**
@@ -746,17 +787,7 @@ export function handPendingSandboxSend(
   const context = openHand(input, landing, stage);
   const published = publishHandedSend(context);
   if (published === null) return null;
-  if (
-    !stagedCreateKeySaved(context.surfaceKey, context.clientRequestId) ||
-    pendingSandboxSendWithdrawalState(context.id) === "gone" ||
-    !reserveDesktopSandboxDraft(
-      context.id,
-      input.epicId,
-      context.userId,
-      context.draftSource.draftDeliveries,
-    )
-  )
-    return abandonHand(context, true);
+  if (handPublicationRefused(context)) return abandonHand(context, true);
   const captured = captureHandUnwind(context, published);
   if (handPublicationLost(context, published, captured)) return abandonHand(context, false);
   return context.id;
