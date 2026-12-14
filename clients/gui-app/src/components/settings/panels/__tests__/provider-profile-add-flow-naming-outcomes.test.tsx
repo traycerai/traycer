@@ -82,7 +82,7 @@ describe("Add a profile around one sign-in", () => {
       await pressAccount();
       expect(
         screen.queryByText(
-          "Terminal account already uses this email. Name this profile so you can tell them apart.",
+          "Local sign-in already uses this email. Name this profile so you can tell them apart.",
         ),
       ).toBeNull();
       await waitFor(() => {
@@ -127,7 +127,7 @@ describe("Add a profile around one sign-in", () => {
       await pressAccount();
       expect(
         await screen.findByText(
-          "Terminal account already uses this email. Name this profile so you can tell them apart.",
+          "Local sign-in already uses this email. Name this profile so you can tell them apart.",
         ),
       ).toBeTruthy();
       if (offers === true) {
@@ -208,7 +208,7 @@ describe("Add a profile around one sign-in", () => {
         harness.updateProfileName(MINTED_PROFILE_ID, name);
       await pressAccount();
       await screen.findByText(
-        "Terminal account already uses this email. Name this profile so you can tell them apart.",
+        "Local sign-in already uses this email. Name this profile so you can tell them apart.",
       );
       fireEvent.change(screen.getByLabelText("Profile name"), {
         target: { value: "Personal" },
@@ -280,7 +280,7 @@ describe("Add a profile around one sign-in", () => {
       await pressAccount();
       expect(
         await screen.findByText(
-          "Terminal account already uses this email. Name this profile so you can tell them apart.",
+          "Local sign-in already uses this email. Name this profile so you can tell them apart.",
         ),
       ).toBeTruthy();
       if (offers === true) {
@@ -367,7 +367,7 @@ describe("Add a profile around one sign-in", () => {
     await pressAccount();
     expect(
       await screen.findByText(
-        "Terminal account already uses this email. Name this profile so you can tell them apart.",
+        "Local sign-in already uses this email. Name this profile so you can tell them apart.",
       ),
     ).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Profile name"), {
@@ -423,7 +423,7 @@ describe("Add a profile around one sign-in", () => {
       await pressAccount();
       expect(
         await screen.findByText(
-          "Terminal account already uses this email. Name this profile so you can tell them apart.",
+          "Local sign-in already uses this email. Name this profile so you can tell them apart.",
         ),
       ).toBeTruthy();
       fireEvent.change(screen.getByLabelText("Profile name"), {
@@ -487,7 +487,7 @@ describe("Add a profile around one sign-in", () => {
     await pressAccount();
     expect(
       await screen.findByText(
-        "Terminal account already uses this email. Name this profile so you can tell them apart.",
+        "Local sign-in already uses this email. Name this profile so you can tell them apart.",
       ),
     ).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Profile name"), {

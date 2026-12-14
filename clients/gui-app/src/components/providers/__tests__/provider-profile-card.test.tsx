@@ -105,7 +105,7 @@ describe("<ProviderProfileCard />", () => {
     );
 
     expect(
-      screen.getByText(/Terminal account already uses this color/),
+      screen.getByText(/Local sign-in already uses this color/),
     ).toBeDefined();
   });
 
