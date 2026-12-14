@@ -3,6 +3,7 @@ import { ChevronRight, MessagesSquare } from "lucide-react";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { useShallow } from "zustand/react/shallow";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
+import { useThreadStart } from "@/components/courier/use-thread-start";
 import {
   hasThreadHeader,
   type TileChatOwner,
@@ -71,12 +72,14 @@ export function CourierThreadHeader(props: {
       threadHeaderFacts(s, { chatId, sessionHostId, owner }, titleOwner),
     ),
   );
-  const anchorText = useThreadAnchorText({
+  const anchorSource = {
     taskId,
     botChatId: facts?.botChatId ?? chatId,
     botHostId: facts?.botHostId ?? null,
     anchorMessageId: facts?.anchorMessageId ?? null,
-  });
+  };
+  const anchorText = useThreadAnchorText(anchorSource);
+  const start = useThreadStart({ ...anchorSource, chatId });
   if (facts === null) return null;
   const vendorUrl = facts.external?.url ?? null;
   return (
@@ -125,6 +128,11 @@ export function CourierThreadHeader(props: {
         anchorText={anchorText}
         vendorUrl={vendorUrl}
       />
+      {start === "removed" ? (
+        <span className="min-w-0 shrink truncate text-muted-foreground">
+          Started from a deleted message
+        </span>
+      ) : null}
     </div>
   );
 }
