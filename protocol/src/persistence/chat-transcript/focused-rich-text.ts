@@ -1,6 +1,6 @@
-import {
-  epicArtifactKindSchema,
-  type JsonContent,
+import type {
+  EpicArtifactKind,
+  JsonContent,
 } from "@traycer/protocol/common/registry";
 import {
   artifactMentionContextType,
@@ -169,6 +169,24 @@ const ENTITY_MENTION = {
 };
 
 /**
+ * Every artifact kind, as a set the compiler holds to `EpicArtifactKind`.
+ * Not read off its schema: importing this module builds no schema.
+ */
+const ARTIFACT_KINDS: Readonly<Record<EpicArtifactKind, true>> = {
+  spec: true,
+  ticket: true,
+  story: true,
+  review: true,
+  html: true,
+  canvas: true,
+  file: true,
+};
+
+function isArtifactKind(value: unknown): value is EpicArtifactKind {
+  return typeof value === "string" && Object.hasOwn(ARTIFACT_KINDS, value);
+}
+
+/**
  * An artifact mention's, whatever the artifact's kind. Not its stored path:
  * a send resolves the artifact's path from its identity.
  */
@@ -176,7 +194,7 @@ const ARTIFACT_MENTION: Readonly<Record<string, Check>> = {
   ...ENTITY_MENTION,
   artifactId: isString,
   // `artifactKindValue`.
-  artifactType: oneOf(epicArtifactKindSchema.options),
+  artifactType: isArtifactKind,
 };
 
 /**
@@ -248,10 +266,9 @@ export const FOCUSED_MENTION_ATTRIBUTES: Readonly<
     description: isString,
   },
   ...Object.fromEntries(
-    epicArtifactKindSchema.options.map((kind) => [
-      artifactMentionContextType(kind),
-      ARTIFACT_MENTION,
-    ]),
+    Object.keys(ARTIFACT_KINDS)
+      .filter(isArtifactKind)
+      .map((kind) => [artifactMentionContextType(kind), ARTIFACT_MENTION]),
   ),
 };
 
