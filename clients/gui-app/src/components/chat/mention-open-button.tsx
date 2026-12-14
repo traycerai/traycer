@@ -22,11 +22,11 @@ import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
 import { openEpicInBackground } from "@/lib/commands/actions/open-epic-in-background";
-import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
+import {
+  useEpicChatRecordListAuthoritative,
+  useMaybeOpenEpicId,
+} from "@/lib/epic-selectors";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
-import { activateTabIntent } from "@/lib/tab-navigation";
-import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
-import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { cn } from "@/lib/utils";
 
 /** What an @-mention in a sent message names: a task, or a chat of one. */
@@ -102,12 +102,13 @@ type ChipProps = ComponentProps<"button"> & {
  * chip's own look: only the pointer and a key's focus ring tell it is one. It
  * takes the props a tooltip's trigger hands its child.
  *
- * - A task opens as a task's chip in a message does, and only once that
- *   chip's verdict says the person can open it.
- * - A chat of the open task is found among the task's listed chats, under
- *   whoever owns it, and opens as a chat of the task panel does.
- * - A chat of another task opens that task on that chat, under the same
- *   verdict as a task.
+ * It opens only what is certain at the click, and otherwise opens nothing
+ * and says why:
+ * - nothing of a task the person cannot open, or whose answer is not in;
+ * - a task as a task's chip in a message does;
+ * - a chat of the open task once the task's chat list has answered and names
+ *   exactly one chat by that id, as a chat of the task panel opens;
+ * - for a chat of another task, that task.
  */
 export function MentionOpenButton(
   props: ChipProps & {
@@ -117,15 +118,26 @@ export function MentionOpenButton(
 ): ReactNode {
   const { target, title, ...rest } = props;
   const openEpicId = useMaybeOpenEpicId();
-  if (target.kind === "chat" && target.taskId === openEpicId) {
-    return <ChatChip {...rest} taskId={target.taskId} chatId={target.chatId} />;
-  }
   return (
-    <TaskChip
-      {...rest}
+    <TaskAccessCheck
       taskId={target.taskId}
-      focusChatId={target.kind === "chat" ? target.chatId : null}
-      label={title}
+      render={(access) =>
+        target.kind === "chat" && target.taskId === openEpicId ? (
+          <ChatChip
+            {...rest}
+            access={access}
+            taskId={target.taskId}
+            chatId={target.chatId}
+          />
+        ) : (
+          <TaskChip
+            {...rest}
+            access={access}
+            taskId={target.taskId}
+            label={title}
+          />
+        )
+      }
     />
   );
 }
@@ -137,7 +149,7 @@ const CLICK_SLOP_PX = 4;
  * The one button every kind draws, which acts on what the click resolves
  * to. A press takes no focus, so a tap selects no message for its actions,
  * while a key still reaches it. A drag that starts on it opens nothing, even
- * one released on it.
+ * one released on it; a key's click has no press.
  */
 function ChipButton(
   props: ChipProps & {
@@ -147,7 +159,9 @@ function ChipButton(
   const { resolve, className, onClick, onMouseDown, ...rest } = props;
   const press = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const act = (event: MouseEvent<HTMLButtonElement>): void => {
-    const start = press.current;
+    // A key's click (no pointer, `detail` 0) skips any press a drag released
+    // elsewhere left behind.
+    const start = event.detail === 0 ? null : press.current;
     press.current = null;
     if (
       start !== null &&
@@ -187,47 +201,62 @@ function ChipButton(
   );
 }
 
-function TaskChip(
-  props: ChipProps & {
-    readonly taskId: string;
-    /** A chat of the task to land on, or `null` for the task's own landing. */
-    readonly focusChatId: string | null;
-    readonly label: string;
-  },
-): ReactNode {
-  const { taskId, focusChatId, label, ...rest } = props;
+/**
+ * Whether the person may open the task a mention names, by the task chip's
+ * own verdict: anything else is a refusal every kind gives before its own
+ * lookup.
+ */
+type TaskAccess =
+  | { readonly kind: "allowed"; readonly title: string | null }
+  | { readonly kind: "refused"; readonly opening: MentionOpening };
+
+function TaskAccessCheck(props: {
+  readonly taskId: string;
+  readonly render: (access: TaskAccess) => ReactNode;
+}): ReactNode {
   const queryClient = useContext(QueryClientContext);
   const requester = useTaskRecordRequester(useOptionalHostClient());
   if (queryClient === undefined || requester === null) {
-    return <ChipButton {...rest} resolve={() => TASK_NOT_READY} />;
+    return props.render({ kind: "refused", opening: TASK_NOT_READY });
   }
   return (
-    <CheckedTaskChip
-      {...rest}
-      taskId={taskId}
-      focusChatId={focusChatId}
-      label={label}
+    <CheckedTaskAccess
+      taskId={props.taskId}
       requester={requester}
+      render={props.render}
     />
   );
 }
 
-function CheckedTaskChip(
+function CheckedTaskAccess(props: {
+  readonly taskId: string;
+  readonly requester: HostClient<HostRpcRegistry>;
+  readonly render: (access: TaskAccess) => ReactNode;
+}): ReactNode {
+  const reference = useTaskReference(props.taskId, props.requester);
+  switch (reference.kind) {
+    case "not-a-task":
+      return props.render({ kind: "refused", opening: TASK_UNAVAILABLE });
+    case "unsettled":
+      return props.render({ kind: "refused", opening: TASK_NOT_READY });
+    case "task":
+      return props.render({ kind: "allowed", title: reference.title });
+  }
+}
+
+function TaskChip(
   props: ChipProps & {
+    readonly access: TaskAccess;
     readonly taskId: string;
-    readonly focusChatId: string | null;
     readonly label: string;
-    readonly requester: HostClient<HostRpcRegistry>;
   },
 ): ReactNode {
-  const { taskId, focusChatId, label, requester, ...rest } = props;
-  const reference = useTaskReference(taskId, requester);
+  const { access, taskId, label, ...rest } = props;
   const navigate = useNavigate();
   const router = useRouter();
   const resolve = (): MentionOpening => {
-    if (reference.kind === "not-a-task") return TASK_UNAVAILABLE;
-    if (reference.kind === "unsettled") return TASK_NOT_READY;
-    const title = reference.title ?? label;
+    if (access.kind === "refused") return access.opening;
+    const title = access.title ?? label;
     return {
       kind: "open",
       run: (event) => {
@@ -235,32 +264,10 @@ function CheckedTaskChip(
           openEpicInBackground(taskId, title, "message_mention_chip");
           return;
         }
-        if (focusChatId === null) {
-          openEpicFromList(navigate, taskId, router.state.location.pathname, {
-            title,
-            source: "message_mention_chip",
-          });
-          return;
-        }
-        Analytics.getInstance().track(AnalyticsEvent.TaskOpened, {
+        openEpicFromList(navigate, taskId, router.state.location.pathname, {
+          title,
           source: "message_mention_chip",
         });
-        activateTabIntent(
-          navigate,
-          openEpicFromListIntent({
-            epicId: taskId,
-            focus: {
-              focusArtifactId: focusChatId,
-              focusAgentPublicId: undefined,
-              focusedAt: Date.now(),
-              focusThreadId: undefined,
-              migrationSource: undefined,
-            },
-            name: title,
-            replaceEmptyDraftId: null,
-          }),
-          undefined,
-        );
       },
     };
   };
@@ -269,20 +276,23 @@ function CheckedTaskChip(
 
 /**
  * A chat of the open task, found among the chats its list names under every
- * owner, as an agent's reference chip finds it. A chat it names under no
- * owner is gone, and one it names under several could be either; neither
- * opens.
+ * owner once the list has answered. A chat it names under no owner is gone,
+ * and one it names under several could be either; neither opens.
  */
 function ChatChip(
   props: ChipProps & {
+    readonly access: TaskAccess;
     readonly taskId: string;
     readonly chatId: string;
   },
 ): ReactNode {
-  const { taskId, chatId, ...rest } = props;
+  const { access, taskId, chatId, ...rest } = props;
   const rows = useListedChatRows();
+  const listAnswered = useEpicChatRecordListAuthoritative();
   const mobileTarget = use(MobileTileOpenTargetContext);
   const resolve = (): MentionOpening => {
+    if (access.kind === "refused") return access.opening;
+    if (!listAnswered) return CHAT_NOT_READY;
     const matches = rows.filter((row) => row.record.id === chatId);
     if (matches.length === 0) return CHAT_GONE;
     if (matches.length > 1) return CHAT_AMBIGUOUS;
@@ -303,7 +313,6 @@ function ChatChip(
               name: row.record.name,
               ownerHostId: row.record.hostId,
               ownerUserId: row.ownerUserId,
-              pendingMove: row.pendingMove,
             },
             mobileTarget,
           );

@@ -248,8 +248,7 @@ export function openTaskChat(
  * Opens a chat of the open task that its chat list names under another
  * person, as {@link openTaskChat} opens a thread: as its own tab in the
  * task's side pane, live or as its published copy. Opens nothing while the
- * task is not open or while the chat is moving to another computer; says
- * which it did.
+ * task is not open; says which it did.
  */
 export function openListedTaskChat(
   taskId: string,
@@ -258,12 +257,11 @@ export function openListedTaskChat(
     readonly name: string;
     readonly ownerHostId: string | null;
     readonly ownerUserId: string | null;
-    readonly pendingMove: boolean;
   },
   mobileTarget: MobileTileOpenTarget | null,
 ): boolean {
   const handle = getOpenEpicRegistry().peek(taskId);
-  if (handle === null || chat.pendingMove) return false;
+  if (handle === null) return false;
   const node = taskChatTileRef({
     taskId,
     chatId: chat.chatId,
