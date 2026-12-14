@@ -176,11 +176,7 @@ export function TaskList(props: {
       }),
     [activeRow?.id, environments, facts.viewerId, rows, tickedIds],
   );
-  const newTargets = useNewConversationTargets({
-    model,
-    environments,
-    tickedIds,
-  });
+  const newTargets = useNewConversationTargets(model);
   const needsYouPrompts = useNeedsYouPrompts();
   const activeEpicId = useActiveEpicId();
   const ancestries = useOpenTaskAncestries(openEpicIds);

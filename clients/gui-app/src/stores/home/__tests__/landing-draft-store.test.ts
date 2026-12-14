@@ -405,6 +405,12 @@ describe("useLandingDraftStore", () => {
         .drafts.find((draft) => draft.id === draftId)?.intro;
     }
 
+    function draftOf(draftId: string): LandingDraftTab | undefined {
+      return useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
+    }
+
     function storedIds(key: string): unknown {
       const stored: unknown = JSON.parse(
         window.localStorage.getItem(key) ?? "null",
@@ -718,7 +724,7 @@ describe("useLandingDraftStore", () => {
         content: TYPED,
         selection: null,
         lastTouchedAt: 1,
-        settings: null,
+        settings: HAIKU_SETTINGS,
         composerMode: "chat",
       };
       window.localStorage.setItem(
@@ -732,6 +738,10 @@ describe("useLandingDraftStore", () => {
       await useLandingDraftStore.persist.rehydrate();
 
       expect(introOf("old-factory")).toEqual(INTRO);
+      expect(draftOf("old-factory")).toMatchObject({
+        content: TYPED,
+        settings: HAIKU_SETTINGS,
+      });
     });
 
     it("a draft saved as a New factory in its own key comes back as a New task", async () => {
@@ -741,7 +751,7 @@ describe("useLandingDraftStore", () => {
         content: TYPED,
         selection: null,
         lastTouchedAt: 1,
-        settings: null,
+        settings: HAIKU_SETTINGS,
         composerMode: "chat",
       };
       window.localStorage.setItem(
@@ -752,6 +762,10 @@ describe("useLandingDraftStore", () => {
       await useLandingDraftStore.persist.rehydrate();
 
       expect(introOf("old-factory")).toEqual(INTRO);
+      expect(draftOf("old-factory")).toMatchObject({
+        content: TYPED,
+        settings: HAIKU_SETTINGS,
+      });
     });
 
     it("a New factory marker in another window's projection comes back as a New task", () => {
@@ -773,7 +787,16 @@ describe("useLandingDraftStore", () => {
         content: null,
         selection: null,
         lastTouchedAt: 1,
-        settings: null,
+        settings: {
+          ultracode: false,
+          harnessId: "claude",
+          model: "haiku",
+          permissionMode: "supervised",
+          reasoningEffort: null,
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        },
         workspace: null,
         closed: null,
         deviceOnly: { content: desktopTextContent("Hello"), intro: saved },
@@ -789,6 +812,10 @@ describe("useLandingDraftStore", () => {
       });
 
       expect(introOf("projected-factory")).toEqual(INTRO);
+      expect(draftOf("projected-factory")).toMatchObject({
+        content: TYPED,
+        settings: HAIKU_SETTINGS,
+      });
     });
 
     it("comes back after a reload with its marker; a marker that does not read as one is dropped and its draft kept", async () => {
