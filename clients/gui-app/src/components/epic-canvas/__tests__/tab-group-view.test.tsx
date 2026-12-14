@@ -5979,3 +5979,96 @@ describe("the owner a mounted chat tile is showing", () => {
     expect(revision.result.current).not.toBe(before);
   });
 });
+
+describe("<TabGroupView /> split pane tools and Close group", () => {
+  beforeEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useSelectionAuthorityStore.getState().reset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useSelectionAuthorityStore.getState().reset();
+  });
+
+  it("shows Split group right and Close group on each pane, and closing one pane leaves the other pane and its tabs intact", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-split-close", "Split Close");
+    const firstTab: EpicCanvasTileRef = {
+      ...SPEC,
+      id: "spec-left",
+      instanceId: "inst-left",
+      name: "Left Spec",
+    };
+    const secondTab: EpicCanvasTileRef = {
+      ...SPEC,
+      id: "spec-right",
+      instanceId: "inst-right",
+      name: "Right Spec",
+    };
+
+    store.openTileInTab(tabId, firstTab);
+    const firstPaneId =
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
+    if (firstPaneId === null || firstPaneId === undefined) {
+      throw new Error("expected first pane");
+    }
+    store.splitPaneWithNode(tabId, firstPaneId, "right", secondTab);
+
+    const root = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root;
+    if (root === undefined || root === null || root.kind !== "group") {
+      throw new Error("expected two-pane split group");
+    }
+    const panes = root.children.filter(
+      (child): child is TilePane => child.kind === "pane",
+    );
+    expect(panes).toHaveLength(2);
+    const [leftPane, rightPane] = panes;
+
+    render(
+      <QueryClientProvider client={routingMenuQueryClient}>
+        <TooltipProvider>
+          <PaneVisibilityContext.Provider value>
+            <TabGroupView
+              epicId="epic-split-close"
+              tabId={tabId}
+              pane={leftPane}
+            />
+            <TabGroupView
+              epicId="epic-split-close"
+              tabId={tabId}
+              pane={rightPane}
+            />
+          </PaneVisibilityContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      screen.getAllByRole("button", { name: "Split group right" }),
+    ).toHaveLength(2);
+    const closeButtons = screen.getAllByRole("button", { name: "Close group" });
+    expect(closeButtons).toHaveLength(2);
+    for (const button of closeButtons) {
+      expect(button.getAttribute("data-testid")).toBe("tab-strip-close-group");
+    }
+
+    fireEvent.click(closeButtons[0]);
+
+    const after = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (
+      after === undefined ||
+      after.root === null ||
+      after.root.kind !== "pane"
+    ) {
+      throw new Error("expected single surviving pane after closing one pane");
+    }
+    expect(after.root.id).toBe(rightPane.id);
+    expect(after.root.tabInstanceIds).toEqual([secondTab.instanceId]);
+    expect(after.tilesByInstanceId[secondTab.instanceId]?.id).toBe(
+      secondTab.id,
+    );
+    expect(after.tilesByInstanceId[firstTab.instanceId]).toBeUndefined();
+  });
+});
