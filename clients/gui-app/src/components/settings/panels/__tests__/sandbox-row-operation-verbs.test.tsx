@@ -481,12 +481,15 @@ describe("sandbox row operations", () => {
         ]).get(testCase.reached);
         if (nextLabel === undefined)
           throw new Error("Expected a settled action");
-        expect(
-          (
-            await within(row).findByRole("button", { name: nextLabel })
-          ).hasAttribute("disabled"),
-        ).toBe(false);
-        expect(within(row).queryByRole("status")).toBeNull();
+        // The verb settles once the lists it re-reads have answered.
+        await waitFor(() => {
+          expect(
+            within(row)
+              .getByRole("button", { name: nextLabel })
+              .hasAttribute("disabled"),
+          ).toBe(false);
+          expect(within(row).queryByRole("status")).toBeNull();
+        });
       }
     },
   );

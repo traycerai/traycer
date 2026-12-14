@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, type ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
@@ -58,6 +58,7 @@ vi.mock(
 
 import { useLiveChatSandboxState } from "@/hooks/sandboxes/use-live-chat-sandbox-state";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
+import { useSandboxDestroyBatch } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
@@ -104,20 +105,21 @@ function registry(state: "awake" | "stopped"): HostListResponse {
   };
 }
 
+function listedRows(
+  state: "awake" | "stopped",
+): SandboxListResponse["sandboxes"] {
+  return [
+    sandboxSummaryFixture({
+      hostId: HOST,
+      displayName: "test-box",
+      environmentId: PERSONAL_ENVIRONMENT_ID,
+      state,
+    }),
+  ];
+}
+
 function listed(state: "awake" | "stopped"): SandboxListFetchResult {
-  return {
-    kind: "ok",
-    response: {
-      sandboxes: [
-        sandboxSummaryFixture({
-          hostId: HOST,
-          displayName: "test-box",
-          environmentId: PERSONAL_ENVIRONMENT_ID,
-          state,
-        }),
-      ],
-    },
-  };
+  return { kind: "ok", response: { sandboxes: listedRows(state) } };
 }
 
 /** Real registry/list queries, host options, picker chip, and chat footer. */
@@ -162,17 +164,25 @@ function ChatHostStatus(): ReactNode {
 const presses = vi.hoisted<{
   destroy: (() => void) | null;
   verb: ((verb: SandboxLifecycleVerb) => void) | null;
-}>(() => ({ destroy: null, verb: null }));
+  destroyIdle: (() => void) | null;
+}>(() => ({ destroy: null, verb: null, destroyIdle: null }));
 
 function SettingsRowPresses(props: {
   readonly summary: SandboxSummary;
 }): ReactNode {
   const destroy = useSandboxDestroy(props.summary);
   const verb = useSandboxVerb(props.summary.id);
+  const batch = useSandboxDestroyBatch();
+  const { id, hostId, displayName } = props.summary;
   useEffect(() => {
     presses.destroy = () => destroy.mutate();
     presses.verb = (name) => verb.mutate(name);
-  }, [destroy, verb]);
+    presses.destroyIdle = () =>
+      batch.mutate({
+        targets: [{ sandboxId: id, hostId, name: displayName }],
+        startedBy: VIEWER,
+      });
+  }, [destroy, verb, batch, id, hostId, displayName]);
   return null;
 }
 
@@ -238,6 +248,7 @@ afterEach(() => {
   useEndedSandboxHostsStore.setState({ byHostId: {} });
   presses.destroy = null;
   presses.verb = null;
+  presses.destroyIdle = null;
 });
 
 /** A server answer the test releases once the card and chip are checked. */
@@ -252,6 +263,39 @@ function heldAnswer<T>(): {
     answer = resolve;
   });
   return { promise, answer };
+}
+
+/**
+ * Holds the next sandbox list and registry reads, the re-read a press's answer
+ * starts, until the test answers them.
+ */
+function heldLists(
+  binding: FakeSandboxBinding,
+  fetchRegisteredHosts: Mock<
+    (era: AuthEra) => Promise<HostListResponse | null>
+  >,
+): {
+  readonly sent: () => boolean;
+  readonly answer: (
+    sandboxes: SandboxListResponse["sandboxes"],
+    hosts: HostListResponse["hosts"],
+  ) => Promise<void>;
+} {
+  const list = heldAnswer<SandboxListFetchResult>();
+  const hosts = heldAnswer<HostListResponse | null>();
+  binding.auth.listSandboxes.mockReturnValueOnce(list.promise);
+  fetchRegisteredHosts.mockReturnValueOnce(hosts.promise);
+  const listCalls = binding.auth.listSandboxes.mock.calls.length;
+  return {
+    sent: () => binding.auth.listSandboxes.mock.calls.length > listCalls,
+    answer: async (sandboxes, registryHosts) => {
+      await act(async () => {
+        list.answer({ kind: "ok", response: { sandboxes } });
+        hosts.answer({ hosts: registryHosts });
+        await Promise.all([list.promise, hosts.promise]);
+      });
+    },
+  };
 }
 
 function chipWord(): string | null {
@@ -277,20 +321,51 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
     });
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(reads);
 
-    // The answer's refresh is the server's word from here on.
-    binding.auth.listSandboxes.mockResolvedValue({
-      kind: "ok",
-      response: { sandboxes: [] },
-    });
-    fetchRegisteredHosts.mockResolvedValue({ hosts: [] });
+    const reread = heldLists(binding, fetchRegisteredHosts);
     await act(async () => {
       destroy.answer({ kind: "ok", settled: true });
       await destroy.promise;
     });
+    // Answered, its lists not yet read again: still the press, never the
+    // Awake read before it.
+    await waitFor(() =>
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(reads + 1),
+    );
+    expect(chipWord()).toBe("Destroying");
+    expect(screen.getByText("Destroying test-box · pending")).toBeTruthy();
+
+    // The re-read is the server's word from here on.
+    await reread.answer([], []);
+    await waitFor(() =>
+      expect(screen.queryByText("Destroying test-box · pending")).toBeNull(),
+    );
+  });
+
+  it("keeps a row an idle batch destroyed at Destroying until the batch reads the lists again", async () => {
+    const { binding, fetchRegisteredHosts, tree } = setup();
+    fetchRegisteredHosts.mockResolvedValue(registry("stopped"));
+    binding.auth.listSandboxes.mockResolvedValue(listed("stopped"));
+    sources.serving = { ownerHostId: HOST, state: "at-rest", catchingUp: null };
+    render(tree());
+    await waitFor(() => expect(chipWord()).toBe("Stopped"));
+    const reads = binding.auth.listSandboxes.mock.calls.length;
+    // The batch rechecks the row is idle, destroys it, then reads the lists.
+    binding.auth.listSandboxes.mockResolvedValueOnce(listed("stopped"));
+    const reread = heldLists(binding, fetchRegisteredHosts);
+
+    act(() => presses.destroyIdle?.());
+
     await waitFor(() => {
-      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(reads + 1);
-      expect(screen.queryByText("Destroying test-box · pending")).toBeNull();
+      expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(1);
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(reads + 2);
     });
+    expect(chipWord()).toBe("Destroying");
+    expect(screen.getByText("Destroying test-box · pending")).toBeTruthy();
+
+    await reread.answer([], []);
+    await waitFor(() =>
+      expect(screen.queryByText("Destroying test-box · pending")).toBeNull(),
+    );
   });
 
   it.each([
@@ -324,10 +399,16 @@ describe("a sandbox verb pressed in Settings while the chat is open", () => {
         expect(chipWord()).toBe(word);
         expect(screen.getByText(`${word} test-box · pending`)).toBeTruthy();
       });
+      const reread = heldLists(binding, fetchRegisteredHosts);
       await act(async () => {
         answer.answer({ kind: "ok", settled: true, state: null });
         await answer.promise;
       });
+      // Answered, its lists not yet read again: still the press.
+      await waitFor(() => expect(reread.sent()).toBe(true));
+      expect(chipWord()).toBe(word);
+      expect(screen.getByText(`${word} test-box · pending`)).toBeTruthy();
+      await reread.answer(listedRows(from), registry(from).hosts);
     },
   );
 });

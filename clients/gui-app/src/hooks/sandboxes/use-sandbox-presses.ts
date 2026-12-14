@@ -11,12 +11,26 @@ import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-/** A lifecycle verb or Destroy this window sent and has no answer for yet. */
-interface SandboxPress {
-  readonly sandboxId: string;
-  readonly verb: SandboxRowVerb;
-  readonly order: number;
-}
+/**
+ * What the mutation cache says of presses: a lifecycle verb or Destroy this
+ * window sent whose lists are not yet read again (`press`), a row a batch
+ * destroyed (`batch-row`), and a batch whose lists are not yet read again
+ * (`batch`).
+ */
+type PressEntry =
+  | {
+      readonly kind: "press";
+      readonly sandboxId: string;
+      readonly verb: SandboxRowVerb;
+      readonly order: number;
+    }
+  | {
+      readonly kind: "batch-row";
+      readonly sandboxId: string;
+      readonly order: number;
+      readonly submittedAt: number;
+    }
+  | { readonly kind: "batch"; readonly submittedAt: number };
 
 /** The newest unanswered press per sandbox id. */
 export type SandboxPresses = ReadonlyMap<string, SandboxRowVerb>;
@@ -87,8 +101,8 @@ export function readSandboxPresses(client: QueryClient): SandboxPresses {
   return pressesOf(
     client
       .getMutationCache()
-      .findAll({ status: "pending" })
-      .map((mutation) => pressOf(mutation, userId)),
+      .getAll()
+      .map((mutation) => pressEntryOf(mutation, userId)),
   );
 }
 
@@ -96,21 +110,42 @@ export function readSandboxPresses(client: QueryClient): SandboxPresses {
 export function useSandboxPresses(): SandboxPresses {
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const select = useCallback(
-    (mutation: Mutation) => pressOf(mutation, userId),
+    (mutation: Mutation) => pressEntryOf(mutation, userId),
     [userId],
   );
   // The selection keeps its identity while it is equal, so the map does too.
-  const selected = useMutationStateOf({ status: "pending" }, select);
+  const selected = useMutationStateOf({}, select);
   return useMemo(() => pressesOf(selected), [selected]);
 }
 
-function pressesOf(presses: readonly (SandboxPress | null)[]): SandboxPresses {
-  const newest = new Map<string, SandboxPress>();
-  for (const press of presses) {
-    if (press === null) continue;
-    const held = newest.get(press.sandboxId);
-    if (held === undefined || press.order > held.order) {
-      newest.set(press.sandboxId, press);
+/**
+ * The newest press per sandbox. A row a batch destroyed answers before the
+ * batch reads the lists again, so it counts as a Destroy until then.
+ */
+function pressesOf(entries: readonly (PressEntry | null)[]): SandboxPresses {
+  const batchSince = entries.reduce<number | null>(
+    (since, entry) =>
+      entry?.kind === "batch" && (since === null || entry.submittedAt < since)
+        ? entry.submittedAt
+        : since,
+    null,
+  );
+  const newest = new Map<
+    string,
+    { readonly verb: SandboxRowVerb; readonly order: number }
+  >();
+  for (const entry of entries) {
+    if (entry === null || entry.kind === "batch") continue;
+    if (
+      entry.kind === "batch-row" &&
+      (batchSince === null || entry.submittedAt < batchSince)
+    ) {
+      continue;
+    }
+    const verb = entry.kind === "press" ? entry.verb : "destroy";
+    const held = newest.get(entry.sandboxId);
+    if (held === undefined || entry.order > held.order) {
+      newest.set(entry.sandboxId, { verb, order: entry.order });
     }
   }
   return new Map(
@@ -119,10 +154,20 @@ function pressesOf(presses: readonly (SandboxPress | null)[]): SandboxPresses {
 }
 
 /** A press under the account that sent it, as `useSandboxOperation` fences. */
-function pressOf(
+function pressEntryOf(
   mutation: Mutation,
   userId: string | null,
-): SandboxPress | null {
+): PressEntry | null {
+  if (!startedBy(mutation, userId)) return null;
+  const { status, submittedAt, variables } = mutation.state;
+  if (
+    matchMutation(
+      { mutationKey: sandboxMutationKeys.destroyBatch(userId) },
+      mutation,
+    )
+  ) {
+    return status === "pending" ? { kind: "batch", submittedAt } : null;
+  }
   const destroy = matchMutation(
     { mutationKey: sandboxMutationKeys.destroys() },
     mutation,
@@ -133,21 +178,37 @@ function pressOf(
   ) {
     return null;
   }
-  const context = mutation.state.context;
-  if (
-    typeof context !== "object" ||
-    context === null ||
-    !("userId" in context) ||
-    context.userId !== userId
-  ) {
-    return null;
-  }
   const sandboxId = mutation.options.mutationKey?.at(-1);
-  const verb = destroy ? "destroy" : mutation.state.variables;
-  if (typeof sandboxId !== "string" || !isPressVerb(verb)) return null;
-  return { sandboxId, verb, order: mutation.mutationId };
+  if (typeof sandboxId !== "string") return null;
+  const order = mutation.mutationId;
+  if (status === "pending") {
+    const verb = destroy ? "destroy" : variables;
+    return isPressVerb(verb) ? { kind: "press", sandboxId, verb, order } : null;
+  }
+  return destroy && status === "success" && isBatchRowRequest(variables)
+    ? { kind: "batch-row", sandboxId, order, submittedAt }
+    : null;
 }
 
+/** Whether the account that started a mutation is `userId`. */
+function startedBy(mutation: Mutation, userId: string | null): boolean {
+  const context = mutation.state.context;
+  return (
+    typeof context === "object" &&
+    context !== null &&
+    "userId" in context &&
+    context.userId === userId
+  );
+}
+
+/** A batch's row: its request names the confirming account. */
+function isBatchRowRequest(variables: unknown): boolean {
+  return (
+    typeof variables === "object" &&
+    variables !== null &&
+    "idleOnly" in variables
+  );
+}
 function isPressVerb(value: unknown): value is SandboxRowVerb {
   return (
     value === "start" ||
