@@ -1,10 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
+  ANY_BUBBLE_IN_GROUP,
   SCROLLER,
   boxOf,
   contentUnder,
   expectActionsShown,
+  groupOf,
   layoutOf,
   settledBubble,
   tabUntilFocused,

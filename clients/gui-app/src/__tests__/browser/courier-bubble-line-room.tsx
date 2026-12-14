@@ -5,7 +5,6 @@ import * as Y from "yjs";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
