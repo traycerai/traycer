@@ -441,7 +441,9 @@ function scopeUnavailablePicker(props: {
       </div>
       {props.scopeKey === null ? null : (
         <p role="status" className="text-ui-xs text-muted-foreground">
-          Retry or use Clear to drop this selection.
+          {props.scope.retry !== null
+            ? "Retry or use Clear to drop this selection."
+            : "Use Clear to drop this selection."}
         </p>
       )}
     </div>

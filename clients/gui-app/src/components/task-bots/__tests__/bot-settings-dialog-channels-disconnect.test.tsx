@@ -1,4 +1,6 @@
 import {
+  BOT_ID,
+  EPIC_ID,
   KEY,
   OWNER_ID,
   deferred,
@@ -7,7 +9,13 @@ import {
   saveButton,
   setupDialogChannelsHooks,
 } from "./bot-settings-dialog-channels-support";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type {
@@ -23,7 +31,10 @@ import {
   opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  openBotSettings,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
 import type {
   BotConnectorSettingsClient,
   BotConnectorSignIn,
@@ -90,24 +101,32 @@ class ChannelsReadGateClient implements BotConnectorSettingsClient {
   }
 }
 
+function withChannelsGate(base: Server): {
+  readonly server: Server;
+  readonly gatedClient: ChannelsReadGateClient;
+} {
+  const gatedClient = new ChannelsReadGateClient(base.client);
+  return {
+    server: { ...base, client: gatedClient },
+    gatedClient,
+  };
+}
+
 function createGatedServer(
   channelUpdateFailure: BotConnectorSettingsFailure | null,
 ): {
   readonly server: Server;
   readonly gatedClient: ChannelsReadGateClient;
 } {
-  const base = createServer({
-    channels: [ENABLED_SLACK],
-    bindings: [],
-    descriptors: [GITLAB_DESCRIPTOR],
-    options: [{ key: "project:1", label: "Sample project" }],
-    channelUpdateFailure,
-  });
-  const gatedClient = new ChannelsReadGateClient(base.client);
-  return {
-    server: { ...base, client: gatedClient },
-    gatedClient,
-  };
+  return withChannelsGate(
+    createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      options: [{ key: "project:1", label: "Sample project" }],
+      channelUpdateFailure,
+    }),
+  );
 }
 
 async function chooseScope(
@@ -119,11 +138,10 @@ async function chooseScope(
   await user.click(await screen.findByRole("option", { name: optionName }));
 }
 
-async function openWithStagedHandleAndGitLab(server: Server): Promise<{
+async function openChannelsWithEditedHandle(server: Server): Promise<{
   readonly user: UserEvent;
   readonly dialog: HTMLElement;
   readonly channels: HTMLElement;
-  readonly gitlab: HTMLElement;
 }> {
   const user = userEvent.setup();
   openDialog(server, OWNER_ID, false);
@@ -136,6 +154,16 @@ async function openWithStagedHandleAndGitLab(server: Server): Promise<{
   });
   await user.clear(handle);
   await user.type(handle, "night-watch");
+  return { user, dialog, channels };
+}
+
+async function openWithStagedHandleAndGitLab(server: Server): Promise<{
+  readonly user: UserEvent;
+  readonly dialog: HTMLElement;
+  readonly channels: HTMLElement;
+  readonly gitlab: HTMLElement;
+}> {
+  const { user, dialog, channels } = await openChannelsWithEditedHandle(server);
 
   const gitlab = await within(dialog).findByTestId(
     "bot-trigger-service-gitlab",
@@ -415,5 +443,165 @@ describe("bot settings dialog deferred Slack Disconnect with handle and GitLab e
     server.state.channelsFailure = null;
     await user.click(within(channels).getByRole("button", { name: "Retry" }));
     await expectGitLabSurvivedAndSaveCloses({ user, dialog, channels, server });
+  });
+});
+
+async function openWithEditedSlackHandle(): Promise<{
+  readonly server: Server;
+  readonly gatedClient: ChannelsReadGateClient;
+  readonly user: UserEvent;
+  readonly dialog: HTMLElement;
+  readonly channels: HTMLElement;
+}> {
+  const { server, gatedClient } = withChannelsGate(
+    createServer({ channels: [ENABLED_SLACK] }),
+  );
+  const { user, dialog, channels } = await openChannelsWithEditedHandle(server);
+  await waitFor(() => {
+    expect(dialogState.queryClient.isFetching()).toBe(0);
+  });
+  return { server, gatedClient, user, dialog, channels };
+}
+
+describe("bot settings dialog Slack rename verification and stale preflight", () => {
+  it("does not apply a T1 handle rename to enabled T2 on a second Save after verification returns T2", async () => {
+    const { server, gatedClient, user, dialog, channels } =
+      await openWithEditedSlackHandle();
+
+    const updateGate = deferred();
+    server.state.channelUpdateGate = updateGate.promise;
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(opsOf(server, "channels.update")).toEqual([
+        {
+          op: "channels.update",
+          write: {
+            ...KEY,
+            provider: "slack",
+            installKey: "T1",
+            enabled: true,
+            handle: "night-watch",
+          },
+        },
+      ]);
+    });
+
+    const verificationGate = deferred();
+    const channelsReadsBefore = gatedClient.channelsListStarted;
+    gatedClient.holdNextChannelsRead(verificationGate.promise);
+    server.state.channelUpdateGate = null;
+    updateGate.resolve();
+    await waitFor(() => {
+      expect(gatedClient.channelsListStarted).toBeGreaterThan(
+        channelsReadsBefore,
+      );
+    });
+
+    server.state.channels = [
+      { ...ENABLED_SLACK, installKey: "T2", handle: "other-bot" },
+    ];
+    verificationGate.resolve();
+    await waitFor(() => {
+      expect(dialogState.queryClient.isMutating()).toBe(0);
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+    await within(dialog).findByText(
+      "The Slack workspace changed. Check the handle before saving.",
+    );
+    expect(
+      within(channels).getByRole("textbox", { name: "Handle" }),
+    ).toHaveProperty("value", "other-bot");
+    expect(
+      within(dialog).queryByText(
+        "Select Save to apply your changes to Channels.",
+      ),
+    ).toBeNull();
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opsOf(server, "channels.update")).toHaveLength(1);
+  });
+
+  it("does not send an old rename after Escape and reopen once a newer Disconnect is pending", async () => {
+    const { server, gatedClient, user } = await openWithEditedSlackHandle();
+
+    const refetchGate = deferred();
+    const refetchReadsBefore = gatedClient.channelsListStarted;
+    gatedClient.holdNextChannelsRead(refetchGate.promise);
+    act(() => {
+      void dialogState.queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "channels"],
+      });
+    });
+    await waitFor(() => {
+      expect(gatedClient.channelsListStarted).toBeGreaterThan(
+        refetchReadsBefore,
+      );
+    });
+    expect(saveButton().disabled).toBe(false);
+
+    const preflightGate = deferred();
+    const preflightReadsBefore = gatedClient.channelsListStarted;
+    gatedClient.holdNextChannelsRead(preflightGate.promise);
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(gatedClient.channelsListStarted).toBeGreaterThan(
+        preflightReadsBefore,
+      );
+    });
+    refetchGate.resolve();
+    expect(opsOf(server, "channels.update")).toHaveLength(0);
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    act(() => {
+      openBotSettings(EPIC_ID, BOT_ID, null, null);
+    });
+    const reopened = await screen.findByRole("dialog");
+
+    const disconnectGate = deferred();
+    server.state.channelUpdateGate = disconnectGate.promise;
+    await user.click(
+      await within(reopened).findByRole("button", {
+        name: "Disconnect Slack",
+      }),
+    );
+    await waitFor(() => {
+      expect(opsOf(server, "channels.update")).toHaveLength(1);
+    });
+    expectLockedWithoutSaveInstruction(reopened, server);
+
+    preflightGate.resolve();
+    await waitFor(() => {
+      expect(dialogState.queryClient.isMutating()).toBe(1);
+      expect(
+        dialogState.queryClient.isFetching({
+          queryKey: ["bot-connector-settings", "channels"],
+        }),
+      ).toBe(0);
+    });
+    expectLockedWithoutSaveInstruction(reopened, server);
+
+    server.state.channelUpdateGate = null;
+    disconnectGate.resolve();
+    await waitFor(() => {
+      expect(dialogState.queryClient.isMutating()).toBe(0);
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+    expect(screen.getByRole("dialog")).toBe(reopened);
+    await within(reopened).findByRole("button", { name: "Connect Slack" });
+    expect(within(reopened).queryByText("Connected")).toBeNull();
+    expectDisconnectOnly(server);
   });
 });

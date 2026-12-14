@@ -102,6 +102,11 @@ interface TouchedPicks {
   readonly emoji: TouchedPick<boolean> | null;
   readonly emojiName: TouchedPick<string> | null;
 }
+type HandleEdit = {
+  readonly installKey: string | null;
+  readonly text: string;
+};
+
 type ChannelEdit = TouchedPicks | "removed";
 type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
 
@@ -113,7 +118,8 @@ type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
 interface Draft {
   readonly stamp: string;
   readonly client: BotConnectorSettingsClient;
-  readonly handleEdit: string | null;
+  readonly handleEdit: HandleEdit | null;
+  readonly handleUnsavedNotice: string | null;
   readonly renameRefusal: {
     readonly installKey: string;
     readonly handle: string;
@@ -142,6 +148,7 @@ export interface BotChannelsForm {
   readonly setHandleText: (text: string) => void;
   /** Whether Slack refused the handle the field shows as taken. */
   readonly handleTaken: boolean;
+  readonly handleUnsavedNotice: string | null;
   readonly channelList: ReadStatus;
   /** A read of the bound channels is in flight, a retry's included. */
   readonly channelListFetching: boolean;
@@ -189,6 +196,7 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
     stamp,
     client,
     handleEdit: null,
+    handleUnsavedNotice: null,
     renameRefusal: null,
     edits: {},
     added: [],
@@ -329,10 +337,15 @@ export function useBotChannelsForm(args: {
     setHandleText: (text) =>
       update((current) => ({
         ...current,
-        handleEdit: text,
+        handleEdit: {
+          installKey: slack === null ? null : slack.installKey,
+          text,
+        },
+        handleUnsavedNotice: null,
         renameRefusal: null,
       })),
     handleTaken: isHandleTaken(slack, draft, handle.text),
+    handleUnsavedNotice: draft.handleUnsavedNotice,
     channelList,
     channelListFetching: bindings.isFetching,
     retryChannelList: () => void bindings.refetch(),
@@ -601,21 +614,55 @@ function readStatusOf(read: UseQueryResult): ReadStatus {
   return read.isSuccess ? "ready" : "pending";
 }
 
+function handleEditApplies(
+  slack: SlackConnectedChannel | null,
+  edit: HandleEdit | null,
+): edit is HandleEdit {
+  if (edit === null) return false;
+  if (slack === null || !slack.enabled) return false;
+  if (edit.installKey !== null && edit.installKey !== slack.installKey) {
+    return false;
+  }
+  return true;
+}
+
+function handleFieldText(
+  slack: SlackConnectedChannel | null,
+  edit: HandleEdit | null,
+  botName: string,
+): string {
+  if (edit === null) {
+    return slack?.handle ?? prefillHandle(botName);
+  }
+  if (
+    slack !== null &&
+    edit.installKey !== null &&
+    edit.installKey !== slack.installKey
+  ) {
+    return slack.handle ?? prefillHandle(botName);
+  }
+  return edit.text;
+}
+
 /**
  * The handle field's text (the person's edit, else Slack's, else the
  * prefill) and, while the handle is live, the rename it asks for.
  */
 function handleDraft(
   slack: SlackConnectedChannel | null,
-  edit: string | null,
+  edit: HandleEdit | null,
   botName: string,
 ): { readonly text: string; readonly rename: string | null } {
-  const text = edit ?? slack?.handle ?? prefillHandle(botName);
-  if (slack === null || !slack.enabled || edit === null) {
+  const text = handleFieldText(slack, edit, botName);
+  if (!handleEditApplies(slack, edit)) {
+    return { text, rename: null };
+  }
+  const connected = slack;
+  if (connected === null || !connected.enabled) {
     return { text, rename: null };
   }
   const handle = handleOfInput(text);
-  return { text, rename: handle === slack.handle ? null : handle };
+  return { text, rename: handle === connected.handle ? null : handle };
 }
 
 /** Keeps a rename refusal with its install and attempted handle across reads. */
@@ -652,7 +699,10 @@ function isHandleTaken(
     handleOfInput(text) === refusal.handle
   )
     return true;
-  return slack?.refusal === "handle_taken" && draft.handleEdit === null;
+  return (
+    slack?.refusal === "handle_taken" &&
+    !handleEditApplies(slack, draft.handleEdit)
+  );
 }
 
 function editOf(edits: ChannelEdits, id: string): ChannelEdit | null {
@@ -778,6 +828,86 @@ function handleRenameMatchesRead(
   return readback.installKey === installKey && readback.handle === handle;
 }
 
+async function slackLiveForHandleWrite(
+  context: WriteContext,
+  mutationKey: readonly unknown[],
+): Promise<SlackConnectedChannel | null | "blocked"> {
+  const key = channelsKey(context);
+  const live = connectedSlackRead(context.queryClient, key);
+  if (live !== undefined) {
+    return live;
+  }
+  await refreshRead(context, key);
+  if (pendingChannelUpdates(context.queryClient, mutationKey) > 0) {
+    return "blocked";
+  }
+  return connectedSlackRead(context.queryClient, key) ?? null;
+}
+
+function markSlackWorkspaceChanged(context: WriteContext): void {
+  context.update((current) => ({
+    ...current,
+    handleEdit: null,
+    handleUnsavedNotice:
+      "The Slack workspace changed. Check the handle before saving.",
+    renameRefusal: null,
+  }));
+}
+
+async function settleHandleRenameReadback(args: {
+  readonly context: WriteContext;
+  readonly mutationKey: readonly unknown[];
+  readonly installKey: string;
+  readonly handle: string;
+}): Promise<boolean> {
+  const { context, mutationKey, installKey, handle } = args;
+  const key = channelsKey(context);
+  const { queryClient } = context;
+  await refreshRead(context, key);
+  const readback = connectedSlackRead(queryClient, key);
+  if (handleRenameMatchesRead(queryClient, key, installKey, handle)) {
+    context.update((current) => ({
+      ...current,
+      handleEdit: null,
+      handleUnsavedNotice: null,
+      renameRefusal: null,
+    }));
+    return true;
+  }
+  if (
+    readback !== undefined &&
+    readback !== null &&
+    readback.installKey !== installKey
+  ) {
+    markSlackWorkspaceChanged(context);
+  } else if (pendingChannelUpdates(queryClient, mutationKey) === 0) {
+    await refreshEveryRead(context);
+  }
+  return false;
+}
+
+async function handleChannelUpdateRefusal(
+  context: WriteContext,
+  installKey: string,
+  handle: string,
+  error: unknown,
+): Promise<boolean> {
+  const refusal =
+    error instanceof BotConnectorSettingsError &&
+    error.failure.kind === "channel_refused"
+      ? error.failure.code
+      : null;
+  if (refusal === null) {
+    await refreshEveryRead(context);
+    return false;
+  }
+  context.update((current) => ({
+    ...current,
+    renameRefusal: { installKey, handle, code: refusal },
+  }));
+  return false;
+}
+
 async function writeHandle(
   context: WriteContext,
   installKey: string,
@@ -788,18 +918,15 @@ async function writeHandle(
   if (pendingChannelUpdates(queryClient, mutationKey) > 0) {
     return false;
   }
-  const key = channelsKey(context);
-  let live = connectedSlackRead(queryClient, key);
-  if (live === undefined) {
-    await refreshRead(context, key);
-    live = connectedSlackRead(queryClient, key);
+  const live = await slackLiveForHandleWrite(context, mutationKey);
+  if (live === "blocked" || live === null || !live.enabled) {
+    return false;
   }
-  if (
-    live === undefined ||
-    live === null ||
-    !live.enabled ||
-    live.installKey !== installKey
-  ) {
+  if (live.installKey !== installKey) {
+    markSlackWorkspaceChanged(context);
+    return false;
+  }
+  if (pendingChannelUpdates(queryClient, mutationKey) > 0) {
     return false;
   }
   const origin = liveSignIn(viewer.client, viewer.signIn);
@@ -821,34 +948,14 @@ async function writeHandle(
       await refreshEveryRead(context);
       return false;
     }
-    await refreshRead(context, key);
-    if (!handleRenameMatchesRead(queryClient, key, installKey, handle)) {
-      if (pendingChannelUpdates(queryClient, mutationKey) === 0) {
-        await refreshEveryRead(context);
-      }
-      return false;
-    }
-    context.update((current) => ({
-      ...current,
-      handleEdit: null,
-      renameRefusal: null,
-    }));
-    return true;
+    return await settleHandleRenameReadback({
+      context,
+      mutationKey,
+      installKey,
+      handle,
+    });
   } catch (error: unknown) {
-    const refusal =
-      error instanceof BotConnectorSettingsError &&
-      error.failure.kind === "channel_refused"
-        ? error.failure.code
-        : null;
-    if (refusal === null) {
-      await refreshEveryRead(context);
-      return false;
-    }
-    context.update((current) => ({
-      ...current,
-      renameRefusal: { installKey, handle, code: refusal },
-    }));
-    return false;
+    return handleChannelUpdateRefusal(context, installKey, handle, error);
   }
 }
 
