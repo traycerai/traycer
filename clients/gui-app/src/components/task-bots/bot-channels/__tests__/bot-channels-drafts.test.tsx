@@ -694,6 +694,9 @@ describe("a channels read in error", () => {
     await screen.findByText("general");
     await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
+    expect(
+      screen.getByText("Select Save to apply your changes to Channels."),
+    ).not.toBeNull();
     server.state.channelsFailure = { kind: "forbidden" };
     await refetch(view.queryClient, "channels");
 
@@ -991,7 +994,7 @@ describe("an answer from a session that has moved on", () => {
     const view = mount(server, EDITABLE);
 
     await sectionLoaded();
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Slack"));
     await waitFor(() => {
       expect(opsOf(server, "channels.update")).toHaveLength(1);
     });
@@ -1016,7 +1019,12 @@ describe("an answer from a session that has moved on", () => {
 
 /** Every control of the section is off, or the section is not drawn at all. */
 function expectNoControlOn(): void {
-  for (const name of ["Connect", "Disconnect", "Add channel", "Remove"]) {
+  for (const name of [
+    "Connect Slack",
+    "Disconnect Slack",
+    "Add channel",
+    "Remove",
+  ]) {
     for (const button of screen.queryAllByRole("button", { name })) {
       expect(button.hasAttribute("disabled")).toBe(true);
     }
@@ -1056,7 +1064,7 @@ describe("a client ahead of the signed-in account", () => {
     const view = mount(server, EDITABLE);
 
     await sectionLoaded();
-    expect(buttonNamed("Connect").disabled).toBe(false);
+    expect(buttonNamed("Connect Slack").disabled).toBe(false);
     const sentBefore = server.requests.length;
     server.moveClientIdentity("user-2");
     view.rerender(EDITABLE, server);
@@ -1175,7 +1183,7 @@ describe("the install a channel setting belongs to", () => {
     await refetch(view.queryClient, "bindings");
 
     await screen.findByText("Not connected");
-    expect(buttonNamed("Connectors")).not.toBeNull();
+    expect(buttonNamed("Open Connectors to set up Slack")).not.toBeNull();
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
     expect(screen.queryByRole("button", { name: "Add channel" })).toBeNull();
     expect(screen.queryByText("general")).toBeNull();

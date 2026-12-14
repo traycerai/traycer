@@ -105,8 +105,20 @@ export function BotChannelsSection(props: {
   }
   if (channels.data.length === 0) return null;
   const locked = !form.canEdit || props.disabled;
+  const needsSetup = channels.data.filter(
+    (entry) => entry.state === "not_connected" && entry.provider !== "telegram",
+  );
   return (
     <SectionFrame headingId={headingId}>
+      {form.canEdit && needsSetup.length > 0 ? (
+        <p className="text-ui-xs text-muted-foreground">
+          {BOT_CHANNELS_COPY.setup(
+            needsSetup.length === 1
+              ? connectorProviderLabel(needsSetup[0].provider)
+              : "a service",
+          )}
+        </p>
+      ) : null}
       {channels.data.map((entry) => (
         <ChannelEntry
           key={entry.provider}
@@ -116,6 +128,11 @@ export function BotChannelsSection(props: {
         />
       ))}
       <AudienceField form={form} locked={locked} />
+      {!locked && form.writes.length > 0 && !form.saveBlocked ? (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          {BOT_CHANNELS_COPY.saveChanges}
+        </p>
+      ) : null}
     </SectionFrame>
   );
 }
@@ -257,6 +274,7 @@ function NotConnectedRow(props: {
         type="button"
         variant="link"
         size="xs"
+        aria-label={`${BOT_CHANNELS_COPY.connectors} to set up ${connectorProviderLabel(props.provider)}`}
         onClick={() => navigateToSettingsSection("mcp-servers")}
       >
         {BOT_CHANNELS_COPY.connectors}
@@ -287,6 +305,7 @@ function TelegramNotConnectedRow(props: {
           variant="outline"
           size="xs"
           className="ml-auto"
+          aria-label={`${BOT_CHANNELS_COPY.connect} ${connectorProviderLabel("telegram")}`}
           disabled={props.locked || claim.isPending}
           onClick={() => claim.mutate()}
         >
@@ -316,6 +335,9 @@ function InstallChannel(props: {
   const { form, channel, locked } = props;
   const update = useBotChannelUpdateMutation(form.bot, null);
   const pending = update.isPending;
+  const action = channel.enabled
+    ? BOT_CHANNELS_COPY.disconnect
+    : BOT_CHANNELS_COPY.connect;
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -358,6 +380,7 @@ function InstallChannel(props: {
             variant="outline"
             size="xs"
             className="ml-auto"
+            aria-label={`${action} ${connectorProviderLabel(channel.provider)}`}
             disabled={locked || pending}
             onClick={() =>
               update.mutate({
@@ -367,9 +390,7 @@ function InstallChannel(props: {
               })
             }
           >
-            {channel.enabled
-              ? BOT_CHANNELS_COPY.disconnect
-              : BOT_CHANNELS_COPY.connect}
+            {action}
             <PressSpinner pending={pending} />
           </Button>
         )}
@@ -412,6 +433,7 @@ function ScopedConnect(props: {
           variant="outline"
           size="xs"
           className="ml-auto"
+          aria-label={`${BOT_CHANNELS_COPY.connect} ${connectorProviderLabel(props.provider)}`}
           disabled={props.disabled}
         >
           {BOT_CHANNELS_COPY.connect}
@@ -486,11 +508,15 @@ function SlackChannel(props: {
   const { form, slack, locked } = props;
   const update = useBotChannelUpdateMutation(form.bot, form.connectPicture);
   const handle = handleOfInput(form.handleText);
+  const action = slack.enabled
+    ? BOT_CHANNELS_COPY.disconnect
+    : BOT_CHANNELS_COPY.connect;
   const updateRefusal = refusalOf(update.error);
   const refusal = updateRefusal ?? slack.refusal;
   const failedAction =
     update.isError && updateRefusal === null ? update.variables : null;
   const pending = update.isPending;
+  const disabled = locked || pending;
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -501,9 +527,8 @@ function SlackChannel(props: {
           variant="outline"
           size="xs"
           className="ml-auto"
-          disabled={
-            locked || pending || (!slack.enabled && !isValidHandle(handle))
-          }
+          aria-label={`${action} ${connectorProviderLabel(slack.provider)}`}
+          disabled={disabled || (!slack.enabled && !isValidHandle(handle))}
           onClick={() =>
             update.mutate(
               slack.enabled
@@ -522,9 +547,7 @@ function SlackChannel(props: {
             )
           }
         >
-          {slack.enabled
-            ? BOT_CHANNELS_COPY.disconnect
-            : BOT_CHANNELS_COPY.connect}
+          {action}
           <PressSpinner pending={pending} />
         </Button>
       </div>
@@ -537,7 +560,8 @@ function SlackChannel(props: {
       <HandleField
         text={form.handleText}
         taken={updateRefusal === "handle_taken" || form.handleTaken}
-        disabled={locked || pending}
+        disabled={disabled}
+        connecting={!slack.enabled && refusal === null}
         onChange={(text) => {
           update.reset();
           form.setHandleText(text);
@@ -559,12 +583,15 @@ function HandleField(props: {
   readonly text: string;
   readonly taken: boolean;
   readonly disabled: boolean;
+  readonly connecting: boolean;
   readonly onChange: (text: string) => void;
 }): ReactNode {
   const inputId = useId();
-  const errorId = useId();
+  const descriptionId = useId();
   const handle = handleOfInput(props.text);
-  const invalid = props.taken || (handle.length > 0 && !isValidHandle(handle));
+  const valid = isValidHandle(handle);
+  const invalid = props.taken || (handle.length > 0 && !valid);
+  const showHint = props.connecting && !props.disabled && !props.taken && valid;
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={inputId}>{BOT_CHANNELS_COPY.handle}</Label>
@@ -577,13 +604,18 @@ function HandleField(props: {
           value={props.text}
           disabled={props.disabled}
           aria-invalid={invalid}
-          aria-describedby={props.taken ? errorId : undefined}
+          aria-describedby={props.taken || showHint ? descriptionId : undefined}
           onChange={(event) => props.onChange(event.target.value)}
         />
       </InputGroup>
       {props.taken ? (
-        <p id={errorId} className="text-ui-xs text-destructive">
+        <p id={descriptionId} className="text-ui-xs text-destructive">
           {SLACK_REFUSAL_COPY.handle_taken}
+        </p>
+      ) : null}
+      {showHint ? (
+        <p id={descriptionId} className="text-ui-xs text-muted-foreground">
+          {BOT_CHANNELS_COPY.connectHandle}
         </p>
       ) : null}
     </div>

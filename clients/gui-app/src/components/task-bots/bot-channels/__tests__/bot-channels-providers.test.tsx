@@ -14,7 +14,6 @@ import {
   sectionLoaded,
   buttonNamed,
   handleInput,
-  nth,
   signIn,
   signOut,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -81,9 +80,16 @@ describe("Channels section visibility", () => {
     const region = await sectionLoaded();
     expect(within(region).getByText("Slack")).not.toBeNull();
     expect(within(region).getByText("Not connected")).not.toBeNull();
-    await user.click(
-      within(region).getByRole("button", { name: "Connectors" }),
-    );
+    expect(
+      within(region).getByText(
+        "Set up Slack in Connectors, then return here to connect this bot.",
+      ),
+    ).not.toBeNull();
+    const setup = within(region).getByRole("button", {
+      name: "Open Connectors to set up Slack",
+    });
+    expect(setup.textContent).toContain("Open Connectors");
+    await user.click(setup);
 
     expect(navigateMock).toHaveBeenCalledWith("mcp-servers");
     expect(opsOf(server, "bindings.list")).toHaveLength(0);
@@ -92,7 +98,7 @@ describe("Channels section visibility", () => {
 });
 
 describe("multiple channel providers", () => {
-  it("renders all offered rows in the server order with the existing words", async () => {
+  it("shows one setup hint and names each disconnected service in server order", async () => {
     const server = createServer({
       channels: [
         NOT_CONNECTED_SLACK,
@@ -113,11 +119,55 @@ describe("multiple channel providers", () => {
     ]);
     expect(within(region).getAllByText("Not connected")).toHaveLength(4);
     expect(
-      within(region).getAllByRole("button", { name: "Connectors" }),
-    ).toHaveLength(3);
+      within(region).getAllByText(
+        "Set up a service in Connectors, then return here to connect this bot.",
+      ),
+    ).toHaveLength(1);
+    for (const provider of ["Slack", "Discord", "Teams"]) {
+      const button = within(region).getByRole("button", {
+        name: `Open Connectors to set up ${provider}`,
+      });
+      expect(button.textContent).toContain("Open Connectors");
+    }
     expect(
-      within(region).getByRole("button", { name: "Connect" }),
+      within(region).getByRole("button", { name: "Connect Telegram" }),
     ).not.toBeNull();
+  });
+
+  it("gives every configured provider a distinct Connect name", async () => {
+    const server = createServer({
+      channels: [
+        DISABLED_SLACK,
+        {
+          provider: "discord",
+          state: "connected",
+          installKey: "D1",
+          enabled: false,
+        },
+        {
+          provider: "telegram",
+          state: "connected",
+          installKey: "TG1",
+          enabled: false,
+          handle: "triage_bot",
+        },
+        {
+          provider: "teams",
+          state: "connected",
+          installKey: "M1",
+          enabled: false,
+        },
+      ],
+    });
+    mount(server, EDITABLE);
+
+    const region = await sectionLoaded();
+    for (const provider of ["Slack", "Discord", "Telegram", "Teams"]) {
+      const button = within(region).getByRole("button", {
+        name: `Connect ${provider}`,
+      });
+      expect(button.textContent).toBe("Connect");
+    }
   });
 
   it("claims Telegram, opens the returned link, and polls until the entry connects", async () => {
@@ -134,7 +184,7 @@ describe("multiple channel providers", () => {
     const view = mount(server, EDITABLE);
     await sectionLoaded();
 
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Telegram"));
     await waitFor(() =>
       expect(opsOf(server, "channels.claim")).toHaveLength(1),
     );
@@ -187,7 +237,7 @@ describe("multiple channel providers", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
     await sectionLoaded();
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Telegram"));
     await waitFor(() =>
       expect(opsOf(server, "channels.claim")).toHaveLength(1),
     );
@@ -218,7 +268,7 @@ describe("multiple channel providers", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
     await sectionLoaded();
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Telegram"));
     await waitFor(() =>
       expect(opsOf(server, "channels.claim")).toHaveLength(1),
     );
@@ -247,7 +297,7 @@ describe("multiple channel providers", () => {
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
     await sectionLoaded();
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Telegram"));
     await waitFor(() =>
       expect(opsOf(server, "channels.claim")).toHaveLength(1),
     );
@@ -294,7 +344,9 @@ describe("multiple channel providers", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
     const region = await sectionLoaded();
-    await user.click(within(region).getByRole("button", { name: "Connect" }));
+    await user.click(
+      within(region).getByRole("button", { name: "Connect Discord" }),
+    );
     await waitFor(() => expect(opsOf(server, "options.list")).toHaveLength(1));
     gate.resolve();
     await screen.findByRole("option", { name: /general/ });
@@ -333,7 +385,9 @@ describe("multiple channel providers", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
     const region = await sectionLoaded();
-    await user.click(within(region).getByRole("button", { name: "Connect" }));
+    await user.click(
+      within(region).getByRole("button", { name: "Connect Teams" }),
+    );
     await waitFor(() => expect(opsOf(server, "options.list")).toHaveLength(1));
     gate.resolve();
     await screen.findByRole("option", { name: /announcements/ });
@@ -381,7 +435,9 @@ describe("multiple channel providers", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
     const region = await sectionLoaded();
-    await user.click(within(region).getByRole("button", { name: "Connect" }));
+    await user.click(
+      within(region).getByRole("button", { name: "Connect Teams" }),
+    );
     await screen.findByRole("option", { name: /general/ });
     expect(screen.getByText("Couldn't load Channels.")).not.toBeNull();
     await user.click(screen.getByRole("option", { name: /general/ }));
@@ -426,7 +482,9 @@ describe("multiple channel providers", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
     const region = await sectionLoaded();
-    await user.click(within(region).getByRole("button", { name: "Connect" }));
+    await user.click(
+      within(region).getByRole("button", { name: "Connect Teams" }),
+    );
     await screen.findByRole("option", { name: /general/ });
     expect(screen.getByText("Couldn't load Channels.")).not.toBeNull();
     server.state.optionsFailureByCursor = null;
@@ -465,7 +523,9 @@ describe("multiple channel providers", () => {
     mount(server, EDITABLE);
     const region = await sectionLoaded();
 
-    await user.click(within(region).getByRole("button", { name: "Connect" }));
+    await user.click(
+      within(region).getByRole("button", { name: "Connect Teams" }),
+    );
     await screen.findByRole("option", { name: /announcements/ });
     expect(screen.getByText("Alpha")).not.toBeNull();
     expect(screen.getByText("Beta")).not.toBeNull();
@@ -519,7 +579,9 @@ describe("multiple channel providers", () => {
     mount(server, EDITABLE);
     const region = await sectionLoaded();
 
-    await user.click(within(region).getByRole("button", { name: "Connect" }));
+    await user.click(
+      within(region).getByRole("button", { name: "Connect Discord" }),
+    );
     await user.click(await screen.findByRole("option", { name: /support/ }));
     await waitFor(() =>
       expect(opsOf(server, "channels.update")).toHaveLength(1),
@@ -566,7 +628,7 @@ describe("multiple channel providers", () => {
 
     expect(within(region).getByText("@triage_bot")).not.toBeNull();
     await user.click(
-      within(region).getByRole("button", { name: "Disconnect" }),
+      within(region).getByRole("button", { name: "Disconnect Telegram" }),
     );
     await waitFor(() =>
       expect(opsOf(server, "channels.update")).toHaveLength(1),
@@ -611,7 +673,9 @@ describe("multiple channel providers", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
     const region = await sectionLoaded();
-    await user.click(within(region).getByRole("button", { name: "Connect" }));
+    await user.click(
+      within(region).getByRole("button", { name: "Connect Teams" }),
+    );
     await user.click(await screen.findByRole("option", { name: /general/ }));
 
     await waitFor(() =>
@@ -642,10 +706,16 @@ describe("connecting Slack", () => {
 
     await sectionLoaded();
     expect(handleInput().value).toBe("my-triage-bot");
+    expect(
+      screen.getByText("Select Connect to use this handle now."),
+    ).not.toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Slack"));
 
     await screen.findByText("Connected");
+    expect(
+      screen.queryByText("Select Connect to use this handle now."),
+    ).toBeNull();
     expect(opsOf(server, "channels.update")).toEqual([
       {
         op: "channels.update",
@@ -658,7 +728,7 @@ describe("connecting Slack", () => {
         },
       },
     ]);
-    expect(buttonNamed("Disconnect")).not.toBeNull();
+    expect(buttonNamed("Disconnect Slack")).not.toBeNull();
   });
 
   it("connects with the handle the person typed, without a leading @", async () => {
@@ -669,7 +739,7 @@ describe("connecting Slack", () => {
     await sectionLoaded();
     await user.clear(handleInput());
     await user.type(handleInput(), "@on-call");
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Slack"));
 
     await screen.findByText("Connected");
     expect(opsOf(server, "channels.update")[0]).toMatchObject({
@@ -685,7 +755,7 @@ describe("connecting Slack", () => {
     await sectionLoaded();
     await user.clear(handleInput());
     await user.type(handleInput(), "  @Night-Watch ");
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Slack"));
 
     await screen.findByText("Connected");
     expect(opsOf(server, "channels.update")[0]).toMatchObject({
@@ -700,9 +770,9 @@ describe("connecting Slack", () => {
 
     await sectionLoaded();
     expect(handleInput().value).toBe("");
-    expect(buttonNamed("Connect").disabled).toBe(true);
+    expect(buttonNamed("Connect Slack").disabled).toBe(true);
     await user.type(handleInput(), "has space");
-    expect(buttonNamed("Connect").disabled).toBe(true);
+    expect(buttonNamed("Connect Slack").disabled).toBe(true);
     expect(handleInput().getAttribute("aria-invalid")).toBe("true");
 
     expect(opsOf(server, "channels.update")).toHaveLength(0);
@@ -713,9 +783,11 @@ describe("connecting Slack", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await user.click(await screen.findByRole("button", { name: "Disconnect" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Disconnect Slack" }),
+    );
 
-    await screen.findByRole("button", { name: "Connect" });
+    await screen.findByRole("button", { name: "Connect Slack" });
     expect(opsOf(server, "channels.update")).toEqual([
       {
         op: "channels.update",
@@ -745,7 +817,7 @@ describe("connecting Slack", () => {
     mount(server, EDITABLE);
 
     await sectionLoaded();
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Slack"));
 
     await screen.findByText(line);
     expect(screen.queryByText("Connected")).toBeNull();
@@ -761,7 +833,7 @@ describe("connecting Slack", () => {
     mount(server, EDITABLE);
 
     await sectionLoaded();
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Slack"));
 
     await screen.findByText("That handle is taken in Slack.");
     expect(handleInput().getAttribute("aria-invalid")).toBe("true");
@@ -797,7 +869,7 @@ describe("connecting Slack", () => {
       await screen.findByText("That handle is taken in Slack.");
       const readsBeforeClaim = opsOf(server, "channels.list").length;
 
-      await user.click(buttonNamed("Connect"));
+      await user.click(buttonNamed("Connect Telegram"));
       await waitFor(() =>
         expect(opsOf(server, "channels.claim")).toHaveLength(1),
       );
@@ -860,15 +932,12 @@ describe("connecting Slack", () => {
         advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
       });
       mount(server, EDITABLE);
-      const region = await sectionLoaded();
-      const connects = within(region).getAllByRole("button", {
-        name: "Connect",
-      });
-      await user.click(nth(connects, 0));
+      await sectionLoaded();
+      await user.click(buttonNamed("Connect Slack"));
       await screen.findByText(guidance);
       const readsBeforeTelegram = opsOf(server, "channels.list").length;
 
-      await user.click(nth(connects, 1));
+      await user.click(buttonNamed("Connect Telegram"));
       await waitFor(() =>
         expect(opsOf(server, "channels.claim")).toHaveLength(1),
       );
@@ -892,7 +961,7 @@ describe("connecting Slack", () => {
     mount(server, EDITABLE);
 
     await sectionLoaded();
-    await user.click(buttonNamed("Connect"));
+    await user.click(buttonNamed("Connect Slack"));
 
     await screen.findByText("Couldn't connect. Try again.");
     expect(screen.queryByText("Connected")).toBeNull();
@@ -908,7 +977,7 @@ describe("connecting Slack", () => {
     mount(server, EDITABLE);
 
     await sectionLoaded();
-    await user.click(buttonNamed("Disconnect"));
+    await user.click(buttonNamed("Disconnect Slack"));
 
     await screen.findByText("Couldn't disconnect. Try again.");
     expect(screen.getByText("Connected")).not.toBeNull();
@@ -924,7 +993,7 @@ describe("connecting Slack", () => {
       mount(server, lock);
 
       await sectionLoaded();
-      expect(buttonNamed("Connect").disabled).toBe(true);
+      expect(buttonNamed("Connect Slack").disabled).toBe(true);
       expect(handleInput().disabled).toBe(true);
       cleanup();
     }

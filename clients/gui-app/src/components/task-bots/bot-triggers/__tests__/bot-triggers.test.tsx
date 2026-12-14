@@ -955,6 +955,11 @@ describe("Triggers reads", () => {
         controlDisabled(screen.getByTestId("bot-trigger-kind-g1-binding-push")),
       ).toBe(true);
     });
+    expect(
+      within(cardG1).getByRole("button", {
+        name: "Open Connectors to set up GitHub (acme-org)",
+      }).textContent,
+    ).toContain("Open Connectors");
     expect(saveButton().disabled).toBe(true);
 
     expect(
@@ -1025,7 +1030,9 @@ describe("Triggers services", () => {
     await screen.findByText("Webhook");
 
     expect(screen.queryByTestId("bot-trigger-connectors-webhook")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Connectors" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Open Connectors/ }),
+    ).toBeNull();
     expect(only(server, "options.list")).toHaveLength(0);
   });
 
@@ -1039,7 +1046,11 @@ describe("Triggers services", () => {
       onConnectors,
     });
 
-    await user.click(await screen.findByRole("button", { name: "Connectors" }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Open Connectors to set up Linear",
+      }),
+    );
 
     expect(onConnectors).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
@@ -1053,7 +1064,9 @@ describe("Triggers services", () => {
     mount(server, { ...BASE, onConnectors });
 
     await user.click(
-      await screen.findByTestId("bot-trigger-connectors-linear"),
+      await screen.findByRole("button", {
+        name: "Open Connectors to set up Linear",
+      }),
     );
 
     expect(onConnectors).toHaveBeenCalledTimes(1);
@@ -1067,7 +1080,9 @@ describe("Triggers services", () => {
 
     await screen.findByText("Linear");
 
-    expect(screen.queryByRole("button", { name: "Connectors" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Open Connectors/ }),
+    ).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
     expect(only(server, "options.list")).toHaveLength(0);
   });
@@ -1086,7 +1101,9 @@ describe("Triggers reconnect", () => {
     expect(controlDisabled(retained)).toBe(true);
     expect(branchInput().disabled).toBe(true);
     expect(branchInput().value).toBe("main");
-    expect(screen.getByRole("button", { name: "Connectors" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Open Connectors to set up Linear" }),
+    ).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
     expect(saveButton().disabled).toBe(true);
     expect(only(server, "options.list")).toHaveLength(0);
@@ -1126,7 +1143,9 @@ describe("Triggers reconnect", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("bot-trigger-kind-b1-push")).toBeNull();
     });
-    expect(screen.getByRole("button", { name: "Connectors" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Open Connectors to set up Linear" }),
+    ).toBeTruthy();
     expect(
       screen.queryByText("Couldn't save Triggers. Save again to retry."),
     ).toBeNull();
@@ -1205,7 +1224,9 @@ describe("Triggers reconnect", () => {
       controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
     ).toBe(true);
     expect(queryClient.getQueryState(channelsKey)?.isInvalidated).toBe(true);
-    expect(screen.getByRole("button", { name: "Connectors" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Open Connectors to set up Linear" }),
+    ).toBeTruthy();
     expect(only(server, "bindings.create")).toHaveLength(0);
     expect(only(server, "bindings.remove")).toHaveLength(0);
   });

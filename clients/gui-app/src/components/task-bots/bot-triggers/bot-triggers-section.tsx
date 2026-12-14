@@ -30,6 +30,11 @@ export function BotTriggersSection(props: {
       data-testid="bot-triggers"
     >
       <h2 className="text-ui-sm font-medium text-foreground">Triggers</h2>
+      {controller.canSave ? (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          Select Save to apply your trigger changes.
+        </p>
+      ) : null}
       {controller.loadFailed ? (
         <LoadFailed
           fetching={controller.loadFetching}

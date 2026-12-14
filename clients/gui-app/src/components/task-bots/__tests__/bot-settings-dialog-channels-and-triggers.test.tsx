@@ -221,7 +221,7 @@ describe("the bot settings dialog's Channels section", () => {
       name: "Channels",
     });
     await user.click(
-      await within(channels).findByRole("button", { name: "Connect" }),
+      await within(channels).findByRole("button", { name: "Connect Telegram" }),
     );
     await waitFor(() =>
       expect(opsOf(server, "channels.claim")).toHaveLength(1),

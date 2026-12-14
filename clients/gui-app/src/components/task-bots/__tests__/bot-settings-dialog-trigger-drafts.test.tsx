@@ -60,6 +60,24 @@ const SENTRY_DESCRIPTOR: ConnectorTriggerDescriptor = {
   installs: [{ installKey: "S1", accountDisplayName: null }],
 };
 
+const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "gitlab",
+  bindingSchema: {
+    scopeKinds: ["project"],
+    triggers: [
+      {
+        kind: "issue.opened",
+        label: "Issue opened",
+        sender: "human",
+        parameters: [],
+        addressesBot: false,
+        requiresExistingConversation: false,
+      },
+    ],
+  },
+  installs: [{ installKey: "GL1", accountDisplayName: null }],
+};
+
 function githubBinding(id: string, installKey: string): ConnectorBindingWrite {
   return {
     ...binding(id, `repo:${installKey}`, [
@@ -374,11 +392,17 @@ describe("bot settings dialog trigger drafts", () => {
     await user.click(
       within(card).getByRole("checkbox", { name: "Issue resolved" }),
     );
+    expect(
+      within(dialog).getByText("Select Save to apply your trigger changes."),
+    ).not.toBeNull();
     await waitFor(() => {
       expect(saveButton().disabled).toBe(false);
     });
     await user.click(within(card).getByRole("button", { name: "Clear" }));
-    expect(scope.textContent).toBe("Scope");
+    expect(scope.textContent).toBe("Choose a project");
+    expect(
+      within(dialog).queryByText("Select Save to apply your trigger changes."),
+    ).toBeNull();
     expect(
       within(card)
         .getByRole("checkbox", { name: "Issue resolved" })
@@ -393,6 +417,71 @@ describe("bot settings dialog trigger drafts", () => {
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);
+  });
+
+  it("guides incomplete GitLab selections through Clear and a successful Save", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      options: [{ key: "project:1", label: "Sample project" }],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false);
+
+    const dialog = await screen.findByRole("dialog");
+    const card = await within(dialog).findByTestId(
+      "bot-trigger-service-gitlab",
+    );
+    const scope = await within(card).findByRole("combobox", { name: "Scope" });
+    expect(scope.textContent).toBe("Choose a project");
+    await chooseScope(user, scope, "Sample project");
+
+    expect(
+      within(card).getByText("Select at least one event or clear this draft."),
+    ).not.toBeNull();
+    expect(saveButton().disabled).toBe(true);
+    await user.click(within(card).getByRole("button", { name: "Clear" }));
+    expect(
+      within(card).queryByText(
+        "Select at least one event or clear this draft.",
+      ),
+    ).toBeNull();
+    expect(scope.textContent).toBe("Choose a project");
+    expect(saveButton().disabled).toBe(false);
+    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+
+    await user.click(
+      within(card).getByRole("checkbox", { name: "Issue opened" }),
+    );
+
+    expect(
+      within(card).getByText("Choose a project or clear this draft."),
+    ).not.toBeNull();
+    expect(saveButton().disabled).toBe(true);
+    await chooseScope(user, scope, "Sample project");
+    expect(
+      within(card).queryByText("Choose a project or clear this draft."),
+    ).toBeNull();
+    expect(
+      within(dialog).getByText("Select Save to apply your trigger changes."),
+    ).not.toBeNull();
+    expect(saveButton().disabled).toBe(false);
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+    expect(opsOf(server, "bindings.create")).toMatchObject([
+      {
+        binding: {
+          provider: "gitlab",
+          installKey: "GL1",
+          scopeKey: "project:1",
+          triggers: [{ kind: "issue.opened", parameters: {} }],
+        },
+      },
+    ]);
   });
 
   it("requires explicit removal when the last stored event is unchecked", async () => {
@@ -421,6 +510,11 @@ describe("bot settings dialog trigger drafts", () => {
       "bot-trigger-kind-sentry-binding-issue.resolved",
     );
     await user.click(event);
+    expect(
+      within(dialog).getByText(
+        "Select at least one event or remove this trigger.",
+      ),
+    ).not.toBeNull();
     expect(saveButton().disabled).toBe(true);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     await user.click(
