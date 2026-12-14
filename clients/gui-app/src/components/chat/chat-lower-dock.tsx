@@ -517,7 +517,10 @@ function useLineSwallowsPresses(
       if (!(target instanceof Node)) return;
       if (line.contains(target) || !pane.contains(target)) return;
       const box = line.getBoundingClientRect();
+      // A line without a box (hidden while empty) covers nothing.
       if (
+        box.width === 0 ||
+        box.height === 0 ||
         event.clientX < box.left ||
         event.clientX > box.right ||
         event.clientY < box.top ||
