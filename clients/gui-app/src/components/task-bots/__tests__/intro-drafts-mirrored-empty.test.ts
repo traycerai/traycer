@@ -9,13 +9,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { landingDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { listDraftInventory } from "@/lib/drafts/draft-inventory";
+import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
   __resetTabNavigationControllerForTesting,
+  activateTabIntent,
   navigateToTabIntent,
 } from "@/lib/tab-navigation";
-import { newDraftTabIntent } from "@/lib/tab-navigation/intents";
+import {
+  draftTabIntent,
+  newDraftTabIntent,
+} from "@/lib/tab-navigation/intents";
 import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
@@ -37,6 +42,7 @@ import {
 import { flattenLayoutRefs, tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
+  confirmProvisionalNewTasks,
   introDraftAdmission,
   introDraftOwnerNow,
   openIntroDraft,
@@ -524,5 +530,83 @@ describe("Personal's New task pressed over an older synced Team draft", () => {
     expect(rows().map((draft) => draft.id)).toEqual([id]);
     expect(rowOf(id)?.intro?.kind).toBe("task");
     expect(rowOf(id)?.intro?.environment.id).toBe("personal");
+  });
+
+  it.each(["stored text", "an unwritten edit", "an upload hold"] as const)(
+    "confirms a provisional Personal new task with %s on a Personal + press before the directory answers with a team",
+    (variant) => {
+      openIntroDraft(navigate, PERSONAL_SPEC, undefined, true);
+      const draftId = useLandingDraftStore.getState().activeDraftId;
+      if (draftId === null) throw new Error("expected an active draft");
+      expect(rowOf(draftId)?.intro?.provisional).toBe(true);
+
+      let release: () => void = () => undefined;
+      if (variant === "stored text") {
+        useLandingDraftStore.getState().setDraftContent(draftId, TYPED, null);
+      } else {
+        const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+        if (runtime === null) throw new Error("expected a runtime");
+        if (variant === "an unwritten edit") {
+          runtime.setSnapshot(TYPED, null);
+        } else {
+          release = runtime.beginWork();
+        }
+      }
+
+      pressPersonal();
+      confirmProvisionalNewTasks({ environment: teamEnvironment });
+      if (variant === "an unwritten edit") {
+        draftRuntimeRegistry.flushAll();
+      }
+      release();
+
+      expect(rowOf(draftId)?.intro?.environment.id).toBe("personal");
+      expect(rowOf(draftId)?.intro?.provisional).toBeUndefined();
+      expect(
+        introDraftOwnerNow(draftId, { teamId: "t1", slug: "acme" }),
+      ).toBeNull();
+      expect(
+        introDraftAdmission({
+          draftId,
+          host: {
+            hostId: "h-team",
+            owner: { kind: "team", id: "t1", name: "acme" },
+            isThisComputer: true,
+          },
+          sandbox: null,
+        }),
+      ).toBe("This computer belongs to acme. Pick one of your own computers.");
+      if (variant !== "an upload hold") {
+        expect(rowOf(draftId)?.content).toEqual(TYPED);
+      }
+    },
+  );
+
+  it("lands back on a typed new task after returning from an opened synced draft and releasing its upload hold", async () => {
+    openIntroDraft(navigate, PERSONAL_SPEC, undefined, false);
+    const taskId = useLandingDraftStore.getState().activeDraftId;
+    if (taskId === null) throw new Error("expected an active draft");
+    useLandingDraftStore.getState().setDraftContent(taskId, TYPED, null);
+    const runtime = draftRuntimeRegistry.getOrHydrate(taskId);
+    if (runtime === null) throw new Error("expected a runtime");
+    const release = runtime.beginWork();
+
+    expect(applyLandingHostDocuments([hostDocument(ADOPTED, 3, {})])).toEqual([
+      { taken: true },
+    ]);
+    openLandingDraft(navigate, ADOPTED);
+    activateTabIntent(navigate, draftTabIntent(taskId), undefined);
+    release();
+    await vi.waitFor(() => {
+      expect(openIds()).toEqual([taskId]);
+    });
+    const idsBefore = rows().map(({ id }) => id);
+
+    pressPersonal();
+
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(taskId);
+    expect(rows().map(({ id }) => id)).toEqual(idsBefore);
+    expect(openIds()).toEqual([taskId]);
+    expect(rowOf(taskId)?.content).toEqual(TYPED);
   });
 });

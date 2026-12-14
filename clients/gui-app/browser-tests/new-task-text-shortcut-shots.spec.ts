@@ -44,6 +44,11 @@ for (const theme of ["dark", "light"] as const) {
           return surface !== null && surface !== initial ? surface : null;
         })
         .not.toBeNull();
+      const typedSurface = await page.evaluate(
+        () => window.__newDraftShortcut?.activeSurface() ?? null,
+      );
+      expect(typedSurface).not.toBeNull();
+      expect(typedSurface).not.toBe(initial);
       await expect
         .poll(() =>
           page.evaluate(() => window.__newDraftShortcut?.activeDraftIntro()),
@@ -60,14 +65,37 @@ for (const theme of ["dark", "light"] as const) {
       });
 
       await page.keyboard.press("ControlOrMeta+n");
-      await nextFrames(page, 10);
-      await expect(editor).toBeVisible();
-      await expect(editor).toBeFocused();
-      expect(
-        await page.evaluate(
-          () => window.__newDraftShortcut?.activeSurface() ?? null,
+      await expect
+        .poll(async () => {
+          const surface = await page.evaluate(
+            () => window.__newDraftShortcut?.activeSurface() ?? null,
+          );
+          return surface !== null &&
+            surface !== initial &&
+            surface !== typedSurface
+            ? surface
+            : null;
+        })
+        .not.toBeNull();
+      const freshSurface = await page.evaluate(
+        () => window.__newDraftShortcut?.activeSurface() ?? null,
+      );
+      expect(freshSurface).not.toBeNull();
+      if (freshSurface === null) throw new Error("expected a new surface");
+      await expect(
+        page.locator(
+          `[data-surface-ref="${freshSurface}"] [data-testid="composer-editor"]`,
         ),
-      ).not.toBeNull();
+      ).toBeFocused();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            (ref) => window.__newDraftShortcut?.editorText(ref) ?? null,
+            freshSurface,
+          ),
+        )
+        .toBe("");
+      await nextFrames(page, 4);
 
       await page.screenshot({
         path: testInfo.outputPath(`after-shortcut-${theme}.png`),
