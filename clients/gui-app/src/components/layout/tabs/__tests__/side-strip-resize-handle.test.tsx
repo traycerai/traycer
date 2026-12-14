@@ -275,7 +275,7 @@ describe("SideStripResizeHandle", () => {
   });
 
   describe("with the strip's floor above the saved width", () => {
-    const FLOOR_PX = 268;
+    const FLOOR_PX = 314;
 
     function renderAtFloor(edge: EdgeSide): HTMLElement {
       useSideTabStripStore.setState({
@@ -299,10 +299,10 @@ describe("SideStripResizeHandle", () => {
           String(SIDE_STRIP_RAIL_WIDTH_PX),
         );
 
-        // The first grow changes the drawn width: 268 + 24, not 192 + 24.
+        // The first grow changes the drawn width: 314 + 24, not 192 + 24.
         fireEvent.keyDown(handle, { key: grow });
-        expect(useSideTabStripStore.getState().widthPx).toBe(292);
-        expect(handle.getAttribute("aria-valuenow")).toBe("292");
+        expect(useSideTabStripStore.getState().widthPx).toBe(338);
+        expect(handle.getAttribute("aria-valuenow")).toBe("338");
 
         // Saved at the floor, one step down collapses and stores no 244.
         useSideTabStripStore.setState({ widthPx: FLOOR_PX, collapsed: false });
@@ -315,7 +315,7 @@ describe("SideStripResizeHandle", () => {
           String(SIDE_STRIP_RAIL_WIDTH_PX),
         );
 
-        // A reset stores the default, which the floor still lifts to 268.
+        // A reset stores the default, which the floor still lifts to 314.
         fireEvent.doubleClick(handle);
         expect(useSideTabStripStore.getState()).toMatchObject({
           widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,

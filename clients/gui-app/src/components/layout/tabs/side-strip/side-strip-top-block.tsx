@@ -33,7 +33,11 @@ import {
 } from "./side-strip-nav-rows";
 import type { SideTabRowVariant } from "./side-tab-row";
 import { useLiveAgentsInStrip, useSectionedStrip } from "./strip-agents-mode";
-import { TaskListEnvironmentSwitcher } from "./task-list-environment-switcher";
+import {
+  ENVIRONMENT_SWITCHER_ICON_MAX_REM,
+  TaskListEnvironmentSwitcher,
+  type EnvironmentSwitcherForm,
+} from "./task-list-environment-switcher";
 import { TaskListLoneSectionNew } from "./task-list-section-new";
 import {
   SIDE_STRIP_INSET_CLASS,
@@ -69,14 +73,17 @@ export interface SideStripTopBlockProps {
 /**
  * What leads the task list.
  *
- * Expanded: one row of the environment switcher, a gap, then back, forward,
- * the notifications bell, History and the collapse toggle last. When the list
- * is too narrow for both groups, the second wraps onto a row of its own, at
- * the end. On macOS with the strip at the left the row is the title bar: a
- * fixed-height drag row that reserves the traffic lights. It holds both
- * groups while they fit with room left to drag, measured; otherwise it holds
- * back, forward, the bell, History and the toggle, and the switcher is the
- * row below it.
+ * Expanded: one row of the environment switcher as an icon button like the
+ * bell's, a gap, then back, forward, the notifications bell, History and the
+ * collapse toggle last ({@link useTopRowFit}). When the list is too narrow for
+ * the icon, the second group wraps onto a row of its own, at the end, and the
+ * switcher is boxed. On macOS with the strip at the left the row is the title
+ * bar: a fixed-height drag row that reserves the traffic lights. It holds both
+ * groups while they fit with room left to drag. Where it has room for the
+ * switcher's icon but not the lone section's "+" beside it, the "+" is the
+ * row below, alone at its end. Otherwise it holds back, forward, the bell,
+ * History and the toggle, and the boxed switcher is the row below it. The
+ * strip's floor there leaves room for the icon at every type size.
  *
  * Collapsed, one centred column: the expand toggle, the bell and History.
  * Task titles are not drawn here. The arrows are not drawn either; their
@@ -87,8 +94,22 @@ export interface SideStripTopBlockProps {
  */
 export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
   const collapsed = props.variant === "collapsed";
-  const { fits, setRow, setGap, setStart } = useTitleBandFit();
-  const firstGroup = useBandFirstGroup();
+  const {
+    host: groupHost,
+    menuRow,
+    placeInBand: placeGroupInBand,
+    placeBelow: placeGroupBelow,
+  } = useMovingGroup();
+  const {
+    host: plusHost,
+    placeInBand: placePlusInGroup,
+    placeBelow: placePlusBelow,
+  } = useMovingGroup();
+  const {
+    form: bandForm,
+    setRow: bindBandRow,
+    setStart: bindBandStart,
+  } = useTopRowFit(TITLE_BAND_MIN_DRAG_PX, plusHost);
   const bandLeadsList = props.ownsTitleBar && !collapsed && !props.openTabRows;
   const toggle =
     props.onToggleCollapsed === null ? null : (
@@ -122,10 +143,9 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
             collapsed,
             openTabRows: props.openTabRows,
             toggle,
-            fits,
-            setRow,
-            setGap,
-            placeInBand: firstGroup.placeInBand,
+            form: bandForm,
+            bindRow: bindBandRow,
+            placeInBand: placeGroupInBand,
           })}
         </div>
       ) : null}
@@ -136,20 +156,34 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
           collapsed={collapsed}
           ownsTitleBar={props.ownsTitleBar}
           toggle={toggle}
-          bandHoldsBoth={fits}
-          placeBelowBand={firstGroup.placeBelow}
+          bandForm={bandForm}
+          placeGroupBelowBand={placeGroupBelow}
+          placePlusBelowBand={placePlusBelow}
         />
       )}
-      {/* Last, so the row it lands in is placed before its controls mount. */}
-      {bandLeadsList
-        ? createPortal(
+      {/* Last, so the row each lands in is placed before its controls mount. */}
+      {bandLeadsList ? (
+        <>
+          {createPortal(
             <ListStartControls
-              rowRef={firstGroup.menuRow}
-              groupRef={setStart}
+              rowRef={menuRow}
+              bindGroup={bindBandStart}
+              form={bandForm}
+              plus={
+                bandForm === "split" ? null : (
+                  <div ref={placePlusInGroup} className="contents" />
+                )
+              }
             />,
-            firstGroup.host,
-          )
-        : null}
+            groupHost,
+          )}
+          {createPortal(
+            // The row below the band is part of the window's drag region.
+            <TaskListLoneSectionNew buttonClassName="size-7 [-webkit-app-region:no-drag]" />,
+            plusHost,
+          )}
+        </>
+      ) : null}
     </div>
   );
 }
@@ -159,9 +193,8 @@ function titleBandContent(input: {
   readonly collapsed: boolean;
   readonly openTabRows: boolean;
   readonly toggle: ReactNode;
-  readonly fits: boolean;
-  readonly setRow: (element: HTMLDivElement | null) => void;
-  readonly setGap: (element: HTMLDivElement | null) => void;
+  readonly form: TopRowForm;
+  readonly bindRow: ElementBinding;
   readonly placeInBand: GroupPlacement;
 }): ReactNode {
   if (input.collapsed) return null;
@@ -169,9 +202,8 @@ function titleBandContent(input: {
   return (
     <TitleBandListControls
       toggle={input.toggle}
-      fits={input.fits}
-      setRow={input.setRow}
-      setGap={input.setGap}
+      form={input.form}
+      bindRow={input.bindRow}
       placeInBand={input.placeInBand}
     />
   );
@@ -181,9 +213,10 @@ function TaskListControls(props: {
   readonly collapsed: boolean;
   readonly ownsTitleBar: boolean;
   readonly toggle: ReactNode;
-  /** In the title band's case: whether the band holds both groups. */
-  readonly bandHoldsBoth: boolean;
-  readonly placeBelowBand: GroupPlacement;
+  /** In the title band's case: where the band put the switcher. */
+  readonly bandForm: TopRowForm;
+  readonly placeGroupBelowBand: GroupPlacement;
+  readonly placePlusBelowBand: GroupPlacement;
 }): ReactNode {
   if (props.collapsed) {
     return (
@@ -201,13 +234,24 @@ function TaskListControls(props: {
     );
   }
   if (props.ownsTitleBar) {
-    // While the band holds both groups nothing is below it; otherwise the
-    // band keeps the end group and the switcher is here.
-    return props.bandHoldsBoth ? null : (
-      <div className={SIDE_STRIP_INSET_CLASS}>
-        <BelowBandRow place={props.placeBelowBand} />
-      </div>
-    );
+    // While the band holds both groups nothing is below it. Otherwise the
+    // band keeps the end group, and the switcher's group is here, or only
+    // the lone section's "+" where the band has room for the switcher alone.
+    if (props.bandForm === "below" || props.bandForm === "split") {
+      return (
+        <div className={SIDE_STRIP_INSET_CLASS}>
+          <BelowBandRow
+            key={props.bandForm}
+            place={
+              props.bandForm === "below"
+                ? props.placeGroupBelowBand
+                : props.placePlusBelowBand
+            }
+          />
+        </div>
+      );
+    }
+    return null;
   }
   return (
     <div className={cn(SIDE_STRIP_INSET_CLASS, "pt-2")}>
@@ -308,22 +352,39 @@ function sideFixedRows(props: SideStripTopBlockProps): ReactNode {
  */
 function ListControls(props: { readonly toggle: ReactNode }): ReactNode {
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const { form, setRow, setEnd, setStart } = useTopRowFit(
+    PLAIN_ROW_MIN_GAP_PX,
+    null,
+  );
+  const bindRow = useCallback(
+    (element: HTMLDivElement | null) => {
+      rowRef.current = element;
+      setRow(element);
+    },
+    [setRow],
+  );
   return (
     <div
-      ref={rowRef}
+      ref={bindRow}
       data-testid="side-strip-list-controls"
       className="flex flex-wrap items-center gap-1"
     >
-      <ListStartControls rowRef={rowRef} groupRef={null} />
-      <ListEndControls toggle={props.toggle} />
+      <ListStartControls
+        rowRef={rowRef}
+        bindGroup={setStart}
+        form={form}
+        plus={<TaskListLoneSectionNew buttonClassName="size-7" />}
+      />
+      <ListEndControls toggle={props.toggle} bindGroup={setEnd} />
     </div>
   );
 }
 
 /**
  * The row below the title band that the band's first group lands in while
- * the band has no room for both groups. The row is what the filter's menu
- * spans.
+ * the band has no room for both groups, or the lone section's "+" alone, at
+ * its end, while the band has room for the switcher only. The row is what the
+ * filter's menu spans.
  */
 function BelowBandRow({
   place,
@@ -346,18 +407,29 @@ function BelowBandRow({
  * and gives way before it spills out of the list: the filter's label
  * truncates.
  */
-function ListStartControls(props: {
+function ListStartControls({
+  rowRef,
+  bindGroup,
+  form,
+  plus,
+}: {
   readonly rowRef: RefObject<HTMLDivElement | null>;
-  readonly groupRef: ((element: HTMLDivElement | null) => void) | null;
+  readonly bindGroup: ElementBinding;
+  readonly form: TopRowForm;
+  /** The lone section's "+", or its slot; `null` where it is in another row. */
+  readonly plus: ReactNode;
 }): ReactNode {
   return (
     <div
-      ref={props.groupRef ?? undefined}
+      ref={bindGroup}
       data-testid="side-strip-list-controls-start"
       className="flex min-w-0 items-center gap-1 [-webkit-app-region:no-drag] in-data-[switcher-alone]:flex-1"
     >
-      <TaskListEnvironmentSwitcher rowRef={props.rowRef} />
-      <TaskListLoneSectionNew buttonClassName="size-7" />
+      <TaskListEnvironmentSwitcher
+        rowRef={rowRef}
+        form={switcherFormOf(form)}
+      />
+      {plus}
     </div>
   );
 }
@@ -368,16 +440,23 @@ function ListStartControls(props: {
  * the narrowest list), the arrows keep a line of their own above the rest, so
  * nothing passes the list's edge and the toggle stays last.
  */
-function ListEndControls(props: { readonly toggle: ReactNode }): ReactNode {
+function ListEndControls({
+  toggle,
+  bindGroup,
+}: {
+  readonly toggle: ReactNode;
+  readonly bindGroup: ElementBinding;
+}): ReactNode {
   return (
     <div
+      ref={bindGroup}
       data-testid="side-strip-list-controls-end"
       className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 [-webkit-app-region:no-drag]"
     >
       <HistoryNavButtons />
       <div className="flex shrink-0 items-center gap-1">
         <BellAndHistory />
-        {props.toggle}
+        {toggle}
       </div>
     </div>
   );
@@ -405,41 +484,46 @@ function BellAndHistory(): ReactNode {
  * is the row below. The gap and the end group's controls are the same
  * elements either way, in the same document order; only `order` moves the
  * arrows after the gap, so the tab order stays the order on screen. The first
- * group is placed in its slot here ({@link useBandFirstGroup}).
+ * group is placed in its slot here ({@link useMovingGroup}).
  */
 function TitleBandListControls({
   toggle,
-  fits,
-  setRow,
-  setGap,
+  form,
+  bindRow,
   placeInBand,
 }: {
   readonly toggle: ReactNode;
-  readonly fits: boolean;
-  readonly setRow: (element: HTMLDivElement | null) => void;
-  readonly setGap: (element: HTMLDivElement | null) => void;
+  readonly form: TopRowForm;
+  readonly bindRow: ElementBinding;
   readonly placeInBand: GroupPlacement;
 }): ReactNode {
+  const fits = form !== "below";
   return (
     <div
-      ref={setRow}
+      ref={bindRow}
       data-testid="side-strip-title-band-controls"
       className="flex min-w-0 flex-1 items-center gap-1"
     >
       {fits ? <div ref={placeInBand} className="contents" /> : null}
-      <div className={cn("flex shrink-0", fits && "order-last")}>
+      <div
+        data-top-row-fixed
+        className={cn("flex shrink-0", fits && "order-last")}
+      >
         <HistoryNavButtons />
       </div>
       <div
-        ref={setGap}
         aria-hidden
         data-testid="side-strip-title-band-gap"
         className="min-w-0 flex-1"
       />
-      <div className={cn("flex shrink-0", fits && "order-last")}>
+      <div
+        data-top-row-fixed
+        className={cn("flex shrink-0", fits && "order-last")}
+      >
         <BellAndHistory />
       </div>
       <div
+        data-top-row-fixed
         className={cn(
           "flex shrink-0 items-center [-webkit-app-region:no-drag]",
           fits && "order-last",
@@ -451,58 +535,43 @@ function TitleBandListControls({
   );
 }
 
-/** Places the band's first group in a row; its cleanup runs as the row goes. */
+/** Places a moving group in a row; its cleanup runs as the row goes. */
 type GroupPlacement = (
   element: HTMLDivElement | null,
 ) => (() => void) | undefined;
 
-interface BandFirstGroup {
+interface MovingGroup {
   /** What the group renders into, through a portal: moved, never re-created. */
   readonly host: HTMLDivElement;
   /** The row the group is in now, which the filter's menu spans. */
   readonly menuRow: RefObject<HTMLDivElement | null>;
-  /** The band's slot for the group; the band's row is the row it spans. */
+  /** A slot in a row; the slot's parent is the row it spans. */
   readonly placeInBand: GroupPlacement;
   /** The row below the band. */
   readonly placeBelow: GroupPlacement;
 }
 
 /**
- * The title band's first group (the environment filter) as one element for
- * the band's whole life, moved between the band and the row below it as the
- * band stops or starts holding both groups. It is never re-created, so the
- * filter's open menu stays open. Taking the element out of the document drops
- * its focus, so the filter, focused as it left a row, is focused again where
- * it lands.
+ * One of the title band's moving groups as one element for the band's whole
+ * life, moved between the band and the row below it as the band's room
+ * changes: the environment filter's group, and the lone section's "+", which
+ * is in that group or, where the band has room for the filter only, alone
+ * below. It is never re-created, so the filter's open menu stays open;
+ * {@link useTopRowFit} keeps the focus a move drops.
  */
-function useBandFirstGroup(): BandFirstGroup {
+function useMovingGroup(): MovingGroup {
   const [host] = useState(() => {
     const element = document.createElement("div");
     element.className = "contents";
     return element;
   });
   const menuRow = useRef<HTMLDivElement | null>(null);
-  const focusOnArrival = useRef<HTMLElement | null>(null);
   const place = useCallback(
     (target: HTMLDivElement, row: HTMLDivElement): (() => void) => {
       menuRow.current = row;
       if (host.parentElement !== target) target.append(host);
-      const focused = focusOnArrival.current;
-      focusOnArrival.current = null;
-      if (
-        focused !== null &&
-        host.contains(focused) &&
-        document.activeElement !== focused
-      ) {
-        focused.focus({ preventScroll: true });
-      }
-      // Runs as the row leaves, before it is taken out of the document.
+      // Runs as the row leaves.
       return () => {
-        const active = document.activeElement;
-        focusOnArrival.current =
-          active instanceof HTMLElement && host.contains(active)
-            ? active
-            : null;
         if (menuRow.current === row) menuRow.current = null;
       };
     },
@@ -526,72 +595,205 @@ function useBandFirstGroup(): BandFirstGroup {
 /** The room the band keeps free to drag the window by, beside its controls. */
 const TITLE_BAND_MIN_DRAG_PX = 24;
 
-interface TitleBandControls {
-  /** Whether the band holds both groups. */
-  readonly fits: boolean;
-  readonly setRow: (element: HTMLDivElement | null) => void;
-  readonly setGap: (element: HTMLDivElement | null) => void;
-  readonly setStart: (element: HTMLDivElement | null) => void;
+/**
+ * The room the plain row keeps between the switcher's group and the arrows,
+ * so the two read as two groups.
+ */
+const PLAIN_ROW_MIN_GAP_PX = 8;
+
+/**
+ * A form that needs more room than the one drawn takes over only with this
+ * much to spare, so a width at a crossing, or a size that settles a fraction
+ * of a pixel either way, never flips the row back and forth. The title band's
+ * floor (`SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS`) includes it.
+ */
+const TOP_ROW_HYSTERESIS_PX = 2;
+
+/**
+ * Where the switcher is: in the list's top row as the icon, with the lone
+ * section's "+" beside it (`icon`); in the title band as the icon with the
+ * "+" alone in the row below (`split`); or `below` it, boxed: the row below
+ * the title band, or the first line of a row whose end group wrapped onto
+ * the next.
+ */
+type TopRowForm = "icon" | "split" | "below";
+
+/** The forms, the roomier first. */
+const TOP_ROW_FORMS: ReadonlyArray<TopRowForm> = ["icon", "split", "below"];
+
+function switcherFormOf(form: TopRowForm): EnvironmentSwitcherForm {
+  return form === "below" ? "boxed" : "icon";
+}
+
+/** A callback ref that hands a measured element to its hook. */
+type ElementBinding = (element: HTMLDivElement | null) => void;
+
+interface TopRowFit {
+  readonly form: TopRowForm;
+  readonly setRow: ElementBinding;
+  /** The plain row's end group; the title band measures its fixed controls. */
+  readonly setEnd: ElementBinding;
+  readonly setStart: ElementBinding;
 }
 
 /**
- * Decides, from the width of the band's gap as the band and the first group
- * resize, whether the band holds both groups. Holding both, it keeps them
- * while the gap is at least the room to drag by: a first group that had to
- * give way leaves no gap, so a truncated label never counts as fitting.
- * Holding the end group alone, it takes the first group once the gap
- * has room for it, the flex gap beside it and the room to drag by.
+ * Decides, as the row and its controls resize (a drag, the interface type
+ * size, the window leaving or entering full screen), where the switcher goes:
+ * the icon in the top row, the lone section's "+" beside it when there is
+ * one; in the title band, the icon without the "+", which takes the row below
+ * (`split`); else the boxed switcher on a row of its own.
  *
- * Both tests measure the same width (the band's, less both groups, its gaps
- * and the room to drag by), so each width has one answer and the layout never
- * flips between the two.
+ * The room is what the row leaves once its fixed controls are drawn: the
+ * band's width less the arrows, the bell and History, the toggle and the gaps
+ * between them, or the plain row's width less its end group. It does not
+ * depend on where the switcher is, and every width in it is read afresh on
+ * each pass, so each size has one answer. The icon is counted at its widest
+ * (with a count), so ticking an environment never moves it. A roomier form
+ * takes over only with {@link TOP_ROW_HYSTERESIS_PX} to spare.
+ *
+ * Moving the groups between rows takes their elements out of the document,
+ * which drops focus: the control focused as the form changes is focused again
+ * once every group has landed.
+ *
+ * `plusHost` holds the band's "+" wherever it is placed; the plain row's
+ * (`null`) is in the switcher's group.
  */
-function useTitleBandFit(): TitleBandControls {
+function useTopRowFit(
+  reservePx: number,
+  plusHost: HTMLDivElement | null,
+): TopRowFit {
   const [row, setRow] = useState<HTMLDivElement | null>(null);
-  const [gap, setGap] = useState<HTMLDivElement | null>(null);
+  const [end, setEnd] = useState<HTMLDivElement | null>(null);
   const [start, setStart] = useState<HTMLDivElement | null>(null);
-  const [fits, setFits] = useState(true);
+  const [form, setForm] = useState<TopRowForm>("icon");
+  const drawnForm = useRef<TopRowForm>("icon");
+  const focusToKeep = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    if (row === null || gap === null || start === null) return;
+    drawnForm.current = form;
+    const focused = focusToKeep.current;
+    focusToKeep.current = null;
+    if (
+      focused !== null &&
+      focused.isConnected &&
+      document.activeElement !== focused
+    ) {
+      focused.focus({ preventScroll: true });
+    }
+  }, [form]);
+  useLayoutEffect(() => {
+    if (row === null || start === null) return;
+    const plusArea = plusHost ?? start;
+    const plusOf = (): Element | null =>
+      plusArea.querySelector(`[data-testid="${LONE_PLUS_TEST_ID}"]`);
     const measure = (): void => {
-      // The group is between the band and the row below: it is measured
-      // once it lands.
+      // A group between the band and the row below is measured once it
+      // lands.
       if (!start.isConnected) return;
-      const free = gap.getBoundingClientRect().width;
-      const flexGap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
-      const needed = fits
-        ? TITLE_BAND_MIN_DRAG_PX
-        : contentWidthOf(start) + flexGap + TITLE_BAND_MIN_DRAG_PX;
-      setFits(free >= needed);
+      const flexGap = columnGapOf(row);
+      const room =
+        end === null ? bandRoomOf(row, flexGap) : plainRoomOf(row, end);
+      const plusWidth = plusOf()?.getBoundingClientRect().width ?? 0;
+      const beside = plusWidth > 0 ? columnGapOf(start) + plusWidth : 0;
+      const icon = ENVIRONMENT_SWITCHER_ICON_MAX_REM * rootFontPx();
+      const needed: Readonly<Record<TopRowForm, number>> = {
+        icon: icon + beside + flexGap + reservePx,
+        // Only the band splits, and only a group with a "+" to put below.
+        split:
+          end === null && beside > 0
+            ? icon + flexGap + reservePx
+            : Number.POSITIVE_INFINITY,
+        below: Number.NEGATIVE_INFINITY,
+      };
+      const drawn = TOP_ROW_FORMS.indexOf(drawnForm.current);
+      const next =
+        TOP_ROW_FORMS.find((candidate, index) => {
+          const spare = index < drawn ? TOP_ROW_HYSTERESIS_PX : 0;
+          // A hundredth of a pixel for rounding: at the band's floor the
+          // icon fills the room exactly.
+          return room + 0.01 >= needed[candidate] + spare;
+        }) ?? "below";
+      if (next === drawnForm.current) return;
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        (start.contains(active) || plusArea.contains(active))
+      ) {
+        focusToKeep.current = active;
+      }
+      drawnForm.current = next;
+      setForm(next);
     };
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(row);
-    observer.observe(gap);
-    observer.observe(start);
-    // The group spans the row below the band, so its own box does not
-    // change as its controls do.
-    for (const child of start.children) observer.observe(child);
-    return () => {
-      observer.disconnect();
+    const resizes = new ResizeObserver(measure);
+    const observeAll = (): void => {
+      resizes.disconnect();
+      for (const element of [row, end, start, plusOf(), ...row.children]) {
+        if (element !== null) resizes.observe(element);
+      }
     };
-  }, [row, gap, start, fits]);
-  return { fits, setRow, setGap, setStart };
+    observeAll();
+    const changes = new MutationObserver(() => {
+      observeAll();
+      measure();
+    });
+    changes.observe(row, { childList: true });
+    changes.observe(plusArea, { childList: true, subtree: true });
+    return () => {
+      resizes.disconnect();
+      changes.disconnect();
+    };
+  }, [row, end, start, plusHost, reservePx]);
+  return { form, setRow, setEnd, setStart };
+}
+
+/** The lone section's "+" slot ({@link TaskListLoneSectionNew}). */
+const LONE_PLUS_TEST_ID = "task-list-switcher-row-new";
+
+/**
+ * The band's room for the switcher's group and the gap to drag by: its width
+ * less its fixed controls (`data-top-row-fixed`) and the gaps the gap and
+ * they keep between them.
+ */
+function bandRoomOf(row: HTMLElement, flexGap: number): number {
+  const fixed = Array.from(
+    row.querySelectorAll(":scope > [data-top-row-fixed]"),
+    (control) => control.getBoundingClientRect().width,
+  );
+  return (
+    row.getBoundingClientRect().width -
+    fixed.reduce((sum, width) => sum + width, 0) -
+    flexGap * fixed.length
+  );
+}
+
+/** The plain row's room for the switcher's group: its width less the end group. */
+function plainRoomOf(row: HTMLElement, end: HTMLElement): number {
+  return row.getBoundingClientRect().width - contentWidthOf(end);
+}
+
+function rootFontPx(): number {
+  return (
+    Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+  );
+}
+
+function columnGapOf(element: HTMLElement): number {
+  return Number.parseFloat(getComputedStyle(element).columnGap) || 0;
 }
 
 /**
- * The width a group's drawn controls take side by side with its gaps: its
- * own box is wider where it spans the row below the band.
+ * The width a group's drawn controls take side by side with its gaps, as if
+ * on one line: the end group wraps its arrows onto a line of their own where
+ * the row is narrow.
  */
 function contentWidthOf(group: HTMLElement): number {
   const widths = Array.from(
     group.children,
     (child) => child.getBoundingClientRect().width,
   ).filter((width) => width > 0);
-  const gap = Number.parseFloat(getComputedStyle(group).columnGap) || 0;
   return (
     widths.reduce((sum, width) => sum + width, 0) +
-    gap * Math.max(0, widths.length - 1)
+    columnGapOf(group) * Math.max(0, widths.length - 1)
   );
 }
 
