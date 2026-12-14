@@ -594,6 +594,52 @@ async function elapse(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms);
 }
 
+const POLL_MS = 50;
+const POLL_BUDGET_MS = 1_000;
+
+function windowFileChanges(): number {
+  return mains.reduce((sum, { disk }) => sum + disk.changeCount(), 0);
+}
+
+/**
+ * Every change main's readable window files were asked to hold has had its
+ * write. A file that could not be read is left to its own retry, which fake
+ * time drives.
+ */
+async function drainWindowFiles(): Promise<void> {
+  for (;;) {
+    const before = windowFileChanges();
+    await Promise.allSettled(
+      mains
+        .filter(({ disk }) => disk.loadedAuthoritatively())
+        .map(({ disk }) => disk.flush()),
+    );
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    if (windowFileChanges() === before) return;
+  }
+}
+
+/**
+ * Poll `check` on fake time, 50 ms a step for at most one second, the steps
+ * `vi.waitFor` takes; but each step waits for main's window-file writes
+ * instead of a wall-clock interval, so a slow disk neither spends a deadline
+ * nor runs out a real-time budget.
+ */
+async function eventually(check: () => void): Promise<void> {
+  for (let spent = POLL_MS; ; spent += POLL_MS) {
+    await elapse(POLL_MS);
+    await drainWindowFiles();
+    try {
+      check();
+      return;
+    } catch (error) {
+      if (spent >= POLL_BUDGET_MS) throw error;
+    }
+  }
+}
+
 /** A landing apply waits out its batch window, which only fake time ends here. */
 async function applyIncoming(
   target: SendWindow,
@@ -961,7 +1007,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     sender.bindMirror();
     sender.drive();
     await confirmDelivered(sender, DRAFT, ALICE);
-    await vi.waitFor(() => expect(host.deleteAttempts).toContain(DRAFT));
+    await eventually(() => expect(host.deleteAttempts).toContain(DRAFT));
     expect(main.view().deliveries).toMatchObject([{ draftId: DRAFT }]);
     window.localStorage.clear();
 
@@ -978,14 +1024,14 @@ describe("desktop landing receipts and imported handoffs", () => {
     after.bindMirror();
     after.drive();
     const attemptsBeforeRetry = host.deleteAttempts.length;
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(host.deleteAttempts.length).toBeGreaterThan(attemptsBeforeRetry),
     );
     expect(shownDrafts(after)).toEqual([]);
 
     host.deleteBlocked = false;
     await elapse(SETTLE_RETRY_MS);
-    await vi.waitFor(() => expect(relaunched.view().deliveries).toEqual([]));
+    await eventually(() => expect(relaunched.view().deliveries).toEqual([]));
     expect(host.rows.has(DRAFT)).toBe(false);
     // A stale listing may finish after the owning host acknowledged deletion.
     await applyIncoming(after, adoptedOffer(DRAFT, HOST));
@@ -1124,7 +1170,7 @@ describe("desktop landing receipts and imported handoffs", () => {
         await checkMatchingChat();
         return;
       }
-      await vi.waitFor(() => expect(sends.read(recordKey)).toBe("null"));
+      await eventually(() => expect(sends.read(recordKey)).toBe("null"));
       expect(host.asked).toEqual([epicId]);
       const restored = ["w1", "w2"].flatMap(
         (id) => main.windows.landingProjection(id).landingDrafts,
@@ -1175,7 +1221,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       }
 
       async function checkMatchingChat(): Promise<void> {
-        await vi.waitFor(() => {
+        await eventually(() => {
           const saved = sends.read(recordKey);
           expect(saved).toContain("legacy-message");
           expect(saved).not.toContain("importedPending");
@@ -1277,7 +1323,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     expect(sends.read(recordKey)).toContain("importedPending");
     hostClient.open();
 
-    await vi.waitFor(() => {
+    await eventually(() => {
       const saved = sends.read(recordKey);
       expect(saved).toContain("legacy-message");
       expect(saved).not.toContain("importedPending");
@@ -1299,7 +1345,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       sender.mirror.bindLandingAdoptionHost(HOST);
       try {
         await writeDraft(sender, DRAFT, "ship it");
-        await vi.waitFor(() =>
+        await eventually(() =>
           expect(host.upsertAttempts.has(DRAFT)).toBe(true),
         );
         sender.mirror.releaseDraftMirrorSession(HOST);
@@ -1313,7 +1359,7 @@ describe("desktop landing receipts and imported handoffs", () => {
         sender.driveWithRetractHosts([]);
         await landed(sender.drafts.flushLandingDraftProjection());
         if (overlap === "another draft") {
-          await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+          await eventually(() => expect(main.view().deliveries).toEqual([]));
           expect(host.deleteAttempts).toEqual([delivered]);
           expect(host.rows.has(DRAFT)).toBe(false);
           return;
@@ -1329,7 +1375,7 @@ describe("desktop landing receipts and imported handoffs", () => {
         expect(host.deleteAttempts).toEqual([]);
 
         reply.resolve();
-        await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+        await eventually(() => expect(main.view().deliveries).toEqual([]));
         expect(host.deleteAttempts).toEqual([DRAFT]);
         expect(host.rows.has(DRAFT)).toBe(false);
       } finally {
@@ -1350,7 +1396,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     await writeDraft(window, id, "ship it");
 
     try {
-      await vi.waitFor(() => expect(host.upsertAttempts.has(id)).toBe(true));
+      await eventually(() => expect(host.upsertAttempts.has(id)).toBe(true));
       expect(
         window.drafts.useLandingDraftStore
           .getState()
@@ -1363,7 +1409,7 @@ describe("desktop landing receipts and imported handoffs", () => {
 
       window.drafts.useLandingDraftStore.getState().deleteDraft(id);
       await landed(window.drafts.flushLandingDraftProjection());
-      await vi.waitFor(() =>
+      await eventually(() =>
         expect(main.view().deliveries).toMatchObject([
           {
             draftId: id,
@@ -1377,10 +1423,10 @@ describe("desktop landing receipts and imported handoffs", () => {
       expect(host.rows.has(id)).toBe(false);
 
       upsertAnswer.resolve(undefined);
-      await vi.waitFor(() => expect(host.rows.has(id)).toBe(true));
+      await eventually(() => expect(host.rows.has(id)).toBe(true));
       window.driveWithRetractHosts([]);
-      await vi.waitFor(() => expect(host.deleteAttempts).toEqual([id]));
-      await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+      await eventually(() => expect(host.deleteAttempts).toEqual([id]));
+      await eventually(() => expect(main.view().deliveries).toEqual([]));
       expect(host.rows.has(id)).toBe(false);
       expect(main.store.retiredState(id)).toBe("retired");
     } finally {
@@ -1450,7 +1496,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     host.rows.set(DRAFT, adoptedOffer(DRAFT, missing));
     await confirmDelivered(sender, DRAFT, ALICE);
     const stopDriver = sender.driveWithRetractHosts([]);
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(main.view().deliveries).toMatchObject([
         { draftId: DRAFT, final: true, deleteTarget: { hostId: missing } },
       ]),
@@ -1485,7 +1531,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     stopDriver();
     await publishFleet({ accountId: ALICE, complete: true, hostIds: [HOST] });
     const stopRouteDriver = sender.driveWithRetractHosts([]);
-    await vi.waitFor(() => expect(host.retractAttempts).toEqual([DRAFT]));
+    await eventually(() => expect(host.retractAttempts).toEqual([DRAFT]));
     firstRetractAnswer.resolve(undefined);
     await retractFailure.promise;
     host.onRetractFailure = null;
@@ -1498,7 +1544,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     retractReleases.push(() => retractAnswer.resolve(undefined));
     host.beforeRetract = retractAnswer.promise;
     await elapse(SETTLE_RETRY_MS);
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(host.retractAttempts).toEqual([DRAFT, DRAFT]),
     );
     expect(host.rows.has(DRAFT)).toBe(true);
@@ -1510,7 +1556,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       },
     ]);
     retractAnswer.resolve(undefined);
-    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    await eventually(() => expect(main.view().deliveries).toEqual([]));
     expect(host.retractAttempts).toEqual([DRAFT, DRAFT]);
     expect(host.rows.has(DRAFT)).toBe(false);
     const saved: unknown = JSON.parse(
@@ -1533,7 +1579,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     await applyIncoming(sender, adoptedOffer(localDraftId, HOST));
     await confirmDelivered(sender, localDraftId, ALICE);
     sender.driveWithRetractHosts([]);
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(main.view().deliveries).toMatchObject([
         {
           draftId: localDraftId,
@@ -1542,8 +1588,8 @@ describe("desktop landing receipts and imported handoffs", () => {
         },
       ]),
     );
-    await vi.waitFor(() => expect(host.deleteAttempts).toEqual([localDraftId]));
-    await vi.waitFor(() =>
+    await eventually(() => expect(host.deleteAttempts).toEqual([localDraftId]));
+    await eventually(() =>
       expect(host.retractAttempts).toContain(localDraftId),
     );
     expect(main.view().deliveries).toMatchObject([
@@ -1554,7 +1600,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       },
     ]);
     localRetractAnswer.resolve(undefined);
-    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    await eventually(() => expect(main.view().deliveries).toEqual([]));
   });
 
   it("retries a failed placement retract through the serving peer and waits for its answer", async () => {
@@ -1593,7 +1639,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     await confirmDelivered(sender, DRAFT, BOB);
     sender.driveWithRetractHosts([serving]);
 
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(main.view().deliveries).toMatchObject([
         {
           draftId: DRAFT,
@@ -1602,14 +1648,14 @@ describe("desktop landing receipts and imported handoffs", () => {
         },
       ]),
     );
-    await vi.waitFor(() => expect(placement.deleteAttempts).toEqual([DRAFT]));
-    await vi.waitFor(() => expect(placement.retractAttempts).toEqual([DRAFT]));
-    await vi.waitFor(() => expect(serving.retractAttempts).toEqual([DRAFT]));
+    await eventually(() => expect(placement.deleteAttempts).toEqual([DRAFT]));
+    await eventually(() => expect(placement.retractAttempts).toEqual([DRAFT]));
+    await eventually(() => expect(serving.retractAttempts).toEqual([DRAFT]));
     expect(main.view().deliveries).toHaveLength(1);
     expect(serving.rows.has(DRAFT)).toBe(true);
 
     servingAnswer.resolve(undefined);
-    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    await eventually(() => expect(main.view().deliveries).toEqual([]));
     expect(serving.rows.has(DRAFT)).toBe(false);
     expect(placement.retractAttempts).toEqual([DRAFT]);
     const saved: unknown = JSON.parse(
@@ -1669,7 +1715,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     await confirmDelivered(sender, DRAFT, BOB);
     sender.driveWithRetractHosts([serving]);
 
-    await vi.waitFor(() => expect(placement.retractAttempts).toEqual([DRAFT]));
+    await eventually(() => expect(placement.retractAttempts).toEqual([DRAFT]));
     expect(serving.retractAttempts).toEqual([]);
     const clear = await landed(
       main.service.clear({ requestId: "clear-during-retract" }),
@@ -1727,14 +1773,14 @@ describe("desktop landing receipts and imported handoffs", () => {
     await confirmDelivered(sender, DRAFT, BOB);
     sender.driveWithRetractHosts([serving]);
 
-    await vi.waitFor(() => expect(serving.retractAttempts).toEqual([DRAFT]));
+    await eventually(() => expect(serving.retractAttempts).toEqual([DRAFT]));
     expect(placement.deleteAttempts).toEqual([]);
     expect(placement.retractAttempts).toEqual([]);
     expect(main.view().deliveries).toHaveLength(1);
     expect(serving.rows.has(DRAFT)).toBe(true);
 
     servingAnswer.resolve(undefined);
-    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    await eventually(() => expect(main.view().deliveries).toEqual([]));
     expect(serving.rows.has(DRAFT)).toBe(false);
     expect(main.store.retiredState(DRAFT)).toBe("retired");
   });
@@ -1777,7 +1823,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     const stopAcknowledgmentDriver = window.drive();
 
     window.drafts.deleteLandingDraftOnHost(DRAFT, HOST);
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(main.view().deliveries).toMatchObject([
         {
           draftId: DRAFT,
@@ -1793,7 +1839,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     main.deliver("w2");
     sibling.refreshSends();
     sibling.drive();
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(main.view().deliveries).toMatchObject([{ final: true }]),
     );
     await elapse(1);
@@ -1809,13 +1855,13 @@ describe("desktop landing receipts and imported handoffs", () => {
       { final: true, deleteTarget: { hostId: HOST, retract: true } },
     ]);
     window.driveWithRetractHosts([driverHost]);
-    await vi.waitFor(() => expect(driverHost.retractAttempts).toEqual([DRAFT]));
+    await eventually(() => expect(driverHost.retractAttempts).toEqual([DRAFT]));
     expect(legacyHost.deleteAttempts).toEqual([]);
     expect(legacyHost.retractAttempts).toEqual([]);
     expect(main.view().deliveries).toHaveLength(1);
 
     retractAnswer.resolve(undefined);
-    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    await eventually(() => expect(main.view().deliveries).toEqual([]));
     expect(driverHost.rows.has(DRAFT)).toBe(false);
     expect(driverHost.retractAttempts).toEqual([DRAFT]);
   });
@@ -1901,7 +1947,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       }
       after.driveWithRetractHosts([]);
       if (hostClient !== undefined) {
-        await vi.waitFor(() =>
+        await eventually(() =>
           expect(relaunched.view().deliveries.every(({ final }) => final)).toBe(
             true,
           ),
@@ -1917,7 +1963,7 @@ describe("desktop landing receipts and imported handoffs", () => {
         await restoreIndex();
         await landed(relaunched.service.flush());
       }
-      await vi.waitFor(() => expect(relaunched.view().deliveries).toEqual([]));
+      await eventually(() => expect(relaunched.view().deliveries).toEqual([]));
       expect(host.deleteAttempts).toEqual(ids);
       expect(host.retractAttempts).toEqual(ids);
       expect(relaunched.view().retiredDraftIds).toEqual(ids);
@@ -2167,7 +2213,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     expect(host.rows.has(DRAFT)).toBe(true);
     reloaded.bindMirror();
     reloaded.driveWithRetractHosts([]);
-    await vi.waitFor(() => expect(host.rows.has(DRAFT)).toBe(false));
+    await eventually(() => expect(host.rows.has(DRAFT)).toBe(false));
     await applyIncoming(reloaded, offer);
     expect(shownDrafts(reloaded)).toEqual([]);
   });
@@ -2186,7 +2232,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     await landed(main.service.clear({ requestId: "clear-before-delete" }));
     sender.bindMirror();
     sender.drive();
-    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    await eventually(() => expect(main.view().deliveries).toEqual([]));
     expect([...host.rows.keys()]).toEqual([other]);
     expect(shownDrafts(sender)).toEqual([other]);
   });
@@ -2326,7 +2372,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     await rmdir(path);
     await rename(`${path}.saved`, path);
     main.clock.advance(1_000);
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(shownDrafts(window)).toEqual(
         expect.arrayContaining([DRAFT, fresh]),
       ),
@@ -2351,13 +2397,13 @@ describe("desktop landing receipts and imported handoffs", () => {
     host.rows.set(unsent, adoptedOffer(unsent, HOST));
     const window = await openWindow(main, { id: "w2", userId: ALICE, host });
     window.bindMirror();
-    await vi.waitFor(() => expect(host.listCalls).toBeGreaterThan(0));
+    await eventually(() => expect(host.listCalls).toBeGreaterThan(0));
     expect(shownDrafts(window)).toEqual([]);
 
     await rmdir(sendsFile);
     await rename(`${sendsFile}.saved`, sendsFile);
     main.clock.advance(1_000);
-    await vi.waitFor(() => expect(shownDrafts(window)).toEqual([unsent]));
+    await eventually(() => expect(shownDrafts(window)).toEqual([unsent]));
     expect(host.deleteAttempts).toEqual([]);
   });
 
@@ -2604,7 +2650,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     stops.push(() => setLandingPlacementHostReader(null));
     other.bindMirror();
     other.driveWithRetractHosts([]);
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(relaunched.view().retiredDraftIds).toEqual([DRAFT]),
     );
     expect(relaunched.view().deliveries).toHaveLength(1);
@@ -2637,7 +2683,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     expect(host.deleteAttempts).toEqual([]);
 
     main.closeWindow("w2");
-    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    await eventually(() => expect(main.view().deliveries).toEqual([]));
     expect(host.deleteAttempts).toEqual([DRAFT]);
   });
 
