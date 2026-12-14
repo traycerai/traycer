@@ -21,6 +21,7 @@ import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import { MobileTaskListDrawer } from "@/components/layout/shell/mobile-task-list-drawer";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -51,6 +52,10 @@ import type { TabRef } from "@/stores/tabs/types";
 import { seedPersonalTasks } from "./personal-tasks-seed";
 import { seedDraftsAndSystemTabs } from "./draft-tabs-seed";
 import { seedSideStripMarks } from "./side-tab-strip-seed";
+import {
+  PHONE_HISTORY_TASK_COUNT,
+  seedPhoneDrawerHistory,
+} from "./phone-drawer-history-seed";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
 import {
@@ -72,6 +77,15 @@ import "@/index.css";
  *
  * `window.__mobileTaskListDrawerProbe.setTheme` switches mode and palette
  * through the real settings store and theme applier.
+ *
+ * `?history=1` is a long-used phone instead (`seedPhoneDrawerHistory`): 175
+ * tasks in History, every one still an open tab, with pins, recent use, a
+ * draft and a working task; History answers its first page of 20.
+ * `?history=all` answers all 175 on that page, as the host's reads of each
+ * open task do for the open-tabs list.
+ *
+ * `?drawer=nav` renders the phone's drawer, `MobileNavDrawer`, in place of
+ * this one.
  *
  * `?home=1` turns Home on, which draws its fixed row under the drawer's top row.
  *
@@ -386,7 +400,15 @@ useLayoutStore.setState({
 if (params.get("home") === "1") {
   useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
 }
-seedTasks();
+const HISTORY_PARAM = params.get("history");
+if (HISTORY_PARAM === "1" || HISTORY_PARAM === "all") {
+  void seedPhoneDrawerHistory({
+    queryClient,
+    accountId: FIXTURE_ORGANIZATION_OWNER_ID,
+    hostIds: [LOCAL_HOST.hostId],
+    pageSize: HISTORY_PARAM === "all" ? PHONE_HISTORY_TASK_COUNT : 20,
+  });
+} else seedTasks();
 if (params.get("listing") === "1") {
   void seedPersonalTasks({
     queryClient,
@@ -447,7 +469,11 @@ export function Fixture(): ReactNode {
           mainTail={null}
           tail={null}
         />
-        <MobileTaskListDrawer />
+        {params.get("drawer") === "nav" ? (
+          <MobileNavDrawer />
+        ) : (
+          <MobileTaskListDrawer />
+        )}
       </RootDndProvider>
     </FixtureOrganizationContext>
   );
