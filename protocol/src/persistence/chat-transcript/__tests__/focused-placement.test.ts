@@ -12,6 +12,7 @@ import {
   resetBlockSeq,
   sendToPerson,
   text,
+  subagent,
   toolCall,
 } from "./support/focused-records";
 
@@ -81,6 +82,61 @@ describe("placeArtifactCards", () => {
       "tool-1",
       "html-create",
       "send-1",
+    ]);
+  });
+
+  it("anchors on a subagent's startedAt rather than its completion timestamp", () => {
+    const blocks = [
+      parseBlock(subagent({ blockId: "sub-1", startedAt: 1, timestamp: 20 })),
+      parseBlock(
+        sendToPerson({ blockId: "send-1", startedAt: 10, timestamp: 10 }),
+      ),
+      parseBlock(
+        artifactOperation({
+          blockId: "html-create",
+          kind: "html",
+          operation: "create",
+          timestamp: 4,
+        }),
+      ),
+    ];
+
+    expect(placeArtifactCards(blocks).map((block) => block.blockId)).toEqual([
+      "sub-1",
+      "html-create",
+      "send-1",
+    ]);
+  });
+
+  it("keeps two consecutive legacy sweep cards in their original order after closing text", () => {
+    const blocks = [
+      parseBlock(toolCall({ blockId: "tool-1", startedAt: 2, timestamp: 2 })),
+      parseBlock(
+        text({ blockId: "closing-text", text: "done", timestamp: 10 }),
+      ),
+      parseBlock(
+        artifactOperation({
+          blockId: "artifact-create-sweep:1",
+          kind: "html",
+          operation: "create",
+          timestamp: 15,
+        }),
+      ),
+      parseBlock(
+        artifactOperation({
+          blockId: "artifact-create-sweep:2",
+          kind: "html",
+          operation: "create",
+          timestamp: 16,
+        }),
+      ),
+    ];
+
+    expect(placeArtifactCards(blocks).map((block) => block.blockId)).toEqual([
+      "tool-1",
+      "artifact-create-sweep:1",
+      "artifact-create-sweep:2",
+      "closing-text",
     ]);
   });
 
