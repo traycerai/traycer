@@ -62,7 +62,7 @@ describe("a marked row and a legacy row in one window", () => {
     create.resolve();
     await Promise.all([...markedRuns(), ...legacyRuns()]);
 
-    expect(createsOf(row)).toHaveLength(1);
+    expect(createsOf(row).map((call) => call.issueGuarded)).toEqual([true]);
     expect(createChatCalls()).toHaveLength(2);
     expect(pendingDispatchInFlight(row.id)).toBe(false);
     expect(pendingDispatchInFlight(SEND_ID)).toBe(false);
