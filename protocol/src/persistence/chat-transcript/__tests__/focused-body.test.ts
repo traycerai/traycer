@@ -842,7 +842,7 @@ describe("focusedTurnBody envelope copies", () => {
     expect(profRec2.turnProfile?.labelSnapshot).toBe(
       profileLabelFromSnapshot({ profileId: null, labelSnapshot: null }),
     );
-    expect(profRec2.turnProfile?.labelSnapshot).toBe("Terminal account");
+    expect(profRec2.turnProfile?.labelSnapshot).toBe("Local sign-in");
   });
 
   function bubbleTurn(extra: Record<string, unknown>) {
