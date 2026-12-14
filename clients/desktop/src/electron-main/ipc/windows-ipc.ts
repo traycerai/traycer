@@ -352,7 +352,9 @@ async function openDraftInNewWindow(
     sourceWindowId,
     admissionId,
   );
-  if (!bound()) return refused;
+  // A marked request reaches its attempt first: a refusal before any
+  // transfer is attested only once no outstanding attempt shares its IDs.
+  if (marked === undefined && !bound()) return refused;
   const sourceRetired =
     bridge.perWindowState.landingDraftMoveAdmission(sourceWindowId, draftId) ===
     "retired";
@@ -409,7 +411,7 @@ async function openDraftInNewWindow(
       lifetime.abort();
   };
   try {
-    if (!current()) return refused;
+    if (!current()) return notTransferred;
     bridge.windowRegistry.on("change", windowChanged);
     const destinationWindowId = await bridge.windowRegistry.create({
       initialRoute: bridge.perWindowState.requiresLandingAdmission()
@@ -418,7 +420,7 @@ async function openDraftInNewWindow(
       beforeLoad: async (windowId) => {
         move.windowId = windowId;
         if (!current()) {
-          move.refusal = refused;
+          move.refusal = notTransferred;
           throw new Error("The source draft account changed");
         }
         if (
@@ -443,7 +445,7 @@ async function openDraftInNewWindow(
         if (transfer === null) {
           // Only an explicit null establishes that main declined the move.
           // An exception can follow publication before the transfer returns.
-          move.refusal = lifetime.signal.aborted ? refused : notTransferred;
+          move.refusal = notTransferred;
           throw new Error("The source draft is no longer open");
         }
         move.transfer = transfer;
@@ -453,10 +455,9 @@ async function openDraftInNewWindow(
     if (move.pending !== null) {
       move.transfer = await move.pending;
       if (move.transfer === null) {
-        // Closing the unused destination can itself abort the wait.
-        const answer = lifetime.signal.aborted ? refused : notTransferred;
+        // The wait resolves null only when it moved nothing.
         await closeWindowHoldingNoTabs(bridge, destinationWindowId);
-        return answer;
+        return notTransferred;
       }
       await move.transfer.accepted;
     }

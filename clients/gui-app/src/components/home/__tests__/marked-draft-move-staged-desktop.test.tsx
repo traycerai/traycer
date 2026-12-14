@@ -1,3 +1,5 @@
+// A refused move discards its staged image handoff database.
+import "fake-indexeddb/auto";
 import {
   landingMocks,
   setupLandingComposerActions,
@@ -215,6 +217,112 @@ describe("a marked draft move through the hook", () => {
       }
     },
   );
+
+  it("releases the stage when main refuses the move before any transfer, and Send and the next move proceed", async ({
+    signal,
+  }) => {
+    const at = guardPhases(signal);
+    landingMocks.imagePartition = SOURCE;
+    const bound = await openBoundLandingWindow(
+      signal,
+      ACCOUNT,
+      SOURCE,
+      null,
+      true,
+    );
+    const { desktop } = bound;
+    const owned = ownedBy(bound, signal);
+    try {
+      at("stage");
+      const { id } = await seedMarkedDraft(bound, owned);
+      const surfaceKey = landingDraftOwnSurfaceKey(id);
+      onTestFinished(() => useStagedSandboxStore.getState().clear(surfaceKey));
+      useStagedSandboxStore.getState().stage(surfaceKey, STAGED_NEW_TARGET);
+      const clientRequestId = useStagedSandboxStore
+        .getState()
+        .begin(surfaceKey, true, 1, false);
+      if (clientRequestId === null)
+        throw new Error("the stage has no create key");
+      const staged = readStagedSandbox(surfaceKey);
+      expect(staged).toMatchObject({
+        target: STAGED_NEW_TARGET,
+        clientRequestId,
+      });
+
+      const transport = attachMoves(bound, [
+        { window: DESTINATION, fails: false, holdAnswer: false },
+        { window: DESTINATION, fails: false, holdAnswer: false },
+      ]);
+      const refused = transport.attempts.at(0);
+      const moved = transport.attempts.at(1);
+      if (refused === undefined || moved === undefined)
+        throw new Error("missing planned move");
+      // The first request carries an admission main has already moved past,
+      // as when main renews it before this window hears: main refuses it
+      // before any transfer.
+      const bridge = windowsBridge(SOURCE, {
+        request: (draftId, admissionId, marked) =>
+          transport.request(
+            draftId,
+            transport.requests.length === 0 && admissionId !== undefined
+              ? admissionId + 1
+              : admissionId,
+            marked,
+          ),
+        finish: transport.finish,
+      });
+      const hook = renderHook(() => useDraftOpenInNewWindowFlow(bridge));
+      bound.beforeClose(() => hook.unmount());
+      const [refusedEnd, movedEnd] = watchMoveEnds();
+
+      at("refused move");
+      hook.result.current.requestOpenInNewWindow({ draftId: id });
+      await owned(refused.replied);
+      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(true);
+      refused.release();
+      await owned(refusedEnd);
+      expect(transport.requests).toHaveLength(1);
+      expect(
+        desktop.windowRegistry
+          .records()
+          .some(({ windowId }) => windowId === DESTINATION),
+      ).toBe(false);
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(readStagedSandbox(surfaceKey)).toBe(staged);
+      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
+      expect(rowsOf(id)).toHaveLength(1);
+
+      at("send begins");
+      expect(
+        useStagedSandboxStore.getState().begin(surfaceKey, false, 2, false),
+      ).toBe(clientRequestId);
+
+      at("next move");
+      desktop.hold(SOURCE);
+      hook.result.current.requestOpenInNewWindow({ draftId: id });
+      await owned(
+        Promise.race([
+          moved.accepted,
+          movedEnd.then(() => {
+            throw new Error("move ended before destination load");
+          }),
+        ]),
+      );
+      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(true);
+      act(() => desktop.deliver(SOURCE));
+      moved.release();
+      await owned(movedEnd);
+
+      at("moved");
+      expect(transport.requests).toHaveLength(2);
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+      expect(stagedSandboxMoveInFlight(surfaceKey)).toBe(false);
+      at("done");
+    } finally {
+      await bound.close(true);
+    }
+  });
 
   it("releases the stage when staging throws before the request, and Send and the next move proceed", async ({
     signal,
