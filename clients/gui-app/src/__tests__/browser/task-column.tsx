@@ -61,7 +61,7 @@ import "@/index.css";
 /**
  * THE TASK'S DESKTOP COLUMN, in real Chrome.
  *
- * The real `EpicSidebarColumn` (side "left", the default width) beside an
+ * The real `EpicSidebarColumn` (side "left" unless `side=right`, the default width) beside an
  * empty main area, inside the real `RootDndProvider`, over a task of one bot
  * ("Release helper"), two artifacts and one running terminal.
  * `window.__taskColumnProbe` collapses and expands the column, reads which
@@ -103,6 +103,8 @@ if (PAGE_PARAMS.get("theme") === "dark") {
 if (PAGE_PARAMS.get("dir") === "rtl") {
   document.documentElement.dir = "rtl";
 }
+/** `side=right` puts the column at the window's right edge, after the main area. */
+const COLUMN_SIDE = PAGE_PARAMS.get("side") === "right" ? "right" : "left";
 useAuthStore.setState({
   status: "signed-in",
   contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
@@ -519,8 +521,17 @@ export function Column(): ReactNode {
   return (
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
-        <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
-        <main data-testid="task-column-main" className="min-w-0 flex-1" />
+        {COLUMN_SIDE === "right" ? (
+          <main data-testid="task-column-main" className="min-w-0 flex-1" />
+        ) : null}
+        <EpicSidebarColumn
+          epicId={EPIC_ID}
+          tabId={VIEW_TAB_ID}
+          side={COLUMN_SIDE}
+        />
+        {COLUMN_SIDE === "left" ? (
+          <main data-testid="task-column-main" className="min-w-0 flex-1" />
+        ) : null}
       </RootDndProvider>
     </div>
   );
