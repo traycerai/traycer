@@ -17,6 +17,7 @@ import { readDraftBlobsForRecovery } from "@/lib/drafts/draft-blob-transport";
 import { startImageRestore } from "@/lib/composer/landing-image-store";
 import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import type { ClosedHeaderTab } from "./history";
 
 /** Keep future live-byte accounting consistent with the bytes actually read. */
@@ -51,7 +52,12 @@ export async function prepareSavedDraft(
     const admission = landingDraftAdmission(item.draftId);
     if (admission === "unavailable")
       throw new Error("The saved draft is temporarily unavailable.");
-    return admission === "allowed";
+    // A Send that consumed this draft holds its message in main's durable
+    // pending record until the source is retired or the message given back.
+    const heldBySend = Object.values(
+      usePendingSandboxSendStore.getState().sends,
+    ).some((send) => send.landingSource?.draftId === item.draftId);
+    return admission === "allowed" && !heldBySend;
   };
   if (!canRestore()) return false;
   if (
