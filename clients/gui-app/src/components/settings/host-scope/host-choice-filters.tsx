@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -7,7 +7,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { HostChoice, HostTypeFilter } from "./host-choice-model";
+import {
+  distinctHostCaptions,
+  type HostChoice,
+  type HostTypeFilter,
+} from "./host-choice-model";
 import { HOST_SWITCHER_LIST_ATTRIBUTE } from "./host-switcher-portal";
 
 const TYPE_LABELS = {
@@ -18,6 +22,38 @@ const TYPE_LABELS = {
   "agent-sandboxes": "Agent sandboxes",
 } as const;
 
+const ALL_OWNERS = "All owners";
+
+function ownerOptions(choices: readonly HostChoice[]) {
+  const owners = new Map(choices.map((row) => [row.ownerKey, row.ownerLabel]));
+  const sorted = [...owners].sort(
+    ([aKey, a], [bKey, b]) => a.localeCompare(b) || aKey.localeCompare(bKey),
+  );
+  const captions = new Map(sorted);
+  for (const [label, group] of Map.groupBy(sorted, ([, text]) => text)) {
+    if (group.length === 1) continue;
+    for (const [index, [key]] of group.entries()) {
+      const uniqueHost = choices.find(
+        (row) =>
+          row.ownerKey === key &&
+          !choices.some(
+            (other) =>
+              other.ownerKey !== key &&
+              other.ownerLabel === label &&
+              other.name === row.name,
+          ),
+      );
+      captions.set(
+        key,
+        uniqueHost
+          ? `${label} · ${uniqueHost.name}`
+          : `${label} (${index + 1})`,
+      );
+    }
+  }
+  return [...distinctHostCaptions(captions, [ALL_OWNERS])];
+}
+
 export function HostChoiceFilters(props: {
   readonly choices: readonly HostChoice[];
   readonly filter: HostTypeFilter;
@@ -26,13 +62,7 @@ export function HostChoiceFilters(props: {
   readonly onOwner: (key: string | null) => void;
   readonly countLabel: string;
 }): ReactNode {
-  const owners = new Map(
-    props.choices.map((row) => [row.ownerKey, row.ownerLabel]),
-  );
-  const ownerOptions = [...owners].sort(
-    ([aKey, a], [bKey, b]) => a.localeCompare(b) || aKey.localeCompare(bKey),
-  );
-  const ownerGroups = Map.groupBy(ownerOptions, ([, label]) => label);
+  const options = useMemo(() => ownerOptions(props.choices), [props.choices]);
   const types: HostTypeFilter[] = ["all", "computers", "sandboxes", "offline"];
   if (
     props.filter === "agent-sandboxes" ||
@@ -62,7 +92,7 @@ export function HostChoiceFilters(props: {
       </div>
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-ui-xs text-muted-foreground">
         <span role="status">{props.countLabel}</span>
-        {owners.size > 1 || props.ownerKey !== null ? (
+        {options.length > 1 || props.ownerKey !== null ? (
           <Select
             value={props.ownerKey === null ? "all" : `owner:${props.ownerKey}`}
             onValueChange={(value) =>
@@ -77,31 +107,12 @@ export function HostChoiceFilters(props: {
               <SelectValue placeholder="Choose owner" />
             </SelectTrigger>
             <SelectContent {...{ [HOST_SWITCHER_LIST_ATTRIBUTE]: "true" }}>
-              <SelectItem value="all">All owners</SelectItem>
-              {ownerOptions.map(([key, label]) => {
-                const group = ownerGroups.get(label);
-                let text = label;
-                if (group && group.length > 1) {
-                  const uniqueHost = props.choices.find(
-                    (row) =>
-                      row.ownerKey === key &&
-                      !props.choices.some(
-                        (other) =>
-                          other.ownerKey !== key &&
-                          other.ownerLabel === label &&
-                          other.name === row.name,
-                      ),
-                  );
-                  text = uniqueHost
-                    ? `${label} · ${uniqueHost.name}`
-                    : `${label} (${group.findIndex(([id]) => id === key) + 1})`;
-                }
-                return (
-                  <SelectItem key={key} value={`owner:${key}`}>
-                    {text}
-                  </SelectItem>
-                );
-              })}
+              <SelectItem value="all">{ALL_OWNERS}</SelectItem>
+              {options.map(([key, text]) => (
+                <SelectItem key={key} value={`owner:${key}`}>
+                  {text}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         ) : null}

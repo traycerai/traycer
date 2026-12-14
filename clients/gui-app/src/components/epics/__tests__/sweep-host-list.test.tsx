@@ -185,7 +185,7 @@ describe("Sweep host list", () => {
     );
   });
 
-  it("reuses the open census count and reads other counts only after a positive intersection", () => {
+  it("reuses the open census and mounts other counts only while the row is visible", () => {
     state.listingByHost = {
       laptop: {
         isSuccess: true,
@@ -211,11 +211,11 @@ describe("Sweep host list", () => {
       within(option("laptop")).getByTestId("sweep-host-count").textContent,
     ).toBe("2 worktrees");
 
-    intersect(option("studio"), true, 0);
-    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
     intersect(option("studio"), false, 1);
     expect(state.listingReads.some((read) => read.enabled)).toBe(false);
-    intersect(option("studio"), true, 0.25);
+    intersect(option("studio"), true, 0.0005);
+    expect(state.listingReads.some((read) => read.enabled)).toBe(false);
+    intersect(option("studio"), true, 0.001);
 
     expect(state.listingReads.filter((read) => read.enabled)).toEqual([
       { hostId: "studio", enabled: true },
@@ -223,6 +223,11 @@ describe("Sweep host list", () => {
     expect(
       within(option("studio")).getByTestId("sweep-host-count").textContent,
     ).toBe("3 worktrees");
+
+    intersect(option("studio"), true, 0);
+    expect(
+      within(option("studio")).queryByTestId("sweep-host-count"),
+    ).toBeNull();
   });
 
   it("does not read counts for sleeping, non-dialable, refused, or undisplayed hosts", () => {

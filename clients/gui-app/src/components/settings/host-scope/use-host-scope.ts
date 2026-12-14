@@ -488,7 +488,9 @@ function settingsMainOptions(input: {
     isLoading:
       options.isLoading ||
       input.membershipState === "loading" ||
-      (pendingHostId !== null && !input.entryFailed),
+      (pendingHostId !== null &&
+        !input.entryFailed &&
+        !input.membershipReadFailed),
     retryLists: input.retryLists,
   };
 }

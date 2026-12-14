@@ -433,6 +433,41 @@ describe("<HostSwitcher /> New sandbox action", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it("does not dispatch a shape press to a fallback configuration after its offer disappears", () => {
+    const defaults = composerMode({});
+    const personal = defaults.newRows[0];
+    const team = defaults.newRows[1];
+    const offered = composerMode({
+      newRows: [
+        { ...personal, configurationKey: "shape-a", label: "Shape A" },
+        { ...team, configurationKey: "shape-b", label: "Shape B" },
+      ],
+    });
+    const view = open({ hosts: [LAPTOP], composer: offered });
+    const shapeA = screen.getByRole("button", { name: "Shape of Shape A" });
+    fireEvent.pointerDown(shapeA, { pointerId: 1 });
+
+    view.rerender(
+      picker({
+        hosts: [LAPTOP],
+        composer: composerMode({
+          newRows: [{ ...team, configurationKey: "shape-b", label: "Shape B" }],
+        }),
+      }),
+    );
+    const shapeB = screen.getByRole("button", { name: "Shape of Shape B" });
+    expect(shapeB).not.toBe(shapeA);
+    expect(shapeA.isConnected).toBe(false);
+    fireEvent.click(shapeA, { detail: 1 });
+    expect(onOpenShape).not.toHaveBeenCalled();
+    expect(onPickNew).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.click(shapeB);
+    expect(onOpenShape).toHaveBeenCalledWith("shape-b");
+    expect(onPickNew).not.toHaveBeenCalled();
+  });
+
   it("keeps the staged shape control disabled while a sandbox is being created", () => {
     const staged = composerMode({
       stagedConfigurationKey: "personal",

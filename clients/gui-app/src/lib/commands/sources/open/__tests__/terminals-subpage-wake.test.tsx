@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
 import { OpenerRowsProvider } from "@/components/command-palette/opener-rows";
 import { OpenerRootSearchView } from "@/components/command-palette/palette-cmdk";
 import { usePaletteController } from "@/components/command-palette/palette-cmdk-controller";
@@ -17,7 +24,7 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { openSource } from "@/lib/commands/sources/open.source";
 import type { CommandContext } from "@/lib/commands/types";
-import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import { wakeSandboxOnPickWithOutcome } from "@/lib/sandboxes/sandbox-wake";
 
 const ctx: CommandContext = {
   pathname: "/",
@@ -68,13 +75,18 @@ const offered = [
 ];
 let live: readonly HostScopeOption[];
 const close = vi.fn();
+const workspaceReads = new Set<string>();
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.mocked(wakeSandboxOnPickWithOutcome).mockReset();
+  close.mockClear();
+  workspaceReads.clear();
   live = offered;
 });
 afterEach(cleanup);
 
-vi.mock("@/lib/sandboxes/sandbox-wake", () => ({ wakeSandboxOnPick: vi.fn() }));
+vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
+  wakeSandboxOnPickWithOutcome: vi.fn(),
+}));
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () =>
     hostOptionsFixture({ hosts: offered, readHosts: () => live }),
@@ -112,12 +124,16 @@ vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
   }: {
     client: { hostId: string };
     enabled: boolean;
-  }) => ({
-    isPending: !enabled,
-    isError: false,
-    isFetching: false,
-    data: { rows: [], folderlessCwd: `/work/${client.hostId}` },
-  }),
+  }) => {
+    if (enabled) workspaceReads.add(client.hostId);
+    // A disabled observer may still have a cached directory.
+    return {
+      isPending: false,
+      isError: false,
+      isFetching: false,
+      data: { rows: [], folderlessCwd: `/work/${client.hostId}` },
+    };
+  },
 }));
 
 function Search({ query }: { query: string }) {
@@ -145,26 +161,62 @@ function Search({ query }: { query: string }) {
   );
 }
 
-it("indexes sleeping hosts without waking them and opens folders only for the chosen offer", () => {
+it("indexes sleeping hosts without waking them and waits for the chosen host to be awake before reading folders", async () => {
+  const pending = Promise.withResolvers<SandboxWakeOutcome | null>();
+  vi.mocked(wakeSandboxOnPickWithOutcome).mockReturnValueOnce(pending.promise);
   const view = render(<Search query="unrelated" />);
-  expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+  expect(wakeSandboxOnPickWithOutcome).not.toHaveBeenCalled();
   view.rerender(<Search query="terminal" />);
   const beta = screen.getByRole("option", { name: /Wake Beta/ });
   expect(beta.textContent).toContain(
     "Wakes on selection · $0.12 an hour while awake · uses Acme's credits",
   );
   expect(screen.queryByRole("option", { name: /\/work\/Beta/ })).toBeNull();
-  expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+  expect(wakeSandboxOnPickWithOutcome).not.toHaveBeenCalled();
 
   fireEvent.click(beta);
 
-  expect(wakeSandboxOnPick).toHaveBeenCalledExactlyOnceWith(
+  const waking = screen.getByRole("option", { name: /Wake Beta/ });
+  expect(waking.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(waking);
+  expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledExactlyOnceWith(
     offered[1],
     "open-terminal",
   );
+  expect([...workspaceReads]).toEqual(["home"]);
+  expect(screen.queryByRole("option", { name: /\/work\/Beta/ })).toBeNull();
+
+  await act(async () => {
+    pending.resolve({ kind: "awake" });
+    await pending.promise;
+  });
+
+  expect([...workspaceReads]).toEqual(["home", "Beta"]);
   expect(screen.getByRole("option", { name: /\/work\/Beta/ })).toBeTruthy();
   expect(screen.getByRole("option", { name: /Wake Alpha/ })).toBeTruthy();
   expect(close).not.toHaveBeenCalled();
+});
+
+it("keeps a refused wake retryable on the same page without exposing cached folders", async () => {
+  render(<Search query="Alpha" />);
+  async function pick(outcome: SandboxWakeOutcome) {
+    const wake = Promise.resolve(outcome);
+    vi.mocked(wakeSandboxOnPickWithOutcome).mockReturnValueOnce(wake);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option", { name: /Wake Alpha/ }));
+      await wake;
+    });
+  }
+
+  await pick({ kind: "credit-gate", shortfallMc: 120, burnMcPerHour: 120 });
+
+  expect(workspaceReads.has("Alpha")).toBe(false);
+  expect(screen.queryByRole("option", { name: /\/work\/Alpha/ })).toBeNull();
+  expect(close).not.toHaveBeenCalled();
+  await pick({ kind: "awake" });
+
+  expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("option", { name: /\/work\/Alpha/ })).toBeTruthy();
 });
 
 it.each([
@@ -182,7 +234,7 @@ it.each([
     const row = screen.getByRole("option", { name: /Wake Alpha/ });
     live = current;
     fireEvent.click(row);
-    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(wakeSandboxOnPickWithOutcome).not.toHaveBeenCalled();
     expect(screen.queryByRole("option", { name: /\/work\/Alpha/ })).toBeNull();
   },
 );

@@ -23,6 +23,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   EnvironmentHostBinding,
+  EnvironmentHostRecordV12,
   EnvironmentMembersResponseV12,
 } from "@traycer/protocol/host/environment/contracts";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
@@ -297,25 +298,22 @@ describe("team pages on a build with a server pool", () => {
     }
   });
 
-  it("reads the host reports from the pool", async () => {
+  it("keeps a pool host eligible across a report timestamp change and refuses its withdrawal", async () => {
     const reportedHostId = "team-computer";
+    const reportedHost: EnvironmentHostRecordV12 = {
+      hostId: reportedHostId,
+      hostLabel: "Team computer",
+      hostPlatform: "linux",
+      enrolledByUserId: "viewer",
+      kind: "personal",
+      boundAt: 1,
+      reachable: true,
+      lastReportedAt: 1,
+      applied: [],
+      hasLocalRow: null,
+    };
     const harness = mountTeamPageOnPoolBuild(poolSource("editor"), {
-      "environment.host.list": () => ({
-        hosts: [
-          {
-            hostId: reportedHostId,
-            hostLabel: "Team computer",
-            hostPlatform: "linux",
-            enrolledByUserId: "viewer",
-            kind: "personal",
-            boundAt: 1,
-            reachable: true,
-            lastReportedAt: 1,
-            applied: [],
-            hasLocalRow: null,
-          },
-        ],
-      }),
+      "environment.host.list": () => ({ hosts: [reportedHost] }),
     });
     const { result } = renderHook(
       () =>
@@ -341,6 +339,14 @@ describe("team pages on a build with a server pool", () => {
     if (hash === null) throw new Error("the pool read has no cache entry");
     const query = harness.queryClient.getQueryCache().get(hash);
     if (query === undefined) throw new Error("the pool read was not cached");
+    act(() => {
+      harness.queryClient.setQueryData(query.queryKey, {
+        hosts: [{ ...reportedHost, lastReportedAt: 2 }],
+      });
+      expect(result.current.membership.isMemberAtDispatch(reportedHostId)).toBe(
+        true,
+      );
+    });
     act(() => {
       harness.queryClient.setQueryData(query.queryKey, { hosts: [] });
       expect(result.current.membership.isMemberAtDispatch(reportedHostId)).toBe(

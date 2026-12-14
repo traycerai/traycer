@@ -14,14 +14,22 @@ export function installSweepRowObserver(): IntersectSweepRow {
     readonly root = null;
     readonly rootMargin = "0px";
     readonly scrollMargin = "0px";
-    readonly thresholds = [0];
-    readonly targets = new Set<Element>();
+    readonly thresholds: readonly number[];
+    readonly targets = new Map<
+      Element,
+      { isIntersecting: boolean; thresholdIndex: number } | null
+    >();
 
-    constructor(readonly callback: IntersectionObserverCallback) {
+    constructor(
+      readonly callback: IntersectionObserverCallback,
+      options: IntersectionObserverInit | undefined,
+    ) {
+      const threshold = options?.threshold ?? 0;
+      this.thresholds = typeof threshold === "number" ? [threshold] : threshold;
       observers.add(this);
     }
     observe(target: Element): void {
-      this.targets.add(target);
+      if (!this.targets.has(target)) this.targets.set(target, null);
     }
     unobserve(target: Element): void {
       this.targets.delete(target);
@@ -36,8 +44,20 @@ export function installSweepRowObserver(): IntersectSweepRow {
   vi.stubGlobal("IntersectionObserver", SweepRowObserver);
   return (row, isIntersecting, intersectionRatio) => {
     for (const observer of observers) {
-      const target = [...observer.targets].find((node) => row.contains(node));
+      const target = [...observer.targets.keys()].find((node) =>
+        row.contains(node),
+      );
       if (!target) continue;
+      const previous = observer.targets.get(target);
+      const thresholdIndex = observer.thresholds.findIndex(
+        (value) => value > intersectionRatio,
+      );
+      if (
+        previous?.isIntersecting === isIntersecting &&
+        previous.thresholdIndex === thresholdIndex
+      )
+        return;
+      observer.targets.set(target, { isIntersecting, thresholdIndex });
       const rect = target.getBoundingClientRect();
       const entry: IntersectionObserverEntry = {
         target,

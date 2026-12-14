@@ -69,6 +69,7 @@ import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   startSandboxWake,
   wakeSandboxOnPick,
+  wakeSandboxOnPickWithOutcome,
 } from "@/lib/sandboxes/sandbox-wake";
 import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -239,6 +240,7 @@ beforeEach(() => {
   mocks.toastError.mockClear();
 });
 afterEach(() => {
+  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   queryClient.clear();
   vi.useRealTimers();
 });
@@ -559,10 +561,12 @@ describe("wakeSandboxOnPick", () => {
   it("does nothing, and says nothing, for a wake with no host binding", async () => {
     mocks.binding = null;
 
-    wakeSandboxOnPick(sandboxOption("suspended", false), null);
-    // Synchronous: no mutation was ever created.
+    const wake = wakeSandboxOnPickWithOutcome(
+      sandboxOption("suspended", false),
+      "open-terminal",
+    );
     expect(wakeMutations()).toBe(0);
-    await settleWake();
+    expect(await wake).toBeNull();
 
     expect(mocks.toastError).not.toHaveBeenCalled();
     expect(mocks.toastWarning).not.toHaveBeenCalled();
@@ -689,10 +693,6 @@ describe("wakeSandboxOnPick", () => {
 });
 
 describe("wakeSandboxOnPick picker wake terms", () => {
-  afterEach(() => {
-    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
-  });
-
   it("refuses a verb when the list row no longer matches the pick's wake terms", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
@@ -717,9 +717,9 @@ describe("wakeSandboxOnPick picker wake terms", () => {
       }),
     );
 
-    wakeSandboxOnPick(pick, null);
-    await settleWake();
+    const outcome = await wakeSandboxOnPickWithOutcome(pick, "open-terminal");
 
+    expect(outcome?.kind).toBe("failed");
     expectWakeTermsRetry(binding);
   });
 
@@ -734,9 +734,13 @@ describe("wakeSandboxOnPick picker wake terms", () => {
     binding.directory.findById.mockReturnValue(entry);
     scriptListUntilVerb(binding, "suspended");
 
-    wakeSandboxOnPick(sandboxOptionWithEntry("suspended", false, entry), null);
+    const wake = wakeSandboxOnPickWithOutcome(
+      sandboxOptionWithEntry("suspended", false, entry),
+      "open-terminal",
+    );
     await settleWake();
 
+    expect(await wake).toEqual({ kind: "awake" });
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
@@ -930,7 +934,6 @@ describe("wakeSandboxOnPick across accounts", () => {
     // test through the module-level map of wakes in flight.
     await vi.advanceTimersByTimeAsync(300_000);
     invalidate.mockRestore();
-    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   });
 
   function expectNothingReported(binding: FakeSandboxBinding): void {

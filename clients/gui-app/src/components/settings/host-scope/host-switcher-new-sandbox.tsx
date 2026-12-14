@@ -99,6 +99,7 @@ export function HostSwitcherNewSandbox(props: {
           {picked ? <Check className="size-4 shrink-0" aria-hidden /> : null}
         </button>
         <Button
+          key={`shape-${offerKey}`}
           type="button"
           variant="ghost"
           size="icon-xs"

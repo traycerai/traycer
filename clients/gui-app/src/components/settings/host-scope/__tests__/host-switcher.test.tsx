@@ -152,6 +152,51 @@ function renderEmpty(props: {
   );
 }
 
+function openRemovedHostPicker(input: {
+  readonly isLoading: boolean;
+  readonly listsFailed: boolean;
+}): { readonly onAddHost: () => void; readonly onRetryLists: () => void } {
+  const onAddHost = vi.fn();
+  const onRetryLists = vi.fn();
+  const removedHost = hostScopeOptionFixture({
+    hostId: "removed-host",
+    name: "Old computer",
+    isLocalMachine: false,
+    isActive: false,
+    connectable: false,
+    health: {
+      state: "removed",
+      label: "Removed",
+      detail: "This host was removed from your account.",
+      tone: "idle",
+    },
+  });
+  render(
+    <HostSwitcher
+      hosts={[]}
+      selected={removedHost}
+      activeHostId={null}
+      onSelect={() => undefined}
+      action={{ kind: "add-host", onSelect: onAddHost }}
+      surface="rail"
+      intent="view"
+      consequence={null}
+      refusalByHostId={NO_HOST_OPTION_REFUSALS}
+      inertExceptHostId={null}
+      disabled={false}
+      isLoading={input.isLoading}
+      listsFailed={input.listsFailed}
+      accountHasHost={false}
+      onRetryLists={onRetryLists}
+      updateViewForHost={null}
+      composer={null}
+      environmentLabelForHost={null}
+    />,
+  );
+  fireEvent.click(screen.getByTestId("settings-host-switcher"));
+  return { onAddHost, onRetryLists };
+}
+
 function offlineComputer(
   hostId: string,
   name: string,
@@ -237,8 +282,14 @@ describe("<HostSwitcher /> Browse filters", () => {
     );
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
     fireEvent.click(screen.getByRole("button", { name: /Browse all hosts/ }));
+    expect(
+      screen.getByTestId("settings-host-switcher-option-online-workstation"),
+    ).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Offline" }));
 
+    expect(
+      screen.queryByTestId("settings-host-switcher-option-online-workstation"),
+    ).toBeNull();
     expect(
       screen.queryByTestId("settings-host-switcher-personal-offline"),
     ).toBeNull();
@@ -257,6 +308,50 @@ describe("<HostSwitcher /> Browse filters", () => {
 });
 
 describe("<HostSwitcher /> empty vs failed", () => {
+  it.each([
+    {
+      state: "loading",
+      isLoading: true,
+      listsFailed: false,
+      notice: "Finding your hosts…",
+    },
+    {
+      state: "failed",
+      isLoading: false,
+      listsFailed: true,
+      notice: "Couldn't load your hosts",
+    },
+  ] as const)(
+    "keeps Add host hidden for a removed selection while the empty inventory is $state",
+    ({ isLoading, listsFailed, notice }) => {
+      const { onAddHost, onRetryLists } = openRemovedHostPicker({
+        isLoading,
+        listsFailed,
+      });
+
+      expect(screen.getByTestId("settings-host-switcher")).not.toBeNull();
+      expect(screen.getByTestId("settings-host-switcher-list")).not.toBeNull();
+      expect(screen.getByText(notice)).not.toBeNull();
+      expect(screen.queryByTestId("settings-host-switcher-add")).toBeNull();
+      expect(screen.queryByText("Add host…")).toBeNull();
+      expect(onAddHost).not.toHaveBeenCalled();
+      if (listsFailed) {
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(onRetryLists).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it("offers Add host after the removed selection has a settled empty inventory", () => {
+    const { onAddHost } = openRemovedHostPicker({
+      isLoading: false,
+      listsFailed: false,
+    });
+
+    fireEvent.click(screen.getByTestId("settings-host-switcher-add"));
+    expect(onAddHost).toHaveBeenCalledTimes(1);
+  });
+
   it("reports a failed load with a retry instead of claiming an empty account", () => {
     const onRetryLists = vi.fn();
     const onAddHost = vi.fn();
@@ -1163,16 +1258,26 @@ describe("<HostSwitcher /> environment labels (Tracy Bots)", () => {
     const details = hostA.querySelector(
       '[data-slot="host-choice-description"]',
     );
-    expect(details?.textContent).toContain("acme");
-    expect(screen.getByRole("option", { name: /Host B/ })).toBeTruthy();
+    expect(details?.textContent).toBe("This computer · acme");
+    const hostB = screen.getByRole("option", { name: /Host B/ });
+    expect(
+      hostB.querySelector('[data-slot="host-choice-description"]')?.textContent,
+    ).toBe("This computer");
     expect(screen.queryByTestId(/host-option-environment-/)).toBeNull();
   });
 
   it("renders no environment label on any open option without a resolver", () => {
     renderWithResolver(null);
 
-    expect(screen.getByRole("option", { name: /Host A/ })).toBeTruthy();
-    expect(screen.getByRole("option", { name: /Host B/ })).toBeTruthy();
+    for (const hostId of ["host-a", "host-b"]) {
+      const option = screen.getByTestId(
+        `settings-host-switcher-option-${hostId}`,
+      );
+      expect(
+        option.querySelector('[data-slot="host-choice-description"]')
+          ?.textContent,
+      ).toBe("This computer");
+    }
     expect(screen.queryByTestId(/host-option-environment-/)).toBeNull();
   });
 });

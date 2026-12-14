@@ -11,7 +11,7 @@ import {
  * available hosts are nested sub-pages backed by transient clients, so cross-host creation remains
  * possible without changing the app-wide active host or opening a modal.
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, useTransition } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { toast } from "sonner";
 import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host";
@@ -39,7 +39,7 @@ import {
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { terminalLaunchBlocked } from "@/lib/terminals/terminal-launch-availability";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import { wakeSandboxOnPickWithOutcome } from "@/lib/sandboxes/sandbox-wake";
 import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { useTerminalList } from "@/hooks/terminal/use-terminal-list-query";
@@ -369,13 +369,16 @@ function useHostWorkspaceSubpageItems(
   readHosts: HostOptions["readHosts"],
 ): ReadonlyArray<CommandItem> {
   const [acceptedTerms, setAcceptedTerms] = useState<string | null>(null);
+  const [waking, startWake] = useTransition();
   const terms = hostChoiceWakeTermsKey(host);
-  const needsWake = terms !== null && acceptedTerms !== terms;
+  if (acceptedTerms !== null && acceptedTerms !== terms) setAcceptedTerms(null);
+  const needsWake = waking || (terms !== null && acceptedTerms !== terms);
   const folders = useHostTerminalWorkspaceItems(ctx, host.hostId, !needsWake);
   if (!needsWake) return folders;
 
   const description = hostChoiceConsequence(host, "wake");
   const readOffer = (): HostScopeOption | null => {
+    if (waking || terms === null) return null;
     const current = pickableHostOptions(readHosts(), null).find(
       (option) => option.hostId === host.hostId,
     );
@@ -404,8 +407,13 @@ function useHostWorkspaceSubpageItems(
         run: () => {
           const current = readOffer();
           if (current === null) return;
-          wakeSandboxOnPick(current, "open-terminal");
-          setAcceptedTerms(terms);
+          startWake(async () => {
+            const outcome = await wakeSandboxOnPickWithOutcome(
+              current,
+              "open-terminal",
+            );
+            if (outcome?.kind === "awake") setAcceptedTerms(terms);
+          });
         },
       }),
       description,
@@ -417,6 +425,7 @@ function useHostWorkspaceSubpageItems(
         terms,
         description,
       ]),
+      disabled: waking,
       readDisabled: () => readOffer() === null,
       keepOpen: true,
     },

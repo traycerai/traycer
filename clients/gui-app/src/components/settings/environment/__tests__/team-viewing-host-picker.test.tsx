@@ -1,25 +1,18 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { TeamViewingHostPicker } from "@/components/settings/environment/team-viewing-host-picker";
 
 // The viewing-host hook is the boundary: what it answers is what the picker
 // draws.
-const scope = vi.hoisted(
-  (): {
-    hosts: Array<{ hostId: string; hostLabel: string | null }>;
-    viewing: { hostId: string; hostLabel: string | null } | null;
-    selectable: Set<string>;
-    pending: boolean;
-    error: HostRpcError | null;
-  } => ({
-    hosts: [],
-    viewing: null,
-    selectable: new Set(),
-    pending: false,
-    error: null,
-  }),
-);
+const scope = vi.hoisted(() => ({
+  hosts: [] as Array<{ hostId: string; hostLabel: string | null }>,
+  viewing: null as { hostId: string; hostLabel: string | null } | null,
+  selectable: new Set<string>(),
+  pending: false,
+  error: null as HostRpcError | null,
+  refetch: vi.fn(),
+}));
 // Only the hook is faked: `canSwitchViewingHost` stays real, since the
 // answer these cases are about is the one it gives for a scope.
 vi.mock("@/hooks/environment/team/use-team-viewing-host", async (original) => ({
@@ -32,7 +25,7 @@ vi.mock("@/hooks/environment/team/use-team-viewing-host", async (original) => ({
       isPending: scope.pending,
       data: scope.pending ? undefined : { hosts: scope.hosts },
       error: scope.error,
-      refetch: vi.fn(),
+      refetch: scope.refetch,
     },
     viewingHost: scope.viewing,
     client: null,
@@ -43,6 +36,16 @@ vi.mock("@/hooks/environment/team/use-team-viewing-host", async (original) => ({
 
 const STUDIO = { hostId: "host-a", hostLabel: "Studio" };
 const LAPTOP = { hostId: "host-b", hostLabel: "Laptop" };
+
+function hostListFailure(): HostRpcError {
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message: "The host list could not be read.",
+    requestId: "req-team-viewing-host-picker",
+    method: "environment.host.list",
+    fatalDetails: null,
+  });
+}
 
 function renderPicker(): void {
   render(
@@ -60,6 +63,7 @@ beforeEach(() => {
   scope.selectable = new Set();
   scope.pending = false;
   scope.error = null;
+  scope.refetch.mockReset();
 });
 
 afterEach(cleanup);
@@ -94,6 +98,35 @@ describe("<TeamViewingHostPicker />", () => {
 
     expect(screen.getByText("as reported by Studio")).toBeTruthy();
     expect(screen.queryByRole("combobox")).toBeNull();
+  });
+
+  it("keeps host-list recovery visible when only the viewed host is eligible", () => {
+    scope.hosts = [STUDIO];
+    scope.viewing = STUDIO;
+    scope.selectable = new Set(["host-a"]);
+    scope.error = hostListFailure();
+    renderPicker();
+
+    expect(screen.getByText("as reported by Studio")).toBeTruthy();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain(
+      "Couldn't refresh hosts.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(scope.refetch).toHaveBeenCalledOnce();
+  });
+
+  it("keeps host-list recovery visible when there is no viewed host", () => {
+    scope.error = hostListFailure();
+    renderPicker();
+
+    expect(screen.queryByText(/as reported by/)).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain(
+      "Couldn't refresh hosts.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(scope.refetch).toHaveBeenCalledOnce();
   });
 
   it("offers no picker when no listed host is selectable", () => {

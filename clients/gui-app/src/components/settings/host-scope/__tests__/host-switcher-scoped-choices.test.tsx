@@ -160,11 +160,22 @@ describe("<HostSwitcher /> scoped host choices", () => {
     expect(onSelect).toHaveBeenCalledWith("team-machine");
   });
 
-  it("keeps owner-specific identities distinct when sandbox names collide", () => {
+  it("qualifies same-named sandboxes from the same team with stable visible identities", () => {
+    const sameNamedSandbox = (hostId: string): HostScopeOption => {
+      const host = sandboxRow(hostId, TEAM_A, { displayName: "Build" });
+      const item = host.item;
+      if (item === null)
+        throw new Error("The sandbox fixture needs its registry item");
+      return {
+        ...host,
+        name: "Build",
+        item: { ...item, displayName: "Build" },
+      };
+    };
     renderSwitcher([
       PERSONAL,
-      sandboxRow("alpha-copy", TEAM_A, {}),
-      sandboxRow("bravo-copy", TEAM_B, {}),
+      sameNamedSandbox("alpha-copy"),
+      sameNamedSandbox("bravo-copy"),
     ]);
 
     const alpha = row("alpha-copy");
@@ -172,8 +183,24 @@ describe("<HostSwitcher /> scoped host choices", () => {
     expect(alpha.getAttribute("data-testid")).not.toBe(
       bravo.getAttribute("data-testid"),
     );
-    expect(alpha.textContent).toContain("Alpha");
-    expect(bravo.textContent).toContain("Bravo");
+    expect(
+      alpha.querySelector('[data-slot="host-choice-name"]')?.textContent,
+    ).toBe("Build");
+    expect(
+      bravo.querySelector('[data-slot="host-choice-name"]')?.textContent,
+    ).toBe("Build");
+    expect(
+      alpha.querySelector('[data-slot="host-choice-cue"]')?.textContent,
+    ).toBe("1 of 2");
+    expect(
+      bravo.querySelector('[data-slot="host-choice-cue"]')?.textContent,
+    ).toBe("2 of 2");
+    expect(
+      alpha.querySelector('[data-slot="host-choice-description"]')?.textContent,
+    ).toContain("Alpha");
+    expect(
+      bravo.querySelector('[data-slot="host-choice-description"]')?.textContent,
+    ).toContain("Alpha");
     expect(alpha.getAttribute("data-checked")).toBeNull();
     expect(bravo.getAttribute("data-checked")).toBeNull();
   });

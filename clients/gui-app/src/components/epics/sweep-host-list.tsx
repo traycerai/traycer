@@ -20,6 +20,10 @@ import {
   type SweepHostPickerRow,
 } from "@/components/epics/sweep-host-model";
 import type { HostRpcRegistry } from "@/lib/host";
+import {
+  createSweepRowObserver,
+  type ObserveSweepRow,
+} from "./sweep-host-row-visibility";
 
 interface SweepHostListProps {
   readonly rows: readonly SweepHostPickerRow[];
@@ -35,7 +39,7 @@ interface SweepHostListProps {
 
 export function SweepHostList(props: SweepHostListProps): ReactNode {
   useRegisteredHostsPollLiveness();
-  const [observe] = useState(createRowObserver);
+  const [observe] = useState(createSweepRowObserver);
   const [refusedIds, setRefusedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -50,10 +54,21 @@ export function SweepHostList(props: SweepHostListProps): ReactNode {
   }, []);
 
   const rows = new Map(props.rows.map((row) => [row.host.hostId, row]));
-  const choices = Array.from(rows.values(), (row) =>
-    sweepHostChoice(row, props.disabled || refusedIds.has(row.host.hostId)),
-  );
+  const choices = Array.from(rows.values(), (row) => {
+    const choice = sweepHostChoice(row, refusedIds.has(row.host.hostId));
+    return props.disabled ? { ...choice, disabled: true } : choice;
+  });
   const status = sweepListStatus(props);
+  const footer = props.disabled ? (
+    <>
+      <p role="status" className="text-ui-xs text-muted-foreground">
+        Wait for the refresh to finish.
+      </p>
+      {status}
+    </>
+  ) : (
+    status
+  );
 
   return (
     <div
@@ -89,10 +104,10 @@ export function SweepHostList(props: SweepHostListProps): ReactNode {
               />
             );
           }}
-          footer={status}
+          footer={footer}
         />
       ) : (
-        status
+        footer
       )}
     </div>
   );
@@ -141,32 +156,6 @@ function sweepListStatus(props: SweepHostListProps): ReactNode {
   ) : null;
 }
 
-type ObserveRow = (
-  node: Element,
-  setVisible: (visible: boolean) => void,
-) => () => void;
-
-/** Browse and search can contain the whole fleet. Share one observer per visit. */
-function createRowObserver(): ObserveRow {
-  const listeners = new WeakMap<Element, (visible: boolean) => void>();
-  if (typeof IntersectionObserver === "undefined") return () => () => {};
-  const observer = new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-      listeners.get(entry.target)?.(
-        entry.isIntersecting && entry.intersectionRatio > 0,
-      );
-    }
-  });
-  return (node, setVisible) => {
-    listeners.set(node, setVisible);
-    observer.observe(node);
-    return () => {
-      listeners.delete(node);
-      observer.unobserve(node);
-    };
-  };
-}
-
 // A requester refusal changes the list, but leaves sibling count queries alone.
 const SweepHostRow = memo(function SweepHostRow(props: {
   readonly row: SweepHostPickerRow;
@@ -174,7 +163,7 @@ const SweepHostRow = memo(function SweepHostRow(props: {
   readonly currentHostCount: number | null;
   readonly selectedEpicIds: ReadonlySet<string>;
   readonly disabled: boolean;
-  readonly observe: ObserveRow;
+  readonly observe: ObserveSweepRow;
   readonly reportRequester: (id: string, refused: boolean) => void;
 }): ReactNode {
   const [visible, setVisible] = useState(false);

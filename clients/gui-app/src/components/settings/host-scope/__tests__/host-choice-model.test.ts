@@ -405,9 +405,12 @@ describe("projectHostChoices shortlist", () => {
         (row) => row.hostId,
       ),
     ).toEqual(["sleeping"]);
-    expect(project({ choices: [sleeping], selectedId: "other" }).rows).toEqual(
-      [],
-    );
+    expect(
+      project({ choices: [sleeping], selectedId: "removed" }).rows,
+    ).toEqual([sleeping]);
+    expect(
+      project({ choices: [sleeping, frozen], selectedId: frozen.hostId }).rows,
+    ).toEqual([frozen]);
   });
 
   it("deduplicates choices by stable host ID", () => {
@@ -533,6 +536,55 @@ describe("projectHostChoices search and filters", () => {
     expect(
       project({ choices: [first], browse: true, search: "team-a" }).rows,
     ).toEqual([]);
+  });
+
+  it("distinguishes platform cues from team names after qualifying the whole group", () => {
+    const team = teamComputerOptionFixture("team-host", false);
+    if (!team.item) throw new Error("Expected a team registry entry");
+    const teamItem = team.item;
+    const namedTeam = (hostId: string, name: string) =>
+      hostChoice(
+        {
+          ...team,
+          hostId,
+          name: "Build",
+          item: {
+            ...teamItem,
+            hostId,
+            owner: { kind: "team", id: `owner-${hostId}`, name },
+          },
+        },
+        DEFAULT_FLAGS,
+      );
+    const choices = [
+      computer({
+        hostId: "linux",
+        name: "Build",
+        option: { platform: "linux-x64" },
+      }),
+      computer({
+        hostId: "windows",
+        name: "Build",
+        option: { platform: "win32-x64" },
+      }),
+      namedTeam("design", "Windows"),
+      namedTeam("reserved", "Windows (1)"),
+    ];
+
+    const rows = project({ choices, browse: true }).rows;
+    expect(rows.map((row) => row.compactLabel)).toEqual([
+      "Windows (2)",
+      "Linux",
+      "Windows (1)",
+      "Windows (3)",
+    ]);
+    expect(
+      project({
+        choices: choices.toReversed(),
+        search: "Windows (3)",
+        ownerKey: "personal",
+      }).rows.map((row) => row.hostId),
+    ).toEqual(["windows"]);
   });
 
   it("uses platform, last-seen, and registration details to qualify duplicate names", () => {

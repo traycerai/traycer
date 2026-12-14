@@ -366,6 +366,8 @@ test("a pointer pick selects the row under the pointer", async ({ page }) => {
 test("hovering a host info button opens the right card after 500ms without moving the row", async ({
   page,
 }, testInfo) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
   await openDemoPicker(page, { width: 900, height: 600 }, false);
 
   const sandbox = hostRow(page, "compact-sandbox");
@@ -380,8 +382,9 @@ test("hovering a host info button opens the right card after 500ms without movin
   await expect(info).toHaveCSS("opacity", "1");
   await expect(card).toBeHidden();
   await info.hover();
-  await page.waitForTimeout(400);
+  await page.clock.runFor(499);
   await expect(card).toBeHidden();
+  await page.clock.runFor(1);
   await expect(card).toBeVisible();
   await expect(card).toHaveAttribute("role", "dialog");
   await expect(card).toHaveAccessibleName("Details for Preview sandbox");
@@ -408,7 +411,7 @@ test("hovering a host info button opens the right card after 500ms without movin
   );
 
   await card.hover();
-  await page.waitForTimeout(200);
+  await page.clock.runFor(151);
   await expect(card).toBeVisible();
   await expect(
     sandbox.getByRole("option", { name: "Preview sandbox" }),
@@ -429,7 +432,7 @@ test("hovering a host info button opens the right card after 500ms without movin
     localNameBox.x + localNameBox.width,
   );
 
-  await nextFrames(page, 3);
+  await page.clock.runFor(200);
   const screenshotPath = testInfo.outputPath("info-host-choice-right-dark.png");
   await page.screenshot({ path: screenshotPath });
   await testInfo.attach("info-host-choice-right-dark", {

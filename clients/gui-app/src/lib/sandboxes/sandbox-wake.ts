@@ -535,8 +535,16 @@ export function wakeSandboxOnPick(
   host: HostScopeOption,
   gesture: SandboxVerbGesture | null,
 ): void {
-  if (!isSleepingSandboxPick(host)) return;
-  void startSandboxWakeWithNotice({
+  void wakeSandboxOnPickWithOutcome(host, gesture);
+}
+
+/** For pickers that must wait for the named sandbox before reading its workspaces. */
+export function wakeSandboxOnPickWithOutcome(
+  host: HostScopeOption,
+  gesture: SandboxVerbGesture | null,
+): Promise<SandboxWakeOutcome | null> {
+  if (!isSleepingSandboxPick(host)) return Promise.resolve(null);
+  return startSandboxWakeWithNotice({
     client: queryClient,
     binding: getHostBindingSnapshot(),
     hostId: host.hostId,

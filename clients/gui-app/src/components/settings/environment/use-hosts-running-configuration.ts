@@ -140,14 +140,18 @@ export function useHostsRunningConfigurationRead(
       .map((host) => host.hostId),
   );
   const data = environmentReadData(list);
-  const model = hostsRunningConfiguration({
-    rows: data?.hosts ?? [],
-    personal: personalTarget,
-    localHostIds,
-    unreadHostIds,
-    runningByStatus: computers.participants.map(firsthandHost),
-    firsthand: scope.hosts.map(firsthandHost),
-  });
+  const runningByStatus = computers.participants.map(firsthandHost);
+  const firsthand = scope.hosts.map(firsthandHost);
+  const modelForRows = (rows: EnvironmentHostListResponseV12["hosts"]) =>
+    hostsRunningConfiguration({
+      rows,
+      personal: personalTarget,
+      localHostIds,
+      unreadHostIds,
+      runningByStatus,
+      firsthand,
+    });
+  const model = modelForRows(data?.hosts ?? []);
   let state: HostsRunningConfiguration["state"] = "loading";
   // A Personal the account has never used is an answered, empty list.
   if (data !== undefined || (personalTarget && personal.absent))
@@ -188,10 +192,10 @@ export function useHostsRunningConfigurationRead(
       return false;
     const liveData =
       latest === undefined ? undefined : environmentReadData(latest);
+    if (data !== undefined && liveData === undefined) return false;
     if (
-      (data !== undefined && liveData === undefined) ||
-      data?.hosts.find((host) => host.hostId === hostId) !==
-        liveData?.hosts.find((host) => host.hostId === hostId)
+      liveData !== undefined &&
+      !modelForRows(liveData.hosts).hosts.some((host) => host.hostId === hostId)
     )
       return false;
     return personalComputerStillIncluded(computers, hostId, queryClient);

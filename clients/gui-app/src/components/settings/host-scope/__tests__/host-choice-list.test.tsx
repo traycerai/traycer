@@ -223,6 +223,37 @@ describe("HostChoiceList", () => {
     expect(onChoose).toHaveBeenCalledWith("linux");
   });
 
+  it("keeps distinct owner filters when a generated caption matches a real team name", () => {
+    const choices = [
+      ["a", "Core", "Box"],
+      ["b", "Core", "Lab"],
+      ["c", "Core · Box", "Studio"],
+      ["d", "Core · Box (1)", "Runner"],
+      ["e", "All owners", "Server"],
+    ].map(([hostId, ownerLabel, name]) =>
+      choice({ hostId, name, ownerKey: `team:${hostId}`, ownerLabel }),
+    );
+    const { rerenderChoices } = renderList(choices, null, null, null);
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
+    const filter = screen.getByRole("combobox", { name: "Filter by owner" });
+    fireEvent.click(filter);
+    expect(screen.getByRole("option", { name: "Core · Lab" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Core · Box (1)" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "Core · Box (2)" }));
+    expect(displayedHostIds()).toEqual(["a"]);
+
+    rerenderChoices(choices.toReversed());
+    fireEvent.click(filter);
+    fireEvent.click(screen.getByRole("option", { name: "Core · Box (3)" }));
+    expect(displayedHostIds()).toEqual(["c"]);
+    fireEvent.click(filter);
+    fireEvent.click(screen.getByRole("option", { name: "All owners (1)" }));
+    expect(displayedHostIds()).toEqual(["e"]);
+    fireEvent.click(filter);
+    fireEvent.click(screen.getByRole("option", { name: "All owners" }));
+    expect(displayedHostIds()).toHaveLength(choices.length);
+  });
+
   it("does not let bare Enter choose between same-named owners; owner and type filters survive search and clearing", () => {
     const { onChoose } = renderList(
       [
@@ -925,6 +956,30 @@ describe("HostChoiceList", () => {
     expect(onChoose).toHaveBeenCalledWith("sandbox");
   });
 
+  it("accepts the first synthesized click after touch cancellation and still rejects canceled pointer clicks", () => {
+    const { onChoose } = renderList(
+      [
+        choice({ hostId: "blocked", name: "Blocked", disabled: true }),
+        choice({ hostId: "air", name: "Air" }),
+        choice({ hostId: "pro", name: "Pro" }),
+      ],
+      "blocked",
+      null,
+      null,
+    );
+
+    const touch = { pointerId: 1, pointerType: "touch" };
+    fireEvent.pointerDown(row("air"), touch);
+    fireEvent.pointerCancel(row("air"), touch);
+    fireEvent.click(row("pro"), { detail: 0 });
+
+    fireEvent.pointerDown(row("air"), touch);
+    fireEvent.pointerCancel(row("air"), touch);
+    fireEvent.click(row("air"), { detail: 1 });
+    fireEvent.click(row("blocked"), { detail: 0 });
+    expect(onChoose.mock.calls).toEqual([["pro"]]);
+  });
+
   it("invalidates pointer-down after eligibility or wake-term refresh and permits a new pointer gesture", () => {
     const initial = choice({
       hostId: "sandbox",
@@ -1012,6 +1067,38 @@ describe("HostChoiceList", () => {
     fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onChoose).toHaveBeenCalledWith("linux-replacement");
+  });
+
+  it("starts compact and preserves keyboard focus when a refresh drops the fifth host", () => {
+    const onChoose = vi.fn();
+    const hosts = ["A", "B", "C", "D", "E"].map((name) =>
+      choice({ hostId: name, name }),
+    );
+    const picker = (choices: readonly HostChoice[]) => (
+      <HostChoiceList
+        choices={choices}
+        selectedId={null}
+        recentIds={[]}
+        heading="Choose a host"
+        alwaysShowSearch={false}
+        onChoose={onChoose}
+        onDismiss={vi.fn()}
+        renderRow={null}
+        footer={null}
+      />
+    );
+    const four = hosts.slice(0, 4);
+    const view = render(picker(four));
+    expect(screen.queryByRole("combobox", { name: "Search hosts" })).toBeNull();
+    view.rerender(picker(hosts));
+    const input = screen.getByRole("combobox", { name: "Search hosts" });
+    act(() => input.focus());
+
+    view.rerender(picker(four));
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChoose).toHaveBeenCalledWith("A");
   });
 
   it("pins refreshed rows in their opening order, removes revoked hosts, then ranks fresh data on reopen", () => {

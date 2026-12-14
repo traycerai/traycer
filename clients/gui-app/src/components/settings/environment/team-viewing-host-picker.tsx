@@ -32,30 +32,41 @@ export function TeamViewingHostPicker(props: {
 }): ReactNode {
   const scope = useTeamViewingHost();
   const viewing = scope.viewingHost;
-  if (viewing === null) return null;
+  if (viewing === null && !scope.hosts.isError) return null;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-xs text-muted-foreground">
-      <span className="min-w-0 truncate">
-        as reported by {hostNameFromLabel(viewing.hostLabel, viewing.hostId)}
-      </span>
-      {canSwitchViewingHost(scope) ? (
+      {viewing === null ? null : (
         <>
-          <span aria-hidden>·</span>
-          <HostChoiceSelect
-            open={props.open}
-            onOpenChange={props.onOpenChange}
-            label="Use another host"
-            ariaLabel="Use another host"
-            className="max-w-full"
-          >
-            <TeamViewingChoices
-              scope={scope}
-              ownerLabel={props.configurationName}
-              viewingId={viewing.hostId}
-              onDismiss={() => props.onOpenChange(false)}
-            />
-          </HostChoiceSelect>
+          <span className="min-w-0 truncate">
+            as reported by{" "}
+            {hostNameFromLabel(viewing.hostLabel, viewing.hostId)}
+          </span>
+          {canSwitchViewingHost(scope) ? (
+            <>
+              <span aria-hidden>·</span>
+              <HostChoiceSelect
+                open={props.open}
+                onOpenChange={props.onOpenChange}
+                label="Use another host"
+                ariaLabel="Use another host"
+                className="max-w-full"
+              >
+                <TeamViewingChoices
+                  scope={scope}
+                  ownerLabel={props.configurationName}
+                  viewingId={viewing.hostId}
+                  onDismiss={() => props.onOpenChange(false)}
+                />
+              </HostChoiceSelect>
+            </>
+          ) : null}
         </>
+      )}
+      {scope.hosts.isError ? (
+        <TeamReadFailed
+          message="Couldn't refresh hosts."
+          onRetry={() => void scope.hosts.refetch()}
+        />
       ) : null}
     </div>
   );
@@ -122,14 +133,7 @@ function TeamViewingChoices(props: {
       }}
       onDismiss={onDismiss}
       renderRow={null}
-      footer={
-        scope.hosts.isError ? (
-          <TeamReadFailed
-            message="Couldn't refresh hosts."
-            onRetry={() => void scope.hosts.refetch()}
-          />
-        ) : null
-      }
+      footer={null}
     />
   );
 }

@@ -803,14 +803,23 @@ describe("Sweep host chip", () => {
     expect(lastCensusHostId()).toBe("host-b");
   });
 
-  it("puts the chip out of reach while the census is being re-proved", () => {
+  it("blocks switching during a refresh without marking healthy hosts unavailable", () => {
     state.refreshing = true;
     renderSweep();
+    const popover = within(openHostPopover());
+    const studio = () => popover.getByRole("option", { name: /Studio/ });
+    const detail = studio().textContent;
     fireEvent.click(screen.getByTestId("sweep-worktrees-refresh"));
 
     expect(screen.getByTestId("sweep-host-chip").hasAttribute("disabled")).toBe(
       true,
     );
+    expect(popover.getByText("Wait for the refresh to finish.")).toBeDefined();
+    expect(studio().textContent).toBe(detail);
+    expect(studio().getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(studio());
+    expect(state.hostReadCount).toBe(0);
+    expect(lastCensusHostId()).toBe("host-a");
   });
 
   it("freezes the host read-only in review, with Back as the only route", async () => {

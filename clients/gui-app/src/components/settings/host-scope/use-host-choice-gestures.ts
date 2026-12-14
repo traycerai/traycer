@@ -77,7 +77,7 @@ export function useHostChoiceGestures({
   const [showHint, setShowHint] = useState(false);
   const searchEdited = useRef(false);
   const bareEnter = useRef<HostChoice | null>(null);
-  const pressed = useRef<HostChoice | "cancelled" | null>(null);
+  const pressed = useRef<HostChoice | null>(null);
 
   const current =
     highlight === null
@@ -104,19 +104,18 @@ export function useHostChoiceGestures({
     const down = pressed.current;
     if (
       down &&
-      down !== "cancelled" &&
       !sameChoice(
         down,
         rows.find((row) => row.hostId === down.hostId),
       )
     ) {
-      pressed.current = "cancelled";
+      pressed.current = null;
     }
   });
 
   function clearIntent(): void {
     bareEnter.current = null;
-    if (pressed.current !== null) pressed.current = "cancelled";
+    pressed.current = null;
     setHighlight(null);
     setShowHint(false);
   }
@@ -184,18 +183,14 @@ export function useHostChoiceGestures({
       pressed.current = choice;
     },
     cancelPointer() {
-      pressed.current = "cancelled";
+      pressed.current = null;
     },
     click(choice: HostChoice, detail: number) {
       const down = pressed.current;
       pressed.current = null;
-      // A synthesized AT click has no preceding pointer gesture and detail zero.
-      if (
-        choice.disabled ||
-        down === "cancelled" ||
-        (down ? !sameChoice(down, choice) : detail > 0)
-      )
-        return;
+      // Synthesized clicks (detail zero) are independent of any prior press.
+      if (choice.disabled) return;
+      if (detail !== 0 && (!down || !sameChoice(down, choice))) return;
       onChoose(choice.hostId);
     },
   };

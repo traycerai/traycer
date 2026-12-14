@@ -53,7 +53,10 @@ import {
   sandboxHostEntryFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import {
+  wakeSandboxOnPick,
+  wakeSandboxOnPickWithOutcome,
+} from "@/lib/sandboxes/sandbox-wake";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import type { OpenTileIntoTargetGroupArgs } from "@/lib/commands/actions/open-into-target";
@@ -97,6 +100,7 @@ vi.mock("@/hooks/terminal/use-task-home-directory", () => ({
 }));
 vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
   wakeSandboxOnPick: vi.fn(),
+  wakeSandboxOnPickWithOutcome: vi.fn().mockResolvedValue({ kind: "awake" }),
 }));
 vi.mock("sonner", () => ({
   toast: Object.assign(spies.toast, {
@@ -2672,7 +2676,7 @@ describe("Terminals opener sub-page", () => {
 
   it.each([false, true])(
     "wakes a named sleeping sandbox from its workspace page with pool=%s",
-    (onPool) => {
+    async (onPool) => {
       if (onPool) {
         const authority = mountTestSelectionAuthority({
           hosts: [
@@ -2731,12 +2735,18 @@ describe("Terminals opener sub-page", () => {
       }
       const [wake] = renderItems(hostPage.subpage.useItems);
       expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+      expect(wakeSandboxOnPickWithOutcome).not.toHaveBeenCalled();
 
-      act(() => {
-        void wake.run(CTX);
+      await act(async () => {
+        await wake.run(CTX);
       });
 
-      expect(wakeSandboxOnPick).toHaveBeenCalledWith(sleeping, "open-terminal");
+      expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+      expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledTimes(1);
+      expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledWith(
+        sleeping,
+        "open-terminal",
+      );
     },
   );
 
@@ -3387,15 +3397,13 @@ describe("Browser opener sub-page", () => {
     expect(option.textContent).toContain("$0.12 an hour while awake");
     expect(option.textContent).toContain("uses Alpha's credits");
 
-    fireEvent.keyDown(search, { key: "Enter" });
-    fireEvent.keyUp(search, { key: "Enter" });
+    expect(document.activeElement).toBe(search);
+    await user.keyboard("{Enter}");
     expect(wakeSandboxOnPick).not.toHaveBeenCalled();
     expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(search, { key: "ArrowDown" });
-    fireEvent.keyUp(search, { key: "ArrowDown" });
-    fireEvent.keyDown(search, { key: "Enter" });
-    fireEvent.keyUp(search, { key: "Enter" });
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
 
     expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
     expect(spies.setBrowserPinSelection).toHaveBeenCalledWith(
@@ -3431,26 +3439,26 @@ describe("Browser opener sub-page", () => {
     const search = screen.getByRole("combobox", { name: "Search commands" });
     await user.type(search, "Alpha sandbox");
     await screen.findByRole("option", { name: /Alpha sandbox/ });
-    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(search);
+    await user.keyboard("{ArrowDown}");
     const currentSandbox = sleeping.sandbox;
     if (currentSandbox === null || currentSandbox.summary === null)
       throw new Error("Expected the sandbox summary");
-    extraHostsMock.options = [
-      {
-        ...sleeping,
-        sandbox: {
-          ...currentSandbox,
-          summary: {
-            ...currentSandbox.summary,
-            priceMcPerHour: {
-              awakeMc: 150,
-              suspendedMc: 4,
-              stoppedMc: 2,
-            },
+    const refreshedSleeping = {
+      ...sleeping,
+      sandbox: {
+        ...currentSandbox,
+        summary: {
+          ...currentSandbox.summary,
+          priceMcPerHour: {
+            awakeMc: 150,
+            suspendedMc: 4,
+            stoppedMc: 2,
           },
         },
       },
-    ];
+    };
+    extraHostsMock.options = [refreshedSleeping];
     view.rerender(
       createElement(
         TooltipProvider,
@@ -3464,12 +3472,20 @@ describe("Browser opener sub-page", () => {
     const refreshedSearch = screen.getByRole("combobox", {
       name: "Search commands",
     });
-    fireEvent.keyUp(refreshedSearch, { key: "ArrowDown" });
-    fireEvent.keyDown(refreshedSearch, { key: "Enter" });
-    fireEvent.keyUp(refreshedSearch, { key: "Enter" });
+    expect(document.activeElement).toBe(refreshedSearch);
+    await user.keyboard("{Enter}");
 
     expect(wakeSandboxOnPick).not.toHaveBeenCalled();
     expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
+    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
+    expect(wakeSandboxOnPick).toHaveBeenCalledWith(refreshedSleeping, null);
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledTimes(1);
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledWith(
+      "team-browser-sandbox",
+    );
   });
 
   it("does not let Enter on an exact disabled Linux row fall through to Linux runner", async () => {
@@ -3520,11 +3536,20 @@ describe("Browser opener sub-page", () => {
         .getAttribute("aria-disabled"),
     ).toBe("false");
 
-    fireEvent.keyDown(search, { key: "Enter" });
-    fireEvent.keyUp(search, { key: "Enter" });
+    expect(document.activeElement).toBe(search);
+    await user.keyboard("{Enter}");
 
     expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
     expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+
+    await user.clear(search);
+    await user.type(search, "Linux runner");
+    const runner = await screen.findByRole("option", { name: /Linux runner/ });
+    expect(runner.getAttribute("aria-disabled")).toBe("false");
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledTimes(1);
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledWith("linux-runner");
   });
 
   it("requires deliberate navigation to use Follow task host in the palette", async () => {
@@ -3536,14 +3561,12 @@ describe("Browser opener sub-page", () => {
     await user.type(search, "Follow task host");
     await screen.findByRole("option", { name: /Follow task host/ });
 
-    fireEvent.keyDown(search, { key: "Enter" });
-    fireEvent.keyUp(search, { key: "Enter" });
+    expect(document.activeElement).toBe(search);
+    await user.keyboard("{Enter}");
     expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(search, { key: "ArrowDown" });
-    fireEvent.keyUp(search, { key: "ArrowDown" });
-    fireEvent.keyDown(search, { key: "Enter" });
-    fireEvent.keyUp(search, { key: "Enter" });
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
     expect(spies.setBrowserPinSelection).toHaveBeenCalledWith(null);
   });
 

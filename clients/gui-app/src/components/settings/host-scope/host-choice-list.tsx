@@ -258,6 +258,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
   const { choices, selectedId, recentIds, getRowDetails } = props;
   const localId = useMemo(() => localComputerId(choices), [choices]);
   const [search, setSearch] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
   const [browse, setBrowse] = useState(false);
   const [filter, setFilter] = useState<HostTypeFilter>("all");
   const [ownerKey, setOwnerKey] = useState<string | null>(null);
@@ -272,7 +273,11 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
     ownerKey,
   });
   const showSearch =
-    props.alwaysShowSearch || hasMore || browse || search !== "";
+    props.alwaysShowSearch ||
+    hasMore ||
+    browse ||
+    search !== "" ||
+    searchFocused;
   const listId = useId();
   const optionId = (id: string): string =>
     `${listId}-${encodeURIComponent(id)}`;
@@ -500,6 +505,8 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
           >
             <input
               aria-controls={listId}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
               aria-activedescendant={activeId}
               aria-describedby={info.detailsId}
             />

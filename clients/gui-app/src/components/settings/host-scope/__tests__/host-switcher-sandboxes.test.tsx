@@ -158,6 +158,7 @@ function renderSwitcher(input: {
   readonly selected: HostScopeOption;
   readonly action: HostSwitcherAction;
   readonly intent: HostPickIntent;
+  readonly browseAll?: boolean;
 }): void {
   render(
     <HostSwitcher
@@ -183,7 +184,7 @@ function renderSwitcher(input: {
   );
   fireEvent.click(screen.getByTestId("settings-host-switcher"));
   const browse = screen.queryByRole("button", { name: /Browse all hosts/ });
-  if (browse !== null) fireEvent.click(browse);
+  if (input.browseAll !== false && browse !== null) fireEvent.click(browse);
 }
 
 function row(hostId: string): HTMLElement {
@@ -229,16 +230,35 @@ describe("<HostSwitcher /> sandbox choices", () => {
     expect(row("sbx-burst")).toBeDefined();
   });
 
-  it("keeps burst sandboxes searchable on the host list, outside the short opening view", () => {
+  it("keeps burst sandboxes searchable outside the opening shortlist", () => {
+    const otherComputers = Array.from({ length: 4 }, (_, index) =>
+      hostScopeOptionFixture({
+        hostId: `catalog-${index}`,
+        name: `Catalog ${index}`,
+        isLocalMachine: false,
+        isActive: false,
+      }),
+    );
     renderSwitcher({
-      hosts: [PERSONAL, AWAKE, BURST],
+      hosts: [PERSONAL, ...otherComputers, AWAKE, BURST],
       selected: PERSONAL,
       action: HOST_LIST_ACTION,
       intent: "view",
+      browseAll: false,
     });
 
-    expect(row("sbx-awake")).toBeDefined();
+    expect(row("laptop")).toBeDefined();
+    expect(
+      screen.queryByTestId("settings-host-switcher-option-sbx-burst"),
+    ).toBeNull();
+    const search = screen.getByRole("combobox", { name: "Search hosts" });
+    fireEvent.change(search, { target: { value: "Task box" } });
+
     expect(row("sbx-burst")).toBeDefined();
+    expect(row("sbx-burst").textContent).toContain("Task box");
+    expect(
+      screen.queryByTestId("settings-host-switcher-option-laptop"),
+    ).toBeNull();
     expect(
       document.querySelector(
         '[data-testid^="settings-host-switcher-agent-sandboxes"]',

@@ -266,6 +266,27 @@ function normalize(value: string): string {
   return value.trim().toLocaleLowerCase().replace(/\s+/gu, " ");
 }
 
+/** A generated cue can be someone else's real name. Reserve both before numbering. */
+export function distinctHostCaptions(
+  captions: ReadonlyMap<string, string>,
+  reserved: readonly string[],
+): ReadonlyMap<string, string> {
+  const groups = Map.groupBy(captions, ([, text]) => normalize(text));
+  const fixed = new Set(reserved.map(normalize));
+  const taken = new Set([...fixed, ...groups.keys()]);
+  const result = new Map(captions);
+  for (const [caption, rows] of groups) {
+    if (rows.length === 1 && !fixed.has(caption)) continue;
+    let index = 1;
+    for (const [id, text] of rows.sort(([a], [b]) => a.localeCompare(b))) {
+      while (taken.has(`${caption} (${index})`)) index++;
+      result.set(id, `${text} (${index})`);
+      index++;
+    }
+  }
+  return result;
+}
+
 function alphabetical(a: HostChoice, b: HostChoice): number {
   return a.name.localeCompare(b.name) || a.hostId.localeCompare(b.hostId);
 }
@@ -355,26 +376,50 @@ function distinguishCompact(
   }
 }
 
-function withCompactIdentity(row: HostChoice, label: string): HostChoice {
-  if (row.wakeLabel)
-    return { ...row, wakeLabel: joinDetail([row.wakeLabel, label]) };
+function compactCaption(row: HostChoice, label: string | undefined): string {
+  if (label === undefined) return row.wakeLabel ?? row.compactLabel ?? "";
+  if (row.wakeLabel) return joinDetail([row.wakeLabel, label]);
   const status = row.ready && !row.disabled ? null : (row.compactLabel ?? null);
-  return { ...row, compactLabel: joinDetail([label, status]) };
+  return joinDetail([label, status]);
+}
+
+function qualifyCompactGroup(
+  group: HostChoice[],
+  replacements: Map<HostChoice, HostChoice>,
+): void {
+  const labels = new Map<HostChoice, string>();
+  const byLabel = Map.groupBy(group, (row) =>
+    normalize(row.wakeLabel ?? row.compactLabel ?? ""),
+  );
+  for (const collision of byLabel.values())
+    distinguishCompact(collision, labels);
+  const final = distinctHostCaptions(
+    new Map(
+      group.map((row) => [row.hostId, compactCaption(row, labels.get(row))]),
+    ),
+    [],
+  );
+  for (const row of group) {
+    const label = final.get(row.hostId);
+    if (!label || label === (row.wakeLabel ?? row.compactLabel)) continue;
+    replacements.set(
+      row,
+      row.wakeLabel
+        ? { ...row, wakeLabel: label }
+        : { ...row, compactLabel: label },
+    );
+  }
 }
 
 /** Qualify against the whole permitted set so typing never changes a row's identity. */
 function qualifiedChoices(choices: readonly HostChoice[]): HostChoice[] {
   const details = new Map<HostChoice, string>();
-  const labels = new Map<HostChoice, string>();
+  const replacements = new Map<HostChoice, HostChoice>();
   for (const group of Map.groupBy(choices, (row) =>
     normalize(row.name),
   ).values()) {
     if (group.length < 2) continue;
-    const byLabel = Map.groupBy(group, (row) =>
-      normalize(row.wakeLabel ?? row.compactLabel ?? ""),
-    );
-    for (const collision of byLabel.values())
-      distinguishCompact(collision, labels);
+    qualifyCompactGroup(group, replacements);
     for (const row of group) {
       const parts = row.detail?.split(" · ") ?? [];
       if (!parts.includes(row.ownerLabel)) parts.unshift(row.ownerLabel);
@@ -389,12 +434,10 @@ function qualifiedChoices(choices: readonly HostChoice[]): HostChoice[] {
   }
   return choices.map((row) => {
     const detail = details.get(row);
-    const qualified =
-      detail === undefined || detail === row.detail ? row : { ...row, detail };
-    const label = labels.get(row);
-    return label === undefined
+    const qualified = replacements.get(row) ?? row;
+    return detail === undefined || detail === row.detail
       ? qualified
-      : withCompactIdentity(qualified, label);
+      : { ...qualified, detail };
   });
 }
 
@@ -421,7 +464,7 @@ function shortlist(
   if (computers.length === 0) {
     for (const row of ready.sort(alphabetical)) picks.add(row);
   }
-  if (input.selectedId === null && ready.length === 0) {
+  if (selected === undefined && ready.length === 0) {
     const sleeping = choices.filter((row) => row.sleeping && !row.disabled);
     for (const row of sleeping.sort(alphabetical)) picks.add(row);
   }

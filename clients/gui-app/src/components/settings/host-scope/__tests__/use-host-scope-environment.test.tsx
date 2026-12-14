@@ -15,6 +15,7 @@ const harness = vi.hoisted(() => ({
   activeHostId: null as string | null,
   membershipState: "ready" as "ready" | "loading" | "failed",
   membershipHostIds: [] as string[],
+  membershipReadFailed: false,
   listsResolved: true,
 }));
 
@@ -57,7 +58,7 @@ vi.mock(
       collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
-      readFailed: false,
+      readFailed: harness.membershipReadFailed,
     }),
   }),
 );
@@ -153,6 +154,7 @@ function installHosts(): void {
   harness.activeHostId = "host-a";
   harness.membershipHostIds = ["host-a", "host-b"];
   harness.membershipState = "ready";
+  harness.membershipReadFailed = false;
   useSettingsEnvironmentPickStore.setState({
     pick: PERSONAL_PICK,
     defaultPick: PERSONAL_PICK,
@@ -170,6 +172,7 @@ afterEach(() => {
   harness.activeHostId = null;
   harness.membershipHostIds = [];
   harness.membershipState = "ready";
+  harness.membershipReadFailed = false;
   harness.listsResolved = true;
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   window.localStorage.clear();
@@ -327,6 +330,22 @@ describe("Settings host scope membership", () => {
     rerender();
 
     expect(result.current.hostId).toBe("host-a");
+  });
+
+  it("offers list recovery when membership failed during a pending host entry", () => {
+    installHosts();
+    harness.membershipReadFailed = true;
+    useSettingsEnvironmentPickStore.getState().setPick({
+      kind: "team",
+      environmentId: "team-one",
+    });
+    useSettingsHostScopeStore.getState().requestHost("host-b");
+
+    const { result } = renderHookWithQueryClient(() => useHostScope());
+
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.listsFailed).toBe(true);
+    expect(result.current.hostId).toBeNull();
   });
 
   it.each(["loading", "failed"] as const)(

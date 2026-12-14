@@ -621,6 +621,19 @@ function unavailableSelection(
     : null;
 }
 
+function hostSwitcherMenuAction(
+  props: HostSwitcherProps,
+  composer: HostSwitcherComposerMode | null,
+): (HostSwitcherActionPresentation & { readonly onSelect: () => void }) | null {
+  if (
+    props.action?.kind === "add-host" &&
+    props.hosts.length === 0 &&
+    (props.isLoading || props.listsFailed)
+  )
+    return null;
+  return hostSwitcherTrailingAction(props.action, composer);
+}
+
 function HostSwitcherMenu(
   props: HostSwitcherProps & { readonly onDismiss: () => void },
 ): ReactNode {
@@ -643,7 +656,7 @@ function HostSwitcherMenu(
         .join(" · "),
     };
   });
-  const action = hostSwitcherTrailingAction(props.action, composer);
+  const action = hostSwitcherMenuAction(props, composer);
   const unavailable = unavailableSelection(props, selectedId, byId);
   const [lifetime] = useState(captureAccountWriteLifetime);
   const choose = (hostId: string): void => {
