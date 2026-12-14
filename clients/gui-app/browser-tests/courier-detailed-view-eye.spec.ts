@@ -129,6 +129,7 @@ test.describe("desktop 1280", () => {
     await eye.click();
     await page.mouse.move(5, 5);
     await expect(eye).toHaveAttribute("aria-pressed", "true");
+    await expect(eye).toHaveAttribute("data-open", "false", { timeout: 500 });
     await expectSettled(page, false);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     expect(await anchors(page)).toEqual({
@@ -201,8 +202,9 @@ for (const width of [390, 360] as const) {
       await eye.tap();
 
       await expect(eye).toHaveAttribute("aria-pressed", "true");
+      await expect(eye).toHaveAttribute("data-open", "false", { timeout: 500 });
+      await expect(page.getByRole("tooltip")).toHaveCount(0, { timeout: 500 });
       await expectSettled(page, false);
-      await expect(page.getByRole("tooltip")).toHaveCount(0);
       const after = await anchors(page);
       expect((await box(eye)).width).toBeCloseTo(restWidth, 0);
       expect(after.ring).toBeCloseTo(rest.ring, 0);

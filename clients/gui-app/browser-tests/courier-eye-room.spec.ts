@@ -196,6 +196,7 @@ test("after a click that switches the view and the pointer leaves, no words or t
   await page.mouse.move(2, 2);
 
   await expect(eye).toHaveAttribute("aria-pressed", "true");
+  await expect(eye).toHaveAttribute("data-open", "false", { timeout: 500 });
   await expectWordsSettled(page, false);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
 });
