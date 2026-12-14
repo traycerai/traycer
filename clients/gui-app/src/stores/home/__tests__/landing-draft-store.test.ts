@@ -781,7 +781,7 @@ describe("useLandingDraftStore", () => {
             lastTouchedAt: 1,
             settings: null,
             composerMode: "chat",
-            deviceOnly: { content: TYPED, intro: saved },
+            deviceOnly: { content: desktopTextContent("Hello"), intro: saved },
           },
         ],
         activeLandingDraftId: null,
