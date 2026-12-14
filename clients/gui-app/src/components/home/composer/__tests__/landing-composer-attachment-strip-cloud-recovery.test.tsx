@@ -20,8 +20,29 @@
  * `ImageAttachmentChip`, `useImageBlobUrlState`, the blob cache, an empty
  * IndexedDB partition and the real recovery module. Only the host RPC is faked.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { wholeDraftCard } from "@/lib/drafts/__tests__/whole-draft-card";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+  resetLandingDraftsForTests,
+} from "@/stores/home/landing-draft-store";
+import { v4 as uuidv4 } from "uuid";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  fireEvent,
+} from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -151,6 +172,51 @@ afterEach(() => {
 });
 
 describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", () => {
+  it("reopens a canvas card without a crop and removes just that card", () => {
+    const store = useLandingDraftStore.getState();
+    const card = wholeDraftCard(null);
+    const id = uuidv4();
+    onTestFinished(resetLandingDraftsForTests);
+    store.installLandingDraft({
+      id,
+      content: { type: "doc", content: [] },
+      settings: null,
+      selection: null,
+      lastTouchedAt: 1,
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: true,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "saved",
+      wholeDraftAnnotations: [card],
+      wholeDraftOwnerId: useAuthStore.getState().profile?.userId ?? null,
+    });
+    store.openDraft(id);
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((row) => row.id === id);
+    if (!draft) throw new Error("The saved draft did not reopen");
+    render(
+      <LandingComposerAttachmentStrip
+        draftId={draft.id}
+        annotations={draft.wholeDraftAnnotations}
+        content={draft.content}
+        hostId={null}
+        onRemoveImage={() => undefined}
+      />,
+    );
+    expect(screen.getByTestId("browser-annotation-card").textContent).toContain(
+      card.comment,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove annotation" }));
+    expect(
+      useLandingDraftStore.getState().drafts.find((row) => row.id === id),
+    ).toMatchObject({
+      content: draft.content,
+      wholeDraftAnnotations: [],
+    });
+  });
+
   it("lets the visible retained surface's image start before the hidden surface's queued image", async () => {
     const bytesA = uniqueBytes(7);
     const bytesB = uniqueBytes(8);

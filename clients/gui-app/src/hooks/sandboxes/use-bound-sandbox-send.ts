@@ -62,6 +62,9 @@ export function useBoundSandboxSend(input: {
               ownerId: chatId,
             }),
             browserAnnotations: submission.restore.browserAnnotations,
+            ...(submission.restore.browserAnnotations.length > 0
+              ? { restoreContent: submission.restore.content }
+              : {}),
             deliveryPolicy: submission.deliveryPolicy,
           },
           content: submission.content,

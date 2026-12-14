@@ -1,4 +1,13 @@
 import {
+  collectAnnotationImageHashes,
+  parseBrowserAnnotationRecords,
+  type BrowserAnnotationRecord,
+} from "@/lib/browser-view/annotation/browser-annotation-record";
+import {
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+} from "@/lib/persist/keys";
+import {
   allocateLandingDraftId,
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
@@ -108,7 +117,10 @@ import {
   markLandingDraftsAuthoritativeNonEmpty,
   scheduleLandingImageReconcile,
 } from "@/lib/composer/landing-image-gc";
-import { registerLandingDraftRootSource } from "@/lib/composer/landing-image-budget";
+import {
+  registerExtraImageRootSource,
+  registerLandingDraftRootSource,
+} from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import { draftRuntimeRegistry } from "./draft-runtime-registry";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
@@ -158,7 +170,7 @@ export interface SandboxSetupDraftOrigin {
  * may coexist. `activeDraftId` tracks which one the landing-page composer
  * is currently editing.
  */
-export interface LandingDraftTab {
+export interface LandingDraftTab extends WholeDraftFields {
   readonly id: string;
   readonly ownershipEpoch?: string;
   /**
@@ -250,7 +262,7 @@ export interface LandingDraftTab {
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /**
    * The list's New task or New factory this draft is: present only on such a
-   * draft, which stays on this device (`isDeviceOnlyLandingDraft`). Stored,
+   * draft, which stays on this device (`skipsOrdinaryMirror`). Stored,
    * restored and projected with the draft's text, by the same writes.
    */
   readonly intro?: LandingDraftIntro;
@@ -296,12 +308,16 @@ export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
  * factory draft of another account is hidden, and kept, until that account
  * is back (`landingDraftIntroShown`).
  */
-export function landingDraftShownNow(draft: {
-  readonly intro?: LandingDraftIntro;
-}): boolean {
-  return landingDraftIntroShown(
-    draft.intro,
-    useAuthStore.getState().profile?.userId ?? null,
+export function landingDraftShownNow(
+  draft: WholeDraftFields & {
+    readonly intro?: LandingDraftIntro;
+  },
+): boolean {
+  const owner = useAuthStore.getState().profile?.userId ?? null;
+  return (
+    (draft.wholeDraftAnnotations === undefined ||
+      draft.wholeDraftOwnerId === owner) &&
+    landingDraftIntroShown(draft.intro, owner)
   );
 }
 
@@ -327,7 +343,13 @@ export interface LandingDraftWorkspaceSnapshot {
 export type LandingDraftDurability = "saved" | "in-memory";
 
 /** The row {@link LandingDraftStoreState.installLandingDraft} writes. */
-export interface InstallLandingDraftInput {
+interface WholeDraftFields {
+  /** Present even after the last card is removed. Only new recoveries carry this field. */
+  readonly wholeDraftAnnotations?: readonly BrowserAnnotationRecord[];
+  readonly wholeDraftOwnerId?: string | null;
+}
+
+export interface InstallLandingDraftInput extends WholeDraftFields {
   readonly id: string;
   readonly runSettingsKey?: string;
   readonly workspaceSeedPending?: boolean;
@@ -380,6 +402,10 @@ function pendingViewAfterTabGesture(
 }
 
 interface LandingDraftStoreState {
+  readonly removeWholeDraftAnnotation: (
+    id: string,
+    annotationId: string,
+  ) => void;
   readonly drafts: ReadonlyArray<LandingDraftTab>;
   /** Views whose bodies were outside the browser cache's offline budget. */
   readonly omittedDrafts: ReadonlyMap<string, OmittedLandingDraft>;
@@ -605,17 +631,14 @@ const appliedLandingRecoveries = new Map<
  */
 const imageAdoptionAttemptedDraftIds = new Set<string>();
 
-/**
- * Drafts that stay on this device: the list's New task and New factory drafts
- * (`intro`). Persisted and projected to this device's windows like any draft,
- * but never adopted or written through by the mirror, so no other device
- * shows them. A row the mirror never adopted is never foreign, so it is never
- * forked either.
- */
-function isDeviceOnlyLandingDraft(draft: {
-  readonly intro?: LandingDraftIntro;
-}): boolean {
-  return draft.intro !== undefined;
+/** Intro rows stay on this device. Only the pool writes rows born whole.
+ * Neither kind can be adopted or forked by an ordinary computer mirror. */
+function skipsOrdinaryMirror(
+  draft: WholeDraftFields & {
+    readonly intro?: LandingDraftIntro;
+  },
+): boolean {
+  return draft.intro !== undefined || draft.wholeDraftAnnotations !== undefined;
 }
 
 /**
@@ -625,11 +648,17 @@ function isDeviceOnlyLandingDraft(draft: {
  * would be lost and what they add to it offered to that host. A New task or
  * New factory opened over a mirrored draft takes a fresh draft instead.
  */
-export function landingDraftMayTakeMarker(draft: {
-  readonly adoption: LandingDraftAdoption;
-  readonly origin: "own" | "replica" | null;
-}): boolean {
-  return draft.adoption.state === "unadopted" && draft.origin !== "replica";
+export function landingDraftMayTakeMarker(
+  draft: WholeDraftFields & {
+    readonly adoption: LandingDraftAdoption;
+    readonly origin: "own" | "replica" | null;
+  },
+): boolean {
+  return (
+    draft.wholeDraftAnnotations === undefined &&
+    draft.adoption.state === "unadopted" &&
+    draft.origin !== "replica"
+  );
 }
 
 /**
@@ -645,6 +674,39 @@ export function landingDraftLeftToMirror(draft: LandingDraftTab): boolean {
     isLandingDraftEmpty(draft) &&
     !draftRuntimeRegistry.workInFlight(draft.id)
   );
+}
+
+export function landingDraftImageHashes(
+  draft: LandingDraftTab,
+): readonly string[] {
+  return [
+    ...new Set([
+      ...draftImageHashes(draft.content),
+      ...collectAnnotationImageHashes(draft.wholeDraftAnnotations ?? []),
+    ]),
+  ];
+}
+
+function wholeDraftFields(draft: WholeDraftFields): WholeDraftFields {
+  return draft.wholeDraftAnnotations === undefined
+    ? {}
+    : {
+        wholeDraftAnnotations: draft.wholeDraftAnnotations,
+        wholeDraftOwnerId: draft.wholeDraftOwnerId ?? null,
+      };
+}
+
+function parseWholeDraftFields(
+  raw: Record<string, unknown> | null,
+): WholeDraftFields {
+  if (!Array.isArray(raw?.wholeDraftAnnotations)) return {};
+  return {
+    wholeDraftAnnotations: parseBrowserAnnotationRecords(
+      raw.wholeDraftAnnotations,
+    ),
+    wholeDraftOwnerId:
+      typeof raw.wholeDraftOwnerId === "string" ? raw.wholeDraftOwnerId : null,
+  };
 }
 
 function parseIntroField(value: unknown): Pick<LandingDraftTab, "intro"> {
@@ -668,15 +730,12 @@ function deviceOnlyDraftsKey(name: string): string {
   return `${name}:device-only`;
 }
 
-/**
- * The persisted payload `value` split in two: its rows with a marker
- * (`intro`) go under {@link deviceOnlyDraftsKey}, the rest stay. `null` for
- * the device-only half when there are none. A payload that does not read as
- * one is left whole.
- */
+/** Older clients may rewrite the ordinary list. Separate keys keep the
+ * intro marker private and whole rows intact across those rewrites. */
 function splitDeviceOnlyDrafts(value: string): {
   readonly shared: string;
   readonly deviceOnly: string | null;
+  readonly whole: ReadonlyMap<string, string>;
 } {
   const parsed: unknown = JSON.parse(value);
   if (
@@ -684,10 +743,20 @@ function splitDeviceOnlyDrafts(value: string): {
     !isRecord(parsed.state) ||
     !Array.isArray(parsed.state.drafts)
   ) {
-    return { shared: value, deviceOnly: null };
+    return { shared: value, deviceOnly: null, whole: new Map() };
   }
   const rows: readonly unknown[] = parsed.state.drafts;
-  const deviceOnly = rows.filter(
+  const whole = new Map<string, string>();
+  for (const row of rows) {
+    if (
+      isRecord(row) &&
+      typeof row.id === "string" &&
+      Array.isArray(row.wholeDraftAnnotations)
+    )
+      whole.set(row.id, JSON.stringify({ ...row, closed: true }));
+  }
+  const ordinary = rows.filter((row) => !whole.has(rowId(row) ?? ""));
+  const deviceOnly = ordinary.filter(
     (row) => isRecord(row) && row.intro !== undefined,
   );
   return {
@@ -695,10 +764,11 @@ function splitDeviceOnlyDrafts(value: string): {
       ...parsed,
       state: {
         ...parsed.state,
-        drafts: rows.filter((row) => !deviceOnly.includes(row)),
+        drafts: ordinary.filter((row) => !deviceOnly.includes(row)),
       },
     }),
     deviceOnly: deviceOnly.length === 0 ? null : JSON.stringify(deviceOnly),
+    whole,
   };
 }
 
@@ -813,12 +883,149 @@ function writeLandingDraftRow(name: string, value: string, id: string): void {
   window.localStorage.setItem(otherKey, JSON.stringify(other.payload));
 }
 
+// Each recovery has its own key. A tab still holding an older list must
+// neither erase another tab's return nor put a deleted return back.
+const wholeDraftKey = persistKey("whole-landing-drafts");
+// Compare with the local shape after parsing. Hydration drops transient
+// fields, and a storage delivery can arrive while a local edit is pending.
+// A different owner's row must not be overwritten or removed by this tab.
+const observedWholeDrafts = new Map<string, string | null>();
+// An editor flush writes its document before it signals that work settled.
+// Keep the delivered cards with the key so that write cannot restore a removal.
+const deferredWholeDrafts = new Map<
+  string,
+  { readonly key: string; readonly fields: WholeDraftFields }
+>();
+
+function readWholeDrafts(): unknown[] {
+  const rows: unknown[] = [];
+  const prefix = recordMapStoragePrefix(wholeDraftKey);
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key?.startsWith(prefix)) continue;
+    const value = localStorage.getItem(key);
+    if (value === null) continue;
+    const row: unknown = JSON.parse(value);
+    const id = rowId(row);
+    if (
+      id === null ||
+      !isRecord(row) ||
+      !Array.isArray(row.wholeDraftAnnotations) ||
+      key !== recordMapStorageKey(wholeDraftKey, id)
+    )
+      continue;
+    rows.push(row);
+  }
+  return rows;
+}
+
+// A whole row is stored closed, as each tab keeps its own open state; the
+// projection says so too, so a gesture's read-back compares like with like.
+function persistedLandingRow(draft: LandingDraftTab) {
+  return {
+    ...draft,
+    ...(draft.wholeDraftAnnotations === undefined ? {} : { closed: true }),
+    settings:
+      draft.settings === null
+        ? null
+        : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
+    ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
+  };
+}
+
+function observeWholeDraft(draft: LandingDraftTab): void {
+  observedWholeDrafts.set(
+    draft.id,
+    JSON.stringify({ ...persistedLandingRow(draft), closed: true }),
+  );
+}
+
+function sameWholeDraft(left: string, right: string): boolean {
+  return (
+    left === right ||
+    landingDraftContentFingerprint(JSON.parse(left)) ===
+      landingDraftContentFingerprint(JSON.parse(right))
+  );
+}
+
+// Every write of a row with a pending delivery carries the delivered cards,
+// whichever field changed. The delivery stays pending until the row in memory
+// carries them too.
+function withDeliveredCards(id: string, row: string): string {
+  const deferred = deferredWholeDrafts.get(id);
+  return deferred === undefined
+    ? row
+    : JSON.stringify({ ...JSON.parse(row), ...deferred.fields });
+}
+
+function persistWholeDraft(id: string, row: string): void {
+  const value = withDeliveredCards(id, row);
+  const prior = observedWholeDrafts.get(id);
+  if (
+    prior === null ||
+    (prior !== undefined &&
+      (sameWholeDraft(prior, row) || sameWholeDraft(prior, value)))
+  )
+    return;
+  const key = recordMapStorageKey(wholeDraftKey, id);
+  const stored = localStorage.getItem(key);
+  if (prior === undefined && stored !== null) {
+    if (!sameWholeDraft(stored, value))
+      throw new Error("Another window already saved this draft");
+    observedWholeDrafts.set(id, value);
+    return;
+  }
+  if (prior !== undefined && stored === null) return;
+  localStorage.setItem(key, value);
+  observedWholeDrafts.set(id, value);
+  if (sameWholeDraft(row, value)) deferredWholeDrafts.delete(id);
+}
+
+/**
+ * A gesture's write of one whole row: always written and read back, so an
+ * unchanged copy cannot stand in for a save. Throws when it is not this tab's
+ * to write or the write did not hold.
+ */
+function saveWholeDraftRow(id: string, row: string): void {
+  const value = withDeliveredCards(id, row);
+  const prior = observedWholeDrafts.get(id);
+  const key = recordMapStorageKey(wholeDraftKey, id);
+  const stored = localStorage.getItem(key);
+  if (
+    prior === null ||
+    (prior !== undefined && stored === null) ||
+    (prior === undefined && stored !== null && !sameWholeDraft(stored, value))
+  )
+    throw new Error("Whole draft is not this window's to save");
+  localStorage.setItem(key, value);
+  if (localStorage.getItem(key) !== value)
+    throw new Error("Whole draft was not saved");
+  observedWholeDrafts.set(id, value);
+  if (sameWholeDraft(row, value)) deferredWholeDrafts.delete(id);
+}
+
+function persistWholeDrafts(rows: ReadonlyMap<string, string>): void {
+  for (const [id, row] of rows) persistWholeDraft(id, row);
+  for (const [id, prior] of observedWholeDrafts) {
+    if (rows.has(id)) continue;
+    if (prior !== null)
+      localStorage.removeItem(recordMapStorageKey(wholeDraftKey, id));
+    observedWholeDrafts.delete(id);
+    deferredWholeDrafts.delete(id);
+  }
+}
+
 const landingDraftStorage: StateStorage = {
-  getItem: (name) =>
-    joinDeviceOnlyDrafts(
-      window.localStorage.getItem(name),
-      window.localStorage.getItem(deviceOnlyDraftsKey(name)),
-    ),
+  getItem: (name) => {
+    const whole = readWholeDrafts();
+    return joinDeviceOnlyDrafts(
+      joinDeviceOnlyDrafts(
+        window.localStorage.getItem(name),
+        window.localStorage.getItem(deviceOnlyDraftsKey(name)),
+      ),
+      whole.length === 0 ? null : JSON.stringify(whole),
+    );
+  },
   // Ordered to fail toward privacy and toward keeping text. Device-only rows
   // are written to their own key FIRST, and only then the shared key without
   // them: a failed private write leaves both keys as they were, so nothing
@@ -831,20 +1038,27 @@ const landingDraftStorage: StateStorage = {
   // landing deletes the row next.
   setItem: (name, value) => {
     if (!localPersistenceEnabled) return;
+    const { shared, deviceOnly, whole } = splitDeviceOnlyDrafts(value);
     if (writingDraftId !== null) {
-      writeLandingDraftRow(name, value, writingDraftId);
+      // A whole row is saved under its own key, never in the shared list.
+      const wholeRow = whole.get(writingDraftId);
+      if (wholeRow === undefined)
+        writeLandingDraftRow(name, value, writingDraftId);
+      else saveWholeDraftRow(writingDraftId, wholeRow);
       return;
     }
-    const { shared, deviceOnly } = splitDeviceOnlyDrafts(value);
     if (deviceOnly !== null) {
       window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);
       window.localStorage.setItem(name, shared);
+      persistWholeDrafts(whole);
       return;
     }
     window.localStorage.setItem(name, shared);
     window.localStorage.removeItem(deviceOnlyDraftsKey(name));
+    persistWholeDrafts(whole);
   },
   removeItem: (name) => {
+    persistWholeDrafts(new Map());
     window.localStorage.removeItem(name);
     window.localStorage.removeItem(deviceOnlyDraftsKey(name));
   },
@@ -891,6 +1105,7 @@ function retryFailedLandingDraftWrite(
 
 function setLandingDraftLocalPersistenceEnabled(enabled: boolean): void {
   localPersistenceEnabled = enabled;
+  if (!enabled) deferredWholeDrafts.clear();
 }
 
 export function setLandingDraftDesktopProjectionBridge(
@@ -1047,7 +1262,7 @@ function hydrateLandingDraftDesktopProjection(
 function adoptProjectedLandingImages(draft: LandingDraftTab): void {
   if (imageAdoptionAttemptedDraftIds.has(draft.id)) return;
   imageAdoptionAttemptedDraftIds.add(draft.id);
-  void adoptDraftImageHandoff(draft.id, draftImageHashes(draft.content)).catch(
+  void adoptDraftImageHandoff(draft.id, landingDraftImageHashes(draft)).catch(
     (error: unknown) => {
       imageAdoptionAttemptedDraftIds.delete(draft.id);
       appLogger.warn("[landing-draft] draft-move image adoption failed", {
@@ -1237,6 +1452,24 @@ function applyLandingDraftOwnershipChange(
   adoptProjectedLandingImages(restored);
 }
 
+// A whole row has an envelope so an older renderer cannot mistake it for a document.
+function projectedLandingContent(
+  draft: DesktopPerWindowSnapshot["landingDrafts"][number],
+) {
+  const value = draft.content ?? draft.deviceOnly;
+  if (isRecord(value) && Array.isArray(value.wholeDraftAnnotations)) {
+    return {
+      content: parseLandingDraftContent(value.content ?? null),
+      whole: value,
+    };
+  }
+  const local = isRecord(draft.deviceOnly) ? draft.deviceOnly.content : null;
+  return {
+    content: parseLandingDraftContent(draft.content ?? local ?? null),
+    whole: null,
+  };
+}
+
 function readProjectedDrafts(
   snapshot: DesktopPerWindowSnapshot,
 ): ReadonlyArray<LandingDraftTab> {
@@ -1248,10 +1481,7 @@ function readProjectedDrafts(
     // A device-only draft's text and marker ride in `deviceOnly`, its
     // `content` null (`projectLandingDraftForDesktop`).
     const deviceOnly = isRecord(draft.deviceOnly) ? draft.deviceOnly : null;
-    const content =
-      draft.content === null && deviceOnly !== null
-        ? parseLandingDraftContent(deviceOnly.content ?? null)
-        : parseLandingDraftContent(draft.content);
+    const { content, whole } = projectedLandingContent(draft);
     if (content === null) return [];
     const settings = parseChatRunSettings(draft.settings);
     const desktop = accountPreferencesServedByMainProcess();
@@ -1259,6 +1489,7 @@ function readProjectedDrafts(
     return [
       {
         id: draft.id,
+        ...parseWholeDraftFields(whole),
         ...(draft.ownershipEpoch === undefined
           ? {}
           : { ownershipEpoch: draft.ownershipEpoch }),
@@ -1402,6 +1633,7 @@ function parsePersistedLandingDrafts(
           namedHostId: parseNamedHostId(raw.namedHostId),
           ...parseSetupFixFileField(raw.sandboxSetupFixFile),
           ...parseIntroField(raw.intro),
+          ...parseWholeDraftFields(raw),
           ...parseSetupOriginField(raw.sandboxSetupOrigin),
           ...parseSetupStageField(raw.sandboxSetupStage),
         },
@@ -1610,11 +1842,13 @@ function destroyLandingDraft(
 }
 
 /**
- * Content-derived emptiness: no typed text AND no image atoms. An image-only
- * draft is real content - discarding or replacing it would drop the image.
+ * Text, images and annotation cards each keep a draft alive.
  */
 export function isLandingDraftEmpty(draft: LandingDraftTab): boolean {
-  return isEmptyLandingDraftContent(draft.content);
+  return (
+    !draft.wholeDraftAnnotations?.length &&
+    isEmptyLandingDraftContent(draft.content)
+  );
 }
 
 function writeDesktopDraftRunSelection(
@@ -1926,7 +2160,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         // A device-only draft is never adopted, so never foreign: never forked.
         if (
           get().drafts.some(
-            (draft) => draft.id === sourceId && isDeviceOnlyLandingDraft(draft),
+            (draft) => draft.id === sourceId && skipsOrdinaryMirror(draft),
           )
         ) {
           return false;
@@ -1994,6 +2228,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           ...(input.runSettingsKey === undefined
             ? {}
             : { runSettingsKey: input.runSettingsKey }),
+          ...wholeDraftFields(input),
           content: input.content,
           selection: input.selection,
           lastTouchedAt: input.lastTouchedAt,
@@ -2073,7 +2308,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         const shape = detached ? null : retireLandingDraftStage(id);
         const closing = get().drafts.find((d) => d.id === id);
         if (closing === undefined) return;
-        if (isEmptyLandingDraftContent(closing.content)) {
+        if (isLandingDraftEmpty(closing)) {
           // An empty foreign row is dropped locally only: the owner's row
           // is the owner's to keep, and nothing here was edited (an edit
           // would have forked it first).
@@ -2221,6 +2456,33 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         set({ activeDraftId: null });
       },
 
+      removeWholeDraftAnnotation: (id, annotationId) => {
+        const draft = get().drafts.find((row) => row.id === id);
+        if (
+          draft?.wholeDraftAnnotations === undefined ||
+          !landingDraftShownNow(draft)
+        )
+          return;
+        const annotations = draft.wholeDraftAnnotations.filter(
+          (record) => record.annotationId !== annotationId,
+        );
+        if (annotations.length === draft.wholeDraftAnnotations.length) return;
+        set((state) => ({
+          drafts: state.drafts.map((row) =>
+            row === draft
+              ? {
+                  ...row,
+                  ...landingContentEdit(row),
+                  wholeDraftAnnotations: annotations,
+                  lastTouchedAt: Date.now(),
+                }
+              : row,
+          ),
+        }));
+        notifyDraftLocalEdit(id);
+        scheduleLandingImageReconcile();
+      },
+
       setDraftContent: (id, content, selection) => {
         const draft = get().drafts.find((d) => d.id === id);
         const failedWrites = failedLandingDraftWrites.get(content);
@@ -2253,6 +2515,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
               d.id === id
                 ? {
                     ...d,
+                    ...deferredWholeDrafts.get(id)?.fields,
                     content,
                     selection,
                     lastTouchedAt: Date.now(),
@@ -2278,6 +2541,8 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
       },
 
       setDraftSelection: (id, selection) => {
+        // A caret move in the old document cannot supersede a pending delivery.
+        if (deferredWholeDrafts.has(id)) return;
         const draft = get().drafts.find((d) => d.id === id);
         if (!draft) return;
         if (sameDraftSelection(draft.selection, selection)) return;
@@ -2291,11 +2556,14 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
               ? {
                   ...d,
                   selection,
+                  // A whole draft's time orders its saves against other
+                  // devices', so a caret move leaves it.
                   lastTouchedAt:
-                    desktopProjectionBridge !== null &&
-                    d.adoption.state === "unadopted" &&
-                    d.generation === 0 &&
-                    d.syncedGeneration === 0
+                    d.wholeDraftAnnotations !== undefined ||
+                    (desktopProjectionBridge !== null &&
+                      d.adoption.state === "unadopted" &&
+                      d.generation === 0 &&
+                      d.syncedGeneration === 0)
                       ? d.lastTouchedAt
                       : Date.now(),
                 }
@@ -2505,17 +2773,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           ? persistedLandingMirrors(state)
           : { drafts: [], omittedDrafts: [] };
         return {
-          drafts: drafts.map((draft) => ({
-            ...draft,
-            settings:
-              draft.settings === null
-                ? null
-                : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
-            ...stripBase64ImageNodesWithSelection(
-              draft.content,
-              draft.selection,
-            ),
-          })),
+          drafts: drafts.map(persistedLandingRow),
           omittedDrafts,
           activeDraftId: state.activeDraftId,
           resumeDraftId: state.resumeDraftId,
@@ -2531,6 +2789,12 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           ? persistedState
           : {};
         const drafts = parsePersistedLandingDrafts(persisted.drafts);
+        observedWholeDrafts.clear();
+        deferredWholeDrafts.clear();
+        for (const draft of drafts) {
+          if (draft.wholeDraftAnnotations !== undefined)
+            observeWholeDraft(draft);
+        }
         return {
           ...currentState,
           drafts,
@@ -2562,6 +2826,11 @@ try {
 // After the write that settled it: never in the middle of another action.
 draftRuntimeRegistry.onWorkSettled(() => {
   queueMicrotask(() => {
+    for (const [id, { key }] of deferredWholeDrafts) {
+      if (draftRuntimeRegistry.workInFlight(id)) continue;
+      deferredWholeDrafts.delete(id);
+      mergeWholeDraftFromStorage(key);
+    }
     closeExtraOpenDrafts(true);
   });
 });
@@ -2594,6 +2863,16 @@ draftRuntimeRegistry.configure({
 // this registration instead.
 registerLandingDraftRootSource({
   drafts: () => useLandingDraftStore.getState().drafts,
+});
+// IndexedDB is shared by browser tabs. A tab can reconcile before the
+// storage event for another tab's new recovery reaches it.
+registerExtraImageRootSource({
+  hashes: () =>
+    localPersistenceEnabled
+      ? parsePersistedLandingDrafts(readWholeDrafts()).flatMap(
+          landingDraftImageHashes,
+        )
+      : [],
 });
 /**
  * Render-stable projection of the active draft for the landing-page shell
@@ -2669,6 +2948,9 @@ function sameLandingLocalPlacement(
   right: LandingDraftTab,
 ): boolean {
   return (
+    left.wholeDraftOwnerId === right.wholeDraftOwnerId &&
+    JSON.stringify(left.wholeDraftAnnotations) ===
+      JSON.stringify(right.wholeDraftAnnotations) &&
     left.namedHostId === right.namedHostId &&
     left.workspaceSeedPending === right.workspaceSeedPending &&
     left.runSettingsKey === right.runSettingsKey &&
@@ -2860,7 +3142,7 @@ useAuthStore.subscribe((auth) => {
     return {
       drafts: [...state.drafts],
       activeDraftId:
-        active !== undefined && !landingDraftIntroShown(active.intro, userId)
+        active !== undefined && !landingDraftShownNow(active)
           ? null
           : state.activeDraftId,
     };
@@ -3000,7 +3282,13 @@ function projectLandingDraftForDesktop(
     draft.content,
     draft.selection,
   );
-  const content = landingDraftContentToDesktopValue(stripped.content);
+  const content =
+    draft.wholeDraftAnnotations === undefined
+      ? landingDraftContentToDesktopValue(stripped.content)
+      : toDesktopJsonValue({
+          content: stripped.content,
+          ...wholeDraftFields(draft),
+        });
   return {
     id: draft.id,
     ...projectLandingMirrorState(draft),
@@ -3917,7 +4205,7 @@ export function reopenLandingDraftView(draftId: string): void {
 export function adoptLandingDraft(draftId: string, hostId: string): void {
   useLandingDraftStore.setState((state) => ({
     drafts: state.drafts.map((draft) =>
-      draft.id === draftId
+      draft.id === draftId && !skipsOrdinaryMirror(draft)
         ? { ...draft, adoption: { state: "adopted", hostId } }
         : draft,
     ),
@@ -4010,10 +4298,7 @@ function resolvePendingLandingView(draftId: string, placement: string): void {
     draft.origin !== "replica" &&
     draft.adoption.state === "adopted" &&
     draft.adoption.hostId === placement;
-  if (
-    pending.kind === "close-requested" &&
-    isEmptyLandingDraftContent(draft.content)
-  ) {
+  if (pending.kind === "close-requested" && isLandingDraftEmpty(draft)) {
     state.closeDraft(draftId);
     return;
   }
@@ -4311,7 +4596,11 @@ function landingHostDocumentIsStale(
   document: LandingHostDocument,
   existing: LandingDraftTab | undefined,
 ): boolean {
-  if (!landingDraftMayRestore(document.draftId)) return true;
+  if (
+    existing?.wholeDraftAnnotations !== undefined ||
+    !landingDraftMayRestore(document.draftId)
+  )
+    return true;
   // Revision zero is an unknown cloud frontier, not an older host revision.
   return (
     existing !== undefined &&
@@ -4713,7 +5002,7 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
     .drafts.filter((draft) => {
       if (draft.generation <= draft.syncedGeneration) return false;
       if (draft.adoption.state === "unadopted") return false;
-      if (isDeviceOnlyLandingDraft(draft)) return false;
+      if (skipsOrdinaryMirror(draft)) return false;
       // A replica is never written through the owner's session: an edit
       // forks it first, so a dirty replica is a row the fork already copied.
       if (draft.origin === "replica") return false;
@@ -4748,7 +5037,7 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
       // A named draft stays on this device: another device would open it
       // without its host and place it wherever that window points.
       draft.namedHostId === null &&
-      !isDeviceOnlyLandingDraft(draft) &&
+      !skipsOrdinaryMirror(draft) &&
       !landingDraftHoldsSetupState(draft) &&
       draft.generation > draft.syncedGeneration &&
       landingDraftMayRestore(draft.id),
@@ -4839,8 +5128,7 @@ function persistedLandingMirrors({
     return { drafts, omittedDrafts: [...omittedDrafts.values()] };
   const recoveryIds = recoveryDraftIds();
   const unwritable = adopted.filter(
-    (draft) =>
-      isEmptyLandingDraftContent(draft.content) && !recoveryIds.has(draft.id),
+    (draft) => isLandingDraftEmpty(draft) && !recoveryIds.has(draft.id),
   );
   const unwritten = unwritable
     .sort((left, right) => left.lastTouchedAt - right.lastTouchedAt)
@@ -4937,8 +5225,82 @@ export function dropRetiredLandingDrafts(): void {
   scheduleLandingImageReconcile();
 }
 
+function mergeWholeDraftFromStorage(key: string): void {
+  const value = localStorage.getItem(key);
+  const state = useLandingDraftStore.getState();
+  const held = state.drafts.find(
+    (row) => recordMapStorageKey(wholeDraftKey, row.id) === key,
+  );
+  if (held !== undefined) {
+    deferredWholeDrafts.delete(held.id);
+    if (held.wholeDraftAnnotations === undefined) return;
+  }
+  // A storage delivery is a read. Publishing from here would also write
+  // this tab's older ordinary drafts over the sending tab's edits.
+  localPersistenceEnabled = false;
+  try {
+    if (value === null) {
+      if (held !== undefined) {
+        observedWholeDrafts.delete(held.id);
+        removeProjectedLandingDraftCopy(held.id);
+      }
+      return;
+    }
+    const row = parsePersistedLandingDrafts([JSON.parse(value)]).at(0);
+    if (
+      row?.wholeDraftAnnotations === undefined ||
+      key !== recordMapStorageKey(wholeDraftKey, row.id) ||
+      !landingDraftMayRestore(row.id)
+    )
+      return;
+    if (held !== undefined) {
+      if (held.wholeDraftOwnerId !== row.wholeDraftOwnerId) {
+        observedWholeDrafts.set(row.id, null);
+        return;
+      }
+      if (draftRuntimeRegistry.workInFlight(held.id)) {
+        observeWholeDraft(held);
+        deferredWholeDrafts.set(held.id, {
+          key,
+          fields: wholeDraftFields(row),
+        });
+        return;
+      }
+    }
+    observeWholeDraft(row);
+    // Open and closed are this tab's: the sender's state is not this tab's.
+    const { closedOnThisDevice: _sent, ...delivered } = row;
+    const received = {
+      ...delivered,
+      closed: held?.closed ?? true,
+      ...closedOnThisDeviceField(held?.closedOnThisDevice),
+    };
+    useLandingDraftStore.setState({
+      drafts:
+        held === undefined
+          ? [...state.drafts, received]
+          : state.drafts.map((draft) => (draft === held ? received : draft)),
+    });
+    draftRuntimeRegistry.applyHostDocument(
+      row.id,
+      row.content,
+      row.selection,
+      true,
+    );
+  } finally {
+    localPersistenceEnabled = true;
+  }
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
+    if (
+      localPersistenceEnabled &&
+      event.key?.startsWith(recordMapStoragePrefix(wholeDraftKey))
+    ) {
+      mergeWholeDraftFromStorage(event.key);
+      return;
+    }
     if (!isLandingDraftRetirementKey(event.key) || event.newValue === null)
       return;
     dropRetiredLandingDrafts();

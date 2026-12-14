@@ -1,8 +1,17 @@
 import { z } from "zod";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { setMobileApp } from "@/lib/mobile-app";
 import {
   composerCanvasAnnotationsKey,
   persistKey,
@@ -490,6 +499,46 @@ describe("a window's canvas annotations saved under a chat id alone", () => {
             JSON.parse(
               window.sessionStorage.getItem(
                 composerCanvasAnnotationsKey("session"),
+              ) ?? "{}",
+            ),
+          ),
+      ),
+    ).toEqual([chatDraftKey({ epicId: TASK_A, chatId: CHAT })]);
+  });
+
+  it("moves the phone app's retired sidecar from session storage onto its saved draft in the phone's durable record", async () => {
+    setMobileApp(true);
+    onTestFinished(() => setMobileApp(false));
+    seedRetired({
+      [CHAT]: retiredRow({
+        text: "phone",
+        draftId: "draft-a",
+        targetEpicId: TASK_A,
+      }),
+    });
+    window.sessionStorage.setItem(
+      retiredComposerCanvasAnnotationsKey("session"),
+      JSON.stringify({ [CHAT]: [CANVAS] }),
+    );
+
+    await rehydrate();
+
+    expect(annotationIds({ epicId: TASK_A, chatId: CHAT })).toEqual([
+      "canvas-ann",
+    ]);
+    expect(
+      window.sessionStorage.getItem(
+        retiredComposerCanvasAnnotationsKey("session"),
+      ),
+    ).toBeNull();
+    expect(
+      Object.keys(
+        z
+          .record(z.string(), z.unknown())
+          .parse(
+            JSON.parse(
+              window.localStorage.getItem(
+                composerCanvasAnnotationsKey("mobile"),
               ) ?? "{}",
             ),
           ),

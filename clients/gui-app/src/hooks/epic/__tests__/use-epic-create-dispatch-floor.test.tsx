@@ -9,11 +9,17 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type {
   CreateEpicRequestV14,
+  CreateEpicRequestV15,
   CreateEpicResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useEpicCreateForClient } from "@/hooks/epic/use-epic-create-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { wholeDraftCard } from "@/lib/drafts/__tests__/whole-draft-card";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 
 /**
  * `epic.create` under an unverified session is admissible only on a host that
@@ -145,5 +151,72 @@ describe("useEpicCreateForClient's dispatch-time version floor", () => {
     await rendered.result.current.mutateAsync(CREATE_VARIABLES);
 
     expect(fixture.messenger.calls[0]?.requiredHostMethodVersion).toBeNull();
+  });
+});
+
+describe("useEpicCreateForClient with a first message carrying cards", () => {
+  const card = wholeDraftCard("a".repeat(64));
+  const content = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Fix" }] }],
+  };
+  const withCards: CreateEpicRequestV15 = {
+    ...CREATE_VARIABLES,
+    chat: {
+      chatId: "chat-cards",
+      parentId: null,
+      hostId: HOST_ID,
+      title: "Chat",
+      worktreeIntent: null,
+      initialMessage: {
+        messageId: "msg-cards",
+        clientActionId: "action-cards",
+        content,
+        sender: { type: "user", userId: USER_ID },
+        settings: {
+          ultracode: false,
+          harnessId: "codex",
+          model: "gpt-5.4",
+          permissionMode: "supervised",
+          reasoningEffort: "high",
+          serviceTier: null,
+          agentMode: "epic",
+          profileId: null,
+        },
+        accountContext: { type: "PERSONAL" },
+        attachmentsByHash: true,
+        sentFromHostId: null,
+        browserAnnotations: [card],
+      },
+    },
+  };
+
+  afterEach(() => {
+    resetNegotiatedManifests();
+  });
+
+  async function sent(minor: number) {
+    useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.create": { major: 1, minor },
+    });
+    const fixture = createFixture();
+    const rendered = renderHook(() => useEpicCreateForClient(fixture.client), {
+      wrapper: fixture.Wrapper,
+    });
+    await rendered.result.current.mutateAsync(withCards);
+    expect(fixture.messenger.calls).toHaveLength(1);
+    return fixture.messenger.calls[0];
+  }
+
+  it("sends the cards whole to a host on epic.create 1.5", async () => {
+    const call = await sent(5);
+    expect(call.requiredHostMethodVersion).toEqual({
+      method: "epic.create",
+      version: { major: 1, minor: 5 },
+    });
+    expect(call.params).toMatchObject({
+      chat: { initialMessage: { content, browserAnnotations: [card] } },
+    });
   });
 });

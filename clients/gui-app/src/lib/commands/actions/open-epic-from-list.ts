@@ -3,8 +3,10 @@ import {
   activateTabIntent,
   openEpicFromListIntent,
 } from "@/lib/tab-navigation";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import {
+  isLandingDraftEmpty,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import {
   Analytics,
   AnalyticsEvent,
@@ -73,6 +75,6 @@ function readActiveEmptyDraftId(currentPathname: string): string | null {
   // "Empty" is now derived from content: no typed text AND no image atoms. An
   // image-only draft is real content, so replacing it in-place (which closes it)
   // would silently drop the image - treat it as non-empty.
-  if (!isEmptyLandingDraftContent(draft.content)) return null;
+  if (!isLandingDraftEmpty(draft)) return null;
   return draft.id;
 }

@@ -416,6 +416,13 @@ type CloudDraftHeadRecord = {
    * go on naming an evicted host as registered.
    */
   readonly imageHashes: readonly string[];
+  /**
+   * Settled without a mirror by an answer about this digest's bytes (not a
+   * whole landing head, corrupt, needs a newer app, refused against the local
+   * copy), which a republication of the same bytes answers the same way. An
+   * `unpublished` answer is about the publication, so it is not.
+   */
+  readonly answeredByBytes: boolean;
 };
 /** What a decided head is remembered with. */
 type CloudDraftHeadSettlement = {
@@ -2835,7 +2842,15 @@ export function cloudDraftHeadSettled(summary: CloudChatSummary): boolean {
     // nothing to read, and the record stands.
     return listingIsOlderThanRecord(record, summary);
   }
-  if (record.state === "reading") {
+  // A pool head refused for its bytes is refused again for the same bytes, so
+  // a republication of them is not read. Installed rows still require a live
+  // mirror, and an `unpublished` answer is read again below.
+  if (
+    record.state === "reading" ||
+    (record.mirrorId === null &&
+      record.answeredByBytes &&
+      summary.ownerHostId === POOL_HOST_ID)
+  ) {
     advanceCloudDraftHeadStamp(key, record, summary);
     return true;
   }
@@ -2967,6 +2982,7 @@ export function beginCloudDraftHeadRead(summary: CloudChatSummary): void {
     state: "reading",
     mirrorId: null,
     imageHashes: [],
+    answeredByBytes: false,
   });
   cancelQueuedCloudDraftHeads({
     identityKey: key,
@@ -3183,6 +3199,25 @@ export function releaseCloudDraftHeadRead(summary: CloudChatSummary): void {
 }
 
 /**
+ * Reads again a head settled without a mirror whose answer no longer holds:
+ * a whole draft refused against unsaved local changes, once the local copy
+ * matches its last save again. Mounts listing the head are woken to read it.
+ */
+export function reopenCloudDraftHead(summary: CloudChatSummary): void {
+  const key = cloudDraftIdentityKey(summary);
+  const record = cloudDraftHeads.get(key);
+  if (
+    record === undefined ||
+    record.state !== "settled" ||
+    record.mirrorId !== null ||
+    record.headSha256 !== summary.headSha256
+  )
+    return;
+  cloudDraftHeads.delete(key);
+  notifyCloudDraftHeadAbandoned(summary, "released");
+}
+
+/**
  * The read answered a settled refusal - unpublished, corrupt, needs a newer
  * app, the wrong owner - which is terminal for THIS head: a head that later
  * publishes arrives under a new `headSha256`. Without this record the row
@@ -3191,6 +3226,7 @@ export function releaseCloudDraftHeadRead(summary: CloudChatSummary): void {
  */
 export function settleCloudDraftHeadWithoutApply(
   summary: CloudChatSummary,
+  answeredByBytes: boolean,
 ): void {
   const key = cloudDraftIdentityKey(summary);
   const current = cloudDraftHeads.get(key);
@@ -3216,11 +3252,12 @@ export function settleCloudDraftHeadWithoutApply(
       state: "settled",
       mirrorId: null,
       imageHashes: [],
+      answeredByBytes,
     });
     notifyCloudDraftHeadAbandoned(summary, "released");
     return;
   }
-  settleCloudDraftHead(summary, SETTLED_WITHOUT_MIRROR);
+  writeSettledCloudDraftHead(summary, SETTLED_WITHOUT_MIRROR, answeredByBytes);
 }
 
 /**
@@ -3274,9 +3311,17 @@ function cloudDraftHeadClaimStands(summary: CloudChatSummary): boolean {
  * was claimed or installed must not replace that record, or the next mount
  * reads the newer head again. A row with no record is settled as asked.
  */
-function settleCloudDraftHead(
+export function settleCloudDraftHead(
   summary: CloudChatSummary,
   settlement: CloudDraftHeadSettlement,
+): void {
+  writeSettledCloudDraftHead(summary, settlement, false);
+}
+
+function writeSettledCloudDraftHead(
+  summary: CloudChatSummary,
+  settlement: CloudDraftHeadSettlement,
+  answeredByBytes: boolean,
 ): void {
   const key = cloudDraftIdentityKey(summary);
   const current = cloudDraftHeads.get(key);
@@ -3294,6 +3339,7 @@ function settleCloudDraftHead(
     state: "settled",
     mirrorId: settlement.mirrorId,
     imageHashes: settlement.imageHashes,
+    answeredByBytes,
   });
   // The row's hosts register as sources now that this head's images are
   // known (a no-op for a host the registry already holds, and for a head

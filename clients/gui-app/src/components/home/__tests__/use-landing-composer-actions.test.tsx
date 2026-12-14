@@ -1,3 +1,6 @@
+import { wholeDraftCard } from "@/lib/drafts/__tests__/whole-draft-card";
+import { v4 as uuidv4 } from "uuid";
+import { bytesToBase64 } from "@/lib/composer/image-base64";
 import {
   setupLandingComposerActions,
   landingMocks,
@@ -60,6 +63,7 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
   LANDING_DRAFT_PERSIST_KEY,
+  emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
@@ -154,6 +158,263 @@ function foldedChatMarkedLanded(): boolean {
 
 describe("useLandingComposerActions", () => {
   setupLandingComposerActions();
+
+  it("sends a reopened annotation-only draft with one editable record and one crop", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(client) },
+    );
+    const draftId = uuidv4();
+    const card = wholeDraftCard("a".repeat(64));
+    const cropBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    imageStoreMocks.sessionImageBytes.mockImplementation((hash: string) =>
+      hash === card.imageHash ? cropBytes : null,
+    );
+    act(() => {
+      const store = useLandingDraftStore.getState();
+      store.installLandingDraft({
+        id: draftId,
+        content: jsonContentForPrompt(""),
+        settings: null,
+        selection: null,
+        lastTouchedAt: 1,
+        namedHostId: null,
+        closed: true,
+        workspace: emptyLandingDraftWorkspaceSnapshot(),
+        durability: "saved",
+        returnedSandbox: null,
+        wholeDraftAnnotations: [card],
+        wholeDraftOwnerId: useAuthStore.getState().profile?.userId ?? null,
+      });
+      store.openDraft(draftId);
+    });
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((row) => row.id === draftId);
+    act(() => {
+      result.current.submit({
+        draftId,
+        browserAnnotations: draft?.wholeDraftAnnotations,
+        editor: editorHandleForPrompt(""),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() =>
+      expect(
+        landingMocks.request.mock.calls.find(
+          (call) => call[0] === "epic.create",
+        )?.[1],
+      ).toMatchObject({
+        chat: {
+          initialMessage: {
+            browserAnnotations: [card],
+            content: {
+              content: [
+                { type: "paragraph" },
+                {
+                  type: "imageAttachment",
+                  attrs: {
+                    fileName: card.imageFileName,
+                    b64content: bytesToBase64(cropBytes),
+                  },
+                },
+              ],
+            },
+          },
+        },
+      }),
+    );
+    client.clear();
+  });
+
+  it("folds each card into its caption and crop, in order and once, for a host below epic.create 1.5", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 4 },
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(client) },
+    );
+    const draftId = uuidv4();
+    const first = wholeDraftCard("a".repeat(64));
+    const second = wholeDraftCard("b".repeat(64));
+    const bytesOf = (hash: string | null) =>
+      new Uint8Array([
+        137,
+        80,
+        78,
+        71,
+        13,
+        10,
+        26,
+        10,
+        hash === first.imageHash ? 1 : 2,
+      ]);
+    imageStoreMocks.sessionImageBytes.mockImplementation((hash: string) =>
+      hash === first.imageHash || hash === second.imageHash
+        ? bytesOf(hash)
+        : null,
+    );
+    act(() => {
+      const store = useLandingDraftStore.getState();
+      store.installLandingDraft({
+        id: draftId,
+        content: jsonContentForPrompt(""),
+        settings: null,
+        selection: null,
+        lastTouchedAt: 1,
+        namedHostId: null,
+        closed: true,
+        workspace: emptyLandingDraftWorkspaceSnapshot(),
+        durability: "saved",
+        returnedSandbox: null,
+        wholeDraftAnnotations: [first, second],
+        wholeDraftOwnerId: useAuthStore.getState().profile?.userId ?? null,
+      });
+      store.openDraft(draftId);
+    });
+    act(() => {
+      result.current.submit({
+        draftId,
+        browserAnnotations: useLandingDraftStore
+          .getState()
+          .drafts.find((row) => row.id === draftId)?.wholeDraftAnnotations,
+        editor: editorHandleForPrompt(""),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    const sent = (): unknown =>
+      landingMocks.request.mock.calls.find(
+        (call) => call[0] === "epic.create",
+      )?.[1];
+    await waitFor(() => expect(sent()).toBeDefined());
+    const caption = {
+      type: "paragraph",
+      content: [{ type: "text", text: "Move this label — Board — board.html" }],
+    };
+    const crop = (card: typeof first) => ({
+      type: "imageAttachment",
+      attrs: {
+        fileName: card.imageFileName,
+        b64content: bytesToBase64(bytesOf(card.imageHash)),
+      },
+    });
+    expect(sent()).toMatchObject({
+      chat: {
+        initialMessage: {
+          content: {
+            content: [
+              { type: "paragraph" },
+              caption,
+              crop(first),
+              caption,
+              crop(second),
+            ],
+          },
+        },
+      },
+    });
+    const text = JSON.stringify(sent());
+    expect(text.match(/"imageAttachment"/g)).toHaveLength(2);
+    expect(text).not.toContain('"b64content":null');
+    expect(text).not.toContain("browserAnnotations");
+    client.clear();
+  });
+
+  it("keeps the cards whole when the host's version is learned only while the crops are read", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(client) },
+    );
+    const draftId = uuidv4();
+    const card = wholeDraftCard("c".repeat(64));
+    const cropBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 3]);
+    let readCrop: (bytes: Uint8Array) => void = () => undefined;
+    imageStoreMocks.getImageBytes.mockImplementation(
+      (hash: string) =>
+        new Promise<Uint8Array | undefined>((resolve) => {
+          if (hash === card.imageHash) readCrop = resolve;
+          else resolve(undefined);
+        }),
+    );
+    act(() => {
+      const store = useLandingDraftStore.getState();
+      store.installLandingDraft({
+        id: draftId,
+        content: jsonContentForPrompt(""),
+        settings: null,
+        selection: null,
+        lastTouchedAt: 1,
+        namedHostId: null,
+        closed: true,
+        workspace: emptyLandingDraftWorkspaceSnapshot(),
+        durability: "saved",
+        returnedSandbox: null,
+        wholeDraftAnnotations: [card],
+        wholeDraftOwnerId: useAuthStore.getState().profile?.userId ?? null,
+      });
+      store.openDraft(draftId);
+    });
+    act(() => {
+      result.current.submit({
+        draftId,
+        browserAnnotations: useLandingDraftStore
+          .getState()
+          .drafts.find((row) => row.id === draftId)?.wholeDraftAnnotations,
+        editor: editorHandleForPrompt(""),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() =>
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledWith(
+        card.imageHash,
+      ),
+    );
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 4 },
+    });
+    readCrop(cropBytes);
+    const sent = (): unknown =>
+      landingMocks.request.mock.calls.find(
+        (call) => call[0] === "epic.create",
+      )?.[1];
+    await waitFor(() => expect(sent()).toBeDefined());
+    expect(sent()).toMatchObject({
+      chat: {
+        initialMessage: {
+          browserAnnotations: [card],
+          content: {
+            content: [
+              { type: "paragraph" },
+              {
+                type: "imageAttachment",
+                attrs: { b64content: bytesToBase64(cropBytes) },
+              },
+            ],
+          },
+        },
+      },
+    });
+    client.clear();
+  });
 
   // Regression: consuming the landing session was gated on the SUBMITTING
   // host having an intent, so staging on host A and then submitting from a
@@ -569,7 +830,7 @@ describe("useLandingComposerActions", () => {
   /** Press Send with the composer holding `editor`. */
   function pressSend(
     result: { readonly current: LandingComposerActions },
-    editor: ReturnType<typeof editorHandleForPrompt>,
+    editor: ComposerPromptEditorHandle,
   ): void {
     act(() => {
       result.current.submit({

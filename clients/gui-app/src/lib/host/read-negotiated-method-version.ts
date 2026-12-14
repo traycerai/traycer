@@ -73,3 +73,16 @@ export function supportsCreateChatAnnotations(
     version.minor >= CREATE_CHAT_ANNOTATION_REQUIREMENT.version.minor
   );
 }
+
+/**
+ * Whether a create on `hostId` can carry the first message's cards
+ * (`epic.create@1.5`). Unknown answers yes; the request's own 1.5 floor then
+ * decides.
+ */
+export function hostCreatesEpicWithCards(hostId: string): boolean {
+  const version = readNegotiatedMethodVersion(hostId, "epic.create");
+  return (
+    version === null ||
+    (version !== false && (version.major > 1 || version.minor >= 5))
+  );
+}

@@ -14,6 +14,7 @@ import { SandboxUnansweredError } from "@/hooks/sandboxes/sandbox-operation-requ
 import { takeWakeResend } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
 import { useSandboxActionCheck } from "@/hooks/sandboxes/use-sandbox-action-check";
 import { SandboxOutcomeLine } from "@/components/hosts/sandbox-operation-outcome";
+import { watchWholeDrafts } from "@/lib/drafts/save-unsent-whole-draft";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
@@ -430,6 +431,7 @@ const SEND_OWNER_STAYS: HandoffOwnerWatch = () => () => undefined;
  * reload takes it up again.
  */
 export function PendingSandboxSendsDriver(): ReactNode {
+  useEffect(watchWholeDrafts, []);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const stages = useStagedSandboxStore((state) => state.bySurface);
   const ids = usePendingSandboxSendStore(

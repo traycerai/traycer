@@ -5,9 +5,17 @@ import {
 } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { CloudChatReadPort } from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
-import { serializeDraftHeadDocument } from "@traycer/protocol/persistence/draft/document";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { wholeDraftCard } from "./whole-draft-card";
+import {
+  serializeDraftHeadDocument,
+  serializeDraftHeadDocumentV11,
+} from "@traycer/protocol/persistence/draft/document";
 import type { DraftHeadRecord } from "@traycer/protocol/persistence/draft/schemas";
-import { DRAFT_HEAD_SCHEMA_VERSION } from "@traycer/protocol/persistence/draft/version";
+import {
+  DRAFT_HEAD_SCHEMA_VERSION,
+  DRAFT_HEAD_SCHEMA_VERSION_V11,
+} from "@traycer/protocol/persistence/draft/version";
 import { readCloudDraft } from "@/lib/drafts/cloud-draft-reader";
 
 const IDENTITY: CloudChatIdentity = {
@@ -71,6 +79,40 @@ describe("readCloudDraft", () => {
     expect(outcome.kind).toBe("ok");
     if (outcome.kind !== "ok") return;
     expect(outcome.record.kind).toBe("stash-entry");
+  });
+
+  it("reads the complete published pool head with its editable records", async () => {
+    const card = wholeDraftCard("b".repeat(64));
+    const head = serializeDraftHeadDocumentV11({
+      ...HEAD,
+      kind: "draft",
+      schemaVersion: DRAFT_HEAD_SCHEMA_VERSION_V11,
+      surfaceKind: "landing",
+      operationId: "save",
+      requestSha256: "c".repeat(64),
+      hostLocal: { hostId: POOL_HOST_ID, workspace: null },
+      portable: {
+        content: HEAD.portable.content,
+        annotations: [card],
+        selection: null,
+        runSettings: null,
+        blobHashes: [card.imageHash ?? ""],
+        closed: true,
+        composerMode: "chat",
+      },
+    });
+    const sha256 = await webCryptoSha256Hex(utf8Bytes(head));
+    const outcome = await readCloudDraft({
+      identity: IDENTITY,
+      port: portWithHead(head, sha256),
+      sha256Hex: webCryptoSha256Hex,
+    });
+    expect(outcome).toMatchObject({
+      kind: "whole",
+      record: {
+        portable: { annotations: [card], blobHashes: [card.imageHash] },
+      },
+    });
   });
 
   it("refuses a digest mismatch before parse", async () => {

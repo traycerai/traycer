@@ -102,6 +102,10 @@ describe("teamCreateRejectionMessage", () => {
     );
   });
 
+  it("leaves a card-carrying create's 1.5 floor refusal to the generic toast, not the team line", () => {
+    expect(teamCreateRejectionMessage(floorRefusal(5), "acme")).toBeNull();
+  });
+
   it("leaves a floor refusal below 1.3 to the generic toast", () => {
     expect(teamCreateRejectionMessage(floorRefusal(1), "acme")).toBeNull();
   });

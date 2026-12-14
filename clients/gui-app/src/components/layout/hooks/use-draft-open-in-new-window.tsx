@@ -11,7 +11,6 @@ import { appLogger } from "@/lib/logger";
 import {
   discardDraftImageHandoff,
   draftHasIngestingImages,
-  draftImageHashes,
   stageDraftImageHandoff,
 } from "@/lib/composer/landing-image-move";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
@@ -21,6 +20,7 @@ import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { sameLandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import {
   useLandingDraftStore,
+  landingDraftImageHashes,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -162,7 +162,7 @@ export function useDraftOpenInNewWindowFlow(
         );
         if (preparation === "already-moving") return;
         sandboxMove = preparation;
-        const hashes = draftImageHashes(draft.content);
+        const hashes = landingDraftImageHashes(draft);
         await stageDraftImageHandoff(draftId, hashes);
         // What the new window gets: the row as the flush below projects it,
         // which the main process hands over when the move IPC arrives.

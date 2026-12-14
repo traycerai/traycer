@@ -140,7 +140,9 @@ export function useEpicCreateForClient(
       return variables;
     },
     requiredHostMethodVersion: (variables) =>
-      createFloorFor(variables.owner ?? null),
+      variables.chat?.initialMessage?.browserAnnotations?.length
+        ? { method: "epic.create", version: { major: 1, minor: 5 } }
+        : createFloorFor(variables.owner ?? null),
     // The epic this request is MINTING, which makes a replay of the frame the
     // same create rather than a second one. Only stable because hash-only
     // content keeps the params byte-identical across that replay - an inlined

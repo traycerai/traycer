@@ -6,6 +6,7 @@ import {
 } from "@traycer/protocol/persistence/epic/schemas";
 import { useComposerDraftStore } from "../composer-draft-store";
 import { persistedCanvasAnnotationImageHashes } from "../composer-canvas-persistence";
+import { setMobileApp } from "@/lib/mobile-app";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
@@ -99,6 +100,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setMobileApp(false);
+  window.sessionStorage.clear();
   Reflect.deleteProperty(globalThis, "runnerHost");
   window.localStorage.clear();
   useComposerDraftStore.setState({
@@ -197,5 +200,71 @@ describe("canvas annotations in the shared composer drafts", () => {
     await relaunchAs("window-a");
 
     expect(annotationIds()).toEqual(["browser-ann"]);
+  });
+});
+
+describe("canvas annotations on the installed phone app", () => {
+  /** A process restart: memory and session storage are gone, local storage is kept. */
+  async function restartPhone(): Promise<void> {
+    const onDisk = storedEntries();
+    window.sessionStorage.clear();
+    useComposerDraftStore.setState({
+      drafts: {},
+      pendingSubmittedDraftDeletes: {},
+    });
+    window.localStorage.clear();
+    for (const [key, value] of onDisk) window.localStorage.setItem(key, value);
+    await useComposerDraftStore.persist.rehydrate();
+  }
+
+  it("survive a restart that drops session storage, and stay out of the shared drafts", async () => {
+    setMobileApp(true);
+    const store = useComposerDraftStore.getState();
+    store.setSnapshot(ADDRESS, TYPED, null);
+    store.addBrowserAnnotation(ADDRESS, BROWSER);
+    store.addBrowserAnnotation(ADDRESS, CANVAS);
+    expect(window.localStorage.getItem(STORAGE_KEY) ?? "").not.toContain(
+      "canvas-ann",
+    );
+
+    await restartPhone();
+
+    expect(annotationIds()).toEqual(
+      expect.arrayContaining(["browser-ann", "canvas-ann"]),
+    );
+    expect(annotationIds()).toHaveLength(2);
+  });
+
+  it("move a canvas card a web session left in session storage into the phone's durable record", async () => {
+    setMobileApp(false);
+    const store = useComposerDraftStore.getState();
+    store.setSnapshot(ADDRESS, TYPED, null);
+    store.addBrowserAnnotation(ADDRESS, CANVAS);
+    expect(window.sessionStorage.length).toBeGreaterThan(0);
+
+    const session: Array<readonly [string, string]> = [];
+    for (let index = 0; index < window.sessionStorage.length; index += 1) {
+      const key = window.sessionStorage.key(index);
+      const value = key === null ? null : window.sessionStorage.getItem(key);
+      if (key !== null && value !== null) session.push([key, value]);
+    }
+    const onDisk = storedEntries();
+    useComposerDraftStore.setState({
+      drafts: {},
+      pendingSubmittedDraftDeletes: {},
+    });
+    window.localStorage.clear();
+    for (const [key, value] of onDisk) window.localStorage.setItem(key, value);
+    for (const [key, value] of session)
+      window.sessionStorage.setItem(key, value);
+    setMobileApp(true);
+    await useComposerDraftStore.persist.rehydrate();
+    expect(annotationIds()).toEqual(["canvas-ann"]);
+
+    useComposerDraftStore
+      .getState()
+      .removeBrowserAnnotation(ADDRESS, "canvas-ann");
+    await restartPhone();
+    expect(annotationIds()).toEqual([]);
   });
 });

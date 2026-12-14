@@ -1223,6 +1223,7 @@ function touchLocalComposerDraft(
   patch: {
     readonly content: JsonContent;
     readonly selection: DraftSelection | null;
+    readonly browserAnnotations?: readonly BrowserAnnotationRecord[];
     readonly bumpRevision: boolean;
     readonly bumpResetEpoch: boolean;
   },
@@ -1237,6 +1238,8 @@ function touchLocalComposerDraft(
         [key]: {
           ...current,
           content: patch.content,
+          browserAnnotations:
+            patch.browserAnnotations ?? current.browserAnnotations,
           selection: patch.selection,
           draftId,
           lastTouchedAt: Date.now(),
@@ -1252,6 +1255,25 @@ function touchLocalComposerDraft(
     };
   });
   return draftId;
+}
+
+/** A returned document and its cards must be visible in the same reset. */
+export function installReturnedComposerDraft(
+  address: ChatDraftAddress,
+  content: JsonContent,
+  browserAnnotations: readonly BrowserAnnotationRecord[],
+): boolean {
+  const key = writableChatDraftKey(address);
+  if (key === null) return false;
+  const id = touchLocalComposerDraft(key, {
+    content,
+    browserAnnotations,
+    selection: null,
+    bumpRevision: true,
+    bumpResetEpoch: true,
+  });
+  notifyDraftLocalEdit(id);
+  return true;
 }
 
 export function composerDraftIsDirty(draftId: string): boolean {

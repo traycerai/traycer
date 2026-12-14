@@ -1,3 +1,5 @@
+import { v4 as uuidv4 } from "uuid";
+import { wholeDraftCard } from "@/lib/drafts/__tests__/whole-draft-card";
 import {
   afterEach,
   beforeEach,
@@ -7,7 +9,7 @@ import {
   onTestFinished,
 } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -23,8 +25,14 @@ import type { HostFleetEntry } from "@traycer-clients/shared/host-selection/sele
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import { serializeDraftHeadDocument } from "@traycer/protocol/persistence/draft/document";
-import { DRAFT_HEAD_SCHEMA_VERSION } from "@traycer/protocol/persistence/draft/version";
+import {
+  serializeDraftHeadDocument,
+  serializeDraftHeadDocumentV11,
+} from "@traycer/protocol/persistence/draft/document";
+import {
+  DRAFT_HEAD_SCHEMA_VERSION,
+  DRAFT_HEAD_SCHEMA_VERSION_V11,
+} from "@traycer/protocol/persistence/draft/version";
 import {
   utf8Bytes,
   webCryptoSha256Hex,
@@ -43,7 +51,11 @@ import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { readCloudDraftImageBytes } from "@/lib/drafts/cloud-draft-image-recovery";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  cloudDraftHeadReading,
+  cloudDraftHeadSettled,
+  resetDraftMirrorCoordinatorForTests,
+} from "@/lib/drafts/draft-mirror-coordinator";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { HostRuntimeContext } from "@/lib/host/runtime";
@@ -410,7 +422,7 @@ describe("the pool's drafts scope", () => {
     ]);
   });
 
-  it("reads only offline computers' heads and their images through the pool and refuses ordinary task lists", async () => {
+  it("reads offline computer drafts and images, skips a non-whole pool head and refuses ordinary task lists", async () => {
     installFreshIndexedDb();
     mountTestSelectionAuthority({ hosts: [] });
     await listDraftsOnHost([], [], COMPUTER_A);
@@ -473,7 +485,6 @@ describe("the pool's drafts scope", () => {
       ...chat,
       identity: { ...chat.identity, chatId: "pool-owned" },
       ownerHostId: POOL_HOST_ID,
-      headSha256: "a".repeat(64),
     };
     messenger.setHandlers({
       "drafts.list": () => ({
@@ -483,8 +494,8 @@ describe("the pool's drafts scope", () => {
         scopeId: "scp_pool",
       }),
       "epic.listCloudChats": () => ({ chats: [chat, whole, live] }),
-      "epic.resolveCloudChatHead": () => ({
-        chat,
+      "epic.resolveCloudChatHead": ({ chatId }) => ({
+        chat: chatId === whole.identity.chatId ? whole : chat,
         outcome: { status: "ok", head, headSha256 },
       }),
       "drafts.readBlob": () => ({
@@ -512,6 +523,8 @@ describe("the pool's drafts scope", () => {
     );
     await waitFor(() => {
       expect(rendered.result.current.error?.code).toBe("E_COMPUTER_NEEDED");
+      expect(cloudDraftHeadSettled(whole)).toBe(true);
+      expect(cloudDraftHeadReading(whole)).toBe(false);
       expect(useLandingDraftStore.getState().drafts).toMatchObject([
         {
           id: draft.draftId,
@@ -533,7 +546,137 @@ describe("the pool's drafts scope", () => {
       [POOL_HOST_ID, "drafts.list", {}],
       [POOL_HOST_ID, "epic.listCloudChats", { taskId: "scp_pool" }],
       [POOL_HOST_ID, "epic.resolveCloudChatHead", chat.identity],
+      [POOL_HOST_ID, "epic.resolveCloudChatHead", whole.identity],
       [POOL_HOST_ID, "drafts.readBlob", { sha256: hash }],
+    ]);
+  });
+
+  it("opens whole and ordinary drafts through the pool without reading live computer heads", async () => {
+    installFreshIndexedDb();
+    mountTestSelectionAuthority({ hosts: [] });
+    await listDraftsOnHost([], [], COMPUTER_A);
+    const { messenger, Wrapper } = await mountWorld([]);
+    const viewer = useAuthStore.getState().contextMetadata;
+    if (viewer === null) throw new Error("Expected a signed-in viewer");
+    const ordinary = landingDocument(uuidv4(), 1, "Ordinary draft");
+    const recovery = landingDocument(uuidv4(), 2, "Message with a card");
+    const bytes = pngBytesOfSize(28);
+    const hash = await webCryptoSha256Hex(bytes);
+    onTestFinished(() => deleteImageBytesUnchecked(hash));
+    const card = wholeDraftCard(hash);
+    const head = serializeDraftHeadDocument({
+      dialect: "draft/v1",
+      schemaVersion: DRAFT_HEAD_SCHEMA_VERSION,
+      kind: "draft",
+      surfaceKind: ordinary.kind,
+      target: ordinary.target,
+      lastTouchedAt: ordinary.lastTouchedAt,
+      hostLocal: { hostId: ordinary.ownerHostId, workspace: null },
+      portable: ordinary.portable,
+    });
+    const wholeHead = serializeDraftHeadDocumentV11({
+      dialect: "draft/v1",
+      schemaVersion: DRAFT_HEAD_SCHEMA_VERSION_V11,
+      kind: "draft",
+      surfaceKind: recovery.kind,
+      target: recovery.target,
+      lastTouchedAt: recovery.lastTouchedAt,
+      operationId: uuidv4(),
+      requestSha256: "c".repeat(64),
+      hostLocal: { hostId: POOL_HOST_ID, workspace: null },
+      portable: {
+        content: recovery.portable.content,
+        annotations: [card],
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: [hash],
+        closed: true,
+      },
+    });
+    const headSha256 = await webCryptoSha256Hex(utf8Bytes(head));
+    const wholeSha256 = await webCryptoSha256Hex(utf8Bytes(wholeHead));
+    const chat: CloudChatSummary = {
+      identity: {
+        taskId: "scp_pool",
+        ownerUserId: viewer.userId,
+        chatId: ordinary.draftId,
+      },
+      ownerHostId: ordinary.ownerHostId,
+      createdAt: 1,
+      visibility: "private",
+      title: null,
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      isArchived: false,
+      runSettingsSummary: null,
+      metadataUpdatedAt: 1,
+      headSha256,
+      publishedAt: 1,
+      throughRecordSeq: 1,
+      isOwnedByViewer: true,
+    };
+    const whole = {
+      ...chat,
+      identity: { ...chat.identity, chatId: recovery.draftId },
+      ownerHostId: POOL_HOST_ID,
+      headSha256: wholeSha256,
+    };
+    const live = {
+      ...chat,
+      identity: { ...chat.identity, chatId: uuidv4() },
+      ownerHostId: COMPUTER_A,
+    };
+    messenger.setHandlers({
+      "drafts.list": () => ({
+        drafts: [ordinary],
+        tombstones: [],
+        snapshotSeq: 1,
+        scopeId: chat.identity.taskId,
+      }),
+      "epic.listCloudChats": () => ({ chats: [chat, whole, live] }),
+      "epic.resolveCloudChatHead": ({ chatId }) =>
+        chatId === recovery.draftId
+          ? {
+              chat: whole,
+              outcome: {
+                status: "ok",
+                head: wholeHead,
+                headSha256: wholeSha256,
+              },
+            }
+          : { chat, outcome: { status: "ok", head, headSha256 } },
+      "drafts.readBlob": () => ({
+        ok: true,
+        bytesBase64: bytesToBase64(bytes),
+      }),
+    });
+    render(
+      <Wrapper>
+        <PoolDraftsIngestMount />
+      </Wrapper>,
+    );
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(2),
+    );
+    const rows = useLandingDraftStore.getState().drafts;
+    expect(rows.find((row) => row.id === ordinary.draftId)).toMatchObject({
+      origin: "replica",
+      content: ordinary.portable.content,
+    });
+    expect(rows.find((row) => row.id === recovery.draftId)).toMatchObject({
+      closed: true,
+      content: recovery.portable.content,
+      wholeDraftAnnotations: [card],
+    });
+    expect(await getImageBytes(hash)).toEqual(bytes);
+    expect(
+      messenger.calls
+        .filter(({ method }) => method === "epic.resolveCloudChatHead")
+        .map(({ authority, params }) => [authority.endpoint.hostId, params]),
+    ).toEqual([
+      [POOL_HOST_ID, chat.identity],
+      [POOL_HOST_ID, whole.identity],
     ]);
   });
 });
