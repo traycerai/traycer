@@ -30,7 +30,6 @@ import {
 } from "./marked-pending-send-harness";
 import { describe, expect, it } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 
 /** Every create the host saw for this row's chat, in order. */
 function createsOf(row: MarkedRow) {
@@ -41,14 +40,13 @@ describe("a marked row and a legacy row in one window", () => {
   it("drives each through its own runner, with one create each and no write of the legacy lifecycle to the marked record", async () => {
     const row = await seedMarkedClaim("sending", false);
     seed(SEEDED);
-    const create = deferred<CreateChatResponseV12>();
-    mocks.createChatDeferred = create.promise;
+    const create = deferred<void>();
+    mocks.createChatGate = create.promise;
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
     await waitForCreateChats(2);
-    const legacyInput = servedPendingOf(SEND_ID)?.dispatch;
-    expect(legacyInput).toBeTruthy();
+    const legacyClaim = servedPendingOf(SEND_ID)?.dispatch;
     expect(pendingDispatchInFlight(row.id)).toBe(true);
     expect(pendingDispatchInFlight(SEND_ID)).toBe(true);
     expect(markedRuns().length).toBeGreaterThan(0);
@@ -61,7 +59,7 @@ describe("a marked row and a legacy row in one window", () => {
     expect(pendingDispatchInFlight(SEND_ID)).toBe(true);
     expect(createChatCalls()).toHaveLength(2);
 
-    create.resolve({ chatId: row.chatId });
+    create.resolve();
     await Promise.all([...markedRuns(), ...legacyRuns()]);
 
     expect(createsOf(row)).toHaveLength(1);
@@ -72,16 +70,21 @@ describe("a marked row and a legacy row in one window", () => {
       dispatch: null,
       delivery: { chatId: row.chatId },
     });
-    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]?.delivery).not.toBeNull();
 
-    // The legacy create goes out as its record holds it, with no signal added.
-    const markedRequest = createsOf(row)[0].input;
-    const legacyRequest = createChatCalls().filter(
+    // The legacy create goes out as its record holds it, with no issue guard.
+    const legacyCalls = createChatCalls().filter(
       (call) => call.input.chatId !== row.chatId,
-    )[0].input;
-    expect(Object.keys(legacyRequest).sort()).toEqual(
-      Object.keys(markedRequest).sort(),
     );
+    expect(legacyCalls).toHaveLength(1);
+    const [{ input: legacyRequest, issueGuarded }] = legacyCalls;
+    expect(legacyClaim).toEqual(
+      expect.objectContaining({ input: legacyRequest }),
+    );
+    expect(issueGuarded).toBe(false);
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toMatchObject({
+      dispatch: null,
+      delivery: { chatId: legacyRequest.chatId },
+    });
 
     expect(
       subsequencePrefix(syncKinds(), [

@@ -345,6 +345,8 @@ interface CreateChatCall {
   /** The host the client the create went out on addresses. */
   readonly clientHostId: string | null;
   readonly input: CreateChatMutationInput;
+  /** Whether the create carried an issue guard for its frames. */
+  readonly issueGuarded: boolean;
 }
 
 export interface HostAnswers {
@@ -369,6 +371,8 @@ const mocks = vi.hoisted(() => ({
   createChatCalls: [] as unknown[],
   createChatError: null as Error | null,
   createChatDeferred: null as Promise<CreateChatResponseV12> | null,
+  /** Holds every pending-send create, then answers each with its own chat. */
+  createChatGate: null as Promise<void> | null,
   createChatRefusal: null as CreateChatResponseV12["refusal"] | null,
   openTile:
     vi.fn<(intent: unknown, provenance: NestedFocusProvenance) => void>(),
@@ -723,6 +727,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
       mocks.createChatCalls.push({
         clientHostId: client === null ? null : client.hostId,
         input,
+        issueGuarded: false,
       });
       if (mocks.createChatError !== null) {
         return Promise.reject(mocks.createChatError);
@@ -741,16 +746,25 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     client: FakeClient | null,
     _ownerUserId: string | null,
   ) => ({
-    mutateAsync: ({ request: input }: PendingChatMutationInput) => {
+    mutateAsync: ({
+      request: input,
+      issueCurrent,
+    }: PendingChatMutationInput) => {
       mocks.wire.push("epic.createChat");
       mocks.createChatCalls.push({
         clientHostId: client === null ? null : client.hostId,
         input,
+        issueGuarded: issueCurrent !== null,
       });
       if (mocks.createChatError !== null) {
         return Promise.reject(mocks.createChatError);
       }
       if (mocks.createChatDeferred !== null) return mocks.createChatDeferred;
+      if (mocks.createChatGate !== null)
+        return mocks.createChatGate.then(() => ({
+          chatId: input.chatId,
+          initialTurnStarted: true,
+        }));
       return Promise.resolve({
         chatId: input.chatId,
         initialTurnStarted: true,
@@ -1626,6 +1640,7 @@ beforeEach(() => {
   mocks.createChatCalls.length = 0;
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
+  mocks.createChatGate = null;
   mocks.createChatRefusal = null;
   mocks.openTile.mockReset();
   mocks.createSandbox.mockReset();
