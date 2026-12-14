@@ -15,6 +15,10 @@
  *   sender `type` and `agentId` only (the system discriminator); `harnessId`
  *   `"traycer"`, `displayName` `null`, `reply` `{ expectsReply: false }`,
  *   `inReplyTo` `null`. Its text is not drawn (`content: { type: "doc" }`).
+ * - External message:
+ *   the bubble draws its sender's name and provider (`externalSenderName`,
+ *   `ExternalProviderMark` in chat-message-user-body.tsx) and its time
+ *   (`occurredAt`); nothing reads `replyable` or `late`.
  * - Slack:
  *   `displayName`, plus `traycerUserId` when linked (`slackUserId` `"-"`),
  *   or `slackUserId` when unlinked (`traycerUserId` `null`). Also omitted
@@ -755,5 +759,69 @@ describe("focused-copies person records", () => {
     ann.elements.pop();
 
     expect(JSON.stringify(copy)).toBe(snapshot);
+  });
+});
+
+describe("focused-copies external person records", () => {
+  const externalContent = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        attrs: { draft: "PRIVATE-D" },
+        content: [{ type: "text", text: "hello" }],
+      },
+    ],
+  };
+
+  function externalRecord(withOccurredAt: boolean): UserRecord {
+    return userMessageWith("m-ext", PERSON_SENDER, externalContent, {
+      message: {
+        kind: "external",
+        content: externalContent,
+        sender: { displayName: "Ana", provider: "linear" },
+        replyable: true,
+        late: true,
+        ...(withOccurredAt ? { occurredAt: 1700000000000 } : {}),
+      },
+    });
+  }
+
+  it("keeps sender and time, filters content, and clears the flags nothing reads", () => {
+    const record = externalRecord(true);
+    const copy = assertParsesAsUserMessage(personRecordCopy(record));
+    expect(copy.message).toEqual({
+      kind: "external",
+      content: richTextCopy(externalContent),
+      sender: { displayName: "Ana", provider: "linear" },
+      replyable: false,
+      late: false,
+      occurredAt: 1700000000000,
+    });
+    expect(JSON.stringify(copy)).not.toContain("PRIVATE-D");
+  });
+
+  it("leaves occurredAt unset when the original has none", () => {
+    const copy = assertParsesAsUserMessage(
+      personRecordCopy(externalRecord(false)),
+    );
+    if (copy.message.kind !== "external") {
+      throw new Error("expected external message");
+    }
+    expect(copy.message.occurredAt).toBeUndefined();
+  });
+
+  it("neutralizes the sender, content and time in a request answer copy", () => {
+    const copy = assertParsesAsUserMessage(
+      requestAnswerRecordCopy(externalRecord(true)),
+    );
+    expect(copy.message).toEqual({
+      kind: "external",
+      content: { type: "doc" },
+      sender: { displayName: null, provider: "-" },
+      replyable: false,
+      late: false,
+    });
+    expect(JSON.stringify(copy)).not.toContain("PRIVATE-D");
   });
 });
