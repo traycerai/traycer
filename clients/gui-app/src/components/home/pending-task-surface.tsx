@@ -14,6 +14,7 @@ import {
   unavailableAttachmentFileName,
 } from "@/lib/composer/composer-display-plain-text";
 import type { PendingTask, PendingTaskView } from "@/stores/home/pending-task";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { isMobileApp } from "@/lib/mobile-app";
 
 export function PendingTaskFrame({
@@ -163,13 +164,7 @@ function PendingFollowUp({
         value={text}
         onChange={(event) => task.type(event.currentTarget.value)}
         onKeyDown={(event) => {
-          if (
-            event.key !== "Enter" ||
-            event.shiftKey ||
-            event.nativeEvent.isComposing ||
-            isMobileApp()
-          )
-            return;
+          if (event.shiftKey || isMobileApp() || !isPlainEnter(event)) return;
           event.preventDefault();
           event.stopPropagation();
           task.enqueue();

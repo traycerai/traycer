@@ -433,24 +433,24 @@ describe("<ProfileDropdown />", () => {
     expect(onSetProfileEnabled).toHaveBeenCalledWith("work-profile", false);
   });
 
-  it("shows the Terminal badge on the closed trigger for the ambient profile", () => {
+  it("uses one computer-qualified local sign-in label without a second badge", () => {
     renderDropdown(baseDropdownInput({ activeProfileId: null }), true);
 
     const trigger = screen.getByRole("button", {
-      name: "Codex profile: Terminal account, Terminal",
+      name: "Codex profile: Local sign-in on this computer",
     });
     expect(
-      within(trigger).getByText("Terminal", {
+      within(trigger).queryByText("Terminal", {
         selector: '[data-slot="badge"]',
       }),
-    ).toBeDefined();
+    ).toBeNull();
   });
 
-  it("leaves the Terminal badge off the trigger and the rows when the caller names that login itself", () => {
+  it("uses the caller-provided local sign-in label without a computer badge", () => {
     renderDropdown(baseDropdownInput({ activeProfileId: null }), false);
 
     const trigger = screen.getByRole("button", {
-      name: "Codex profile: Terminal account",
+      name: "Codex profile: Local sign-in",
     });
     expect(
       within(trigger).queryByText("Terminal", {
@@ -460,7 +460,7 @@ describe("<ProfileDropdown />", () => {
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
     expect(
-      screen.getByRole("menuitem", { name: "Terminal account" }),
+      screen.getByRole("menuitem", { name: "Local sign-in" }),
     ).toBeDefined();
     expect(
       screen.queryByText("Terminal", { selector: '[data-slot="badge"]' }),
@@ -500,7 +500,7 @@ describe("<ProfileDropdown />", () => {
     );
 
     expect(
-      screen.getByRole("menuitem", { name: "Terminal account, Terminal" }),
+      screen.getByRole("menuitem", { name: "Local sign-in on this computer" }),
     ).toBeDefined();
     expect(screen.getByRole("menuitem", { name: "Work" })).toBeDefined();
     screen.getByRole("menuitem", {
@@ -512,7 +512,7 @@ describe("<ProfileDropdown />", () => {
     ).toContain("opacity-60");
   });
 
-  it("does not render profile switches for a Terminal-only provider", () => {
+  it("does not render profile switches for a local sign-in-only provider", () => {
     renderDropdown(
       baseDropdownInput({
         profiles: [AMBIENT],
@@ -537,7 +537,7 @@ describe("<ProfileDropdown />", () => {
     const profileRows = screen.getAllByRole("menuitem").slice(0, 3);
     expect(profileRows[0]?.textContent).toContain("Personal");
     expect(profileRows[1]?.textContent).toContain("Work");
-    expect(profileRows[2]?.textContent).toContain("Terminal account");
+    expect(profileRows[2]?.textContent).toContain("Local sign-in on this computer");
     const profileName = within(profileRows[0]).getByText("Personal");
     const disabledLabel = within(profileRows[0]).getByText("Disabled");
     expect(disabledLabel.parentElement).toBe(profileName.parentElement);
@@ -721,9 +721,9 @@ describe("<ProfileDropdown />", () => {
     expect(onSelectProfile).not.toHaveBeenCalled();
 
     const terminalRow = within(
-      screen.getByRole("group", { name: "Terminal account profile controls" }),
+      screen.getByRole("group", { name: "Local sign-in on this computer profile controls" }),
     ).getByRole("menuitem", {
-      name: "Terminal account, Terminal",
+      name: "Local sign-in on this computer",
     });
     fireEvent.click(terminalRow);
     expect(onSelectProfile).toHaveBeenCalledWith(null);
@@ -753,7 +753,7 @@ describe("<ProfileDropdown />", () => {
     expect(
       within(
         screen.getByRole("group", {
-          name: "Terminal account profile controls",
+          name: "Local sign-in on this computer profile controls",
         }),
       ).getByTestId("model-profile-digit-1"),
     ).toBeDefined();
@@ -836,7 +836,7 @@ describe("<ProfileDropdown />", () => {
     renderDropdown(baseDropdownInput({ onSelectProfile }), true);
 
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Terminal account, Terminal" }),
+      screen.getByRole("menuitem", { name: "Local sign-in on this computer" }),
     );
     expect(onSelectProfile).toHaveBeenLastCalledWith(null);
 
@@ -933,7 +933,7 @@ describe("<ProfileDropdown />", () => {
     ).toBe("true");
     expect(
       screen
-        .getByRole("menuitem", { name: "Terminal account, Terminal" })
+        .getByRole("menuitem", { name: "Local sign-in on this computer" })
         .getAttribute("aria-current"),
     ).toBeNull();
   });
@@ -981,7 +981,7 @@ describe("<ProfileDropdown />", () => {
 
     // Ambient is not in the admission map - still selectable.
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Terminal account, Terminal" }),
+      screen.getByRole("menuitem", { name: "Local sign-in on this computer" }),
     );
     expect(onSelectProfile).toHaveBeenLastCalledWith(null);
   });
@@ -1011,7 +1011,7 @@ describe("<ProfileDropdown />", () => {
     // The accessible label folds in the admission reason (amend-01 Fix 5) so
     // a keyboard/AT user can perceive it without hovering the tooltip.
     const ambient = screen.getByRole("menuitem", {
-      name: "Terminal account, Terminal, Ambient can't continue this session.",
+      name: "Local sign-in on this computer, Ambient can't continue this session.",
     });
     if (!(ambient instanceof HTMLButtonElement)) {
       throw new Error("Expected ambient row mock to render as a button.");
