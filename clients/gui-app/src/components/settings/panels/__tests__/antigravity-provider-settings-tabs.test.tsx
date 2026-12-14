@@ -1123,7 +1123,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       "Antigravity does not support browser sign-in. Authenticate with its own CLI.",
     );
     const terminalOption = within(scopeBar).getByText(
-      /Antigravity's own login/i,
+      /Local sign-in on/i,
     );
     fireEvent.click(terminalOption);
 
@@ -1235,7 +1235,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
     expect(within(detail).queryByRole("button", { name: "Remove" })).toBeNull();
   });
 
-  /** Renders the Terminal account's Skills tab over a host listing `skills`, read-only as `answer` says. */
+  /** Renders the local sign-in's Skills tab over a host listing `skills`, read-only as `answer` says. */
   function renderSkillsTabAnswering(
     answer: () => Promise<boolean> | boolean,
     skills: readonly ProviderSkill[],
