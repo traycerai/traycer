@@ -7,7 +7,13 @@ import {
 } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
-import { MODES, openDrawer } from "./support/mobile-drawer.ts";
+import {
+  MODES,
+  holdFinger,
+  openDrawer,
+  tabsState,
+  type Mode,
+} from "./support/mobile-drawer.ts";
 
 // With Home on, the left task list draws Home's fixed row under its controls
 // row, and the phone's drawer draws it under its top row. Over the list the
@@ -216,10 +222,74 @@ test.describe("desktop 1280", () => {
   }
 });
 
+/** Waits until the drawer is gone: hidden in the browser, parked off screen in the app. */
+async function expectDrawerDismissed(page: Page, mode: Mode): Promise<void> {
+  const drawer = page.getByTestId("mobile-task-list");
+  if (!mode.app) {
+    await expect(drawer).toBeHidden();
+    return;
+  }
+  await expect
+    .poll(async () => {
+      const box = await drawer.boundingBox();
+      return box === null || box.x + box.width <= 1;
+    })
+    .toBe(true);
+}
+
+/** Asserts the drawer is still open: visible in the browser, at the left edge in the app. */
+async function expectDrawerOpen(page: Page, mode: Mode): Promise<void> {
+  const drawer = page.getByTestId("mobile-task-list");
+  await expect(drawer).toBeVisible();
+  if (mode.app) {
+    const box = await boxOf(drawer);
+    expect(Math.abs(box.x)).toBeLessThanOrEqual(1);
+  }
+}
+
 test.describe("phone drawer 390", () => {
-  test.use({ viewport: PHONE });
+  test.use({ viewport: PHONE, hasTouch: true });
 
   for (const mode of MODES) {
+    test.describe(`${mode.name} touch`, () => {
+      test("a finger held on Home opens its menu, keeps the drawer and opens no Home", async ({
+        page,
+      }) => {
+        await openDrawer(page, mode, "home=1&tasks=3&listing=1&ticked=pair");
+        const before = await tabsState(page);
+        expect(before.active).not.toBeNull();
+        const box = await boxOf(homeRow(page));
+        const finger = await holdFinger(
+          page,
+          { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+          900,
+        );
+        await expect(page.getByRole("menu").first()).toBeVisible();
+        // Chrome follows a held touch's lift with the click of its own.
+        await finger.lift();
+        await nextFrames(page, 10);
+
+        await expect(page.getByRole("menu").first()).toBeVisible();
+        await expectDrawerOpen(page, mode);
+        expect((await tabsState(page)).active).toBe(before.active);
+      });
+    });
+
+    for (const key of ["Enter", "Space"] as const) {
+      test(`${mode.name}: ${key} on Home closes the drawer while Home is already in front`, async ({
+        page,
+      }) => {
+        await openDrawer(page, mode, "home=1&tasks=3&listing=1&ticked=pair");
+        await putNoTaskInFront(page);
+        await expect(homeRow(page)).toHaveAttribute("aria-selected", "true");
+
+        await homeRow(page).focus();
+        await page.keyboard.press(key);
+
+        await expectDrawerDismissed(page, mode);
+      });
+    }
+
     test(`${mode.name}: Home sits under the top row, lined up with the headings, and a tap closes the drawer`, async ({
       page,
     }) => {
@@ -239,19 +309,16 @@ test.describe("phone drawer 390", () => {
       );
       await expectAlignedWithHeading(home, headingButtons(page).first());
 
-      await home.click();
+      const before = await tabsState(page);
+      expect(before.active).not.toBeNull();
+      const point = await boxOf(home);
+      await page.touchscreen.tap(
+        point.x + point.width / 2,
+        point.y + point.height / 2,
+      );
 
-      const drawer = page.getByTestId("mobile-task-list");
-      if (!mode.app) {
-        await expect(drawer).toBeHidden();
-      } else {
-        await expect
-          .poll(async () => {
-            const box = await drawer.boundingBox();
-            return box === null || box.x + box.width <= 1;
-          })
-          .toBe(true);
-      }
+      await expectDrawerDismissed(page, mode);
+      expect((await tabsState(page)).active).toBeNull();
     });
 
     test(`${mode.name}: with Home off the drawer has no Home row`, async ({
