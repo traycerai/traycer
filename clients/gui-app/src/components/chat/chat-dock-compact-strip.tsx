@@ -496,14 +496,14 @@ function phoneChipLabel(
 export function ChatDockPhoneChip(props: {
   readonly sections: ReadonlyArray<ChatDockLineSection>;
 }): ReactNode {
-  const sections = byUrgency(props.sections);
   const ref = useRef<HTMLSpanElement | null>(null);
-  const top = sections.at(0);
-  const open = sections.find((section) => section.open) ?? null;
+  const open = props.sections.find((section) => section.open) ?? null;
   const close = useCallback(() => {
     open?.toggle();
   }, [open]);
   useEscapeClosesOpen(ref, open !== null, close);
+  const sections = byUrgency(props.sections);
+  const top = sections.at(0);
   if (top === undefined) return null;
   const others = sections.slice(1);
   return (
@@ -554,7 +554,10 @@ export function ChatDockPhoneLineProvider(props: {
   const storedOpen = useChatDockOpenStore((state) =>
     state.openByChat.has(chatDockKey(props.epicId, props.chatId)),
   );
-  useEmptiedListMovesOn(dock, sections, open, storedOpen, props.snapshotLoaded);
+  useEmptiedListMovesOn(dock, sections, open, {
+    storedOpen,
+    ready: props.snapshotLoaded,
+  });
   useOutsideTapCloses(dock, open);
   useListPlaceKept(dock, open === null ? null : open.key);
   useFocusKeptAcrossLayouts(dock, props.phone);
@@ -611,9 +614,14 @@ function useEmptiedListMovesOn(
   dock: HTMLDivElement | null,
   sections: ReadonlyArray<ChatDockLineSection> | null,
   open: ChatDockLineSection | null,
-  storedOpen: boolean,
-  ready: boolean,
+  store: {
+    /** Whether the open store still holds a list for this chat. */
+    readonly storedOpen: boolean;
+    /** Whether the chat's snapshot has landed. */
+    readonly ready: boolean;
+  },
 ): void {
+  const { storedOpen, ready } = store;
   const last = useRef<OpenListPlace | null>(null);
   const focusOn = useRef<string | null>(null);
   useEffect(() => {

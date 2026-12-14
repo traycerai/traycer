@@ -292,7 +292,6 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
           dock: props,
         });
   const openSection = attached === null ? null : openPill;
-  const listOpen = attached !== null || (lead !== null && lead.list !== null);
   const handleEscapeAttached = useCallback(() => {
     if (strip === null || openSection === null) return;
     const closingSection = openSection;
@@ -403,7 +402,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
                   data-testid="chat-dock-frame"
                   // A list is open in it: on a phone on its side the dock's
                   // strip makes room for one (`chat-tile-lower-surfaces.tsx`).
-                  data-dock-list-open={listOpen ? "" : undefined}
+                  data-dock-list-open={dockListOpenMark(attached, lead)}
                   className={dockFrameClass(pillShown)}
                 >
                   {/* The one pill-opened panel, topmost and replaceable (L-142):
@@ -463,6 +462,16 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
       </ChatDockPillActionsHostProvider>
     </ChatDockCompactStripProvider>
   );
+}
+
+/** Marks the frame while a list is open in it: a section's or a worker's. */
+function dockListOpenMark(
+  attached: ReactNode,
+  lead: ChatDockRowLead | null,
+): "" | undefined {
+  return attached !== null || (lead !== null && lead.list !== null)
+    ? ""
+    : undefined;
 }
 
 /** The bots view's worker lists as sections of the line; none elsewhere. */
