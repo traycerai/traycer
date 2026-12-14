@@ -57,6 +57,7 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import {
   getSystemTabModalApi,
+  setSettingsModalAvailable,
   setSystemTabModalApi,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSystemTabModalController } from "@/stores/tabs/use-system-tab-modal";
@@ -438,7 +439,10 @@ it.each([
       useSettingsEnvironmentPickStore.setState(picks);
       useSettingsHostScopeStore.setState(hosts);
       useSettingsSectionStore.setState(settings);
+      setSettingsModalAvailable(false);
     });
+    // The app is up past the readiness gate, where Settings opens as the modal.
+    setSettingsModalAvailable(true);
     hosts.selectHost(
       { kind: "team", environmentId: "team-a" },
       { hostId: HOST_ID, name: "Bot computer" },
