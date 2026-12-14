@@ -300,12 +300,23 @@ it("delivers a create the host accepted when settling its draft throws, and sett
   expect(owedTakes(chatId)).toHaveLength(1);
 
   const replica = sandboxReplica(chatId, messageId);
+  // The first replica read fails; the take stays owed and is read again.
+  replica.read.mockImplementationOnce(() => {
+    throw new Error("synthetic replica read failure");
+  });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => vi.useRealTimers());
   onTestFinished(
     startHeldChatDraftTakes({
       windowStartedAt: Date.now(),
       clientFor: (hostId) => (hostId === SANDBOX_HOST ? replica.client : null),
     }),
   );
+  await waitFor(() => {
+    expect(replica.read).toHaveBeenCalledTimes(1);
+  });
+  expect(owedTakes(chatId)).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(5_000);
   await waitFor(() => {
     expect(
       ledger.view().deliveries.filter((entry) => entry.draftId === draftId),
@@ -317,7 +328,7 @@ it("delivers a create the host accepted when settling its draft throws, and sett
     ]);
   });
   expect(owedTakes(chatId)).toEqual([]);
-  expect(replica.read).toHaveBeenCalledTimes(1);
+  expect(replica.read).toHaveBeenCalledTimes(2);
   mount();
   await settleAsyncWork();
   expect(createChatCalls()).toHaveLength(1);
