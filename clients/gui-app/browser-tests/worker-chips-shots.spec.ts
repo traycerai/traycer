@@ -320,13 +320,11 @@ for (const size of WIDTHS) {
         page,
       }) => {
         await open(page, SIX_WORKING_TWO_FAILED);
-        const chip = page.locator(
-          size.width < 600
-            ? `${PHONE_CHIP} button`
-            : list === "working"
-              ? WORKERS_CHIP
-              : FAILED_CHIP,
-        );
+        let chipSelector: string;
+        if (size.width < 600) chipSelector = `${PHONE_CHIP} button`;
+        else if (list === "working") chipSelector = WORKERS_CHIP;
+        else chipSelector = FAILED_CHIP;
+        const chip = page.locator(chipSelector);
         if (size.width < 600) await selectPhoneList(page, list);
         else await chip.click();
         const group = page.getByRole("group", {
