@@ -1,6 +1,6 @@
 import { useCallback, useId, useRef, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { SquareArrowOutUpRight, X } from "lucide-react";
+import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -12,12 +12,6 @@ import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { useTitleBarDragSuppression } from "@/stores/layout/title-bar-drag-store";
 
-interface PromotableModalPromote {
-  readonly ariaLabel: string;
-  readonly testId: string;
-  readonly onPromote: () => void;
-}
-
 interface PromotableModalFrameProps {
   readonly icon: ReactNode;
   readonly title: string;
@@ -25,10 +19,8 @@ interface PromotableModalFrameProps {
   readonly contentClassName: string;
   /** Extra `data-*` attributes spread onto the content (debug/test hooks). */
   readonly dataAttributes: Record<string, string>;
-  /** Controls the body places in the title bar, before Promote and Close; `null` for none. */
+  /** Controls the body places in the title bar, before Close; `null` for none. */
   readonly headerActions: ReactNode;
-  /** The title bar's "Open as tab" button; `null` for a surface that is only a modal. */
-  readonly promote: PromotableModalPromote | null;
   readonly closeTestId: string;
   readonly onClose: () => void;
   /**
@@ -60,9 +52,8 @@ const FRAME_CONTENT_CLASS =
 
 /**
  * Shared floating-modal chrome for the system overlays (Settings, History):
- * dimmed overlay, centered frame, and a title bar with Close and, for a
- * surface that can also be a tab (History), "Open as tab". Callers supply the
- * sizing and body.
+ * dimmed overlay, centered frame, and a title bar with Close. Callers supply
+ * the sizing and body.
  *
  * Render inside a `<DialogPrimitive.Root>` whose open state the caller owns.
  */
@@ -158,21 +149,6 @@ export function PromotableModalFrame(
           </DialogPrimitive.Title>
           <div className="ml-auto flex min-w-0 items-center gap-1">
             {props.headerActions}
-            {/* No promote on phones: the strip-tab surface it opens isn't
-                mobile-ready, and below md the modal is already full-screen. */}
-            {props.promote === null ? null : (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="max-md:hidden"
-                aria-label={props.promote.ariaLabel}
-                data-testid={props.promote.testId}
-                onClick={props.promote.onPromote}
-              >
-                <SquareArrowOutUpRight />
-              </Button>
-            )}
             <DialogPrimitive.Close asChild>
               <Button
                 type="button"

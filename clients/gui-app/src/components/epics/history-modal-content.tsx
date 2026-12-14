@@ -1,7 +1,6 @@
-import { useLayoutEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   armHistoryModalScope,
-  registerHistoryModalScope,
   useHistoryModalScopeStore,
 } from "@/lib/history-scope-handoff";
 import { EpicsListPanel } from "@/components/epics/epics-list-panel";
@@ -22,7 +21,6 @@ export function HistoryModalContent(
 ): ReactNode {
   const scope = useHistoryModalScopeStore((state) => state.scope);
   const onScopeChange = armHistoryModalScope;
-  useLayoutEffect(() => registerHistoryModalScope(scope), [scope]);
   // No autofocus on a touch pointer: focusing the search input raises the
   // on-screen keyboard over half the just-opened sheet. The pointer is what
   // decides, not the width - a desktop window snapped narrow still types with

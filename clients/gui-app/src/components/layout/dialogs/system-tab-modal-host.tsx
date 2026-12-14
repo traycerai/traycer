@@ -25,7 +25,6 @@ import { isHistoryPath } from "@/lib/history-search";
 import {
   overlayConsumesEscape,
   overlayMeta,
-  overlayPromotion,
   renderOverlayBody,
 } from "@/stores/tabs/system-overlay-registry";
 import { LEADER_SCOPE_SETTINGS } from "@/lib/keybindings/leader-scope";
@@ -108,7 +107,6 @@ export function SystemTabModalHost(): ReactNode {
           active={shown}
           editingTheme={editingTheme}
           onClose={modal.close}
-          onPromote={modal.promoteToTab}
         />
       )}
     </DialogPrimitive.Root>
@@ -136,17 +134,14 @@ export interface SystemTabModalSurfaceProps {
   readonly active: SystemModalActive;
   readonly editingTheme: boolean;
   readonly onClose: () => void;
-  /** `onRejected` runs when the tab navigation refuses the promotion. */
-  readonly onPromote: (onRejected: () => void) => void;
 }
 
 export function SystemTabModalSurface(
   props: SystemTabModalSurfaceProps,
 ): ReactNode {
-  const { active, editingTheme, onClose, onPromote } = props;
+  const { active, editingTheme, onClose } = props;
   const meta = useMemo(() => overlayMeta(active), [active]);
   const Icon = meta.Icon;
-  const promotion = overlayPromotion(active);
   return (
     <PromotableModalFrame
       icon={<Icon className="size-4 text-muted-foreground" />}
@@ -168,22 +163,6 @@ export function SystemTabModalSurface(
         active.kind === "settings" ? (
           <SoundtrackPlaybackControls placement="settings-modal" />
         ) : null
-      }
-      promote={
-        promotion === null
-          ? null
-          : {
-              ariaLabel: `Open ${meta.label} as a tab`,
-              testId: `system-tab-modal-promote-${active.kind}`,
-              // The body gets its say while it is still mounted: promotion
-              // unmounts it, and the tab's body mounts only afterwards. A
-              // refused promotion leaves the modal open with no tab to take
-              // what was handed over, so the body takes it back.
-              onPromote: () => {
-                promotion.prepare();
-                onPromote(promotion.abandon);
-              },
-            }
       }
       closeTestId={`system-tab-modal-close-${active.kind}`}
       onClose={onClose}

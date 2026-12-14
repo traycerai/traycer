@@ -1,11 +1,9 @@
 /**
  * Registry for system overlay kinds (history | settings).
  *
- * On a wide window:
- *  - URL `?settingsOverlay=` / `?historyOverlay=` query param → MODAL
- *  - URL `/epics` path                                         → STRIP TAB
- * Settings is only ever the modal there: a `/settings/...` path is the
- * phone's Settings page, and a wide window shows it as the modal instead.
+ * On a wide window both are only ever modals, open while the URL carries
+ * `?settingsOverlay=` / `?historyOverlay=`. A `/settings/...` or `/epics`
+ * path is the phone's page, and a wide window shows it as the modal instead.
  *
  * This file centralises all overlay-specific dispatch so consumer code
  * can call `renderOverlayBody(active, onClose)` instead of switching on
@@ -45,12 +43,6 @@ export interface SystemOverlayModule<K extends SystemOverlayKind> {
     onClose: () => void,
   ) => ReactNode;
   /**
-   * Returns `true` when `pathname` matches this overlay's strip-tab
-   * route (used to light up the header trigger even when on the tab
-   * rather than the modal).
-   */
-  readonly isOverlayPath: (pathname: string) => boolean;
-  /**
    * Offered every Escape that would close the modal, before it does. Returns
    * `true` when the body consumed the key for itself (the modal then stays
    * open), `false` to let the modal close. It runs from the dialog's own
@@ -58,27 +50,6 @@ export interface SystemOverlayModule<K extends SystemOverlayKind> {
    * so it is the only place a body can keep Escape from closing the frame.
    */
   readonly consumeEscape: () => boolean;
-  /**
-   * How the modal becomes its strip tab ("Open as tab"), or `null` for an
-   * overlay that is only ever a modal (Settings).
-   */
-  readonly promotion: SystemOverlayPromotion | null;
-}
-
-export interface SystemOverlayPromotion {
-  /**
-   * Runs just before the modal is promoted into its strip tab, while the
-   * modal's body is still mounted — for state that has to survive the body
-   * unmounting and the tab's body mounting later.
-   */
-  readonly prepare: () => void;
-  /**
-   * Runs when a promotion that `prepare` prepared for is refused (the tab
-   * navigation's `onRejected`): the modal stays open, and no tab will arrive
-   * to take what was handed over, so any handoff marked there must end here -
-   * or it would outlive the modal's real close.
-   */
-  readonly abandon: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -115,13 +86,6 @@ export function overlayMeta(active: SystemModalActive): {
 /** Whether the active overlay's body consumed an Escape the modal received. */
 export function overlayConsumesEscape(active: SystemModalActive): boolean {
   return SYSTEM_OVERLAYS[active.kind].consumeEscape();
-}
-
-/** How the active overlay becomes its strip tab, or `null` when it cannot. */
-export function overlayPromotion(
-  active: SystemModalActive,
-): SystemOverlayPromotion | null {
-  return SYSTEM_OVERLAYS[active.kind].promotion;
 }
 
 /**

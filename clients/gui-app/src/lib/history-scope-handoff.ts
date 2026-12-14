@@ -1,9 +1,6 @@
 import { create } from "zustand";
 import type { HistoryScope } from "@/lib/history-scope";
 
-let modalScope: HistoryScope = "all";
-let promotionScope: HistoryScope = "all";
-
 /**
  * The History modal's scope (All, Tasks, Messages). A store rather than the
  * modal's own state so an `/epics` link can set it whether or not the modal is
@@ -19,22 +16,4 @@ export const useHistoryModalScopeStore = create<{
  */
 export function armHistoryModalScope(scope: HistoryScope): void {
   useHistoryModalScopeStore.setState({ scope });
-}
-
-/** Registered only by the mounted modal; never persisted or read by loaders. */
-export function registerHistoryModalScope(scope: HistoryScope): () => void {
-  modalScope = scope;
-  return () => {
-    modalScope = "all";
-  };
-}
-
-export function prepareHistoryScopeForPromotion(): void {
-  promotionScope = modalScope;
-}
-
-export function consumeHistoryScopeForPromotion(): HistoryScope {
-  const scope = promotionScope;
-  promotionScope = "all";
-  return scope;
 }
