@@ -1,5 +1,13 @@
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
+import {
+  mentionAttachmentFromAttrs,
+  type MentionAttachment,
+} from "@traycer/protocol/common/composer-mention-attrs";
+import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import * as Y from "yjs";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -8,7 +16,9 @@ import { ComposerContentRenderer } from "@/components/chat/composer/content-rend
 import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { lookupAnswer } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { Analytics } from "@/lib/analytics";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -17,7 +27,6 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
-  createFixtureRunnerHost,
   mountFixturePage,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
@@ -37,7 +46,11 @@ import "@/index.css";
 
 declare global {
   interface Window {
-    __sentMention?: { readonly opened: string[] };
+    __sentMention?: {
+      readonly opened: string[];
+      /** The tasks the host has been asked about, one entry per answered lookup. */
+      readonly answered: string[];
+    };
   }
 }
 
@@ -85,7 +98,8 @@ handleHostIds.set(SESSION, HOST_ID);
 
 // What the open path reports before it navigates: a source per opened task.
 const opened: string[] = [];
-window.__sentMention = { opened };
+const answered: string[] = [];
+window.__sentMention = { opened, answered };
 Object.assign(Analytics.getInstance(), {
   track: (event: string, properties: { readonly source?: string } | null) => {
     opened.push(`${event}:${properties?.source ?? ""}`);
@@ -95,11 +109,65 @@ Object.assign(Analytics.getInstance(), {
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
-const runnerHost = createFixtureRunnerHost();
+const VIEWER_ID = "sent-mention-viewer";
+const SIGN_IN_TOKEN = "sent-mention-token";
+const baseUser = createAuthenticatedUserFixture(undefined);
+const fixtureUser = createAuthenticatedUserFixture({
+  user: { ...baseUser.user, id: VIEWER_ID },
+});
+
+/** A signed-in window: its host requests carry a bearer the runner accepts. */
+class SignedInRunnerHost extends MockRunnerHost {
+  override validateAuthTokenIdentity(bearer: string) {
+    return Promise.resolve(
+      bearer === SIGN_IN_TOKEN
+        ? { kind: "valid" as const, user: fixtureUser }
+        : { kind: "rejected" as const },
+    );
+  }
+}
+
+const runnerHost = new SignedInRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: {
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/rpc",
+    version: "2.0.0",
+    pid: 4343,
+    systemHostName: "sent-mention-open-fixture",
+    displayName: "sent-mention-open-fixture",
+    availability: "available",
+  },
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+});
+await runnerHost.tokenStore.signIn(
+  { token: SIGN_IN_TOKEN, refreshToken: "sent-mention-refresh" },
+  credentialsIdentityFromAuthenticatedUser(fixtureUser),
+);
+recordNegotiatedHostMethods(HOST_ID, ["epic.getTaskContexts"]);
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "sent-mention-open",
-  extra: {},
+  extra: {
+    // The host's answer to a chip's lookup of the task it names.
+    "epic.getTaskContexts": (params: {
+      readonly taskIds: readonly string[];
+    }) => {
+      answered.push(...params.taskIds);
+      return lookupAnswer({ [TASK_ID]: "Real title" }, params);
+    },
+  },
 });
+useAuthStore
+  .getState()
+  .setSignedIn(
+    { userId: VIEWER_ID, userName: "Viewer", email: "viewer@example.com" },
+    { userId: VIEWER_ID, username: "Viewer" },
+    [],
+  );
 
 const TASK_MENTION: Record<string, unknown> = {
   contextType: "epic",
@@ -115,6 +183,13 @@ const FILE_MENTION: Record<string, unknown> = {
   relPath: TASK_ID,
   pathKind: "file",
 };
+
+/** The attachment the person's send carries for the task mention. */
+const TASK_ATTACHMENT = ((): MentionAttachment => {
+  const mention = mentionAttachmentFromAttrs(TASK_MENTION);
+  if (mention === null) throw new Error("not a mention");
+  return mention;
+})();
 
 function structuredMessage(attrs: Record<string, unknown>): JsonContent {
   return {
@@ -161,14 +236,14 @@ export function SentMentionOpenFixture(): ReactNode {
                   <Item name="plain-task">
                     <ChatUserMessageContent
                       content={`Before @epic:${TASK_ID} after text`}
-                      attachments={[]}
+                      attachments={[TASK_ATTACHMENT]}
                       openMentions
                     />
                   </Item>
                   <Item name="plain-task-closed">
                     <ChatUserMessageContent
                       content={`Before @epic:${TASK_ID} after text`}
-                      attachments={[]}
+                      attachments={[TASK_ATTACHMENT]}
                       openMentions={false}
                     />
                   </Item>

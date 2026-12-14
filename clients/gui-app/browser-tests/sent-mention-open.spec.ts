@@ -11,7 +11,10 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
-    __sentMention?: { readonly opened: string[] };
+    __sentMention?: {
+      readonly opened: string[];
+      readonly answered: string[];
+    };
   }
 }
 
@@ -23,7 +26,11 @@ async function openPage(page: Page): Promise<void> {
   await expect(
     page.locator('[data-item="plain-task"] [data-composer-chip="mention"]'),
   ).toBeVisible();
-  await nextFrames(page, 5);
+  // A chip opens the task only once the host has answered its lookup.
+  await expect
+    .poll(() => page.evaluate(() => window.__sentMention?.answered.length ?? 0))
+    .toBeGreaterThan(0);
+  await nextFrames(page, 10);
 }
 
 function chipOf(page: Page, item: string): Locator {
@@ -70,6 +77,29 @@ test.describe("desktop 1280x900", () => {
 
       await page.keyboard.press("Space");
       await expect.poll(() => opened(page)).toEqual([OPENED, OPENED]);
+    });
+  }
+
+  for (const item of OPENING_ITEMS) {
+    test(`${item}: a drag that starts on the chip's icon and ends inside the same chip opens nothing, and a click still does`, async ({
+      page,
+    }) => {
+      await openPage(page);
+      const chip = chipOf(page, item);
+      const icon = await chip.locator("svg").first().boundingBox();
+      const box = await chip.boundingBox();
+      if (icon === null || box === null) throw new Error("no chip box");
+      const y = box.y + box.height / 2;
+
+      await page.mouse.move(icon.x + icon.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width - 2, y, { steps: 8 });
+      await page.mouse.up();
+      await nextFrames(page, 5);
+      expect(await opened(page)).toEqual([]);
+
+      await chip.click();
+      await expect.poll(() => opened(page)).toEqual([OPENED]);
     });
   }
 

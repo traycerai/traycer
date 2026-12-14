@@ -1,90 +1,229 @@
+/**
+ * A sent message's @-mention of a task or a chat opens it, through the real
+ * chip, the real task lookup and loss register, the real listed-chat rows and
+ * the real task-panel and canvas opens. Only the edges are stood in for: the
+ * host's replies, the router's navigation, and the phone's room for two tiles.
+ */
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
+import { toast } from "sonner";
+import {
+  mentionAttachmentFromAttrs,
+  type MentionAttachment,
+} from "@traycer/protocol/common/composer-mention-attrs";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer/composer-content-renderer";
-import { ComposerMentionDecorator } from "@/components/chat/composer/nodes/composer-mention-decorator";
+import {
+  HOST_ID,
+  OTHER_TASK_ID,
+  USER_ID,
+  lookupAnswer,
+  signedInViewerId,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
 import {
   chatProjection,
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  selectMobileSecondaryTile,
+  selectMobileTile,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
-import { createLegacyMentionAttachment } from "@/lib/composer/mentions/legacy";
+import type { TabActivationIntent } from "@/lib/tab-navigation";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { paneLayout } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  recordTaskLoss,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
 
-const spies = vi.hoisted(() => ({
-  navigate: vi.fn(),
-  openEpicFromList: vi.fn(),
-  openEpicInBackground: vi.fn(),
-  openTaskChat: vi.fn(),
-  toastError: vi.fn(),
+const mocks = vi.hoisted(() => {
+  const request =
+    vi.fn<(method: string, params: unknown) => Promise<unknown>>();
+  return {
+    request,
+    client: {
+      getActiveHostId: () => "host-test",
+      getRequestContextUserId: () => "user-test",
+      onChange: () => () => undefined,
+      request,
+      requestWithSignal: request,
+    },
+    activateTabIntent: vi.fn<(navigate: unknown, intent: unknown) => void>(),
+    operations: [] as Array<Promise<unknown>>,
+    twoTilesFit: false,
+  };
+});
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useOptionalHostClient: () => mocks.client,
 }));
-
+vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+  useReactiveHostReadiness: () => ({
+    hostId: "host-test",
+    isReady: true,
+    hasRpcEndpoint: true,
+    canExecute: true,
+    requestContextUserId: "user-test",
+  }),
+}));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  useNavigate: () => spies.navigate,
+  useNavigate: () => vi.fn(),
   useRouter: () => ({ state: { location: { pathname: "/somewhere" } } }),
 }));
-vi.mock("@/lib/commands/actions/open-epic-from-list", () => ({
-  openEpicFromList: spies.openEpicFromList,
+vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
+  activateTabIntent: mocks.activateTabIntent,
 }));
-vi.mock("@/lib/commands/actions/open-epic-in-background", () => ({
-  openEpicInBackground: spies.openEpicInBackground,
+vi.mock("@/hooks/ui/use-mobile-layout-form", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/ui/use-mobile-layout-form")
+  >()),
+  readMobileTwoTilesFit: () => mocks.twoTilesFit,
 }));
-vi.mock(
-  "@/components/task-bots/task-panel/task-panel-open",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/task-bots/task-panel/task-panel-open")
-    >()),
-    openTaskChat: spies.openTaskChat,
-  }),
-);
-vi.mock("sonner", async (importOriginal) => {
-  const original = await importOriginal<typeof import("sonner")>();
+// The real boundary, keeping each lookup's operation so a test can await the
+// host's answer and its admission.
+vi.mock("@/lib/query/host-query-error-boundary", async (importOriginal) => {
+  const original =
+    await importOriginal<
+      typeof import("@/lib/query/host-query-error-boundary")
+    >();
   return {
     ...original,
-    toast: Object.assign(original.toast, { error: spies.toastError }),
+    withHostQueryErrorBoundary: <T,>(
+      method: string,
+      run: () => Promise<T>,
+    ): Promise<T> => {
+      const operation = original.withHostQueryErrorBoundary(method, run);
+      mocks.operations.push(operation);
+      return operation;
+    },
   };
 });
 
 const OPEN_TASK = "open-task";
-const OTHER_TASK = "other-task";
-const GONE_NOTICE = "This chat is no longer in the task";
+const MORE_THAN_ONE = "This mention could name more than one chat";
+const GONE = "This chat is no longer in the task";
+const NOT_YET = "This chat can't be opened yet";
+const UNAVAILABLE = "This task isn't available";
+const BOT: EpicNodeRef = {
+  id: "bot",
+  instanceId: "inst-bot",
+  type: "chat",
+  name: "Bot",
+  hostId: "host-a",
+};
+
+let queryClient: QueryClient;
+let toastError: MockInstance<typeof toast.error>;
 
 beforeEach(() => {
-  warmEpic(OPEN_TASK, [chatProjection("bot", { chatKind: "bot" })]);
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  mocks.operations.length = 0;
+  mocks.twoTilesFit = false;
+  mocks.request.mockImplementation((method, params) =>
+    method === "epic.getTaskContexts"
+      ? Promise.resolve(lookupAnswer({ [OTHER_TASK_ID]: "Real title" }, params))
+      : Promise.reject(new Error(`unexpected method: ${method}`)),
+  );
+  useTaskLossRegister.setState({ byUserId: {} });
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: USER_ID, userName: "U", email: "u@example.com" },
+      { userId: USER_ID, username: "U" },
+      [],
+    );
+  toastError = vi.spyOn(toast, "error");
 });
 
 afterEach(() => {
   cleanup();
   coolAllEpics();
-  for (const spy of Object.values(spies)) spy.mockClear();
+  vi.clearAllMocks();
+  mocks.request.mockReset();
+  toastError.mockRestore();
+  useAuthStore.getState().setSignedOut();
 });
 
-function InOpenTask(props: { readonly children: ReactNode }): ReactNode {
-  const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
-  if (handle === null) throw new Error("the task is not warm");
+function attachmentOf(attrs: Record<string, unknown>): MentionAttachment {
+  const mention = mentionAttachmentFromAttrs(attrs);
+  if (mention === null) throw new Error("not a mention");
+  return mention;
+}
+
+const taskAttrs = (taskId: string): Record<string, unknown> => ({
+  contextType: "epic",
+  epicId: taskId,
+  id: taskId,
+  label: "Mention label",
+  description: "Mention label",
+});
+const chatAttrs = (
+  taskId: string,
+  chatId: string,
+): Record<string, unknown> => ({
+  contextType: "chat",
+  epicId: taskId,
+  id: chatId,
+  chatId,
+  label: "Mention label",
+  description: "Mention label",
+});
+const botAttrs = (trunk: string | null): Record<string, unknown> => ({
+  contextType: "bot",
+  epicId: OPEN_TASK,
+  botId: OPEN_TASK,
+  botTrunkChatId: trunk,
+  label: "Mention label",
+});
+
+type Draw = (attrs: Record<string, unknown>) => ReactNode;
+
+const PLAIN: Draw = (attrs) => {
+  const mention = attachmentOf(attrs);
   return (
-    <EpicSessionContext.Provider value={handle}>
-      {props.children}
-    </EpicSessionContext.Provider>
+    <ChatUserMessageContent
+      content={`See @${mention.path} now`}
+      attachments={[mention]}
+      openMentions
+    />
   );
-}
+};
 
-function mentionNode(attrs: Record<string, unknown>): JsonContent {
-  return { type: "mention", attrs };
-}
-
-function structured(
-  mention: JsonContent,
-  variant: "message" | "minimap" | "preview",
-) {
+const STRUCTURED: Draw = (attrs) => {
   const doc: JsonContent = {
     type: "doc",
     content: [
@@ -92,7 +231,7 @@ function structured(
         type: "paragraph",
         content: [
           { type: "text", text: "See " },
-          mention,
+          { type: "mention", attrs },
           { type: "text", text: " now" },
         ],
       },
@@ -101,82 +240,69 @@ function structured(
   return (
     <ComposerContentRenderer
       content={doc}
-      variant={variant}
+      variant="message"
       className={undefined}
       testId={undefined}
     />
   );
-}
-
-/** One way to draw a sent message that mentions something, by token. */
-interface Renderer {
-  readonly name: string;
-  readonly task: (taskId: string) => ReactNode;
-  readonly chat: (taskId: string, chatId: string) => ReactNode;
-  readonly file: () => ReactNode;
-}
-
-const PLAIN: Renderer = {
-  name: "plain text",
-  task: (taskId) => (
-    <ChatUserMessageContent
-      content={`See @epic:${taskId} now`}
-      attachments={[]}
-      openMentions
-    />
-  ),
-  chat: (taskId, chatId) => (
-    <ChatUserMessageContent
-      content={`See @chat:${taskId}/${chatId} now`}
-      attachments={[]}
-      openMentions
-    />
-  ),
-  file: () => (
-    <ChatUserMessageContent
-      content="See @src/app.tsx now"
-      attachments={[createLegacyMentionAttachment("src/app.tsx")]}
-      openMentions
-    />
-  ),
 };
 
-const STRUCTURED: Renderer = {
-  name: "structured content",
-  task: (taskId) =>
-    structured(
-      mentionNode({
-        contextType: "epic",
-        epicId: taskId,
-        id: taskId,
-        label: "Release task",
-        description: "Release task",
-      }),
-      "message",
-    ),
-  chat: (taskId, chatId) =>
-    structured(
-      mentionNode({
-        contextType: "chat",
-        epicId: taskId,
-        id: chatId,
-        chatId,
-        label: "A chat",
-        description: "A chat",
-      }),
-      "message",
-    ),
-  file: () =>
-    structured(
-      mentionNode({
-        contextType: "file",
-        path: "src/app.tsx",
-        relPath: "src/app.tsx",
-        pathKind: "file",
-      }),
-      "message",
-    ),
-};
+const RENDERERS = [
+  ["plain text", PLAIN],
+  ["structured content", STRUCTURED],
+] as const;
+
+function Surroundings(props: {
+  readonly children: ReactNode;
+  readonly inOpenTask: boolean;
+  readonly tabId: string | null;
+}): ReactNode {
+  const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+  const body = (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <MobileTileOpenTargetContext
+          value={
+            props.tabId === null
+              ? null
+              : { tabId: props.tabId, slot: "secondary" }
+          }
+        >
+          {props.children}
+        </MobileTileOpenTargetContext>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+  if (!props.inOpenTask) return body;
+  if (handle === null) throw new Error("the task is not warm");
+  return (
+    <EpicSessionContext.Provider value={handle}>
+      {body}
+    </EpicSessionContext.Provider>
+  );
+}
+
+/** Draws the message and waits for the chip's lookup, if it makes one, to end. */
+async function drawn(
+  node: ReactNode,
+  options: { readonly inOpenTask: boolean; readonly tabId: string | null },
+): Promise<void> {
+  render(
+    <Surroundings inOpenTask={options.inOpenTask} tabId={options.tabId}>
+      {node}
+    </Surroundings>,
+  );
+  await lookupsCompleted();
+}
+
+async function lookupsCompleted(): Promise<void> {
+  await act(async () => {
+    await Promise.allSettled(mocks.operations);
+  });
+  await waitFor(() => {
+    expect(queryClient.isFetching()).toBe(0);
+  });
+}
 
 const chip = (): HTMLElement => {
   const found = document.querySelector<HTMLElement>(
@@ -186,144 +312,441 @@ const chip = (): HTMLElement => {
   return found;
 };
 
-describe.each([PLAIN, STRUCTURED])("a sent mention, $name", (renderer) => {
-  it("opens a mentioned task on a click, and in a background tab on Ctrl-click", async () => {
-    render(renderer.task(OTHER_TASK));
+function openedTaskIntents(): Array<
+  Extract<TabActivationIntent, { kind: "open-epic" }>
+> {
+  return mocks.activateTabIntent.mock.calls.map(
+    ([, intent]) =>
+      intent as Extract<TabActivationIntent, { kind: "open-epic" }>,
+  );
+}
+
+function openTabs(): string[] {
+  return Object.keys(useEpicCanvasStore.getState().tabsById);
+}
+
+/** The open task's tab with a bot on the left, as the task panel leaves it. */
+function openTaskTab(): string {
+  const tabId = useEpicCanvasStore.getState().openEpicTab(OPEN_TASK, "Task");
+  useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, BOT);
+  return tabId;
+}
+
+function canvasOf(tabId: string) {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  if (canvas === undefined) throw new Error(`expected a canvas for ${tabId}`);
+  return canvas;
+}
+
+function warmOpenTask(chats: ReadonlyArray<ChatProjection>): void {
+  warmEpic(OPEN_TASK, [
+    chatProjection("bot", { chatKind: "bot", hostId: "host-a" }),
+    ...chats,
+  ]);
+}
+
+function applyListedChats(
+  rows: ReadonlyArray<{
+    readonly chatId: string;
+    readonly ownerUserId: string;
+    readonly pendingMove: boolean;
+  }>,
+): void {
+  const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+  if (handle === null) throw new Error("the task is not warm");
+  act(() => {
+    handle.store.getState().applyChatRecordRefs(
+      rows.map((row) => ({
+        chatId: row.chatId,
+        ownerUserId: row.ownerUserId,
+        originHostId: HOST_ID,
+        title: "A teammate's chat",
+        publicId: null,
+        pendingMove: row.pendingMove,
+      })),
+      null,
+      true,
+      signedInViewerId(),
+    );
+  });
+}
+
+describe.each(RENDERERS)("a sent task mention, %s", (_name, draw) => {
+  it("opens the task under its own title on a click, and with Enter and Space", async () => {
+    await drawn(draw(taskAttrs(OTHER_TASK_ID)), {
+      inOpenTask: false,
+      tabId: null,
+    });
     expect(chip().tagName).toBe("BUTTON");
 
     await userEvent.click(chip());
+    expect(openedTaskIntents()).toEqual([
+      expect.objectContaining({
+        kind: "open-epic",
+        epicId: OTHER_TASK_ID,
+        name: "Real title",
+      }),
+    ]);
 
-    expect(spies.openEpicFromList).toHaveBeenCalledExactlyOnceWith(
-      spies.navigate,
-      OTHER_TASK,
-      "/somewhere",
-      expect.objectContaining({ source: "message_mention_chip" }),
-    );
-    expect(spies.openEpicInBackground).not.toHaveBeenCalled();
-
-    spies.openEpicFromList.mockClear();
-    fireEvent.click(chip(), { ctrlKey: true });
-    expect(spies.openEpicInBackground).toHaveBeenCalledExactlyOnceWith(
-      OTHER_TASK,
-      expect.any(String),
-      "message_mention_chip",
-    );
-    expect(spies.openEpicFromList).not.toHaveBeenCalled();
-  });
-
-  it("opens a mentioned task with Enter and with Space on the focused chip", async () => {
-    render(renderer.task(OTHER_TASK));
     chip().focus();
-
     await userEvent.keyboard("{Enter}");
-    expect(spies.openEpicFromList).toHaveBeenCalledTimes(1);
-
     await userEvent.keyboard(" ");
-    expect(spies.openEpicFromList).toHaveBeenCalledTimes(2);
+    expect(openedTaskIntents()).toHaveLength(3);
   });
 
-  it("opens a chat of the open task through the task panel's own open", async () => {
-    render(<InOpenTask>{renderer.chat(OPEN_TASK, "bot")}</InOpenTask>);
+  it("opens the task in a background tab on Ctrl-click and on the middle button", async () => {
+    await drawn(draw(taskAttrs(OTHER_TASK_ID)), {
+      inOpenTask: false,
+      tabId: null,
+    });
 
-    await userEvent.click(chip());
+    fireEvent.click(chip(), { ctrlKey: true });
+    const tabsAfterCtrl = openTabs();
+    expect(tabsAfterCtrl).toHaveLength(1);
+    expect(
+      Object.values(useEpicCanvasStore.getState().tabsById).map(
+        (tab) => tab?.epicId,
+      ),
+    ).toEqual([OTHER_TASK_ID]);
 
-    expect(spies.openTaskChat).toHaveBeenCalledExactlyOnceWith(
-      OPEN_TASK,
-      "bot",
-      null,
+    fireEvent(chip(), new MouseEvent("auxclick", { button: 2, bubbles: true }));
+    expect(openTabs()).toEqual(tabsAfterCtrl);
+    fireEvent(chip(), new MouseEvent("auxclick", { button: 1, bubbles: true }));
+    expect(openTabs().length).toBeGreaterThanOrEqual(1);
+    expect(mocks.activateTabIntent).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing, in front or behind, once the host says the task is gone", async () => {
+    mocks.request.mockImplementation((_method, params) =>
+      Promise.resolve(lookupAnswer({}, params)),
     );
-    expect(spies.openEpicFromList).not.toHaveBeenCalled();
-    expect(spies.toastError).not.toHaveBeenCalled();
-  });
-
-  it("says so and opens nothing for a chat the open task no longer holds", async () => {
-    render(<InOpenTask>{renderer.chat(OPEN_TASK, "ghost")}</InOpenTask>);
+    await drawn(draw(taskAttrs(OTHER_TASK_ID)), {
+      inOpenTask: false,
+      tabId: null,
+    });
 
     await userEvent.click(chip());
+    fireEvent.click(chip(), { ctrlKey: true });
+    fireEvent(chip(), new MouseEvent("auxclick", { button: 1, bubbles: true }));
 
-    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(GONE_NOTICE);
-    expect(spies.openTaskChat).not.toHaveBeenCalled();
-    expect(spies.openEpicFromList).not.toHaveBeenCalled();
+    expect(mocks.activateTabIntent).not.toHaveBeenCalled();
+    expect(openTabs()).toEqual([]);
+    expect(toastError).toHaveBeenCalledTimes(3);
+    expect(toastError).toHaveBeenCalledWith(UNAVAILABLE);
   });
 
-  it("opens the task of a chat that belongs to another task", async () => {
-    render(<InOpenTask>{renderer.chat(OTHER_TASK, "bot")}</InOpenTask>);
-
-    await userEvent.click(chip());
-
-    expect(spies.openEpicFromList).toHaveBeenCalledExactlyOnceWith(
-      spies.navigate,
-      OTHER_TASK,
-      "/somewhere",
-      expect.objectContaining({ source: "message_mention_chip" }),
+  it("opens nothing for a task the window has learned the person lost", async () => {
+    recordTaskLoss(
+      { hostId: HOST_ID, userId: USER_ID },
+      [OTHER_TASK_ID],
+      "denied",
     );
-    expect(spies.openTaskChat).not.toHaveBeenCalled();
+    await drawn(draw(taskAttrs(OTHER_TASK_ID)), {
+      inOpenTask: false,
+      tabId: null,
+    });
+
+    await userEvent.click(chip());
+    fireEvent.click(chip(), { ctrlKey: true });
+
+    expect(mocks.activateTabIntent).not.toHaveBeenCalled();
+    expect(openTabs()).toEqual([]);
+    expect(toastError).toHaveBeenCalledWith(UNAVAILABLE);
   });
 
-  it("leaves a file mention a plain span that opens nothing", async () => {
-    render(renderer.file());
+  it("opens nothing for a chat of another task that the person lost", async () => {
+    recordTaskLoss(
+      { hostId: HOST_ID, userId: USER_ID },
+      [OTHER_TASK_ID],
+      "denied",
+    );
+    await drawn(draw(chatAttrs(OTHER_TASK_ID, "chat-1")), {
+      inOpenTask: false,
+      tabId: null,
+    });
+
+    await userEvent.click(chip());
+
+    expect(mocks.activateTabIntent).not.toHaveBeenCalled();
+    expect(openTabs()).toEqual([]);
+    expect(toastError).toHaveBeenCalledWith(UNAVAILABLE);
+  });
+
+  it("opens a chat of another task on that chat, under the task's own title", async () => {
+    await drawn(draw(chatAttrs(OTHER_TASK_ID, "chat-1")), {
+      inOpenTask: false,
+      tabId: null,
+    });
+
+    await userEvent.click(chip());
+
+    expect(openedTaskIntents()).toEqual([
+      expect.objectContaining({
+        epicId: OTHER_TASK_ID,
+        name: "Real title",
+        focus: expect.objectContaining({ focusArtifactId: "chat-1" }),
+      }),
+    ]);
+  });
+});
+
+describe.each(RENDERERS)(
+  "a sent chat mention of the open task, %s",
+  (_name, draw) => {
+    it("opens the task's own bot as its tab", async () => {
+      warmOpenTask([]);
+      const tabId = useEpicCanvasStore
+        .getState()
+        .openEpicTab(OPEN_TASK, "Task");
+      await drawn(draw(chatAttrs(OPEN_TASK, "bot")), {
+        inOpenTask: true,
+        tabId: null,
+      });
+
+      await userEvent.click(chip());
+
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+      ]);
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("opens a teammate's chat the task's list names but its own chats do not", async () => {
+      warmOpenTask([]);
+      const tabId = openTaskTab();
+      applyListedChats([
+        { chatId: "team-chat", ownerUserId: "teammate", pendingMove: false },
+      ]);
+      await drawn(draw(chatAttrs(OPEN_TASK, "team-chat")), {
+        inOpenTask: true,
+        tabId: null,
+      });
+
+      await userEvent.click(chip());
+
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+        { role: "threads", tabs: ["team-chat"] },
+      ]);
+      const tile = Object.values(canvasOf(tabId).tilesByInstanceId).find(
+        (ref) => ref?.id === "team-chat",
+      );
+      // The tile is bound to the host the teammate's chat is served from.
+      expect(tile).toEqual(
+        expect.objectContaining({ id: "team-chat", hostId: HOST_ID }),
+      );
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("opens nothing for a chat id the list names under two owners", async () => {
+      warmOpenTask([]);
+      const tabId = openTaskTab();
+      applyListedChats([
+        { chatId: "shared", ownerUserId: "teammate-1", pendingMove: false },
+        { chatId: "shared", ownerUserId: "teammate-2", pendingMove: false },
+      ]);
+      await drawn(draw(chatAttrs(OPEN_TASK, "shared")), {
+        inOpenTask: true,
+        tabId: null,
+      });
+
+      await userEvent.click(chip());
+
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+      ]);
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(MORE_THAN_ONE);
+    });
+
+    it("says a chat the task names under no owner is gone, and opens nothing", async () => {
+      warmOpenTask([]);
+      const tabId = openTaskTab();
+      await drawn(draw(chatAttrs(OPEN_TASK, "nowhere")), {
+        inOpenTask: true,
+        tabId: null,
+      });
+
+      await userEvent.click(chip());
+
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+      ]);
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(GONE);
+    });
+
+    it("says a chat that is still moving can't be opened yet, and opens nothing", async () => {
+      warmOpenTask([]);
+      const tabId = openTaskTab();
+      applyListedChats([
+        { chatId: "moving", ownerUserId: "teammate", pendingMove: true },
+      ]);
+      await drawn(draw(chatAttrs(OPEN_TASK, "moving")), {
+        inOpenTask: true,
+        tabId: null,
+      });
+
+      await userEvent.click(chip());
+
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+      ]);
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(NOT_YET);
+    });
+
+    it("opens a bot mention on the bot's chat when its trunk is known, else on the task", async () => {
+      warmOpenTask([]);
+      const tabId = useEpicCanvasStore
+        .getState()
+        .openEpicTab(OPEN_TASK, "Task");
+      await drawn(draw(botAttrs("bot")), { inOpenTask: true, tabId: null });
+      await userEvent.click(chip());
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+      ]);
+
+      cleanup();
+      mocks.activateTabIntent.mockClear();
+      mocks.request.mockImplementation((_method, params) =>
+        Promise.resolve(lookupAnswer({ [OPEN_TASK]: "Open task" }, params)),
+      );
+      await drawn(draw(botAttrs(null)), { inOpenTask: true, tabId: null });
+      await userEvent.click(chip());
+      expect(openedTaskIntents()).toEqual([
+        expect.objectContaining({ epicId: OPEN_TASK }),
+      ]);
+    });
+
+    it("opens in the other tile on a phone where two tiles fit, not in the side pane", async () => {
+      mocks.twoTilesFit = true;
+      warmOpenTask([
+        chatProjection("thread-1", {
+          chatKind: "thread",
+          threadOf: "bot",
+          hostId: "host-a",
+        }),
+      ]);
+      const tabId = openTaskTab();
+      await drawn(draw(chatAttrs(OPEN_TASK, "thread-1")), {
+        inOpenTask: true,
+        tabId,
+      });
+
+      await userEvent.click(chip());
+
+      const state = useEpicCanvasStore.getState();
+      const primary = selectMobileTile(canvasOf(tabId));
+      const secondary = selectMobileSecondaryTile(
+        canvasOf(tabId),
+        state.mobileSecondaryTileByTabId[tabId],
+        primary,
+      );
+      expect([primary?.ref.id, secondary?.ref.id]).toEqual(["bot", "thread-1"]);
+      expect(
+        paneLayout(canvasOf(tabId)).map((pane) => pane.role),
+      ).not.toContain("threads");
+    });
+  },
+);
+
+describe("a sent mention followed by punctuation", () => {
+  it.each([".", ",", ")"])(
+    "keeps %s as text after the chip and still opens the task it names",
+    async (mark) => {
+      const mention = attachmentOf(taskAttrs(OTHER_TASK_ID));
+      await drawn(
+        <ChatUserMessageContent
+          content={`see @${mention.path}${mark}`}
+          attachments={[mention]}
+          openMentions
+        />,
+        { inOpenTask: false, tabId: null },
+      );
+      expect(chip().tagName).toBe("BUTTON");
+      expect(chip().nextSibling?.textContent).toBe(mark);
+
+      await userEvent.click(chip());
+
+      expect(openedTaskIntents()).toEqual([
+        expect.objectContaining({ epicId: OTHER_TASK_ID }),
+      ]);
+    },
+  );
+
+  it("keeps the mark after a chat mention too, and opens that chat", async () => {
+    warmOpenTask([]);
+    const tabId = openTaskTab();
+    const mention = attachmentOf(chatAttrs(OPEN_TASK, "bot"));
+    await drawn(
+      <ChatUserMessageContent
+        content={`ask @${mention.path},`}
+        attachments={[mention]}
+        openMentions
+      />,
+      { inOpenTask: true, tabId: null },
+    );
+    expect(chip().nextSibling?.textContent).toBe(",");
+
+    await userEvent.click(chip());
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
+      { role: "bots", tabs: ["bot"] },
+    ]);
+  });
+
+  it("draws a token no attachment names as a passive chip that opens nothing", async () => {
+    await drawn(
+      <ChatUserMessageContent
+        content={`see @epic:${OTHER_TASK_ID}.`}
+        attachments={[]}
+        openMentions
+      />,
+      { inOpenTask: false, tabId: null },
+    );
 
     expect(chip().tagName).toBe("SPAN");
     await userEvent.click(chip());
-
-    expect(spies.openEpicFromList).not.toHaveBeenCalled();
-    expect(spies.openTaskChat).not.toHaveBeenCalled();
+    expect(mocks.activateTabIntent).not.toHaveBeenCalled();
   });
 });
 
 describe("where a mention's chip is not a control", () => {
-  it("keeps a plain-text chip a span when the message does not open mentions", () => {
-    render(
-      <ChatUserMessageContent
-        content={`See @epic:${OTHER_TASK} now`}
-        attachments={[]}
-        openMentions={false}
-      />,
-    );
-
-    expect(chip().tagName).toBe("SPAN");
-  });
-
   it.each(["minimap", "preview"] as const)(
     "keeps a structured chip a span in the %s",
-    (variant) => {
-      render(
-        structured(
-          mentionNode({
-            contextType: "epic",
-            epicId: OTHER_TASK,
-            id: OTHER_TASK,
-            label: "Release task",
-            description: "Release task",
-          }),
-          variant,
-        ),
+    async (variant) => {
+      const doc: JsonContent = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "mention", attrs: taskAttrs(OTHER_TASK_ID) }],
+          },
+        ],
+      };
+      await drawn(
+        <ComposerContentRenderer
+          content={doc}
+          variant={variant}
+          className={undefined}
+          testId={undefined}
+        />,
+        { inOpenTask: false, tabId: null },
       );
 
       expect(chip().tagName).toBe("SPAN");
     },
   );
 
-  it("keeps the prompt box's chip a span, and a sent one a button, from the same decorator", () => {
-    const mention = createLegacyMentionAttachment(`epic:${OTHER_TASK}`);
-    const { rerender } = render(
-      <ComposerMentionDecorator
-        mention={mention}
-        density="regular"
-        clipboardTwin={null}
-        openable={false}
+  it("keeps a plain-text chip a span when the message does not open mentions", async () => {
+    const mention = attachmentOf(taskAttrs(OTHER_TASK_ID));
+    await drawn(
+      <ChatUserMessageContent
+        content={`See @${mention.path} now`}
+        attachments={[mention]}
+        openMentions={false}
       />,
+      { inOpenTask: false, tabId: null },
     );
-    expect(chip().tagName).toBe("SPAN");
 
-    rerender(
-      <ComposerMentionDecorator
-        mention={mention}
-        density="regular"
-        clipboardTwin={null}
-        openable
-      />,
-    );
-    expect(screen.getByRole("button").tagName).toBe("BUTTON");
+    expect(chip().tagName).toBe("SPAN");
   });
 });
