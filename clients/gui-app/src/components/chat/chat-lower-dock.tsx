@@ -494,12 +494,30 @@ const SWALLOWED_PRESSES = [
 ] as const;
 
 /**
+ * The conversation the line is drawn over: the one in the nearest element
+ * around the line that holds one. Where the dock is drawn decides nothing, so
+ * a restored draft's dock, drawn in a pane of its own beside the chat's, finds
+ * the same conversation as the chat's own dock.
+ */
+function coveredTranscript(line: HTMLElement): Element | null {
+  for (
+    let node = line.parentElement;
+    node !== null;
+    node = node.parentElement
+  ) {
+    const transcript = node.querySelector("[data-chat-transcript]");
+    if (transcript !== null) return transcript;
+  }
+  return null;
+}
+
+/**
  * In the bots view the line takes no pointer, so the wheel and a touch scroll
  * over it still move the conversation behind it. A press there must not reach
  * that conversation, which the opaque line hides: this swallows, before anyone
  * else sees it, a press that lands inside the line's rectangle on something in
- * the chat's own pane outside the line itself. The pill and anything drawn
- * over the line from elsewhere (a menu, a dialog) answer as usual.
+ * the conversation the line covers. The pill and anything drawn over the line
+ * from elsewhere (a menu, a dialog) answer as usual.
  */
 function useLineSwallowsPresses(
   line: HTMLDivElement | null,
@@ -508,18 +526,12 @@ function useLineSwallowsPresses(
   useEffect(() => {
     if (line === null || !enabled) return undefined;
     const doc = line.ownerDocument;
-    const pane =
-      line.closest("[data-chat-pane]") ??
-      line.closest("[data-chat-lower-surfaces-overlay]")?.parentElement ??
-      null;
-    if (pane === null) return undefined;
     const swallow = (event: MouseEvent): void => {
       // Only a real pointer lands somewhere; a scripted click (a file picker's
       // input, a synthetic test event) carries no place and is left alone.
       if (!event.isTrusted) return;
       const target = event.target;
       if (!(target instanceof Node)) return;
-      if (line.contains(target) || !pane.contains(target)) return;
       const box = line.getBoundingClientRect();
       // A line without a box (hidden while empty) covers nothing.
       if (
@@ -532,6 +544,7 @@ function useLineSwallowsPresses(
       ) {
         return;
       }
+      if (coveredTranscript(line)?.contains(target) !== true) return;
       event.preventDefault();
       event.stopPropagation();
     };

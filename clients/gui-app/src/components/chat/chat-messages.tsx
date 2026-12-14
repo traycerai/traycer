@@ -7353,6 +7353,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               <div
                 ref={transcriptContainerRef}
                 data-testid="chat-transcript-container"
+                // The conversation the lower dock's line covers: a press on the
+                // line never reaches what it hides here (`chat-lower-dock.tsx`).
+                data-chat-transcript=""
                 // Ctrl/Cmd+A selects the transcript, not the whole window (#592).
                 // Marked here rather than on the chat tile's transcript wrapper: that
                 // wrapper also holds the absolutely-positioned lower-surfaces dock
